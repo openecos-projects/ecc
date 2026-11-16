@@ -606,6 +606,9 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             lib_paths=[*workspace.pdk.libs],
             sdc_path=step_tcl_path(workspace, step) or "",
         )
+        from chipcompiler.tools.replay import anchor_native_capture
+
+        anchor_native_capture()
         if not ecc_module.run_cts(
             config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
             output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
@@ -680,6 +683,9 @@ def run_routing(
         # Timing-driven routing is self-contained in iRT: RTInterface builds its
         # own timing engine from the shared db config (lib paths, SDC), so no
         # Python-side STA lifecycle is needed before run_routing.
+        from chipcompiler.tools.replay import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
@@ -706,6 +712,9 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+        from chipcompiler.tools.replay import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
         ecc_module.run_drc()
         ecc_module.destroy_drc()
@@ -753,6 +762,9 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         wipe_stale_lvs_outputs(step)
+        from chipcompiler.tools.replay import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_lvs(output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, ""))
         ecc_module.run_lvs()
         ecc_module.destroy_lvs()
@@ -798,6 +810,9 @@ def run_filler(
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
+        from chipcompiler.tools.replay import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
         ecc_module.destroy_mj()
 
@@ -953,6 +968,9 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
                     step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
                 )
                 return False
+            from chipcompiler.tools.replay import anchor_native_capture
+
+            anchor_native_capture()
             if not ecc_module.run_rcx():
                 workspace.logger.error("RCX extraction failed")
                 sub_flow.update_step(
@@ -1091,13 +1109,19 @@ def run_power_analysis(
         return False
 
     try:
+        from chipcompiler.tools.replay_events import analysis_event
+
+        analysis_event("power_analysis_started", "run power analysis")
         if not ecc_module.run_pw():
+            analysis_event("power_analysis_failed", "run power analysis")
             workspace.logger.error("Power analysis failed")
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.run_power_analysis.value,
                 state=StateEnum.Imcomplete,
             )
             return False
+
+        analysis_event("power_analysis_completed", "run power analysis")
     finally:
         ecc_module.destroy_pw()
 
@@ -1268,6 +1292,14 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         )
         assert sdc_path is not None  # The source constraint was validated above.
 
+        from chipcompiler.tools.replay_events import analysis_event
+
+        replay_context = {
+            "corner": corner,
+            "rc_corner": rcx_corner_name,
+            "temperature_c": temperature,
+        }
+        analysis_event("corner_started", "run sta", replay_context)
         ecc_module.run_timing(
             config=sta_config,
             work_dir=(step.data.steps or {}).get(StepEnum.STA.value, ""),
@@ -1281,6 +1313,7 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
+        analysis_event("corner_completed", "run sta", replay_context)
 
         workspace.logger.info(
             "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",
