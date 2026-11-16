@@ -41,7 +41,6 @@ from chipcompiler.tools.ecc.power_artifacts import (
     power_step_path,
     publish_power_report,
     publish_power_summary,
-    save_power_geometry,
 )
 from chipcompiler.tools.ecc.rcx_artifacts import (
     copy_rcx_spef_outputs,
@@ -79,6 +78,10 @@ _GEOMETRY_SNAPSHOT_STEPS = frozenset(
         StepEnum.FILLER.value,
         StepEnum.RCX.value,
         StepEnum.STA.value,
+        StepEnum.ANTENNA_CHECK.value,
+        StepEnum.POWER_ANALYSIS.value,
+        StepEnum.EMIR.value,
+        StepEnum.HARDEN.value,
     }
 )
 
@@ -446,8 +449,6 @@ def save_data(
     from chipcompiler.tools.replay import capture_native
 
     capture_native(ecc_module, final=True)
-    if step.name == StepEnum.POWER_ANALYSIS.value and os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-        save_power_geometry(ecc_module, step, workspace.logger)
     if step.name in _GEOMETRY_SNAPSHOT_STEPS and step.output.geometry is not None:
         geometry_dir = step.output.geometry
         geometry_manifest = step.output.geometry_manifest
