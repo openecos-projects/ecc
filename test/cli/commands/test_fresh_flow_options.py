@@ -84,7 +84,7 @@ def test_workspace_cli_execution_persists_only_in_ledger(
     command = ["workspace", "execution", "fresh", "--project", str(fresh_project), "--plain"]
     assert cli_main.run(command) == 0
     output = capsys.readouterr().out
-    assert f"step_subprocess={enabled}" in output
+    assert f"step_subprocess={json.dumps(enabled)}" in output.split()
     assert "source=home/flow.json" in output
     opposite = "--no-step-subprocess" if enabled else "--step-subprocess"
     assert (
