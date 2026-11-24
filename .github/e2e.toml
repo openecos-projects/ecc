@@ -1,7 +1,9 @@
 # E2E design selection policy for CI (.github/workflows/ci.yml).
-# xtea/usb: hold WNS < 0 fails strict signoff until tuned; re-enable usb after
-# trying timing_opt.hold_margin=0.10.
-excluded = ["xtea", "usb"]
+# xtea: hold WNS < 0 fails strict signoff until tuned.
+# usb runs with timing_opt.hold_margin=0.10 and floorplan.core_util=0.50 from
+# the e2e job; at the default 0.40 utilization its two direct Q->D nets stay
+# at hold WNS -0.047 ns because Sizer's hold pass cannot buffer them.
+excluded = ["xtea"]
 
 # Pull requests run only these; all other events run every non-excluded design.
 smoke = [
