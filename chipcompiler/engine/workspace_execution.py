@@ -9,7 +9,7 @@ from chipcompiler.data.workspace.transaction import (
 )
 from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_FILENAME,
-    read_engineering_snapshot,
+    open_workspace_snapshot,
     refresh_engineering_snapshot,
 )
 from chipcompiler.engine.workspace.lifecycle import (
@@ -44,7 +44,7 @@ def update_workspace_execution(
         if command_id and command_retry_matches(target, command_id, fingerprint):
             return _load_committed_workspace(target)
         workspace = _load_committed_workspace(target)
-        current = read_engineering_snapshot(workspace)
+        current = open_workspace_snapshot(workspace)
         if expected_revision is not None and current["workspaceRevision"] != expected_revision:
             raise WorkspaceLifecycleError(
                 "revision_conflict",

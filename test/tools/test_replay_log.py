@@ -47,7 +47,9 @@ def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_pa
     capture = LogCapture(source, tmp_path / "attempt", time.monotonic_ns())
     token = active_log.set(capture)
     try:
-        with open_step_log(source) as output:
+        alias = tmp_path / "alias"
+        alias.symlink_to(tmp_path)
+        with open_step_log(alias / source.name) as output:
             output.write("this attempt only")
         capture.thread.start()
         assert "log_index" in capture.finish()
@@ -59,6 +61,10 @@ def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_pa
 def test_missing_and_external_logs_are_optional(tmp_path):
     workspace = SimpleNamespace(directory=tmp_path)
     assert LogCapture.start(workspace, SimpleNamespace(), tmp_path / "a", 0) is None
+    link = tmp_path / "broken.log"
+    link.symlink_to(tmp_path.parent / "missing.log")
+    step = SimpleNamespace(log=SimpleNamespace(file=link))
+    assert LogCapture.start(workspace, step, tmp_path / "a", 0) is None
     step = SimpleNamespace(log=SimpleNamespace(file=tmp_path / "../escape.log"))
     assert LogCapture.start(workspace, step, tmp_path / "a", 0) is None
 
@@ -77,6 +83,7 @@ def test_capture_cap_and_integrity_include_frozen_logs(tmp_path, monkeypatch):
     index = json.loads((capture.directory / "logs/index.json").read_text())
     assert index["truncated"] is True
     assert capture.target.read_bytes() == b"first\n"
+    (capture.directory / "logs/external").symlink_to(source)
     assert set(inventory(capture.directory)) == {"logs/step.log", "logs/index.json"}
 
 

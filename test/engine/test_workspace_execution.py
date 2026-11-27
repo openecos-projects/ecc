@@ -211,3 +211,12 @@ def test_invalid_spec_execution_does_not_create_workspace(execution_workspace, t
         create_workspace_from_spec(tmp_path / "invalid", spec, bindings)
     assert error.value.code == "workspace_spec_invalid"
     assert not (tmp_path / "invalid").exists()
+
+
+def test_execution_can_update_legacy_workspace(execution_workspace):
+    workspace, _, _ = execution_workspace
+    (workspace.directory / "home/engineering-snapshot.json").unlink()
+    updated = update_workspace_execution(
+        workspace.directory, step_subprocess=True, expected_revision=1
+    )
+    assert read_engineering_snapshot(updated)["workspaceRevision"] == 2

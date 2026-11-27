@@ -1,18 +1,30 @@
 """Inspect generated abstracts, preserving exported units and source geometry."""
 
+import gzip
 import re
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 
-from chipcompiler.utility.gzip import read_text_maybe_gzip
-
 
 def lef_views(path: Path, def_path: Path):
     """Read the rectangular LEF subset emitted by ECC's abstract writer."""
-    header = read_text_maybe_gzip(def_path)
-    units = re.search(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", header)
-    die = re.search(r"DIEAREA\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)", header)
+    with def_path.open("rb") as raw:
+        compressed = raw.read(2) == b"\x1f\x8b"
+    units = die = None
+    opener = gzip.open if compressed else open
+    with opener(def_path, "rt", errors="replace") as stream:
+        for line in stream:
+            if line.lstrip().startswith(("UNITS", "DIEAREA")):
+                while ";" not in line:
+                    continuation = next(stream, "")
+                    if not continuation:
+                        break
+                    line += continuation
+            units = units or re.search(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", line)
+            die = die or re.search(r"DIEAREA\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)", line)
+            if units and die:
+                break
     if units is None or die is None:
         raise ValueError("Abstract LEF has no validated DEF unit/origin basis")
     dbu = int(units[1])
@@ -33,7 +45,7 @@ def lef_views(path: Path, def_path: Path):
         elif tokens[0] == "END" and (
             len(tokens) == 1 and context == "obstruction" or pin and tokens[-1] == pin
         ):
-            pin, context = None, ""
+            pin, layer, context = None, "", ""
         elif tokens[0] == "ORIGIN" and tokens[1:3] != ["0.0", "0.0"]:
             if any(Decimal(value) != 0 for value in tokens[1:3]):
                 raise ValueError("Nonzero abstract origin requires an explicit placement transform")
@@ -123,7 +135,8 @@ def liberty_views(path: Path):
                 ports[current_pin][name] = value
             if (
                 current_pin
-                and ports[current_pin]["arcs"]
+                and stack
+                and stack[-1][0] == "timing"
                 and name in {"related_pin", "timing_type", "timing_sense"}
             ):
                 ports[current_pin]["arcs"][-1][name] = value

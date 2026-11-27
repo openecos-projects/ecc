@@ -47,3 +47,19 @@ def test_ir_snapshot_rejects_mismatched_units_without_publishing(tmp_path):
     with pytest.raises(ValueError, match="units"):
         publish_ir_snapshot(data, manifest)
     assert not (manifest.parent / "ir/ir_drop.json").exists()
+
+
+def test_binary_assets_bypass_legacy_reports_and_are_discarded_on_rerun(tmp_path):
+    from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
+
+    data, manifest, _ = source(tmp_path)
+    reporter = data / "emir_reporter"
+    for name in ["ir-samples.gdisplay", "em-current.gdisplay", "partial.tmp", "summary.rpt"]:
+        (reporter / name).touch()
+    publish_ir_snapshot(data, manifest)
+    assert not (manifest.parent / "ir/ir_drop.json").exists()
+    reports = tmp_path / "reports"
+    publish_emir_reports(data, reports)
+    assert sorted(p.name for p in reports.iterdir()) == ["ir_drop.json", "summary.rpt"]
+    discard_ir_snapshot(data, manifest)
+    assert list(reporter.iterdir()) == [reporter / "summary.rpt"]

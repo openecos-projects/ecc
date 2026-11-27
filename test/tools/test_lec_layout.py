@@ -33,6 +33,10 @@ def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_input
         def_path=step.directory / "output/gcd_post_route_lec.def.gz"
     )
     module.close.assert_not_called()
+    from chipcompiler.tools.replay_results import collect_results
+
+    results = collect_results(step, tmp_path / "attempt", 0, tmp_path)
+    assert results["shared_geometry"]["manifest"] == "geometry.manifest"
 
 
 def test_no_physical_input_and_export_failure_do_not_change_proof(tmp_path, monkeypatch):

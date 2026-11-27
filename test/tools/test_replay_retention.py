@@ -15,9 +15,26 @@ def test_cleanup_retains_current_previous_unfinished_and_external_links(tmp_path
     external = tmp_path / "external"
     external.mkdir()
     (root / "attempts" / f"{5:032x}").symlink_to(external, target_is_directory=True)
+    bad = root / "attempts" / f"{6:032x}" / "manifest.json"
+    bad.parent.mkdir()
+    bad.write_text("{")
+    retired = root / ".retired" / f"{7:032x}"
+    retired.mkdir(parents=True)
     prune_completed(root)
     assert sorted(p.name for p in (root / "attempts").iterdir()) == [
-        f"{i:032x}" for i in [2, 3, 4, 5]
+        f"{i:032x}" for i in [2, 3, 4, 5, 6]
     ]
     assert external.is_dir()
     assert list((root / ".retired").iterdir()) == []
+
+
+def test_symlinked_attempt_root_is_never_pruned(tmp_path):
+    root = tmp_path / "replay"
+    atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "current"})
+    external = tmp_path / "external"
+    for i in range(3):
+        name = f"{i:032x}"
+        atomic_json(external / name / "manifest.json", {"status": "complete", "attempt_id": name})
+    (root / "attempts").symlink_to(external)
+    prune_completed(root)
+    assert len(list(external.iterdir())) == 3

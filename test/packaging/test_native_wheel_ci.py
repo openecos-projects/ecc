@@ -1,6 +1,8 @@
 """Native wheel selection must wait for the exact submodule's successful CI."""
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ def artifact(*, expired=False, size=100):
 def test_waits_for_pinned_running_ci_and_checks_artifact(resolver, monkeypatch):
     responses = iter(
         [
+            {"workflow_runs": []},
             {"workflow_runs": [run("in_progress", None)]},
             {"workflow_runs": [run()]},
             {"artifacts": [artifact()]},
@@ -44,13 +47,13 @@ def test_waits_for_pinned_running_ci_and_checks_artifact(resolver, monkeypatch):
     assert calls == [
         "repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=pinned&per_page=100",
         "repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=pinned&per_page=100",
+        "repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=pinned&per_page=100",
         "repos/owner/repo/actions/runs/42/artifacts?per_page=100",
     ]
 
 
-@pytest.mark.parametrize("runs", [[], [run(conclusion="failure")], [run(commit="other")]])
-def test_missing_failed_or_different_commit_does_not_fall_back(resolver, monkeypatch, runs):
-    monkeypatch.setattr(resolver, "api", lambda _: {"workflow_runs": runs})
+def test_failed_pinned_run_does_not_fall_back(resolver, monkeypatch):
+    monkeypatch.setattr(resolver, "api", lambda _: {"workflow_runs": [run(conclusion="failure")]})
     with pytest.raises(RuntimeError, match="build and validate this pinned submodule"):
         resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel")
 
@@ -63,8 +66,9 @@ def test_successful_run_requires_usable_wheel(resolver, monkeypatch, artifacts):
         resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel")
 
 
-def test_wait_is_bounded(resolver, monkeypatch):
-    monkeypatch.setattr(resolver, "api", lambda _: {"workflow_runs": [run("queued", None)]})
+@pytest.mark.parametrize("runs", [[], [run(commit="other")], [run("queued", None)]])
+def test_wait_is_bounded(resolver, monkeypatch, runs):
+    monkeypatch.setattr(resolver, "api", lambda _: {"workflow_runs": runs})
     with pytest.raises(TimeoutError, match="Timed out"):
         resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel", timeout=0)
 
@@ -76,3 +80,18 @@ def test_api_errors_are_not_reported_as_missing_wheels(resolver, monkeypatch):
     monkeypatch.setattr(resolver, "api", api)
     with pytest.raises(resolver.subprocess.CalledProcessError):
         resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel")
+
+
+def test_boost_installer_removes_temporary_directory_on_download_failure(tmp_path):
+    script = Path(__file__).parents[2] / ".github/scripts/install-ci-boost.sh"
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\nexit 22\n")
+    curl.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    result = subprocess.run(
+        ["bash", script, tmp_path / "boost"],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(scratch)},
+    )
+    assert result.returncode == 22
+    assert list(scratch.iterdir()) == []

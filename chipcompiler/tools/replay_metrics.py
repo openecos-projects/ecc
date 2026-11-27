@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from pathlib import Path
 
 STRUCTURAL = {
@@ -19,6 +20,14 @@ STRUCTURAL = {
     "filler_area",
     "filler_count",
 }
+
+
+def finite_metrics(records):
+    return [
+        record
+        for record in records
+        if not isinstance(record.get("value"), float) or math.isfinite(record["value"])
+    ]
 
 
 def capture_baseline(step) -> dict | None:
@@ -39,7 +48,7 @@ def capture_baseline(step) -> dict | None:
         "source_step": owner.name,
         "input_path": str(source),
         "input_sha256": digest,
-        "metrics": json.loads(metrics.read_text()).get("metrics", []),
+        "metrics": finite_metrics(json.loads(metrics.read_text()).get("metrics", [])),
     }
 
 
@@ -52,9 +61,13 @@ def attach_comparisons(metrics: list, baseline: dict | None) -> list:
         item = dict(metric)
         old = previous.get(item.get("id"))
         if old is not None and comparable(old, item):
+            delta = item["value"] - old["value"]
+            if isinstance(delta, float) and not math.isfinite(delta):
+                result.append(item)
+                continue
             item["comparison"] = {
                 "baseline_value": old["value"],
-                "delta": item["value"] - old["value"],
+                "delta": delta,
                 "source_step": baseline["source_step"],
                 "basis_sha256": baseline["input_sha256"],
                 "baseline_source": old.get("source"),
@@ -64,7 +77,10 @@ def attach_comparisons(metrics: list, baseline: dict | None) -> list:
 
 
 def comparable(old: dict, new: dict) -> bool:
-    if any(type(item.get("value")) not in (int, float) for item in (old, new)):
+    if any(
+        type(item.get("value")) not in (int, float) or not math.isfinite(item["value"])
+        for item in (old, new)
+    ):
         return False
     if old.get("unit") != new.get("unit") or not new.get("unit"):
         return False

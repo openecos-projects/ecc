@@ -156,3 +156,22 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
     (fallback,) = json.loads((tmp_path / "c" / result["analysis"]).read_text())["views"]
     assert fallback["items"] == [{"instance_ref": 0, "value": 0.31}]
     assert source.read_text() == frozen
+
+
+def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
+    from chipcompiler.tools.replay_diagnostics import require_evidence
+
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path)
+    step = SimpleNamespace(name="emir", directory=alias / "step")
+    report = step.directory / "data/emir/emir_reporter/ir_drop.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"views": [{"kind": "ir", "items": [], "label": "VDD"}]}))
+    attempt = alias / "attempt"
+    result = collect_analysis(step, attempt, report.stat().st_mtime_ns)
+    require_evidence(step.name, attempt, result)
+    view = json.loads((attempt / result["analysis"]).read_text())["views"][0]
+    assert view["source"]["report"] == "data/emir/emir_reporter/ir_drop.json"
+    assert (
+        collect_analysis(step, attempt, report.stat().st_mtime_ns + 1)["analysis_view_count"] == 0
+    )

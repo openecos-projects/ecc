@@ -179,13 +179,12 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
             "--config",
             str(require_path(step.data.config, "kepler-formal config")),
         ]
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.tools.replay import ENV_KEYS, anchor_native_capture
 
+        kepler_env = {k: v for k, v in kepler_env.items() if not k.startswith("ECC_REPLAY_")}
         anchor_native_capture()
         if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-            kepler_env.update(
-                {key: value for key, value in os.environ.items() if key.startswith("ECC_REPLAY_")}
-            )
+            kepler_env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
         with open_step_log(log_path, encoding="utf-8") as log_file:
             result = subprocess.run(
                 cmd,

@@ -15,12 +15,30 @@ def translations(previous, upsert):
     return remaining, moved
 
 
-def translation(old, new):
-    if not old or old["kind"] not in {"instance", "macro"}:
+def translation_offset(old, new):
+    if old.get("orient") != new.get("orient"):
         return None
     a, b = old["bbox"], new["bbox"]
     dx, dy = b[0] - a[0], b[1] - a[1]
-    if b != [a[0] + dx, a[1] + dy, a[2] + dx, a[3] + dy]:
+    if b[2:] != [a[2] + dx, a[3] + dy]:
+        return None
+    return [dx, dy]
+
+
+def translated_pins(pins, dx, dy):
+    translated = {}
+    for name, pin in pins.items():
+        position = pin.get("position") if isinstance(pin, dict) else None
+        if isinstance(position, list) and len(position) == 2:
+            translated[name] = {**pin, "position": [position[0] + dx, position[1] + dy]}
+    return translated
+
+
+def translation(old, new):
+    if not old or old["kind"] not in {"instance", "macro"}:
+        return None
+    offset = translation_offset(old, new)
+    if offset is None:
         return None
     if {k: v for k, v in old.items() if k not in {"bbox", "pins"}} != {
         k: v for k, v in new.items() if k not in {"bbox", "pins"}
@@ -29,14 +47,9 @@ def translation(old, new):
     old_pins, new_pins = old.get("pins", {}), new.get("pins", {})
     if old_pins.keys() != new_pins.keys():
         return None
-    for name, pin in old_pins.items():
-        position = pin.get("position")
-        if not position or new_pins[name] != {
-            **pin,
-            "position": [position[0] + dx, position[1] + dy],
-        }:
-            return None
-    return [dx, dy]
+    if translated_pins(old_pins, *offset) != new_pins:
+        return None
+    return offset
 
 
 def write_frame(directory, relative, payload):

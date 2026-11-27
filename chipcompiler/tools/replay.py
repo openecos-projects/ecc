@@ -151,10 +151,14 @@ def read_settings(workspace) -> bool:
     return data.get("enabled", False)
 
 
+def clear_capture_environment() -> dict[str, str]:
+    return {key: os.environ.pop(key) for key in tuple(os.environ) if key.startswith("ECC_REPLAY_")}
+
+
 @contextmanager
 def capture_step(workspace, step, *, attempt_id: str | None = None):
     """Freeze opt-in per execution and clear inherited capture state for every tool."""
-    previous = {key: os.environ.pop(key, None) for key in ENV_KEYS}
+    previous = clear_capture_environment()
     root = replay_root(step)
     outcome = {"ok": False}
     started = time.monotonic_ns()
@@ -197,8 +201,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
                 log_capture = LogCapture.start(workspace, step, capture.parent, started)
         except Exception as error:
             logger.warning("Replay setup failed for %s: %s", step.name, error)
-            for key in ENV_KEYS:
-                os.environ.pop(key, None)
+            clear_capture_environment()
             enabled = False
             if root is not None and attempt is not None:
                 try:
@@ -224,11 +227,8 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
             except (OSError, ValueError) as error:
                 logger.warning("Replay log finalization failed: %s", error)
                 log_result = {"log_unavailable": str(error)}
-        for key in ENV_KEYS:
-            os.environ.pop(key, None)
-            previous_value = previous[key]
-            if previous_value is not None:
-                os.environ[key] = previous_value
+        clear_capture_environment()
+        os.environ.update(previous)
         if (
             enabled
             and root is not None

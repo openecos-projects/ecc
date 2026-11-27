@@ -23,7 +23,7 @@ POLL_SECONDS = 0.1
 def rewriting_log(path):
     """Synchronize an intentional truncate with this worker's log reader."""
     capture = active_log.get()
-    if capture is None or Path(path).absolute() != capture.source:
+    if capture is None or (Path(path).parent.resolve() / Path(path).name) != capture.source:
         yield
         return
     with capture.lock:
@@ -69,7 +69,7 @@ class LogCapture:
                 source = Path(workspace.directory) / source
             # Validate even when the log has not been created yet.
             source = within(Path(workspace.directory), source.parent) / source.name
-            if source.exists():
+            if source.is_symlink() or source.exists():
                 within(Path(workspace.directory), source)
             capture = cls(source, directory, started_ns)
             capture.thread.start()

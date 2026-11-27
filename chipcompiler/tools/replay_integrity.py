@@ -15,5 +15,5 @@ def inventory(directory: Path):
         path.relative_to(directory).as_posix(): fingerprint(path)
         for folder in ("subflows", "logs")
         for path in sorted((directory / folder).rglob("*"))
-        if path.is_file()
+        if path.is_file() and not path.is_symlink()
     }

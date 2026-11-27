@@ -33,7 +33,7 @@ def step_at(root):
     manifest.parent.mkdir(parents=True)
     manifest.write_text("schema_version=1\ndbu_per_micron=1000\n")
     return SimpleNamespace(
-        name="powerAnalysis",
+        name="power_analysis",
         directory=str(root),
         output=SimpleNamespace(geometry_manifest=str(manifest)),
     )
@@ -57,11 +57,11 @@ def test_display_failure_does_not_fail_step_with_replay_off(tmp_path, monkeypatc
     workspace.parameters.data["replay"] = {"enabled": False}
     manifest = Path(step_at(tmp_path).output.geometry_manifest)
     step = EccStep(
-        name="powerAnalysis", directory=tmp_path, output=EccOutput(geometry_manifest=manifest)
+        name="power_analysis", directory=tmp_path, output=EccOutput(geometry_manifest=manifest)
     )
     monkeypatch.setattr(eda, "_run_step", lambda *_: True)
 
-    def fail(*_):
+    def fail(*_, **_kwargs):
         raise error("display write failed")
 
     monkeypatch.setattr(geometry_display, failure, fail)
@@ -82,7 +82,7 @@ def test_publication_is_immutable_and_replay_fingerprints_assets(tmp_path):
     assert published(step) == [] and first.read_bytes() == original
     asset(source, key="power:leakage")
     publish(step, 0)
-    assert published(step)[0] != first and first.read_bytes() == original
+    assert published(step)[0] != first and not first.exists()
 
 
 def test_stale_files_and_duplicate_copies_are_not_published(tmp_path):
@@ -163,7 +163,7 @@ def test_replay_index_reuses_geometry_without_opening_large_text_report(tmp_path
     from chipcompiler.tools.replay_analysis import collect_analysis
 
     step = step_at(tmp_path)
-    step.name = "powerAnalysis"
+    step.name = "power_analysis"
     asset(tmp_path / "data/power.gdisplay")
     publish(step, 0)
     text_report = tmp_path / "data/pw/power_reporter/instance_power.tsv"
@@ -220,3 +220,84 @@ def test_helper_rcx_assets_are_not_published_or_replayed_as_filler_results(tmp_p
     # An already-bound auxiliary dataset must not leak into a new Replay index.
     step.name = "filler"
     assert collect_analysis(step, tmp_path / "attempt-existing", 0) == {}
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_failed_check_publishes_only_current_bound_geometry(tmp_path, monkeypatch, fresh):
+    from chipcompiler.tools import eda
+    from chipcompiler.tools.replay_diagnostics import require_evidence
+    from chipcompiler.tools.replay_results import collect_results
+
+    workspace = Workspace(directory=tmp_path)
+    manifest = Path(step_at(tmp_path).output.geometry_manifest)
+    step = EccStep(
+        name="power_analysis", directory=tmp_path, output=EccOutput(geometry_manifest=manifest)
+    )
+
+    def fail(*_):
+        asset(tmp_path / "data/current.gdisplay")
+        if fresh:
+            manifest.touch()
+        else:
+            os.utime(manifest, ns=(1, 1))
+        return False
+
+    monkeypatch.setattr(eda, "_run_step", fail)
+    assert eda.run_step(workspace, step) is False
+    attempt = tmp_path / "attempt"
+    results = collect_results(step, attempt, 2, tmp_path)
+    if fresh:
+        require_evidence(step.name, attempt, results)
+        assert results["diagnostic_only"] and published(step)
+        results.pop("shared_geometry")
+        with pytest.raises(ValueError, match="diagnostic"):
+            require_evidence(step.name, attempt, results)
+    else:
+        assert not published(step)
+        assert results["analysis_view_count"] == 0
+
+
+def test_display_index_handles_invalid_asset_whitespace_and_stale_manifest(tmp_path):
+    from chipcompiler.tools.replay_analysis import collect_analysis
+
+    step = step_at(tmp_path)
+    manifest = Path(step.output.geometry_manifest)
+    asset(manifest.parent / "good.gdisplay")
+    manifest.write_text("display.bad=missing\ndisplay.good= good.gdisplay  \n")
+    stamp = manifest.stat().st_mtime_ns
+    assert collect_analysis(step, tmp_path / "attempt", stamp)["analysis_view_count"] == 1
+    assert collect_analysis(step, tmp_path / "attempt", stamp + 1)["analysis_view_count"] == 0
+    asset(tmp_path / "data/current.gdisplay")
+    with pytest.raises(ValueError, match="Missing dbu_per_micron in geometry manifest"):
+        publish(step, 0)
+
+
+def test_emir_legacy_sha_matches_manifest_after_feature_display_publication(tmp_path, monkeypatch):
+    import hashlib
+
+    from chipcompiler.tools import eda
+    from chipcompiler.tools.ecc.emir_artifacts import publish_ir_snapshot
+
+    workspace = Workspace(directory=tmp_path)
+    manifest = Path(step_at(tmp_path).output.geometry_manifest)
+    step = EccStep(name="emir", directory=tmp_path, output=EccOutput(geometry_manifest=manifest))
+    data = tmp_path / "data/emir"
+    step.data.steps = {"emir": data}
+
+    def analyze(*_):
+        report = data / "emir_reporter/ir_drop.json"
+        report.parent.mkdir(parents=True)
+        report.write_text(
+            json.dumps(
+                dict(schema="ecos.emir.ir.v1", coordinate_unit="dbu", dbu_per_micron=1000, views=[])
+            )
+        )
+        publish_ir_snapshot(data, manifest)
+        asset(tmp_path / "feature/result.gdisplay", kind="em")
+        return True
+
+    monkeypatch.setattr(eda, "_run_step", analyze)
+    assert eda.run_step(workspace, step)
+    assert published(step)
+    legacy = json.loads((manifest.parent / "ir/ir_drop.json").read_text())
+    assert legacy["geometry_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()

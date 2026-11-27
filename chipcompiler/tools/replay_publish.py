@@ -36,52 +36,66 @@ def publish(
     directory = root / "attempts" / attempt
     if (directory / "capture" / "error.json").exists():
         raise ValueError("native Replay capture failed; see tool log")
-    from chipcompiler.tools.replay_delta import translations, write_frame
+    from chipcompiler.tools.replay_delta import (
+        translated_pins,
+        translation_offset,
+        translations,
+        write_frame,
+    )
     from chipcompiler.tools.replay_logic import collect_logical
 
     collect_logical(directory)
     samples = []
     for path in (directory / "capture").glob("*.json"):
         sample = json.loads(path.read_text())
-        samples.append((sample["elapsed_ns"], sample["sequence"], path, sample["state_domain"]))
-    samples.sort(key=lambda entry: (entry[0], entry[1], entry[2].name))
-    capture_dir = directory / "capture"
-    if not samples and step_kind in REPORT_ONLY:
-        timing_path = capture_dir / "subflows.jsonl"
-        events = (
-            [json.loads(line) for line in timing_path.read_text().splitlines()]
-            if timing_path.exists()
-            else []
+        samples.append(
+            (max(0, sample["elapsed_ns"]), sample["sequence"], path, sample["state_domain"])
         )
-        if not events:
-            events = [{"name": "analysis", "state": "Success", "elapsed_ns": duration_ns}]
-        for sequence, event in enumerate(events):
-            final = sequence == len(events) - 1
+    latest = max((entry[0] for entry in samples), default=0)
+    tiers = {"native-input.json": 0, "native-final.json": 2, "native-analysis-final.json": 2}
+    samples = [
+        (latest if tiers.get(path.name) == 2 else elapsed, seq, path, domain)
+        for elapsed, seq, path, domain in samples
+    ]
+    samples.sort(key=lambda entry: (entry[0], tiers.get(entry[2].name, 1), entry[1], entry[2].name))
+    capture_dir = directory / "capture"
+    timing_path = capture_dir / "subflows.jsonl"
+    events = (
+        [json.loads(line) for line in timing_path.read_text().splitlines() if line.strip()]
+        if timing_path.exists()
+        else []
+    )
+    if not samples and step_kind in REPORT_ONLY:
+        progress = events or [{"name": "analysis", "state": "Success", "elapsed_ns": duration_ns}]
+        elapsed_ns = 0
+        for sequence, event in enumerate(progress):
+            elapsed_ns = max(elapsed_ns, event["elapsed_ns"])
+            final = sequence == len(progress) - 1
             path = capture_dir / f"report-{sequence:06d}.json"
             state_domain = "analysis_complete" if final else "analysis_state"
             atomic_json(
                 path,
                 {
                     "sequence": sequence,
-                    "elapsed_ns": event["elapsed_ns"],
+                    "elapsed_ns": elapsed_ns,
                     "phase": "analysis_complete" if final else "analysis_progress",
                     "subflow": event["name"],
                     "state_domain": state_domain,
                     "objects": {},
                 },
             )
-            samples.append((event["elapsed_ns"], sequence, path, state_domain))
+            samples.append((elapsed_ns, sequence, path, state_domain))
     inputs = [sample for sample in samples if sample[3] == "native_input"]
     if (
         inputs
         and step_kind in UNCHANGED_LAYOUT
         and samples[-1][3] not in {"native_committed", "analysis_complete"}
     ):
-        elapsed_ns, sequence, source, _ = inputs[0]
+        _, sequence, source, _ = inputs[0]
         sample = json.loads(source.read_text())
         sample.update(
             sequence=sequence + 1,
-            elapsed_ns=max(elapsed_ns, duration_ns),
+            elapsed_ns=max(latest, duration_ns),
             phase="analysis_complete",
             subflow="analysis",
             state_domain="analysis_complete"
@@ -90,7 +104,7 @@ def publish(
         )
         path = capture_dir / "native-analysis-final.json"
         atomic_json(path, sample)
-        samples.append((sample["elapsed_ns"], sequence + 1, path, "native_committed"))
+        samples.append((sample["elapsed_ns"], sequence + 1, path, sample["state_domain"]))
     if not samples or samples[-1][3] not in {"native_committed", "analysis_complete"}:
         raise ValueError("tool did not provide a committed final Replay sample")
     objects, touched, frames, subflows = {}, set(), [], []
@@ -100,7 +114,7 @@ def publish(
 
     identities = Identities()
     checkpoint_bytes, chain_bytes, chain_frames = 0, 0, 0
-    for sequence, (_, _, path, _) in enumerate(samples):
+    for sequence, (elapsed_ns, _, path, _) in enumerate(samples):
         sample = json.loads(path.read_text())
         incoming = sample["objects"]
         if not isinstance(incoming, dict):
@@ -146,15 +160,10 @@ def publish(
                 if key in objects and key in current:
                     current[key] = {**objects[key], **current[key]}
                     if "pins" in objects[key] and "pins" not in incoming[key]:
-                        dx = current[key]["bbox"][0] - objects[key]["bbox"][0]
-                        dy = current[key]["bbox"][1] - objects[key]["bbox"][1]
-                        current[key]["pins"] = {
-                            name: {
-                                **pin,
-                                "position": [pin["position"][0] + dx, pin["position"][1] + dy],
-                            }
-                            for name, pin in objects[key]["pins"].items()
-                        }
+                        offset = translation_offset(objects[key], current[key])
+                        pins = current[key].pop("pins")
+                        if offset is not None:
+                            current[key]["pins"] = translated_pins(pins, *offset)
         for obj in current.values():
             bbox = obj["bbox"]
             if len(bbox) != 4 or any(type(v) is not int for v in bbox):
@@ -254,7 +263,7 @@ def publish(
                 "source_sequence": sample["sequence"],
                 "producer": sample.get("producer", tool),
                 "scope": sample.get("scope", "full"),
-                "elapsed_ns": sample["elapsed_ns"],
+                "elapsed_ns": elapsed_ns,
                 "phase": sample["phase"],
                 "subflow": subflow,
                 "state_domain": sample["state_domain"],
@@ -267,39 +276,37 @@ def publish(
             }
         )
         objects = current
-    timing_path = directory / "capture/subflows.jsonl"
     timings = []
     previous_end = 0
-    if timing_path.exists():
-        events = [json.loads(line) for line in timing_path.read_text().splitlines()]
-        stage_starts = {}
-        for event in events:
-            if event["state"] == "Ongoing":
-                stage_starts.setdefault(event["name"], event["elapsed_ns"])
-                continue
-            end = event["elapsed_ns"]
-            # run_fp returns once for four native stages; the Python ledger
-            # acknowledges them together. Use each native stage's last sample.
-            if step_kind == StepEnum.POST_FLOORPLAN and event["name"] in {
-                "create tracks",
-                "place io pins",
-                "tap cell",
-                "PDN",
-            }:
-                end = max(
-                    (f["elapsed_ns"] for f in frames if f["subflow"] == event["name"]),
-                    default=end,
-                )
-            start = stage_starts.pop(event["name"], previous_end)
-            timings.append(
-                {
-                    "name": event["name"],
-                    "state": event["state"],
-                    "start_ns": start,
-                    "end_ns": end,
-                }
-            )
-            previous_end = end
+    stage_starts = {}
+    for event in events:
+        if event["state"] == "Ongoing":
+            stage_starts.setdefault(event["name"], event["elapsed_ns"])
+            continue
+        start = stage_starts.pop(event["name"], previous_end)
+        end = event["elapsed_ns"]
+        # run_fp returns once for four native stages; the Python ledger
+        # acknowledges them together. Use each native stage's last sample.
+        if step_kind == StepEnum.POST_FLOORPLAN and event["name"] in {
+            "create tracks",
+            "place io pins",
+            "tap cell",
+            "PDN",
+        }:
+            stage_frames = [f["elapsed_ns"] for f in frames if f["subflow"] == event["name"]]
+            start = max(previous_end, min(stage_frames, default=previous_end))
+            end = max(stage_frames, default=previous_end)
+        start = max(0, start)
+        end = max(start, end)
+        timings.append(
+            {
+                "name": event["name"],
+                "state": event["state"],
+                "start_ns": start,
+                "end_ns": end,
+            }
+        )
+        previous_end = end
     manifest = {
         "schema": "ecos.replay.v2",
         "attempt_id": attempt,
@@ -330,7 +337,7 @@ def publish(
         "status": "sealed" if defer_completion else "complete",
         "duration_ns": max(
             duration_ns,
-            frames[-1]["elapsed_ns"],
+            *(frame["elapsed_ns"] for frame in frames),
             *(timing["end_ns"] for timing in timings),
         ),
         "frames": frames,
