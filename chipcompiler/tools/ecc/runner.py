@@ -81,7 +81,6 @@ _GEOMETRY_SNAPSHOT_STEPS = frozenset(
         StepEnum.ANTENNA_CHECK.value,
         StepEnum.POWER_ANALYSIS.value,
         StepEnum.EMIR.value,
-        StepEnum.HARDEN.value,
     }
 )
 
@@ -1192,10 +1191,15 @@ def run_harden(
     if sta_config is None:
         workspace.logger.error("Harden STA configuration is not configured")
         return False
+    from chipcompiler.tools.ecc.harden_layout import save_harden_layout
+    from chipcompiler.tools.replay import capture_native
+
     export_harden_views(workspace, step, ecc_module, items, sta_config)
     if not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
+    capture_native(ecc_module, final=True, subflow=EccSubFlowEnum.run_harden.value)
+    save_harden_layout(workspace, step, ecc_module)
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True
 
