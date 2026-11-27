@@ -2,12 +2,15 @@
 
 import filecmp
 import json
+import re
 import shutil
 import struct
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 from chipcompiler.tools.replay_storage import within
+from chipcompiler.utility.workspace_lock import workspace_lock
 
 HEADER = struct.Struct("<8sIIIIQQ")
 MAX_METADATA = 1024 * 1024
@@ -102,11 +105,13 @@ def begin(step) -> int:
         marker.unlink(missing_ok=True)
 
 
-def publish(step, started_ns: int) -> None:
+def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> bool:
     """Bind fresh native assets after the tool succeeds and before Replay finalizes."""
     manifest = _manifest(step)
     if manifest is None or not manifest.is_file():
-        return
+        return False
+    if require_fresh_manifest and manifest.stat().st_mtime_ns < started_ns:
+        return False
     root = Path(step.directory).resolve()
     candidates = []
     # Native reporters own data/feature; published geometry is deliberately excluded.
@@ -117,7 +122,8 @@ def publish(step, started_ns: int) -> None:
     sources = []
     keys = {}
     fields = {}
-    for line in manifest.read_text().splitlines():
+    before = manifest.read_bytes()
+    for line in before.decode().splitlines():
         if "=" not in line:
             continue
         key, value = (part.strip() for part in line.split("=", 1))
@@ -139,17 +145,26 @@ def publish(step, started_ns: int) -> None:
         if info.get("coordinate_unit", "dbu") != "dbu":
             raise ValueError(f"Unsupported geometry display coordinates: {key}")
         dbu = info.get("dbu_per_micron")
+        if "dbu_per_micron" not in fields:
+            raise ValueError("Missing dbu_per_micron in geometry manifest")
         if dbu is not None and dbu != int(fields["dbu_per_micron"]):
             raise ValueError(f"Geometry display unit mismatch: {key}")
         keys[key] = source
         sources.append(source)
     if not sources:
-        return
+        return False
     # A unique directory avoids overwriting mapped bytes in another open viewer.
+    if (manifest.parent / "display").is_symlink():
+        raise ValueError("Geometry display directory is a symlink")
+    with workspace_lock(manifest.parent / "display"):
+        _publish_files(manifest, sources, before)
+    return True
+
+
+def _publish_files(manifest: Path, sources: list[Path], before: bytes) -> None:
     relative = Path("display") / uuid.uuid4().hex
     destination = manifest.parent / relative
     destination.mkdir(parents=True)
-    before = manifest.read_bytes()
     temporary = manifest.with_name(f".{manifest.name}.{uuid.uuid4().hex}.tmp")
     try:
         entries = []
@@ -171,3 +186,18 @@ def publish(step, started_ns: int) -> None:
         temporary.unlink(missing_ok=True)
         shutil.rmtree(destination)
         raise
+    with suppress(OSError, RuntimeError, ValueError):
+        referenced = {
+            (manifest.parent / line.split("=", 1)[1].strip()).resolve()
+            for line in text.splitlines()
+            if "=" in line
+        }
+        for sibling in destination.parent.iterdir():
+            if (
+                sibling != destination
+                and re.fullmatch(r"[0-9a-f]{32}", sibling.name)
+                and not sibling.is_symlink()
+                and sibling.is_dir()
+                and not any(path.is_relative_to(sibling.resolve()) for path in referenced)
+            ):
+                shutil.rmtree(sibling, ignore_errors=True)

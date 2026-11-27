@@ -34,9 +34,22 @@ def test_parent_freezes_checklist_after_tool_returns_and_never_overwrites_new_at
     assert json.loads((root / "manifest.json").read_text())["status"] == "sealed"
     checklist = {"status": "blocked", "checklist": [{"title": "Check", "blocked": True}]}
     step.checklist.path.write_text(json.dumps(checklist))
+    sealed = root / f"attempts/{attempt}/manifest.json"
+    content = json.loads(sealed.read_text())
+    content["result_metrics"] = [
+        {"id": "equivalence", "value": "proven"},
+        {"id": "count", "value": 1},
+    ]
+    sealed.write_text(json.dumps(content))
+    step.analysis = SimpleNamespace(qor_metrics=tmp_path / "metrics.json")
+    step.analysis.qor_metrics.write_text(json.dumps({"metrics": [{"id": "count", "value": 2}]}))
     finalize(workspace, step, attempt, "Success", checklist_current=True)
     manifest_path = root / f"attempts/{attempt}/manifest.json"
     manifest = json.loads(manifest_path.read_text())
+    assert manifest["result_metrics"] == [
+        {"id": "equivalence", "value": "proven"},
+        {"id": "count", "value": 2},
+    ]
     assert manifest["result_checklist"] == checklist
     step.checklist.path.write_text('{"status":"ready","checklist":[]}')
     assert json.loads(manifest_path.read_text())["result_checklist"] == checklist
@@ -104,6 +117,9 @@ def test_only_explicit_compatible_baseline_is_compared():
     assert compared[0]["comparison"]["delta"] == 1
     assert compared[1] == values[1]
     assert attach_comparisons(values, None) == values
+    for invalid in [float("nan"), float("inf"), float("-inf")]:
+        baseline["metrics"] = [{**old, "value": invalid}]
+        assert attach_comparisons(values, baseline) == values
 
 
 def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_path):

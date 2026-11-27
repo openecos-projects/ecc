@@ -7,6 +7,7 @@ boost_version="1.91.0"
 boost_archive="boost_1_91_0.tar.bz2"
 boost_sha256="de5e6b0e4913395c6bdfa90537febd9028ea4c0735d2cdb0cd9b45d5f51264f5"
 boost_build_dir="$(mktemp -d)"
+trap 'rm -rf "$boost_build_dir"' EXIT
 
 cd "$boost_build_dir"
 curl --fail --location --retry 3 --output "$boost_archive" \

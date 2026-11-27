@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from chipcompiler.data import StateEnum, Workspace, YosysStep
+from chipcompiler.tools.replay_events import suspend_capture
 from chipcompiler.tools.replay_log import open_step_log
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.metrics import build_step_metrics
@@ -121,11 +122,8 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         if os.path.exists(step.output.verilog or "") and golden_exists:
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
 
-            _run_ecc_synthesis_sta(
-                workspace=workspace,
-                step=step,
-                ecc_module=ecc_module,
-            )
+            with suspend_capture():
+                _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
 
             build_step_metrics(workspace=workspace, step=step)
 

@@ -13,13 +13,16 @@ def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> 
     root = Path(geometry_manifest).parent / "ir"
     for name in ("ir_drop.json", ".ir_drop.json.tmp"):
         (root / name).unlink(missing_ok=True)
-    (Path(data_dir) / EMIR_REPORTER_DIRECTORY / "ir_drop.json").unlink(missing_ok=True)
+    reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
+    for pattern in ("ir_drop.json", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
+        for path in reporter.glob(pattern):
+            path.unlink(missing_ok=True)
 
 
 def publish_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> None:
     """Bind native structured IR samples to the just-saved geometry snapshot."""
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    if any(reporter.glob("ir-*-nodes.gdisplay")):
+    if any(reporter.glob("*.gdisplay")):
         return  # Native binary assets are bound by the shared geometry publisher.
     source = reporter / "ir_drop.json"
     if not source.is_file():
@@ -43,6 +46,13 @@ def publish_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> 
     temporary.replace(target)
 
 
+def refresh_ir_snapshot(step) -> None:
+    """Rebind legacy IR when another reporter updated the shared geometry manifest."""
+    manifest = step.output.geometry_manifest
+    if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
+        publish_ir_snapshot(step.data.steps["emir"], manifest)
+
+
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     """Copy iEMIR's native reports into the step report directory."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
@@ -55,6 +65,8 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
 
     report_root = Path(report_dir)
     for source_path in report_paths:
+        if source_path.suffix in {".gdisplay", ".tmp"}:
+            continue
         target_path = report_root / source_path.relative_to(reporter_dir)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = target_path.with_name(f".{target_path.name}.tmp")

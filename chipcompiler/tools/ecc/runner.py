@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+from functools import partial
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -1208,15 +1209,16 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     """
     run sta
     """
-    result = False
+    module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if module is None:
+        return False
+    from .sta_parallel import run_timing_corner
 
+    return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
+
+
+def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is None:
-        return result
-
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
     signoff_items = collect_sta_signoff_items(workspace, step)
@@ -1305,15 +1307,13 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         )
         assert sdc_path is not None  # The source constraint was validated above.
 
-        from chipcompiler.tools.replay_events import analysis_event
-
         replay_context = {
             "corner": corner,
             "rc_corner": rcx_corner_name,
             "temperature_c": temperature,
         }
-        analysis_event("corner_started", "run sta", replay_context)
-        ecc_module.run_timing(
+        execute_corner(
+            replay_context,
             config=sta_config,
             work_dir=(step.data.steps or {}).get(StepEnum.STA.value, ""),
             report_dir=report_dir,
@@ -1326,7 +1326,6 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
-        analysis_event("corner_completed", "run sta", replay_context)
 
         workspace.logger.info(
             "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",

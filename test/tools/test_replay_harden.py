@@ -7,11 +7,12 @@ from chipcompiler.tools.replay_events import export_phase
 from chipcompiler.tools.replay_harden import lef_views, liberty_views
 
 
-def test_abstract_uses_compressed_def_units_and_ecc_absolute_rectangles(tmp_path):
-    design = tmp_path / "design.def.gz"
-    design.write_bytes(
-        gzip.compress(b"UNITS DISTANCE MICRONS 2000 ;\nDIEAREA ( 1000 4000 ) ( 21000 44000 ) ;")
-    )
+@pytest.mark.parametrize("compressed", [True, False])
+def test_abstract_uses_compressed_def_units_and_ecc_absolute_rectangles(tmp_path, compressed):
+    design = tmp_path / ("design.def.gz" if compressed else "design.def")
+    header = b"UNITS DISTANCE MICRONS 2000 ;\nDIEAREA ( 1000 4000 ) ( 21000 44000 ) ;\n"
+    # Reading the entire concatenated gzip would reach the invalid trailing member.
+    design.write_bytes(gzip.compress(header + b" " * 65536) + b"bad" if compressed else header)
     lef = tmp_path / "design.lef"
     lef.write_text("""MACRO design
 ORIGIN 0.0 0.0 ;
@@ -23,12 +24,12 @@ RECT 0.5 2 0.6 2.1 ;
 END
 END A
 OBS
-LAYER M1 ;
 RECT 1 3 2 4 ;
 END
 END design
 """)
     views = lef_views(lef, design)
+    assert views[-1]["items"][0]["details"]["layer"] == ""
     assert [view["items"][0]["bboxes"] for view in views] == [
         [[1000, 4000, 21000, 44000]],
         [[1000, 4000, 1200, 4200]],
@@ -42,7 +43,8 @@ def test_liberty_nested_tables_preserve_port_and_arc_context(tmp_path):
 cell(design) { pin(A) { direction : input; capacitance : 0.02; }
 pin(Z) { direction : output; timing() { related_pin : "A";
 timing_sense : positive_unate; timing_type : combinational;
-cell_rise(table) { index_1("1, 2"); values("0.1, 0.2"); } } } } }""")
+cell_rise(table) { index_1("1, 2"); values("0.1, 0.2"); } }
+internal_power() { related_pin : "B"; } } } }""")
     view = liberty_views(lib)[0]
     assert view["items"] == [
         {

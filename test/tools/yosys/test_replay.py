@@ -34,6 +34,7 @@ def test_logical_capture_preserves_order_and_mapped_netlist(tmp_path, capture_er
             f"yosys read_verilog {{{source}}}\n"
             "yosys synth -top top -run :fine\n"
             + (f"set ::env(ECC_REPLAY_CAPTURE_DIR) {{{capture}}}\n" if enabled else "")
+            + "set replay_start_us [expr {[clock microseconds] + 60000000}]\n"
             + "replay_logical generic_synthesis\n"
             # A sorted design can still be logically equivalent while changing
             # later technology mapping. Assert iteration order before ABC too.
@@ -61,7 +62,10 @@ def test_logical_capture_preserves_order_and_mapped_netlist(tmp_path, capture_er
             else:
                 snapshot = json.loads((capture / "logical" / "000000.json").read_text())
                 assert snapshot["modules"]["top"]["cells"]
-                assert (capture / "logical" / "000000.event").is_file()
+                assert (
+                    json.loads((capture / "logical" / "000000.event").read_text())["elapsed_ns"]
+                    == 0
+                )
         else:
             assert not capture.exists()
     assert outputs[0] == outputs[1]

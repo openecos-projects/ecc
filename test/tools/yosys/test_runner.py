@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -88,7 +89,8 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner,
         "_run_ecc_synthesis_sta",
-        lambda **kwargs: sta_calls.append(kwargs) or True,
+        lambda **kwargs: sta_calls.append((kwargs, os.environ.get("ECC_REPLAY_CAPTURE_DIR")))
+        or True,
     )
 
     result = runner.run_step(workspace=workspace, step=step)
@@ -103,7 +105,7 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     assert run_calls[0]["cwd"] == str(step.script.dir)
     assert run_calls[0]["env"] == runtime_env
     assert int(run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]) > 0
-    assert sta_calls == [{"workspace": workspace, "step": step, "ecc_module": None}]
+    assert sta_calls == [({"workspace": workspace, "step": step, "ecc_module": None}, None)]
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
 

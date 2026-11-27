@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from chipcompiler.data import StepMetrics, ToolName, Workspace, WorkspaceStep, log_workspace_step
-from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
 
 logger = logging.getLogger(__name__)
@@ -132,6 +132,7 @@ def run_step(
 ) -> bool:
     from . import geometry_display
     from .replay import capture_step
+    from .replay_diagnostics import CHECKS
 
     try:
         display_started_ns = geometry_display.begin(step)
@@ -144,9 +145,17 @@ def run_step(
             from .lec_layout import save_checked_layout
 
             save_checked_layout(workspace, step, ecc_module)
-        if outcome["ok"] and display_started_ns is not None:
+        if display_started_ns is not None and (
+            outcome["ok"] or (inserted_step_kind(step.name) or step.name) in CHECKS
+        ):
             try:
-                geometry_display.publish(step, display_started_ns)
+                published = geometry_display.publish(
+                    step, display_started_ns, require_fresh_manifest=not outcome["ok"]
+                )
+                if published and step.name == StepEnum.EMIR:
+                    from .ecc.emir_artifacts import refresh_ir_snapshot
+
+                    refresh_ir_snapshot(step)
             except Exception:
                 logger.warning("Cannot publish display data for %s", step.name, exc_info=True)
         return outcome["ok"]

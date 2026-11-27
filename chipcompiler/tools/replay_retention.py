@@ -20,6 +20,8 @@ def prune_completed(root):
             if current.get("status") not in {"complete", "diagnostic_only"}:
                 return
             attempts = root / "attempts"
+            if attempts.is_symlink() or not attempts.is_dir():
+                return
             completed = []
             for path in attempts.iterdir():
                 if (
@@ -29,17 +31,20 @@ def prune_completed(root):
                 ):
                     continue
                 manifest = path / "manifest.json"
-                if manifest.is_symlink() or not manifest.is_file():
+                try:
+                    if manifest.is_symlink() or not manifest.is_file():
+                        continue
+                    data = json.loads(manifest.read_text())
+                    if not isinstance(data, dict):
+                        continue
+                    if (
+                        data.get("attempt_id") == path.name
+                        and data.get("status") in {"complete", "diagnostic_only"}
+                        and path.name != current.get("attempt_id")
+                    ):
+                        completed.append((manifest.stat().st_mtime_ns, path))
+                except (OSError, ValueError):
                     continue
-                data = json.loads(manifest.read_text())
-                if not isinstance(data, dict):
-                    continue
-                if (
-                    data.get("attempt_id") == path.name
-                    and data.get("status") in {"complete", "diagnostic_only"}
-                    and path.name != current.get("attempt_id")
-                ):
-                    completed.append((manifest.stat().st_mtime_ns, path))
             completed.sort(key=lambda item: item[0], reverse=True)
             garbage = root / ".retired"
             if garbage.is_symlink():

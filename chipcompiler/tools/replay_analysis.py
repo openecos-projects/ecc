@@ -172,20 +172,32 @@ def inventory(path):
     return [_view(path.stem, "report", [], summary=document)]
 
 
-def collect_analysis(step, directory: Path, started_unix_ns: int) -> dict:
+def collect_analysis(
+    step, directory: Path, started_unix_ns: int, *, use_display: bool = True
+) -> dict:
     step_kind = inserted_step_kind(step.name) or step.name
     from chipcompiler.tools.geometry_display import belongs_to_step, metadata
 
     manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
-    if manifest and Path(manifest).is_file():
+    if (
+        use_display
+        and manifest
+        and Path(manifest).is_file()
+        and Path(manifest).stat().st_mtime_ns >= started_unix_ns
+    ):
         manifest = Path(manifest)
         native_views = 0
         for line in manifest.read_text().splitlines():
             if not line.startswith("display."):
                 continue
-            asset = within(manifest.parent, manifest.parent / line.split("=", 1)[1])
-            info = metadata(asset)
-            kind = info["kind"]
+            try:
+                _, value = line.split("=", 1)
+                asset = within(manifest.parent, manifest.parent / value.strip())
+                info = metadata(asset)
+                kind = info["kind"]
+            except (OSError, ValueError, KeyError) as error:
+                logger.warning("Invalid Replay display asset %s: %s", line, error)
+                continue
             if not belongs_to_step(step.name, kind):
                 continue
             if kind in {"power", "timing", "lvs", "antenna", "em", "rcx"} or (
@@ -211,6 +223,11 @@ def collect_analysis(step, directory: Path, started_unix_ns: int) -> dict:
                 },
             )
             return {"analysis": relative, "analysis_view_count": native_views}
+    root = Path(step.directory).resolve() if getattr(step, "directory", None) else None
+    emir_pattern = "data/emir/emir_reporter/ir_drop.json"
+    if step_kind == StepEnum.EMIR and (directory / "capture/analysis/emir.json").is_file():
+        root = (directory / "capture/analysis").resolve()
+        emir_pattern = "emir.json"
     patterns = {
         StepEnum.DRC: [("data/drc/violation_map.json", lambda p: violations(p, "drc"))],
         StepEnum.LVS: [("data/lvs/lvs_reporter/ilvs.json", lambda p: violations(p, "lvs"))],
@@ -227,11 +244,10 @@ def collect_analysis(step, directory: Path, started_unix_ns: int) -> dict:
             ("output/*.lef", lambda p: lef_views(p, Path(step.input.def_))),
             ("output/*.lib", liberty_views),
         ],
-        StepEnum.EMIR: [("emir.json", lambda p: json.loads(p.read_text())["views"])],
+        StepEnum.EMIR: [(emir_pattern, lambda p: json.loads(p.read_text())["views"])],
     }
-    if step_kind not in patterns:
+    if step_kind not in patterns or root is None:
         return {}
-    root = directory / "capture/analysis" if step_kind == StepEnum.EMIR else Path(step.directory)
     relative = "subflows/analysis/overlays"
     destination = directory / relative
     views, unavailable = [], []

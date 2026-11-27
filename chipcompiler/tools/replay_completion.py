@@ -80,7 +80,9 @@ def finalize(
         )
         metrics = current_metrics(step, freshness_ns)
         if metrics:
-            manifest["result_metrics"] = metrics
+            merged = {m["id"]: m for m in manifest.get("result_metrics", [])}
+            merged.update((m["id"], m) for m in metrics)
+            manifest["result_metrics"] = list(merged.values())
         from chipcompiler.tools.replay_metrics import attach_comparisons
 
         baseline_path = directory / "baseline.json"

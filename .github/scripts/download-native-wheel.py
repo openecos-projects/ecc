@@ -30,7 +30,7 @@ def wait_for_wheel(repo, commit, artifact, timeout=2700):
                 for item in artifacts["artifacts"]
             ):
                 return run["id"]
-        if not any(run["status"] != "completed" for run in runs):
+        if runs and not any(run["status"] != "completed" for run in runs):
             raise RuntimeError(
                 f"No successful CI with usable {artifact} for {repo} at {commit}; "
                 "build and validate this pinned submodule commit first."

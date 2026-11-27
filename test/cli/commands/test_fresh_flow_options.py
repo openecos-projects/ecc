@@ -94,6 +94,10 @@ def test_workspace_cli_execution_persists_only_in_ledger(
         == 0
     )
     before_retry = flow_path.read_bytes()
+    assert cli_main.run([*command, flag, "--expected-revision", "1"]) == 21
+    conflict = capsys.readouterr()
+    assert "actualWorkspaceRevision=2" in conflict.out + conflict.err
+    assert "expectedWorkspaceRevision=1" in conflict.out + conflict.err
     assert (
         cli_main.run(
             [*command, opposite, "--expected-revision", "1", "--command-id", "execution-1"]

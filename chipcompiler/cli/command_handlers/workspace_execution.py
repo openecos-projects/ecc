@@ -5,7 +5,7 @@ from pathlib import Path
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.data.workspace.execution import declared_step_subprocess
-from chipcompiler.engine.snapshot.store import EngineeringSnapshotError, read_engineering_snapshot
+from chipcompiler.engine.snapshot.store import EngineeringSnapshotError, open_workspace_snapshot
 from chipcompiler.engine.step.process import execution_mode
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
@@ -32,17 +32,16 @@ def workspace_execution(args, ctx: CommandContext) -> CommandResult:
             )
         stored = declared_step_subprocess(workspace.flow.data)
         effective, source = execution_mode(workspace)
-        snapshot = read_engineering_snapshot(workspace)
+        snapshot = open_workspace_snapshot(workspace)
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)
-    except (WorkspaceLifecycleError, EngineeringSnapshotError, ValueError, OSError) as exc:
-        code = (
-            exc.code if isinstance(exc, WorkspaceLifecycleError) else "workspace_execution_failed"
-        )
+    except WorkspaceLifecycleError as exc:
         return CommandResult.err(
-            [error_record(code, reason=str(exc))],
-            exit_code=21 if code == "revision_conflict" else 1,
+            [error_record(exc.code, reason=str(exc), **exc.details)],
+            exit_code=21 if exc.code == "revision_conflict" else 1,
         )
+    except (EngineeringSnapshotError, ValueError, OSError) as exc:
+        return CommandResult.err([error_record("workspace_execution_failed", reason=str(exc))])
     return CommandResult.ok(
         [
             {

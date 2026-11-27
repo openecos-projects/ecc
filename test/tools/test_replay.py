@@ -85,11 +85,15 @@ def test_default_off_and_disabled_rerun_invalidates_old_attempt(execution, monke
     root = step.output.geometry / "replay"
     atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "old"})
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/inherited")
+    monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "external")
     with capture_step(workspace, step) as outcome:
-        assert "ECC_REPLAY_CAPTURE_DIR" not in os.environ
+        assert not any(key.startswith("ECC_REPLAY_") for key in os.environ)
+        os.environ["ECC_REPLAY_NEW"] = "tool"
         outcome["ok"] = True
     assert json.loads((root / "manifest.json").read_text())["status"] == "stale"
     assert os.environ["ECC_REPLAY_CAPTURE_DIR"] == "/inherited"
+    assert os.environ["ECC_REPLAY_EXTERNAL"] == "external"
+    assert "ECC_REPLAY_NEW" not in os.environ
     assert not (root / "attempts").exists()
 
 
@@ -250,28 +254,42 @@ def test_floorplan_timing_uses_native_stage_end_not_batched_ledger(tmp_path):
     frame["subflow"] = "create tracks"
     atomic_json(raw, frame)
     (capture / "subflows.jsonl").write_text(
-        json.dumps({"name": "create tracks", "state": "Success", "elapsed_ns": 180}) + "\n"
+        json.dumps({"name": "create tracks", "state": "Success", "elapsed_ns": 180})
+        + "\n\n"
+        + json.dumps({"name": "tap cell", "state": "Success", "elapsed_ns": 180})
     )
     publish(tmp_path, "a", "post_floorplan", "ecc", 300)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
     assert manifest["subflow_timing"] == [
-        {"name": "create tracks", "state": "Success", "start_ns": 0, "end_ns": 100}
+        {"name": "create tracks", "state": "Success", "start_ns": 100, "end_ns": 100},
+        {"name": "tap cell", "state": "Success", "start_ns": 100, "end_ns": 100},
     ]
 
 
-def test_subflow_ongoing_and_success_form_one_timed_node(tmp_path):
+@pytest.mark.parametrize(
+    "begin,end,expected", [(20, 80, (20, 80)), (-10, -5, (0, 0)), (200, 150, (200, 200))]
+)
+def test_subflow_ongoing_and_success_form_one_timed_node(tmp_path, begin, end, expected):
     capture = tmp_path / "attempts/a/capture"
     sample(capture, 0, {"inst:a": instance(0)})
     sample(capture, 1, {"inst:a": instance(5)}, final=True)
     (capture / "subflows.jsonl").write_text(
-        '{"name":"run placement","state":"Ongoing","elapsed_ns":20}\n'
-        '{"name":"run placement","state":"Success","elapsed_ns":80}\n'
+        "\n".join(
+            json.dumps(dict(name="run placement", state=state, elapsed_ns=elapsed))
+            for state, elapsed in [("Ongoing", begin), ("Success", end)]
+        )
     )
     publish(tmp_path, "a", "placement", "dreamplace", 100)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
     assert manifest["subflow_timing"] == [
-        {"name": "run placement", "state": "Success", "start_ns": 20, "end_ns": 80}
+        {
+            "name": "run placement",
+            "state": "Success",
+            "start_ns": expected[0],
+            "end_ns": expected[1],
+        }
     ]
+    assert manifest["duration_ns"] == max(100, expected[1])
 
 
 def test_deleted_name_reuse_gets_a_new_lifetime_and_retains_deletion_marker(tmp_path):
@@ -313,3 +331,51 @@ def test_v2_compressed_frame_declares_encoding_and_round_trips(tmp_path):
     assert encoding == "gzip+json"
     assert json.loads(gzip.decompress((tmp_path / path).read_bytes())) == payload
     assert (tmp_path / path).stat().st_size < 20000
+
+
+@pytest.mark.parametrize("final_elapsed", [-1, 100])
+def test_native_final_follows_equal_or_later_events(tmp_path, final_elapsed):
+    capture = tmp_path / "attempts/a/capture"
+    for filename, elapsed, domain in [
+        ("native-final", final_elapsed, "native_committed"),
+        ("event", 100, "analysis_state"),
+        ("native-input", 100, "native_input"),
+    ]:
+        atomic_json(
+            capture / f"{filename}.json",
+            dict(
+                sequence=0,
+                elapsed_ns=elapsed,
+                phase=domain,
+                state_domain=domain,
+                subflow="analysis",
+                objects={},
+            ),
+        )
+    publish(tmp_path, "a", "sta", "ecc", 50)
+    manifest = json.loads((capture.parent / "manifest.json").read_text())
+    assert [(f["state_domain"], f["elapsed_ns"]) for f in manifest["frames"]] == [
+        ("native_input", 100),
+        ("analysis_state", 100),
+        ("native_committed", 100),
+    ]
+    assert manifest["duration_ns"] == 100
+
+
+@pytest.mark.parametrize(
+    "patch,expected",
+    [
+        ({"bbox": [3, 0, 13, 10]}, {"A": {"position": [4, 1]}}),
+        ({"bbox": [3, 0, 14, 10]}, {}),
+        ({"bbox": [3, 0, 13, 10], "orient": "S"}, {}),
+    ],
+)
+def test_sparse_pin_translation_needs_rigid_unrotated_motion(tmp_path, patch, expected):
+    capture = tmp_path / "attempts/a/capture"
+    pins = {"A": {"position": [1, 1]}, "bad": 0, "short": {"position": [1]}}
+    sample(capture, 0, {"i": {**instance(0), "orient": "N", "pins": pins}})
+    sample(capture, 1, {"i": {"kind": "instance", **patch}}, scope="instances", final=True)
+    publish(tmp_path, "a", "placement", "ecc", 1)
+    manifest = json.loads((capture.parent / "manifest.json").read_text())
+    frame = json.loads((capture.parent / manifest["frames"][-1]["path"]).read_text())
+    assert frame["upsert"]["i"].get("pins", {}) == expected

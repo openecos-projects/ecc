@@ -108,7 +108,15 @@ def test_spawn_stdin_failure_terminates_started_process(monkeypatch, tmp_path):
             raise BrokenPipeError("worker closed stdin")
 
     process = SimpleNamespace(pid=4321, stdin=BrokenStdin())
-    monkeypatch.setattr(worker.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "external")
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/external")
+
+    def spawn(*_args, env, **_kwargs):
+        assert not any(k.startswith("ECC_REPLAY_") for k in env)
+        assert env["PATH"] == os.environ["PATH"]
+        return process
+
+    monkeypatch.setattr(worker.subprocess, "Popen", spawn)
     terminated = []
     monkeypatch.setattr(worker, "terminate_process_group", terminated.append)
 
