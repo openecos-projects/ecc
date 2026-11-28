@@ -17,6 +17,7 @@ from chipcompiler.data import (
     SubflowState,
     Workspace,
 )
+from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.tools.lec_result import build_lec_step_space, derive_golden_path, optional_path
@@ -104,7 +105,9 @@ def build_step(
             dir=output_dir,
             image=(
                 output_dir / f"{workspace.design.name}_{step_name}.png"
-                if step_name == SkippableStepEnum.POST_ROUTE_LEC and input_def
+                if step_name == SkippableStepEnum.POST_ROUTE_LEC
+                and input_def
+                and geometry_snapshot_requested(workspace)
                 else None
             ),
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
