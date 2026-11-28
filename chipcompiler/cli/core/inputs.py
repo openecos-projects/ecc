@@ -78,6 +78,7 @@ class RtlImportInput:
     filelist: str | None = None
     verilog: tuple[str, ...] = ()
     force: bool = False
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,6 @@ class RunInput:
     run_id: str = ""
     runtime_id: str = ""
     log_file: str = ""
-    create_draft_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -488,7 +488,6 @@ class WorkspaceCreateInput:
     param_set: tuple[str, ...] = ()
     command_id: str = ""
     no_wait: bool = False
-    draft: str | None = None
     preview: bool = False
 
 

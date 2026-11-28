@@ -53,6 +53,7 @@ def import_rtl(command_input: RtlImportInput, ctx: CommandContext) -> CommandRes
             filelist=command_input.filelist,
             verilog=command_input.verilog,
             force=command_input.force,
+            dry_run=command_input.dry_run,
         )
     except RtlImportError as exc:
         return CommandResult.err([error_record(exc.code, reason=str(exc), path=exc.path)])
@@ -192,16 +193,16 @@ def run(command_input: RunInput, ctx: CommandContext) -> CommandResult:
 def create_workspace(command_input: WorkspaceCreateInput, ctx: CommandContext) -> CommandResult:
     from chipcompiler.cli.project.creation import (
         build_create_run_input,
-        create_draft_or_preview_workspace,
+        preview_workspace_creation,
     )
 
     try:
-        if command_input.draft is None and not command_input.preview:
-            run_input = build_create_run_input(command_input, ctx)
-            if isinstance(run_input, CommandResult):
-                return run_input
-            return _run_project(run_input, ctx, execute_flow=False)
-        return create_draft_or_preview_workspace(command_input, ctx)
+        if command_input.preview:
+            return preview_workspace_creation(command_input, ctx)
+        run_input = build_create_run_input(command_input, ctx)
+        if isinstance(run_input, CommandResult):
+            return run_input
+        return _run_project(run_input, ctx, execute_flow=False)
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)
 

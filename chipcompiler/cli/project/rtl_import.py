@@ -29,6 +29,7 @@ def import_project_rtl(
     filelist: str | None = None,
     verilog: tuple[str, ...] = (),
     force: bool = False,
+    dry_run: bool = False,
 ) -> dict:
     root = Path(project_dir).resolve()
     config_path = root / CONFIG_FILENAME
@@ -36,6 +37,17 @@ def import_project_rtl(
         raise RtlImportError("missing_config", "ecc.toml was not found", str(config_path))
     if not (root / MANIFEST_FILENAME).is_file():
         raise RtlImportError("missing_manifest", "project.json was not found", str(root))
+    if dry_run:
+        plan = plan_project_rtl(root, filelist=filelist, verilog=verilog)
+        _ensure_targets_available(plan.copied, force=force)
+        return {
+            "project": str(root),
+            "status": "rtl_validated",
+            "filelist": plan.configured_paths[0] if filelist else None,
+            "rtl": plan.rtl_entries,
+            "include_dirs": [str(path.relative_to(root)) for path in plan.include_dirs.values()]
+            or None,
+        }
     with manifest_lock(root):
         plan = plan_project_rtl(root, filelist=filelist, verilog=verilog)
         plan.copy(force=force)
