@@ -24,6 +24,8 @@ def save_checked_layout(
         tool=step.tool,
         step_directory=step.directory,
     )
+    if view.output.geometry is None:
+        return False
     owned = module is None
     try:
         if module is None:

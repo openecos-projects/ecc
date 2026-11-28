@@ -1097,9 +1097,9 @@ def run_power_analysis(
         )
         return False
 
-    discard_power_artifacts(
-        power_data_dir, power_feature_dir, power_report_path, step.output.geometry
-    )
+    # Replay owns its spatial power evidence even when layout snapshots are disabled.
+    geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
+    discard_power_artifacts(power_data_dir, power_feature_dir, power_report_path, geometry_dir)
 
     if not ecc_module.init_pw(
         output_dir=power_data_dir,
@@ -1107,7 +1107,9 @@ def run_power_analysis(
         sdc_path=step_tcl_path(workspace, step) or "",
         spef_path=spef_file,
         replay_geometry_dir=(
-            str(Path(step.output.geometry) / "power") if step.output.geometry else ""
+            str(geometry_dir / "power")
+            if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+            else ""
         ),
     ):
         workspace.logger.error("Failed to initialize power analysis")

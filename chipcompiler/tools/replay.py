@@ -171,7 +171,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
         try:
             from chipcompiler.tools.replay_completion import prepare
 
-            if attempt is None:
+            if attempt is None or not read_settings(workspace):
                 attempt = prepare(workspace, step)
             enabled = attempt is not None and root is not None
             if attempt is not None and root is not None:
