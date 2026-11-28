@@ -76,7 +76,8 @@ def test_workspace_preview_create_and_retry(fresh_project, capsys):
     flow = json.loads((fresh_project / "ws_preview" / "home" / "flow.json").read_text())
     assert [step["name"] for step in flow["steps"]] == preview["steps"]
     config = tomllib.loads(path.read_text())["flow"]
-    assert (config["insert_steps"], config["max_parallel_steps"]) == ([], 3)
+    assert "insert_steps" not in config
+    assert config["max_parallel_steps"] == 3
     assert cli_main.run(args) == 0
 
 
@@ -248,3 +249,29 @@ def test_rtl_import_dry_run_validates_without_writing(fresh_project, tmp_path, c
     )
     assert "error=rtl_target_exists" in capsys.readouterr().out
     assert target.read_text() == "existing\n"
+
+
+def test_workspace_preview_allows_virgin_project_without_manifest(fresh_project, capsys):
+    manifest_path = fresh_project / "project.json"
+    manifest_path.unlink()
+
+    capsys.readouterr()
+    assert (
+        cli_main.run(
+            [
+                "workspace",
+                "create",
+                "ws_virgin",
+                "--project",
+                str(fresh_project),
+                "--preview",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    (preview,) = json.loads(capsys.readouterr().out)
+    assert preview["record"] == "workspace_preview"
+    assert preview["steps"]
+    assert not manifest_path.exists()
+    assert not (fresh_project / "ws_virgin").exists()

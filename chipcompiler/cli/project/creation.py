@@ -88,21 +88,22 @@ def preview_workspace_creation(
                 )
             ]
         )
-    try:
-        manifest = load_manifest(str(project))
-    except (ManifestError, OSError) as exc:
-        return CommandResult.err([error_record("invalid_manifest", reason=str(exc))])
-    if manifest.find_workspace(run_name) is not None:
-        return CommandResult.err(
-            [
-                error_record(
-                    "run_exists",
-                    workspace_id=run_name,
-                    workspace=str(target),
-                    reason=f"Workspace already registered: {run_name}",
-                )
-            ]
-        )
+    if ctx.project_state == "manifest":
+        try:
+            manifest = load_manifest(str(project))
+        except (ManifestError, OSError) as exc:
+            return CommandResult.err([error_record("invalid_manifest", reason=str(exc))])
+        if manifest.find_workspace(run_name) is not None:
+            return CommandResult.err(
+                [
+                    error_record(
+                        "run_exists",
+                        workspace_id=run_name,
+                        workspace=str(target),
+                        reason=f"Workspace already registered: {run_name}",
+                    )
+                ]
+            )
 
     ctx = replace(ctx, project_dir=str(project), run_dir=str(target))
     setup = resolve_run_setup(run_input, ctx, execute_flow=False)
