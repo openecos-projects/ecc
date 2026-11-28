@@ -354,9 +354,12 @@ def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     """Resolve *step*'s DreamPlace config from the workspace baseline into its step directory."""
     if not workspace.config:
         workspace.config = build_workspace_config_paths(workspace)
+    base_params = json_read(workspace.config["dreamplace"])
+    if step.name == SkippableStepEnum.TIMING_OPT.value:
+        base_params["cell_padding_x"] = 0
     # The step's own values replay as part of its direct config patch.
     params, parameter_data, explicit_keys = _apply_workspace_dreamplace_overrides(
-        json_read(workspace.config["dreamplace"]), workspace, step_name=step.name
+        base_params, workspace, step_name=step.name
     )
     params, internal_buffering_keys = _apply_placement_buffering_profile(workspace, step, params)
     explicit_keys.update(internal_buffering_keys)

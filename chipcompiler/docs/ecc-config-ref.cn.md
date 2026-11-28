@@ -1124,7 +1124,7 @@ ecc run --set legalization:legalization.num_threads=4
 
 ### 15.5 timing optimization
 
-Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`，没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
+Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`（`cell_padding_x` 默认置为 `0`），没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
 
 ```bash
 ecc param list --step timing_optimization

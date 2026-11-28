@@ -298,3 +298,29 @@ def test_legalization_values_reach_only_the_legalization_config(
         },
     }
     assert json_read(workspace.config["dreamplace"]) == baseline
+
+
+def test_timing_opt_inner_legalization_defaults_cell_padding_x_to_zero(
+    tmp_path, monkeypatch, make_ics55_parameters
+) -> None:
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    baseline = json_read(workspace.config["dreamplace"])
+    monkeypatch.setattr(builder.ecc_builder, "build_step_config", lambda *_: None)
+    legalization = _step(workspace, tmp_path, StepEnum.LEGALIZATION.value)
+    timing_opt = _step(workspace, tmp_path, SkippableStepEnum.TIMING_OPT.value)
+
+    builder.write_step_config(workspace, legalization)
+    builder.write_step_config(workspace, timing_opt)
+
+    assert {
+        StepEnum.LEGALIZATION.value: json_read(builder.step_config_path(workspace, legalization))[
+            "cell_padding_x"
+        ],
+        SkippableStepEnum.TIMING_OPT.value: json_read(
+            builder.step_config_path(workspace, timing_opt)
+        )["cell_padding_x"],
+    } == {
+        StepEnum.LEGALIZATION.value: baseline["cell_padding_x"],
+        SkippableStepEnum.TIMING_OPT.value: 0,
+    }
+    assert json_read(workspace.config["dreamplace"]) == baseline
