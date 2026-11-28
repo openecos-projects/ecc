@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -6,6 +5,7 @@ import pytest
 from chipcompiler.analysis.qor.dimensions import evaluate_dimensions
 from chipcompiler.analysis.qor.features import compute_features
 from chipcompiler.analysis.qor.loader import QorInputs, _select_metrics, load_workspace_qor_inputs
+from chipcompiler.data import WorkspaceStep
 from chipcompiler.tools.ecc.metrics import _metric_scope_and_roles
 from test.analysis.qor.helpers import (
     FULL_FLOW,
@@ -79,7 +79,7 @@ class TestMetricRangeValidation:
     def test_out_of_range_authoritative_record_overrides_earlier_trend(self):
         payloads = []
         for step, value in [("post_floorplan", 0.5), ("routing", 1.5)]:
-            _, role, _ = _metric_scope_and_roles(SimpleNamespace(name=step), "core_utilization")
+            _, role, _ = _metric_scope_and_roles(WorkspaceStep(name=step), "core_utilization")
             payloads.append(
                 (step, [{"id": "core_utilization", "value": value, "project_role": role}])
             )
@@ -97,7 +97,7 @@ class TestMetricRangeValidation:
     def test_valid_authoritative_record_overrides_earlier_out_of_range_trend(self):
         payloads = []
         for step, value in [("post_floorplan", 1.5), ("routing", 0.5)]:
-            _, role, _ = _metric_scope_and_roles(SimpleNamespace(name=step), "core_utilization")
+            _, role, _ = _metric_scope_and_roles(WorkspaceStep(name=step), "core_utilization")
             payloads.append(
                 (step, [{"id": "core_utilization", "value": value, "project_role": role}])
             )
