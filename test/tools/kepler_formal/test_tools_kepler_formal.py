@@ -266,6 +266,7 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", capture)
     monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "ignored")
     monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     updates = []
 
     class FakeSubFlow:

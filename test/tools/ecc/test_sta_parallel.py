@@ -442,6 +442,7 @@ def test_memory_counts_simultaneous_descendant_rss_once(tmp_path, monkeypatch):
 def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "100")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     ticks = iter([110, 120, 130, 500])
     monkeypatch.setattr(time, "monotonic_ns", lambda: next(ticks))
     monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)

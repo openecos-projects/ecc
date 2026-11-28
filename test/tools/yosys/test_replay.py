@@ -16,6 +16,7 @@ def test_logical_capture_preserves_order_and_mapped_netlist(tmp_path, capture_er
     if not command:
         pytest.skip("Yosys is not installed")
     env.pop("ECC_REPLAY_CAPTURE_DIR", None)
+    env.pop("ECC_REPLAY_OFFSET_NS", None)
     source = tmp_path / "top.v"
     source.write_text(
         "module top(input [7:0] a,b,input c,output [7:0] y);\nassign y=c?(a-b):(a+b); endmodule\n"
