@@ -83,14 +83,6 @@ class RtlImportPlan:
     rtl_entries: list[str]
     include_dirs: dict[Path, Path]
 
-    @property
-    def source_paths(self) -> list[str]:
-        return (
-            [str(self.source_list)]
-            if self.source_list
-            else [str(source) for source, _ in self.copied]
-        )
-
     def copy(self, *, force: bool = False) -> None:
         _ensure_targets_available(self.copied, force=force)
         for source, target in self.copied:
@@ -249,13 +241,6 @@ def _include_files(
     return files
 
 
-def require_rtl_target_parents(target: Path) -> None:
-    """A target can only create directories through missing path components."""
-    for parent in target.parents:
-        if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
-            raise FileExistsError(f"RTL target parent is not a directory: {parent}")
-
-
 def _validate_plan_targets(copied: list[tuple[Path, Path]]) -> None:
     targets: set[Path] = set()
     for _source, target in copied:
@@ -279,10 +264,13 @@ def _ensure_targets_available(copied: list[tuple[Path, Path]], *, force: bool) -
             raise RtlImportError(
                 "rtl_target_exists", "target exists; use --force to replace it", str(target)
             )
-        try:
-            require_rtl_target_parents(target)
-        except FileExistsError as exc:
-            raise RtlImportError("rtl_target_collision", str(exc), str(target)) from exc
+        for parent in target.parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                raise RtlImportError(
+                    "rtl_target_collision",
+                    f"RTL target parent is not a directory: {parent}",
+                    str(target),
+                )
 
 
 def _write_filelist(

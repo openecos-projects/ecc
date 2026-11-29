@@ -88,7 +88,7 @@ def load_project_config(config_path: str) -> ProjectConfig:
 
 
 def parse_project_config(text: str, config_path: str) -> ProjectConfig:
-    """Parse draft content with the real config path for relative inputs."""
+    """Parse Project TOML text with the real config path for relative inputs."""
     return _parse_config(tomllib.loads(text), config_path)
 
 

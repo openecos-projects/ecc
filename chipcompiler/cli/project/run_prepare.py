@@ -208,7 +208,6 @@ def build_fresh_workspace(
     ctx,
     cfg,
     *,
-    build_dir: str | Path,
     run_dir: str,
     run_name: str,
     cli_overrides: dict,
@@ -292,7 +291,6 @@ def build_fresh_workspace(
 
         parameters[PARAM_SOURCES_KEY] = param_sources
 
-    target_dir = str(build_dir)
     generated_filelist = None
     try:
         if len(cfg.design_rtl) > 1 and not uses_netlist_input:
@@ -300,7 +298,7 @@ def build_fresh_workspace(
             input_filelist = generated_filelist
             origin_verilog = ""
         workspace = create_workspace(
-            directory=target_dir,
+            directory=run_dir,
             origin_def=inputs.workspace_def,
             origin_verilog=origin_verilog,
             pdk=cfg.pdk_name,
@@ -326,7 +324,7 @@ def build_fresh_workspace(
     if cli_overrides:
         import json
 
-        provenance_path = os.path.join(target_dir, "home", "cli-param-overrides.json")
+        provenance_path = os.path.join(run_dir, "home", "cli-param-overrides.json")
         os.makedirs(os.path.dirname(provenance_path), exist_ok=True)
         with open(provenance_path, "w") as _f:
             json.dump(cli_overrides, _f)
@@ -387,7 +385,7 @@ def build_fresh_workspace(
 
             command_spec = create_command_spec(command_input, run_name)
             write_workspace_command(
-                Path(target_dir),
+                Path(run_dir),
                 command_input.command_id,
                 workspace_command_fingerprint(
                     "create" if backup_path is None else "refresh",
@@ -538,7 +536,6 @@ def execute_fresh_run(
                 command_input,
                 ctx,
                 cfg,
-                build_dir=run_dir,
                 run_dir=run_dir,
                 run_name=run_name,
                 cli_overrides=cli_overrides,

@@ -755,14 +755,6 @@ def _parse_field_value(field, raw: str) -> object:
         raise ProjectApplicationError("invalid_project_value", str(exc), key=field.key) from exc
 
 
-def apply_settings_text(text: str, sets: tuple[str, ...]) -> str:
-    """Apply the same registered project fields without publishing the file."""
-    updated, _ = _apply_text(
-        text, parsed_sets=_parse_sets(sets), unsets=(), add_rtl=(), remove_rtl=()
-    )
-    return updated
-
-
 def parse_project_settings(project: Path, text: str) -> ProjectConfig:
     """Parse Project TOML and attach a structured error to syntax failures."""
     try:
