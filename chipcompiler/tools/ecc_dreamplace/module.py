@@ -11,7 +11,11 @@ from types import SimpleNamespace
 
 from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
+from chipcompiler.tools.ecc.timing_constraints import (
+    prepare_timing_context,
+    reads_clock_tree,
+    step_tcl_path,
+)
 from chipcompiler.utility.path import optional_path
 
 from .run_modes import GEOMETRY_ONLY_CONFIG, MODE_FLAGS, DreamplaceRunMode
@@ -22,6 +26,7 @@ _LEGALIZE_OWNERS = frozenset(
         SkippableStepEnum.TIMING_OPT.value,
     }
 )
+_TIMING_DP_OWNERS = frozenset({SkippableStepEnum.TIMING_OPT.value})
 
 
 class DreamplaceModule:
@@ -91,10 +96,11 @@ class DreamplaceModule:
         if mode in (
             DreamplaceRunMode.DIFF_OPT,
             DreamplaceRunMode.DIFF_SIZING,
+            DreamplaceRunMode.TIMING_DRIVEN_DP,
         ):
             params.place_io_engine = "ecc"
             params.design_inputs = self._ecc_design_inputs(params)
-            if mode is DreamplaceRunMode.DIFF_OPT:
+            if mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.TIMING_DRIVEN_DP):
                 params.design_inputs.update(spef="", spef_path="", rcx_config="")
         elif mode is not DreamplaceRunMode.PLACEMENT:
             params.place_io_engine = "ecc"
@@ -201,7 +207,7 @@ class DreamplaceModule:
             "thread_number": int(getattr(params, "num_threads", 2) or 2),
             "max_paths": 20,
         }
-        if spef_rc:
+        if spef_rc or reads_clock_tree(self.step):
             design_inputs.setdefault("timing_mode", "complete")
         return design_inputs
 
@@ -212,11 +218,12 @@ class DreamplaceModule:
             DreamplaceRunMode.DIFF_SIZING: "dreamplace_diff_sizing.log",
             DreamplaceRunMode.MACRO_PLACEMENT: "dreamplace_macro_placement.log",
             DreamplaceRunMode.LEGALIZATION: "dreamplace_legalization.log",
+            DreamplaceRunMode.TIMING_DRIVEN_DP: "dreamplace_timing_dp.log",
         }[mode]
         return os.path.join(self.result_dir, log_name)
 
     def _file_handler_path(self, *, mode: DreamplaceRunMode) -> str:
-        if mode is DreamplaceRunMode.MACRO_PLACEMENT:
+        if mode in (DreamplaceRunMode.MACRO_PLACEMENT, DreamplaceRunMode.TIMING_DRIVEN_DP):
             return self._log_path(mode=mode)
         if mode is DreamplaceRunMode.LEGALIZATION and self.step.name != StepEnum.LEGALIZATION.value:
             return self._log_path(mode=mode)
@@ -320,6 +327,11 @@ class DreamplaceModule:
         if self.step.name not in _LEGALIZE_OWNERS:
             return False
         return self._run(mode=DreamplaceRunMode.LEGALIZATION)
+
+    def run_timing_driven_dp(self) -> bool:
+        if self.step.name not in _TIMING_DP_OWNERS:
+            return False
+        return self._run(mode=DreamplaceRunMode.TIMING_DRIVEN_DP)
 
 
 __all__ = ["DreamplaceModule", "DreamplaceRunMode"]

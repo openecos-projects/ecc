@@ -39,6 +39,10 @@ _ALLOWLIST = {
     ): "DreamPlace execution inside worker",
     (
         "chipcompiler.tools.ecc_dreamplace.runner",
+        "_prepare_inner_db_engine",
+    ): "Sizer inner DreamPlace DB rebuild inside worker",
+    (
+        "chipcompiler.tools.ecc_dreamplace.runner",
         "legalize_layout",
     ): "Sizer legalization inside worker",
 }

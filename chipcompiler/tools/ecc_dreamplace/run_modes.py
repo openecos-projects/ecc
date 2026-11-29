@@ -18,6 +18,7 @@ class DreamplaceRunMode(Enum):
     DIFF_SIZING = "diff_sizing"
     MACRO_PLACEMENT = "macro_placement"
     LEGALIZATION = "legalization"
+    TIMING_DRIVEN_DP = "timing_driven_dp"
 
 
 #: Timing-free placement settings of every mode other than the placement lanes.
@@ -72,6 +73,19 @@ MODE_FLAGS: Final = {
         "legalize_flag": 1,
         # Geometry-only legalization preserves the repaired hold timing.
         "detailed_place_flag": 0,
+        "enable_fillers": 0,
+        "random_center_init_flag": 0,
+        "auto_adjust_bins": 1,
+        "post_legalization_adaptive_padding_flag": 0,
+    },
+    DreamplaceRunMode.TIMING_DRIVEN_DP: {
+        "macro_only": 0,
+        "global_place_flag": 0,
+        "legalize_flag": 1,
+        "detailed_place_flag": 1,
+        "detailed_place_timing_weight_flag": 1,
+        "detailed_place_lock_clock_tree_flag": 1,
+        "with_sta": 1,
         "enable_fillers": 0,
         "random_center_init_flag": 0,
         "auto_adjust_bins": 1,

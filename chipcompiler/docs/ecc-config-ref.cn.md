@@ -839,9 +839,9 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 ## 6. timing optimization（Sizer）
 
-Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs`（通常为 MAX/`ss_rcworst`）运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，再用该 corner 的 FF Liberty 执行一次 `-hold_only` 修复；然后用 DreamPlace 对最终暂存 DEF/网表做合法化，最后发布 ECC 产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
+Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
 
-最后的内部 DreamPlace 合法化使用 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
+双 corner hold 修复之后的最后一次内部 DreamPlace 合法化保持 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
 
 
 `config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。hold 阶段配置统一放在 `hold_stage` 对象中，便于后续扩展其他 hold-stage 控制项：
@@ -860,14 +860,14 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs`（通常
 |---|---|---|
 | `timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
 | `timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
-| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `sta_ecc.json` 中的 `MIN` Liberty | 可选 FF/MIN `-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
-| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载 |
+| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
+| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
 | `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 管理的 Sizer 控制项，统一放在 `hold_stage` 下；所选 RC 模式及其来源会写入 hold 脚本 |
-| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续合法化 |
+| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续最终合法化 |
 | `-min_route_layer` / `-max_route_layer` | 设置后取 `route.bottom_layer` / `route.top_layer` | 直接传给 Sizer 的布线层限制 |
-| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 合法化消费的暂存产物；合法化成功后保存为 Timing optimization 步骤输出 |
+| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 消费的暂存产物；最终合法化成功后保存为 Timing optimization 步骤输出 |
 
-FF hold pass 只使用 `sta_ecc.json` 的 `MIN` Liberty 组，用于在 setup sizing 后提前修复 hold。默认 `global_routing` 模式通过 `-setRCFile` 加载完整的分层/via RC 映射，再在配置的布线层范围内执行 GR；`placement` 保留为显式 scalar-RC 对照模式。它不是最终 STA 的多 corner signoff，也不等价于 `MIN/RCbest` SPEF 评估。最终签核仍由 STA 按完整 `sta_ecc.json` 的 corner/SPEF 组合执行。
+双 corner hold pass 同时加载主 corner（`-lib`）与 `sta_ecc.json` 的 `MIN` Liberty 组（`-minlib`），在保护 setup 余量的前提下修复 hold。默认 `global_routing` 模式通过 `-setRCFile` 为 `min` corner 加载分层/via RC 映射（主 corner 保留 Tech LEF 单位 RC），再在配置的布线层范围内执行 GR；`placement` 保留为显式 scalar-RC 对照模式。它不是最终 STA 的多 corner signoff，也不等价于 `MIN/RCbest` SPEF 评估。最终签核仍由 STA 按完整 `sta_ecc.json` 的 corner/SPEF 组合执行。
 
 运行时根目录必须含 `src/sizer_os.tcl`；ECC 从 `CHIPCOMPILER_ECC_SIZER_ROOT`，或从 `PATH` 上的 `Sizer` 二进制逐级向上查找。`ecc doctor` 同时要求此 runtime root 与 Sizer 可执行文件。完整 `rtl2gds` 链需要 Sizer；对新建或 `--overwrite` 的 `rtl2gds` 目标，`ecc run` 环境预检也会检查它，缺失时会在创建 workspace 前以 `env_not_ready` 失败。已有 workspace 或 `--workspace` 重跑不执行该预检，仍可能在 Timing optimization 执行时失败。
 

@@ -32,9 +32,9 @@ def step_tcl_path(
     if step.name == StepEnum.DIFF_SIZING.value:
         from chipcompiler.tools.ecc_dreamplace.builder import diff_sizing_rc_mode
 
-        post_cts = diff_sizing_rc_mode(workspace, step) == "spef" or _reads_clock_tree(step)
+        post_cts = diff_sizing_rc_mode(workspace, step) == "spef" or reads_clock_tree(step)
     else:
-        post_cts = _reads_clock_tree(step)
+        post_cts = reads_clock_tree(step)
     if not is_generated_sdc(source):
         return custom_step_sdc_path(source, workspace.directory, post_cts=post_cts)
     scenarios = timing_scenarios(workspace)
@@ -56,7 +56,7 @@ def step_tcl_path(
     return scenario_tcl_path(workspace.directory, scenario, post_cts=post_cts)
 
 
-def _reads_clock_tree(step: WorkspaceStep) -> bool:
+def reads_clock_tree(step: WorkspaceStep) -> bool:
     """Whether the design *step* reads carries a clock tree.
 
     A design from an upstream step carries the design states its response
@@ -72,7 +72,10 @@ def _reads_clock_tree(step: WorkspaceStep) -> bool:
         if request is not None and request.design_source is not None:
             return DesignState.CLOCK_TREE in input_design_states(request)
     names = rtl2gds_step_names()
-    return names.index(step.name) > names.index(StepEnum.CTS.value)
+    return step.name in names and names.index(step.name) > names.index(StepEnum.CTS.value)
+
+
+_reads_clock_tree = reads_clock_tree
 
 
 def prepare_timing_context(

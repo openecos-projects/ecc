@@ -160,6 +160,7 @@ def _module_for_owner(tmp_path, step_name: str) -> DreamplaceModule:
         (DreamplaceRunMode.MACRO_PLACEMENT, StepEnum.MACRO_PLACEMENT.value, 0),
         (DreamplaceRunMode.LEGALIZATION, StepEnum.LEGALIZATION.value, 0),
         (DreamplaceRunMode.LEGALIZATION, SkippableStepEnum.TIMING_OPT.value, 0),
+        (DreamplaceRunMode.TIMING_DRIVEN_DP, SkippableStepEnum.TIMING_OPT.value, 1),
     ],
 )
 def test_detailed_place_default_respects_run_mode(
@@ -371,3 +372,81 @@ def test_legalize_layout_returns_engine_when_legalize_succeeds(tmp_path, monkeyp
         )
         is engine
     )
+
+
+def test_timing_driven_dp_params_and_log_isolation(tmp_path):
+    timing_opt = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
+    json_write(
+        timing_opt.param_path,
+        {
+            "cell_padding_x": 0,
+            "detailed_place_flag": 0,
+            "with_sta": 0,
+            "timing_rc_mode": "placement",
+            "spef_input": "stale.spef",
+        },
+    )
+
+    params = timing_opt._build_params(FakeParams, mode=DreamplaceRunMode.TIMING_DRIVEN_DP)
+
+    assert {
+        "global_place_flag": params.global_place_flag,
+        "legalize_flag": params.legalize_flag,
+        "detailed_place_flag": params.detailed_place_flag,
+        "detailed_place_timing_weight_flag": params.detailed_place_timing_weight_flag,
+        "detailed_place_lock_clock_tree_flag": params.detailed_place_lock_clock_tree_flag,
+        "with_sta": params.with_sta,
+        "place_io_engine": params.place_io_engine,
+        "spef": params.design_inputs["spef"],
+        "rcx_config": params.design_inputs["rcx_config"],
+    } == {
+        "global_place_flag": 0,
+        "legalize_flag": 1,
+        "detailed_place_flag": 1,
+        "detailed_place_timing_weight_flag": 1,
+        "detailed_place_lock_clock_tree_flag": 1,
+        "with_sta": 1,
+        "place_io_engine": "ecc",
+        "spef": "",
+        "rcx_config": "",
+    }
+    assert timing_opt._file_handler_path(mode=DreamplaceRunMode.TIMING_DRIVEN_DP) == str(
+        Path(timing_opt.result_dir) / "dreamplace_timing_dp.log"
+    )
+
+
+def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc_dreamplace import runner as dreamplace_runner
+    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
+
+    module: Any = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
+    closed = []
+    engine = SimpleNamespace(close=lambda: closed.append(True))
+    out_def = tmp_path / "sizer_setup.def.gz"
+
+    def fake_run_tdp(self) -> bool:
+        assert self.output_def == out_def
+        assert self.output_verilog is None
+        Path(self.output_def).write_text("tdp def\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(dreamplace_runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(
+        dreamplace_runner.ecc_runner,
+        "create_db_engine",
+        lambda *args, **kwargs: engine,
+    )
+    monkeypatch.setattr(DreamplaceModule, "run_timing_driven_dp", fake_run_tdp)
+
+    assert (
+        dreamplace_runner.refine_layout_timing_dp(
+            module.workspace,
+            module.step,
+            tmp_path / "sizer.def.gz",
+            tmp_path / "sizer.v.gz",
+            output_def=out_def,
+        )
+        is True
+    )
+    assert out_def.read_text(encoding="utf-8") == "tdp def\n"
+    assert closed == [True]
