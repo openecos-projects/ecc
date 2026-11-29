@@ -41,6 +41,17 @@ def test_ir_snapshot_preserves_structured_values_and_binds_geometry(tmp_path):
     assert not target.exists()
 
 
+def test_discard_ir_snapshot_without_geometry_manifest(tmp_path):
+    reporter = tmp_path / "emir_reporter"
+    reporter.mkdir()
+    for name in ("ir_drop.json", "ir-vdd.gdisplay", "em-current.gdisplay", "partial.tmp", "ir.rpt"):
+        (reporter / name).touch()
+
+    discard_ir_snapshot(tmp_path, None)
+
+    assert list(reporter.iterdir()) == [reporter / "ir.rpt"]
+
+
 def test_ir_snapshot_rejects_mismatched_units_without_publishing(tmp_path):
     data, manifest, _ = source(tmp_path)
     manifest.write_text("dbu_per_micron=2000\n")

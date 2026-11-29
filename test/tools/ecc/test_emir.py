@@ -399,6 +399,22 @@ def test_emir_publishes_spatial_result_only_after_new_geometry_is_saved(emir_cas
     assert json_read(step.report.dir / "ir_drop.json") == payload
 
 
+@pytest.mark.parametrize("success", [True, False])
+def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case, success):
+    workspace, step, module, _save_data = emir_case
+    step.output.geometry_manifest = None
+    write_native_emir_reports(step, "ir_drop.json")
+    reporter = step.data.steps[StepEnum.EMIR.value] / "emir_reporter"
+
+    def analyze():
+        assert not (reporter / "ir_drop.json").exists()
+        return success
+
+    module.run_emir.side_effect = analyze
+    assert runner.run_step(workspace, step, module) is success
+    module.run_emir.assert_called_once_with()
+
+
 def test_emir_failed_rerun_removes_previous_spatial_result(emir_case):
     workspace, step, module, _save_data = emir_case
     target = step.output.geometry_manifest.parent / "ir/ir_drop.json"
