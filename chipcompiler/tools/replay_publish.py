@@ -37,28 +37,39 @@ def publish(
     if (directory / "capture" / "error.json").exists():
         raise ValueError("native Replay capture failed; see tool log")
     from chipcompiler.tools.replay_delta import (
+        classify_clip,
         translated_pins,
         translation_offset,
         translations,
-        write_frame,
+        write_frame_with_size,
     )
     from chipcompiler.tools.replay_logic import collect_logical
 
     collect_logical(directory)
-    samples = []
-    for path in (directory / "capture").glob("*.json"):
-        sample = json.loads(path.read_text())
-        samples.append(
-            (max(0, sample["elapsed_ns"]), sample["sequence"], path, sample["state_domain"])
-        )
-    latest = max((entry[0] for entry in samples), default=0)
-    tiers = {"native-input.json": 0, "native-final.json": 2, "native-analysis-final.json": 2}
-    samples = [
-        (latest if tiers.get(path.name) == 2 else elapsed, seq, path, domain)
-        for elapsed, seq, path, domain in samples
-    ]
-    samples.sort(key=lambda entry: (entry[0], tiers.get(entry[2].name, 1), entry[1], entry[2].name))
     capture_dir = directory / "capture"
+    tiers = {"native-input.json": 0, "native-final.json": 2, "native-analysis-final.json": 2}
+    loaded = []
+    for path in capture_dir.glob("*.json"):
+        sample = json.loads(path.read_bytes())
+        if not isinstance(sample["objects"], dict):
+            raise ValueError("Replay sample objects must be an object")
+        sample["has_objects"] = bool(sample["objects"])
+        if path.stat().st_size >= 1024 * 1024:
+            sample["objects"] = None
+            sample["source_path"] = path
+        loaded.append((path.name, sample))
+    latest = max((max(0, s["elapsed_ns"]) for _, s in loaded), default=0)
+    for name, sample in loaded:
+        sample["elapsed_ns"] = latest if tiers.get(name) == 2 else max(0, sample["elapsed_ns"])
+    loaded.sort(
+        key=lambda item: (
+            item[1]["elapsed_ns"],
+            tiers.get(item[0], 1),
+            item[1]["sequence"],
+            item[0],
+        )
+    )
+    samples = [sample for _, sample in loaded]
     timing_path = capture_dir / "subflows.jsonl"
     events = (
         [json.loads(line) for line in timing_path.read_text().splitlines() if line.strip()]
@@ -71,42 +82,43 @@ def publish(
         for sequence, event in enumerate(progress):
             elapsed_ns = max(elapsed_ns, event["elapsed_ns"])
             final = sequence == len(progress) - 1
-            path = capture_dir / f"report-{sequence:06d}.json"
-            state_domain = "analysis_complete" if final else "analysis_state"
-            atomic_json(
-                path,
+            samples.append(
                 {
                     "sequence": sequence,
                     "elapsed_ns": elapsed_ns,
                     "phase": "analysis_complete" if final else "analysis_progress",
                     "subflow": event["name"],
-                    "state_domain": state_domain,
+                    "state_domain": "analysis_complete" if final else "analysis_state",
                     "objects": {},
-                },
+                    "has_objects": False,
+                }
             )
-            samples.append((elapsed_ns, sequence, path, state_domain))
-    inputs = [sample for sample in samples if sample[3] == "native_input"]
+    native_input = next((s for s in samples if s["state_domain"] == "native_input"), None)
+    terminal_domains = {"native_committed", "analysis_complete"}
     if (
-        inputs
+        native_input
         and step_kind in UNCHANGED_LAYOUT
-        and samples[-1][3] not in {"native_committed", "analysis_complete"}
+        and samples[-1]["state_domain"] not in terminal_domains
     ):
-        _, sequence, source, _ = inputs[0]
-        sample = json.loads(source.read_text())
-        sample.update(
-            sequence=sequence + 1,
-            elapsed_ns=max(latest, duration_ns),
-            phase="analysis_complete",
-            subflow="analysis",
-            state_domain="analysis_complete"
-            if (results or {}).get("diagnostic_only")
-            else "native_committed",
+        samples.append(
+            {
+                **native_input,
+                "sequence": native_input["sequence"] + 1,
+                "elapsed_ns": max(latest, duration_ns),
+                "phase": "analysis_complete",
+                "subflow": "analysis",
+                "state_domain": "analysis_complete"
+                if (results or {}).get("diagnostic_only")
+                else "native_committed",
+            }
         )
-        path = capture_dir / "native-analysis-final.json"
-        atomic_json(path, sample)
-        samples.append((sample["elapsed_ns"], sequence + 1, path, sample["state_domain"]))
-    if not samples or samples[-1][3] not in {"native_committed", "analysis_complete"}:
+    if not samples or samples[-1]["state_domain"] not in terminal_domains:
         raise ValueError("tool did not provide a committed final Replay sample")
+    uses_shared_geometry = step_kind in UNCHANGED_LAYOUT and all(
+        s.get("scope") in {"shared_geometry", "patch"} and not s["has_objects"] for s in samples
+    )
+    if uses_shared_geometry and not (results or {}).get("shared_geometry"):
+        raise ValueError("shared_geometry Replay requires a frozen geometry snapshot")
     objects, touched, frames, subflows = {}, set(), [], []
     baseline, deleted = {}, {}
     changes_by_kind = {}
@@ -114,11 +126,12 @@ def publish(
 
     identities = Identities()
     checkpoint_bytes, chain_bytes, chain_frames = 0, 0, 0
-    for sequence, (elapsed_ns, _, path, _) in enumerate(samples):
-        sample = json.loads(path.read_text())
-        incoming = sample["objects"]
-        if not isinstance(incoming, dict):
-            raise ValueError("Replay sample objects must be an object")
+    prev_touched, prev_deleted, prev_restored = set(), {}, set()
+    for sequence, sample in enumerate(samples):
+        elapsed_ns = sample["elapsed_ns"]
+        incoming = sample.pop("objects")
+        if incoming is None:
+            incoming = json.loads(sample["source_path"].read_bytes())["objects"]
         incoming = identities.convert(incoming)
         # Placement only replaces instances. Preserve floorplan objects captured by iFP.
         scope = sample.get("scope")
@@ -130,7 +143,7 @@ def publish(
         )
         if scope == "access":
             current = {k: v for k, v in objects.items() if v["kind"] != "access_point"}
-        if scope == "patch":
+        if scope in {"shared_geometry", "patch"}:
             current = objects.copy()
         if scope == "routing":
             current = {
@@ -207,30 +220,35 @@ def publish(
         deleted.update({key: objects[key] for key in removed if key in touched})
         for key in current:
             deleted.pop(key, None)
-        restored = [key for key in touched if key in current and current[key] == baseline.get(key)]
+        restored = {key for key in touched if key in current and current[key] == baseline.get(key)}
         subflow = sample["subflow"]
         if subflow not in subflows:
             subflows.append(subflow)
         folder = f"subflows/{subflows.index(subflow):03d}/frames"
-        compact_upsert, translated = translations(objects, upsert)
-        delta_bytes = len(json.dumps([compact_upsert, translated], separators=(",", ":"))) + sum(
-            len(k) for k in removed
-        )
-        # Bound seek work by both changed bytes and depth. Sparse long histories
-        # need fewer full copies; dense routing iterations get closer checkpoints.
-        budget = min(64 * 1024 * 1024, max(256 * 1024, checkpoint_bytes // 2))
-        checkpoint = (
-            sequence == 0
-            or sequence == len(samples) - 1
-            or chain_frames >= 64
-            or chain_bytes + delta_bytes > budget
-        )
-        if checkpoint:
-            checkpoint_bytes = len(json.dumps(current, separators=(",", ":")))
-            chain_bytes, chain_frames = 0, 0
-        else:
+        checkpoint = sequence in {0, len(samples) - 1} or chain_frames >= 64
+        compact_upsert, translated = {}, {}
+        if not checkpoint:
+            compact_upsert, translated = translations(objects, upsert)
+            delta_bytes = len(
+                json.dumps([compact_upsert, translated, removed], separators=(",", ":"))
+            )
+            budget = min(64 * 1024 * 1024, max(256 * 1024, checkpoint_bytes // 2))
             chain_bytes += delta_bytes
             chain_frames += 1
+            checkpoint = chain_bytes > budget
+        if checkpoint:
+            chain_bytes, chain_frames = 0, 0
+            state = {"touched": sorted(touched), "deleted": deleted, "restored": sorted(restored)}
+        else:
+            additions = {
+                "touched_add": sorted(touched - prev_touched),
+                "deleted_add": {k: v for k, v in deleted.items() if prev_deleted.get(k) != v},
+                "deleted_remove": sorted(prev_deleted.keys() - deleted.keys()),
+                "restored_add": sorted(restored - prev_restored),
+                "restored_remove": sorted(prev_restored - restored),
+            }
+            state = {"incremental_state": True, **{k: v for k, v in additions.items() if v}}
+        prev_touched, prev_deleted, prev_restored = touched.copy(), deleted.copy(), restored
         relative = f"{folder}/{sequence:06d}.json"
         checkpoint_objects = current
         checkpoint_removed = []
@@ -241,7 +259,7 @@ def publish(
                 checkpoint_objects = changed_from_input
                 checkpoint_removed = [k for k in baseline if k not in current]
                 base_checkpoint = 0
-        relative, encoding = write_frame(
+        relative, encoding, frame_size = write_frame_with_size(
             directory,
             relative,
             {
@@ -252,14 +270,19 @@ def publish(
                 "upsert": checkpoint_objects if checkpoint else compact_upsert,
                 "translate": {} if checkpoint else translated,
                 "remove": checkpoint_removed if checkpoint else removed,
-                "touched": sorted(touched),
-                "deleted": deleted,
-                "restored": sorted(restored),
+                **state,
             },
+        )
+        if checkpoint:
+            checkpoint_bytes = frame_size
+        clip_kind, clip_seconds = classify_clip(
+            frames[-1] if frames else None, sample, objects, upsert, removed
         )
         frames.append(
             {
                 "sequence": sequence,
+                "clip_kind": clip_kind,
+                "clip_seconds": clip_seconds,
                 "source_sequence": sample["sequence"],
                 "producer": sample.get("producer", tool),
                 "scope": sample.get("scope", "full"),
@@ -343,7 +366,11 @@ def publish(
         "frames": frames,
         "subflows": subflows,
         "subflow_timing": timings,
-        "geometry_detail": "report_only" if step_kind in REPORT_ONLY else "physical_bounds",
+        "geometry_detail": "shared_geometry"
+        if uses_shared_geometry
+        else "report_only"
+        if step_kind in REPORT_ONLY
+        else "physical_bounds",
         "started_at_unix_ns": started_unix_ns,
         **(results or {}),
     }

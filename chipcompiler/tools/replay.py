@@ -8,14 +8,15 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data.types import StepEnum
+from chipcompiler.data.types import StepEnum, inserted_step_kind
 from chipcompiler.rtl2gds.builder import rtl2gds_step_names
-from chipcompiler.tools.replay_publish import publish
+from chipcompiler.tools.replay_publish import UNCHANGED_LAYOUT, publish
 from chipcompiler.tools.replay_storage import atomic_json, read_pointer, replay_root, update_pointer
 
 SUPPORTED = frozenset(rtl2gds_step_names()) | {StepEnum.LEC}
 ENV_KEYS = (
     "ECC_REPLAY_CAPTURE_DIR",
+    "ECC_REPLAY_SHARED_GEOMETRY",
     "ECC_REPLAY_START_NS",
     "ECC_REPLAY_STEP",
     "ECC_REPLAY_OFFSET_NS",
@@ -75,14 +76,17 @@ def capture_subflow(name: str, state: str) -> None:
         logger.warning("Cannot capture Replay subflow timing", exc_info=True)
 
 
-def capture_native(ecc_module, *, final: bool = False, subflow: str | None = None) -> None:
+def capture_native(
+    ecc_module, *, final: bool = False, subflow: str | None = None, force_full: bool = False
+) -> None:
     """Capture the actual loaded/committed database, including no-op macro steps."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     if not directory:
         return
     path = Path(directory)
     try:
-        objects = json.loads(ecc_module.ecc.replay_geometry())
+        shared = not force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
+        objects = {} if shared else json.loads(ecc_module.ecc.replay_geometry())
         atomic_json(
             path / ("native-final.json" if final else "native-input.json"),
             {
@@ -91,6 +95,7 @@ def capture_native(ecc_module, *, final: bool = False, subflow: str | None = Non
                 "phase": "committed_database" if final else "input_database",
                 "subflow": subflow or ("save data" if final else "load data"),
                 "state_domain": "native_committed" if final else "native_input",
+                **({"scope": "shared_geometry"} if shared else {}),
                 "objects": objects,
             },
         )
@@ -165,6 +170,11 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
     started_unix_ns = time.time_ns()
     attempt = attempt_id
     capture_started_fs_ns = None
+    step_kind = inserted_step_kind(step.name) or step.name
+    shared_geometry_expected = (
+        step_kind in UNCHANGED_LAYOUT
+        and getattr(getattr(step, "output", None), "geometry_manifest", None) is not None
+    )
     enabled = False
     log_capture = None
     try:
@@ -196,6 +206,8 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
                     ECC_REPLAY_STEP=step.name,
                     ECC_REPLAY_SAMPLE_ITERATIONS=str(interval),
                 )
+                if shared_geometry_expected:
+                    os.environ["ECC_REPLAY_SHARED_GEOMETRY"] = "1"
                 from chipcompiler.tools.replay_log import LogCapture
 
                 log_capture = LogCapture.start(workspace, step, capture.parent, started)
@@ -227,57 +239,71 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
             except (OSError, ValueError) as error:
                 logger.warning("Replay log finalization failed: %s", error)
                 log_result = {"log_unavailable": str(error)}
-        clear_capture_environment()
-        os.environ.update(previous)
-        if (
-            enabled
-            and root is not None
-            and attempt is not None
-            and capture_started_fs_ns is not None
-        ):
-            try:
-                from chipcompiler.tools.replay_results import collect_results
-
-                results = collect_results(
-                    step,
-                    root / "attempts" / attempt,
-                    capture_started_fs_ns,
-                    workspace.directory,
-                )
-                results.update(log_result)
-                results["capture_started_fs_ns"] = capture_started_fs_ns
-                if not outcome["ok"]:
-                    from chipcompiler.tools.replay_diagnostics import require_evidence
-
-                    require_evidence(step.name, root / "attempts" / attempt, results)
-                publish(
-                    root,
-                    attempt,
-                    step.name,
-                    step.tool,
-                    time.monotonic_ns() - started,
-                    results=results,
-                    started_unix_ns=started_unix_ns,
-                    defer_completion=True,
-                )
-                if attempt_id is None:
-                    from chipcompiler.tools.replay_completion import finalize
-
-                    finalize(workspace, step, attempt, "Success" if outcome["ok"] else "Incomplete")
-            except Exception as error:
-                logger.warning("Replay unavailable for %s: %s", step.name, error)
+        try:
+            if (
+                enabled
+                and root is not None
+                and attempt is not None
+                and capture_started_fs_ns is not None
+            ):
                 try:
-                    update_pointer(
+                    from chipcompiler.tools.replay_results import collect_results
+
+                    results = collect_results(
+                        step,
+                        root / "attempts" / attempt,
+                        capture_started_fs_ns,
+                        workspace.directory,
+                    )
+                    results.update(log_result)
+                    results["capture_started_fs_ns"] = capture_started_fs_ns
+                    if not outcome["ok"]:
+                        from chipcompiler.tools.replay_diagnostics import require_evidence
+
+                        require_evidence(step.name, root / "attempts" / attempt, results)
+                        input_def = getattr(getattr(step, "input", None), "def_", None)
+                        if (
+                            shared_geometry_expected
+                            and "shared_geometry" not in results
+                            and input_def
+                            and Path(input_def).is_file()
+                        ):
+                            os.environ.pop("ECC_REPLAY_SHARED_GEOMETRY", None)
+                            capture_step_database(workspace, step)
+                    publish(
                         root,
-                        {
-                            "schema": "ecos.replay.v1",
-                            "status": "unavailable",
-                            "attempt_id": attempt,
-                            "reason": str(error),
-                        },
-                        expected=attempt,
+                        attempt,
+                        step.name,
+                        step.tool,
+                        time.monotonic_ns() - started,
+                        results=results,
+                        started_unix_ns=started_unix_ns,
+                        defer_completion=True,
                     )
-                except OSError:
-                    logger.warning(
-                        "Cannot publish Replay failure; recording remains incomplete", exc_info=True
-                    )
+                    if attempt_id is None:
+                        from chipcompiler.tools.replay_completion import finalize
+
+                        finalize(
+                            workspace, step, attempt, "Success" if outcome["ok"] else "Incomplete"
+                        )
+                except Exception as error:
+                    logger.warning("Replay unavailable for %s: %s", step.name, error)
+                    try:
+                        update_pointer(
+                            root,
+                            {
+                                "schema": "ecos.replay.v1",
+                                "status": "unavailable",
+                                "attempt_id": attempt,
+                                "reason": str(error),
+                            },
+                            expected=attempt,
+                        )
+                    except OSError:
+                        logger.warning(
+                            "Cannot publish Replay failure; recording remains incomplete",
+                            exc_info=True,
+                        )
+        finally:
+            clear_capture_environment()
+            os.environ.update(previous)

@@ -319,6 +319,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     capture = workspace.directory / "capture"
     if record:
         capture.mkdir()
+        monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
         monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
         monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     else:
@@ -352,7 +353,14 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     final_sample = capture / "native-final.json"
     assert final_sample.is_file() == record
     if record:
-        assert json.loads(final_sample.read_text())["subflow"] == "run harden"
+        frame = json.loads(final_sample.read_text())
+        assert frame["subflow"] == "run harden"
+        if snapshot == "saved":
+            native_module.ecc.replay_geometry.assert_not_called()
+            assert frame["scope"] == "shared_geometry"
+        else:
+            native_module.ecc.replay_geometry.assert_called_once_with()
+            assert "scope" not in frame
     stages = json.loads(subflow_path.read_text())["steps"]
     assert [(stage["name"], stage["state"]) for stage in stages] == [
         ("load data", "Success"),
