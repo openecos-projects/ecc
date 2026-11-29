@@ -142,11 +142,7 @@ def test_normal_apply_keeps_dense_writeback():
 def test_macro_only_empty_candidate_set_skips_placement():
     engine: Any = PlacementEngine.__new__(PlacementEngine)
     engine.params = SimpleNamespace(macro_only=1)
-    engine.placedb = SimpleNamespace(
-        pydb=SimpleNamespace(
-            macro_writeback_candidate=np.array([False, False, False], dtype=np.bool_)
-        )
-    )
+    engine.placedb = SimpleNamespace(macro_writeback_count=lambda: 0)
     engine.setup_placedb = lambda: (_ for _ in ()).throw(
         AssertionError("empty macro placement must not initialize the placement database")
     )

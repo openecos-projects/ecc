@@ -17,6 +17,7 @@ from chipcompiler.utility import json_read
 from .builder import effective_config_path, write_step_config
 from .checklist import DreamplaceChecklist
 from .module import DreamplaceModule, DreamplaceRunMode
+from .native import database_api, load_database, save_placement
 from .utility import is_eda_exist
 
 
@@ -32,6 +33,23 @@ def _placement_backend(workspace: Workspace, step: EccStep) -> str:
     if config_path is None:
         return "ieda"
     return str(json_read(config_path).get("place_io_engine", "ieda") or "ieda").lower()
+
+
+def _placement_database(workspace, step, ecc_module, backend=None):
+    database = getattr(ecc_module, "eccdb_database", ecc_module)
+    if database_api(database) is not None:
+        return database
+    if backend == "eccdb" or (backend is None and _placement_backend(workspace, step) == "eccdb"):
+        return load_database(workspace, step)
+    return ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+
+
+def _save_placement(workspace, step, database):
+    if database_api(database) is not None:
+        return save_placement(database, step)
+    return ecc_runner.save_data(
+        workspace=workspace, step=step, ecc_module=database, feature_step=False
+    )
 
 
 def _is_final_placement(step: EccStep) -> bool:
@@ -77,7 +95,7 @@ def run_macro_placement(
     reslut = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
-    ecc_module = ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    ecc_module = _placement_database(workspace, step, ecc_module)
 
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
@@ -120,7 +138,12 @@ def run_macro_placement(
                 )
                 return False
 
-            reslut = ecc_module.tcl_save(workspace.config.get("macro_location", ""))
+            macro_path = workspace.config.get("macro_location", "")
+            if database_api(ecc_module) is not None:
+                ecc_module.write_macro_tcl(macro_path)
+                reslut = True
+            else:
+                reslut = ecc_module.tcl_save(macro_path)
             if not reslut:
                 sub_flow.update_step(
                     step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
@@ -130,9 +153,7 @@ def run_macro_placement(
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success
             )
-        reslut = ecc_runner.save_data(
-            workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
-        )
+        reslut = _save_placement(workspace, step, ecc_module)
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     return reslut
@@ -184,16 +205,14 @@ def _run_placement_mode(
         DreamplaceRunMode.DIFF_SIZING: EccSubFlowEnum.run_diff_sizing.value,
     }[mode]
     backend = _placement_backend(workspace, step)
-    if mode in (
-        DreamplaceRunMode.DIFF_OPT,
-        DreamplaceRunMode.DIFF_SIZING,
-    ):
+    database = getattr(ecc_module, "eccdb_database", ecc_module)
+    if database_api(database) is not None:
+        backend = "eccdb"
+    elif backend != "eccdb" and mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.DIFF_SIZING):
         backend = "ecc"
     openroad_backend = mode is DreamplaceRunMode.PLACEMENT and backend == "openroad"
     if not openroad_backend:
-        ecc_module = ecc_runner.get_eda_instance(
-            workspace=workspace, step=step, ecc_module=ecc_module
-        )
+        ecc_module = _placement_database(workspace, step, ecc_module, backend)
         if ecc_module is None:
             return False
 
@@ -260,16 +279,15 @@ def _run_placement_mode(
 
     if ecc_module is None:
         return False
-    ecc_module.feature_placement_map(json_path=step.feature.map or "")
+    if database_api(ecc_module) is None:
+        ecc_module.feature_placement_map(json_path=step.feature.map or "")
 
     sub_flow.update_step(
         step_name=run_stage,
         state=StateEnum.Success,
     )
 
-    reslut = ecc_runner.save_data(
-        workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
-    )
+    reslut = _save_placement(workspace, step, ecc_module)
 
     sub_flow.update_step(
         step_name=EccSubFlowEnum.save_data.value,
@@ -294,7 +312,7 @@ def run_legalization(
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
-    ecc_module = ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    ecc_module = _placement_database(workspace, step, ecc_module)
 
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
@@ -320,9 +338,7 @@ def run_legalization(
             step_name=EccSubFlowEnum.run_legalization.value, state=StateEnum.Success
         )
 
-        reslut = ecc_runner.save_data(
-            workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
-        )
+        reslut = _save_placement(workspace, step, ecc_module)
 
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
@@ -336,7 +352,9 @@ def legalize_layout(
     owner_step: EccStep,
     input_def: Path | None,
     input_verilog: Path | None,
-) -> ECCToolsModule | None:
+    *,
+    database=None,
+):
     """Legalize a layout for an owning step without owning that step's subflow."""
     import logging
 
@@ -365,7 +383,12 @@ def legalize_layout(
         owner_step,
         input=StepInput(def_=input_def, verilog=input_verilog, db=None),
     )
-    ecc_module = ecc_runner.create_db_engine(workspace, load_step)
+    if database is not None:
+        ecc_module = _placement_database(workspace, load_step, database)
+    elif _placement_backend(workspace, owner_step) == "eccdb":
+        ecc_module = load_database(workspace, load_step)
+    else:
+        ecc_module = ecc_runner.create_db_engine(workspace, load_step)
     if ecc_module is None:
         logger.error(
             "Failed to rebuild ECC database for inner legalization of %s",
@@ -390,5 +413,5 @@ def legalize_layout(
         keep_engine = True
         return ecc_module
     finally:
-        if not keep_engine:
+        if not keep_engine and database_api(ecc_module) is None:
             ecc_module.close()

@@ -14,6 +14,7 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.utility.path import optional_path
 
+from .native import database_api
 from .run_modes import GEOMETRY_ONLY_CONFIG, MODE_FLAGS, DreamplaceRunMode
 
 _LEGALIZE_OWNERS = frozenset(
@@ -108,6 +109,14 @@ class DreamplaceModule:
         elif getattr(params, "place_io_engine", "ieda") == "ecc":
             if self._timing_active(params):
                 params.design_inputs = self._ecc_design_inputs(params)
+
+        database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
+        if database_api(database) is not None:
+            params.place_io_engine = "eccdb"
+            if self._timing_active(params):
+                params.design_inputs = self._ecc_design_inputs(params)
+                if mode is DreamplaceRunMode.DIFF_OPT:
+                    params.design_inputs.update(spef="", spef_path="", rcx_config="")
 
         return params
 
@@ -289,10 +298,10 @@ class DreamplaceModule:
                 from .diff_opt import finalize_diff_opt
 
                 ppa = finalize_diff_opt(engine)
-            if place_io_engine in {"openroad", "ecc"}:
+            if place_io_engine in {"openroad", "ecc", "eccdb"}:
                 if self.output_def:
                     engine.write_back(str(self.output_def))
-                if place_io_engine in {"openroad", "ecc"} and self.output_verilog:
+                if self.output_verilog:
                     engine.write_verilog(self.output_verilog)
 
             return True
