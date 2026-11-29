@@ -1,5 +1,6 @@
 """Frozen log bytes must belong to the same attempt and observation clock."""
 
+import gzip
 import json
 import time
 from pathlib import Path
@@ -20,14 +21,17 @@ def test_append_capture_excludes_old_run_and_has_monotonic_offsets(tmp_path):
         stream.write(b"[WARN] final\n")
     capture.thread.start()
     assert capture.finish() == {"log_index": "logs/index.json"}
-    assert (
-        attempt / "logs/step.log"
-    ).read_bytes() == "[INFO] iteration 30\n温度\n[WARN] final\n".encode()
+    first_chunk = "[INFO] iteration 30\n温度\n".encode()
+    contents = first_chunk + b"[WARN] final\n"
     index = json.loads((attempt / "logs/index.json").read_text())
+    assert index["path"] == "logs/step.log.gz"
+    assert index["encoding"] == "gzip"
+    assert gzip.decompress((attempt / index["path"]).read_bytes()) == contents
+    assert not capture.target.exists()
     assert len(index["observations"]) == 2
     first, last = index["observations"]
     assert first["elapsed_ns"] <= last["elapsed_ns"]
-    assert first["end_byte"] < last["end_byte"] == (attempt / "logs/step.log").stat().st_size
+    assert (first["end_byte"], last["end_byte"]) == (len(first_chunk), len(contents))
 
 
 def test_truncated_source_is_not_mixed_with_prior_bytes(tmp_path):
@@ -37,6 +41,7 @@ def test_truncated_source_is_not_mixed_with_prior_bytes(tmp_path):
     source.write_text("new")
     capture.thread.start()
     assert "log_unavailable" in capture.finish()
+    assert not capture.target.exists()
 
 
 def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_path):
@@ -53,7 +58,10 @@ def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_pa
             output.write("this attempt only")
         capture.thread.start()
         assert "log_index" in capture.finish()
-        assert capture.target.read_text() == "this attempt only"
+        assert (
+            gzip.decompress(capture.target.with_suffix(".log.gz").read_bytes())
+            == b"this attempt only"
+        )
     finally:
         active_log.reset(token)
 
@@ -82,9 +90,9 @@ def test_capture_cap_and_integrity_include_frozen_logs(tmp_path, monkeypatch):
     capture.finish()
     index = json.loads((capture.directory / "logs/index.json").read_text())
     assert index["truncated"] is True
-    assert capture.target.read_bytes() == b"first\n"
+    assert gzip.decompress(capture.target.with_suffix(".log.gz").read_bytes()) == b"first\n"
     (capture.directory / "logs/external").symlink_to(source)
-    assert set(inventory(capture.directory)) == {"logs/step.log", "logs/index.json"}
+    assert set(inventory(capture.directory)) == {"logs/step.log.gz", "logs/index.json"}
 
 
 def test_disabled_replay_never_starts_log_observer(tmp_path, monkeypatch):
@@ -158,5 +166,8 @@ def test_complete_attempt_publishes_log_index_with_geometry(tmp_path):
     attempt = (root / pointer["manifest"]).parent
     assert pointer["status"] == "complete"
     assert manifest["log_index"] == "logs/index.json"
-    assert (attempt / "logs/step.log").read_text() == "[INFO] iteration 30\n[INFO] completed\n"
+    assert (
+        gzip.decompress((attempt / "logs/step.log.gz").read_bytes())
+        == b"[INFO] iteration 30\n[INFO] completed\n"
+    )
     assert "logs/index.json" in manifest["files"]

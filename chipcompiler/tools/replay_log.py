@@ -4,8 +4,11 @@ Times describe when flushed bytes were observed, not when the tool emitted them.
 The initial offset excludes previous runs because ECC normally appends step logs.
 """
 
+import gzip
 import logging
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -130,10 +133,28 @@ class LogCapture:
         self.stream.close()
         if self.error:
             logger.warning("Replay log capture unavailable: %s", self.error)
+            self.target.unlink(missing_ok=True)
             return {"log_unavailable": self.error}
+        compressed = self.target.with_suffix(".log.gz")
+        with tempfile.NamedTemporaryFile(dir=self.target.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            try:
+                with (
+                    self.target.open("rb") as source,
+                    gzip.GzipFile(
+                        filename="", fileobj=tmp, mode="wb", compresslevel=1, mtime=0
+                    ) as archive,
+                ):
+                    shutil.copyfileobj(source, archive, length=1024 * 1024)
+                tmp.flush()
+                temporary.replace(compressed)
+            finally:
+                temporary.unlink(missing_ok=True)
+                self.target.unlink(missing_ok=True)
         index = {
             "schema": "ecos.replay.log.v1",
-            "path": "logs/step.log",
+            "path": "logs/step.log.gz",
+            "encoding": "gzip",
             "time_basis": "observed_monotonic",
             "poll_interval_ns": int(POLL_SECONDS * 1_000_000_000),
             "truncated": self.truncated,

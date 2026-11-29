@@ -1,9 +1,9 @@
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
-from chipcompiler.tools.replay import capture_step, capture_subflow
+from chipcompiler.tools.replay import capture_native, capture_step, capture_subflow
 from chipcompiler.tools.replay_artifacts import reference_geometry
 from chipcompiler.tools.replay_completion import finalize, prepare
 from chipcompiler.tools.replay_integrity import fingerprint
@@ -122,28 +122,27 @@ def test_only_explicit_compatible_baseline_is_compared():
         assert attach_comparisons(values, baseline) == values
 
 
-def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_path):
+def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_path, monkeypatch):
     from chipcompiler.tools.replay_storage import atomic_json
 
     workspace, step = setup(tmp_path)
     step.name, step.tool = "drc", "ecc"
+    step.output.geometry_manifest = tmp_path / "absent.manifest"
+    step.input = SimpleNamespace(def_=tmp_path / "input.def")
+    step.input.def_.touch()
+    native = Mock()
+    scene = {"die": {"kind": "die", "bbox": [0, 0, 100, 100]}}
+    native.ecc.replay_geometry.return_value = json.dumps(scene)
+    monkeypatch.setattr("chipcompiler.tools.ecc.runner.create_db_engine", lambda *_: native)
     attempt = prepare(workspace, step)
     with capture_step(workspace, step, attempt_id=attempt):
         atomic_json(
             step.directory / "data/drc/violation_map.json",
             [{"type": "short", "shape": [10, 20, 30, 40], "net": ["a", "b"]}],
         )
-        atomic_json(
-            Path(os.environ["ECC_REPLAY_CAPTURE_DIR"]) / "input.json",
-            {
-                "sequence": 0,
-                "elapsed_ns": 0,
-                "phase": "input_database",
-                "subflow": "load data",
-                "state_domain": "native_input",
-                "objects": {"die": {"kind": "die", "bbox": [0, 0, 100, 100]}},
-            },
-        )
+        capture_native(native)
+        native.ecc.replay_geometry.assert_not_called()
+    native.ecc.replay_geometry.assert_called_once_with()
     step.checklist.path.write_text('{"status":"blocked","checklist":[]}')
     finalize(workspace, step, attempt, "Incomplete", checklist_current=True)
     root = step.directory / "output/geometry/replay"
@@ -154,3 +153,6 @@ def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_
     assert manifest["frames"][-1]["state_domain"] == "analysis_complete"
     assert manifest["result_checklist"]["status"] == "blocked"
     assert manifest["analysis_view_count"] == 1
+    assert manifest["geometry_detail"] == "physical_bounds"
+    first = (root / pointer["manifest"]).parent / manifest["frames"][0]["path"]
+    assert json.loads(first.read_text())["upsert"] == scene

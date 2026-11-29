@@ -1201,8 +1201,14 @@ def run_harden(
     if not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
-    capture_native(ecc_module, final=True, subflow=EccSubFlowEnum.run_harden.value)
     save_harden_layout(workspace, step, ecc_module)
+    manifest = step.output.geometry_manifest
+    capture_native(
+        ecc_module,
+        final=True,
+        subflow=EccSubFlowEnum.run_harden.value,
+        force_full=not bool(manifest and manifest.is_file()),
+    )
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True
 

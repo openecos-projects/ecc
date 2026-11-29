@@ -1,4 +1,4 @@
-"""Bound completed Replay history while protecting current and unfinished attempts."""
+"""Bound completed Replay history while protecting current and the latest predecessor."""
 
 import json
 import logging
@@ -22,6 +22,7 @@ def prune_completed(root):
             attempts = root / "attempts"
             if attempts.is_symlink() or not attempts.is_dir():
                 return
+            candidates = set()
             completed = []
             for path in attempts.iterdir():
                 if (
@@ -30,6 +31,7 @@ def prune_completed(root):
                     or not re.fullmatch(r"[0-9a-f]{32}", path.name)
                 ):
                     continue
+                candidates.add(path)
                 manifest = path / "manifest.json"
                 try:
                     if manifest.is_symlink() or not manifest.is_file():
@@ -58,15 +60,25 @@ def prune_completed(root):
                 and not path.is_symlink()
                 and re.fullmatch(r"[0-9a-f]{32}", path.name)
             )
-            for _, path in completed[1:]:
+            keep = {path for path in candidates if path.name == current.get("attempt_id")}
+            if completed:
+                keep.add(completed[0][1])
+            for path in keep:
+                capture = path / "capture"
+                if not capture.is_symlink() and capture.is_dir():
+                    retired.append(capture)
+            for path in candidates - keep:
                 destination = garbage / path.name
-                if destination.exists():
+                if destination.is_symlink() or destination.exists():
                     continue
                 path.rename(destination)
                 retired.append(destination)
         # Large deletions never hold the publication lock. Open viewers reject
         # a changed current pointer before seeking into an older recording.
         for path in retired:
-            shutil.rmtree(path)
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                continue
     except (OSError, ValueError):
         logger.warning("Replay history cleanup deferred", exc_info=True)

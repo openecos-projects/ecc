@@ -182,7 +182,7 @@ def test_partial_samples_preserve_master_and_orientation(tmp_path):
     sample(capture, 2, {"inst:a": {**instance(0), "master": "BUF_X2", "orient": 1}}, final=True)
     publish(tmp_path, "a", "placement", "dreamplace", 300)
     directory = tmp_path / "attempts/a/subflows/000/frames"
-    assert json.loads((directory / "000001.json").read_text())["touched"] == []
+    assert "touched_add" not in json.loads((directory / "000001.json").read_text())
     assert json.loads((directory / "000002.json").read_text())["touched"] == ["inst:a"]
 
 
@@ -379,3 +379,107 @@ def test_sparse_pin_translation_needs_rigid_unrotated_motion(tmp_path, patch, ex
     manifest = json.loads((capture.parent / "manifest.json").read_text())
     frame = json.loads((capture.parent / manifest["frames"][-1]["path"]).read_text())
     assert frame["upsert"]["i"].get("pins", {}) == expected
+
+
+@pytest.mark.parametrize("snapshot", [True, False])
+def test_read_only_geometry_capture(execution, snapshot):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools.replay import capture_native
+
+    workspace, step = execution
+    workspace.parameters.data["replay"] = {"enabled": True}
+    step.name = "sta"
+    geometry = step.output.geometry
+    manifest = geometry / "geometry.manifest" if snapshot else None
+    step.output.geometry_manifest = manifest
+    native = Mock()
+    scene = {"inst:a": instance(0)}
+    native.ecc.replay_geometry.return_value = json.dumps(scene)
+    with capture_step(workspace, step) as outcome:
+        capture_native(native)
+        if manifest:
+            manifest.write_text("schema=ecc.geometry.v1\n")
+        outcome["ok"] = True
+    root = geometry / "replay"
+    pointer = json.loads((root / "manifest.json").read_text())
+    assert pointer["status"] == "complete"
+    directory = (root / pointer["manifest"]).parent
+    recording = json.loads((directory / "manifest.json").read_text())
+    assert recording["geometry_detail"] == ("shared_geometry" if snapshot else "physical_bounds")
+    assert bool(recording.get("shared_geometry")) == snapshot
+    assert native.ecc.replay_geometry.call_count == int(not snapshot)
+    for frame in recording["frames"]:
+        assert json.loads((directory / frame["path"]).read_text())["upsert"] == (
+            {} if snapshot else scene
+        )
+
+
+def test_state_changes_and_clip_summaries(tmp_path):
+    directory = tmp_path / "attempts/a"
+    die = {"kind": "die", "bbox": [0, 0, 60, 80]}
+    start = {"die": die, "a": instance(0), "b": instance(10)}
+    moved = {**start, "a": instance(1)}
+    scenes = [
+        start,
+        start,
+        moved,
+        start,
+        {"die": die, "b": instance(10)},
+        start,
+        start,
+        start,
+        start,
+    ]
+    for i, scene in enumerate(scenes):
+        domain = "native_input" if i == 0 else "native_committed" if i == 8 else "algorithm_state"
+        atomic_json(
+            directory / "capture" / f"{i}.json",
+            {
+                "sequence": i,
+                "elapsed_ns": i,
+                "state_domain": domain,
+                "subflow": "place",
+                "phase": "pre_optimizer_step" if i < 8 else "commit",
+                "metrics": {"k": int(i >= 6)},
+                "objects": scene,
+            },
+        )
+    publish(tmp_path, "a", "placement", "dreamplace", 10)
+    frames = json.loads((directory / "manifest.json").read_text())["frames"]
+    assert [(frame["clip_kind"], frame["clip_seconds"]) for frame in frames] == [
+        ("hold", 0.35),
+        ("hold", 0.0),
+        ("motion", 0.5),
+        ("motion", 0.5),
+        ("reveal", 0.6),
+        ("reveal", 0.6),
+        ("hold", 0.5),
+        ("hold", 0.0),
+        ("hold", 0.25),
+    ]
+    states = [json.loads((directory / f["path"]).read_text()) for f in frames]
+    assert states[2]["touched_add"] == ["a"]
+    assert states[3]["restored_add"] == ["a"]
+    assert states[4]["restored_remove"] == ["a"]
+    assert states[4]["deleted_add"] == {"a": instance(0)}
+    for delta in states[1:-1]:
+        assert delta["incremental_state"]
+        assert {"touched", "restored", "deleted"}.isdisjoint(delta)
+    assert states[-1]["deleted"] == {"a": instance(0)}
+    assert states[-1]["touched"] == ["a", "a#birth:1"]
+    assert states[-1]["restored"] == []
+
+
+def test_delta_clears_deleted_entry_when_key_returns_as_a_shape(tmp_path):
+    directory = tmp_path / "attempts/a"
+    capture = directory / "capture"
+    sample(capture, 0, {"object": instance(0)})
+    sample(capture, 1, {})
+    wire = {"object": {"kind": "wire", "bbox": [0, 0, 10, 10]}}
+    sample(capture, 2, wire)
+    sample(capture, 3, wire, final=True)
+    publish(tmp_path, "a", "placement", "ecc", 300)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    payload = json.loads((directory / manifest["frames"][2]["path"]).read_text())
+    assert payload["deleted_remove"] == ["object"]

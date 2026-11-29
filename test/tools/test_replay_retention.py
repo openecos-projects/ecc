@@ -4,7 +4,7 @@ from chipcompiler.tools.replay_retention import prune_completed
 from chipcompiler.tools.replay_storage import atomic_json
 
 
-def test_cleanup_retains_current_previous_unfinished_and_external_links(tmp_path):
+def test_cleanup_retains_current_previous_and_external_links(tmp_path):
     root = tmp_path / "replay"
     for i, status in enumerate(["complete", "diagnostic_only", "complete", "complete", "sealed"]):
         name = f"{i:032x}"
@@ -20,10 +20,21 @@ def test_cleanup_retains_current_previous_unfinished_and_external_links(tmp_path
     bad.write_text("{")
     retired = root / ".retired" / f"{7:032x}"
     retired.mkdir(parents=True)
+    for i, status in [(8, "recording"), (9, "unavailable")]:
+        atomic_json(
+            root / "attempts" / f"{i:032x}" / "manifest.json",
+            {"status": status, "attempt_id": f"{i:032x}"},
+        )
+    for i in (2, 3, 4, 10):
+        (root / "attempts" / f"{i:032x}" / "capture").mkdir(parents=True)
+    atomic_json(root / "attempts" / f"{11:032x}" / "manifest.json", [])
+    atomic_json(
+        root / "attempts" / f"{12:032x}" / "manifest.json",
+        {"attempt_id": "wrong", "status": "complete"},
+    )
     prune_completed(root)
-    assert sorted(p.name for p in (root / "attempts").iterdir()) == [
-        f"{i:032x}" for i in [2, 3, 4, 5, 6]
-    ]
+    assert not list((root / "attempts").glob("*/capture"))
+    assert sorted(p.name for p in (root / "attempts").iterdir()) == [f"{i:032x}" for i in [2, 3, 5]]
     assert external.is_dir()
     assert list((root / ".retired").iterdir()) == []
 
