@@ -151,7 +151,11 @@ def _sizer_env_template() -> Path | None:
     return submit_dir / "env_base_file"
 
 
-def _tech_text(workspace: Workspace, libs: Sequence[Path] | None = None) -> str:
+def _tech_text(
+    workspace: Workspace,
+    libs: Sequence[Path] | None = None,
+    min_libs: Sequence[Path] = (),
+) -> str:
     sizer_root = find_sizer_root()
     from rosettakit import cmdfile
 
@@ -163,6 +167,8 @@ def _tech_text(workspace: Workspace, libs: Sequence[Path] | None = None) -> str:
         workspace.pdk.libs if libs is None else libs,
         value_type=cmdfile.ValueType.PATH,
     )
+    if min_libs:
+        env.options("minlib", min_libs, value_type=cmdfile.ValueType.PATH)
 
     if sizer_root is not None:
         tcl_path = sizer_root / "src" / "sizer_os.tcl"
@@ -305,8 +311,9 @@ def sizer_hold_rc(step: EccStep) -> Path:
     return Path(script_dir) / SIZER_HOLD_RC_NAME
 
 
-def _hold_rc_text(workspace: Workspace) -> str:
+def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
     corner, layers, vias = _global_routing_rc(workspace)
+    corner_arg = f"-corner {corner_name} " if corner_name else ""
     lines = [f"# source corner: {corner}"]
     for name, value in layers.items():
         # CX55 Liberty declares pulling_resistance_unit as 1kohm and
@@ -315,13 +322,13 @@ def _hold_rc_text(workspace: Workspace) -> str:
         resistance_command = float(value["resistance_ohm_per_um"]) / 1000.0
         capacitance_command = float(value["capacitance_pf_per_um"])
         lines.append(
-            "set_layer_rc -layer "
+            f"set_layer_rc {corner_arg}-layer "
             f"{name} -resistance {resistance_command:.12g} "
             f"-capacitance {capacitance_command:.12g}"
         )
     for name, value in vias.items():
         resistance_command = float(value["resistance_ohm"]) / 1000.0
-        lines.append(f"set_layer_rc -via {name} -resistance {resistance_command:.12g}")
+        lines.append(f"set_layer_rc {corner_arg}-via {name} -resistance {resistance_command:.12g}")
     return "\n".join(lines) + "\n"
 
 
@@ -502,7 +509,7 @@ def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path])
     env_template = _sizer_env_template()
     _copy_or_seed_template(env_template, Path(env_path), "-num_vt 1\n")
     _append_text(Path(env_path), _vt_environment(workspace))
-    _append_text(Path(env_path), _tech_text(workspace, libs=libs))
+    _append_text(Path(env_path), _tech_text(workspace, min_libs=libs))
     Path(cmd_path).parent.mkdir(parents=True, exist_ok=True)
     rc_path = sizer_hold_rc(step)
     if _hold_rc_mode(workspace) == "global_routing":

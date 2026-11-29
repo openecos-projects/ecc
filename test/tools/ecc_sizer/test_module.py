@@ -187,11 +187,13 @@ def test_sizer_config_emits_global_routing_layer_rc_file(tmp_path, monkeypatch):
     rc_file = sizer_builder.sizer_hold_rc(step)
     assert "-use_gr_rc 1" in hold_cmd
     assert f"-setRCFile {rc_file.resolve()}" in hold_env
+    assert "-lib slow.lib" in hold_env
+    assert "-minlib ff.lib" in hold_env
     assert "placement_wire_resistance" not in hold_cmd
     assert rc_file.read_text(encoding="utf-8") == (
         "# source corner: MIN_m40/Cbest\n"
-        "set_layer_rc -layer MET2 -resistance 0.001053236741 -capacitance 0.0002207\n"
-        "set_layer_rc -via VIA1 -resistance 0.002\n"
+        "set_layer_rc -corner min -layer MET2 -resistance 0.001053236741 -capacitance 0.0002207\n"
+        "set_layer_rc -corner min -via VIA1 -resistance 0.002\n"
     )
 
 
@@ -235,7 +237,9 @@ def test_sizer_step_config_writes_ff_hold_pass_from_sta_contract(
     hold_cmd = step.script.sizer_hold_cmd
     assert hold_env is not None and hold_env.is_file()
     assert hold_cmd is not None and hold_cmd.is_file()
-    assert f"-lib {min_lib}" in hold_env.read_text(encoding="utf-8")
+    hold_env_text = hold_env.read_text(encoding="utf-8")
+    assert "-lib slow.lib" in hold_env_text
+    assert f"-minlib {min_lib}" in hold_env_text
     hold_cmd_text = hold_cmd.read_text(encoding="utf-8")
     setup_cmd_text = step.script.sizer_cmd.read_text(encoding="utf-8")
     assert {

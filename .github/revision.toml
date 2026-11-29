@@ -9,12 +9,12 @@ sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 [sizer]
 repo = "openecos-projects/ecc-sizer"
 workflow = "ci.yml"
-run_id = 44663746004
-git_commit = "2a5daeb5b75de644b5b2cf3593f3ec218b5c7086"
+run_id = 46262137269
+git_commit = "f532a140b0adc9d169fd9fc51cdf3779b793d890"
 artifact = "ecc-sizer-linux-x64"
 archive = "ecc-sizer-linux-x64.tar.gz"
 root_marker = "src/sizer_os.tcl"
-sha256 = "eb708584839068c86927bd3ff560192608a7998071e0586693da7b002c2b5f06"
+sha256 = "77305a10922483503e28ea3ec6c5120058e6fdba689d056364048157f8a089e6"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
