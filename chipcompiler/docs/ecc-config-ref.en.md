@@ -216,6 +216,25 @@ For one-off overrides use `ecc run --set KEY=VALUE`: it applies only when the wo
 
 For full command output examples, see [ECC CLI User Guide §9](ecc-user-guide.en.md) (`ecc doc ug`).
 
+#### Automatic geometry snapshots
+
+`geometry.snapshot` defaults to `true`. To skip automatic Chip Viewer snapshots
+and layout thumbnails for an existing workspace:
+
+```bash
+ecc param set geometry.snapshot false --project /path/to/project --workspace default
+ecc run --project /path/to/project --workspace default --resume
+```
+
+For a new workspace, use `ecc run --workspace fast --set geometry.snapshot=false`,
+or omit `--workspace` from `ecc param set` to save the project default. Set it to
+`true` to enable capture again. The option does not invalidate successful steps
+or delete existing snapshots; it affects steps that run afterwards. DEF, netlist,
+GDS, reports and analysis remain enabled. Clock-tree visualization capture is
+also skipped while snapshots are disabled, even if `geometry.clock_tree=true`.
+Explicit `ecc defview` still exports geometry. DreamPlace's own iteration plots
+are controlled separately by its per-step plotting parameters.
+
 ### 1.6 Per-step DreamPlace parameters
 
 Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**: macro_placement, placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
@@ -407,13 +426,49 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `die_util.utilization` | parameter `floorplan.core_util` → 0.4 | Core utilization (cell area / core area) |
 | `die_size.width/height_micron` | 100.1 / 246.6 | Die size when `mode=die_size` (ignored in `die_util` mode) |
 
-### io_placer (IO pin placement)
+### io_placer (IO pin or IO cell placement)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path` |
+| `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path`; `io_cell` automatically places IO pad cells |
 | `file_path` | `""` | IO-pin location file used when `mode=file` |
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
+| `io_cell.definition_file_path` | `""` | Required in `io_cell` mode: JSON defining corner, signal, power and filler cells |
+| `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
+| `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
+
+Configure a project's automatic IO-cell placement through the CLI:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set "floorplan.io_placer.io_cell.definition_file_path=/absolute/path/io_cell_definition.json" \
+  --set floorplan.io_placer.io_cell.power.target_group_spacing=1000 \
+  --set floorplan.io_placer.io_cell.auto_resize.enable=true
+```
+
+These parameters are shared by `pre_floorplan` and `post_floorplan`. For an
+existing workspace, add `--workspace <name>` and rerun from `pre_floorplan`.
+Use an absolute definition path: iFP resolves relative paths against the
+generated floorplan config directory, not the project directory; ECC does not
+copy this file. Load the matching IO LEFs/Liberty files (§3), configure
+`floorplan.pdn_generator.global_connect` for the definition's power nets/pins,
+and reserve sufficient core margins for the IO ring. The definition is supplied
+by the user/PDK; ECC does not infer IO cell types or add signal pads to the RTL.
+
+With separate core and IO supplies (e.g. VDD/VSS and VDDIO/VSSIO), also identify
+which declared nets feed the core rails and stripes:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.pdn_generator.core_power_net=VDD \
+  --set floorplan.pdn_generator.core_ground_net=VSS
+```
+
+Use the actual core net names from your `global_connect` configuration. Both
+parameters default to empty strings, retaining native inference for a single
+power/ground pair; native iFP requires explicit selection for multiple domains.
+Add `--workspace NAME` when changing an existing workspace.
 
 ### phy_placer (physical cell insertion)
 
@@ -427,6 +482,19 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `boundary_tap.rule_micron` | 30.0 | Rule distance for boundary tap insertion (µm) |
 
 ### pdn_generator (power distribution network)
+
+For CX55 (`pdk.name = "ics55"`), `floorplan.io_placer.mode = "io_cell"`
+selects the chip-level PDN defaults used by MPW and assembled MPC tops. In
+addition to the MET4/MET5 mesh below, it adds T4M2 (width 6, pitch 16, offset
+0.5 µm) and RDL (width 35, pitch 90, offset 50 µm), with MET5–T4M2 and
+T4M2–RDL connections. IO-pin/MPC-core and other PDK defaults are unchanged.
+
+Explicit `floorplan.pdn_generator.stripe` or `connect_layers` lists replace
+their respective defaults; ECC does not append to user lists. `ecc param show`
+reports the mode-dependent defaults. The same policy is applied at workspace
+creation, refresh, and both floorplan stages; switching back to `auto`/`file`
+restores the core defaults unless overridden. No sub-macro LEF or internal
+power mesh is changed, and native connectivity checks remain enabled.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -1031,15 +1099,17 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 | `liberty[].corner` | `MAX` / `WCL` / `TYP` / `MIN` / `ML` | Timing corner type (slow / worst-cold / typical / fast / fast-hot library groups) |
 | `liberty[].temperature` | 125 / -40 / 25 / -40 / 125 | Standard-cell group temperature (°C), used to select the SPEF; does not override IO library characterization temperatures |
 | `liberty[].path` | H7CR + H7CL + H7CH | Liberty files for this corner (PDK-relative paths auto-expanded) |
+| `liberty[].rc_corner` | `Cbest` (optional) | Select this complete library group for the PVT/RC pair ahead of the PVT-only default; groups for one PVT must have the same temperature |
+| `liberty[].min_path` | `[]` (optional) | Early/min macro models paired with late/max models in `path`; do not repeat ordinary standard-cell libraries |
 | `signoff[0]` | TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest] | Default "liberty corner × RC corner" combinations for signoff — 5 analysis corners in total |
 
 Final STA defaults to the combinations above for TYP (TT, 1.2 V, 25°C) and MIN
 (FF, 1.32 V, -40°C). The `liberty` catalog retains MAX/WCL/ML for explicit
 `sta.signoff` overrides; retaining these groups does not enable their analysis
 or change the libraries used by synthesis, CTS, Sizer, or other earlier stages.
-Harden and power_analysis use the TYP/TYPICAL signoff item for Liberty, SPEF, and
-SDC; `signoff` list order does not change that selection. If a `sta.signoff`
-override omits TYP/TYPICAL, these steps fail instead of silently using another corner.
+power_analysis uses the TYP/TYPICAL signoff item for Liberty, SPEF, and SDC.
+Harden exports all selected combinations and retains TYP/TYPICAL as the default
+model entry. Both steps require TYP/TYPICAL; list order does not change that selection.
 
 ics55 corner naming: `Cworst/Cbest` = worst/best capacitance; `RCworst/RCbest` = worst/best for both R and C; `TYPICAL` = typical.
 
@@ -1054,6 +1124,35 @@ temperature; for example, MIN uses -40°C standard-cell libraries alongside the
 0°C IO library. Standard-cell libraries, SPEF temperatures and the configured
 signoff corners are unaffected. A `sta.liberty` setting replaces the entire default
 list, so the standard-cell libraries must be listed as well.
+
+An assembled top also needs its macro libraries in `sta.liberty`; listing them
+in `pdk.overrides.libs` does not populate final STA. Harden characterizes each
+selected PVT/RC scenario using its actual libraries, timing constraints and SPEF,
+then writes `output/timing_models/<PVT>_<temperature>/<RC>/<top>.lib` (max) and `<top>_min.lib`.
+`timing_models/manifest.json` records the models and their input provenance.
+The existing `output/<design>_harden.lib` remains the TYP/TYPICAL model.
+
+The manifest records both `path` and `min_path`. Native STA selects delay
+families by analysis type, retaining setup/recovery from max and hold/removal
+from min. Cells without an explicit min override keep their ordinary library
+for both analyses. A max-only macro model does not establish hold coverage.
+This interface covers final STA and Harden, not optimization snapshots, which
+do not yet support paired models. Complete handoff is not proof of equivalence
+to flattened timing; review the source constraints and extracted path coverage.
+
+For RC-specific macro models, add complete groups with `rc_corner`, for example:
+
+```json
+{"corner":"MIN", "temperature":-40, "rc_corner":"Cbest",
+ "path":["/pdk/ff_std.lib", "/pdk/ff_io.lib", "/core/timing_models/MIN_m40/Cbest/core.lib"],
+ "min_path":["/core/timing_models/MIN_m40/Cbest/core_min.lib"]}
+```
+
+Set the full list with `ecc param set sta.liberty '<JSON-list>'`; select
+`--workspace` when updating an existing workspace. An exact PVT/RC group replaces
+the PVT-only group for that scenario, so include all standard-cell, IO and macro
+libraries. Without an exact match, the PVT-only default is used. Duplicate
+groups are rejected, not resolved by list order. Never relabel a TYP model as MIN.
 
 For each corner, ecc-tools splits the reports by path type (`sta_ecc/report/<lib_corner>_<temp>/<RCcorner>/`):
 
@@ -1079,8 +1178,9 @@ present, the signoff package includes the report once at
 
 ### 13.5 emir (iEMIR)
 
-`emir_ecc.json` contains one public field, `technology_file_path`. When the
-template value is empty, workspace refresh fills it with the workspace-local
+`emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`, and
+`supply_ground_pins`. When the
+technology path is empty, workspace refresh fills it with the workspace-local
 `config/ics55_synthetic.tech` copy created from the packaged resource. Explicit
 paths are preserved. Preflight for an `emir` selection requires the configured
 path to exist. Change it with:
@@ -1088,11 +1188,33 @@ path to exist. Change it with:
 ```bash
 ecc param list --step emir
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
+# For a flow entered after floorplanning, supply its matching PLOC explicitly.
+ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
+# Only after confirming these pin pairs against the design's power plan:
+ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace NAME
 ```
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
 PDN location file (`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`), and
-the per-instance power from `power_analysis`. Sub-phases are load data → run
+the per-instance power from `power_analysis`. An empty `ploc_file_path` keeps
+this upstream lookup. A nonempty value overrides it, allowing an imported
+floorplan's PLOC to be used in a separate continuation workspace. Use an
+absolute path outside EMIR's output directory; ECC passes it unchanged and
+does not copy or regenerate it. The PLOC must match the input power grid.
+Changing project parameters alone does not update an existing workspace:
+select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
+The bundled synthetic technology is flow-test data, not foundry signoff data.
+
+`supply_ground_pins` defaults to `{}`. It supplies return-ground **pin names**
+only where Liberty leaves them unspecified; it neither overrides a known
+Liberty association nor changes voltages, power, or DEF connectivity. Nonzero
+per-supply current without a known return is rejected. iPW's native V2 TSV
+preserves each supply's voltage and power; ECC forwards it without conversion.
+iEMIR writes `emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` to show which
+rails have analyzed power and ground contacts. A successful run with omitted
+PLOC domains is not a full-chip power signoff.
+
+Sub-phases are load data → run
 EMIR → save data. Native reports under
 `emir_ecc/data/emir/emir_reporter/` are copied into `emir_ecc/report/`.
 `emir` is an advisory flow step: an incomplete analysis is recorded, but does

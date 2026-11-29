@@ -125,8 +125,17 @@ def managed_run_process(
             if value is not None
         }
         entry["selection"] = scope
+
+        def recover_stale(reaped_run_id: str) -> None:
+            if (Path(workspace_path) / "home" / "flow.json").is_file():
+                from chipcompiler.engine.interrupted_run import recover_interrupted_run
+
+                recover_interrupted_run(
+                    Path(workspace_path), run_id=reaped_run_id, allow_markerless=False
+                )
+
         # Only Workspace contention is nonblocking; Project registration writes must serialize.
-        register_runtime_process(project_dir, workspace_id, entry)
+        register_runtime_process(project_dir, workspace_id, entry, before_replace=recover_stale)
         registered_entry = entry
         workspace._ecc_run_id = run_id
         workspace._ecc_cancel_event = cancel_event
