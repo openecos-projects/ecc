@@ -8,11 +8,12 @@ from pathlib import Path
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
 
-def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> None:
+def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path | None) -> None:
     """Remove derived IR results before a rerun, including failed attempts."""
-    root = Path(geometry_manifest).parent / "ir"
-    for name in ("ir_drop.json", ".ir_drop.json.tmp"):
-        (root / name).unlink(missing_ok=True)
+    if geometry_manifest is not None:
+        root = Path(geometry_manifest).parent / "ir"
+        for name in ("ir_drop.json", ".ir_drop.json.tmp"):
+            (root / name).unlink(missing_ok=True)
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     for pattern in ("ir_drop.json", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
         for path in reporter.glob(pattern):

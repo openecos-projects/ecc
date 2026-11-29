@@ -23,8 +23,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     from chipcompiler.tools.ecc import runner
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    if step.output.geometry_manifest is not None:
-        discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
+    discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
     config = json_read(workspace.config[StepEnum.EMIR.value])
     if config.get("allow_unmapped_pg_pins", False):
         workspace.logger.warning(
