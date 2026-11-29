@@ -468,3 +468,123 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
         ("corner_started", 20, context),
         ("corner_completed", 400, context),
     ]
+
+
+def _write_v3_bundle(path, *, chunks=None, magic=b"ECCDB\x03\x00\x00"):
+    if chunks is None:
+        chunks = sorted(sta._STA_BUNDLE_CHUNKS)
+    payload = bytearray()
+    entries = bytearray()
+    for kind in chunks:
+        offset = sta._BINARY_V3_HEADER.size + len(payload)
+        payload.extend(b"\x01" * 8)
+        entries.extend(sta._BINARY_V3_CHUNK.pack(kind, 1, 0, 0, 0, 0, 0, offset, 8, 8))
+    toc = sta._BINARY_V3_HEADER.size + len(payload)
+    header = sta._BINARY_V3_HEADER.pack(magic, 3, 0, 4, 0, 0, 0, 0, 0, toc, len(chunks), 0)
+    checksum = sta.crc32(header[:-4]).to_bytes(4, "little")
+    path.write_bytes(header[:-4] + checksum + payload + entries)
+
+
+@pytest.mark.parametrize("relative", ["design.edb", "eccdb_bundle", "eccdb_bundle/design.edb"])
+def test_v3_snapshot_skips_legacy_validation(tmp_path, monkeypatch, relative):
+    output = tmp_path / "snapshot" / relative
+
+    def save(snapshot):
+        assert snapshot == tmp_path / "snapshot"
+        output.parent.mkdir(parents=True)
+        _write_v3_bundle(output)
+
+    def legacy_validation(_path):
+        pytest.fail("Binary v3 snapshot invoked the legacy iDB validator")
+
+    module = SimpleNamespace(save_data=save, is_db_data_exists=legacy_validation)
+    step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
+    timing = sta._ParallelTiming(module, _workspace(tmp_path), step, 2, 1, tmp_path)
+    snapshots = []
+    monkeypatch.setattr(
+        sta, "_run_processes", lambda jobs, *_: snapshots.extend(job[1] for job in jobs)
+    )
+    timing.run_timing(report_dir=tmp_path / "report", feature_dir=tmp_path / "feature")
+    assert snapshots == [output]
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"magic": b"legacy!!"}, "Invalid STA Binary v3 header"),
+        ({"chunks": [1, 5, 6, 8, 0x1001]}, "missing required chunks"),
+    ],
+)
+def test_v3_snapshot_rejects_invalid_header_or_missing_netlist(tmp_path, changes, error):
+    path = tmp_path / "design.edb"
+    _write_v3_bundle(path, **changes)
+    with pytest.raises(ValueError, match=error):
+        sta._validate_sta_bundle(path)
+
+
+def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    path = tmp_path / "design.edb"
+    _write_v3_bundle(path)
+    worker_db = Mock()
+    opener = Mock(return_value=worker_db)
+    monkeypatch.setitem(
+        sys.modules,
+        "ecc_py",
+        SimpleNamespace(eccdb=SimpleNamespace(Database=SimpleNamespace(open_binary=opener))),
+    )
+    monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda _path: None)
+    publisher = Mock()
+    monkeypatch.setattr(sta, "publish_sta_artifacts", publisher)
+    job = {
+        "config": tmp_path / "sta.json",
+        "work_dir": tmp_path / "work",
+        "report_dir": tmp_path / "report",
+        "feature_dir": tmp_path / "feature",
+        "lib_paths": [tmp_path / "max.lib"],
+        "min_lib_paths": [tmp_path / "min.lib"],
+        "sdc_path": tmp_path / "top.sdc",
+        "spef_path": tmp_path / "top.spef",
+        "output_modes": ("report", "structured"),
+        "max_paths_per_analysis": 10,
+        "max_paths": 100,
+        "corner": "typical",
+    }
+    sta._run_corner("unused", path, job, tmp_path / "log")
+    opener.assert_called_once_with(path, load_mask="netlist_only")
+    worker_db.run_sta.assert_called_once_with(
+        config=job["config"],
+        options={
+            "liberty_files": [os.fspath(job["lib_paths"][0])],
+            "min_lib_paths": [os.fspath(job["min_lib_paths"][0])],
+            "sdc_file": os.fspath(job["sdc_path"]),
+            "spef_file": os.fspath(job["spef_path"]),
+            "temp_directory_path": os.fspath(job["work_dir"]),
+            "output_timing_reports": 1,
+            "output_timing_features": 1,
+            "timing_path_limit": 10,
+            "max_paths": 100,
+            "timing_corner": "typical",
+        },
+    )
+    publisher.assert_called_once_with(
+        job["work_dir"], job["report_dir"], job["feature_dir"], job["output_modes"]
+    )
+
+
+def test_legacy_corner_loads_idb_snapshot(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    module = Mock()
+    monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda _path: None)
+    monkeypatch.setattr(sta, "ECCToolsModule", lambda: module)
+    snapshot = tmp_path / "snapshot"
+    job = {"work_dir": tmp_path / "work", "feature_dir": tmp_path / "feature"}
+    sta._run_corner("db.json", snapshot, job, tmp_path / "log")
+    module.init_config.assert_called_once_with("db.json", job["work_dir"], job["feature_dir"])
+    module.load_data.assert_called_once_with(snapshot)
+    module.run_timing.assert_called_once_with(**job)
+    module.close.assert_called_once_with()
