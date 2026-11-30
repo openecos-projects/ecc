@@ -74,7 +74,9 @@ def test_geometry_reference_owns_content_identity_without_copying_side_files(tmp
     source.mkdir()
     (source / "nodes.bin").write_bytes(b"original")
     manifest = source / "geometry.manifest"
-    manifest.write_text("schema_version=1\nclock_tree_meta=nodes.bin\nclock_tree_nodes=nodes.bin\n")
+    manifest.write_text(
+        "schema_version=1\n  clock_tree_meta = nodes.bin  \nclock_tree_nodes = nodes.bin\n"
+    )
     result = reference_geometry(manifest)
     expected = {
         "manifest": "geometry.manifest",

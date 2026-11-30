@@ -2,6 +2,7 @@
 
 import filecmp
 import json
+import logging
 import re
 import shutil
 import struct
@@ -10,10 +11,12 @@ from contextlib import suppress
 from pathlib import Path
 
 from chipcompiler.tools.replay_storage import within
+from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 HEADER = struct.Struct("<8sIIIIQQ")
 MAX_METADATA = 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def belongs_to_step(step_name: str, kind: str) -> bool:
@@ -76,18 +79,22 @@ def _manifest(step) -> Path | None:
 def invalidate(step) -> None:
     """Detach old analyses before an attempt; leave immutable files for existing readers."""
     path = _manifest(step)
-    if path is None or not path.is_file():
+    if path is None:
         return
-    content = path.read_text()
-    filtered = "".join(
-        line
-        for line in content.splitlines(keepends=True)
-        if not line.startswith(("display.", "drc="))
-    )
-    if filtered != content:
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temporary.write_text(filtered)
-        temporary.replace(path)
+    if not path.is_file():
+        return
+    with workspace_lock(path.parent / "display"):
+        try:
+            content = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        filtered = "".join(
+            line
+            for line in content.splitlines(keepends=True)
+            if not line.lstrip().startswith(("display.", "drc="))
+        )
+        if filtered != content:
+            write_text_atomic(path, filtered)
 
 
 def begin(step) -> int:
@@ -131,8 +138,14 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
             raise ValueError(f"Duplicate geometry manifest key: {key}")
         fields[key] = value
     for path in sorted(candidates):
-        source = within(root, path)
-        if source.stat().st_mtime_ns < started_ns:
+        try:
+            if path.lstat().st_mtime_ns < started_ns:
+                continue
+            if path.is_symlink():
+                raise ValueError("Geometry display candidate is a symlink")
+            source = within(root, path)
+        except (OSError, ValueError, RuntimeError) as error:
+            logger.warning("Skipping geometry display candidate %s: %s", path, error)
             continue
         info = metadata(source, validate_index=True)
         if not belongs_to_step(step.name, info["kind"]):

@@ -116,15 +116,20 @@ def test_conflicts_and_units_fail_without_changing_manifest(tmp_path):
     assert manifest.read_bytes() == before
 
 
-def test_publish_rejects_symlink_escape(tmp_path):
+@pytest.mark.parametrize("stale", [False, True])
+def test_publish_skips_escaping_links_and_keeps_valid_assets(tmp_path, caplog, stale):
     step = step_at(tmp_path / "step")
     external = tmp_path / "outside.gdisplay"
     asset(external)
     target = Path(step.directory) / "data/escape.gdisplay"
     target.parent.mkdir()
     target.symlink_to(external)
-    with pytest.raises(ValueError):
-        publish(step, 0)
+    if stale:
+        os.utime(target, ns=(1, 1), follow_symlinks=False)
+    asset(target.parent / "valid.gdisplay", key="valid")
+    assert publish(step, 2)
+    assert [metadata(path)["key"] for path in published(step)] == ["valid"]
+    assert ("Skipping geometry display candidate" in caplog.text) is not stale
 
 
 def test_records_validate_every_offset_and_truncation(tmp_path):
@@ -301,3 +306,38 @@ def test_emir_legacy_sha_matches_manifest_after_feature_display_publication(tmp_
     assert published(step)
     legacy = json.loads((manifest.parent / "ir/ir_drop.json").read_text())
     assert legacy["geometry_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def test_invalidate_holds_display_lock_and_cleans_up_failed_replace(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from chipcompiler.tools import geometry_display
+
+    step = step_at(tmp_path)
+    manifest = Path(step.output.geometry_manifest)
+    content = "schema_version=1\ndisplay.0000=current.gdisplay\n"
+    manifest.write_text(content, encoding="utf-8")
+    held = False
+
+    @contextmanager
+    def lock(path):
+        nonlocal held
+        assert path == manifest.parent / "display"
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    def fail_replace(_from, to):
+        assert held
+        assert to == manifest
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(geometry_display, "workspace_lock", lock)
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="rename failed"):
+        invalidate(step)
+    assert manifest.read_text(encoding="utf-8") == content
+    assert list(manifest.parent.iterdir()) == [manifest]
+    assert not held
