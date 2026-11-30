@@ -38,6 +38,9 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
         "whether to keep active cell padding on movable cell widths during internal detailed "
         "placement and strip it afterward"
     ),
+    "detailed_place_timing_weight_mode": (
+        "timing net-weighting mode for detailed placement: slack or star_tdp"
+    ),
     "bndry_padding_y": "vertical padding around the edges of the floorplan",
     "buffering_continuous_steps": "number of steps in the standalone buffering optimizer",
     "buffering_fixed_buffer_master": "physical buffer master used for Segment buffering",
@@ -255,6 +258,7 @@ SCHEMAS = (
     _place("detailed_place_engine", ""),
     _place("detailed_place_flag", 1),
     _place("detailed_place_with_padding_flag", 1),
+    _place("detailed_place_timing_weight_mode", "star_tdp", choices=("slack", "star_tdp")),
     _place("deterministic_flag", 1),
     _place("discrete_gradient_topk_up_percent", 30.0),
     _place("discrete_gradient_topk_vt_percent", 10.0),
