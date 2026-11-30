@@ -20,6 +20,7 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc import signoff
 from chipcompiler.tools.ecc.sta_qor import (
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
@@ -102,7 +103,7 @@ def _power_workspace(tmp_path, monkeypatch):
         path.write_text("input\n", encoding="utf-8")
     sdc.write_text(SDC_INPUT_TEMPLATE)
     monkeypatch.setattr(
-        ecc_runner,
+        signoff,
         "collect_sta_signoff_items",
         lambda _workspace, _step: [
             {
@@ -143,7 +144,7 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
     )
     module: Any = FakePowerModule()
     workspace, liberty, sdc, spef = _power_workspace(tmp_path, monkeypatch)
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(
         ecc_runner,
         "save_data",
@@ -221,7 +222,7 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(tmp
     config_path.parent.mkdir()
     config_path.write_text(json.dumps(_default_sta_config()))
     monkeypatch.setattr(
-        ecc_runner,
+        signoff,
         "collect_sta_signoff_items",
         lambda _workspace, _step: [
             {
@@ -238,7 +239,7 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(tmp
             },
         ],
     )
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(
         ecc_runner,
         "save_data",
@@ -282,7 +283,7 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
     stale_published_report = step.report.step
     stale_published_report.parent.mkdir(parents=True)
     stale_published_report.write_text("stale published power\n")
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is False
     assert not stale_report.exists()
@@ -321,7 +322,7 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
     module: Any = FakePowerModule()
     workspace, _liberty, _sdc, spef = _power_workspace(tmp_path, monkeypatch)
     spef.unlink()
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is False
     assert module.calls == [
@@ -331,8 +332,6 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
     ]
-
-
 
 
 def test_run_step_dispatches_power_analysis(monkeypatch, tmp_path):

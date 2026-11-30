@@ -141,15 +141,25 @@ class EccDbModule:
     def destroy_fp(self):
         return True
 
-    def run_cts(self, config, output, *, step_json=None):
+    def run_cts(
+        self,
+        config,
+        output,
+        *,
+        step_json: PathArg | None = "",
+        timing_json: PathArg = "",
+        capture_clock_tree=False,
+    ):
         self.cts_timing = {}
         options = {**self.cts_inputs, "work_dir": str(output)}
         if step_json:
             options["step_json"] = str(step_json)
+        if capture_clock_tree:
+            options["capture_clock_tree"] = True
         with TemporaryDirectory() as scratch:
-            timing_json = Path(scratch) / "cts.timing.json"
-            self.eccdb_database.run_cts(config, {**options, "timing_json": str(timing_json)})
-            self.cts_timing = json_read_strict(timing_json)
+            timing_path = Path(timing_json) if timing_json else Path(scratch) / "cts.timing.json"
+            self.eccdb_database.run_cts(config, {**options, "timing_json": str(timing_path)})
+            self.cts_timing = json_read_strict(timing_path)
         return True
 
     def report_cts(self, output):
@@ -292,6 +302,45 @@ class EccDbModule:
                 **options,
             },
         )
+
+    def capture_clock_tree_topology(self, stage="post_floorplan"):
+        self.eccdb_database.packs.capture_clock_tree_topology(stage)
+
+    def capture_sta_clock_tree(
+        self,
+        config,
+        work_dir,
+        lib_paths,
+        sdc_path,
+        spef_path,
+        *,
+        stage="filler",
+        rc_corner="TYPICAL",
+        liberty_corner="TYP",
+        temperature_c=25.0,
+        diagnostics=(),
+    ):
+        self._run_sta(
+            config,
+            work_dir,
+            lib_paths,
+            None,
+            sdc_path,
+            spef_path,
+            output_timing_reports=0,
+            output_timing_features=0,
+            timing_corner=liberty_corner,
+            capture_clock_tree=True,
+            clock_tree_stage=stage,
+            clock_tree_rc_corner=rc_corner,
+            clock_tree_liberty_corner=liberty_corner,
+            clock_tree_temperature_c=temperature_c,
+            clock_tree_diagnostics=list(diagnostics),
+        )
+
+    def clear_clock_tree(self):
+        if self.eccdb_database is not None:
+            self.eccdb_database.packs.clear_clock_tree()
 
     def run_timing(
         self,
