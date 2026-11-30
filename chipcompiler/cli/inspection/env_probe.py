@@ -248,8 +248,12 @@ def probe_pdk(cfg) -> ProbeResult:
                 "Set pdk.root in ecc.toml, or export ECC_PDK_ROOT pointing at the installed PDK."
             ),
         )
+    from chipcompiler.cli.project import run_preflight
+
     with contextlib.redirect_stdout(sys.stderr):
-        problem = _validate_pdk_contents(cfg.pdk_name, root, resolve_pdk_overrides(cfg))
+        problem = _validate_pdk_contents(
+            cfg.pdk_name, root, resolve_pdk_overrides(cfg)
+        ) or run_preflight.pdk_problem_for_project(cfg)
     if problem is None:
         return ProbeResult("pdk", PASS, detail=root, installed_at=installed_at_for_path(root))
     return ProbeResult(

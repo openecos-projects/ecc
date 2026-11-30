@@ -318,7 +318,7 @@ primary clock is `clk` at 100 MHz. `project.json` is maintained by ECC.
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-Validates required `ecc.toml` fields (design/pdk/flow), the PDK name and contents (tech LEF/LEF/liberty), and every declared RTL source file (missing sources fail the check). With `--workspace NAME` the check runs against the effective configuration resolved for that declared workspace (manifest fallback and entry-layer range applied) instead of the bare project. Without `--workspace`, a project that has no active workspace yet is checked as the bare project, a single active workspace is selected automatically, and several active workspaces require `--workspace` (`workspace_required`):
+Validates required `ecc.toml` fields (design/pdk/flow), the PDK name and contents (tech LEF/LEF/liberty, plus the resources the flow target's steps need, such as the GDS layer map for `filler` and `harden` — the same PDK checks `ecc run` applies), and every declared RTL source file (missing sources fail the check). With `--workspace NAME` the check runs against the effective configuration resolved for that declared workspace (manifest fallback and entry-layer range applied) instead of the bare project. Without `--workspace`, a project that has no active workspace yet is checked as the bare project, a single active workspace is selected automatically, and several active workspaces require `--workspace` (`workspace_required`):
 
 ```console
 $ ecc check        # PDK not ready
@@ -1543,8 +1543,9 @@ ecc pdk unset                            # clear root; falls back to env vars / 
 ecc pdk set-root /bad/path               # -> [error] invalid_pdk_path (not a directory)
 ```
 
-`pdk verify` re-runs the resolved-PDK contents check read-only (the same probe `pdk show`
-reports) but enforces the outcome: a contents check that does not pass exits 1
+`pdk verify` re-runs the resolved-PDK contents check read-only (the same probe `pdk show`,
+`pdk set-root`, `ecc doctor`, and `ecc check` report; inside a project it also covers the
+resources the project flow target needs, as `ecc run` does) but enforces the outcome: a contents check that does not pass exits 1
 (`pdk_contents_unavailable` when the resolved root is unavailable) — this is the form the
 packaged smoke test uses. `show` and `verify` both accept `--json`.
 
