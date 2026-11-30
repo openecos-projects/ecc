@@ -2,6 +2,7 @@
 
 import gzip
 import shutil
+from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -67,6 +68,7 @@ class EccDbModule:
 
     def def_save(self, def_path):
         path = Path(def_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".gz":
             with TemporaryDirectory(dir=path.parent) as scratch:
                 plain = Path(scratch) / path.stem
@@ -115,11 +117,16 @@ class EccDbModule:
             lines.extend((section, *[f"  {key}: {value}" for key, value in values.items()], ""))
         Path(path).write_text("\n".join(lines), encoding="utf-8")
 
-    def feature_placement_map(self, json_path):
-        return json_write(json_path, self.eccdb_database.placement_eval())
+    def feature_eval_map(self, path, bin_cnt_x=256, bin_cnt_y=256):
+        # Native EGR owns the routing grid. Keep its working files off the caller's CWD.
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="ecc-eval-map-") as scratch:
+            self.eccdb_database.eval_map(json_path=destination, work_dir=Path(scratch), threads=1)
+        return True
 
     def feature_step(self, step, json_path):
-        if step == "filler" and not Path(json_path).is_file():
+        if step == "filler":
             json_write(json_path, {step: self.eccdb_database.placement_eval()})
 
     def set_net(self, net_name, net_type):
@@ -170,7 +177,7 @@ class EccDbModule:
         return self.cts_timing
 
     def feature_cts_map(self, json_path, map_grid_size=5):
-        return self.feature_placement_map(json_path)
+        return json_write(json_path, self.eccdb_database.placement_eval())
 
     def run_routing(self, config, *, step_json=None):
         if step_json:
@@ -185,11 +192,11 @@ class EccDbModule:
             "thread_number": therad_number,
         }
 
-    def run_drc(self):
+    def run_drc(self) -> bool:
         self.eccdb_database.run_drc(options=self.drc_options)
         return True
 
-    def destroy_drc(self):
+    def destroy_drc(self) -> bool:
         return True
 
     def read_lvs_verilog(self, verilog, top_module):
@@ -358,6 +365,18 @@ class EccDbModule:
         min_lib_paths=None,
     ):
         modes = _normalize_sta_output_modes(output_modes)
+        if not work_dir or not str(work_dir).strip():
+            raise ValueError("STA work_dir is required for artifact collection")
+        if "report" in modes and (not report_dir or not str(report_dir).strip()):
+            raise ValueError("STA report_dir is required when report output is requested")
+        if "structured" in modes and (not feature_dir or not str(feature_dir).strip()):
+            raise ValueError("STA feature_dir is required when structured output is requested")
+        for name, limit in (
+            ("max_paths_per_analysis", max_paths_per_analysis),
+            ("max_paths", max_paths),
+        ):
+            if type(limit) is not int or limit <= 0:
+                raise ValueError(f"STA {name} must be a positive integer")
         discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes)
         self._run_sta(
             config,
@@ -387,10 +406,18 @@ class EccDbModule:
         min_lib_paths=None,
         output_min_lib_path=None,
     ):
+        if not design_name.strip():
+            raise ValueError("Timing model design_name is required")
+        analysis_mode = analysis_mode.lower()
+        if analysis_mode not in {"max", "min"}:
+            raise ValueError(f"Unsupported timing model analysis mode: {analysis_mode}")
         outputs = {analysis_mode: Path(output_lib_path)}
         if output_min_lib_path:
             outputs["min"] = Path(output_min_lib_path)
         work_dir = Path(output_dir) if output_dir else Path(output_lib_path).parent
+        characterizer = work_dir / "timing_characterizer"
+        for stale in characterizer.glob("*.lib"):
+            stale.unlink()
         self._run_sta(
             config,
             work_dir,
@@ -400,12 +427,22 @@ class EccDbModule:
             spef_path,
             extract_lib=True,
         )
-        for mode, destination in outputs.items():
-            source = work_dir / "timing_characterizer" / f"{design_name}_{mode}.lib"
+        sources = {mode: characterizer / f"{design_name}_{mode}.lib" for mode in ("max", "min")}
+        for source in sources.values():
             if not source.is_file() or not source.stat().st_size:
                 raise RuntimeError(f"Timing model is missing or empty: {source}")
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
+        with ExitStack() as stack:
+            staged_outputs = []
+            for mode, destination in outputs.items():
+                if sources[mode].resolve() == destination.resolve():
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                scratch = stack.enter_context(TemporaryDirectory(dir=destination.parent))
+                staged = Path(scratch) / destination.name
+                shutil.copyfile(sources[mode], staged)
+                staged_outputs.append((staged, destination))
+            for staged, destination in staged_outputs:
+                staged.replace(destination)
 
 
 EccModule = EccDbModule

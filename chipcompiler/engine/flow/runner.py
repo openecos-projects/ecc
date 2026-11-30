@@ -334,7 +334,11 @@ class EngineFlow(FlowWorkspace):
                     success = True
         if success and ecc_output and ecc_output.db:
             bundle = Path(ecc_output.db)
-            if bundle.suffix == ".edb" and not bundle.is_file():
+            if (
+                bundle.suffix == ".edb"
+                and not bundle.is_file()
+                and not self._uses_openroad_placement_db(workspace_step)
+            ):
                 return False
         if success and workspace_step.name in _GEOMETRY_SNAPSHOT_STEPS:
             geometry_manifest = ecc_output.geometry_manifest if ecc_output else None

@@ -40,7 +40,7 @@ runs:
           boost-devel cairo-devel gflags-devel glog-devel \
           flex flex-devel bison eigen3-devel gtest-devel \
           tbb-devel hwloc-devel libcurl-devel libunwind-devel \
-          metis-devel gmp-devel tcl-devel \
+          metis-devel gmp-devel tcl-devel xxhash-devel libzstd-devel \
           unzip zip gh jq bzip2
 
     - name: Download native tool wheels
