@@ -49,3 +49,24 @@ def test_symlinked_attempt_root_is_never_pruned(tmp_path):
     (root / "attempts").symlink_to(external)
     prune_completed(root)
     assert len(list(external.iterdir())) == 3
+
+
+def test_symlinked_replay_root_is_never_pruned(tmp_path):
+    external = tmp_path / "external"
+    for i in range(3):
+        name = f"{i:032x}"
+        atomic_json(
+            external / "attempts" / name / "manifest.json",
+            {
+                "status": "complete",
+                "attempt_id": name,
+            },
+        )
+    atomic_json(external / "manifest.json", {"status": "complete", "attempt_id": f"{2:032x}"})
+    root = tmp_path / "replay"
+    root.symlink_to(external, target_is_directory=True)
+
+    prune_completed(root)
+
+    assert len(list((external / "attempts").iterdir())) == 3
+    assert not (external / ".retired").exists()

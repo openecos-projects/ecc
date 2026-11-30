@@ -556,3 +556,35 @@ def test_corrupt_kepler_event_is_skipped_and_sample_metrics_are_finite(tmp_path)
     assert manifest["frames"][0]["metrics"] == {"coverage": [None, None, None, 2]}
     assert len(manifest["unavailable"]) == 1
     assert manifest["unavailable"][0].startswith("kepler-broken.json:")
+
+
+def test_result_capture_excludes_escaping_artifacts_and_oversized_maps(tmp_path):
+    from chipcompiler.tools.replay_results import MAX_RESULT_BYTES, collect_results
+
+    workspace = tmp_path / "workspace"
+    feature = workspace / "feature"
+    category = feature / "density_map"
+    category.mkdir(parents=True)
+    (category / "layout.csv").write_text("1,2,3\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "layout.csv").touch()
+    (outside / "qor_metrics.json").write_text('{"metrics":[{"id":"area","value":42}]}')
+    (feature / "outside_map").symlink_to(outside, target_is_directory=True)
+    (category / "external.csv").symlink_to(outside / "layout.csv")
+    (category / "internal.csv").symlink_to(category / "layout.csv")
+    with (category / "large.csv").open("wb") as stream:
+        stream.truncate(MAX_RESULT_BYTES + 1)
+    step = SimpleNamespace(
+        name="placement",
+        feature=SimpleNamespace(dir=feature),
+        analysis=SimpleNamespace(qor_metrics=outside / "qor_metrics.json"),
+    )
+    attempt = workspace / "attempt"
+    result = collect_results(step, attempt, 0, workspace)
+
+    assert result["result_metrics"] == []
+    assert list((attempt / result["maps"]).rglob("*.csv")) == [
+        attempt / result["maps"] / "density_map/layout.csv"
+    ]
+    assert len(result["unavailable"]) == 5

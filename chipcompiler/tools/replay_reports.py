@@ -8,7 +8,7 @@ from chipcompiler.tools.ecc.metrics import (
     _spef_entry_value,
     _spef_unit_scale,
 )
-from chipcompiler.tools.replay_storage import read_json
+from chipcompiler.tools.replay_storage import current_artifact, read_json
 
 
 def rcx(path: Path):
@@ -67,14 +67,16 @@ def formal(path: Path):
     return [{"label": "Equivalence result", "kind": "formal", "items": [], "summary": summary}]
 
 
-def deliverables(step, started_unix_ns):
+def deliverables(step, started_unix_ns, workspace_dir, unavailable):
     items = []
     for kind in ("lef", "lib", "gds"):
         value = getattr(step.output, kind, None)
         if not value:
             continue
-        path = Path(value)
-        if path.is_file() and path.stat().st_mtime_ns >= started_unix_ns:
+        try:
+            path = current_artifact(Path(value), started_unix_ns, workspace_dir=workspace_dir)
+            if path is None:
+                continue
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             items.append(
@@ -83,6 +85,8 @@ def deliverables(step, started_unix_ns):
                     "details": {"kind": kind, "size": path.stat().st_size, "sha256": digest},
                 }
             )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            unavailable.append(f"{value}: {error}")
     return {
         "label": "Harden deliverables",
         "kind": "artifacts",

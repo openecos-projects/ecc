@@ -174,7 +174,7 @@ def inventory(path):
 
 
 def collect_analysis(
-    step, directory: Path, started_unix_ns: int, *, use_display: bool = True
+    step, directory: Path, started_unix_ns: int, *, use_display: bool = True, workspace_dir=None
 ) -> dict:
     step_kind = inserted_step_kind(step.name) or step.name
     from chipcompiler.tools.geometry_display import belongs_to_step, metadata
@@ -255,7 +255,7 @@ def collect_analysis(
     views = []
     if step_kind == StepEnum.HARDEN:
         try:
-            views.append(deliverables(step, started_unix_ns))
+            views.append(deliverables(step, started_unix_ns, workspace_dir or root, unavailable))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             unavailable.append(f"Harden deliverables: {error}")
     for pattern, parse in patterns[step_kind]:
@@ -273,6 +273,8 @@ def collect_analysis(
                     continue
                 fresh = True
                 source = within(root, path)
+                if workspace_dir is not None:
+                    within(Path(workspace_dir), source)
                 parsed = parse(source)
                 # The parsed display payload is self-contained. Provenance does
                 # not require another full copy of SPEF/TSV/JSON/LEF/LIB reports.

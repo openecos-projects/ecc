@@ -84,7 +84,10 @@ def finalize(
             workspace, step, freshness_ns, freshly_written=checklist_current
         )
         metrics = current_metrics(
-            step, freshness_ns, unavailable=manifest.setdefault("unavailable", [])
+            step,
+            freshness_ns,
+            workspace_dir=workspace.directory,
+            unavailable=manifest.setdefault("unavailable", []),
         )
         if metrics:
             merged = {m["id"]: m for m in manifest.get("result_metrics", [])}

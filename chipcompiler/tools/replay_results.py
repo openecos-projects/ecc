@@ -8,20 +8,23 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.tools.replay_analysis import collect_analysis
 from chipcompiler.tools.replay_artifacts import reference_geometry
 from chipcompiler.tools.replay_metrics import finite_metrics
-from chipcompiler.tools.replay_storage import read_json, sanitize_floats, within
+from chipcompiler.tools.replay_storage import current_artifact, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
+MAX_RESULT_BYTES = 16 * 1024 * 1024
 
 
-def current_metrics(step, started_unix_ns: int, *, path=None, unavailable=None) -> list:
+def current_metrics(
+    step, started_unix_ns: int, *, path=None, workspace_dir=None, unavailable=None
+) -> list:
     path = path or getattr(getattr(step, "analysis", None), "qor_metrics", None)
     if not path:
         return []
     try:
-        path = Path(path)
-        if not path.is_file() or path.stat().st_mtime_ns < started_unix_ns:
+        source = current_artifact(Path(path), started_unix_ns, workspace_dir=workspace_dir)
+        if source is None:
             return []
-        records = read_json(path, optional_floats=True).get("metrics", [])
+        records = read_json(source, optional_floats=True).get("metrics", [])
         # Runtime entries may still belong to the previous attempt at tool completion.
         return [metric for metric in finite_metrics(records) if metric.get("category") != "runtime"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -37,13 +40,18 @@ def completion_checklist(
 ) -> dict:
     path = getattr(getattr(step, "checklist", None), "path", None)
     try:
-        if (
-            not path
-            or not Path(path).is_file()
-            or (not freshly_written and Path(path).stat().st_mtime_ns < started_unix_ns)
-        ):
+        source = (
+            current_artifact(
+                Path(path),
+                0 if freshly_written else started_unix_ns,
+                workspace_dir=workspace.directory,
+            )
+            if path
+            else None
+        )
+        if source is None:
             raise ValueError("No checklist produced for this attempt")
-        document = read_json(within(Path(workspace.directory), Path(path)), optional_floats=True)
+        document = read_json(source, optional_floats=True)
         document["checklist"] = [
             item
             for item in document.get("checklist", [])
@@ -61,6 +69,7 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
         step,
         started_unix_ns,
         path=terminal_metrics if terminal_metrics.is_file() else None,
+        workspace_dir=workspace_dir,
         unavailable=unavailable,
     )
     result: dict[str, object] = {"result_metrics": metrics, "unavailable": unavailable}
@@ -71,55 +80,61 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
             geometry_manifest = Path(output_dir) / "geometry/geometry.manifest"
         if geometry_manifest:
             manifest_path = Path(geometry_manifest)
-            workspace_path = Path(workspace_dir).resolve()
             try:
-                resolved = manifest_path.resolve()
-                if resolved.is_file() and resolved.stat().st_mtime_ns >= started_unix_ns:
-                    within(workspace_path, resolved)
-                    result.update(reference_geometry(resolved))
+                source = current_artifact(
+                    manifest_path, started_unix_ns, workspace_dir=workspace_dir
+                )
+                if source is not None:
+                    result.update(reference_geometry(source))
             except (OSError, ValueError) as error:
                 result["geometry_unavailable"] = str(error)
     result.update(
-        collect_analysis(step, directory, started_unix_ns, use_display="shared_geometry" in result)
+        collect_analysis(
+            step,
+            directory,
+            started_unix_ns,
+            use_display="shared_geometry" in result,
+            workspace_dir=workspace_dir,
+        )
     )
     if (inserted_step_kind(step.name) or step.name) in {
         StepEnum.LEC,
         SkippableStepEnum.POST_ROUTE_LEC,
     }:
         output_json = getattr(getattr(step, "output", None), "json", None)
-        if (
-            output_json
-            and Path(output_json).is_file()
-            and Path(output_json).stat().st_mtime_ns >= started_unix_ns
-        ):
+        if output_json:
             try:
-                verdict = read_json(Path(output_json), optional_floats=True).get(
-                    "status", "unknown"
+                source = current_artifact(
+                    Path(output_json), started_unix_ns, workspace_dir=workspace_dir
+                )
+                verdict = (
+                    read_json(source, optional_floats=True).get("status", "unknown")
+                    if source
+                    else None
                 )
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 unavailable.append(f"{output_json}: {error}")
                 verdict = "unavailable"
-            metrics.append(
-                {
-                    "id": "equivalence",
-                    "display_name": "Equivalence",
-                    "value": sanitize_floats(verdict),
-                }
-            )
+            if verdict is not None:
+                metrics.append(
+                    {
+                        "id": "equivalence",
+                        "display_name": "Equivalence",
+                        "value": sanitize_floats(verdict),
+                    }
+                )
     feature = getattr(getattr(step, "feature", None), "dir", None)
     if feature:
         frozen_features = []
         for suffix in ("db.json", "step.json"):
-            source = Path(feature) / f"{step.name}.{suffix}"
-            if source.is_file() and source.stat().st_mtime_ns >= started_unix_ns:
-                if workspace_dir:
-                    source = within(Path(workspace_dir), source)
-                if source.stat().st_size > 16 * 1024 * 1024:
-                    continue
-                relative = f"subflows/results/features/{suffix}"
-                target = directory / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
+            relative = f"subflows/results/features/{suffix}"
+            if _copy_result_file(
+                Path(feature) / f"{step.name}.{suffix}",
+                directory / relative,
+                started_unix_ns,
+                workspace_dir,
+                unavailable,
+            ):
                 frozen_features.append(relative)
         if frozen_features:
             result["result_feature_files"] = frozen_features
@@ -127,13 +142,13 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
         return result
     manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
     try:
-        if (
-            manifest
-            and Path(manifest).is_file()
-            and any(
-                line.startswith("display.")
-                for line in Path(manifest).read_text(encoding="utf-8").splitlines()
-            )
+        source = (
+            current_artifact(Path(manifest), started_unix_ns, workspace_dir=workspace_dir)
+            if manifest
+            else None
+        )
+        if source and any(
+            line.startswith("display.") for line in source.read_text(encoding="utf-8").splitlines()
         ):
             return result
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -143,15 +158,41 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
     relative = "subflows/run-placement/overlays/maps"
     copied = False
     for category in sorted(Path(feature).glob("*_map")):
-        layout = category / "layout.csv"
-        if not layout.is_file() or layout.stat().st_mtime_ns < started_unix_ns:
+        try:
+            if category.is_symlink():
+                raise ValueError("Replay map directory is a symlink")
+            if workspace_dir is not None:
+                category = within(Path(workspace_dir), category)
+        except (OSError, ValueError) as error:
+            unavailable.append(f"{category}: {error}")
             continue
+        target = directory / relative / category.name
+        layout = category / "layout.csv"
+        if not _copy_result_file(
+            layout, target / layout.name, started_unix_ns, workspace_dir, unavailable
+        ):
+            continue
+        copied = True
         for path in category.glob("*.csv"):
-            if path.is_file() and path.stat().st_mtime_ns >= started_unix_ns:
-                target = directory / relative / category.name / path.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target)
-                copied = True
+            if path != layout:
+                _copy_result_file(
+                    path, target / path.name, started_unix_ns, workspace_dir, unavailable
+                )
     if copied:
         result["maps"] = relative
     return result
+
+
+def _copy_result_file(path, target, started_ns, workspace_dir, unavailable) -> bool:
+    try:
+        source = current_artifact(path, started_ns, workspace_dir=workspace_dir)
+        if source is None:
+            return False
+        if source.stat().st_size > MAX_RESULT_BYTES:
+            raise ValueError("Replay result exceeds the byte limit")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        return True
+    except (OSError, ValueError) as error:
+        unavailable.append(f"{path}: {error}")
+        return False
