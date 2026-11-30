@@ -101,6 +101,8 @@ def execute_step_subprocess(
         "schema_version": PAYLOAD_SCHEMA_VERSION,
         "step_directory": str(request.directory),
         "attempt_id": attempt_id,
+        # Presence reserves Replay lifecycle ownership for the flow, even
+        # when Replay was disabled or parent preparation failed.
         "replay_attempt": replay_attempt,
     }
 
@@ -391,12 +393,17 @@ def run_step_worker(
                 or any(c not in "0123456789abcdef" for c in replay_attempt)
             ):
                 raise ValueError("Invalid Replay attempt token")
+            replay = (
+                {"replay_attempt": replay_attempt, "replay_managed": True}
+                if "replay_attempt" in payload
+                else {}
+            )
             ok = (
                 tool_runner(
                     workspace=workspace,
                     step=step,
                     ecc_module=engine,
-                    **({"replay_attempt": replay_attempt} if replay_attempt else {}),
+                    **replay,
                 )
                 is True
             )

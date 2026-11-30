@@ -630,3 +630,26 @@ def test_worker_scrubs_replay_before_db_tool_and_thumbnail(tmp_path, monkeypatch
     monkeypatch.setattr("chipcompiler.tools.save_layout_image", render)
     assert _run_worker(monkeypatch, workspace, payload, eda.run_step)
     assert calls == ["tool", "thumbnail"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_worker_leaves_disabled_or_failed_replay_preparation_with_parent(
+    tmp_path, monkeypatch, enabled
+):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools import eda, replay_completion
+
+    workspace = _workspace(tmp_path)
+    workspace.parameters.data["replay"] = {"enabled": enabled}
+    payload = _worker_payload(workspace, _real_ledger(), "rcx")
+    payload["replay_attempt"] = None
+    prepare = Mock(side_effect=AssertionError("worker must not prepare Replay"))
+    finalize = Mock(side_effect=AssertionError("worker must not finalize Replay"))
+    monkeypatch.setattr(replay_completion, "prepare", prepare)
+    monkeypatch.setattr(replay_completion, "finalize", finalize)
+    monkeypatch.setattr(eda, "_run_step", lambda *_: True)
+
+    assert _run_worker(monkeypatch, workspace, payload, eda.run_step)
+    prepare.assert_not_called()
+    finalize.assert_not_called()

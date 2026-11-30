@@ -177,8 +177,11 @@ def clear_capture_environment() -> dict[str, str]:
 
 
 @contextmanager
-def capture_step(workspace, step, *, attempt_id: str | None = None):
+def capture_step(
+    workspace, step, *, attempt_id: str | None = None, managed_by_parent: bool = False
+):
     """Freeze opt-in per execution and clear inherited capture state for every tool."""
+    managed_by_parent = managed_by_parent or attempt_id is not None
     previous = clear_capture_environment()
     root = replay_root(step)
     outcome = {"ok": False}
@@ -197,7 +200,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
         try:
             from chipcompiler.tools.replay_completion import prepare
 
-            if attempt is None or not read_settings(workspace):
+            if not managed_by_parent:
                 attempt = prepare(workspace, step)
             enabled = attempt is not None and root is not None
             if attempt is not None and root is not None:
@@ -296,7 +299,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
                         started_unix_ns=started_unix_ns,
                         defer_completion=True,
                     )
-                    if attempt_id is None:
+                    if not managed_by_parent:
                         from chipcompiler.tools.replay_completion import finalize
 
                         finalize(
@@ -325,7 +328,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
 
                         discard_capture(root, attempt)
         finally:
-            if attempt_id is None:
+            if not managed_by_parent:
                 from chipcompiler.tools.replay_retention import cleanup_replay
 
                 cleanup_replay(step, attempt)
