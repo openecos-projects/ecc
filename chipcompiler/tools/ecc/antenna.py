@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read, json_read_strict, json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
@@ -130,7 +130,7 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsMod
 
 
 def run_antenna_check(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     from chipcompiler.tools.ecc import runner
 

@@ -1,0 +1,369 @@
+"""ChipCompiler's native EccDB point-tool and artifact adapter."""
+
+import gzip
+import shutil
+from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from chipcompiler.utility import json_write
+from chipcompiler.utility.path import PathArg
+
+from .module import ECCToolsModule, _normalize_sta_output_modes
+from .sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
+
+
+def database_type():
+    return import_module("ecc_tools_bin.ecc_py").eccdb.Database
+
+
+class EccDbModule:
+    """Keep one mutable native database alive for the lifetime of a step."""
+
+    def __init__(self, database=None):
+        self.eccdb_database: Any = database
+        self.lefs = []
+        self.exclude_cell_names = set()
+
+    def close(self):
+        self.eccdb_database = None
+
+    def init_config(self, db_config, output_dir, feature_dir):
+        self.update_step_paths(output_dir, feature_dir)
+
+    def update_step_paths(self, output_dir, feature_dir):
+        self.output_dir = output_dir
+        self.feature_dir = feature_dir
+
+    def update_sta_data_config(self, db_config, output_dir, lib_paths, sdc_path):
+        self.cts_inputs = {"liberty_files": list(map(str, lib_paths)), "sdc_file": str(sdc_path)}
+
+    def init_techlef(self, tech_lef_path):
+        self.lefs = [tech_lef_path] if tech_lef_path else []
+
+    def init_lefs(self, lef_paths):
+        self.lefs.extend(lef_paths)
+
+    def read_def(self, path):
+        self.eccdb_database = database_type().open_lef_def(self.lefs, path)
+        return True
+
+    def read_verilog(self, verilog, top_module):
+        self.eccdb_database = database_type().open_lef_verilog(self.lefs, verilog, top_module)
+        return True
+
+    def is_db_data_exists(self, path):
+        return bool(path and Path(path).suffix == ".edb" and Path(path).is_file())
+
+    def load_data(self, path):
+        self.eccdb_database = database_type().open_binary(path)
+        return True
+
+    def save_data(self, path, *, codec="zlib"):
+        self.eccdb_database.write_binary(path, codec=codec)
+        return True
+
+    def def_save(self, def_path):
+        path = Path(def_path)
+        if path.suffix == ".gz":
+            with TemporaryDirectory(dir=path.parent) as scratch:
+                plain = Path(scratch) / path.stem
+                compressed = Path(scratch) / path.name
+                self.eccdb_database.write_def(plain)
+                with plain.open("rb") as source, gzip.open(compressed, "wb") as target:
+                    shutil.copyfileobj(source, target)
+                compressed.replace(path)
+        else:
+            self.eccdb_database.write_def(path)
+        return True
+
+    def set_exclude_cell_names(self, cell_names):
+        self.exclude_cell_names = set(cell_names)
+
+    def verilog_save(self, output_verilog, cell_names=None):
+        excluded = self.exclude_cell_names if cell_names is None else set(cell_names)
+        self.eccdb_database.write_verilog(output_verilog, exclude_cell_names=excluded)
+        return True
+
+    def gds_save(self, output_path, layer_map_path):
+        if not layer_map_path:
+            raise ValueError(
+                "PDK layer mapping file is required for GDS export; set pdk.mapping_file"
+            )
+        self.eccdb_database.write_gds(output_path, layer_map_path)
+        return True
+
+    def write_abstract_lef(self, output_lef_path):
+        self.eccdb_database.write_abstract_lef(output_lef_path)
+
+    def tcl_save(self, output_path):
+        self.eccdb_database.write_macro_tcl(output_path)
+        return True
+
+    def render_thumbnail_png(self, path):
+        self.eccdb_database.render_thumbnail_png(path, 1024, 1024)
+
+    def geometry_snapshot_save(
+        self,
+        output_dir,
+        thumbnail_path=None,
+        *,
+        include_drc=False,
+        clock_tree_stage=None,
+        clock_tree_graph=None,
+    ):
+        self.eccdb_database.export_legacy_view(
+            output_dir,
+            include_drc=include_drc,
+            include_clock_tree=bool(clock_tree_stage),
+            thumbnail_path=thumbnail_path or "",
+            render_thumbnail=False,
+        )
+        return True
+
+    def feature_sammry(self, json_path):
+        return json_write(json_path, self.eccdb_database.report_summary())
+
+    def report_summary(self, path):
+        sections = self.eccdb_database.report_summary()
+        lines = []
+        for section, values in sections.items():
+            lines.extend((section, *[f"  {key}: {value}" for key, value in values.items()], ""))
+        Path(path).write_text("\n".join(lines), encoding="utf-8")
+
+    def feature_placement_map(self, json_path):
+        return json_write(json_path, self.eccdb_database.placement_eval())
+
+    def feature_step(self, step, json_path):
+        if step in {"cts", "routing", "filler"} and not Path(json_path).is_file():
+            json_write(json_path, {step: self.eccdb_database.placement_eval()})
+
+    def set_net(self, net_name, net_type):
+        if net_type != "CLOCK":
+            raise ValueError(f"Unsupported net type: {net_type}")
+        return self.eccdb_database.netlist.mark_clock_net(net_name)
+
+    def init_fp(self, config):
+        self.fp_config = config
+
+    def run_simple_fp(self):
+        self.eccdb_database.run_fp(self.fp_config, {"simple": True})
+        return True
+
+    def run_fp(self):
+        self.eccdb_database.run_fp(self.fp_config)
+        return True
+
+    def destroy_fp(self):
+        return True
+
+    def run_cts(self, config, output):
+        self.eccdb_database.run_cts(config, {**self.cts_inputs, "work_dir": str(output)})
+        return True
+
+    def report_cts(self, output):
+        # The native stage emits its reports before releasing the CTS context.
+        return True
+
+    def feature_cts_timing(self):
+        return {}
+
+    def feature_cts_map(self, json_path, map_grid_size=5):
+        return self.feature_placement_map(json_path)
+
+    def run_routing(self, config):
+        self.eccdb_database.run_rt(config)
+        return True
+
+    def init_drc(self, output_dir, therad_number=128):
+        self.drc_options = {
+            "temp_directory_path": str(output_dir),
+            "thread_number": therad_number,
+        }
+
+    def run_drc(self):
+        self.eccdb_database.run_drc(options=self.drc_options)
+        return True
+
+    def destroy_drc(self):
+        return True
+
+    def read_lvs_verilog(self, verilog, top_module):
+        self.lvs_reference = {"reference_verilog": str(verilog), "top_module": top_module}
+        return True
+
+    def init_lvs(self, output_dir, thread_number=128):
+        self.lvs_options = {
+            **self.lvs_reference,
+            "temp_directory_path": str(output_dir),
+            "thread_number": thread_number,
+        }
+
+    def run_lvs(self):
+        self.eccdb_database.run_lvs(options=self.lvs_options)
+        return True
+
+    def destroy_lvs(self):
+        return True
+
+    def init_mj(self, output_dir):
+        self.mj_dir = str(output_dir)
+        return True
+
+    def run_mj(self, operation, config="", **options):
+        self.eccdb_database.run_mj(
+            config,
+            {"temp_directory_path": self.mj_dir, "operation": operation, **options},
+        )
+        return True
+
+    def run_filler(self, config):
+        return self.run_mj("filler", config)
+
+    def check_antenna(self, step_json=None):
+        report = Path(self.mj_dir) / "antenna_checker" / "antenna_check.rpt"
+        return self.run_mj(
+            "antenna",
+            antenna_report_file=str(report),
+            step_json=str(step_json or ""),
+        )
+
+    def destroy_mj(self):
+        return True
+
+    def init_rcx(self, config):
+        self.rcx_config = config
+        return True
+
+    def run_rcx(self):
+        self.eccdb_database.run_rcx(self.rcx_config)
+        return True
+
+    def destroy_rcx(self):
+        return True
+
+    def init_pw(self, output_dir, lib_paths=None, sdc_path: PathArg = "", spef_path: PathArg = ""):
+        self.pw_options = {
+            "temp_directory_path": str(output_dir),
+            "liberty_files": list(map(str, lib_paths or ())),
+            "sdc_file": str(sdc_path),
+            "spef_file": str(spef_path),
+        }
+        return True
+
+    def run_pw(self):
+        self.eccdb_database.run_pw(options=self.pw_options)
+        return True
+
+    def destroy_pw(self):
+        return True
+
+    def init_emir(
+        self,
+        output_dir,
+        instance_power_file_path,
+        technology_file_path,
+        ploc_file_path,
+        spef_path="",
+        supply_ground_pins=None,
+        *,
+        allow_unmapped_pg_pins=False,
+    ):
+        self.emir_options = {
+            "temp_directory_path": str(output_dir),
+            "instance_power_file_path": str(instance_power_file_path),
+            "technology_file_path": str(technology_file_path),
+            "ploc_file_path": str(ploc_file_path),
+            "supply_ground_pins": supply_ground_pins or {},
+            "allow_unmapped_pg_pins": allow_unmapped_pg_pins,
+        }
+        return True
+
+    def run_emir(self):
+        self.eccdb_database.run_emir(options=self.emir_options)
+        return True
+
+    def destroy_emir(self):
+        return True
+
+    def _run_sta(self, config, work_dir, lib_paths, min_lib_paths, sdc_path, spef_path, **options):
+        self.eccdb_database.run_sta(
+            config,
+            {
+                "temp_directory_path": str(work_dir),
+                "liberty_files": list(map(str, [*(lib_paths or ()), *(min_lib_paths or ())])),
+                "min_lib_paths": list(map(str, min_lib_paths or ())),
+                "sdc_file": str(sdc_path),
+                "spef_file": str(spef_path),
+                **options,
+            },
+        )
+
+    def run_timing(
+        self,
+        config: PathArg = "",
+        work_dir: PathArg = "",
+        report_dir: PathArg = "",
+        feature_dir: PathArg = "",
+        lib_paths=None,
+        sdc_path: PathArg = "",
+        spef_path: PathArg = "",
+        output_modes=("report", "structured"),
+        max_paths_per_analysis=20,
+        max_paths=1000,
+        corner="",
+        min_lib_paths=None,
+    ):
+        modes = _normalize_sta_output_modes(output_modes)
+        discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes)
+        self._run_sta(
+            config,
+            work_dir,
+            lib_paths,
+            min_lib_paths,
+            sdc_path,
+            spef_path,
+            output_timing_reports=int("report" in modes),
+            output_timing_features=int("structured" in modes),
+            timing_path_limit=max_paths_per_analysis,
+            max_paths=max_paths,
+            timing_corner=corner,
+        )
+        publish_sta_artifacts(work_dir, report_dir, feature_dir, modes)
+
+    def write_timing_model(
+        self,
+        output_lib_path,
+        analysis_mode="max",
+        config: PathArg = "",
+        output_dir: PathArg = "",
+        lib_paths=None,
+        sdc_path: PathArg = "",
+        spef_path: PathArg = "",
+        design_name="",
+        min_lib_paths=None,
+        output_min_lib_path=None,
+    ):
+        outputs = {analysis_mode: Path(output_lib_path)}
+        if output_min_lib_path:
+            outputs["min"] = Path(output_min_lib_path)
+        work_dir = Path(output_dir) if output_dir else Path(output_lib_path).parent
+        self._run_sta(
+            config,
+            work_dir,
+            lib_paths,
+            min_lib_paths,
+            sdc_path,
+            spef_path,
+            extract_lib=True,
+        )
+        for mode, destination in outputs.items():
+            source = work_dir / "timing_characterizer" / f"{design_name}_{mode}.lib"
+            if not source.is_file() or not source.stat().st_size:
+                raise RuntimeError(f"Timing model is missing or empty: {source}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+
+
+EccModule = ECCToolsModule | EccDbModule

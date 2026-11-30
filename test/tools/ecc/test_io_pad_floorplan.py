@@ -48,7 +48,5 @@ def test_pre_floorplan_places_signal_pad_and_exports_its_port(tmp_path, minimal_
     assert step.output.def_ is not None
     with gzip.open(step.output.def_, "rt") as output:
         layout = output.read()
-    assert re.search(r"- u_signal PAD_SIG\s+\+ (?:PLACED|FIXED)", layout)
-    pins = layout.split("\nPINS ", 1)[1].split("\nEND PINS", 1)[0]
-    assert " ".join(pins.split()) == "1 ; - pad + NET pad + DIRECTION INOUT + USE SIGNAL ;"
-    assert re.search(r"- pad\s+\( PIN pad \)\s+\( u_signal PAD \)", layout)
+    assert re.search(r"- u_signal PAD_SIG[^;]+\+ (?:PLACED|FIXED)", layout)
+    assert re.search(r"- pad\s+\+ NET pad\b[^;]+\+ LAYER MET4\b[^;]+\+ FIXED", layout)

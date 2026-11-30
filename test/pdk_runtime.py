@@ -3,14 +3,11 @@ from pathlib import Path
 
 
 def complete_ics55_pdk_available(pdk_root: str = "") -> bool:
-    """Return true when the ICS55 v2 files required by integration tests exist."""
-    root = _resolve_ics55_root(pdk_root)
-    marker = Path(root) / "VERSION"
-    if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "ics55-v2":
-        return False
-    from chipcompiler.data.pdk import PDK_ICS55
+    """Return true when the real ICS55 PDK files required by integration tests exist."""
+    from chipcompiler.data import get_pdk
 
-    return not PDK_ICS55(root).missing_files()
+    pdk = get_pdk("ics55", pdk_root=_resolve_ics55_root(pdk_root))
+    return pdk.tech is not None and len(pdk.lefs) == len(pdk.libs) == 3
 
 
 def _resolve_ics55_root(pdk_root: str = "") -> str:

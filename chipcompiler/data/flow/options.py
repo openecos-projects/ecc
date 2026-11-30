@@ -20,6 +20,23 @@ def geometry_snapshot_requested(workspace) -> bool:
     return workspace_param_value(workspace, schema) is True
 
 
+def geometry_legacy_view_requested(workspace) -> bool:
+    return _geometry_param(workspace, "geometry.export_legacy_view") is True
+
+
+def geometry_snapshot_codec(workspace) -> str:
+    return str(_geometry_param(workspace, "geometry.snapshot_codec"))
+
+
+def _geometry_param(workspace, name: str):
+    from chipcompiler.data.parameter_schema import lookup_schema
+    from chipcompiler.data.workspace.parameters import workspace_param_value
+
+    schema = lookup_schema(name)
+    assert schema is not None
+    return workspace_param_value(workspace, schema)
+
+
 def clock_tree_requested(workspace) -> bool:
     """Clock-tree visualization is opt-in and requires geometry snapshots."""
     from chipcompiler.data.parameter_schema import lookup_schema

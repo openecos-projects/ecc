@@ -516,10 +516,9 @@ def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
     _write_v3_bundle(path)
     worker_db = Mock()
     opener = Mock(return_value=worker_db)
-    monkeypatch.setitem(
-        sys.modules,
-        "ecc_py",
-        SimpleNamespace(eccdb=SimpleNamespace(Database=SimpleNamespace(open_binary=opener))),
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.eccdb_module.database_type",
+        lambda: SimpleNamespace(open_binary=opener),
     )
     monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
     monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda _path: None)
@@ -544,7 +543,7 @@ def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
     worker_db.run_sta.assert_called_once_with(
         config=job["config"],
         options={
-            "liberty_files": [os.fspath(job["lib_paths"][0])],
+            "liberty_files": [str(job["lib_paths"][0]), str(job["min_lib_paths"][0])],
             "min_lib_paths": [os.fspath(job["min_lib_paths"][0])],
             "sdc_file": os.fspath(job["sdc_path"]),
             "spef_file": os.fspath(job["spef_path"]),

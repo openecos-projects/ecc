@@ -1,21 +1,22 @@
 #!/usr/bin/env python
 from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 
 
 class EngineDB:
     """
     this class is for ECC lifecycle management
-    db : use ecc-tools-idb as the database engine
+    Manages the active EccDB or iDB tool module.
     """
 
-    from chipcompiler.tools.ecc import ECCToolsModule
-
-    def __init__(self, workspace: Workspace, ecc_module: "ECCToolsModule | None" = None):
+    def __init__(self, workspace: Workspace, ecc_module: EccModule | None = None):
         self.workspace = workspace
         self.ecc_module = ecc_module
         self.initialization_error: Exception | None = None
 
     def has_init(self) -> bool:
+        if isinstance(self.ecc_module, EccDbModule):
+            return self.ecc_module.eccdb_database is not None
         return self.ecc_module is not None and self.ecc_module.ecc is not None
 
     @property
@@ -78,7 +79,12 @@ class EngineDB:
         for example,
         if step is "placement", read instances from the step output def and update the db engine.
         """
-        _ = step.output.def_
         if self.ecc_module is None:
             raise RuntimeError("ECC database is not initialized")
-        self.ecc_module.read_def()
+        if isinstance(self.ecc_module, EccDbModule):
+            if step.output.db is not None and self.ecc_module.is_db_data_exists(step.output.db):
+                self.ecc_module.load_data(step.output.db)
+            elif step.output.def_ is not None:
+                self.ecc_module.read_def(step.output.def_)
+        else:
+            self.ecc_module.read_def()
