@@ -57,7 +57,7 @@ def test_run_steps_never_initializes_native_db_or_redirects_in_parent(monkeypatc
     from chipcompiler.engine import EngineDB
     from chipcompiler.engine.step import execution as step_execution
     from chipcompiler.engine.step.execution import StepExecutionResult
-    from chipcompiler.tools.ecc.module import ECCToolsModule
+    from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 
     workspace: Any = Workspace(directory=tmp_path)
     workspace.flow.path = tmp_path / "flow.json"
@@ -83,7 +83,7 @@ def test_run_steps_never_initializes_native_db_or_redirects_in_parent(monkeypatc
         raise AssertionError("parent native DB initialization must not run")
 
     monkeypatch.setattr(EngineDB, "create_db_engine", fail_native_init)
-    monkeypatch.setattr(ECCToolsModule, "__init__", fail_native_init)
+    monkeypatch.setattr(EccDbModule, "__init__", fail_native_init)
     monkeypatch.setattr(
         step_execution,
         "_execute_in_worker",

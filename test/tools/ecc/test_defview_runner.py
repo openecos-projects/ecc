@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import defview as defview_runner
@@ -12,19 +11,20 @@ class FakeModule:
     def def_save(self, def_path):
         self.calls.append(("def_save", def_path))
 
-    def geometry_snapshot_save(self, output_dir, thumbnail_path=None):
-        self.calls.append(("geometry_snapshot_save", output_dir, thumbnail_path))
+    def save_data(self, path, *, codec):
+        self.calls.append(("save_data", path, codec))
         if self.snapshot_ok:
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            (Path(output_dir) / "geometry.manifest").write_text("schema_version=1\n")
+            path.write_bytes(b"EDB")
         return self.snapshot_ok
+
+    def render_thumbnail_png(self, path):
+        self.calls.append(("render_thumbnail_png", path))
+        path.write_bytes(b"PNG")
 
 
 def _workspace_and_step(tmp_path):
-    geometry_dir = tmp_path / "defview_ecc" / "output" / "geometry"
     step = EccStep(name=StepEnum.DEFVIEW.value)
-    step.output.geometry = geometry_dir
-    step.output.geometry_manifest = geometry_dir / "geometry.manifest"
+    step.output.db = tmp_path / "defview_ecc" / "output" / "design.edb"
     step.output.def_ = tmp_path / "defview_ecc" / "output" / "design.def"
     step.output.image = tmp_path / "defview_ecc" / "output" / "design.png"
     workspace = Workspace(directory=tmp_path)
@@ -37,9 +37,8 @@ def test_run_defview_saves_def_and_geometry_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(defview_runner, "get_eda_instance", lambda **_kwargs: module)
 
     assert defview_runner.run_defview(workspace, step, None) is True
-    assert [call[0] for call in module.calls] == ["def_save", "geometry_snapshot_save"]
-    assert step.output.geometry_manifest is not None
-    assert step.output.geometry_manifest.is_file()
+    assert [call[0] for call in module.calls] == ["def_save", "save_data", "render_thumbnail_png"]
+    assert step.output.db.is_file()
 
 
 def test_run_defview_fails_without_design_inputs(tmp_path, monkeypatch):
@@ -49,7 +48,7 @@ def test_run_defview_fails_without_design_inputs(tmp_path, monkeypatch):
     assert defview_runner.run_defview(workspace, step, None) is False
 
 
-def test_run_defview_fails_when_manifest_is_missing(tmp_path, monkeypatch):
+def test_run_defview_fails_when_bundle_save_fails(tmp_path, monkeypatch):
     workspace, step = _workspace_and_step(tmp_path)
     monkeypatch.setattr(
         defview_runner,

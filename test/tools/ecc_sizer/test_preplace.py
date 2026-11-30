@@ -30,6 +30,17 @@ def test_preplace_publishes_native_pair_without_legalization(
     monkeypatch.setattr(runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(runner, "is_dreamplace_exist", lambda: False)
 
+    monkeypatch.setattr(
+        runner.ecc_runner,
+        "create_db_engine",
+        lambda *_: SimpleNamespace(
+            save_data=lambda path, **_: path.write_bytes(b"EDB"),
+            render_thumbnail_png=lambda path: path.write_bytes(b"PNG"),
+            close=lambda: None,
+        ),
+    )
+
+    monkeypatch.setattr(runner, "prepare_timing_context", lambda *_: None)
     native_calls = []
     monkeypatch.setattr(runner, "min_corner_libs", lambda _: ["fixture_ff.lib"])
 

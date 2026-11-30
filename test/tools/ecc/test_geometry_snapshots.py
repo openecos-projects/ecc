@@ -11,30 +11,24 @@ from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
 from chipcompiler.replay.capture import capture_step
 from chipcompiler.tools import eda
-from chipcompiler.tools.ecc import ECCToolsModule, runner
+from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_write
 
 
 @pytest.fixture
 def native_snapshot(monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
     module.def_save.side_effect = lambda def_path: Path(def_path).write_text("DEF\n")
     module.verilog_save.side_effect = lambda output_verilog: Path(output_verilog).write_text(
         "module gcd(); endmodule\n"
     )
     module.feature_sammry.side_effect = lambda json_path: json_write(json_path, {})
 
-    def save_geometry(output_dir, **_kwargs):
-        directory = Path(output_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
-        return True
-
-    module.geometry_snapshot_save.side_effect = save_geometry
+    module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
+    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
     return module
 
 
@@ -49,12 +43,9 @@ def test_snapshot_policy_preserves_physical_results(tmp_path, native_snapshot, e
     build_step_space(step)
     assert runner.save_data(workspace, step, native_snapshot)
     capture = enabled is not False
-    assert (
-        step.output.geometry is not None,
-        step.output.geometry_manifest is not None,
-        step.output.image is not None,
-        native_snapshot.geometry_snapshot_save.called,
-    ) == (capture, capture, capture, capture)
+    assert step.output.db.is_file()
+    assert (step.output.image is not None) == capture
+    assert native_snapshot.render_thumbnail_png.called == capture
     native_snapshot.def_save.assert_called_once_with(def_path=step.output.def_)
     native_snapshot.verilog_save.assert_called_once_with(output_verilog=step.output.verilog)
     native_snapshot.feature_step.assert_called_once_with(
@@ -65,19 +56,6 @@ def test_snapshot_policy_preserves_physical_results(tmp_path, native_snapshot, e
         assert path is not None
         path.write_text("result\n")
     assert EngineFlow(workspace).check_step_result(step)
-
-
-@pytest.mark.parametrize(
-    "step_name", [StepEnum.POST_FLOORPLAN.value, StepEnum.CTS.value, StepEnum.FILLER.value]
-)
-def test_disabled_snapshot_also_disables_clock_tree_capture(tmp_path, step_name):
-    workspace = Workspace(
-        directory=tmp_path,
-        parameters=Parameters(data={"geometry": {"snapshot": False, "clock_tree": True}}),
-    )
-    assert clock_tree_stage_for_step(workspace, step_name) is None
-    workspace.parameters.data["geometry"]["snapshot"] = True
-    assert clock_tree_stage_for_step(workspace, step_name) == step_name
 
 
 def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monkeypatch):
@@ -91,9 +69,8 @@ def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monk
         "chipcompiler.tools.ecc.defview.get_eda_instance", lambda **_: native_snapshot
     )
     assert run_defview(workspace, step)
-    native_snapshot.geometry_snapshot_save.assert_called_once_with(
-        output_dir=step.output.geometry, thumbnail_path=step.output.image
-    )
+    assert step.output.db.is_file()
+    assert step.output.image.is_file()
     assert EngineFlow(workspace).check_step_result(step)
 
 
