@@ -9,6 +9,7 @@ from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.emir_artifacts import (
     EMIR_REPORTER_DIRECTORY,
     discard_ir_snapshot,
@@ -16,8 +17,7 @@ from chipcompiler.tools.ecc.emir_artifacts import (
     publish_emir_reports,
     publish_ir_snapshot,
 )
-from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read, json_write
 
@@ -34,7 +34,7 @@ def technology_is_synthetic(technology_file: str | Path | None) -> bool:
     return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
 
 
-def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     # Share the runner's database/artifact lifecycle without eagerly importing
     # the dispatcher back into this step module.
     from chipcompiler.tools.ecc import runner

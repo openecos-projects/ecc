@@ -9,6 +9,7 @@ _ROOT = Path(__file__).parents[2]
 _TARGETS = frozenset(
     {
         "ECCToolsModule",
+        "EccDbModule",
         "create_db_engine",
         "init_db_engine",
         "init_db_engine_for_step",
@@ -24,8 +25,9 @@ _ALLOWLIST = {
         "chipcompiler.engine.step.chain",
         "init_db_engine_for_workspace_step",
     ): "worker-side workspace DB helper",
-    ("chipcompiler.tools.ecc.runner", "create_db_engine.load_data"): "worker DB snapshot load",
-    ("chipcompiler.tools.ecc.runner", "create_db_engine.load_design"): "worker DB design load",
+    ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker-side design and snapshot load",
+    ("chipcompiler.tools.ecc_dreamplace.runner", "_placement_database"): "worker placement adapter",
+    ("chipcompiler.tools.ecc_sizer.runner", "run_step"): "worker DEF and snapshot handoff",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.runner", "run_sta_without_spef"): "post-synthesis STA in worker",
     (
