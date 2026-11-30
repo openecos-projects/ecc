@@ -112,10 +112,15 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                     root=root,
                 )
             )
+        output_dir = step_dir / "output"
         if design:
+            image = output_dir / f"{design}_{step_id}.png"
+            thumbnail = output_dir / "thumbnail.png"
+            if not image.is_file() and thumbnail.is_file():
+                image = thumbnail
             artifacts.append(
                 _artifact_ref(
-                    step_dir / "output" / f"{design}_{step_id}.png",
+                    image,
                     workspace_id=workspace_id,
                     step_id=step_id,
                     kind="layout_image",
@@ -133,7 +138,6 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                             root=root,
                         )
                     )
-        output_dir = step_dir / "output"
         bundle = output_dir / "design.edb"
         artifacts.append(
             _artifact_ref(
@@ -144,16 +148,6 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                 root=root,
             )
         )
-        if bundle.is_file():
-            artifacts.append(
-                _artifact_ref(
-                    output_dir / "thumbnail.png",
-                    workspace_id=workspace_id,
-                    step_id=step_id,
-                    kind="layout_thumbnail",
-                    root=root,
-                )
-            )
         artifacts.append(
             _artifact_ref(
                 step_dir / "subflow.json",
