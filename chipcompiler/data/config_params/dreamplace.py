@@ -26,6 +26,18 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
     ),
     "bndry_padding_x": "horizontal padding around the edges of the floorplan",
     "cell_padding_x": "horizontal padding around macros for MFP macro overlap",
+    "cell_padding_sites": (
+        "horizontal cell padding expressed in placement site widths; when positive overrides "
+        "cell_padding_x at database setup"
+    ),
+    "single_side_cell_padding_flag": (
+        "whether horizontal cell padding adds 1x width on the right side only (1) instead of "
+        "2x symmetric left+right width (0)"
+    ),
+    "detailed_place_with_padding_flag": (
+        "whether to keep active cell padding on movable cell widths during internal detailed "
+        "placement and strip it afterward"
+    ),
     "bndry_padding_y": "vertical padding around the edges of the floorplan",
     "buffering_continuous_steps": "number of steps in the standalone buffering optimizer",
     "buffering_fixed_buffer_master": "physical buffer master used for Segment buffering",
@@ -237,9 +249,12 @@ SCHEMAS = (
         "piecewise_gradient_mode", "native_piecewise", choices=("linear6_ste", "native_piecewise")
     ),
     _place("timing_rc_mode", "placement", choices=("placement", "gr", "spef")),
+    _place("cell_padding_sites", 0),
+    _place("single_side_cell_padding_flag", 0),
     _place("detailed_place_command", ""),
     _place("detailed_place_engine", ""),
     _place("detailed_place_flag", 1),
+    _place("detailed_place_with_padding_flag", 0),
     _place("deterministic_flag", 1),
     _place("discrete_gradient_topk_up_percent", 30.0),
     _place("discrete_gradient_topk_vt_percent", 10.0),

@@ -38,6 +38,8 @@ SCHEMAS = (
         example="0",
         pdk_variants={"sg13g2": PdkVariant(0)},
     ),
+    _legalization("cell_padding_sites", 0, "int", range=(0, 64)),
+    _legalization("single_side_cell_padding_flag", 0, "int", range=(0, 1)),
     _legalization("bndry_padding_x", 0, "int", range=(0, None), unit="dbu"),
     _legalization("bndry_padding_y", 0, "int", range=(0, None), unit="dbu"),
     _legalization("num_threads", 8, "int", range=(1, None)),

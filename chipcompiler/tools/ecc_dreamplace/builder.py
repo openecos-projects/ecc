@@ -237,6 +237,9 @@ def _apply_diff_sizing_defaults(params: dict, *, explicit_keys=None) -> dict:
         continuous_size_dynamics_mode="none",
         target_density=0.4,
         cell_padding_x=0,
+        cell_padding_sites=0,
+        single_side_cell_padding_flag=0,
+        detailed_place_with_padding_flag=0,
         # Match placement's adaptive bin profile.  compute_auto_bin_counts
         # keeps its 512-bin cap, and GR sizing follows the resolved placement
         # bin count when auto_adjust_bins is enabled.
@@ -357,6 +360,7 @@ def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     base_params = json_read(workspace.config["dreamplace"])
     if step.name == SkippableStepEnum.TIMING_OPT.value:
         base_params["cell_padding_x"] = 0
+        base_params["cell_padding_sites"] = 0
     # The step's own values replay as part of its direct config patch.
     params, parameter_data, explicit_keys = _apply_workspace_dreamplace_overrides(
         base_params, workspace, step_name=step.name

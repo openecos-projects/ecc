@@ -455,13 +455,20 @@ def _hold_cmd_text(workspace: Workspace, step: EccStep) -> str:
     )
     _append_route_layer_options(command, workspace)
     hold_margin = 0.04
+    dp_padding = 1 if step.name == SkippableStepEnum.TIMING_OPT.value else None
     hold_stage = _hold_stage_config(workspace)
     if hold_stage:
         configured = hold_stage.get("hold_margin", hold_margin)
         hold_margin = float(configured)
+        if "dp_padding" in hold_stage and hold_stage["dp_padding"] is not None:
+            dp_padding = int(hold_stage["dp_padding"])
     if hold_margin < 0:
         raise ValueError("sizer hold_margin must be non-negative")
     command.option("hold_margin", hold_margin)
+    if dp_padding is not None:
+        if dp_padding < 0:
+            raise ValueError("sizer dp_padding must be non-negative")
+        command.option("dp_padding", dp_padding)
     if rc_mode == "placement":
         _append_placement_wire_rc_options(command, workspace)
     command.flag("hold_only")
