@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from chipcompiler.utility import json_write
+from chipcompiler.utility import json_read_strict, json_write
 from chipcompiler.utility.path import PathArg
 
 from .module import _normalize_sta_output_modes
@@ -25,6 +25,7 @@ class EccDbModule:
         self.eccdb_database: Any = database
         self.lefs = []
         self.exclude_cell_names = set()
+        self.cts_timing = {}
 
     def close(self):
         self.eccdb_database = None
@@ -118,7 +119,7 @@ class EccDbModule:
         return json_write(json_path, self.eccdb_database.placement_eval())
 
     def feature_step(self, step, json_path):
-        if step in {"cts", "routing", "filler"} and not Path(json_path).is_file():
+        if step == "filler" and not Path(json_path).is_file():
             json_write(json_path, {step: self.eccdb_database.placement_eval()})
 
     def set_net(self, net_name, net_type):
@@ -140,8 +141,15 @@ class EccDbModule:
     def destroy_fp(self):
         return True
 
-    def run_cts(self, config, output):
-        self.eccdb_database.run_cts(config, {**self.cts_inputs, "work_dir": str(output)})
+    def run_cts(self, config, output, *, step_json=None):
+        self.cts_timing = {}
+        options = {**self.cts_inputs, "work_dir": str(output)}
+        if step_json:
+            options["step_json"] = str(step_json)
+        with TemporaryDirectory() as scratch:
+            timing_json = Path(scratch) / "cts.timing.json"
+            self.eccdb_database.run_cts(config, {**options, "timing_json": str(timing_json)})
+            self.cts_timing = json_read_strict(timing_json)
         return True
 
     def report_cts(self, output):
@@ -149,13 +157,16 @@ class EccDbModule:
         return True
 
     def feature_cts_timing(self):
-        return {}
+        return self.cts_timing
 
     def feature_cts_map(self, json_path, map_grid_size=5):
         return self.feature_placement_map(json_path)
 
-    def run_routing(self, config):
-        self.eccdb_database.run_rt(config)
+    def run_routing(self, config, *, step_json=None):
+        if step_json:
+            self.eccdb_database.run_rt(config, {"step_json": str(step_json)})
+        else:
+            self.eccdb_database.run_rt(config)
         return True
 
     def init_drc(self, output_dir, therad_number=128):

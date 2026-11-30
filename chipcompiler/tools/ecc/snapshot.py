@@ -19,9 +19,11 @@ def publish_snapshot(workspace, step, module) -> bool:
         if module.save_data(bundle, codec=geometry_snapshot_codec(workspace)) is False:
             return False
         if output.image:
-            thumbnail = staged / output.image.name
-            module.render_thumbnail_png(thumbnail)
-            thumbnail.replace(output.image)
+            output.image.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=output.image.parent) as image_scratch:
+                thumbnail = Path(image_scratch) / output.image.name
+                module.render_thumbnail_png(thumbnail)
+                thumbnail.replace(output.image)
         bundle.replace(destination)
     if step.name == StepEnum.FILLER.value:
         # The Agent terminal reader also addresses the pre-numbering step path.

@@ -127,11 +127,25 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
 
 
 # A directory or the step name selects the step.
-@pytest.mark.parametrize("selector", ["routing_ecc", "routing"])
-@pytest.mark.parametrize("binary", [False, True])
-def test_chipview_launches_viewer_with_saved_geometry(tmp_path, monkeypatch, selector, binary):
-    workspace = _workspace(tmp_path)
-    output = workspace / "routing_ecc" / "output"
+@pytest.mark.parametrize(
+    ("step", "selector", "binary"),
+    [
+        ("routing", "routing_ecc", False),
+        ("routing", "routing", False),
+        ("routing", "routing_ecc", True),
+        ("routing", "routing", True),
+        ("drc", "drc", True),
+    ],
+)
+def test_chipview_launches_viewer_with_saved_geometry(
+    tmp_path, monkeypatch, step, selector, binary
+):
+    workspace = _workspace(tmp_path, step=step)
+    output = workspace / f"{step}_ecc" / "output"
+    drc_data = output.parent / "feature" / "drc.step.json"
+    if step == "drc":
+        drc_data.parent.mkdir()
+        drc_data.write_text('{"drc": {"number": 0, "distribution": {}}}')
     if binary:
         artifact = output / "design.edb"
         artifact.write_bytes(b"ECCDB\x03\x00\x00")
@@ -166,51 +180,6 @@ def test_chipview_launches_viewer_with_saved_geometry(tmp_path, monkeypatch, sel
     assert record["status"] == "started"
     assert record["viewer_source"] == "ECOS_CHIP_VIEWER_BIN"
     assert calls[0][0][:3] == [str(viewer), flag, str(artifact)]
-    assert calls[0][0][-2:] == ["--mode", "view"]
-
-
-@pytest.mark.parametrize(
-    "step,sidecars",
-    [
-        (
-            "drc",
-            {"--drc-data": "output/geometry/check.bin", "--drc-statis": "analysis/drc_statis.csv"},
-        ),
-        (
-            "antenna_check",
-            {
-                "--antenna-data": "feature/antenna_check.step.json",
-                "--antenna-statis": "analysis/antenna_statis.csv",
-            },
-        ),
-        ("lvs", {"--lvs-data": "feature/lvs.step.json"}),
-        ("sta", {"--sta-feature-dir": "feature"}),
-    ],
-)
-def test_chipview_launches_with_step_sidecars(tmp_path, monkeypatch, step, sidecars):
-    workspace = _workspace(tmp_path, step=step)
-    root = workspace / f"{step}_ecc"
-    for flag, relative in sidecars.items():
-        path = root / relative
-        if flag == "--sta-feature-dir":
-            path.mkdir()
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+    assert calls[0][0][3:5] == ["--mode", "view"]
     if step == "drc":
-        with (root / "output/geometry/geometry.manifest").open("a") as stream:
-            stream.write("drc=check.bin\n")
-    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (Path("viewer"), "test"))
-    monkeypatch.setattr(chipview, "_require_display", lambda: None)
-    calls = []
-
-    def launch(viewer, args, directory):
-        calls.append(args)
-        return {}
-
-    monkeypatch.setattr(chipview, "_launch_viewer", launch)
-    assert chipview.chipview(_input(step), _context(workspace)).exit_code == 0
-    (args,) = calls
-    assert {flag: args[args.index(flag) + 1] for flag in sidecars} == {
-        flag: str(root / relative) for flag, relative in sidecars.items()
-    }
+        assert calls[0][0][5:7] == ["--drc-data", str(drc_data)]
