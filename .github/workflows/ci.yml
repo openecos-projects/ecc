@@ -987,12 +987,20 @@ jobs:
           source-path: ${{ env.E2E_DESIGNS_DIR }}/${{ matrix.design }}
           root-marker: ecc.toml
 
-      - name: Configure USB hold-margin experiment
+      - name: Configure USB hold experiment
         if: matrix.design == 'usb'
         run: |
-          # The default 0.04 margin left USB hold WNS at -0.043 ns.
+          # The default 0.04 margin left USB hold WNS at -0.043 ns. Raising the
+          # margin to 0.10 alone does not help: at the default 0.40 core
+          # utilization the two violating direct Q->D nets stay at -0.047 ns
+          # because Sizer's hold pass cannot buffer them (OpenROAD rolls the
+          # buffer back when the X0P5 driver slew grows past its 1.20x guard).
+          # At core_util 0.50 the buffers are accepted and signoff hold closes
+          # at +0.11 ns on every MIN corner; 0.70 overflows legalization.
           ecc_bin="$PWD/dist/ecc-bundle/ecc"
           "$ecc_bin" param set timing_opt.hold_margin 0.10 \
+            --project "$RUNNER_TEMP/e2e-design-input/usb"
+          "$ecc_bin" param set floorplan.core_util 0.50 \
             --project "$RUNNER_TEMP/e2e-design-input/usb"
 
       - name: Run design flows
