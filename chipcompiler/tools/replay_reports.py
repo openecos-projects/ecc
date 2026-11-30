@@ -1,7 +1,6 @@
 """Adapters for electrical and deliverable results with explicit source units."""
 
 import hashlib
-import json
 from pathlib import Path
 
 from chipcompiler.tools.ecc.metrics import (
@@ -9,13 +8,14 @@ from chipcompiler.tools.ecc.metrics import (
     _spef_entry_value,
     _spef_unit_scale,
 )
+from chipcompiler.tools.replay_storage import read_json
 
 
 def rcx(path: Path):
     names, items = {}, []
     cap_scale = None
     section, current = "", None
-    with path.open() as stream:
+    with path.open(encoding="utf-8") as stream:
         for line in stream:
             tokens = line.split()
             if not tokens:
@@ -60,7 +60,7 @@ def rcx(path: Path):
 
 
 def formal(path: Path):
-    payload = json.loads(path.read_text())
+    payload = read_json(path, optional_floats=True)
     # Native events carry structured status/coverage; engine-neutral results bind
     # the compared inputs and retain the existing authoritative proven verdict.
     summary = payload.get("metrics", payload)

@@ -1,6 +1,6 @@
 """Freeze completion-only artifacts belonging to the current capture attempt."""
 
-import json
+import logging
 import shutil
 from pathlib import Path
 
@@ -8,52 +8,62 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.tools.replay_analysis import collect_analysis
 from chipcompiler.tools.replay_artifacts import reference_geometry
 from chipcompiler.tools.replay_metrics import finite_metrics
-from chipcompiler.tools.replay_storage import within
+from chipcompiler.tools.replay_storage import read_json, sanitize_floats, within
+
+logger = logging.getLogger(__name__)
 
 
-def current_metrics(step, started_unix_ns: int) -> list:
-    path = getattr(getattr(step, "analysis", None), "qor_metrics", None)
-    if not path or not Path(path).is_file() or Path(path).stat().st_mtime_ns < started_unix_ns:
+def current_metrics(step, started_unix_ns: int, *, path=None, unavailable=None) -> list:
+    path = path or getattr(getattr(step, "analysis", None), "qor_metrics", None)
+    if not path:
         return []
-    # Runtime entries may still belong to the previous attempt at tool completion.
-    return [
-        metric
-        for metric in finite_metrics(json.loads(Path(path).read_text()).get("metrics", []))
-        if metric.get("category") != "runtime"
-    ]
+    try:
+        path = Path(path)
+        if not path.is_file() or path.stat().st_mtime_ns < started_unix_ns:
+            return []
+        records = read_json(path, optional_floats=True).get("metrics", [])
+        # Runtime entries may still belong to the previous attempt at tool completion.
+        return [metric for metric in finite_metrics(records) if metric.get("category") != "runtime"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        reason = f"{path}: {error}"
+        if unavailable is not None:
+            unavailable.append(reason)
+        logger.warning("Replay metrics unavailable: %s", reason)
+        return []
 
 
 def completion_checklist(
     workspace, step, started_unix_ns: int, *, freshly_written: bool = False
 ) -> dict:
     path = getattr(getattr(step, "checklist", None), "path", None)
-    if (
-        not path
-        or not Path(path).is_file()
-        or (not freshly_written and Path(path).stat().st_mtime_ns < started_unix_ns)
-    ):
-        return {
-            "status": "unavailable",
-            "checklist": [],
-            "reason": "No checklist produced for this attempt",
-        }
-    document = json.loads(within(Path(workspace.directory), Path(path)).read_text())
-    document["checklist"] = [
-        item
-        for item in document.get("checklist", [])
-        if not item.get("step") or item["step"] == step.name
-    ]
-    return document
+    try:
+        if (
+            not path
+            or not Path(path).is_file()
+            or (not freshly_written and Path(path).stat().st_mtime_ns < started_unix_ns)
+        ):
+            raise ValueError("No checklist produced for this attempt")
+        document = read_json(within(Path(workspace.directory), Path(path)), optional_floats=True)
+        document["checklist"] = [
+            item
+            for item in document.get("checklist", [])
+            if not item.get("step") or item["step"] == step.name
+        ]
+        return {key: sanitize_floats(value) for key, value in document.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"status": "unavailable", "checklist": [], "reason": str(error)}
 
 
 def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=None) -> dict:
+    unavailable = []
     terminal_metrics = directory / "capture/placement/metrics.json"
-    metrics = (
-        finite_metrics(json.loads(terminal_metrics.read_text(encoding="utf-8")).get("metrics", []))
-        if terminal_metrics.is_file()
-        else current_metrics(step, started_unix_ns)
+    metrics = current_metrics(
+        step,
+        started_unix_ns,
+        path=terminal_metrics if terminal_metrics.is_file() else None,
+        unavailable=unavailable,
     )
-    result: dict[str, object] = {"result_metrics": metrics}
+    result: dict[str, object] = {"result_metrics": metrics, "unavailable": unavailable}
     if workspace_dir:
         geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
         output_dir = getattr(getattr(step, "output", None), "dir", None)
@@ -83,10 +93,19 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
             and Path(output_json).stat().st_mtime_ns >= started_unix_ns
         ):
             try:
-                verdict = json.loads(Path(output_json).read_text()).get("status", "unknown")
-            except (OSError, ValueError):
+                verdict = read_json(Path(output_json), optional_floats=True).get(
+                    "status", "unknown"
+                )
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                unavailable.append(f"{output_json}: {error}")
                 verdict = "unavailable"
-            metrics.append({"id": "equivalence", "display_name": "Equivalence", "value": verdict})
+            metrics.append(
+                {
+                    "id": "equivalence",
+                    "display_name": "Equivalence",
+                    "value": sanitize_floats(verdict),
+                }
+            )
     feature = getattr(getattr(step, "feature", None), "dir", None)
     if feature:
         frozen_features = []
@@ -107,12 +126,18 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
     if step.name != StepEnum.PLACEMENT or not feature:
         return result
     manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
-    if (
-        manifest
-        and Path(manifest).is_file()
-        and any(line.startswith("display.") for line in Path(manifest).read_text().splitlines())
-    ):
-        return result
+    try:
+        if (
+            manifest
+            and Path(manifest).is_file()
+            and any(
+                line.startswith("display.")
+                for line in Path(manifest).read_text(encoding="utf-8").splitlines()
+            )
+        ):
+            return result
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        unavailable.append(f"{manifest}: {error}")
     # Existing map CSVs carry a layout.csv with explicit DBU rectangles. Never
     # infer grid coordinates from the image size or reuse stale maps on rerun.
     relative = "subflows/run-placement/overlays/maps"

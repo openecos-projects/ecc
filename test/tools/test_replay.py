@@ -215,10 +215,14 @@ def test_completion_artifacts_exclude_stale_metrics_and_maps(tmp_path):
     assert result == {
         "result_metrics": [{"id": "area", "value": 20}],
         "maps": "subflows/run-placement/overlays/maps",
+        "unavailable": [],
     }
     copied = directory / result["maps"] / "density_map"
     assert sorted(p.name for p in copied.iterdir()) == ["current.csv", "layout.csv"]
-    assert collect_results(step, tmp_path / "next-attempt", 300) == {"result_metrics": []}
+    assert collect_results(step, tmp_path / "next-attempt", 300) == {
+        "result_metrics": [],
+        "unavailable": [],
+    }
 
 
 def test_runner_boundaries_include_stages_without_geometry(tmp_path, monkeypatch):
@@ -533,3 +537,22 @@ def test_earlier_patch_is_applied_after_native_input(tmp_path):
     assert initial["upsert"] == baseline
     assert patch["translate"] == {"inst:a": [20, 0]}
     assert final["touched"] == ["inst:a"]
+
+
+def test_corrupt_kepler_event_is_skipped_and_sample_metrics_are_finite(tmp_path):
+    directory = tmp_path / "attempts/a"
+    capture = directory / "capture"
+    capture.mkdir(parents=True)
+    (capture / "kepler-broken.json").write_text("{", encoding="utf-8")
+    (capture / "kepler-result.json").write_text(
+        '{"sequence":0,"elapsed_ns":0,"phase":"result","subflow":"lec",'
+        '"state_domain":"analysis_complete","objects":{},'
+        '"metrics":{"coverage":[NaN, Infinity, 1e999, 2]}}',
+        encoding="utf-8",
+    )
+
+    publish(tmp_path, "a", "lec", "kepler", 10)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert manifest["frames"][0]["metrics"] == {"coverage": [None, None, None, 2]}
+    assert len(manifest["unavailable"]) == 1
+    assert manifest["unavailable"][0].startswith("kepler-broken.json:")

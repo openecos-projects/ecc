@@ -6,7 +6,6 @@ names for resolution against this attempt's final scene; no guessed positions.
 
 import csv
 import hashlib
-import json
 import logging
 import math
 from collections import defaultdict
@@ -16,7 +15,7 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.tools.replay_analysis_compact import compact_analysis
 from chipcompiler.tools.replay_harden import lef_views, liberty_views
 from chipcompiler.tools.replay_reports import deliverables, formal, rcx
-from chipcompiler.tools.replay_storage import atomic_json, within
+from chipcompiler.tools.replay_storage import atomic_json, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +40,7 @@ def _view(label, kind, items, *, unit="", summary=None):
 
 
 def violations(path, kind):
-    document = json.loads(path.read_text())
+    document = read_json(path, optional_floats=True)
     rows = document if kind == "drc" else document.get("violations", [])
     groups = defaultdict(list)
     for row in rows:
@@ -76,7 +75,7 @@ def violations(path, kind):
 
 
 def timing(path):
-    document = json.loads(path.read_text())
+    document = read_json(path, optional_floats=True)
     groups = defaultdict(list)
     for row in document.get("paths", []):
         item = {
@@ -120,7 +119,7 @@ def timing(path):
 
 
 def power(path):
-    with path.open() as stream:
+    with path.open(encoding="utf-8") as stream:
         reader = csv.DictReader(
             (line for line in stream if not line.startswith("#")), delimiter="\t"
         )
@@ -128,7 +127,9 @@ def power(path):
         rows = list(reader)
     metadata_path = path.with_name("metadata.json")
     metadata = (
-        json.loads(metadata_path.read_text()) if "lx" in columns and metadata_path.is_file() else {}
+        read_json(metadata_path, optional_floats=True)
+        if "lx" in columns and metadata_path.is_file()
+        else {}
     )
     views = []
     # Coordinates are already in the step's geometry. Validate a spatial report
@@ -167,7 +168,7 @@ def power(path):
 
 
 def inventory(path):
-    document = json.loads(path.read_text())
+    document = read_json(path, optional_floats=True)
     # RC and export summaries are result browsing, not fabricated geometric motion.
     return [_view(path.stem, "report", [], summary=document)]
 
@@ -178,16 +179,19 @@ def collect_analysis(
     step_kind = inserted_step_kind(step.name) or step.name
     from chipcompiler.tools.geometry_display import belongs_to_step, metadata
 
+    unavailable = []
     manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
-    if (
-        use_display
-        and manifest
-        and Path(manifest).is_file()
-        and Path(manifest).stat().st_mtime_ns >= started_unix_ns
-    ):
+    lines = []
+    if use_display and manifest:
         manifest = Path(manifest)
+        try:
+            if manifest.is_file() and manifest.stat().st_mtime_ns >= started_unix_ns:
+                lines = manifest.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unavailable.append(f"{manifest}: {error}")
+    if lines and manifest is not None:
         native_views = 0
-        for line in manifest.read_text().splitlines():
+        for line in lines:
             if not line.startswith("display."):
                 continue
             try:
@@ -196,6 +200,7 @@ def collect_analysis(
                 info = metadata(asset)
                 kind = info["kind"]
             except (OSError, ValueError, KeyError) as error:
+                unavailable.append(f"{line}: {error}")
                 logger.warning("Invalid Replay display asset %s: %s", line, error)
                 continue
             if not belongs_to_step(step.name, kind):
@@ -206,10 +211,7 @@ def collect_analysis(
                 native_views += 1
         if step_kind == StepEnum.DRC:
             native_views += int(
-                any(
-                    line.startswith("drc=") and line.endswith(".gdisplay")
-                    for line in manifest.read_text().splitlines()
-                )
+                any(line.startswith("drc=") and line.endswith(".gdisplay") for line in lines)
             )
         if native_views:
             relative = "subflows/analysis/overlays/index.json"
@@ -218,7 +220,7 @@ def collect_analysis(
                 {
                     "schema": "ecos.replay.analysis.v2",
                     "views": [],
-                    "unavailable": [],
+                    "unavailable": unavailable,
                     "geometry_display": True,
                 },
             )
@@ -244,15 +246,18 @@ def collect_analysis(
             ("output/*.lef", lambda p: lef_views(p, Path(step.input.def_))),
             ("output/*.lib", liberty_views),
         ],
-        StepEnum.EMIR: [(emir_pattern, lambda p: json.loads(p.read_text())["views"])],
+        StepEnum.EMIR: [(emir_pattern, lambda p: read_json(p)["views"])],
     }
     if step_kind not in patterns or root is None:
         return {}
     relative = "subflows/analysis/overlays"
     destination = directory / relative
-    views, unavailable = [], []
+    views = []
     if step_kind == StepEnum.HARDEN:
-        views.append(deliverables(step, started_unix_ns))
+        try:
+            views.append(deliverables(step, started_unix_ns))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unavailable.append(f"Harden deliverables: {error}")
     for pattern, parse in patterns[step_kind]:
         if (
             step_kind == StepEnum.POWER_ANALYSIS
@@ -261,17 +266,23 @@ def collect_analysis(
         ):
             continue
         paths = sorted(root.glob(pattern))
-        fresh = [p for p in paths if p.is_file() and p.stat().st_mtime_ns >= started_unix_ns]
-        if not fresh:
-            unavailable.append(f"No current report: {pattern}")
-        for path in fresh:
+        fresh = False
+        for path in paths:
             try:
+                if not path.is_file() or path.stat().st_mtime_ns < started_unix_ns:
+                    continue
+                fresh = True
                 source = within(root, path)
                 parsed = parse(source)
                 # The parsed display payload is self-contained. Provenance does
                 # not require another full copy of SPEF/TSV/JSON/LEF/LIB reports.
                 with source.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if not isinstance(parsed, list) or any(
+                    not isinstance(view, dict) or "kind" not in view or "items" not in view
+                    for view in parsed
+                ):
+                    raise ValueError("Invalid Replay analysis views")
                 for view in parsed:
                     view["source"] = {
                         "report": source.relative_to(root).as_posix(),
@@ -279,44 +290,53 @@ def collect_analysis(
                     }
                     view["basis"] = "final"
                 views.extend(parsed)
-            except (OSError, ValueError, KeyError, TypeError) as error:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 unavailable.append(f"{path.relative_to(root)}: {error}")
                 logger.warning("Replay analysis unavailable: %s", unavailable[-1])
+        if not fresh:
+            unavailable.append(f"No current report: {pattern}")
     if step_kind in {StepEnum.LEC, SkippableStepEnum.POST_ROUTE_LEC}:
         for path in sorted((directory / "capture").glob("kepler-*.json")):
-            event = json.loads(path.read_text())
-            if event.get("state_domain") == "analysis_complete":
-                views.append(
-                    {
-                        "label": "Formal coverage",
-                        "kind": "formal",
-                        "basis": "final",
-                        "items": [],
-                        "summary": event.get("metrics", {}),
-                    }
-                )
-            elif event.get("phase") in {
-                "cec_difference_cone",
-                "sec_difference_cone",
-                "sec_counterexample",
-            }:
-                metrics = event.get("metrics", {})
-                views.append(
-                    {
-                        "label": event["phase"].replace("_", " "),
-                        "kind": "formal",
-                        "basis": "final",
-                        "items": [
-                            {"label": key.replace("_", " "), "details": value}
-                            for key, value in metrics.items()
-                        ],
-                        "summary": {
-                            "source_phase": event["phase"],
-                            "coordinate_space": "logical",
-                            "note": "Engine witness/cone evidence; no inferred physical mapping",
-                        },
-                    }
-                )
+            try:
+                event = read_json(path, optional_floats=True)
+                if not isinstance(event, dict) or not isinstance(event.get("metrics", {}), dict):
+                    raise ValueError("Invalid Kepler Replay event")
+                if event.get("state_domain") == "analysis_complete":
+                    views.append(
+                        {
+                            "label": "Formal coverage",
+                            "kind": "formal",
+                            "basis": "final",
+                            "items": [],
+                            "summary": event.get("metrics", {}),
+                        }
+                    )
+                elif event.get("phase") in {
+                    "cec_difference_cone",
+                    "sec_difference_cone",
+                    "sec_counterexample",
+                }:
+                    metrics = event.get("metrics", {})
+                    views.append(
+                        {
+                            "label": event["phase"].replace("_", " "),
+                            "kind": "formal",
+                            "basis": "final",
+                            "items": [
+                                {"label": key.replace("_", " "), "details": value}
+                                for key, value in metrics.items()
+                            ],
+                            "summary": {
+                                "source_phase": event["phase"],
+                                "coordinate_space": "logical",
+                                "note": (
+                                    "Engine witness/cone evidence; no inferred physical mapping"
+                                ),
+                            },
+                        }
+                    )
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                unavailable.append(f"{path.name}: {error}")
     payload = compact_analysis(views, unavailable)
-    atomic_json(destination / "index.json", payload)
+    atomic_json(destination / "index.json", sanitize_floats(payload))
     return {"analysis": f"{relative}/index.json", "analysis_view_count": len(views)}
