@@ -1203,11 +1203,12 @@ def run_harden(
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
     save_harden_layout(workspace, step, ecc_module)
     manifest = step.output.geometry_manifest
+    force_full = not (manifest and manifest.is_file())
+    if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
+        # Harden exports views without changing the physical database.
+        capture_native(ecc_module, force_full=True)
     capture_native(
-        ecc_module,
-        final=True,
-        subflow=EccSubFlowEnum.run_harden.value,
-        force_full=not bool(manifest and manifest.is_file()),
+        ecc_module, final=True, subflow=EccSubFlowEnum.run_harden.value, force_full=force_full
     )
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True

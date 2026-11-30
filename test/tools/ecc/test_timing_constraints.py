@@ -359,8 +359,10 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
             native_module.ecc.replay_geometry.assert_not_called()
             assert frame["scope"] == "shared_geometry"
         else:
-            native_module.ecc.replay_geometry.assert_called_once_with()
-            assert "scope" not in frame
+            baseline = json.loads((capture / "native-input.json").read_text(encoding="utf-8"))
+            assert baseline["state_domain"] == "native_input"
+            assert "scope" not in baseline and "scope" not in frame
+            assert baseline["objects"] == frame["objects"] == {}
     stages = json.loads(subflow_path.read_text())["steps"]
     assert [(stage["name"], stage["state"]) for stage in stages] == [
         ("load data", "Success"),

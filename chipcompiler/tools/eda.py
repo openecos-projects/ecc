@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import StepMetrics, ToolName, Workspace, WorkspaceStep, log_workspace_step
@@ -128,7 +129,31 @@ def _build_deferred_step(
 
 
 def run_step(
-    workspace: Workspace, step: WorkspaceStep, ecc_module=None, *, replay_attempt: str | None = None
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module=None,
+    *,
+    replay_attempt: str | None = None,
+    replay_managed: bool = False,
+) -> bool:
+    return run_step_with_capture(
+        workspace,
+        step,
+        ecc_module,
+        _run_step,
+        replay_attempt=replay_attempt,
+        replay_managed=replay_managed,
+    )
+
+
+def run_step_with_capture(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module,
+    run_tool: Callable[[Workspace, WorkspaceStep, object], bool],
+    *,
+    replay_attempt: str | None = None,
+    replay_managed: bool = False,
 ) -> bool:
     from . import geometry_display
     from .replay import capture_step
@@ -139,8 +164,10 @@ def run_step(
     except Exception:
         logger.warning("Cannot prepare display data for %s", step.name, exc_info=True)
         display_started_ns = None
-    with capture_step(workspace, step, attempt_id=replay_attempt) as outcome:
-        outcome["ok"] = _run_step(workspace, step, ecc_module)
+    with capture_step(
+        workspace, step, attempt_id=replay_attempt, managed_by_parent=replay_managed
+    ) as outcome:
+        outcome["ok"] = run_tool(workspace, step, ecc_module)
         if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
             from .lec_layout import save_checked_layout
 
