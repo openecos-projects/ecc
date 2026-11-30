@@ -991,7 +991,8 @@ jobs:
         id: design-flow
         run: |
           echo "::warning::ICS55 v2 EMIR uses ECC's bundled synthetic model for flow testing, not signoff."
-          bash nix/scripts/run-designs.sh \
+          nixpkgs="github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde"
+          nix shell "${nixpkgs}#python311" -c bash nix/scripts/run-designs.sh \
             --ecc "$PWD/dist/ecc-bundle/ecc" \
             --designs-dir "$RUNNER_TEMP/e2e-design-input" \
             --design "${{ matrix.design }}" \
