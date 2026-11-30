@@ -206,3 +206,25 @@ def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
         "stages": [{"incremental_delay_ns": None}],
     }
     assert index["unavailable"] == ["feature/timing_paths.json: Non-finite analysis value"]
+
+
+def test_harden_deliverables_isolate_escaping_paths(tmp_path):
+    from types import SimpleNamespace
+
+    from chipcompiler.tools.replay_reports import deliverables
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    external = tmp_path / "external.gds"
+    external.touch()
+    link = workspace / "linked.lib"
+    link.symlink_to(external)
+    valid = workspace / "valid.lef"
+    valid.touch()
+    step = SimpleNamespace(output=SimpleNamespace(gds=external, lib=link, lef=valid))
+    unavailable = []
+
+    result = deliverables(step, 0, workspace, unavailable)
+
+    assert [item["label"] for item in result["items"]] == ["valid.lef"]
+    assert len(unavailable) == 2

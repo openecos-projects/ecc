@@ -79,3 +79,13 @@ def within(root: Path, path: Path) -> Path:
     if not resolved.is_relative_to(root.resolve(strict=True)):
         raise ValueError("Replay artifact path escapes its root")
     return resolved
+
+
+def current_artifact(path: Path, started_ns: int, *, workspace_dir=None) -> Path | None:
+    if path.is_symlink():
+        raise ValueError("Replay artifact is a symlink")
+    if not path.is_file():
+        return None
+    if workspace_dir is not None:
+        path = within(Path(workspace_dir), path)
+    return path if path.stat().st_mtime_ns >= started_ns else None

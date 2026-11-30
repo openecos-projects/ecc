@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 def prune_completed(root):
     """Keep the current result and one completed predecessor; never follow links."""
+    if root.is_symlink():
+        return
     retired = []
     try:
         with workspace_lock(root):
@@ -22,6 +24,7 @@ def prune_completed(root):
             attempts = root / "attempts"
             if attempts.is_symlink() or not attempts.is_dir():
                 return
+            attempts = within(root, attempts)
             candidates = set()
             completed = []
             for path in attempts.iterdir():
@@ -36,7 +39,7 @@ def prune_completed(root):
                 try:
                     if manifest.is_symlink() or not manifest.is_file():
                         continue
-                    data = json.loads(manifest.read_text())
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
                     if not isinstance(data, dict):
                         continue
                     if (
