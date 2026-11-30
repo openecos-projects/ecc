@@ -66,8 +66,8 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
             log=str(log_file),
         )
 
-    bundle = Path(step.output.db)
-    if not bundle.is_file():
+    bundle = step.output.db
+    if bundle is None or not Path(bundle).is_file():
         raise _defview_failure(
             "EccDB bundle was not generated",
             def_path=str(def_path),

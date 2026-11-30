@@ -33,6 +33,9 @@ class FakeSynthesisStaModule:
     def init_config(self, **kwargs):
         self.calls.append(("init_config", kwargs))
 
+    def update_step_paths(self, **kwargs):
+        pass
+
     def init_techlef(self, path):
         self.calls.append(("init_techlef", path))
 
@@ -263,7 +266,10 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     step = EccStep(
         name=StepEnum.STA.value,
         directory=sta_step_with_request(tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"}).directory,
-        data=EccData(steps={StepEnum.STA.value: tmp_path / "sta_ecc" / "data" / "sta"}),
+        data=EccData(
+            dir=tmp_path / "sta_ecc" / "data",
+            steps={StepEnum.STA.value: tmp_path / "sta_ecc" / "data" / "sta"},
+        ),
         report=EccReport(dir=tmp_path / "sta_ecc" / "report"),
         feature=EccFeature(
             dir=tmp_path / "sta_ecc" / "feature",
@@ -288,7 +294,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     assert sdc is not None
     original_sdc = sdc.read_bytes()
     monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **kwargs: module)
+    monkeypatch.setattr(ecc_runner, "create_db_engine", lambda **kwargs: module)
     monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
 
@@ -371,13 +377,15 @@ def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypat
     db_feature = tmp_path / "sta.db.json"
     db_feature.write_text(json.dumps({"Instances": {"iopads": {"num": 10}}}))
     workspace = Workspace(directory=tmp_path, pdk=PDK(sdc=sdc))
-    step = EccStep(name=StepEnum.STA.value, feature=EccFeature(db=db_feature))
+    step = EccStep(
+        name=StepEnum.STA.value,
+        data=EccData(dir=tmp_path / "data"),
+        feature=EccFeature(db=db_feature),
+    )
     module = Mock()
     module.feature_sammry.return_value = False
     monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **kwargs: module)
-    monkeypatch.setattr(signoff, "collect_sta_signoff_items", lambda *_: [{}])
-    monkeypatch.setattr(signoff, "sta_config_path", lambda _: "sta.json")
+    monkeypatch.setattr(ecc_runner, "create_db_engine", lambda **kwargs: module)
 
     with pytest.raises(RuntimeError, match="Cannot export current EccDB IO-cell count"):
         ecc_runner.run_sta(workspace, step)

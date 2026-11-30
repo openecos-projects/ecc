@@ -1,10 +1,12 @@
 import gzip
+import json
 
 import numpy as np
 import pytest
 
 from chipcompiler.data import OriginDesign, Workspace
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc_dreamplace import runner
 
 
@@ -91,7 +93,7 @@ END DESIGN
     return eccdb, eccdb.open_lef_def([lef], deffile)
 
 
-def test_numpy_and_torch_share_snapshot_storage(native_database, dreamplace_default_config):
+def test_dreamplace_tensor_owns_mutable_storage(native_database, dreamplace_default_config):
     torch = pytest.importorskip("torch")
     from dreamplace.macroPlaceDB import MacroPlaceDB
     from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
@@ -110,11 +112,17 @@ def test_numpy_and_torch_share_snapshot_storage(native_database, dreamplace_defa
     session = placedb.rawdb.session
     table = session.physical_table()
     tensor = torch.from_numpy(placedb.node_x)
-    assert table.node_x.ctypes.data == tensor.data_ptr()
-    original = tensor.clone()
+    assert tensor.tolist() == table.node_x.tolist()
+    assert not table.node_x.flags.writeable
+    assert tensor.data_ptr() != table.node_x.ctypes.data
+    original = table.node_x.copy()
+    tensor.add_(10)
+    np.testing.assert_array_equal(table.node_x, original)
+
+    transferred = tensor.clone()
     session.apply_placement(np.array([200, 400]), np.array([0, 0]))
     assert session.physical_table().node_x.tolist() == [200, 400]
-    assert torch.equal(tensor, original)
+    assert torch.equal(tensor, transferred)
 
 
 def test_rejected_sizing_and_buffering_preserve_native_revision(native_database):
@@ -180,6 +188,14 @@ def test_runner_saves_the_live_database_without_legacy_reload(
         assert session.apply_placement(np.array([200, 400]), np.array([0, 0])) == 2
         return True
 
+    def eval_map(module, path):
+        assert module.eccdb_database is database
+        path.write_text(json.dumps(database.placement_eval()))
+        return True
+
+    # The two-layer fixture only supports 2D early routing. This test exercises
+    # publication from the live database after the placement module mutates it.
+    monkeypatch.setattr(EccDbModule, "feature_eval_map", eval_map)
     monkeypatch.setattr(runner.ecc_runner, "create_db_engine", forbidden)
     monkeypatch.setattr(runner, "run_analysis", lambda **kwargs: None)
     monkeypatch.setattr(runner.DreamplaceModule, "run_placement", run_placement)
