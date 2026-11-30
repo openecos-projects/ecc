@@ -252,7 +252,7 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
         if log_capture is not None:
             try:
                 log_result = log_capture.finish()
-            except (OSError, ValueError) as error:
+            except Exception as error:
                 logger.warning("Replay log finalization failed: %s", error)
                 log_result = {"log_unavailable": str(error)}
         try:

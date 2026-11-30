@@ -59,7 +59,7 @@ def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_pa
         capture.thread.start()
         assert "log_index" in capture.finish()
         assert (
-            gzip.decompress(capture.target.with_suffix(".log.gz").read_bytes())
+            gzip.decompress((capture.directory / "logs/step.log.gz").read_bytes())
             == b"this attempt only"
         )
     finally:
@@ -90,7 +90,7 @@ def test_capture_cap_and_integrity_include_frozen_logs(tmp_path, monkeypatch):
     capture.finish()
     index = json.loads((capture.directory / "logs/index.json").read_text())
     assert index["truncated"] is True
-    assert gzip.decompress(capture.target.with_suffix(".log.gz").read_bytes()) == b"first\n"
+    assert gzip.decompress((capture.directory / "logs/step.log.gz").read_bytes()) == b"first\n"
     (capture.directory / "logs/external").symlink_to(source)
     assert set(inventory(capture.directory)) == {"logs/step.log.gz", "logs/index.json"}
 
@@ -171,3 +171,69 @@ def test_complete_attempt_publishes_log_index_with_geometry(tmp_path):
         == b"[INFO] iteration 30\n[INFO] completed\n"
     )
     assert "logs/index.json" in manifest["files"]
+
+
+def test_log_thread_start_failure_closes_spool(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools import replay_log
+
+    source = tmp_path / "step.log"
+    stream = Mock()
+    monkeypatch.setattr(Path, "open", Mock(return_value=stream))
+    monkeypatch.setattr(
+        replay_log.threading.Thread, "start", Mock(side_effect=RuntimeError("cannot start"))
+    )
+    workspace = SimpleNamespace(directory=tmp_path)
+    step = SimpleNamespace(log=SimpleNamespace(file=source))
+
+    assert LogCapture.start(workspace, step, tmp_path / "attempt", 0) is None
+    stream.close.assert_called_once()
+
+
+def test_log_reader_timeout_leaves_spool_with_reader(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools.replay_integrity import inventory
+
+    capture = LogCapture(tmp_path / "step.log", tmp_path / "attempt", 0)
+    thread = Mock()
+    monkeypatch.setattr(capture, "thread", thread)
+    try:
+        assert capture.finish() == {
+            "log_unavailable": "Replay log reader did not stop within 5 seconds"
+        }
+        thread.join.assert_called_once_with(timeout=5.0)
+        assert not capture.stream.closed
+        assert inventory(capture.directory) == {}
+    finally:
+        capture.stream.close()
+
+
+def test_relative_log_rewrite_uses_workspace_and_unexpected_reader_errors_are_optional(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools.replay_log import active_log, rewriting_log
+
+    working_dir = tmp_path / "work"
+    working_dir.mkdir()
+    source = working_dir / "step.log"
+    source.write_text("old")
+    workspace = SimpleNamespace(directory=working_dir)
+    step = SimpleNamespace(log=SimpleNamespace(file=Path("step.log")))
+    capture = LogCapture.start(workspace, step, tmp_path / "attempt", 0)
+    assert capture is not None
+    monkeypatch.chdir(tmp_path)
+    token = active_log.set(capture)
+    try:
+        with rewriting_log(Path("step.log")):
+            source.write_text("new")
+        assert (capture.offset, capture.identity) == (0, None)
+    finally:
+        active_log.reset(token)
+
+    monkeypatch.setattr(capture, "poll", Mock(side_effect=RuntimeError("reader fault")))
+    assert capture.finish() == {"log_unavailable": "reader fault"}
+    assert capture.stream.closed
