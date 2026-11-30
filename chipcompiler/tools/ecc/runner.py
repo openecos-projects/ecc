@@ -1,8 +1,5 @@
 #!/usr/bin/env python
 import os
-from copy import deepcopy
-from dataclasses import replace
-from functools import partial
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -11,21 +8,9 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
     WorkspaceStep,
-    workspace_config_key_path,
 )
-from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
-from chipcompiler.data.workspace.macro_location import (
-    clear_ifp_macro_placement_provenance,
-    has_valid_ifp_macro_placement_provenance,
-    macro_engine,
-    macro_placements,
-    manual_macro_location_ready,
-    manual_placement_required,
-    record_ifp_macro_placement_provenance,
-)
-from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
+from chipcompiler.tools.ecc.clock_tree import capture_filler_clock_tree, clock_tree_stage_for_step
 from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
@@ -42,25 +27,26 @@ from chipcompiler.tools.ecc.lvs_artifacts import (
 from chipcompiler.tools.ecc.metrics import (
     build_step_metrics,
     save_cts_timing_feature_facts,
-    save_rcx_spef_feature_facts,
 )
-from chipcompiler.tools.ecc.power_artifacts import (
-    discard_power_artifacts,
-    power_step_path,
-    publish_power_report,
-    publish_power_summary,
+from chipcompiler.tools.ecc.rcx import run_rcx
+from chipcompiler.tools.ecc.signoff import (
+    collect_sta_signoff_items as collect_sta_signoff_items,
 )
-from chipcompiler.tools.ecc.rcx_artifacts import (
-    copy_rcx_spef_outputs,
-    resolve_rcx_dirs,
-    wipe_stale_spef_artifacts,
+from chipcompiler.tools.ecc.signoff import (
+    has_parasitics as has_parasitics,
+)
+from chipcompiler.tools.ecc.signoff import (
+    run_power_analysis,
+    run_sta,
+    sta_config_path,
+)
+from chipcompiler.tools.ecc.signoff import (
+    run_sta_without_spef as run_sta_without_spef,
+)
+from chipcompiler.tools.ecc.signoff import (
+    typical_signoff_item as typical_signoff_item,
 )
 from chipcompiler.tools.ecc.snapshot import publish_snapshot
-from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER,
-    sta_artifact_directory,
-)
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.tools.ecc.utility import is_eda_exist
@@ -77,102 +63,6 @@ ECCToolsPlot: type | None = None
 
 class EccDesignReadError(RuntimeError):
     """Raised when ECC cannot construct a database from a design input."""
-
-
-def temperature_token(temperature) -> str:
-    try:
-        numeric = float(temperature)
-        if numeric.is_integer():
-            temperature = int(numeric)
-    except (TypeError, ValueError):
-        pass
-    return str(temperature).replace("-", "m").replace(".", "p")
-
-
-def _workspace_sta_config_path(workspace: Workspace) -> str | None:
-    config_path = workspace_config_key_path(workspace.directory, StepEnum.STA.value)
-    return os.fspath(config_path) if config_path is not None else None
-
-
-def has_parasitics(workspace: Workspace, step: EccStep) -> bool:
-    """Whether *step* has parasitics to read; see :func:`parasitics_source`."""
-    return _parasitics_source(workspace, step) is not None
-
-
-def _parasitics_source(workspace: Workspace, step: EccStep) -> ParasiticsSource | None:
-    if step.directory is None:
-        raise ValueError(f"{step.name} step directory is not configured")
-    return parasitics_source(
-        load_request(Path(step.directory)),
-        declared_spef=getattr(getattr(workspace, "pdk", None), "spef", None),
-    )
-
-
-def collect_sta_signoff_items(workspace: Workspace, step: EccStep) -> list[dict]:
-    sta_config = _workspace_sta_config_path(workspace)
-    if sta_config is None:
-        return []
-    sta_data = json_read(sta_config)
-    source = _parasitics_source(workspace, step)
-    if source is None:
-        raise ValueError(
-            f"{step.name} has no parasitics: no successful upstream RCX run, no inherited RCX "
-            "outputs and no declared design.spef"
-        )
-    declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
-
-    spef_design_name = workspace.design.top_module or workspace.design.name
-    items = []
-
-    for signoff_group in sta_data.get("signoff", []):
-        for corner_name, rcx_corner_names in signoff_group.items():
-            for rcx_corner_name in rcx_corner_names:
-                liberty = select_liberty_group(
-                    sta_data.get("liberty", []), corner_name, rcx_corner_name
-                )
-                if liberty is None:
-                    workspace.logger.error(
-                        "No Liberty group for %s/%s in %s", corner_name, rcx_corner_name, sta_config
-                    )
-                    return []
-                temperature = liberty["temperature"]
-                liberty_files = liberty["path"]
-                spef_file = (
-                    str(declared_spef)
-                    if source.rcx_output_dir is None
-                    else str(
-                        resolve_corner_spef(
-                            source.rcx_output_dir,
-                            spef_design_name,
-                            rcx_corner_name,
-                            temperature_token(temperature),
-                            accepted=source.accepted,
-                        )
-                    )
-                )
-                items.append(
-                    {
-                        "corner": corner_name,
-                        "temperature": temperature,
-                        "rcx_corner": rcx_corner_name,
-                        "liberty_files": liberty_files,
-                        "min_liberty_files": liberty.get("min_path", []),
-                        "spef_file": spef_file,
-                    }
-                )
-
-    return items
-
-
-def typical_signoff_item(signoff_items: list[dict]) -> dict | None:
-    return next(
-        (
-            item
-            for item in signoff_items
-            if item.get("corner") == "TYP" and item.get("rcx_corner") == "TYPICAL"
-        ),
-        None,
-    )
 
 
 def _existing_input_path(path: Path | None) -> str | None:
@@ -282,135 +172,6 @@ def get_eda_instance(
         capture_native(ecc_module)
 
     return ecc_module
-
-
-def run_sta_without_spef(
-    workspace: Workspace, step: WorkspaceStep, ecc_module: EccModule | None = None
-) -> bool:
-    """Generate a netlist-level STA report after synthesis.
-
-    STA is supplemental to synthesis, so callers can retain a successful
-    synthesis result when this function returns ``False``.
-    """
-    # A rerun keeps the step directory, so drop the previously published STA
-    # artifacts first; a failed STA rerun must not leave stale reports or
-    # power summaries visible as current outputs.
-    for root in (step.feature.dir, step.report.dir):
-        if root:
-            discard_sta_outputs(Path(root) / POST_SYNTHESIS_STA_CORNER)
-
-    try:
-        netlist_path = step.output.verilog or ""
-        liberty_paths = workspace.pdk.libs
-        sdc_path = workspace.pdk.sdc
-        data_dir = step.data.dir or ""
-        report_root = step.report.dir or ""
-        feature_root = step.feature.dir or ""
-
-        if not netlist_path or not os.path.isfile(netlist_path):
-            raise FileNotFoundError(f"synthesis netlist does not exist: {netlist_path}")
-
-        missing_liberty_paths = [
-            liberty_path for liberty_path in liberty_paths if not os.path.isfile(liberty_path)
-        ]
-        if not liberty_paths or missing_liberty_paths:
-            raise FileNotFoundError(
-                f"STA liberty files are missing: {missing_liberty_paths or liberty_paths}"
-            )
-
-        if not sdc_path or not os.path.isfile(sdc_path):
-            raise FileNotFoundError(f"STA SDC does not exist: {sdc_path}")
-        if not data_dir or not report_root or not feature_root:
-            raise ValueError("synthesis STA data, report, or feature directory is not configured")
-
-        work_dir = Path(data_dir) / "sta"
-        work_dir.mkdir(parents=True, exist_ok=True)
-        corner = POST_SYNTHESIS_STA_CORNER
-        report_dir = Path(report_root) / corner
-        feature_dir = Path(feature_root) / corner
-
-        if ecc_module is None:
-            ecc_module = EccDbModule()
-            ecc_module.init_config(
-                db_config=workspace.config.get("db", ""),
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
-        else:
-            ecc_module.update_step_paths(
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
-
-        ecc_module.init_techlef(workspace.pdk.tech or "")
-        ecc_module.init_lefs(workspace.pdk.lefs)
-        ecc_module.read_verilog(
-            verilog=netlist_path,
-            top_module=workspace.design.top_module,
-        )
-        sta_config = _workspace_sta_config_path(workspace)
-        if sta_config is None:
-            raise ValueError("workspace STA config path is not configured")
-
-        prepare_timing_context(workspace, step, ecc_module)
-        sdc_path = step_tcl_path(workspace, step)
-        assert sdc_path is not None  # The source constraint was validated above.
-
-        ecc_module.run_timing(
-            config=sta_config,
-            work_dir=work_dir,
-            report_dir=report_dir,
-            feature_dir=feature_dir,
-            lib_paths=liberty_paths,
-            sdc_path=sdc_path,
-            output_sdf=True,
-            max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
-            corner=corner,
-        )
-    except Exception as exc:
-        workspace.logger.warning("Post-synthesis STA failed; synthesis result is kept: %s", exc)
-        return False
-    workspace.logger.info(
-        "Post-synthesis STA artifacts saved to report=%s feature=%s",
-        report_dir,
-        feature_dir,
-    )
-    return True
-
-
-def _save_geometry_snapshot(
-    workspace: Workspace,
-    step: EccStep,
-    ecc_module: ECCToolsModule,
-    *,
-    clock_tree_graph: dict | None = None,
-) -> bool:
-    geometry_dir = step.output.geometry
-    if step.name not in _GEOMETRY_SNAPSHOT_STEPS or geometry_dir is None:
-        return True
-
-    exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
-    if publish_reused_geometry(workspace, step, drc_display_exporter=exporter):
-        return True
-    if not ecc_module.geometry_snapshot_save(
-        output_dir=geometry_dir,
-        thumbnail_path=step.output.image,
-        include_drc=step.name == StepEnum.DRC.value,
-        clock_tree_stage=clock_tree_stage_for_step(workspace, step.name),
-        clock_tree_graph=clock_tree_graph,
-    ):
-        workspace.logger.error("Failed to write geometry snapshot for %s", step.name)
-        return False
-    geometry_manifest = step.output.geometry_manifest
-    if geometry_manifest is None or not geometry_manifest.is_file():
-        workspace.logger.error(
-            "Geometry snapshot manifest is missing for %s: %s",
-            step.name,
-            geometry_manifest,
-        )
-        return False
-    deduplicate_step_geometry(geometry_dir, workspace.directory)
-    return True
 
 
 def save_data(
@@ -600,6 +361,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
             output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
             step_json=step.feature.step,
+            capture_clock_tree=(clock_tree_stage_for_step(workspace, step.name) == "cts"),
         ):
             workspace.logger.error("CTS failed")
             sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
@@ -838,8 +600,11 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
-        ) is False or not merge_pdk_cell_layouts(workspace, step):
-            return finalize_save_stage(sub_flow, saved=False)
+        )
+        if not merge_pdk_cell_layouts(workspace, step):
+            return False
+        if clock_tree_stage_for_step(workspace, step.name) == "filler":
+            capture_filler_clock_tree(workspace, step, ecc_module)
         reslut = save_data(
             workspace=workspace,
             step=step,
@@ -1129,6 +894,11 @@ def run_post_floorplan(
             move_file_atomic(pdn, published_ploc)
         sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
 
+        ecc_module.destroy_fp()
+
+        if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
+            ecc_module.capture_clock_tree_topology("post_floorplan")
+
         reslut = save_data(
             workspace=workspace,
             step=step,
@@ -1144,108 +914,6 @@ def run_post_floorplan(
     return reslut
 
 
-def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run rcx
-    """
-    result = False
-
-    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-
-        # A rerun keeps the step directory, so drop previously extracted SPEFs
-        # first; stale artifacts left behind by an earlier run must not be
-        # mistaken for fresh extraction output.
-        data_dir, _ = resolve_rcx_dirs(workspace, step)
-        if data_dir is not None:
-            wipe_stale_spef_artifacts(data_dir)
-
-        try:
-            config = workspace.config.get(StepEnum.RCX.value, "")
-            if config and data_dir is not None:
-                from .rcx_artifacts import execution_rcx_config
-
-                config = execution_rcx_config(
-                    Path(config),
-                    data_dir,
-                    compress=supports_gzip_spef(getattr(ecc_module, "ecc", None)),
-                )
-            if not ecc_module.init_rcx(config=config):
-                workspace.logger.error("Failed to initialize RCX extraction")
-                sub_flow.update_step(
-                    step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
-                )
-                return False
-            from chipcompiler.replay.capture import anchor_native_capture
-
-            anchor_native_capture()
-            if not ecc_module.run_rcx():
-                workspace.logger.error("RCX extraction failed")
-                sub_flow.update_step(
-                    step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
-                )
-                return False
-        finally:
-            try:
-                ecc_module.destroy_rcx()
-            except Exception as exc:
-                workspace.logger.error("Failed to release the RCX extractor: %s", exc)
-
-        if not copy_rcx_spef_outputs(workspace, step):
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete)
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Success)
-
-        if not save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        ):
-            workspace.logger.error("Failed to save RCX data")
-            return finalize_save_stage(sub_flow, saved=False)
-        if not save_rcx_spef_feature_facts(workspace=workspace, step=step):
-            workspace.logger.error("Failed to persist RCX SPEF feature facts")
-            return finalize_save_stage(sub_flow, saved=False)
-
-        return finalize_save_stage(
-            sub_flow,
-            saved=True,
-            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
-        )
-
-    return result
-
-
-def run_power_analysis(
-    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
-) -> bool:
-    """Run multi-corner iPW power analysis and release its native resources."""
-    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is None:
-        return False
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-    signoff_items = collect_sta_signoff_items(workspace, step)
-    return run_multicorner_power_analysis(
-        workspace,
-        step,
-        ecc_module,
-        sub_flow=sub_flow,
-        signoff_items=signoff_items,
-        nominal_item=typical_signoff_item(signoff_items),
-        save_data_fn=save_data,
-        run_analysis_fn=run_analysis,
-        run_corners_fn=run_power_corner_processes,
-    )
-
-
 def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
@@ -1257,7 +925,7 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     if typical_signoff_item(items) is None:
         workspace.logger.error("No TYP/TYPICAL signoff STA item found for harden")
         return False
-    sta_config = _workspace_sta_config_path(workspace)
+    sta_config = sta_config_path(workspace)
     if sta_config is None:
         workspace.logger.error("Harden STA configuration is not configured")
         return False
@@ -1281,150 +949,3 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     )
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True
-
-
-def run_sta(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run sta
-    """
-    module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-    if module is None:
-        return False
-    from .sta_parallel import run_timing_corner
-
-    return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
-
-
-def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
-    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-
-    signoff_items = collect_sta_signoff_items(workspace, step)
-    if not signoff_items:
-        workspace.logger.error("No signoff STA items found")
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-        return False
-    sta_config = _workspace_sta_config_path(workspace)
-    if sta_config is None:
-        workspace.logger.error("workspace STA config path is not configured")
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-        return False
-
-    if not workspace.pdk.sdc or not os.path.exists(workspace.pdk.sdc):
-        workspace.logger.error("STA SDC does not exist: %s", workspace.pdk.sdc)
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-        return False
-
-    # Use the current EccDB's instantiated PAD cells, not loaded IO libraries or stale features.
-    if not ecc_module.feature_sammry(json_path=step.feature.db or ""):
-        raise RuntimeError("Cannot export current EccDB IO-cell count for signoff SDC")
-    has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
-    generate_timing_scripts(workspace, has_io_cells=has_io_cells)
-
-    for signoff_item in signoff_items:
-        corner_name = signoff_item["corner"]
-        temperature = signoff_item["temperature"]
-        rcx_corner_name = signoff_item["rcx_corner"]
-        liberty_files = signoff_item["liberty_files"]
-        min_liberty_files = signoff_item.get("min_liberty_files", [])
-        spef_file = signoff_item["spef_file"]
-
-        if not os.path.exists(spef_file):
-            workspace.logger.error(
-                "STA SPEF does not exist for %s/%s at %sC: %s",
-                corner_name,
-                rcx_corner_name,
-                temperature,
-                spef_file,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        missing_liberty_files = [
-            lib_path
-            for lib_path in [*liberty_files, *min_liberty_files]
-            if not os.path.exists(lib_path)
-        ]
-        if len(liberty_files) <= 0 or missing_liberty_files:
-            workspace.logger.error(
-                "STA liberty does not exist for %s: %s; missing: %s",
-                corner_name,
-                liberty_files,
-                missing_liberty_files,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        report_dir = sta_artifact_directory(
-            step.report.dir or "",
-            corner_name,
-            temperature,
-            rcx_corner_name,
-        )
-        feature_dir = sta_artifact_directory(
-            step.feature.dir or "",
-            corner_name,
-            temperature,
-            rcx_corner_name,
-        )
-        if report_dir is None or feature_dir is None:
-            workspace.logger.error(
-                "STA report or feature directory is not configured for %s/%s",
-                corner_name,
-                rcx_corner_name,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        corner = f"{report_dir.parent.name}/{report_dir.name}"
-        sdc_path = step_tcl_path(
-            workspace,
-            step,
-            corner=corner_name,
-            rc=rcx_corner_name,
-        )
-        assert sdc_path is not None  # The source constraint was validated above.
-
-        replay_context = {
-            "corner": corner,
-            "rc_corner": rcx_corner_name,
-            "temperature_c": temperature,
-        }
-        execute_corner(
-            replay_context,
-            config=sta_config,
-            work_dir=(step.data.steps or {}).get(StepEnum.STA.value, ""),
-            report_dir=report_dir,
-            feature_dir=feature_dir,
-            lib_paths=liberty_files,
-            min_lib_paths=min_liberty_files,
-            sdc_path=sdc_path,
-            spef_path=spef_file,
-            output_modes=("report", "structured"),
-            output_sdf=True,
-            max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
-            corner=corner,
-        )
-
-        workspace.logger.info(
-            "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",
-            corner_name,
-            rcx_corner_name,
-            temperature,
-            report_dir,
-            feature_dir,
-        )
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Success)
-
-    result = save_data(
-        workspace=workspace,
-        step=step,
-        ecc_module=ecc_module,
-        feature_step=False,
-    )
-    return finalize_save_stage(
-        sub_flow,
-        saved=result,
-        on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
-    )

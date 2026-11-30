@@ -14,6 +14,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc import signoff
 from chipcompiler.tools.ecc.sta_qor import (
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
@@ -21,14 +22,101 @@ from chipcompiler.tools.ecc.sta_qor import (
     read_sta_power_summary_json,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
-from test.tools.ecc.power_fakes import (
-    POWER_REPORT_TEXT,
-    FakePowerModule,
-    FakeSubFlow,
-    inline_corner_runner,
-    power_workspace,
-)
-from test.tools.ecc.sta_requests import signoff_step
+
+POWER_REPORT_TEXT = """\
+Cell Internal Power  =    1.0000 mW
+Net Switching Power  =    2.0000 mW
+Total Dynamic Power  =    3.0000 mW
+Cell Leakage Power   =    4.0000 uW
+"""
+
+_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
+
+
+def _default_sta_config():
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
+
+
+class FakePowerModule:
+    def __init__(self):
+        self.calls = []
+        self.output_dir = None
+        self.emit_report = True
+
+    def update_step_paths(self, output_dir, feature_dir):
+        self.calls.append(
+            ("update_step_paths", {"output_dir": output_dir, "feature_dir": feature_dir})
+        )
+
+    def feature_sammry(self, json_path):
+        self.calls.append(("feature_sammry", json_path))
+        json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
+        return True
+
+    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+        self.calls.append(
+            (
+                "init_pw",
+                {
+                    "output_dir": output_dir,
+                    "lib_paths": lib_paths,
+                    "sdc_path": sdc_path,
+                    "spef_path": spef_path,
+                },
+            )
+        )
+        self.output_dir = Path(output_dir)
+        return True
+
+    def run_pw(self):
+        self.calls.append(("run_pw",))
+        if self.emit_report:
+            assert self.output_dir is not None
+            power_report_dir = self.output_dir / "power_reporter"
+            power_report_dir.mkdir(parents=True)
+            (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(POWER_REPORT_TEXT)
+        return True
+
+    def destroy_pw(self):
+        self.calls.append(("destroy_pw",))
+        return True
+
+
+class FakeSubFlow:
+    def __init__(self, **_kwargs):
+        self.updates = []
+
+    def update_step(self, **kwargs):
+        self.updates.append(kwargs)
+
+
+def _power_workspace(tmp_path, monkeypatch):
+    liberty = tmp_path / "pdk.lib"
+    sdc = tmp_path / "design.sdc"
+    spef = tmp_path / "design.spef"
+    for path in (liberty, sdc, spef):
+        path.write_text("input\n", encoding="utf-8")
+    sdc.write_text(SDC_INPUT_TEMPLATE)
+    monkeypatch.setattr(
+        signoff,
+        "collect_sta_signoff_items",
+        lambda _workspace, _step: [
+            {
+                "corner": "TYP",
+                "rcx_corner": "TYPICAL",
+                "liberty_files": [str(liberty)],
+                "spef_file": str(spef),
+            }
+        ],
+    )
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        pdk=PDK(name="ics55", version="v2"),
+    )
+    workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
+    generate_timing_scripts(workspace)
+    return workspace, liberty, sdc, spef
 
 
 def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_path, monkeypatch):
@@ -50,8 +138,8 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
         analysis=EccAnalysis(qor_metrics=analysis_dir / "qor_metrics.json"),
     )
     module: Any = FakePowerModule()
-    workspace, liberty, sdc, spef = power_workspace(tmp_path, monkeypatch)
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    workspace, liberty, sdc, spef = _power_workspace(tmp_path, monkeypatch)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(
         ecc_runner,
         "save_data",
@@ -112,8 +200,39 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(
     step = signoff_step(workspace, StepEnum.POWER_ANALYSIS)
     assert step.directory is not None
     module: Any = FakePowerModule()
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "save_data", lambda **_: True)
+    workspace, max_liberty, sdc, max_spef = _power_workspace(tmp_path, monkeypatch)
+    typical_liberty = tmp_path / "pdk-typ.lib"
+    typical_spef = tmp_path / "design-typ.spef"
+    for path in (typical_liberty, typical_spef):
+        path.write_text("input\n", encoding="utf-8")
+    sdc.write_text("# ECC-generated SDC file\n", encoding="utf-8")
+    config_path = tmp_path / "config/sta_ecc.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps(_default_sta_config()))
+    monkeypatch.setattr(
+        signoff,
+        "collect_sta_signoff_items",
+        lambda _workspace, _step: [
+            {
+                "corner": "MAX",
+                "rcx_corner": "Cworst",
+                "liberty_files": [str(max_liberty)],
+                "spef_file": str(max_spef),
+            },
+            {
+                "corner": "TYP",
+                "rcx_corner": "TYPICAL",
+                "liberty_files": [str(typical_liberty)],
+                "spef_file": str(typical_spef),
+            },
+        ],
+    )
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(
+        ecc_runner,
+        "save_data",
+        lambda **_kwargs: module.calls.append(("save_data",)) or True,
+    )
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_: None)
     monkeypatch.setattr(ecc_runner, "run_power_corner_processes", inline_corner_runner(module))
 
@@ -165,7 +284,7 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
     stale_published_report = step.report.step
     stale_published_report.parent.mkdir(parents=True)
     stale_published_report.write_text("stale published power\n")
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is False
     assert not stale_report.exists()
@@ -204,7 +323,7 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
     module: Any = FakePowerModule()
     workspace, _liberty, _sdc, spef = power_workspace(tmp_path, monkeypatch)
     spef.unlink()
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(signoff, "EccSubFlow", FakeSubFlow)
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is False
     assert module.calls == [
@@ -214,8 +333,6 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
     ]
-
-
 
 
 def test_run_step_dispatches_power_analysis(monkeypatch, tmp_path):

@@ -14,8 +14,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import is_sta_step
-from chipcompiler.engine.memory import get_process_rss_mb
-from chipcompiler.tools.ecc import runner
+from chipcompiler.engine.memory import read_memory_status
+from chipcompiler.engine.step.execution import get_process_rss_mb
+from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
+from chipcompiler.tools.ecc import runner, signoff
 from chipcompiler.tools.ecc.sta_artifacts import (
     copy_sta_artifact,
     discard_sta_outputs,
@@ -213,7 +215,7 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
                 proxy = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)
                 )
-                succeeded = runner.run_prepared_sta(workspace, step, module, proxy.run_timing)
+                succeeded = signoff.run_prepared_sta(workspace, step, module, proxy.run_timing)
                 return succeeded
         except MissingPathError:
             return False
