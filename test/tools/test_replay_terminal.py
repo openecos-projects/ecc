@@ -9,14 +9,18 @@ from chipcompiler.tools.ecc import metrics, runner
 
 
 def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch, tmp_path):
-    capture = tmp_path / "capture"
-    capture.mkdir()
+    capture = tmp_path / "output/geometry/replay/attempts/test/capture"
+    capture.mkdir(parents=True)
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     step = EccStep(name="placement", tool="dreamplace")
     step.output.def_ = tmp_path / "placed.def"
     step.output.verilog = tmp_path / "placed.v"
-    step.feature.db = tmp_path / "place.db.json"
+    step.feature.db = feature = tmp_path / "place.db.json"
+    step.analysis.qor_metrics = qor = tmp_path / "qor_metrics.json"
+    originals = {feature: "original feature", qor: "original QoR"}
+    for path, content in originals.items():
+        path.write_text(content, encoding="utf-8")
     workspace = Workspace(directory=tmp_path)
     calls = []
     objects = {"inst:a": {"kind": "instance", "bbox": [20, 0, 30, 10]}}
@@ -35,11 +39,22 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
         return committed
 
     monkeypatch.setattr(runner, "create_db_engine", load)
-    monkeypatch.setattr(metrics, "build_metrics_db", lambda _w, _s: {"Instance number": 1})
+
+    def build_metrics(_workspace, saved):
+        assert saved.feature.db == capture / "placement/placement.db.json"
+        return {"Instance number": 1}
+
+    def save_metrics(_workspace, saved, value):
+        assert saved.analysis.qor_metrics == capture / "placement/metrics.json"
+        calls.append(("metrics", value.data))
+        saved.analysis.qor_metrics.write_text('{"metrics": [{"id": "instances", "value": 1}]}')
+        return True
+
+    monkeypatch.setattr(metrics, "build_metrics_db", build_metrics)
     monkeypatch.setattr(
         metrics,
         "save_qor_metrics",
-        lambda _w, _s, value: calls.append(("metrics", value.data)) or True,
+        save_metrics,
     )
     replay.capture_placement_result(workspace, step, original)
     frame = json.loads((capture / "native-final.json").read_text())
@@ -49,11 +64,16 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
         objects,
     )
     assert calls == [
-        "close input",
         "load committed",
-        ("summary", step.feature.db),
+        ("summary", capture / "placement/placement.db.json"),
         ("metrics", {"Instance number": 1}),
         "close committed",
+    ]
+    assert {path: path.read_text(encoding="utf-8") for path in originals} == originals
+    from chipcompiler.tools.replay_results import collect_results
+
+    assert collect_results(step, capture.parent, 0)["result_metrics"] == [
+        {"id": "instances", "value": 1}
     ]
 
 
