@@ -288,24 +288,31 @@ def _has_new_floorplan_schema(config: dict) -> bool:
 
 
 def _refresh_sta_config(workspace: Workspace) -> None:
+    from chipcompiler.data.workspace.sta_liberty import validate_liberty_groups
     from chipcompiler.utility import json_read_strict, json_write
 
     sta_path = workspace.config[f"{StepEnum.STA.value}"]
     sta = json_read_strict(sta_path)
     if not isinstance(sta, dict):
         raise TypeError(f"STA config must be a JSON object: {sta_path}")
+    validate_liberty_groups(sta.get("liberty", []))
     for liberty in sta.get("liberty", []):
         # /IP/... is the legacy PDK-relative spelling in STA templates.
         # Preserve other absolute paths, including external macro libraries.
-        liberty["path"] = [
-            str(
-                (workspace.pdk.root or Path(""))
-                / (path.lstrip("/") if path.startswith("/IP/") else path)
-            )
-            for path in liberty.get("path", [])
-        ]
+        for path_key in ("path", "min_path"):
+            if path_key in liberty:
+                liberty[path_key] = [
+                    str(
+                        (workspace.pdk.root or Path(""))
+                        / (path.lstrip("/") if path.startswith("/IP/") else path)
+                    )
+                    for path in liberty[path_key]
+                ]
     errors = invalid_io_liberty_errors(
-        path for liberty in sta.get("liberty", []) for path in liberty["path"]
+        path
+        for liberty in sta.get("liberty", [])
+        for path_key in ("path", "min_path")
+        for path in liberty.get(path_key, [])
     )
     if errors:
         raise ValueError("STA liberty validation failed:\n  " + "\n  ".join(errors))
@@ -314,6 +321,7 @@ def _refresh_sta_config(workspace: Workspace) -> None:
 
 
 def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None = None) -> None:
+    from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
     from chipcompiler.utility import json_read, json_write
 
     config_path = workspace.config.get(StepEnum.FLOORPLAN.value)
@@ -371,6 +379,7 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
+    refresh_pdn_defaults(floorplan, workspace.parameters.data, workspace.pdk)
     json_write(config_path, floorplan)
 
     from chipcompiler.params.targets import derive_parameter_configs
