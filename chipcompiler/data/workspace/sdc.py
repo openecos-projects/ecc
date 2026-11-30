@@ -169,7 +169,7 @@ def signoff_sdc_path(
     ):
         if text.strip():
             lines.extend([*_section(title), text])
-    lines.extend(_section("4. IO interface constraints - golden branch selected from iDB"))
+    lines.extend(_section("4. IO interface constraints - golden branch selected from EccDB"))
     if has_io_cells is None:
         lines.append('error "ECC must load the design before selecting timing IO constraints"')
     else:

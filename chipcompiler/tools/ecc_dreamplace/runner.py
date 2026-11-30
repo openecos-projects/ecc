@@ -4,7 +4,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StateEnum, StepEnum, StepInput, Workspace
-from chipcompiler.data.handshake import load_request
 from chipcompiler.data.workspace.macro_location import (
     macro_placements,
     manual_macro_location_ready,
@@ -13,7 +12,6 @@ from chipcompiler.data.workspace.macro_location import (
 from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
-from chipcompiler.tools.ecc.module import database_backend
 from chipcompiler.utility import json_read
 
 from .builder import effective_config_path, write_step_config
@@ -49,11 +47,6 @@ def _save_placement(workspace, step, module):
     return ecc_runner.save_data(
         workspace=workspace, step=step, ecc_module=module, feature_step=False
     )
-
-
-def _is_final_placement(step: EccStep) -> bool:
-    """Whether placement is the final step of the flow, as its req.json says."""
-    return step.directory is not None and load_request(Path(step.directory)).final_step
 
 
 def run_step(
@@ -196,15 +189,8 @@ def _run_placement_mode(
         DreamplaceRunMode.DIFF_SIZING: EccSubFlowEnum.run_diff_sizing.value,
     }[mode]
     backend = _placement_backend(workspace, step)
-    database = getattr(ecc_module, "eccdb_database", ecc_module)
     native_placement = backend != "openroad" or mode is not DreamplaceRunMode.PLACEMENT
-    if database_api(database) is not None or (
-        ecc_module is None and native_placement and database_backend() == "eccdb"
-    ):
-        backend = "eccdb"
-    elif mode is not DreamplaceRunMode.PLACEMENT:
-        backend = "ecc"
-    openroad_backend = mode is DreamplaceRunMode.PLACEMENT and backend == "openroad"
+    openroad_backend = not native_placement
     if not openroad_backend:
         ecc_module = _placement_database(workspace, step, ecc_module)
         if ecc_module is None:
@@ -234,9 +220,7 @@ def _run_placement_mode(
         )
         return False
 
-    if mode is DreamplaceRunMode.PLACEMENT and (
-        openroad_backend or (backend == "ecc" and _is_final_placement(step))
-    ):
+    if openroad_backend:
         # DreamplaceModule already saved DEF and Verilog. A terminal placement
         # must finish before native feature evaluation starts routing analysis.
         from chipcompiler.replay.capture import capture_placement_result
@@ -253,28 +237,8 @@ def _run_placement_mode(
         )
         return True
 
-    if backend == "ecc":
-        if ecc_module is None:
-            return False
-        # The placement provider owns its mutated DB. Re-read its committed
-        # outputs before feature/save_data so the input DB cannot overwrite them.
-        ecc_module.close()
-        load_step = replace(
-            step,
-            input=StepInput(def_=step.output.def_, verilog=step.output.verilog, db=None),
-        )
-        ecc_module = ecc_runner.create_db_engine(workspace, load_step)
-        if ecc_module is None:
-            sub_flow.update_step(
-                step_name=run_stage,
-                state=StateEnum.Imcomplete,
-            )
-            return False
-
-    if ecc_module is None:
-        return False
-    if ecc_module is not None:
-        ecc_module.feature_placement_map(json_path=step.feature.map or "")
+    assert ecc_module is not None
+    ecc_module.feature_placement_map(json_path=step.feature.map or "")
 
     sub_flow.update_step(
         step_name=run_stage,

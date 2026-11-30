@@ -5,12 +5,12 @@ import logging
 import math
 import os
 import sys
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
-from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.utility.path import optional_path
 
@@ -91,9 +91,9 @@ class DreamplaceModule:
 
         discrete = mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.DIFF_SIZING)
         if discrete:
-            params.place_io_engine = "ecc"
+            params.place_io_engine = "eccdb"
         elif mode is not DreamplaceRunMode.PLACEMENT:
-            params.place_io_engine = "ecc"
+            params.place_io_engine = "eccdb"
             params.diff_timing_driven_placement = 0
             params.with_sta = 0
             params.timing_opt_flag = 0
@@ -103,7 +103,9 @@ class DreamplaceModule:
         database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
         if database_api(database) is not None:
             params.place_io_engine = "eccdb"
-        backend = getattr(params, "place_io_engine", "ieda")
+        backend = getattr(params, "place_io_engine", "eccdb")
+        if backend == "ecc":
+            params.place_io_engine = backend = "eccdb"
         if backend == "openroad":
             params.design_inputs = self._openroad_design_inputs(params)
         elif backend in ("ecc", "eccdb") and (discrete or self._timing_active(params)):
@@ -259,15 +261,8 @@ class DreamplaceModule:
             place_io_engine = getattr(params, "place_io_engine", "ieda")
             if place_io_engine == "openroad":
                 data_manager = SimpleNamespace(dir_workspace=str(self.workspace.directory))
-            elif place_io_engine == "eccdb":
-                data_manager = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
             else:
-                if self.ecc_module is None:
-                    raise RuntimeError("iEDA placement requires an initialized ECC database")
-                data_manager = self.ecc_module
-                if not isinstance(data_manager, EccDbModule):
-                    with suppress(AttributeError):
-                        data_manager.dir_workspace = str(self.workspace.directory)
+                data_manager = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
             engine.setup_rawdb(data_manager=data_manager)
             ppa = engine.run()
 
@@ -294,7 +289,7 @@ class DreamplaceModule:
                 from .diff_opt import finalize_diff_opt
 
                 ppa = finalize_diff_opt(engine)
-            if place_io_engine in {"openroad", "ecc"}:
+            if place_io_engine == "openroad":
                 if self.output_def:
                     engine.write_back(str(self.output_def))
                 if self.output_verilog:

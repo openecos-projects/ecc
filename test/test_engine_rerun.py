@@ -501,7 +501,7 @@ class TestRunResume:
 @pytest.mark.parametrize("selector", ["from", "only", "resume"])
 def test_rerun_never_initializes_native_db_or_redirects_in_parent(monkeypatch, tmp_path, selector):
     from chipcompiler.engine import EngineDB
-    from chipcompiler.tools.ecc.module import ECCToolsModule
+    from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 
     flow = _make_run_flow(
         tmp_path,
@@ -520,7 +520,7 @@ def test_rerun_never_initializes_native_db_or_redirects_in_parent(monkeypatch, t
         raise AssertionError("parent native DB initialization must not run")
 
     monkeypatch.setattr(EngineDB, "create_db_engine", fail_native_init)
-    monkeypatch.setattr(ECCToolsModule, "__init__", fail_native_init)
+    monkeypatch.setattr(EccDbModule, "__init__", fail_native_init)
     monkeypatch.setattr(flow, "init_db_engine_for_step", fail_native_init)
 
     if selector == "from":

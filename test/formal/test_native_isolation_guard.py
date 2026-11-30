@@ -8,9 +8,9 @@ from typing import NamedTuple
 _ROOT = Path(__file__).parents[2]
 _TARGETS = frozenset(
     {
-        "ECCToolsModule",
         "EccDbModule",
         "create_db_engine",
+        "database_type",
         "init_db_engine",
         "init_db_engine_for_step",
         "init_db_engine_for_workspace_step",
@@ -28,6 +28,9 @@ _ALLOWLIST = {
     ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker-side design and snapshot load",
     ("chipcompiler.tools.ecc_dreamplace.runner", "_placement_database"): "worker placement adapter",
     ("chipcompiler.tools.ecc_sizer.runner", "run_step"): "worker DEF and snapshot handoff",
+    ("chipcompiler.tools.ecc.eccdb_module", "read_def"): "load LEF/DEF in a worker",
+    ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "load LEF/Verilog in a worker",
+    ("chipcompiler.tools.ecc.eccdb_module", "load_data"): "load Binary v3 in a worker",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.runner", "run_sta_without_spef"): "post-synthesis STA in worker",
     (
@@ -42,15 +45,11 @@ _ALLOWLIST = {
         "chipcompiler.replay.capture",
         "capture_step_database",
     ): "Replay database capture inside worker",
-    ("chipcompiler.tools.ecc.sta_parallel", "_run_corner"): "multiprocessing STA corner child",
+    ("chipcompiler.tools.ecc.sta_parallel", "_run_eccdb_corner"): "isolated STA corner worker",
     (
         "chipcompiler.tools.ecc.timing_constraints",
         "prepare_timing_context",
     ): "timing IO-cell context inside a tool's run_step",
-    (
-        "chipcompiler.tools.ecc_dreamplace.runner",
-        "_run_placement_mode",
-    ): "DreamPlace execution inside worker",
     (
         "chipcompiler.tools.ecc_dreamplace.runner",
         "legalize_layout",
@@ -154,6 +153,7 @@ def _production_sources():
         if not relative.startswith("test/")
         and not relative.startswith("agent/test/")
         and not relative.startswith("chipcompiler/thirdparty/")
+        and (_ROOT / relative).is_file()
     ]
 
 
@@ -211,11 +211,11 @@ def test_guard_rejects_import_time_initialization_in_default_argument(tmp_path):
     _write(
         tmp_path,
         "chipcompiler/tools/ecc/runner.py",
-        "def get_eda_instance(ecc_module=ECCToolsModule()):\n    return ecc_module\n",
+        "def get_eda_instance(ecc_module=EccDbModule()):\n    return ecc_module\n",
     )
 
     assert _unexpected(_scan(tmp_path)) == [
-        NativeCall("chipcompiler.tools.ecc.runner", "<module>", "ECCToolsModule", 1)
+        NativeCall("chipcompiler.tools.ecc.runner", "<module>", "EccDbModule", 1)
     ]
 
 

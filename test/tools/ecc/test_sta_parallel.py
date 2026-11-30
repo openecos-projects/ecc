@@ -255,7 +255,9 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
 ):
     workspace = _workspace(tmp_path)
     step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
-    module = SimpleNamespace(save_data=lambda _: None, is_db_data_exists=lambda _: True)
+    root = tmp_path / "temporary"
+    root.mkdir()
+    module = SimpleNamespace(save_data=_write_v3_bundle)
     proxy = sta._ParallelTiming(module, workspace, step, 2, 13, tmp_path / "temporary")
     originals: list[dict[str, Any]] = [
         dict(
@@ -280,8 +282,8 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
         calls.append(jobs)
         assert workers == 2
         assert len(jobs) == 13
-        assert len({job[2]["work_dir"] for job in jobs}) == 13
-        for original, (_, _, job, _) in zip(originals, jobs, strict=True):
+        assert len({job[1]["work_dir"] for job in jobs}) == 13
+        for original, (_, job, _) in zip(originals, jobs, strict=True):
             keys = ("corner", "lib_paths", "min_lib_paths", "spef_path", "sdc_path")
             assert {key: job[key] for key in keys} == {key: original[key] for key in keys}
             assert job["sdc_path"].read_text() == f"# corner {job['corner']}\n"
@@ -331,12 +333,12 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     assert not list(tmp_path.glob("agent-sta-*"))
 
 
-def _slow_worker(_db, _snapshot, _job, log_path):
+def _slow_worker(_snapshot, _job, log_path):
     Path(log_path).write_text("started")
     time.sleep(30)
 
 
-def _short_worker(_db, _snapshot, _job, log_path):
+def _short_worker(_snapshot, _job, log_path):
     Path(log_path).write_text("started")
     time.sleep(0.1)
 
@@ -352,7 +354,7 @@ def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expect
         nonlocal maximum
         maximum = max(maximum, len(multiprocessing.active_children()))
 
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(5)]
+    tasks = [(None, None, tmp_path / f"{index}.log") for index in range(5)]
     sta._run_processes(tasks, 3, check)
     assert maximum == expected
     assert len(list(tmp_path.glob("*.log"))) == 5
@@ -382,7 +384,7 @@ def test_memory_reserves_host_and_cgroup_headroom(tmp_path, monkeypatch):
     assert sta._memory_headroom_mb() == 0
 
 
-def _failed_worker(_db, _snapshot, _job, log_path):
+def _failed_worker(_snapshot, _job, log_path):
     if Path(log_path).stem == "0":
         raise SystemExit(7)
     time.sleep(30)
@@ -391,7 +393,7 @@ def _failed_worker(_db, _snapshot, _job, log_path):
 def test_worker_crash_reaps_remaining_processes(tmp_path, monkeypatch):
     original_children = {child.pid for child in multiprocessing.active_children()}
     monkeypatch.setattr(sta, "_run_corner", _failed_worker)
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
+    tasks = [(None, None, tmp_path / f"{index}.log") for index in range(4)]
     with pytest.raises(RuntimeError, match="exited with 7"):
         sta._run_processes(tasks, 2, lambda: None)
     assert {child.pid for child in multiprocessing.active_children()} == original_children
@@ -413,7 +415,7 @@ def test_spawn_cancellation_reaps_all_workers(tmp_path, monkeypatch):
     # Test cancellation independently of host memory; throttling has its own test.
     monkeypatch.setattr(sta, "_memory_headroom_mb", lambda: 2048)
     monkeypatch.setattr(sta, "get_process_rss_mb", lambda _: 0)
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
+    tasks = [(None, None, tmp_path / f"{index}.log") for index in range(4)]
     started = time.monotonic()
 
     def cancel():
@@ -448,18 +450,12 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
     monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
     monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda *_: None)
 
-    def init(*_):
-        assert os.environ["ECC_REPLAY_OFFSET_NS"] == "10"
-
-    def timing(**_):
+    def timing(*_):
         assert os.environ["ECC_REPLAY_OFFSET_NS"] == "30"
 
-    module = SimpleNamespace(
-        init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
-    )
-    monkeypatch.setattr(sta, "ECCToolsModule", lambda: module)
+    monkeypatch.setattr(sta, "_run_eccdb_corner", timing)
     context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}
-    sta._run_corner({}, None, {"work_dir": "", "feature_dir": "", "replay_context": context}, "")
+    sta._run_corner(tmp_path / "design.edb", {"replay_context": context}, "")
     events = sorted(
         (json.loads(p.read_text()) for p in tmp_path.glob("*.json")),
         key=lambda event: event["elapsed_ns"],
@@ -485,27 +481,16 @@ def _write_v3_bundle(path, *, chunks=None, magic=b"ECCDB\x03\x00\x00"):
     path.write_bytes(header[:-4] + checksum + payload + entries)
 
 
-@pytest.mark.parametrize("relative", ["design.edb", "eccdb_bundle", "eccdb_bundle/design.edb"])
-def test_v3_snapshot_skips_legacy_validation(tmp_path, monkeypatch, relative):
-    output = tmp_path / "snapshot" / relative
-
-    def save(snapshot):
-        assert snapshot == tmp_path / "snapshot"
-        output.parent.mkdir(parents=True)
-        _write_v3_bundle(output)
-
-    def legacy_validation(_path):
-        pytest.fail("Binary v3 snapshot invoked the legacy iDB validator")
-
-    module = SimpleNamespace(save_data=save, is_db_data_exists=legacy_validation)
+def test_v3_snapshot_passes_bundle_to_workers(tmp_path, monkeypatch):
+    module = SimpleNamespace(save_data=_write_v3_bundle)
     step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
     timing = sta._ParallelTiming(module, _workspace(tmp_path), step, 2, 1, tmp_path)
     snapshots = []
     monkeypatch.setattr(
-        sta, "_run_processes", lambda jobs, *_: snapshots.extend(job[1] for job in jobs)
+        sta, "_run_processes", lambda jobs, *_: snapshots.extend(job[0] for job in jobs)
     )
-    timing.run_timing(report_dir=tmp_path / "report", feature_dir=tmp_path / "feature")
-    assert snapshots == [output]
+    timing.run_timing({}, report_dir=tmp_path / "report", feature_dir=tmp_path / "feature")
+    assert snapshots == [tmp_path / "design.edb"]
 
 
 @pytest.mark.parametrize(
@@ -551,7 +536,7 @@ def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
         "max_paths": 100,
         "corner": "typical",
     }
-    sta._run_corner("unused", path, job, tmp_path / "log")
+    sta._run_corner(path, job, tmp_path / "log")
     opener.assert_called_once_with(path, load_mask="netlist_only")
     worker_db.run_sta.assert_called_once_with(
         config=job["config"],
@@ -571,19 +556,3 @@ def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
     publisher.assert_called_once_with(
         job["work_dir"], job["report_dir"], job["feature_dir"], job["output_modes"]
     )
-
-
-def test_legacy_corner_loads_idb_snapshot(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-
-    module = Mock()
-    monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
-    monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda _path: None)
-    monkeypatch.setattr(sta, "ECCToolsModule", lambda: module)
-    snapshot = tmp_path / "snapshot"
-    job = {"work_dir": tmp_path / "work", "feature_dir": tmp_path / "feature"}
-    sta._run_corner("db.json", snapshot, job, tmp_path / "log")
-    module.init_config.assert_called_once_with("db.json", job["work_dir"], job["feature_dir"])
-    module.load_data.assert_called_once_with(snapshot)
-    module.run_timing.assert_called_once_with(**job)
-    module.close.assert_called_once_with()

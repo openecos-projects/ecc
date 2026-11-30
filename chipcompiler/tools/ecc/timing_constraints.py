@@ -73,7 +73,7 @@ def _reads_clock_tree(step: WorkspaceStep) -> bool:
 def prepare_timing_context(
     workspace: Workspace, step: WorkspaceStep, ecc_module: EccModule | None = None
 ) -> None:
-    """Resolve the generated IO rules from fresh iDB data before timing runs."""
+    """Resolve the generated IO rules from fresh EccDB data before timing runs."""
     if workspace.pdk.sdc is None or not is_generated_sdc(workspace.pdk.sdc):
         return
     if step.data.dir is None:
@@ -89,7 +89,7 @@ def prepare_timing_context(
         raise RuntimeError(f"Cannot load {step.name}'s input to classify timing IO cells")
     try:
         if not ecc_module.feature_sammry(json_path=context_path):
-            raise RuntimeError(f"Cannot export current iDB IO-cell count for {step.name}")
+            raise RuntimeError(f"Cannot export current EccDB IO-cell count for {step.name}")
         has_io_cells = json_read(context_path)["Instances"]["iopads"]["num"] > 0
         generate_timing_scripts(workspace, has_io_cells=has_io_cells)
     finally:

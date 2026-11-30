@@ -189,18 +189,6 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         output_only=True,
     ),
     ParamSchema(
-        param="geometry.export_legacy_view",
-        group="geometry",
-        name="export_legacy_view",
-        type="bool",
-        default=False,
-        applies="all",
-        description="Also publish legacy geometry manifests with EccDB snapshots",
-        maps_to={"geometry": "export_legacy_view"},
-        example="true",
-        output_only=True,
-    ),
-    ParamSchema(
         param="geometry.snapshot_codec",
         group="geometry",
         name="snapshot_codec",

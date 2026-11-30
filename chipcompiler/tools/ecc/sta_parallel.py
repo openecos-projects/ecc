@@ -21,7 +21,6 @@ from chipcompiler.engine.memory import read_memory_status
 from chipcompiler.engine.step.execution import get_process_rss_mb
 from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
 from chipcompiler.tools.ecc import runner
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import (
     copy_sta_artifact,
     discard_sta_outputs,
@@ -75,19 +74,6 @@ _BINARY_V3_HEADER = struct.Struct("<8sHHHHQQQQQII")
 _BINARY_V3_CHUNK = struct.Struct("<IHHBBHIQQQ")
 # Symbols, masters, design global/instances/netlist, and technology rules.
 _STA_BUNDLE_CHUNKS = {0x1, 0x5, 0x6, 0x8, 0x9, 0x1001}
-
-
-def _eccdb_snapshot(snapshot: Path) -> Path | None:
-    if snapshot.suffix == ".edb" or (snapshot.name == "eccdb_bundle" and snapshot.is_file()):
-        return snapshot
-    for path in (
-        snapshot / "design.edb",
-        snapshot / "eccdb_bundle" / "design.edb",
-        snapshot / "eccdb_bundle",
-    ):
-        if path.is_file():
-            return path
-    return None
 
 
 def _validate_sta_bundle(path: Path) -> None:
@@ -146,25 +132,18 @@ def _run_eccdb_corner(path: Path, job) -> None:
     publish_sta_artifacts(job["work_dir"], job["report_dir"], job["feature_dir"], modes)
 
 
-def _run_corner(db_config, snapshot, job, log_path):
+def _run_corner(snapshot, job, log_path):
     from chipcompiler.replay.capture import anchor_native_capture
+    from chipcompiler.replay.events import analysis_event
 
     _arm_parent_death_signal()
     redirect_stdio_to_file(str(log_path))
     anchor_native_capture()
-    if (bundle := _eccdb_snapshot(Path(snapshot))) is not None:
-        _run_eccdb_corner(bundle, job)
-        return
-
-    module = ECCToolsModule()
-    try:
-        module.init_config(db_config, job["work_dir"], job["feature_dir"])
-        if not module.load_data(snapshot):
-            raise RuntimeError("STA worker failed to load candidate database snapshot")
-        context = job.pop("replay_context")
-        run_timing_corner(module, context, **job)
-    finally:
-        module.close()
+    context = job.get("replay_context", {})
+    analysis_event("corner_started", "run sta", context)
+    anchor_native_capture()
+    _run_eccdb_corner(snapshot, job)
+    analysis_event("corner_completed", "run sta", context)
 
 
 def get_sta_process_rss_mb(pid):
@@ -268,14 +247,9 @@ class _ParallelTiming:
         self.jobs.append({**job, "replay_context": replay_context})
         if len(self.jobs) != self.count:
             return
-        native = getattr(self.module, "eccdb_database", None) is not None
-        snapshot = self.root / ("design.edb" if native else "snapshot")
+        snapshot = self.root / "design.edb"
         self.module.save_data(snapshot)
-        if (bundle := _eccdb_snapshot(snapshot)) is not None:
-            _validate_sta_bundle(bundle)
-            snapshot = bundle
-        elif not self.module.is_db_data_exists(snapshot):
-            raise RuntimeError("STA candidate database snapshot is incomplete")
+        _validate_sta_bundle(snapshot)
         tasks = []
         for index, original in enumerate(self.jobs):
             root = self.root / str(index)
@@ -290,9 +264,9 @@ class _ParallelTiming:
             log_path = (
                 require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
             )
-            tasks.append((self.workspace.config.get("db", ""), snapshot, job, log_path))
+            tasks.append((snapshot, job, log_path))
         _run_processes(tasks, self.workers, lambda: _check_cancelled(self.workspace))
-        for original, (_, _, job, _) in zip(self.jobs, tasks, strict=True):
+        for original, (_, job, _) in zip(self.jobs, tasks, strict=True):
             for key in ("report_dir", "feature_dir"):
                 for artifact in job[key].iterdir():
                     if artifact.is_file():

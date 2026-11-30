@@ -185,7 +185,7 @@ def test_batch_profile_survives_public_params_and_geometry_mode_isolation(tmp_pa
         "joint_segment_virtual_density_enabled",
     )
     assert {key: getattr(params, key) for key in disabled} == dict.fromkeys(disabled, 0)
-    assert params.place_io_engine == "ecc"
+    assert params.place_io_engine == "eccdb"
     import torch
     from dreamplace.NonLinearPlace import NonLinearPlace
 

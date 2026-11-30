@@ -20,10 +20,6 @@ def geometry_snapshot_requested(workspace) -> bool:
     return workspace_param_value(workspace, schema) is True
 
 
-def geometry_legacy_view_requested(workspace) -> bool:
-    return _geometry_param(workspace, "geometry.export_legacy_view") is True
-
-
 def geometry_snapshot_codec(workspace) -> str:
     return str(_geometry_param(workspace, "geometry.snapshot_codec"))
 

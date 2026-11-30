@@ -517,7 +517,6 @@ def test_sizer_config_omits_empty_optional_paths(tmp_path, monkeypatch):
 
 
 def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path, monkeypatch):
-    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     from chipcompiler.tools.ecc_sizer import builder as sizer_builder
 
     workspace = _workspace(tmp_path)

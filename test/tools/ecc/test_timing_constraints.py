@@ -25,7 +25,7 @@ from chipcompiler.data.workspace.timing_constraints import generate_timing_scrip
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from test.flow_fixture import publish_response
 
@@ -63,7 +63,7 @@ def timing_workspace(tmp_path):
 
 @pytest.fixture
 def native_module():
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
@@ -76,7 +76,7 @@ def native_module():
 @pytest.mark.parametrize("io_cells", [0, 2])
 def test_stage_selection_reuses_resolved_constraints(timing_workspace, io_cells):
     workspace = timing_workspace
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": io_cells}}}))
@@ -110,7 +110,7 @@ def test_stage_selection_reuses_resolved_constraints(timing_workspace, io_cells)
 @pytest.mark.parametrize("io_cells", [0, 2])
 def test_native_preparation_resolves_current_io_branch(timing_workspace, io_cells):
     workspace = timing_workspace
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": io_cells}}}))
@@ -138,7 +138,7 @@ def test_native_probe_is_closed_and_failed_export_never_reuses_old_count(
     native_module.close.assert_called_once()
     native_module.feature_sammry.side_effect = None
     native_module.feature_sammry.return_value = False
-    with pytest.raises(RuntimeError, match="Cannot export current iDB IO-cell count"):
+    with pytest.raises(RuntimeError, match="Cannot export current EccDB IO-cell count"):
         prepare_timing_context(timing_workspace, step)
     assert native_module.close.call_count == 2
 
@@ -315,6 +315,8 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
             path.write_text("library(gcd) {}")
 
     native_module.write_timing_model.side_effect = write_model
+    native_module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
+    native_module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
 
     capture = workspace.directory / "capture"
     if record:

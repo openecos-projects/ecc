@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import (
@@ -20,7 +20,6 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_qor import (
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
@@ -334,31 +333,6 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
     ]
 
 
-def test_power_analysis_native_module_methods_forward_to_ecc(tmp_path):
-    native = Mock()
-    native.init_pw.return_value = True
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = native
-
-    assert (
-        module.init_pw(
-            tmp_path,
-            lib_paths=[Path("/pdk/lib.lib")],
-            sdc_path=Path("/ws/design.sdc"),
-            spef_path=Path("/ws/design.spef"),
-        )
-        is True
-    )
-    assert module.run_pw() is native.run_pw.return_value
-    assert module.destroy_pw() is native.destroy_pw.return_value
-    assert native.mock_calls[:4] == [
-        call.lib_init(lib_paths=[Path("/pdk/lib.lib")]),
-        call.sdc_init(Path("/ws/design.sdc")),
-        call.spef_init(Path("/ws/design.spef")),
-        call.init_pw(config_dict={"-temp_directory_path": str(tmp_path)}),
-    ]
-    native.run_pw.assert_called_once_with()
-    native.destroy_pw.assert_called_once_with()
 
 
 def test_run_step_dispatches_power_analysis(monkeypatch, tmp_path):

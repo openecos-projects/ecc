@@ -84,7 +84,6 @@ def test_create_step_defers_unselected_optional_tool_when_module_is_unavailable(
     def fail_if_imported(*_args, **_kwargs):
         raise AssertionError("unselected optional tools must not be imported")
 
-    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     monkeypatch.setattr(eda, "load_tool", fail_if_imported)
     workspace = Workspace(
         directory=tmp_path,
@@ -136,7 +135,6 @@ def test_create_step_defers_unselected_sizer_with_sizer_path_convention(
     def fail_if_imported(*_args, **_kwargs):
         raise AssertionError("unselected optional tools must not be imported")
 
-    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     monkeypatch.setattr(eda, "load_tool", fail_if_imported)
     workspace = Workspace(
         directory=tmp_path,

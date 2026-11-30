@@ -54,7 +54,7 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
         raise _defview_failure(
             f"ECC could not read the selected DEF: {exc}",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(step.output.db or ""),
             log=str(log_file),
         ) from exc
 
@@ -62,21 +62,16 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
         raise _defview_failure(
             "ECC could not generate a geometry snapshot from the selected DEF",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(step.output.db or ""),
             log=str(log_file),
         )
 
-    manifest = step.output.geometry_manifest
-    bundle = Path(step.output.db) if step.output.db else None
-    if bundle is not None and bundle.is_file():
-        artifact = {"eccdb": str(bundle)}
-    elif manifest is not None and manifest.is_file():
-        artifact = {"geometry_manifest": str(manifest)}
-    else:
+    bundle = Path(step.output.db)
+    if not bundle.is_file():
         raise _defview_failure(
-            "geometry manifest was not generated",
+            "EccDB bundle was not generated",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(bundle),
         )
 
     launch = {}
@@ -85,12 +80,11 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
 
         viewer, source = _resolve_viewer(dict(os.environ))
         _require_display()
-        flag, path = ("--eccdb", bundle) if "eccdb" in artifact else ("--manifest", manifest)
         launch = {
             "viewer": str(viewer),
             "viewer_source": source,
             **_launch_viewer(
-                viewer, [flag, str(path), "--mode", "view"], Path(workspace.directory)
+                viewer, ["--eccdb", str(bundle), "--mode", "view"], Path(workspace.directory)
             ),
         }
     return CommandResult.ok(
@@ -101,8 +95,7 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
                 "workspace": str(workspace.directory),
                 "def_path": str(def_path),
                 "directory": str(step.directory),
-                "geometry": str(step.output.geometry or ""),
-                **artifact,
+                "eccdb": str(bundle),
                 **launch,
                 "image": str(step.output.image or ""),
                 "log": str(log_file),

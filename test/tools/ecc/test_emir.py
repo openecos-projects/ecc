@@ -19,7 +19,7 @@ from chipcompiler.data.handshake import (
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState
 from chipcompiler.data.workspace import refresh_workspace_config
 from chipcompiler.tools.ecc import builder, runner
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_read, json_write
 from test.flow_fixture import publish_response
 
@@ -96,7 +96,7 @@ def emir_case(tmp_path, monkeypatch):
     )
     builder.build_step_space(step)
     write_request(_emir_request(tmp_path, power=True))
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
     module.init_emir.return_value = True
     module.run_emir.return_value = True
     save_data = Mock(return_value=True)
@@ -282,43 +282,6 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
     ]
 
 
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
-@pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
-def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
-    tmp_path, supply_returns, allow_unmapped_pg_pins
-):
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    module.ecc.init_emir.return_value = True
-    module.ecc.run_emir.return_value = True
-    module.ecc.destroy_emir.return_value = True
-
-    assert (
-        module.init_emir(
-            tmp_path / "emir",
-            tmp_path / "instance_power.tsv",
-            tmp_path / "process.tech",
-            tmp_path / "power.ploc",
-            supply_ground_pins=supply_returns,
-            allow_unmapped_pg_pins=allow_unmapped_pg_pins,
-        )
-        is True
-    )
-    assert module.run_emir() is True
-    assert module.destroy_emir() is True
-
-    assert module.ecc.method_calls == [
-        call.init_emir(
-            temp_directory_path=tmp_path / "emir",
-            instance_power_file_path=tmp_path / "instance_power.tsv",
-            technology_file_path=tmp_path / "process.tech",
-            ploc_file_path=tmp_path / "power.ploc",
-            supply_ground_pins=supply_returns,
-            allow_unmapped_pg_pins=allow_unmapped_pg_pins,
-        ),
-        call.run_emir(),
-        call.destroy_emir(),
-    ]
 
 
 def test_emir_without_an_upstream_power_analysis_fails_before_native_init(emir_case, tmp_path):

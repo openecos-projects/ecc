@@ -18,7 +18,7 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
     read_antenna_check,
 )
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read
 
@@ -36,7 +36,7 @@ def antenna_case(tmp_path, monkeypatch):
     native_report = (
         step.data.steps[StepEnum.ANTENNA_CHECK.value] / "antenna_checker" / "antenna_check.rpt"
     )
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
     module.init_mj.return_value = True
     module.destroy_mj.return_value = True
 
@@ -187,29 +187,6 @@ def test_antenna_save_failure_is_not_success(antenna_case):
         ("load data", "Success"),
         ("check antenna", "Success"),
         ("save data", "Incomplete"),
-    ]
-
-
-@pytest.mark.parametrize("result", [True, False])
-def test_antenna_wrapper_returns_native_result(result):
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    module.ecc.check_antenna.return_value = result
-
-    assert module.check_antenna() is result
-
-    assert module.ecc.method_calls == [call.check_antenna(config_dict={})]
-
-
-def test_antenna_wrapper_passes_step_json_path_to_native_api():
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    module.ecc.check_antenna.return_value = True
-
-    assert module.check_antenna(step_json="/workspace/feature/antenna_check.step.json") is True
-
-    assert module.ecc.method_calls == [
-        call.check_antenna(config_dict={"-step_json": "/workspace/feature/antenna_check.step.json"})
     ]
 
 

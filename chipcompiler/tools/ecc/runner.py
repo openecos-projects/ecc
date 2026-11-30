@@ -16,10 +16,6 @@ from chipcompiler.data.handshake import ParasiticsSource, load_request, parasiti
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
-from chipcompiler.tools.ecc.clock_tree import (
-    capture_filler_clock_tree,
-    clock_tree_stage_for_step,
-)
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
@@ -36,7 +32,6 @@ from chipcompiler.tools.ecc.metrics import (
     save_rcx_spef_feature_facts,
     save_step_metrics,
 )
-from chipcompiler.tools.ecc.module import ECCToolsModule, database_backend
 from chipcompiler.tools.ecc.power_artifacts import (
     discard_power_artifacts,
     power_step_path,
@@ -200,11 +195,10 @@ def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | N
     def_path = _existing_input_path(step.input.def_)
     verilog_path = _existing_input_path(step.input.verilog)
     binary = step.input.db
-    native = database_backend() == "eccdb"
-    if not (def_path or verilog_path or (native and binary and Path(binary).is_file())):
+    if not (def_path or verilog_path or (binary and Path(binary).is_file())):
         return None
 
-    ecc_module = EccDbModule() if native else ECCToolsModule()
+    ecc_module = EccDbModule()
     keep = False
     try:
         ecc_module.init_config(
@@ -212,7 +206,7 @@ def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | N
             output_dir=step.data.dir or "",
             feature_dir=step.feature.dir or "",
         )
-        if native and binary is not None and ecc_module.is_db_data_exists(binary):
+        if binary is not None and ecc_module.is_db_data_exists(binary):
             require_design_read(
                 "EccDB Binary v3", str(binary), lambda: ecc_module.load_data(binary)
             )
@@ -315,7 +309,7 @@ def run_sta_without_spef(
         feature_dir = Path(feature_root) / corner
 
         if ecc_module is None:
-            ecc_module = EccDbModule() if database_backend() == "eccdb" else ECCToolsModule()
+            ecc_module = EccDbModule()
             ecc_module.init_config(
                 db_config=workspace.config.get("db", ""),
                 output_dir=step.data.dir or "",
@@ -368,7 +362,6 @@ def save_data(
     ecc_module: EccModule,
     *,
     feature_step: bool = True,
-    clock_tree_graph: dict | None = None,
 ) -> bool:
     """
     module is ecc module from db engine,
@@ -381,7 +374,7 @@ def save_data(
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
-    if not publish_snapshot(workspace, step, ecc_module, clock_tree_graph=clock_tree_graph):
+    if not publish_snapshot(workspace, step, ecc_module):
         return False
     ecc_module.feature_sammry(json_path=step.feature.db or "")
     if feature_step:
@@ -533,30 +526,6 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
             return False
 
-        clock_tree_graph: dict | None = None
-        if clock_tree_stage_for_step(workspace, step.name) is not None:
-            getter = getattr(ecc_module, "clock_tree_graph", None)
-            if callable(getter):
-                try:
-                    captured = getter()
-                except Exception as exc:
-                    workspace.logger.warning(
-                        "CTS clock graph capture failed; geometry will keep topology only: %s",
-                        exc,
-                    )
-                else:
-                    if isinstance(captured, dict):
-                        clock_tree_graph = captured
-                    else:
-                        workspace.logger.warning(
-                            "Native CTS clock graph API returned invalid data; "
-                            "geometry will keep topology only"
-                        )
-            else:
-                workspace.logger.warning(
-                    "Native CTS clock graph API is unavailable; geometry will keep topology only"
-                )
-
         ecc_module.report_cts(output=(step.data.steps or {}).get(StepEnum.CTS.value, ""))
 
         ecc_module.feature_cts_map(json_path=step.feature.map or "")
@@ -571,7 +540,6 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
-            clock_tree_graph=clock_tree_graph,
         )
 
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
@@ -730,16 +698,6 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
 
-        clock_tree_graph = None
-        if clock_tree_stage_for_step(workspace, step.name) == "filler":
-            try:
-                clock_tree_graph = capture_filler_clock_tree(workspace, step, ecc_module)
-            except Exception as exc:
-                workspace.logger.warning(
-                    "filler clock-tree timing capture failed; geometry will keep topology only: %s",
-                    exc,
-                )
-
         ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
@@ -750,7 +708,6 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
-            clock_tree_graph=clock_tree_graph,
         )
 
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
@@ -1154,9 +1111,9 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
         return False
 
-    # Use the current iDB's instantiated PAD cells, not loaded IO libraries or stale features.
+    # Use the current EccDB's instantiated PAD cells, not loaded IO libraries or stale features.
     if not ecc_module.feature_sammry(json_path=step.feature.db or ""):
-        raise RuntimeError("Cannot export current iDB IO-cell count for signoff SDC")
+        raise RuntimeError("Cannot export current EccDB IO-cell count for signoff SDC")
     has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
     generate_timing_scripts(workspace, has_io_cells=has_io_cells)
 

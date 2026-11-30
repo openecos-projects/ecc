@@ -3,7 +3,7 @@ from typing import Any
 
 import numpy as np
 from dreamplace.macroPlaceDB import MacroPlaceDB
-from dreamplace.ops.placeio_ecc.place_io import ECCPlaceIOBackend
+from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
 from dreamplace.Placer import PlacementEngine
 
 
@@ -114,8 +114,9 @@ def test_normal_apply_keeps_dense_writeback():
     place_db: Any = MacroPlaceDB(ecc_module=ecc_module)
     place_db.pydb = FakeNativePlaceDB()
     place_db.ecc_db = object()
-    place_db.rawdb = ECCPlaceIOBackend(
-        module=ecc_module, workspace="", dm_inst=place_db.ecc_db, pydb=place_db.pydb
+    place_db.rawdb = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    place_db.rawdb.session = SimpleNamespace(
+        apply_placement=lambda x, y: ecc_module.write_placement_back(place_db.ecc_db, x, y)
     )
     place_db.num_physical_nodes = 2
     place_db.num_terminals = 0

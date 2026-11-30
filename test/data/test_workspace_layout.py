@@ -176,7 +176,6 @@ def test_log_projection_yosys_shape_has_no_foreign_keys(tmp_path):
 
 
 def test_log_projection_ecc_shape_has_no_sizer_keys(tmp_path, monkeypatch):
-    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
     step = ecc_builder.build_step(workspace, "floorplan", tmp_path / "i.def", tmp_path / "i.v")
     keys = _shape_keys(step)

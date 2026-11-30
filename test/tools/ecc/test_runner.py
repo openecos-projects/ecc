@@ -26,7 +26,6 @@ from chipcompiler.data import (
 from chipcompiler.data.types import AnalysisData
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
@@ -289,40 +288,20 @@ class FakeCtsModule:
 class SnapshotSaveEccModule:
     def __init__(self, *, write_snapshot: bool):
         self.write_snapshot = write_snapshot
-        self.geometry_output = None
-        self.geometry_includes_drc = None
-        self.geometry_thumbnail = None
-        self.clock_tree_stage = None
-        self.clock_tree_graph = None
-
     def def_save(self, **_kwargs):
         return True
 
     def verilog_save(self, **_kwargs):
         return True
 
-    def save_data(self, **_kwargs):
-        return True
-
-    def geometry_snapshot_save(
-        self,
-        output_dir,
-        *,
-        include_drc=False,
-        thumbnail_path=None,
-        clock_tree_stage=None,
-        clock_tree_graph=None,
-    ):
-        self.geometry_output = output_dir
-        self.geometry_includes_drc = include_drc
-        self.geometry_thumbnail = thumbnail_path
-        self.clock_tree_stage = clock_tree_stage
-        self.clock_tree_graph = clock_tree_graph
+    def save_data(self, path, *, codec):
         if not self.write_snapshot:
             return False
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
-        (Path(output_dir) / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
+        path.write_bytes(b"EDB")
         return True
+
+    def render_thumbnail_png(self, path):
+        path.write_bytes(b"PNG")
 
     def feature_sammry(self, **_kwargs):
         return True
@@ -336,7 +315,6 @@ def _snapshot_module(**kwargs: Any) -> Any:
 
 
 def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -361,7 +339,7 @@ def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monke
     )
     FakeEccModule.instances = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", FakeEccModule)
+    monkeypatch.setattr(ecc_runner, "EccDbModule", FakeEccModule)
 
     module: Any = ecc_runner.create_db_engine(workspace, step)
 
@@ -369,89 +347,11 @@ def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monke
     assert ("read_def", str(design_def)) in module.calls
 
 
-def test_create_db_engine_uses_def_input_for_lvs_even_when_db_exists(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
-    design_def = tmp_path / "origin" / "gcd.def"
-    design_verilog = tmp_path / "origin" / "gcd.v"
-    design_def.parent.mkdir(parents=True)
-    design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
-    design_verilog.write_text("module gcd; endmodule\n")
-
-    workspace: Any = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(tech=tmp_path / "tech.lef", lefs=[tmp_path / "std.lef"]),
-        config={
-            "db": tmp_path / "config" / "db_ecc.json",
-        },
-    )
-    step = EccStep(
-        name=StepEnum.LVS.value,
-        input=StepInput(
-            def_=design_def,
-            verilog=design_verilog,
-            db=tmp_path / "input_db",
-        ),
-        data=EccData(dir=tmp_path / "lvs_ecc" / "data"),
-        feature=EccFeature(dir=tmp_path / "lvs_ecc" / "feature"),
-    )
-    FakeEccModule.instances = []
-    monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", FakeEccModule)
-    monkeypatch.setattr(FakeEccModule, "is_db_data_exists", lambda self, path: True)
-
-    module: Any = ecc_runner.create_db_engine(workspace, step)
-
-    assert module is FakeEccModule.instances[-1]
-    assert not any(call[0] == "load_data" for call in module.calls)
-    assert ("read_def", str(design_def)) in module.calls
-    assert not any(call[0] == "read_lvs_verilog" for call in module.calls)
 
 
-def test_create_db_engine_reads_replaced_step_input_despite_db(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
-    step_def = tmp_path / "step" / "old.def"
-    staging_def = tmp_path / "data" / "to" / "sizer.def.gz"
-    staging_verilog = tmp_path / "data" / "to" / "sizer.v.gz"
-    step_def.parent.mkdir()
-    staging_def.parent.mkdir(parents=True)
-    step_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
-    staging_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
-    staging_verilog.write_text("module gcd; endmodule\n")
-
-    workspace: Any = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(tech=tmp_path / "tech.lef", lefs=[tmp_path / "std.lef"]),
-        config={"db": tmp_path / "config" / "db_ecc.json"},
-    )
-    step = EccStep(
-        name=SkippableStepEnum.TIMING_OPT.value,
-        input=StepInput(
-            def_=staging_def,
-            verilog=staging_verilog,
-            db=tmp_path / "input_db",
-        ),
-        data=EccData(dir=tmp_path / "timing_optimization_sizer" / "data"),
-        feature=EccFeature(dir=tmp_path / "timing_optimization_sizer" / "feature"),
-    )
-    FakeEccModule.instances = []
-    monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", FakeEccModule)
-    monkeypatch.setattr(FakeEccModule, "is_db_data_exists", lambda self, path: True)
-    monkeypatch.setattr(FakeEccModule, "load_data", lambda self, path: True)
-
-    module: Any = ecc_runner.create_db_engine(workspace, step)
-
-    assert module is FakeEccModule.instances[-1]
-    assert not any(call[0] == "is_db_data_exists" for call in module.calls)
-    assert not any(call[0] == "load_data" for call in module.calls)
-    assert ("read_def", str(staging_def)) in module.calls
-    assert not any(call[0] == "read_def" and call[1] == str(step_def) for call in module.calls)
 
 
 def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -469,7 +369,7 @@ def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp
     )
     FakeEccModule.instances = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", FakeEccModule)
+    monkeypatch.setattr(ecc_runner, "EccDbModule", FakeEccModule)
 
     def failing_read_def(self, path):
         self.calls.append(("read_def", path))
@@ -486,7 +386,6 @@ def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp
 
 
 def test_create_db_engine_raises_when_verilog_master_resolution_fails(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_verilog = tmp_path / "origin" / "gcd.v"
     design_verilog.parent.mkdir()
     design_verilog.write_text("module gcd; endmodule\n")
@@ -504,7 +403,7 @@ def test_create_db_engine_raises_when_verilog_master_resolution_fails(tmp_path, 
     )
     FakeEccModule.instances = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", FakeEccModule)
+    monkeypatch.setattr(ecc_runner, "EccDbModule", FakeEccModule)
     read_requests = []
 
     def fail_read_verilog(_module, **kwargs):
@@ -522,7 +421,6 @@ def test_create_db_engine_raises_when_verilog_master_resolution_fails(tmp_path, 
 
 
 def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -548,7 +446,7 @@ def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, 
             constructions.append(1)
             raise RuntimeError("native init failed")
 
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", ExplodingModule)
+    monkeypatch.setattr(ecc_runner, "EccDbModule", ExplodingModule)
 
     with pytest.raises(RuntimeError, match="native init failed"):
         ecc_runner.create_db_engine(workspace, step)
@@ -649,55 +547,11 @@ def test_run_cts_stops_when_native_run_fails(tmp_path, monkeypatch):
     analysis.assert_not_called()
 
 
-def test_run_cts_captures_clock_graph_before_saving_geometry(tmp_path, monkeypatch):
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        parameters=Parameters(
-            path=tmp_path / "home" / "params.toml",
-            data={"geometry": {"clock_tree": True}},
-        ),
-        config={StepEnum.CTS.value: tmp_path / "config" / "cts.json"},
-    )
-    step = build_step(
-        workspace=workspace,
-        step_name=StepEnum.CTS.value,
-        input_def=tmp_path / "input.def",
-        input_verilog=tmp_path / "input.v",
-    )
-    build_step_space(step)
-    graph = {"timing_source": "cts_fast_sta", "clocks": [{"name": "clk"}]}
-
-    class ClockGraphCtsModule(FakeCtsModule):
-        def clock_tree_graph(self):
-            self.calls.append(("clock_tree_graph", {}))
-            return graph
-
-    module: Any = ClockGraphCtsModule({})
-    save = Mock(return_value=True)
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
-
-    assert ecc_runner.run_cts(workspace, step, module) is True
-
-    save.assert_called_once()
-    assert save.call_args.kwargs["clock_tree_graph"] is graph
-    assert [call[0] for call in module.calls] == [
-        "update_step_paths",
-        "update_sta_data_config",
-        "run_cts",
-        "clock_tree_graph",
-        "report_cts",
-        "feature_cts_map",
-        "feature_cts_timing",
-    ]
 
 
 def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_feature(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     netlist = tmp_path / "output" / "gcd.v"
     techlef = tmp_path / "pdk" / "tech.lef"
     lef = tmp_path / "pdk" / "std.lef"
@@ -730,7 +584,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     )
     assert step.data.dir is not None
     module = FakeSynthesisStaModule()
-    monkeypatch.setattr(ecc_runner, "ECCToolsModule", lambda: module)
+    monkeypatch.setattr(ecc_runner, "EccDbModule", lambda: module)
 
     assert ecc_runner.run_sta_without_spef(workspace, step) is True
 
@@ -1113,7 +967,7 @@ def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypat
     monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: [{}])
     monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
 
-    with pytest.raises(RuntimeError, match="Cannot export current iDB IO-cell count"):
+    with pytest.raises(RuntimeError, match="Cannot export current EccDB IO-cell count"):
         ecc_runner.run_sta(workspace, step)
 
     assert module.run_timing.call_args_list == []
@@ -1215,105 +1069,8 @@ def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
     ]
 
 
-def test_run_filler_captures_clock_tree_before_snapshot(tmp_path, monkeypatch):
-    class FakeFillerModule:
-        def __init__(self):
-            self.calls = []
-
-        def init_mj(self, output_dir):
-            self.calls.append(("init_mj", output_dir))
-
-        def run_filler(self, config):
-            self.calls.append(("run_filler", config))
-
-        def destroy_mj(self):
-            self.calls.append(("destroy_mj",))
-
-        def gds_save(self, **kwargs):
-            self.calls.append(("gds_save", kwargs))
-
-    filler_config = tmp_path / "config" / "filler_ecc.json"
-    filler_data_dir = tmp_path / "filler_ecc" / "data" / "mj"
-    workspace = Workspace(
-        directory=tmp_path,
-        logger=_fake_logger(),
-        parameters=Parameters(
-            path=tmp_path / "home" / "params.toml",
-            data={"geometry": {"clock_tree": True}},
-        ),
-        config={StepEnum.FILLER.value: filler_config},
-    )
-    step = EccStep(
-        name=StepEnum.FILLER.value,
-        data=EccData(steps={StepEnum.FILLER.value: filler_data_dir}),
-    )
-    module = FakeFillerModule()
-    graph = {"stage": "filler", "clocks": []}
-    saved = {}
-
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
-    monkeypatch.setattr(ecc_runner, "capture_filler_clock_tree", lambda *_args: graph)
-
-    def save_data(**kwargs):
-        saved.update(kwargs)
-        return True
-
-    monkeypatch.setattr(ecc_runner, "save_data", save_data)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
-
-    assert ecc_runner.run_filler(workspace, step) is True
-    assert saved["clock_tree_graph"] is graph
 
 
-def test_run_filler_keeps_topology_when_clock_tree_capture_fails(tmp_path, monkeypatch):
-    class FakeFillerModule:
-        def init_mj(self, output_dir):
-            return None
-
-        def run_filler(self, config):
-            return None
-
-        def destroy_mj(self):
-            return None
-
-        def gds_save(self, **kwargs):
-            return None
-
-    logger: Any = FakeLogger()
-    workspace = Workspace(
-        directory=tmp_path,
-        logger=logger,
-        parameters=Parameters(
-            path=tmp_path / "home" / "params.toml",
-            data={"geometry": {"clock_tree": True}},
-        ),
-        config={StepEnum.FILLER.value: tmp_path / "config" / "filler_ecc.json"},
-    )
-    step = EccStep(
-        name=StepEnum.FILLER.value,
-        data=EccData(steps={StepEnum.FILLER.value: tmp_path / "filler_ecc" / "data" / "mj"}),
-    )
-    saved = {}
-
-    def fail_capture(*_args):
-        raise RuntimeError("no TYPICAL SPEF")
-
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: FakeFillerModule())
-    monkeypatch.setattr(ecc_runner, "capture_filler_clock_tree", fail_capture)
-
-    def save_data(**kwargs):
-        saved.update(kwargs)
-        return True
-
-    monkeypatch.setattr(ecc_runner, "save_data", save_data)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
-
-    assert ecc_runner.run_filler(workspace, step) is True
-    assert saved["clock_tree_graph"] is None
-    assert logger.warnings
-    assert "topology only" in logger.warnings[0][0]
 
 
 def test_rcx_checklist_strips_top_module_from_spef_corner(tmp_path):
@@ -1350,7 +1107,6 @@ def test_rcx_checklist_uses_top_module_for_spef_design_token(tmp_path):
     ),
 )
 def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -1359,39 +1115,9 @@ def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_nam
     module: Any = SnapshotSaveEccModule(write_snapshot=True)
 
     assert ecc_runner.save_data(workspace, step, module, feature_step=False) is True
-    assert module.geometry_output == step.output.geometry
-    assert module.geometry_includes_drc is (step_name == StepEnum.DRC.value)
-    assert module.geometry_thumbnail == step.output.image
-    assert step.output.geometry_manifest is not None
-    assert step.output.geometry_manifest.is_file()
+    assert step.output.db.is_file()
+    assert step.output.image.is_file()
 
-
-def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        parameters=Parameters(
-            path=tmp_path / "home" / "params.toml",
-            data={"geometry": {"clock_tree": True}},
-        ),
-    )
-    step = build_step(workspace, StepEnum.CTS.value, None, None)
-    module: Any = SnapshotSaveEccModule(write_snapshot=True)
-    graph = {"timing_source": "cts_fast_sta", "clocks": []}
-
-    assert (
-        ecc_runner.save_data(
-            workspace,
-            step,
-            module,
-            feature_step=False,
-            clock_tree_graph=graph,
-        )
-        is True
-    )
-    assert module.clock_tree_stage == "cts"
-    assert module.clock_tree_graph is graph
 
 
 def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
@@ -1432,7 +1158,6 @@ def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
 
 
 def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
     step = build_step(workspace, StepEnum.ROUTING.value, None, None)
 
@@ -1445,30 +1170,3 @@ def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path, monk
         )
         is False
     )
-
-
-@pytest.mark.parametrize("step_name", (StepEnum.ROUTING.value, StepEnum.LVS.value))
-def test_engine_flow_requires_geometry_manifest_for_physical_steps(
-    tmp_path, step_name, monkeypatch
-):
-    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
-    step = build_step(workspace, step_name, None, None)
-    build_step_space(step)
-    for output_path in (
-        step.output.def_,
-        step.output.verilog,
-        step.output.gds,
-        step.report.step,
-        step.feature.step,
-    ):
-        assert output_path is not None
-        output_path.write_text("", encoding="utf-8")
-    assert step.output.geometry_manifest is not None
-    step.output.geometry_manifest.parent.mkdir(parents=True)
-    step.output.geometry_manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
-
-    assert EngineFlow(workspace).check_step_result(step) is True
-
-    step.output.geometry_manifest.unlink()
-    assert EngineFlow(workspace).check_step_result(step) is False
