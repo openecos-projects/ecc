@@ -428,7 +428,7 @@ def test_build_params_accepts_ecc_geometry_only_placement(tmp_path):
 
     params = module._build_params(FakeParams, mode=DreamplaceRunMode.PLACEMENT)
 
-    assert params.place_io_engine == "ecc"
+    assert params.place_io_engine == "eccdb"
     assert not hasattr(params, "design_inputs")
 
 
@@ -461,7 +461,7 @@ def test_build_params_resolves_ecc_timing_inputs(tmp_path):
 
     params = module._build_params(FakeParams, mode=DreamplaceRunMode.PLACEMENT)
 
-    assert params.place_io_engine == "ecc"
+    assert params.place_io_engine == "eccdb"
     assert params.with_sta == 1
     assert params.design_inputs["def"] == tmp_path / "input.def"
     assert params.design_inputs["verilog"] == tmp_path / "input.v"

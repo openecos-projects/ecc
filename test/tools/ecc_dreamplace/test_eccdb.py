@@ -167,7 +167,6 @@ def test_runner_saves_the_live_database_without_legacy_reload(
     native_database, tmp_path, monkeypatch
 ):
     eccdb, database = native_database
-    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="native_place_test"))
     step = build_step(workspace, "placement", None, None, tool="dreamplace")
     build_step_space(step)

@@ -6,7 +6,7 @@ from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 class EngineDB:
     """
     this class is for ECC lifecycle management
-    Manages the active EccDB or iDB tool module.
+    Manages the active EccDB tool module.
     """
 
     def __init__(self, workspace: Workspace, ecc_module: EccModule | None = None):

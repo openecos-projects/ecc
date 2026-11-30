@@ -1,9 +1,10 @@
 from chipcompiler.data import EccData, EccFeature, EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.module import ECCToolsModule, PathArg
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.utility.path import PathArg
 
 
-class FakeDrcModule(ECCToolsModule):
+class FakeDrcModule(EccDbModule):
     def __init__(self):
         self.calls = []
 

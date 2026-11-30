@@ -6,9 +6,7 @@ from chipcompiler.data.step_config_reads import ConfigRead
 from .builder import build_step, build_step_config, build_step_space
 from .checklist import EccChecklist
 from .metrics import build_step_metrics
-from .module import ECCToolsModule
-from .runner import create_db_engine
-from .runner import run_step as _run_step
+from .runner import create_db_engine, run_step
 from .subflow import EccSubFlow, EccSubFlowEnum
 from .utility import is_eda_exist
 
@@ -85,7 +83,6 @@ __all__ = [
     "build_step_config",
     "run_step",
     "create_db_engine",
-    "ECCToolsModule",
     "ECCToolsPlot",
     "build_step_metrics",
     "EccSubFlow",

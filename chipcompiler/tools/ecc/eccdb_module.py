@@ -10,7 +10,7 @@ from typing import Any
 from chipcompiler.utility import json_write
 from chipcompiler.utility.path import PathArg
 
-from .module import ECCToolsModule, _normalize_sta_output_modes
+from .module import _normalize_sta_output_modes
 from .sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
 
 
@@ -103,24 +103,6 @@ class EccDbModule:
 
     def render_thumbnail_png(self, path):
         self.eccdb_database.render_thumbnail_png(path, 1024, 1024)
-
-    def geometry_snapshot_save(
-        self,
-        output_dir,
-        thumbnail_path=None,
-        *,
-        include_drc=False,
-        clock_tree_stage=None,
-        clock_tree_graph=None,
-    ):
-        self.eccdb_database.export_legacy_view(
-            output_dir,
-            include_drc=include_drc,
-            include_clock_tree=bool(clock_tree_stage),
-            thumbnail_path=thumbnail_path or "",
-            render_thumbnail=False,
-        )
-        return True
 
     def feature_sammry(self, json_path):
         return json_write(json_path, self.eccdb_database.report_summary())
@@ -366,4 +348,4 @@ class EccDbModule:
             shutil.copyfile(source, destination)
 
 
-EccModule = ECCToolsModule | EccDbModule
+EccModule = EccDbModule
