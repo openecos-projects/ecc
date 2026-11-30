@@ -63,13 +63,18 @@ def publish(
         sample["elapsed_ns"] = latest if tiers.get(name) == 2 else max(0, sample["elapsed_ns"])
     loaded.sort(
         key=lambda item: (
-            item[1]["elapsed_ns"],
             tiers.get(item[0], 1),
+            item[1]["elapsed_ns"],
             item[1]["sequence"],
             item[0],
         )
     )
-    samples = [sample for _, sample in loaded]
+    elapsed_ns = 0
+    samples = []
+    for _, sample in loaded:
+        elapsed_ns = max(elapsed_ns, sample["elapsed_ns"])
+        sample["elapsed_ns"] = elapsed_ns
+        samples.append(sample)
     timing_path = capture_dir / "subflows.jsonl"
     events = (
         [json.loads(line) for line in timing_path.read_text().splitlines() if line.strip()]
