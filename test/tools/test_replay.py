@@ -140,6 +140,8 @@ def test_report_only_steps_publish_real_subflow_timeline(tmp_path):
     (capture / "subflows.jsonl").write_text(
         '{"name":"run yosys","state":"Success","elapsed_ns":100}\n'
         '{"name":"analysis","state":"Success","elapsed_ns":200}\n'
+        '{"name":"interrupted","state":',
+        encoding="utf-8",
     )
     publish(tmp_path, "a", "synthesis", "yosys", 200)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
