@@ -81,8 +81,8 @@ def capture_subflow(name: str, state: str) -> None:
             "elapsed_ns": time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]),
         }
         with (Path(directory) / "subflows.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event) + "\n")
-    except OSError:
+            stream.write(json.dumps(event, allow_nan=False) + "\n")
+    except Exception:
         logger.warning("Cannot capture Replay subflow timing", exc_info=True)
 
 
@@ -151,11 +151,17 @@ def capture_step_database(workspace, step, *, final: bool = False) -> None:
                 logger.warning("Cannot close Replay database capture: %s", error)
 
 
-def anchor_native_capture() -> None:
-    if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-        os.environ["ECC_REPLAY_OFFSET_NS"] = str(
-            time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"])
-        )
+def anchor_native_capture() -> str | None:
+    if not os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
+        return None
+    try:
+        offset = str(time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]))
+        os.environ["ECC_REPLAY_OFFSET_NS"] = offset
+        return offset
+    except Exception:
+        os.environ.pop("ECC_REPLAY_OFFSET_NS", None)
+        logger.warning("Cannot anchor native Replay timing", exc_info=True)
+        return None
 
 
 def read_settings(workspace) -> bool:

@@ -37,6 +37,8 @@ def _build_workspace_and_step(
 
 
 def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
     workspace, step, output_file, golden_file, _ = _build_workspace_and_step(tmp_path)
     runtime_env = {"PATH": "/opt/yosys/bin", "CUSTOM_ENV": "1"}
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))

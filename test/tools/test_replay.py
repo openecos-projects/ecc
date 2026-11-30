@@ -483,3 +483,21 @@ def test_delta_clears_deleted_entry_when_key_returns_as_a_shape(tmp_path):
     manifest = json.loads((directory / "manifest.json").read_text())
     payload = json.loads((directory / manifest["frames"][2]["path"]).read_text())
     assert payload["deleted_remove"] == ["object"]
+
+
+@pytest.mark.parametrize("start", [None, "invalid"])
+def test_capture_timing_hooks_tolerate_invalid_environment(tmp_path, monkeypatch, caplog, start):
+    from chipcompiler.tools.replay import anchor_native_capture, capture_subflow
+
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "50")
+    if start is None:
+        monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
+    else:
+        monkeypatch.setenv("ECC_REPLAY_START_NS", start)
+    capture_subflow("placement", "Success")
+    assert anchor_native_capture() is None
+    assert "ECC_REPLAY_OFFSET_NS" not in os.environ
+    assert not (tmp_path / "subflows.jsonl").exists()
+    assert "Cannot capture Replay subflow timing" in caplog.text
+    assert "Cannot anchor native Replay timing" in caplog.text
