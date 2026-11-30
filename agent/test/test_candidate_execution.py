@@ -17,7 +17,7 @@ from chipcompiler.data.parameter import Parameters, save_parameter
 from chipcompiler.data.workspace import Flow, load_workspace
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.step.execution import StepExecutionResult
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from test.conftest import create_minimal_ics55_pdk
 from test.data.handshake.helpers import answer
 
@@ -159,6 +159,11 @@ def _write_success_outputs(step):
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("valid", encoding="utf-8")
+    bundle = step.output.db
+    if bundle is not None:
+        bundle = Path(bundle)
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        bundle.write_bytes(b"ECCDB\x03\x00\x00")
     manifest = step.output.geometry_manifest
     if manifest is not None:
         manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +220,7 @@ def test_candidate_rerun_parent_has_no_native_db_or_stdio(monkeypatch, tmp_path)
         raise AssertionError("parent native DB initialization must not run")
 
     monkeypatch.setattr(EngineDB, "create_db_engine", fail_native_init)
-    monkeypatch.setattr(ECCToolsModule, "__init__", fail_native_init)
+    monkeypatch.setattr(EccDbModule, "__init__", fail_native_init)
 
     def fake_worker(workspace, step, _engine_db, **_kwargs):
         _build_dreamplace_step_config(workspace, step)
@@ -331,7 +336,7 @@ def test_candidate_resume_cancel_while_running_preserves_evidence(monkeypatch, t
 
 
 def _worker_sitecustomize_source():
-    return """
+    return r"""
 import json
 import os
 import time
@@ -361,6 +366,11 @@ def write_outputs(step):
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("valid", encoding="utf-8")
+    bundle = step.output.db
+    if bundle is not None:
+        bundle = Path(bundle)
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        bundle.write_bytes(b"ECCDB\x03\x00\x00")
     manifest = step.output.geometry_manifest
     if manifest is not None:
         manifest.parent.mkdir(parents=True, exist_ok=True)

@@ -67,3 +67,36 @@ def test_routing_module_allows_omitting_feature_path():
     native = Mock()
     assert EccDbModule(native).run_routing("rt.json")
     native.run_rt.assert_called_once_with("rt.json")
+
+
+def test_feature_eval_map_uses_native_egr_and_isolates_scratch(tmp_path):
+    native = Mock()
+    path = tmp_path / "feature" / "placement.map.json"
+    payload = {
+        "Wirelength": {"HPWL": 1200, "GRWL": 1730},
+        "Congestion": {"overflow": {"max": {"union": 4}, "total": {"union": 10}}},
+    }
+
+    def evaluate(*, json_path, work_dir, threads):
+        assert json_path == path
+        assert work_dir.is_dir() and work_dir != Path.cwd()
+        assert threads == 1
+        (work_dir / "egr.log").touch()
+        json_path.write_text(json.dumps(payload))
+        return payload
+
+    native.eval_map.side_effect = evaluate
+    assert EccDbModule(native).feature_eval_map(path)
+    assert json.loads(path.read_text()) == payload
+    assert not native.eval_map.call_args.kwargs["work_dir"].exists()
+
+
+def test_filler_feature_replaces_previous_report(tmp_path):
+    native = Mock()
+    native.placement_eval.return_value = {"placed_instances": 5}
+    path = tmp_path / "filler.step.json"
+    path.write_text('{"filler": {"placed_instances": 1}}')
+
+    EccDbModule(native).feature_step("filler", path)
+
+    assert json.loads(path.read_text()) == {"filler": {"placed_instances": 5}}

@@ -13,7 +13,12 @@ import warnings
 from importlib.util import find_spec
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_all,
+    collect_data_files,
+    collect_dynamic_libs,
+    copy_metadata,
+)
 
 from chipcompiler.pyinstaller_utils import (
     collect_package_extension_binaries,
@@ -110,6 +115,13 @@ HIDDENIMPORTS = [
     "chipcompiler.tools.ecc.builder",
     "chipcompiler.tools.ecc.runner",
     "chipcompiler.tools.ecc.module",
+    "chipcompiler.tools.ecc.eccdb_module",
+    "chipcompiler.tools.ecc.rcx",
+    "chipcompiler.tools.ecc.signoff",
+    "chipcompiler.tools.ecc.snapshot",
+    "chipcompiler.tools.ecc.clock_tree",
+    "chipcompiler.tools.ecc.drc_artifacts",
+    "chipcompiler.tools.ecc.sta_parallel",
     "chipcompiler.tools.ecc_dreamplace",
     "chipcompiler.tools.ecc_dreamplace.builder",
     "chipcompiler.tools.ecc_dreamplace.runner",
@@ -259,6 +271,21 @@ def collect_platform_runtime_libs():
     return []
 
 
+def collect_ecc_tools_payloads():
+    # Wheels also contain linker names and fully versioned aliases for these ELF libraries.
+    eccdb_libraries = ("libeccdb_core.so", "libeccdb_viewer.so")
+    datas, binaries, hiddenimports = collect_all(
+        "ecc_tools_bin", exclude_datas=[f"lib/{name}*" for name in eccdb_libraries]
+    )
+    binaries = [(src, dest) for src, dest in binaries if Path(src).name not in eccdb_libraries]
+    binaries.extend(
+        collect_dynamic_libs(
+            "ecc_tools_bin", search_patterns=["libeccdb_core.so.1", "libeccdb_viewer.so.0"]
+        )
+    )
+    return datas, binaries, hiddenimports
+
+
 def collect_ecc_tools_extension_binaries():
     module_spec = find_spec("ecc_tools_bin")
     if module_spec is None or module_spec.submodule_search_locations is None:
@@ -318,7 +345,7 @@ def rich_unicode_data_hiddenimports():
 ecc_datas, ecc_binaries, ecc_hiddenimports = collect_all(
     "chipcompiler", exclude_datas=["thirdparty/**"]
 )
-ecc_tools_datas, ecc_tools_binaries, ecc_tools_hiddenimports = collect_all("ecc_tools_bin")
+ecc_tools_datas, ecc_tools_binaries, ecc_tools_hiddenimports = collect_ecc_tools_payloads()
 klayout_datas, klayout_binaries, klayout_hiddenimports = collect_all("klayout")
 dreamplace_datas, dreamplace_binaries, dreamplace_hiddenimports = collect_all("dreamplace")
 torch_datas, torch_binaries, torch_hiddenimports = collect_all("torch")

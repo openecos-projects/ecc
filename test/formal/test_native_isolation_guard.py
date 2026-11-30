@@ -32,7 +32,7 @@ _ALLOWLIST = {
     ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "load LEF/Verilog in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "load_data"): "load Binary v3 in a worker",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
-    ("chipcompiler.tools.ecc.runner", "run_sta_without_spef"): "post-synthesis STA in worker",
+    ("chipcompiler.tools.ecc.signoff", "run_sta_without_spef"): "post-synthesis STA in worker",
     (
         "chipcompiler.tools.lec_layout",
         "save_checked_layout",
@@ -46,6 +46,7 @@ _ALLOWLIST = {
         "capture_step_database",
     ): "Replay database capture inside worker",
     ("chipcompiler.tools.ecc.sta_parallel", "_run_eccdb_corner"): "isolated STA corner worker",
+    ("chipcompiler.tools.ecc.sta_parallel", "run_parallel_sta"): "STA step worker snapshot",
     (
         "chipcompiler.tools.ecc.timing_constraints",
         "prepare_timing_context",

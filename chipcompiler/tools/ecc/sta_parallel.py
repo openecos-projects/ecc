@@ -294,21 +294,27 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
             if path.is_file():
                 path.unlink()
     succeeded = False
+    module = ecc_module
     try:
-        module = runner.get_eda_instance(workspace, step, ecc_module)
+        if module is None:
+            module = runner.create_db_engine(workspace, step)
         if module is None:
             return False
         try:
             data_dir = require_path(step.data.dir, "STA data directory")
             with TemporaryDirectory(prefix="agent-sta-", dir=data_dir) as directory:
-                proxy = _ParallelTiming(
+                timing = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)
                 )
-                succeeded = signoff.run_prepared_sta(workspace, step, module, proxy.run_timing)
+                succeeded = signoff.run_prepared_sta(
+                    workspace, step, module, timing.run_timing, signoff_items=items
+                )
                 return succeeded
         except MissingPathError:
             return False
     finally:
+        if ecc_module is None and module is not None:
+            module.close()
         if not succeeded:
             for path in destinations:
                 discard_sta_outputs(path)

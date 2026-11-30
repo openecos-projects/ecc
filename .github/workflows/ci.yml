@@ -293,13 +293,14 @@ jobs:
       - name: Smoke test native toolchain wheels
         run: |
           .venv/bin/python - <<'PY'
-          import ecc_tools_bin.ecc_py  # noqa: F401
-          from chipcompiler.tools.ecc.module import ECCToolsModule
+          from ecc_tools_bin.ecc_py import eccdb
+          from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
           from dreamplace.Params import Params  # noqa: F401
           from dreamplace.Placer import PlacementEngine  # noqa: F401
           from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 
-          assert ECCToolsModule().get_ecc() is not None
+          assert database_type() is eccdb.Database
+          assert isinstance(EccDbModule(), EccDbModule)
           routing = XplaceGPUGR(Params(), None)
           routing._import_xplace_modules(resolved_backend="cpu_pr_maze")
           routing._resolve_flute_lut_paths()

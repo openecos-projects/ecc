@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
-from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 
 
 class EngineDB:
@@ -15,9 +15,7 @@ class EngineDB:
         self.initialization_error: Exception | None = None
 
     def has_init(self) -> bool:
-        if isinstance(self.ecc_module, EccDbModule):
-            return self.ecc_module.eccdb_database is not None
-        return self.ecc_module is not None and self.ecc_module.ecc is not None
+        return self.ecc_module is not None and self.ecc_module.eccdb_database is not None
 
     @property
     def engine(self):
@@ -81,10 +79,7 @@ class EngineDB:
         """
         if self.ecc_module is None:
             raise RuntimeError("ECC database is not initialized")
-        if isinstance(self.ecc_module, EccDbModule):
-            if step.output.db is not None and self.ecc_module.is_db_data_exists(step.output.db):
-                self.ecc_module.load_data(step.output.db)
-            elif step.output.def_ is not None:
-                self.ecc_module.read_def(step.output.def_)
-        else:
-            self.ecc_module.read_def()
+        if step.output.db is not None and self.ecc_module.is_db_data_exists(step.output.db):
+            self.ecc_module.load_data(step.output.db)
+        elif step.output.def_ is not None:
+            self.ecc_module.read_def(step.output.def_)

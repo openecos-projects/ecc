@@ -96,7 +96,17 @@ def filler_inputs(tmp_path, monkeypatch):
         json.dumps({"liberty": [{"corner": "TYP", "temperature": 25, "path": [str(liberty)]}]})
     )
     rcx = tmp_path / "rcx.json"
-    rcx.write_text(json.dumps({"output": str(tmp_path / "signoff_rcx"), "corners": []}))
+    rcx.write_text(
+        json.dumps(
+            {
+                "output": str(tmp_path / "signoff_rcx"),
+                "corners": [
+                    {"name": "TYPICAL", "temperature": [25, 125]},
+                    {"name": "Cworst", "temperature": [125]},
+                ],
+            }
+        )
+    )
     workspace.config.update(sta=sta, rcx=rcx)
     monkeypatch.setattr(clock_tree, "step_tcl_path", lambda *_: prepared_sdc)
     return SimpleNamespace(
@@ -114,8 +124,10 @@ def filler_inputs(tmp_path, monkeypatch):
 def _spef_writer(inputs, names):
     def run():
         config = inputs.module.init_rcx.call_args.kwargs["config"]
-        output = Path(json.loads(config.read_text())["output"])
+        payload = json.loads(config.read_text())
+        output = Path(payload["output"])
         assert output == inputs.clock_dir / "rcx"
+        assert payload["corners"] == [{"name": "TYPICAL", "temperature": [25]}]
         writer = output / "spef_writer"
         writer.mkdir()
         for name in names:
@@ -128,8 +140,13 @@ def _spef_writer(inputs, names):
 def test_filler_capture_uses_isolated_typical_rcx_and_native_sta(filler_inputs):
     inputs = filler_inputs
     name = "gcd_TYPICAL_25C.spef"
-    inputs.module.run_rcx.side_effect = _spef_writer(inputs, [name, "gcd_Cworst_125C.spef"])
+    inputs.module.run_rcx.side_effect = _spef_writer(inputs, [name])
+    sta_dir = inputs.clock_dir / "sta"
+    sta_dir.mkdir(parents=True)
+    stale = sta_dir / "old.rpt"
+    stale.touch()
     assert clock_tree.capture_filler_clock_tree(inputs.workspace, inputs.step, inputs.module)
+    assert not stale.exists()
     options = inputs.module.capture_sta_clock_tree.call_args.kwargs
     assert inputs.module.capture_sta_clock_tree.call_args.args == (
         inputs.sta,

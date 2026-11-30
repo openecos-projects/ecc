@@ -15,7 +15,6 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.metrics import (
     save_step_metrics,
@@ -391,7 +390,14 @@ def run_power_analysis(
     return True
 
 
-def run_sta(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
+def run_sta(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: EccModule | None = None,
+    *,
+    signoff_items: list[dict] | None = None,
+    run_timing: Callable[..., None] | None = None,
+) -> bool:
     """
     run sta
     """
@@ -403,11 +409,12 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
 
 
-def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
+def run_prepared_sta(workspace, step, ecc_module, execute_corner, *, signoff_items=None) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-    signoff_items = collect_sta_signoff_items(workspace, step)
+    if signoff_items is None:
+        signoff_items = collect_sta_signoff_items(workspace, step)
     if not signoff_items:
         workspace.logger.error("No signoff STA items found")
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
@@ -423,11 +430,6 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
         return False
 
-    # Use the current EccDB's instantiated PAD cells, not loaded IO libraries or stale features.
-    if not ecc_module.feature_sammry(json_path=step.feature.db or ""):
-        raise RuntimeError("Cannot export current EccDB IO-cell count for signoff SDC")
-    has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
-    generate_timing_scripts(workspace, has_io_cells=has_io_cells)
 
     for signoff_item in signoff_items:
         corner_name = signoff_item["corner"]
@@ -513,14 +515,7 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
             corner=corner,
         )
 
-        workspace.logger.info(
-            "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",
-            corner_name,
-            rcx_corner_name,
-            temperature,
-            report_dir,
-            feature_dir,
-        )
+    workspace.logger.info("STA artifacts saved for %d corners", len(signoff_items))
 
     sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Success)
 
@@ -531,7 +526,9 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
         feature_step=False,
     )
 
+    if not result:
+        return False
     sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-    return result
+    return True

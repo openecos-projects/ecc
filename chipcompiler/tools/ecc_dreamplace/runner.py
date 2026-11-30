@@ -31,8 +31,8 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
 def _placement_backend(workspace: Workspace, step: EccStep) -> str:
     config_path = effective_config_path(workspace, step)
     if config_path is None:
-        return "ieda"
-    return str(json_read(config_path).get("place_io_engine", "ieda") or "ieda").lower()
+        return "ecc"
+    return str(json_read(config_path).get("place_io_engine", "ecc") or "ecc").lower()
 
 
 def _placement_database(workspace, step, ecc_module):
@@ -238,7 +238,9 @@ def _run_placement_mode(
         return True
 
     assert ecc_module is not None
-    ecc_module.feature_placement_map(json_path=step.feature.map or "")
+    if step.feature.map is None:
+        raise ValueError("Placement map output is not configured")
+    ecc_module.feature_eval_map(step.feature.map)
 
     sub_flow.update_step(
         step_name=run_stage,

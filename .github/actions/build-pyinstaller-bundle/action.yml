@@ -106,3 +106,9 @@ runs:
         "$SMOKE_DIR/ecc" doc config --plain > /dev/null
         "$SMOKE_DIR/ecc" doc ug --lang cn --plain > /dev/null
         test -x "$SMOKE_DIR/_internal/torch/bin/torch_shm_manager"
+        for lib in libeccdb_core.so.1 libxxhash.so.0 libzstd.so.1; do
+          if ! find "$SMOKE_DIR/_internal" -name "$lib" -print -quit | grep -q .; then
+            echo "::error::PyInstaller bundle is missing $lib"
+            exit 1
+          fi
+        done

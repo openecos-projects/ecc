@@ -5,7 +5,10 @@ def complete_ics55_pdk_available(pdk_root: str = "") -> bool:
     """Return true when the real ICS55 PDK files required by integration tests exist."""
     from chipcompiler.data import get_pdk
 
-    pdk = get_pdk("ics55", pdk_root=_resolve_ics55_root(pdk_root))
+    try:
+        pdk = get_pdk("ics55", pdk_root=_resolve_ics55_root(pdk_root))
+    except (ValueError, FileNotFoundError):
+        return False
     return pdk.tech is not None and len(pdk.lefs) == len(pdk.libs) == 3
 
 

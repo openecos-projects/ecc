@@ -24,6 +24,7 @@ def _read_violations(step: EccStep) -> list[dict] | None:
             return None
         violation_type = violation.get("type")
         shape = violation.get("shape")
+        nets = violation.get("net")
         if (
             not isinstance(violation_type, str)
             or not violation_type
@@ -31,15 +32,22 @@ def _read_violations(step: EccStep) -> list[dict] | None:
             or len(shape) < 5
             or not isinstance(shape[4], str)
             or not shape[4]
+            or any(type(coord) is not int for coord in shape[:4])
+            or (
+                nets is not None
+                and (not isinstance(nets, list) or any(not isinstance(net, str) for net in nets))
+            )
+            or type(violation.get("required_size", 0)) is not int
+            or type(violation.get("is_routing", True)) is not bool
         ):
             return None
     return violations
 
 
 def populate_drc_pack(step: EccStep, ecc_module) -> bool:
-    database = getattr(ecc_module, "eccdb_database", None)
+    database = ecc_module.eccdb_database
     if database is None:
-        return True
+        return False
     violations = _read_violations(step)
     if violations is None:
         return False
@@ -47,11 +55,7 @@ def populate_drc_pack(step: EccStep, ecc_module) -> bool:
     rect = import_module("ecc_tools_bin.ecc_py").eccdb.Rect
     # The bundle uses the dense net table order, including slots for special nets.
     net_indices = (
-        {
-            net["name"]: index
-            for index, net in enumerate(database.netlist.nets())
-            if not net["special"]
-        }
+        {net["name"]: index for index, net in enumerate(database.netlist.nets())}
         if any(violation.get("net") for violation in violations)
         else {}
     )
@@ -61,7 +65,7 @@ def populate_drc_pack(step: EccStep, ecc_module) -> bool:
             "type": violation["type"],
             "layer": violation.get("layer", violation["shape"][4]),
             "net_indices": [
-                net_indices[name] for name in violation.get("net", ()) if name in net_indices
+                net_indices[name] for name in (violation.get("net") or ()) if name in net_indices
             ],
             "required_size": violation.get("required_size", 0),
             "is_routing": violation.get("is_routing", True),

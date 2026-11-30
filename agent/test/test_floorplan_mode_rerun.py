@@ -10,7 +10,7 @@ from agent.test.test_workspace_api import _EccApi, _Flow, _wait_for_terminal
 from agent.workspace_api import FlowAgentRuntimeApi
 from chipcompiler.data import StateEnum
 from chipcompiler.data.parameter import load_parameter
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from test.flow_fixture import step_fields
 
 
@@ -77,8 +77,8 @@ def _api(tmp_path, monkeypatch, *, fail_once=False, split_topology=False):
         (origin / "gcd.v").write_text("module gcd(); endmodule\n")
         (origin / "gcd.sdc").write_text("create_clock -name clk -period 1 [get_ports clk]\n")
         (origin / "filelist").write_text("gcd.v\n")
-        monkeypatch.setattr(ECCToolsModule, "init_fp", lambda self, config: None)
-        monkeypatch.setattr(ECCToolsModule, "run_fp", lambda self: True)
+        monkeypatch.setattr(EccDbModule, "init_fp", lambda self, config: None)
+        monkeypatch.setattr(EccDbModule, "run_fp", lambda self: True)
     netlist = tmp_path / "synthesis_yosys/output/synth.v"
     netlist.parent.mkdir(parents=True)
     netlist.write_text("module gcd(); endmodule\n")
@@ -186,7 +186,7 @@ def _api(tmp_path, monkeypatch, *, fail_once=False, split_topology=False):
 
     def native(*, workspace, **_kwargs):
         if split_topology:
-            module = ECCToolsModule.__new__(ECCToolsModule)
+            module = EccDbModule.__new__(EccDbModule)
             module.init_fp(config=str(workspace.config["floorplan"]))
             module.run_fp()
             feature = Path(workspace.directory) / "pre_floorplan_ecc" / "feature" / "db.json"

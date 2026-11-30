@@ -31,15 +31,15 @@ def clock_tree_stage_for_step(workspace: Workspace, step_name: str) -> str | Non
     return None
 
 
-def _sta_config(workspace: Workspace) -> Path:
-    configured = (workspace.config or {}).get(StepEnum.STA.value)
+def _config_path(workspace: Workspace, step: StepEnum) -> Path:
+    configured = (workspace.config or {}).get(step.value)
     path = (
         Path(configured)
         if configured
-        else workspace_config_key_path(workspace.directory, StepEnum.STA.value)
+        else workspace_config_key_path(workspace.directory, step.value)
     )
     if path is None:
-        raise ClockTreeCaptureError("STA config is not available")
+        raise ClockTreeCaptureError(f"{step.value.upper()} config is not available")
     return path
 
 
@@ -79,7 +79,17 @@ def _typical_spef(rcx_dir: Path) -> Path:
 
 def _extract_parasitics(workspace: Workspace, clock_dir: Path, ecc_module: EccModule) -> Path:
     rcx_dir = clock_dir / "rcx"
-    payload = json_read_strict(workspace.config[StepEnum.RCX.value])
+    source = _config_path(workspace, StepEnum.RCX)
+    payload = json_read_strict(source)
+    corners = [
+        {**corner, "temperature": [FILLER_TEMPERATURE_C]}
+        for corner in payload["corners"]
+        if corner["name"].upper() == FILLER_RC_CORNER
+        and FILLER_TEMPERATURE_C in corner["temperature"]
+    ]
+    if len(corners) != 1:
+        raise ClockTreeCaptureError(f"{source} requires exactly one TYPICAL RC corner at 25°C")
+    payload["corners"] = corners
     if rcx_dir.exists():
         shutil.rmtree(rcx_dir)
     rcx_dir.mkdir(parents=True)
@@ -104,7 +114,7 @@ def capture_filler_clock_tree(workspace: Workspace, step: EccStep, ecc_module: E
     if step.directory is None:
         raise ClockTreeCaptureError("Filler step directory is not configured")
     try:
-        config = _sta_config(workspace)
+        config = _config_path(workspace, StepEnum.STA)
         liberty = _typical_liberty(config)
         sdc = step_tcl_path(workspace, step) or workspace.pdk.sdc
         if not sdc or not Path(sdc).is_file():
@@ -112,7 +122,9 @@ def capture_filler_clock_tree(workspace: Workspace, step: EccStep, ecc_module: E
         clock_dir = Path(step.directory) / "data" / "clock_tree"
         spef = _extract_parasitics(workspace, clock_dir, ecc_module)
         work_dir = clock_dir / "sta"
-        work_dir.mkdir(exist_ok=True)
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+        work_dir.mkdir()
         ecc_module.capture_sta_clock_tree(
             config,
             work_dir,

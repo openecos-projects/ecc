@@ -18,12 +18,12 @@ _OBSERVATION_LOCK = RLock()
 
 @contextmanager
 def capture_floorplan(patch):
-    from chipcompiler.tools.ecc.module import ECCToolsModule
+    from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 
     boundary = {"init_fp_call_count": 0, "run_fp_call_count": 0, "run_fp_completed": False}
     with _OBSERVATION_LOCK, ExitStack() as stack:
-        _patch_method(stack, ECCToolsModule, "init_fp", partial(_observe_floorplan_init, boundary))
-        _patch_method(stack, ECCToolsModule, "run_fp", partial(_observe_floorplan_run, boundary))
+        _patch_method(stack, EccDbModule, "init_fp", partial(_observe_floorplan_init, boundary))
+        _patch_method(stack, EccDbModule, "run_fp", partial(_observe_floorplan_run, boundary))
         yield boundary
 
 

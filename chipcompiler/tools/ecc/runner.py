@@ -10,7 +10,11 @@ from chipcompiler.data import (
     WorkspaceStep,
 )
 from chipcompiler.tools.ecc.checklist import EccChecklist
-from chipcompiler.tools.ecc.clock_tree import capture_filler_clock_tree, clock_tree_stage_for_step
+from chipcompiler.tools.ecc.clock_tree import (
+    ClockTreeCaptureError,
+    capture_filler_clock_tree,
+    clock_tree_stage_for_step,
+)
 from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
@@ -309,7 +313,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     """
     run CTS
     """
-    reslut = False
+    result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
@@ -347,24 +351,26 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             workspace.logger.error("Failed to persist CTS timing feature facts")
             return False
 
-        reslut = save_data(
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
         )
 
+        if not result:
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run routing
     """
-    reslut = False
+    result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
@@ -386,20 +392,22 @@ def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | Non
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
 
-        reslut = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
+        result = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
 
+        if not result:
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run chip drc
     """
-    reslut = False
+    result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
@@ -411,7 +419,14 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
+        data_dir = (step.data.steps or {}).get(StepEnum.DRC.value)
+        if not data_dir:
+            workspace.logger.error("DRC data directory is not configured")
+            return False
+        (Path(data_dir) / "violation_map.json").unlink(missing_ok=True)
+        if step.feature.step is not None:
+            Path(step.feature.step).unlink(missing_ok=True)
+        ecc_module.init_drc(output_dir=data_dir)
         ecc_module.run_drc()
         ecc_module.destroy_drc()
         if not populate_drc_pack(step, ecc_module):
@@ -420,13 +435,13 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Success)
 
-        reslut = save_data(
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
         )
-        if not reslut:
+        if not result:
             return False
         if not save_drc_feature(step):
             workspace.logger.error("Failed to save DRC feature: %s", step.feature.step)
@@ -436,14 +451,14 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_lvs(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run chip lvs
     """
-    reslut = False
+    result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
@@ -468,13 +483,13 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
         ecc_module.run_lvs()
         ecc_module.destroy_lvs()
 
-        reslut = save_data(
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
         )
-        if not reslut:
+        if not result:
             return False
 
         if not copy_lvs_outputs(workspace=workspace, step=step):
@@ -490,14 +505,14 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run placement filler
     """
-    reslut = False
+    result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
@@ -522,25 +537,31 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         if not merge_pdk_cell_layouts(workspace, step):
             return False
         if clock_tree_stage_for_step(workspace, step.name) == "filler":
-            capture_filler_clock_tree(workspace, step, ecc_module)
-        reslut = save_data(
+            try:
+                capture_filler_clock_tree(workspace, step, ecc_module)
+            except ClockTreeCaptureError as exc:
+                ecc_module.clear_clock_tree()
+                workspace.logger.warning("Filler clock tree was not captured: %s", exc)
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
         )
 
+        if not result:
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_pre_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run the simple floorplan without loading macro locations."""
-    reslut = False
+    result = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
@@ -573,22 +594,24 @@ def run_pre_floorplan(
         ecc_module.destroy_fp()
         sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
 
-        reslut = save_data(
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
         )
+        if not result:
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-    return reslut
+    return result
 
 
 def run_post_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run complete floorplanning with the macro-location file."""
-    reslut = False
+    result = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
@@ -619,17 +642,19 @@ def run_post_floorplan(
         if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
             ecc_module.capture_clock_tree_topology("post_floorplan")
 
-        reslut = save_data(
+        result = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
         )
+        if not result:
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
-    return reslut
+    return result
 
 
 def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:

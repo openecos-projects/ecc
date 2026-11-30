@@ -324,7 +324,7 @@ SCHEMAS = (
     _place("pin_density", -1, type="float"),
     _place("pin_stretch_ratio", 1.414213562),
     _place("plot_flag", 1),
-    _place("place_io_engine", "ecc", choices=("ieda", "ecc", "openroad")),
+    _place("place_io_engine", "ecc", choices=("ecc", "eccdb", "openroad")),
     _place("placement_initial_learning_rate_max", None, type="float"),
     _place("random_center_init_flag", 1),
     # Macro placement also seeds DreamPlace's PlacementEngine.

@@ -256,24 +256,25 @@ def run_step(
                 sizer_staging_verilog(step),
                 require_path(step.output.verilog, "sizer output verilog"),
             )
-        except (OSError, MissingPathError):
+            if step.output.db and Path(step.output.db).suffix == ".edb":
+                result_step = replace(
+                    step, input=replace(step.input, def_=step.output.def_, db=None)
+                )
+                module = ecc_runner.create_db_engine(workspace, result_step)
+                if module is None:
+                    raise RuntimeError("Could not open preplace output")
+                try:
+                    if not publish_snapshot(workspace, step, module):
+                        raise RuntimeError("Could not publish preplace snapshot")
+                finally:
+                    module.close()
+        except Exception:
             logger.exception("Failed to publish preplace outputs for %s", step.name)
-            _delete_published_outputs(step)
             sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)
+            _delete_published_outputs(step)
             return False
         finally:
             _delete_staging_outputs(step)
-        if step.output.db and Path(step.output.db).suffix == ".edb":
-            result_step = replace(step, input=replace(step.input, def_=step.output.def_, db=None))
-            module = ecc_runner.create_db_engine(workspace, result_step)
-            if module is None:
-                sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)
-                return False
-            try:
-                if not publish_snapshot(workspace, step, module):
-                    return False
-            finally:
-                module.close()
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Success)
         from chipcompiler.replay.capture import capture_step_database
 

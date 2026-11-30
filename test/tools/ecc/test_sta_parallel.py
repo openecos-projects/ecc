@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -257,6 +258,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
     step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
     root = tmp_path / "temporary"
     root.mkdir()
+
     def save_data(path, *, codec):
         assert codec == "none"
         _write_v3_bundle(path)
@@ -330,9 +332,11 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     step.analysis.dir.mkdir()
     (step.analysis.dir / "qor_metrics.json").write_text("old")
     monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
-    monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
-    monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
+    module = Mock()
+    monkeypatch.setattr(sta.runner, "create_db_engine", lambda *_: module)
+    monkeypatch.setattr(sta.signoff, "run_prepared_sta", lambda *_, **__: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
+    module.close.assert_called_once_with()
     assert not list(tmp_path.rglob("*.json"))
     assert not list(tmp_path.glob("agent-sta-*"))
 

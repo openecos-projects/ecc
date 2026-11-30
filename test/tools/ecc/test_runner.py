@@ -83,7 +83,7 @@ def test_run_analysis_switch(parameters, expected_calls, tmp_path, monkeypatch):
     monkeypatch.setattr(ecc_runner, "build_step_metrics", metrics)
     monkeypatch.setattr(ecc_runner, "EccChecklist", checklist)
 
-    ecc_runner.run_analysis(workspace=workspace, step=step, subflow=FakeSubFlow())
+    ecc_runner.run_analysis(workspace=workspace, step=step, subflow=Mock())
 
     assert metrics.call_count == expected_calls
     assert checklist.call_count == expected_calls
@@ -529,7 +529,7 @@ def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
         StepEnum.EMIR.value,
     ),
 )
-def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name, monkeypatch):
+def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -538,8 +538,8 @@ def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_nam
     module: Any = SnapshotSaveEccModule(write_snapshot=True)
 
     assert ecc_runner.save_data(workspace, step, module, feature_step=False) is True
-    assert step.output.db.is_file()
-    assert step.output.image.is_file()
+    assert step.output.db is not None and Path(step.output.db).is_file()
+    assert step.output.image is not None and step.output.image.is_file()
 
 
 def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):

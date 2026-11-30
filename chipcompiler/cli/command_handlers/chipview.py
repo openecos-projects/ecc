@@ -365,6 +365,11 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     manifest = resolved["manifest"]
     is_drc = resolved["name"].lower().startswith("drc")
     if bundle.is_file():
+        with bundle.open("rb") as stream:
+            if stream.read(8) != b"ECCDB\x03\x00\x00":
+                raise CommandError.from_result(
+                    _manifest_failure(bundle, "expected an EccDB Binary v3 bundle")
+                )
         args = ["--eccdb", str(bundle), "--mode", "view"]
         artifact = {"eccdb": str(bundle)}
         drc_data = resolved["map_root"] / "drc.step.json"

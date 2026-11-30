@@ -91,7 +91,7 @@ def _step_directory(step: WorkspaceStep) -> Path:
     checklist_path = step.checklist.path
     if checklist_path:
         return Path(checklist_path).parent
-    return Path(".")
+    raise ValueError(f"Step directory is not configured for {step.name}")
 
 
 def _step_report_path(step: WorkspaceStep) -> Path:

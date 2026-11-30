@@ -1,3 +1,4 @@
+from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import defview as defview_runner
@@ -38,7 +39,7 @@ def test_run_defview_saves_def_and_geometry_snapshot(tmp_path, monkeypatch):
 
     assert defview_runner.run_defview(workspace, step, None) is True
     assert [call[0] for call in module.calls] == ["def_save", "save_data", "render_thumbnail_png"]
-    assert step.output.db.is_file()
+    assert step.output.db is not None and Path(step.output.db).is_file()
 
 
 def test_run_defview_fails_without_design_inputs(tmp_path, monkeypatch):

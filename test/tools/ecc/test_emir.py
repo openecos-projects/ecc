@@ -282,8 +282,6 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
     ]
 
 
-
-
 def test_emir_without_an_upstream_power_analysis_fails_before_native_init(emir_case, tmp_path):
     workspace, step, module, _save_data = emir_case
     write_request(_emir_request(tmp_path, power=False))

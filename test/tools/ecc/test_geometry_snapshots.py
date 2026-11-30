@@ -19,7 +19,7 @@ from chipcompiler.utility import json_write
 
 
 @pytest.fixture
-def native_snapshot(monkeypatch):
+def native_snapshot():
     module = Mock(spec=EccDbModule)
     module.def_save.side_effect = lambda def_path: Path(def_path).write_text("DEF\n")
     module.verilog_save.side_effect = lambda output_verilog: Path(output_verilog).write_text(
@@ -43,7 +43,7 @@ def test_snapshot_policy_preserves_physical_results(tmp_path, native_snapshot, e
     build_step_space(step)
     assert runner.save_data(workspace, step, native_snapshot)
     capture = enabled is not False
-    assert step.output.db.is_file()
+    assert step.output.db is not None and Path(step.output.db).is_file()
     assert (step.output.image is not None) == capture
     assert native_snapshot.render_thumbnail_png.called == capture
     native_snapshot.def_save.assert_called_once_with(def_path=step.output.def_)
@@ -69,8 +69,8 @@ def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monk
         "chipcompiler.tools.ecc.defview.get_eda_instance", lambda **_: native_snapshot
     )
     assert run_defview(workspace, step)
-    assert step.output.db.is_file()
-    assert step.output.image.is_file()
+    assert step.output.db is not None and Path(step.output.db).is_file()
+    assert step.output.image is not None and step.output.image.is_file()
     assert EngineFlow(workspace).check_step_result(step)
 
 

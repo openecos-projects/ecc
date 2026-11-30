@@ -76,11 +76,7 @@ def build_step(
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
             db=output_dir / "design.edb",
-            image=(
-                output_dir / "thumbnail.png"
-                if capture_geometry
-                else None
-            ),
+            image=(output_dir / "thumbnail.png" if capture_geometry else None),
             json=output_dir / f"{design}_{step_name}.json",
             lef=output_dir / f"{design}_{step_name}.lef",
             lib=output_dir / f"{design}_{step_name}.lib",

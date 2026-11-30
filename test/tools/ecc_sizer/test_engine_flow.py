@@ -6,6 +6,7 @@ from typing import Any
 
 from chipcompiler.data import EccOutput, EccStep, SkippableStepEnum, StateEnum, StepEnum, Workspace
 from chipcompiler.data.flow.document import FlowDocument
+from chipcompiler.data.workspace.layout import ChecklistState
 from test.flow_fixture import step_fields
 
 from ._sizer_helpers import _sizer_runtime, _subflow_states, _workspace
@@ -88,6 +89,8 @@ def test_engine_flow_clears_cached_db_after_successful_sizer_step(tmp_path, monk
     sizer_step = EccStep(
         name=SkippableStepEnum.TIMING_OPT.value,
         tool="sizer",
+        directory=tmp_path / "sizer",
+        checklist=ChecklistState(path=tmp_path / "sizer" / "checklist.json"),
         output=EccOutput(
             def_=tmp_path / "sizer.def",
             verilog=tmp_path / "sizer.v",
@@ -96,6 +99,7 @@ def test_engine_flow_clears_cached_db_after_successful_sizer_step(tmp_path, monk
     post_sizer_step = EccStep(
         name=StepEnum.LEGALIZATION.value,
         tool="ecc",
+        directory=tmp_path / "legalization",
         output=EccOutput(
             def_=tmp_path / "post.def",
             verilog=tmp_path / "post.v",
@@ -177,6 +181,8 @@ def test_engine_flow_clears_cached_db_after_incomplete_sizer_step(tmp_path, monk
     sizer_step = EccStep(
         name=SkippableStepEnum.TIMING_OPT.value,
         tool="sizer",
+        directory=tmp_path / "sizer",
+        checklist=ChecklistState(path=tmp_path / "sizer" / "checklist.json"),
         output=EccOutput(
             def_=tmp_path / "sizer.def",
             verilog=tmp_path / "sizer.v",
