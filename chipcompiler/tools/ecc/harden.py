@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
@@ -13,7 +13,7 @@ from chipcompiler.utility import json_write
 def export_harden_views(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule,
+    ecc_module: EccModule,
     items: list[dict],
     sta_config: str,
 ) -> None:

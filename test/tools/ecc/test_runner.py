@@ -336,6 +336,7 @@ def _snapshot_module(**kwargs: Any) -> Any:
 
 
 def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -369,6 +370,7 @@ def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monke
 
 
 def test_create_db_engine_uses_def_input_for_lvs_even_when_db_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_verilog = tmp_path / "origin" / "gcd.v"
     design_def.parent.mkdir(parents=True)
@@ -407,6 +409,7 @@ def test_create_db_engine_uses_def_input_for_lvs_even_when_db_exists(tmp_path, m
 
 
 def test_create_db_engine_reads_replaced_step_input_despite_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     step_def = tmp_path / "step" / "old.def"
     staging_def = tmp_path / "data" / "to" / "sizer.def.gz"
     staging_verilog = tmp_path / "data" / "to" / "sizer.v.gz"
@@ -448,6 +451,7 @@ def test_create_db_engine_reads_replaced_step_input_despite_db(tmp_path, monkeyp
 
 
 def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -482,6 +486,7 @@ def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp
 
 
 def test_create_db_engine_raises_when_verilog_master_resolution_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_verilog = tmp_path / "origin" / "gcd.v"
     design_verilog.parent.mkdir()
     design_verilog.write_text("module gcd; endmodule\n")
@@ -517,6 +522,7 @@ def test_create_db_engine_raises_when_verilog_master_resolution_fails(tmp_path, 
 
 
 def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     design_def = tmp_path / "origin" / "gcd.def"
     design_def.parent.mkdir()
     design_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -691,6 +697,7 @@ def test_run_cts_captures_clock_graph_before_saving_geometry(tmp_path, monkeypat
 def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_feature(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     netlist = tmp_path / "output" / "gcd.v"
     techlef = tmp_path / "pdk" / "tech.lef"
     lef = tmp_path / "pdk" / "std.lef"
@@ -1342,7 +1349,8 @@ def test_rcx_checklist_uses_top_module_for_spef_design_token(tmp_path):
         StepEnum.EMIR.value,
     ),
 )
-def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name):
+def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -1358,7 +1366,8 @@ def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_nam
     assert step.output.geometry_manifest.is_file()
 
 
-def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path):
+def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -1422,7 +1431,8 @@ def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
         assert tomllib.load(f)["params"]["core"]["utilitization"] == 0.61
 
 
-def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path):
+def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
     step = build_step(workspace, StepEnum.ROUTING.value, None, None)
 
@@ -1438,7 +1448,10 @@ def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path):
 
 
 @pytest.mark.parametrize("step_name", (StepEnum.ROUTING.value, StepEnum.LVS.value))
-def test_engine_flow_requires_geometry_manifest_for_physical_steps(tmp_path, step_name):
+def test_engine_flow_requires_geometry_manifest_for_physical_steps(
+    tmp_path, step_name, monkeypatch
+):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
     step = build_step(workspace, step_name, None, None)
     build_step_space(step)

@@ -3,13 +3,14 @@ import gzip
 import numpy as np
 import pytest
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc_dreamplace import runner
 
 
 @pytest.fixture
 def native_database(tmp_path):
-    eccdb = pytest.importorskip("ecc_py.eccdb")
+    eccdb = pytest.importorskip("ecc_tools_bin.ecc_py").eccdb
     if not hasattr(eccdb, "PlaceSession"):
         pytest.skip("requires the WP-12 native placement binding")
     lef = tmp_path / "test.lef"
@@ -93,6 +94,7 @@ END DESIGN
 def test_numpy_and_torch_share_snapshot_storage(native_database, dreamplace_default_config):
     torch = pytest.importorskip("torch")
     from dreamplace.macroPlaceDB import MacroPlaceDB
+    from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
     from dreamplace.Params import Params
 
     _, database = native_database
@@ -104,12 +106,14 @@ def test_numpy_and_torch_share_snapshot_storage(native_database, dreamplace_defa
     placedb.setup_rawdb(params)
     placedb.initialize_from_rawdb(placedb.pydb, params)
 
-    table = placedb.rawdb.session.physical_table()
+    assert isinstance(placedb.rawdb, EccdbPlaceIOBackend)
+    session = placedb.rawdb.session
+    table = session.physical_table()
     tensor = torch.from_numpy(placedb.node_x)
     assert table.node_x.ctypes.data == tensor.data_ptr()
     original = tensor.clone()
-    placedb.rawdb.session.apply_placement(np.array([200, 400]), np.array([0, 0]))
-    assert placedb.rawdb.session.physical_table().node_x.tolist() == [200, 400]
+    session.apply_placement(np.array([200, 400]), np.array([0, 0]))
+    assert session.physical_table().node_x.tolist() == [200, 400]
     assert torch.equal(tensor, original)
 
 
@@ -163,29 +167,32 @@ def test_runner_saves_the_live_database_without_legacy_reload(
     native_database, tmp_path, monkeypatch
 ):
     eccdb, database = native_database
-    workspace = Workspace(directory=tmp_path)
-    step = EccStep(name="placement", directory=tmp_path / "placement")
-    step.output.def_ = tmp_path / "placed.def.gz"
-    step.output.verilog = tmp_path / "placed.v.gz"
-    step.feature.map = tmp_path / "placement.map.json"
-    step.feature.db = tmp_path / "placement.db.json"
+    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="native_place_test"))
+    step = build_step(workspace, "placement", None, None, tool="dreamplace")
+    build_step_space(step)
 
     def forbidden(*args, **kwargs):
         pytest.fail("EccDB placement must retain the input database")
 
     def run_placement(module):
-        assert module.ecc_module is database
+        assert module.ecc_module.eccdb_database is database
         session = eccdb.PlaceSession(database)
         assert session.apply_placement(np.array([200, 400]), np.array([0, 0])) == 2
         return True
 
     monkeypatch.setattr(runner.ecc_runner, "create_db_engine", forbidden)
-    monkeypatch.setattr(runner.ecc_runner, "get_eda_instance", forbidden)
     monkeypatch.setattr(runner, "run_analysis", lambda **kwargs: None)
     monkeypatch.setattr(runner.DreamplaceModule, "run_placement", run_placement)
 
     assert runner.run_placement(workspace, step, database)
+    assert step.output.def_ is not None
+    assert step.output.verilog is not None
     assert "PLACED ( 200 0 ) N" in gzip.decompress(step.output.def_.read_bytes()).decode()
     assert "BUF1 driver" in gzip.decompress(step.output.verilog.read_bytes()).decode()
-    assert step.feature.db.is_file()
-    assert step.feature.map.is_file()
+    assert step.feature.db is not None and step.feature.db.is_file()
+    assert step.feature.map is not None and step.feature.map.is_file()
+    bundle = eccdb.Database.open_binary(step.output.db)
+    assert bundle.report_summary() == database.report_summary()
+    assert step.output.image is not None and step.output.image.is_file()
+    assert step.output.geometry_manifest is None

@@ -6,6 +6,7 @@ from pathlib import Path
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.tools.ecc import builder as ecc_builder
+from chipcompiler.tools.ecc.module import database_backend
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import JsonReadError, json_read, json_read_strict
 
@@ -102,7 +103,7 @@ def build_step(
     script_dir = step.script.dir or step_directory / "script"
     step.script.sizer_env = script_dir / f"{workspace.design.name}.env_file"
     step.script.sizer_cmd = script_dir / f"{workspace.design.name}.cmd_file"
-    if step_name == StepEnum.PREPLACE.value:
+    if step_name == StepEnum.PREPLACE.value and database_backend() == "idb":
         step.output.db = None
     step.script.sizer_hold_env = script_dir / SIZER_HOLD_ENV_NAME
     step.script.sizer_hold_cmd = script_dir / SIZER_HOLD_CMD_NAME

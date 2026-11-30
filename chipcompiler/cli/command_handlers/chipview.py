@@ -1,7 +1,5 @@
 """Launch the native Chip Viewer for a saved workspace geometry snapshot."""
 
-from __future__ import annotations
-
 import json
 import os
 import shutil
@@ -104,6 +102,7 @@ def _resolve_step_geometry(workspace_dir: Path, requested: str) -> dict:
             "tool": tool,
             "directory": step_dir,
             "output": output_dir,
+            "eccdb": output_dir / "design.edb",
             "manifest": output_dir / "geometry" / "geometry.manifest",
             "drc_statis": step_dir / "analysis" / "drc_statis.csv",
             "map_root": step_dir / "feature",
@@ -362,18 +361,20 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
 
     workspace = Path(workspace_dir)
     resolved = _resolve_step_geometry(workspace, command_input.step)
+    bundle = resolved["eccdb"]
     manifest = resolved["manifest"]
-    _validate_manifest(
-        manifest,
-        require_drc=resolved["name"].lower().startswith("drc"),
-    )
+    if bundle.is_file():
+        args = ["--eccdb", str(bundle), "--mode", "view"]
+        artifact = {"eccdb": str(bundle)}
+    else:
+        _validate_manifest(manifest, require_drc=resolved["name"].lower().startswith("drc"))
+        args = ["--manifest", str(manifest), "--mode", "view"]
+        artifact = {"manifest": str(manifest)}
 
     env = dict(os.environ)
     viewer, viewer_source = _resolve_viewer(env)
-
     _require_display()
 
-    args = ["--manifest", str(manifest), "--mode", "view"]
     if resolved["drc_statis"].is_file() and resolved["name"].lower().startswith("drc"):
         args.extend(["--drc-statis", str(resolved["drc_statis"])])
     if resolved["map_root"].is_dir():
@@ -387,7 +388,7 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
                 "status": "started",
                 "workspace": str(workspace),
                 "step": resolved["name"],
-                "manifest": str(manifest),
+                **artifact,
                 "viewer": str(viewer),
                 "viewer_source": viewer_source,
                 **launch,

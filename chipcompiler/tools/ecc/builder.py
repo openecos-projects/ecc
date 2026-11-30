@@ -20,8 +20,12 @@ from chipcompiler.data import (
     build_workspace_config_paths,
     update_step_config,
 )
-from chipcompiler.data.flow.options import geometry_snapshot_requested
+from chipcompiler.data.flow.options import (
+    geometry_legacy_view_requested,
+    geometry_snapshot_requested,
+)
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.tools.ecc.module import database_backend
 
 
 def build_step(
@@ -55,7 +59,9 @@ def build_step(
     analysis_dir = directory / "analysis"
     qor_metrics_path = analysis_dir / "qor_metrics.json"
     capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
-    output_geometry = output_dir / "geometry" if capture_geometry else None
+    native = database_backend() == "eccdb"
+    legacy_view = geometry_legacy_view_requested(workspace) if native else capture_geometry
+    output_geometry = output_dir / "geometry" if legacy_view else None
 
     return EccStep(
         name=step_name,
@@ -76,8 +82,12 @@ def build_step(
                 else output_dir / f"{design}_{step_name}.v.gz"
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
-            db=output_dir / f"{design}_{step_name}_db",
-            image=output_dir / f"{design}_{step_name}.png" if capture_geometry else None,
+            db=output_dir / ("design.edb" if native else f"{design}_{step_name}_db"),
+            image=(
+                output_dir / ("thumbnail.png" if native else f"{design}_{step_name}.png")
+                if capture_geometry
+                else None
+            ),
             json=output_dir / f"{design}_{step_name}.json",
             geometry=output_geometry,
             geometry_manifest=output_geometry / "geometry.manifest" if output_geometry else None,

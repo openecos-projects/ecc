@@ -365,6 +365,10 @@ class EngineFlow:
             case _:
                 if os.path.exists(output.def_ or "") and os.path.exists(output.verilog or ""):
                     success = True
+        if success and ecc_output and ecc_output.db:
+            bundle = Path(ecc_output.db)
+            if bundle.suffix == ".edb" and not bundle.is_file():
+                return False
         if success and workspace_step.name in _GEOMETRY_SNAPSHOT_STEPS:
             geometry_manifest = ecc_output.geometry_manifest if ecc_output else None
             # Geometry is an optional output selected by the builder. When

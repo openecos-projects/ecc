@@ -133,15 +133,27 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                             root=root,
                         )
                     )
+        output_dir = step_dir / "output"
+        bundle = output_dir / "design.edb"
         artifacts.append(
             _artifact_ref(
-                step_dir / "output" / "geometry" / "geometry.manifest",
+                bundle if bundle.is_file() else output_dir / "geometry" / "geometry.manifest",
                 workspace_id=workspace_id,
                 step_id=step_id,
                 kind="layout_geometry",
                 root=root,
             )
         )
+        if bundle.is_file():
+            artifacts.append(
+                _artifact_ref(
+                    output_dir / "thumbnail.png",
+                    workspace_id=workspace_id,
+                    step_id=step_id,
+                    kind="layout_thumbnail",
+                    root=root,
+                )
+            )
         artifacts.append(
             _artifact_ref(
                 step_dir / "subflow.json",

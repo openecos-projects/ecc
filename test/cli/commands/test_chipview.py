@@ -128,8 +128,17 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
 
 # A directory or the step name selects the step.
 @pytest.mark.parametrize("selector", ["routing_ecc", "routing"])
-def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, selector):
+@pytest.mark.parametrize("binary", [False, True])
+def test_chipview_launches_viewer_with_saved_geometry(tmp_path, monkeypatch, selector, binary):
     workspace = _workspace(tmp_path)
+    output = workspace / "routing_ecc" / "output"
+    if binary:
+        artifact = output / "design.edb"
+        artifact.write_bytes(b"ECCDB\x03\x00\x00")
+        flag = "--eccdb"
+    else:
+        artifact = output / "geometry" / "geometry.manifest"
+        flag = "--manifest"
     viewer = tmp_path / "chip-viewer-native"
     viewer.write_text("#!/bin/sh\n", encoding="utf-8")
     viewer.chmod(0o755)
@@ -156,6 +165,5 @@ def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, 
     record = result.records[0]
     assert record["status"] == "started"
     assert record["viewer_source"] == "ECOS_CHIP_VIEWER_BIN"
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
-    assert calls[0][0][:3] == [str(viewer), "--manifest", str(manifest)]
+    assert calls[0][0][:3] == [str(viewer), flag, str(artifact)]
     assert calls[0][0][-2:] == ["--mode", "view"]

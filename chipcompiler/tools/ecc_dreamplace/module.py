@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.utility.path import optional_path
 
@@ -30,7 +30,7 @@ class DreamplaceModule:
         self,
         workspace: Workspace,
         step: WorkspaceStep,
-        ecc_module: ECCToolsModule | None,
+        ecc_module: EccModule | None,
         input_def: Path | None,
         input_verilog: Path | None,
         output_def: Path | None,
@@ -89,14 +89,9 @@ class DreamplaceModule:
         for name, value in MODE_FLAGS.get(mode, {}).items():
             setattr(params, name, value)
 
-        if mode in (
-            DreamplaceRunMode.DIFF_OPT,
-            DreamplaceRunMode.DIFF_SIZING,
-        ):
+        discrete = mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.DIFF_SIZING)
+        if discrete:
             params.place_io_engine = "ecc"
-            params.design_inputs = self._ecc_design_inputs(params)
-            if mode is DreamplaceRunMode.DIFF_OPT:
-                params.design_inputs.update(spef="", spef_path="", rcx_config="")
         elif mode is not DreamplaceRunMode.PLACEMENT:
             params.place_io_engine = "ecc"
             params.diff_timing_driven_placement = 0
@@ -104,19 +99,17 @@ class DreamplaceModule:
             params.timing_opt_flag = 0
             params.timing_eval_flag = 0
             params.differentiable_timing_obj = 0
-        elif getattr(params, "place_io_engine", "ieda") == "openroad":
-            params.design_inputs = self._openroad_design_inputs(params)
-        elif getattr(params, "place_io_engine", "ieda") == "ecc":
-            if self._timing_active(params):
-                params.design_inputs = self._ecc_design_inputs(params)
 
         database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
         if database_api(database) is not None:
             params.place_io_engine = "eccdb"
-            if self._timing_active(params):
-                params.design_inputs = self._ecc_design_inputs(params)
-                if mode is DreamplaceRunMode.DIFF_OPT:
-                    params.design_inputs.update(spef="", spef_path="", rcx_config="")
+        backend = getattr(params, "place_io_engine", "ieda")
+        if backend == "openroad":
+            params.design_inputs = self._openroad_design_inputs(params)
+        elif backend in ("ecc", "eccdb") and (discrete or self._timing_active(params)):
+            params.design_inputs = self._ecc_design_inputs(params)
+            if mode is DreamplaceRunMode.DIFF_OPT:
+                params.design_inputs.update(spef="", spef_path="", rcx_config="")
 
         return params
 
@@ -266,12 +259,15 @@ class DreamplaceModule:
             place_io_engine = getattr(params, "place_io_engine", "ieda")
             if place_io_engine == "openroad":
                 data_manager = SimpleNamespace(dir_workspace=str(self.workspace.directory))
+            elif place_io_engine == "eccdb":
+                data_manager = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
             else:
                 if self.ecc_module is None:
                     raise RuntimeError("iEDA placement requires an initialized ECC database")
                 data_manager = self.ecc_module
-                with suppress(AttributeError):
-                    data_manager.dir_workspace = str(self.workspace.directory)
+                if not isinstance(data_manager, EccDbModule):
+                    with suppress(AttributeError):
+                        data_manager.dir_workspace = str(self.workspace.directory)
             engine.setup_rawdb(data_manager=data_manager)
             ppa = engine.run()
 
@@ -298,7 +294,7 @@ class DreamplaceModule:
                 from .diff_opt import finalize_diff_opt
 
                 ppa = finalize_diff_opt(engine)
-            if place_io_engine in {"openroad", "ecc", "eccdb"}:
+            if place_io_engine in {"openroad", "ecc"}:
                 if self.output_def:
                     engine.write_back(str(self.output_def))
                 if self.output_verilog:

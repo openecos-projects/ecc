@@ -19,7 +19,8 @@ from chipcompiler.utility import json_write
 
 
 @pytest.fixture
-def native_snapshot():
+def native_snapshot(monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     module = Mock(spec=ECCToolsModule)
     module.def_save.side_effect = lambda def_path: Path(def_path).write_text("DEF\n")
     module.verilog_save.side_effect = lambda output_verilog: Path(output_verilog).write_text(

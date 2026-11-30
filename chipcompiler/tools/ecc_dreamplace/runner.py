@@ -10,14 +10,16 @@ from chipcompiler.data.workspace.macro_location import (
     manual_macro_location_ready,
     manual_placement_required,
 )
-from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum, ECCToolsModule
+from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
+from chipcompiler.tools.ecc.module import database_backend
 from chipcompiler.utility import json_read
 
 from .builder import effective_config_path, write_step_config
 from .checklist import DreamplaceChecklist
 from .module import DreamplaceModule, DreamplaceRunMode
-from .native import database_api, load_database, save_placement
+from .native import database_api
 from .utility import is_eda_exist
 
 
@@ -35,20 +37,17 @@ def _placement_backend(workspace: Workspace, step: EccStep) -> str:
     return str(json_read(config_path).get("place_io_engine", "ieda") or "ieda").lower()
 
 
-def _placement_database(workspace, step, ecc_module, backend=None):
+def _placement_database(workspace, step, ecc_module):
     database = getattr(ecc_module, "eccdb_database", ecc_module)
-    if database_api(database) is not None:
-        return database
-    if backend == "eccdb" or (backend is None and _placement_backend(workspace, step) == "eccdb"):
-        return load_database(workspace, step)
+    if database_api(ecc_module) is not None:
+        ecc_module = EccDbModule(database)
+        ecc_module.init_config(workspace.config.get("db") or "", step.data.dir, step.feature.dir)
     return ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
 
-def _save_placement(workspace, step, database):
-    if database_api(database) is not None:
-        return save_placement(database, step)
+def _save_placement(workspace, step, module):
     return ecc_runner.save_data(
-        workspace=workspace, step=step, ecc_module=database, feature_step=False
+        workspace=workspace, step=step, ecc_module=module, feature_step=False
     )
 
 
@@ -60,7 +59,7 @@ def _is_final_placement(step: EccStep) -> bool:
 def run_step(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule | None = None,
+    ecc_module: EccModule | None = None,
 ) -> bool:
     import logging
 
@@ -86,7 +85,7 @@ def run_step(
 
 
 def run_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
     import logging
@@ -139,11 +138,7 @@ def run_macro_placement(
                 return False
 
             macro_path = workspace.config.get("macro_location", "")
-            if database_api(ecc_module) is not None:
-                ecc_module.write_macro_tcl(macro_path)
-                reslut = True
-            else:
-                reslut = ecc_module.tcl_save(macro_path)
+            reslut = ecc_module.tcl_save(macro_path)
             if not reslut:
                 sub_flow.update_step(
                     step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
@@ -159,9 +154,7 @@ def run_macro_placement(
     return reslut
 
 
-def run_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_placement(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     return _run_placement_mode(
         workspace=workspace,
         step=step,
@@ -171,7 +164,7 @@ def run_placement(
 
 
 def run_diff_sizing(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run DreamPlace standalone size-only S50 between placement and CTS."""
     return _run_placement_mode(
@@ -182,9 +175,7 @@ def run_diff_sizing(
     )
 
 
-def run_diff_opt(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_diff_opt(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """Run placement-parasitic sizing/buffering/joint optimization."""
     return _run_placement_mode(workspace, step, ecc_module, DreamplaceRunMode.DIFF_OPT)
 
@@ -192,7 +183,7 @@ def run_diff_opt(
 def _run_placement_mode(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule | None,
+    ecc_module: EccModule | None,
     mode: DreamplaceRunMode,
 ) -> bool:
     reslut = False
@@ -206,13 +197,16 @@ def _run_placement_mode(
     }[mode]
     backend = _placement_backend(workspace, step)
     database = getattr(ecc_module, "eccdb_database", ecc_module)
-    if database_api(database) is not None:
+    native_placement = backend != "openroad" or mode is not DreamplaceRunMode.PLACEMENT
+    if database_api(database) is not None or (
+        ecc_module is None and native_placement and database_backend() == "eccdb"
+    ):
         backend = "eccdb"
-    elif backend != "eccdb" and mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.DIFF_SIZING):
+    elif mode is not DreamplaceRunMode.PLACEMENT:
         backend = "ecc"
     openroad_backend = mode is DreamplaceRunMode.PLACEMENT and backend == "openroad"
     if not openroad_backend:
-        ecc_module = _placement_database(workspace, step, ecc_module, backend)
+        ecc_module = _placement_database(workspace, step, ecc_module)
         if ecc_module is None:
             return False
 
@@ -279,7 +273,7 @@ def _run_placement_mode(
 
     if ecc_module is None:
         return False
-    if database_api(ecc_module) is None:
+    if ecc_module is not None:
         ecc_module.feature_placement_map(json_path=step.feature.map or "")
 
     sub_flow.update_step(
@@ -303,7 +297,7 @@ def _run_placement_mode(
 
 
 def run_legalization(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """
     run placement legalization
@@ -385,8 +379,6 @@ def legalize_layout(
     )
     if database is not None:
         ecc_module = _placement_database(workspace, load_step, database)
-    elif _placement_backend(workspace, owner_step) == "eccdb":
-        ecc_module = load_database(workspace, load_step)
     else:
         ecc_module = ecc_runner.create_db_engine(workspace, load_step)
     if ecc_module is None:
@@ -413,5 +405,5 @@ def legalize_layout(
         keep_engine = True
         return ecc_module
     finally:
-        if not keep_engine and database_api(ecc_module) is None:
+        if not keep_engine:
             ecc_module.close()

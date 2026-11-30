@@ -3,16 +3,19 @@ import os
 import shutil
 import signal
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.snapshot import publish_snapshot
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
 from chipcompiler.utility.path import MissingPathError, require_path
 
 from .builder import (
+    _cmd_text,
     build_hold_config,
     min_corner_libs,
     sizer_setup_staging_def,
@@ -213,6 +216,20 @@ def run_step(
     _delete_staging_outputs(step)
     sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Ongoing)
 
+    if not (step.input.def_ and Path(step.input.def_).is_file()):
+        bundle = step.input.db
+        if bundle and Path(bundle).suffix == ".edb" and Path(bundle).is_file():
+            module = ecc_runner.create_db_engine(workspace, step)
+            if module is None:
+                raise RuntimeError("Cannot materialize ECC Sizer's input DEF")
+            input_def = Path(output_dir) / "input.def"
+            try:
+                module.def_save(input_def)
+            finally:
+                module.close()
+            materialized = replace(step, input=replace(step.input, def_=input_def))
+            Path(cmd_path).write_text(_cmd_text(workspace, materialized), encoding="utf-8")
+
     prepare_timing_context(workspace, step)
     from chipcompiler.replay.capture import capture_step_database
 
@@ -246,6 +263,17 @@ def run_step(
             return False
         finally:
             _delete_staging_outputs(step)
+        if step.output.db and Path(step.output.db).suffix == ".edb":
+            result_step = replace(step, input=replace(step.input, def_=step.output.def_, db=None))
+            module = ecc_runner.create_db_engine(workspace, result_step)
+            if module is None:
+                sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)
+                return False
+            try:
+                if not publish_snapshot(workspace, step, module):
+                    return False
+            finally:
+                module.close()
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Success)
         from chipcompiler.replay.capture import capture_step_database
 

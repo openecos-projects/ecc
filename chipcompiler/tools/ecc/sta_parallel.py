@@ -122,14 +122,16 @@ def _validate_sta_bundle(path: Path) -> None:
 
 
 def _run_eccdb_corner(path: Path, job) -> None:
-    from ecc_py import eccdb
+    from .eccdb_module import database_type
 
-    database = eccdb.Database.open_binary(path, load_mask="netlist_only")
+    database = database_type().open_binary(path, load_mask="netlist_only")
     modes = job["output_modes"]
     database.run_sta(
         config=job["config"],
         options={
-            "liberty_files": [os.fspath(path) for path in job["lib_paths"]],
+            "liberty_files": [
+                os.fspath(path) for path in (*job["lib_paths"], *job["min_lib_paths"])
+            ],
             "min_lib_paths": [os.fspath(path) for path in job["min_lib_paths"]],
             "sdc_file": os.fspath(job["sdc_path"]),
             "spef_file": os.fspath(job["spef_path"]),
@@ -266,7 +268,8 @@ class _ParallelTiming:
         self.jobs.append({**job, "replay_context": replay_context})
         if len(self.jobs) != self.count:
             return
-        snapshot = self.root / "snapshot"
+        native = getattr(self.module, "eccdb_database", None) is not None
+        snapshot = self.root / ("design.edb" if native else "snapshot")
         self.module.save_data(snapshot)
         if (bundle := _eccdb_snapshot(snapshot)) is not None:
             _validate_sta_bundle(bundle)

@@ -94,6 +94,7 @@ class DefviewInput:
     output: OutputOptions
     project: ProjectOptions
     def_path: str
+    launch: bool = False
     workspace: str | None = None
 
 

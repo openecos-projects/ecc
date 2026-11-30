@@ -1,5 +1,6 @@
 """Generate a read-only layout-view snapshot from a DEF in a Workspace."""
 
+import os
 from pathlib import Path
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
@@ -66,13 +67,32 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
         )
 
     manifest = step.output.geometry_manifest
-    if manifest is None or not manifest.is_file():
+    bundle = Path(step.output.db) if step.output.db else None
+    if bundle is not None and bundle.is_file():
+        artifact = {"eccdb": str(bundle)}
+    elif manifest is not None and manifest.is_file():
+        artifact = {"geometry_manifest": str(manifest)}
+    else:
         raise _defview_failure(
             "geometry manifest was not generated",
             def_path=str(def_path),
             output=str(step.output.geometry or ""),
         )
 
+    launch = {}
+    if command_input.launch:
+        from .chipview import _launch_viewer, _require_display, _resolve_viewer
+
+        viewer, source = _resolve_viewer(dict(os.environ))
+        _require_display()
+        flag, path = ("--eccdb", bundle) if "eccdb" in artifact else ("--manifest", manifest)
+        launch = {
+            "viewer": str(viewer),
+            "viewer_source": source,
+            **_launch_viewer(
+                viewer, [flag, str(path), "--mode", "view"], Path(workspace.directory)
+            ),
+        }
     return CommandResult.ok(
         [
             {
@@ -82,7 +102,8 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
                 "def_path": str(def_path),
                 "directory": str(step.directory),
                 "geometry": str(step.output.geometry or ""),
-                "geometry_manifest": str(manifest),
+                **artifact,
+                **launch,
                 "image": str(step.output.image or ""),
                 "log": str(log_file),
             }

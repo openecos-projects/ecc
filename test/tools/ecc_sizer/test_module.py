@@ -516,7 +516,8 @@ def test_sizer_config_omits_empty_optional_paths(tmp_path, monkeypatch):
     assert "-spef " not in cmd_lines
 
 
-def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path):
+def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECC_DB_BACKEND", raising=False)
     from chipcompiler.tools.ecc_sizer import builder as sizer_builder
 
     workspace = _workspace(tmp_path)
@@ -527,9 +528,9 @@ def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path):
         input_verilog=Path("input.v"),
     )
 
-    assert isinstance(step.output.db, Path)
-    assert step.output.geometry is not None
-    assert step.output.geometry_manifest is not None
+    assert step.output.db == step.directory / "output" / "design.edb"
+    assert step.output.image == step.directory / "output" / "thumbnail.png"
+    assert step.output.geometry_manifest is None
     assert step.name == SkippableStepEnum.TIMING_OPT.value
     assert step.directory.name == "timing_optimization_sizer"
     assert isinstance(step.directory, Path)

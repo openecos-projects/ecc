@@ -69,6 +69,13 @@ def _place_timing_kwargs(inputs: dict[str, object]) -> dict[str, Any]:
     }
 
 
+def database_backend() -> str:
+    backend = os.environ.get("ECC_DB_BACKEND", "eccdb").lower()
+    if backend not in {"eccdb", "idb"}:
+        raise ValueError(f"Unsupported ECC_DB_BACKEND: {backend!r}")
+    return backend
+
+
 class ECCToolsModule:
     """
     python api package of ECC.

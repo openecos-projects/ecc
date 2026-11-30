@@ -5,7 +5,6 @@ from pathlib import Path
 
 from chipcompiler.data import (
     EccStep,
-    SkippableStepEnum,
     StateEnum,
     StepEnum,
     StepMetrics,
@@ -22,6 +21,7 @@ from chipcompiler.tools.ecc.clock_tree import (
     clock_tree_stage_for_step,
 )
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.lvs_artifacts import (
@@ -36,7 +36,7 @@ from chipcompiler.tools.ecc.metrics import (
     save_rcx_spef_feature_facts,
     save_step_metrics,
 )
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.module import ECCToolsModule, database_backend
 from chipcompiler.tools.ecc.power_artifacts import (
     discard_power_artifacts,
     power_step_path,
@@ -48,6 +48,7 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
     resolve_rcx_dirs,
     wipe_stale_spef_artifacts,
 )
+from chipcompiler.tools.ecc.snapshot import publish_snapshot
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
@@ -61,29 +62,6 @@ from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read, json_write
 
 ECCToolsPlot: type | None = None
-
-_GEOMETRY_SNAPSHOT_STEPS = frozenset(
-    {
-        StepEnum.PRE_FLOORPLAN.value,
-        StepEnum.MACRO_PLACEMENT.value,
-        StepEnum.POST_FLOORPLAN.value,
-        StepEnum.PLACEMENT.value,
-        SkippableStepEnum.DIFF_OPT.value,
-        StepEnum.DIFF_SIZING.value,
-        StepEnum.CTS.value,
-        SkippableStepEnum.TIMING_OPT.value,
-        StepEnum.LEGALIZATION.value,
-        StepEnum.ROUTING.value,
-        StepEnum.DRC.value,
-        StepEnum.LVS.value,
-        StepEnum.FILLER.value,
-        StepEnum.RCX.value,
-        StepEnum.STA.value,
-        StepEnum.ANTENNA_CHECK.value,
-        StepEnum.POWER_ANALYSIS.value,
-        StepEnum.EMIR.value,
-    }
-)
 
 
 class EccDesignReadError(RuntimeError):
@@ -197,49 +175,15 @@ def _existing_input_path(path: Path | None) -> str | None:
     return None
 
 
-def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> ECCToolsModule | None:
+def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | None:
     """Load an ECC engine from the step input."""
 
-    def _close_engine(ecc_module: ECCToolsModule | None) -> None:
+    def _close_engine(ecc_module: EccModule | None) -> None:
         if ecc_module is None:
             return
         close = getattr(ecc_module, "close", None)
         if callable(close):
             close()
-
-    def load_data() -> ECCToolsModule | None:
-        ecc_module = ECCToolsModule()
-        keep = False
-        try:
-            ecc_module.init_config(
-                db_config=workspace.config.get("db") or "",
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
-
-            db_path = step.input.db or ""
-            if not ecc_module.is_db_data_exists(db_path):
-                return None
-            try:
-                loaded = ecc_module.load_data(path=db_path)
-            except Exception as e:
-                workspace.logger.warning(
-                    f"Failed to load ECC data from {db_path}; falling back to design input: {e}"
-                )
-                return None
-
-            if not loaded:
-                workspace.logger.warning(
-                    f"Failed to load ECC data from {db_path}; falling back to design input."
-                )
-                return None
-
-            workspace.logger.info(f"Successfully loaded data from {db_path}")
-            keep = True
-            return ecc_module
-        finally:
-            if not keep:
-                _close_engine(ecc_module)
 
     def require_design_read(input_kind: str, input_path: str, reader) -> None:
         try:
@@ -251,29 +195,33 @@ def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> ECCToolsModul
         if not read_ok:
             raise EccDesignReadError(f"ECC failed to read {input_kind} input: {input_path}")
 
-    def load_design() -> ECCToolsModule | None:
-        ecc_module = ECCToolsModule()
-        keep = False
-        try:
-            ecc_module.init_config(
-                db_config=workspace.config.get("db") or "",
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
+    if step.name == StepEnum.SYNTHESIS.value or not is_eda_exist():
+        return None
+    def_path = _existing_input_path(step.input.def_)
+    verilog_path = _existing_input_path(step.input.verilog)
+    binary = step.input.db
+    native = database_backend() == "eccdb"
+    if not (def_path or verilog_path or (native and binary and Path(binary).is_file())):
+        return None
 
+    ecc_module = EccDbModule() if native else ECCToolsModule()
+    keep = False
+    try:
+        ecc_module.init_config(
+            db_config=workspace.config.get("db") or "",
+            output_dir=step.data.dir or "",
+            feature_dir=step.feature.dir or "",
+        )
+        if native and binary is not None and ecc_module.is_db_data_exists(binary):
+            require_design_read(
+                "EccDB Binary v3", str(binary), lambda: ecc_module.load_data(binary)
+            )
+        else:
             ecc_module.init_techlef(workspace.pdk.tech or "")
             ecc_module.init_lefs(workspace.pdk.lefs)
-
-            def_path = _existing_input_path(step.input.def_)
-            verilog_path = _existing_input_path(step.input.verilog)
-
-            if step.name == StepEnum.LVS.value:
-                if def_path is None:
-                    return None
+            if def_path:
                 require_design_read("DEF", def_path, lambda: ecc_module.read_def(def_path))
-            elif def_path is not None:
-                require_design_read("DEF", def_path, lambda: ecc_module.read_def(def_path))
-            elif verilog_path:
+            elif verilog_path and step.name != StepEnum.LVS.value:
                 require_design_read(
                     "Verilog",
                     verilog_path,
@@ -283,32 +231,16 @@ def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> ECCToolsModul
                 )
             else:
                 return None
-
-            keep = True
-            return ecc_module
-        finally:
-            if not keep:
-                _close_engine(ecc_module)
-
-    def is_enable_setup() -> bool:
-        if step.name == StepEnum.SYNTHESIS.value:
-            return False
-
-        return (
-            _existing_input_path(step.input.def_) is not None
-            or _existing_input_path(step.input.verilog) is not None
-        )
-
-    if not is_eda_exist() or not is_enable_setup():
-        return None
-    # Loading serialized ECC data is deliberately disabled. Always rebuild the
-    # database from the current design inputs.
-    return load_design()
+        keep = True
+        return ecc_module
+    finally:
+        if not keep:
+            _close_engine(ecc_module)
 
 
 def get_eda_instance(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> ECCToolsModule | None:
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
+) -> EccModule | None:
     """
     ecc_module is ecc module from db engine,
     eda instacnce may initialize data from this module if ecc_module has been set
@@ -338,7 +270,7 @@ def get_eda_instance(
 
 
 def run_sta_without_spef(
-    workspace: Workspace, step: WorkspaceStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: WorkspaceStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Generate a netlist-level STA report after synthesis.
 
@@ -383,7 +315,7 @@ def run_sta_without_spef(
         feature_dir = Path(feature_root) / corner
 
         if ecc_module is None:
-            ecc_module = ECCToolsModule()
+            ecc_module = EccDbModule() if database_backend() == "eccdb" else ECCToolsModule()
             ecc_module.init_config(
                 db_config=workspace.config.get("db", ""),
                 output_dir=step.data.dir or "",
@@ -433,7 +365,7 @@ def run_sta_without_spef(
 def save_data(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule,
+    ecc_module: EccModule,
     *,
     feature_step: bool = True,
     clock_tree_graph: dict | None = None,
@@ -449,28 +381,8 @@ def save_data(
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
-    if step.name in _GEOMETRY_SNAPSHOT_STEPS and step.output.geometry is not None:
-        geometry_dir = step.output.geometry
-        geometry_manifest = step.output.geometry_manifest
-        clock_tree_stage = clock_tree_stage_for_step(workspace, step.name)
-        if not ecc_module.geometry_snapshot_save(
-            output_dir=geometry_dir,
-            thumbnail_path=step.output.image,
-            include_drc=step.name == StepEnum.DRC.value,
-            clock_tree_stage=clock_tree_stage,
-            clock_tree_graph=clock_tree_graph,
-        ):
-            workspace.logger.error("Failed to write geometry snapshot for %s", step.name)
-            return False
-        if geometry_manifest is None or not geometry_manifest.is_file():
-            workspace.logger.error(
-                "Geometry snapshot manifest is missing for %s: %s",
-                step.name,
-                geometry_manifest,
-            )
-            return False
-    # View JSON serialization is intentionally skipped. The GUI reads the
-    # geometry snapshot generated above instead.
+    if not publish_snapshot(workspace, step, ecc_module, clock_tree_graph=clock_tree_graph):
+        return False
     ecc_module.feature_sammry(json_path=step.feature.db or "")
     if feature_step:
         ecc_module.feature_step(step=step.name, json_path=step.feature.step or "")
@@ -528,7 +440,7 @@ def save_data(
     return True
 
 
-def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_step(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     if not is_eda_exist():
         return False
 
@@ -591,7 +503,7 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
     checklist.check()
 
 
-def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run CTS
     """
@@ -669,9 +581,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     return reslut
 
 
-def run_routing(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run routing
     """
@@ -703,7 +613,7 @@ def run_routing(
     return reslut
 
 
-def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run chip drc
     """
@@ -744,7 +654,7 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     return reslut
 
 
-def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_lvs(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run chip lvs
     """
@@ -798,9 +708,7 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     return reslut
 
 
-def run_filler(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run placement filler
     """
@@ -853,7 +761,7 @@ def run_filler(
 
 
 def run_pre_floorplan(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run the simple floorplan without loading macro locations."""
     reslut = False
@@ -901,7 +809,7 @@ def run_pre_floorplan(
 
 
 def run_post_floorplan(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run complete floorplanning with the macro-location file."""
     reslut = False
@@ -945,7 +853,7 @@ def run_post_floorplan(
     return reslut
 
 
-def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run rcx
     """
@@ -1013,7 +921,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
 
 
 def run_power_analysis(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run iPW power analysis and release its native resources."""
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
@@ -1177,9 +1085,7 @@ def run_power_analysis(
     return True
 
 
-def run_harden(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
@@ -1200,6 +1106,8 @@ def run_harden(
     export_harden_views(workspace, step, ecc_module, items, sta_config)
     if not merge_pdk_cell_layouts(workspace, step):
         return False
+    if not publish_snapshot(workspace, step, ecc_module):
+        return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
     save_harden_layout(workspace, step, ecc_module)
     manifest = step.output.geometry_manifest
@@ -1214,7 +1122,7 @@ def run_harden(
     return True
 
 
-def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_sta(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """
     run sta
     """

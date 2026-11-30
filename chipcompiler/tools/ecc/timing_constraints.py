@@ -15,7 +15,7 @@ from chipcompiler.data.workspace.timing_constraints import (
 from chipcompiler.rtl2gds import rtl2gds_step_names
 from chipcompiler.utility import json_read
 
-from .module import ECCToolsModule
+from .eccdb_module import EccModule
 
 
 def step_tcl_path(
@@ -71,7 +71,7 @@ def _reads_clock_tree(step: WorkspaceStep) -> bool:
 
 
 def prepare_timing_context(
-    workspace: Workspace, step: WorkspaceStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: WorkspaceStep, ecc_module: EccModule | None = None
 ) -> None:
     """Resolve the generated IO rules from fresh iDB data before timing runs."""
     if workspace.pdk.sdc is None or not is_generated_sdc(workspace.pdk.sdc):

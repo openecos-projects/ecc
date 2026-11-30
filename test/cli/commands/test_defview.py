@@ -28,6 +28,7 @@ def _input(def_path: Path) -> DefviewInput:
 
 
 def test_defview_reuses_loaded_workspace_and_publishes_geometry(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace = Workspace(
         directory=tmp_path / "workspace",
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -164,6 +165,7 @@ def _workspace_with_def(tmp_path, monkeypatch):
 
 
 def test_defview_keeps_native_reader_output_off_stdout(tmp_path, monkeypatch, capfd):
+    monkeypatch.setenv("ECC_DB_BACKEND", "idb")
     workspace, source_def = _workspace_with_def(tmp_path, monkeypatch)
 
     def fake_run_defview(*, workspace, step):
