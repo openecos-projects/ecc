@@ -193,12 +193,12 @@ def run(command_input: RunInput, ctx: CommandContext) -> CommandResult:
 def create_workspace(command_input: WorkspaceCreateInput, ctx: CommandContext) -> CommandResult:
     from chipcompiler.cli.project.creation import (
         build_create_run_input,
-        preview_workspace_creation,
+        dry_run_workspace_creation,
     )
 
     try:
-        if command_input.preview:
-            return preview_workspace_creation(command_input, ctx)
+        if command_input.dry_run:
+            return dry_run_workspace_creation(command_input, ctx)
         run_input = build_create_run_input(command_input, ctx)
         if isinstance(run_input, CommandResult):
             return run_input

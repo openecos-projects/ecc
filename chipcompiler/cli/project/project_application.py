@@ -281,10 +281,6 @@ def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: boo
                 or Path(str(metadata.get("workspacePath", ""))).resolve() != candidate
             ):
                 continue
-            # A draft also changes Project configuration. A workspace directory
-            # alone cannot prove that its Project changes were published.
-            if request.get("draft") is not None:
-                continue
             expected_revision = metadata.get("expectedRevision")
             if expected_revision is not None and (
                 not isinstance(expected_revision, int) or isinstance(expected_revision, bool)

@@ -1,4 +1,4 @@
-"""Resolve and validate project run targets for execution, creation, and preview."""
+"""Resolve and validate project run targets for execution, creation, and dry runs."""
 
 import os
 from dataclasses import dataclass

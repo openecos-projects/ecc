@@ -1,4 +1,4 @@
-"""Serialize project configuration edits with Manifest and draft publication."""
+"""Serialize project configuration edits with Manifest writes."""
 
 from collections.abc import Callable
 from pathlib import Path

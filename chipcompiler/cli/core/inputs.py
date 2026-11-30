@@ -488,7 +488,7 @@ class WorkspaceCreateInput:
     param_set: tuple[str, ...] = ()
     command_id: str = ""
     no_wait: bool = False
-    preview: bool = False
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)

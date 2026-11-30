@@ -165,8 +165,8 @@ def create_cmd(
     param_set: Annotated[list[str] | None, typer.Option("--set")] = None,
     command_id: Annotated[str, typer.Option("--command-id")] = "",
     no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
-    preview: Annotated[
-        bool, typer.Option("--preview", help="Validate and show the plan without creating it")
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Run every creation check and show the plan only")
     ] = False,
     json_output: JsonOption = False,
     plain: PlainOption = False,
@@ -181,7 +181,7 @@ def create_cmd(
         param_set=tuple(param_set or ()),
         command_id=command_id,
         no_wait=no_wait,
-        preview=preview,
+        dry_run=dry_run,
     )
     execute_command("workspace", command_input, project_handlers.create_workspace)
 

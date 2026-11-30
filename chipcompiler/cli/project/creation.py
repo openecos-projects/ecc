@@ -1,4 +1,4 @@
-"""Prepare Workspace creation and preview plans without writing to disk."""
+"""Prepare Workspace creation and dry-run its checks without writing to disk."""
 
 import uuid
 from dataclasses import replace
@@ -7,7 +7,11 @@ from pathlib import Path
 from chipcompiler.cli.core.inputs import RunInput, WorkspaceCreateInput
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.cli.project.preparation import resolve_run_setup, validate_run_setup
+from chipcompiler.cli.project.preparation import (
+    preflight_fresh_setup,
+    resolve_run_setup,
+    validate_run_setup,
+)
 from chipcompiler.project.manifest import ManifestError, load_manifest
 
 
@@ -38,11 +42,11 @@ def build_create_run_input(
     )
 
 
-def preview_workspace_creation(
+def dry_run_workspace_creation(
     command_input: WorkspaceCreateInput,
     ctx: CommandContext,
 ) -> CommandResult:
-    """Validate Workspace creation inputs and return the planned steps without writing."""
+    """Run the checks of a fresh Workspace creation and return its plan without writing."""
     run_input = build_create_run_input(command_input, ctx)
     if isinstance(run_input, CommandResult):
         return run_input
@@ -117,25 +121,28 @@ def preview_workspace_creation(
                 )
             ]
         )
-    validation_error = validate_run_setup(setup, ctx, check_pdk_files=False)
+    validation_error = validate_run_setup(setup, ctx)
     if validation_error is not None:
         return validation_error
-    return _preview_record(setup.cfg, setup.flow_config)
+    preflight, warning_records = preflight_fresh_setup(setup, ctx.project)
+    if preflight is not None:
+        return preflight
+    return _dry_run_record(setup.cfg, setup.flow_config, warning_records)
 
 
-def _preview_record(cfg, flow_config) -> CommandResult:
+def _dry_run_record(cfg, flow_config, warning_records: list[dict]) -> CommandResult:
     from chipcompiler.cli.project.config import resolve_max_parallel_steps
-    from chipcompiler.cli.project.flow_selection import project_flow_plan, selection_warnings
+    from chipcompiler.cli.project.flow_selection import project_flow_plan
 
     plan = project_flow_plan(cfg, flow_config)
     return CommandResult.ok(
         [
             {
-                "record": "workspace_preview",
+                "record": "workspace_dry_run",
                 "steps": [step.name for step in plan.steps if step.enabled] if plan else [],
                 "max_parallel_steps": resolve_max_parallel_steps(cfg),
             },
-            *selection_warnings(cfg, flow_config),
+            *warning_records,
         ]
     )
 
