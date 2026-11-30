@@ -35,13 +35,16 @@ GEOMETRY_FILES = {
 
 def reference_geometry(source: Path) -> dict:
     """Bind the existing snapshot by content; reruns invalidate the recording."""
-    text = source.read_text()
-    fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    text = source.read_text(encoding="utf-8")
+    fields = {
+        key.strip(): value.strip()
+        for key, value in (line.split("=", 1) for line in text.splitlines() if "=" in line)
+    }
     files = {source.name: fingerprint(source)}
     for key in sorted(
         (GEOMETRY_FILES & fields.keys()) | {key for key in fields if key.startswith("display.")}
     ):
-        value = fields[key].strip()
+        value = fields[key]
         if not value:
             continue
         origin = within(source.parent, source.parent / value)
@@ -51,6 +54,6 @@ def reference_geometry(source: Path) -> dict:
         "shared_geometry": {
             "manifest": source.name,
             "files": files,
-            "clock_tree": bool(fields.get("clock_tree_meta", "").strip()),
+            "clock_tree": bool(fields.get("clock_tree_meta")),
         }
     }
