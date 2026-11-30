@@ -1270,13 +1270,13 @@ ecc param set placement:place.target_density VALUE
 ecc param set placement:place.num_threads VALUE
 ```
 
-Legalization takes its own `legalization.*` parameters, which set the same DreamPlace fields as the matching `place.*` parameters but only in the legalization step config; unset, it reads the workspace baseline value. Its forced fields (`run_modes.MODE_FLAGS`) are applied last; `detailed_place_flag` stays off to protect the repaired hold timing and is not settable.
+Legalization takes its own `legalization.*` parameters, which set the same DreamPlace fields as the matching `place.*` parameters but only in the legalization step config; unset, it reads its step default (such as `single_side_cell_padding_flag=1`) or the workspace baseline value. Its forced fields (`run_modes.MODE_FLAGS`) are applied last; `detailed_place_flag` stays off to protect the repaired hold timing and is not settable.
 
 | Parameter | Type / range | Default | Written to (config field) |
 |---|---|---|---|
 | `legalization.cell_padding_x` | int [0, 10000] (dbu) | 200 (sg13g2: 0) | dreamplace `cell_padding_x` |
 | `legalization.cell_padding_sites` | int [0, 64] | 0 | dreamplace `cell_padding_sites` |
-| `legalization.single_side_cell_padding_flag` | {0, 1} | 0 | dreamplace `single_side_cell_padding_flag` |
+| `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_y` |
 | `legalization.num_threads` | int ≥ 1 | 8 | dreamplace `num_threads` |

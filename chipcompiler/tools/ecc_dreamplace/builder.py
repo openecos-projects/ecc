@@ -353,11 +353,32 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
     write_step_config(workspace, step)
 
 
+def _apply_step_schema_defaults(base_params: dict, workspace: Workspace, step_name: str) -> dict:
+    from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
+
+    params = deepcopy(base_params)
+    raw_pdk = workspace.parameters.data.get("pdk") or getattr(workspace.pdk, "name", "")
+    pdk = str(raw_pdk or "") or None
+    for schema in CONFIG_PARAM_SCHEMAS:
+        target = schema.config_target
+        if (
+            schema.step_default
+            and target is not None
+            and target.config_key == "dreamplace"
+            and len(target.json_path) == 1
+            and schema.applies_to(step_name)
+        ):
+            params[target.json_path[0]] = deepcopy(schema.default_for(pdk))
+    return params
+
+
 def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     """Resolve *step*'s DreamPlace config from the workspace baseline into its step directory."""
     if not workspace.config:
         workspace.config = build_workspace_config_paths(workspace)
-    base_params = json_read(workspace.config["dreamplace"])
+    base_params = _apply_step_schema_defaults(
+        json_read(workspace.config["dreamplace"]), workspace, step.name
+    )
     if step.name == SkippableStepEnum.TIMING_OPT.value:
         base_params["cell_padding_x"] = 0
         base_params["cell_padding_sites"] = 0

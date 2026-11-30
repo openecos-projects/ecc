@@ -1179,13 +1179,13 @@ ecc param set placement:place.target_density VALUE
 ecc param set placement:place.num_threads VALUE
 ```
 
-legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place.*` 参数写同一个 DreamPlace 字段，但只写入 legalization 的步骤配置；未设置时读取 workspace 基线值。强制项（`run_modes.MODE_FLAGS`）最后生效；`detailed_place_flag` 保持关闭以保护已修复的 hold 时序，不可设置。
+legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place.*` 参数写同一个 DreamPlace 字段，但只写入 legalization 的步骤配置；未设置时读取步骤自身默认值（如 `single_side_cell_padding_flag=1`）或 workspace 基线值。强制项（`run_modes.MODE_FLAGS`）最后生效；`detailed_place_flag` 保持关闭以保护已修复的 hold 时序，不可设置。
 
 | 参数 | 类型 / 范围 | 默认值 | 写入（配置字段） |
 |---|---|---|---|
 | `legalization.cell_padding_x` | int [0, 10000]（dbu） | 200（sg13g2：0） | dreamplace `cell_padding_x` |
 | `legalization.cell_padding_sites` | int [0, 64] | 0 | dreamplace `cell_padding_sites` |
-| `legalization.single_side_cell_padding_flag` | {0, 1} | 0 | dreamplace `single_side_cell_padding_flag` |
+| `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_y` |
 | `legalization.num_threads` | int ≥ 1 | 8 | dreamplace `num_threads` |

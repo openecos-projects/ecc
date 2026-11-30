@@ -254,7 +254,7 @@ SCHEMAS = (
     _place("detailed_place_command", ""),
     _place("detailed_place_engine", ""),
     _place("detailed_place_flag", 1),
-    _place("detailed_place_with_padding_flag", 0),
+    _place("detailed_place_with_padding_flag", 1),
     _place("deterministic_flag", 1),
     _place("discrete_gradient_topk_up_percent", 30.0),
     _place("discrete_gradient_topk_vt_percent", 10.0),
