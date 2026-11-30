@@ -4,7 +4,6 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import asdict
 from pathlib import Path
 
 from chipcompiler.data.types import StepEnum
@@ -60,7 +59,6 @@ def candidate_resume(api, request: CandidateResumeRequest) -> dict:
             rerun=True,
             step=StepEnum.HARDEN.value,
             idempotency_key=request.idempotency_key,
-            command_input=asdict(request),
             runner=lambda observer: _candidate_resume(api, session, request, observer),
         )
     except RuntimeOperationConflict as exc:
@@ -237,15 +235,13 @@ def validate_candidate_resume_manifest(
     candidate_root: Path,
     candidate_root_ref: str,
     manifest: object,
-    *,
-    terminal_state: str = "failed",
 ) -> None:
     expected = {
         "schema": _CANDIDATE_WORKSPACE_SCHEMA,
         "schema_version": 1,
         "candidate_id": Path(candidate_root_ref).name,
         "candidate_root_ref": candidate_root_ref,
-        "terminal_state": terminal_state,
+        "terminal_state": "failed",
         "end_step": StepEnum.HARDEN.value,
         "execution_scope": "full_flow",
         "candidate_flow_sha256": required_file_sha256(
@@ -256,7 +252,7 @@ def validate_candidate_resume_manifest(
     if not isinstance(manifest, dict) or any(
         manifest.get(key) != value for key, value in expected.items()
     ):
-        raise RuntimeApiError("command_failed", "candidate manifest binding is invalid")
+        raise RuntimeApiError("command_failed", "candidate resume manifest binding is invalid")
     if not isinstance(manifest.get("target_step"), str) or not manifest["target_step"]:
         raise RuntimeApiError("command_failed", "candidate resume target step is invalid")
     _validate_candidate_resume_artifacts(candidate_root, manifest.get("artifacts"))

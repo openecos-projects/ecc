@@ -1,7 +1,6 @@
 """Canonical path-rewriting helpers for staged Workspace trees."""
 
 import json
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -109,16 +108,3 @@ def relocate_staged_workspace_metadata(source_root: Path, target_root: Path) -> 
         source_root,
         lambda text: text.replace(f"{source}/", f"{target}/"),
     )
-
-
-def rewrite_workspace_params_toml(root: Path, relocate: Callable[[str], str]) -> None:
-    """Rewrite path strings inside ``home/params.toml`` using *relocate*."""
-    import tomli_w
-
-    from chipcompiler.utility.file import write_text_atomic
-
-    path = root / "home" / "params.toml"
-    params = tomllib.loads(path.read_text(encoding="utf-8"))
-    rewritten = _rewrite_json_value(params, relocate)
-    if params != rewritten:
-        write_text_atomic(path, tomli_w.dumps(rewritten))

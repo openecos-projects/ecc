@@ -2,10 +2,8 @@ import json
 import os
 import re
 import shutil
-from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
-from typing import Generic, TypeVar
 
 import chipcompiler
 from chipcompiler.data.types import StepEnum
@@ -22,12 +20,7 @@ from .data import (
     reapply_materialized_candidate_config,
     validate_candidate_step_contract,
 )
-from .data.candidate_artifacts import (
-    CANDIDATE_WORKSPACE_MANIFEST,
-    sha256_path,
-    validate_candidate_id,
-    write_json_atomic,
-)
+from .data.candidate_artifacts import sha256_path, validate_candidate_id, write_json_atomic
 from .data.candidate_input_binding import candidate_source_step
 from .data.candidate_materialization import (
     candidate_written_patch,
@@ -54,9 +47,6 @@ from .requests import (
 from .runtime_env import preflight_sizer_runtime
 from .runtime_support import (
     AgentApplicationError as RuntimeApiError,
-)
-from .runtime_support import (
-    CandidateHost,
 )
 from .runtime_support import (
     state_value as _state_value,
@@ -107,13 +97,10 @@ def build_agent_flow_for_workspace(workspace, *, create_step_workspaces: bool = 
     return flow
 
 
-_HostT = TypeVar("_HostT", bound=CandidateHost)
-
-
-class FlowAgentRuntimeApi(Generic[_HostT]):
+class FlowAgentRuntimeApi:
     """Candidate execution facade over one ECC workspace application."""
 
-    def __init__(self, ecc_api: _HostT):
+    def __init__(self, ecc_api):
         self.ecc_api = ecc_api
 
     def extract_foundation(self, request: WorkspaceExtractFoundationRequest) -> dict:
@@ -149,7 +136,6 @@ class FlowAgentRuntimeApi(Generic[_HostT]):
                 rerun=True,
                 step=request.target_step,
                 idempotency_key=request.idempotency_key,
-                command_input=asdict(request),
                 runner=lambda observer: self._candidate_rerun(session, request, observer),
             )
         except RuntimeOperationConflict as exc:
@@ -449,7 +435,7 @@ def _notify_candidate_rerun_prepared(observer, steps: list, request: CandidateRe
 
 
 _CANDIDATE_WORKSPACE_SCHEMA = "ecc.workspace.candidate_workspace.v1"
-_CANDIDATE_WORKSPACE_MANIFEST = CANDIDATE_WORKSPACE_MANIFEST
+_CANDIDATE_WORKSPACE_MANIFEST = "candidate_workspace.v1.json"
 
 
 def _create_candidate_workspace(

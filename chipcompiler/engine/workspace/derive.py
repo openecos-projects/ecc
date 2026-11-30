@@ -45,7 +45,6 @@ def publish_copied_workspace(
     project_id: str = "",
     source_workspace_id: str = "",
     target_workspace_id: str = "",
-    source_lock: Path | None = None,
     prepare_workspace: Callable[[Any], None] | None = None,
     rewrite_target: Callable[[Path, Path], None] | None = None,
 ) -> Any:
@@ -66,15 +65,11 @@ def publish_copied_workspace(
         )
 
     fingerprint = workspace_command_fingerprint("derive", command_spec, None)
-    lock_target = source_lock if source_lock is not None else source
     # Blocking acquisition uses a stable path order so two derives can never
-    # deadlock. Non-blocking takes the source lock first so a busy source fails
-    # before the target's sibling lock file is created (#400).
-    locks: tuple[Path, Path] = (
-        (lock_target, target)
-        if not blocking or str(lock_target) <= str(target)
-        else (target, lock_target)
-    )
+    # deadlock. A non-blocking acquisition never waits, so it cannot deadlock
+    # either; it takes the source lock first so a busy source fails before the
+    # target's sibling lock file is created (#400).
+    locks = sorted((source, target), key=str) if blocking else (source, target)
     with workspace_lock(locks[0], blocking=blocking), workspace_lock(locks[1], blocking=blocking):
         _sweep_stale_staging(target)
         if target.exists():
