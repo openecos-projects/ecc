@@ -30,23 +30,30 @@ def capture_placement_result(workspace, step, ecc_module) -> None:
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     if not directory:
         return
+    capture = Path(directory)
     committed = None
     try:
         from chipcompiler.data import StepInput, StepMetrics
         from chipcompiler.tools.ecc import runner
         from chipcompiler.tools.ecc.metrics import build_metrics_db, save_qor_metrics
 
-        if ecc_module is not None:
-            ecc_module.close()
-        saved = replace(step, input=StepInput(def_=step.output.def_, verilog=step.output.verilog))
+        scratch = capture / "placement"
+        scratch.mkdir()
+        saved = replace(
+            step,
+            input=StepInput(def_=step.output.def_, verilog=step.output.verilog),
+            data=replace(step.data, dir=scratch),
+            feature=replace(step.feature, dir=scratch, db=scratch / "placement.db.json"),
+            analysis=replace(step.analysis, qor_metrics=scratch / "metrics.json"),
+        )
         committed = runner.create_db_engine(workspace, saved)
         if committed is None:
             raise ValueError("Cannot load committed placement for Replay")
         capture_native(committed, final=True)
-        committed.feature_sammry(json_path=step.feature.db or "")
+        committed.feature_sammry(json_path=saved.feature.db or "")
         metrics = StepMetrics()
-        metrics.data = build_metrics_db(workspace, step)
-        if not save_qor_metrics(workspace, step, metrics):
+        metrics.data = build_metrics_db(workspace, saved)
+        if not save_qor_metrics(workspace, saved, metrics):
             raise OSError("Cannot save terminal placement Replay metrics")
     except Exception as error:
         logger.warning("Terminal placement Replay capture failed: %s", error)
@@ -55,8 +62,11 @@ def capture_placement_result(workspace, step, ecc_module) -> None:
         except OSError:
             logger.warning("Cannot write Replay failure marker", exc_info=True)
     finally:
-        if committed is not None:
-            committed.close()
+        if committed is not None and committed is not ecc_module:
+            try:
+                committed.close()
+            except Exception as error:
+                logger.warning("Cannot close terminal placement Replay database: %s", error)
 
 
 def capture_subflow(name: str, state: str) -> None:

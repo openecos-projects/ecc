@@ -47,7 +47,12 @@ def completion_checklist(
 
 
 def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=None) -> dict:
-    metrics = current_metrics(step, started_unix_ns)
+    terminal_metrics = directory / "capture/placement/metrics.json"
+    metrics = (
+        finite_metrics(json.loads(terminal_metrics.read_text(encoding="utf-8")).get("metrics", []))
+        if terminal_metrics.is_file()
+        else current_metrics(step, started_unix_ns)
+    )
     result: dict[str, object] = {"result_metrics": metrics}
     if workspace_dir:
         geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
