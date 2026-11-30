@@ -8,6 +8,8 @@ from chipcompiler.data import StepEnum
 from chipcompiler.data.flow.options import geometry_snapshot_codec
 from chipcompiler.data.step.directories import step_directory_for_tool
 
+from .clock_tree import clock_tree_stage_for_step
+
 
 def publish_snapshot(workspace, step, module) -> bool:
     output = step.output
@@ -16,6 +18,10 @@ def publish_snapshot(workspace, step, module) -> bool:
     with TemporaryDirectory(dir=destination.parent) as scratch:
         staged = Path(scratch)
         bundle = staged / destination.name
+        if clock_tree_stage_for_step(workspace, step.name) is None:
+            clear = getattr(module, "clear_clock_tree", None)
+            if callable(clear):
+                clear()
         if module.save_data(bundle, codec=geometry_snapshot_codec(workspace)) is False:
             return False
         if output.image:
