@@ -41,6 +41,21 @@ def _write_root_or_error(config_path: str, value: str, project: str | None) -> C
     return None
 
 
+def _write_project_root(ctx: CommandContext, config_path: str, value: str) -> CommandResult | None:
+    """Set or clear `[pdk] root`; an empty *value* clears it.
+
+    In a manifest project this is the edit `ecc project set/unset pdk.root`
+    makes, so `project.json` follows `ecc.toml` and the two never diverge.
+    """
+    if ctx.project_state != "manifest":
+        return _write_root_or_error(config_path, value, ctx.project)
+    from chipcompiler.cli.command_handlers.project_config import apply_manifest_change
+
+    if value:
+        return apply_manifest_change(ctx, sets=(f"pdk.root={value}",))
+    return apply_manifest_change(ctx, unsets=("pdk.root",))
+
+
 def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     """Return (resolved_root, source) where source names the winning resolver."""
     if cfg is not None and cfg.pdk_root:
@@ -85,7 +100,7 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
                 )
             ]
         )
-    error = _write_root_or_error(config_path, path, ctx.project)
+    error = _write_project_root(ctx, config_path, path)
     if error is not None:
         return error
 
@@ -211,7 +226,7 @@ def unset(command_input, ctx: CommandContext) -> CommandResult:
     config_path = find_config_path(ctx.project_dir)
     if config_path is None:
         return CommandResult.err([error_record("missing_config")])
-    error = _write_root_or_error(config_path, "", ctx.project)
+    error = _write_project_root(ctx, config_path, "")
     if error is not None:
         return error
     return CommandResult.ok(

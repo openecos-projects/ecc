@@ -1529,8 +1529,11 @@ Instance names must exist in the design and every hard macro must be listed — 
 The PDK itself comes from the install script (`--with-toolchain`; see the
 tutorial) or a manual clone. Wire a ready checkout into the project with
 `ecc pdk set-root` — `[pdk] root` in `ecc.toml` (the path is expanded to
-absolute form; the directory must already exist). Incomplete contents (e.g.
-`make unzip` not run yet) do not block the setting — a hint is emitted instead:
+absolute form; the directory must already exist). In a project with a
+`project.json`, `set-root` and `unset` make the same edit as `ecc project set
+pdk.root` / `ecc project unset pdk.root`, so the project record follows
+`ecc.toml`. Incomplete contents (e.g. `make unzip` not run yet) do not block the
+setting — a hint is emitted instead:
 
 All `pdk` subcommands accept `--project DIR` and `--plain`.
 
