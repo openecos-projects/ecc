@@ -1,6 +1,7 @@
 """Replay export must preserve synthesis state, including traversal order."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -70,3 +71,42 @@ def test_logical_capture_preserves_order_and_mapped_netlist(tmp_path, capture_er
         else:
             assert not capture.exists()
     assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("offset", ["", "invalid", "1000000000"])
+def test_logical_capture_publishes_complete_samples_with_safe_phase(tmp_path, monkeypatch, offset):
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("tclsh unavailable")
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", offset)
+    monkeypatch.setenv(
+        "YOSYS_REPLAY_SCRIPT", str(Path(builder.__file__).parent / "scripts/replay.tcl")
+    )
+    script = tmp_path / "test.tcl"
+    script.write_text(
+        r"""
+source $::env(YOSYS_REPLAY_SCRIPT)
+proc yosys {command args} {
+  if {$command eq "write_json"} {
+    set path [lindex $args 0]
+    if {![string match *.json.tmp $path]} { error "Expected temporary path" }
+    set stream [open $path w]
+    puts $stream {{"modules":{}}}
+    close $stream
+  }
+}
+replay_logical {a"b\c}
+rename yosys ""
+replay_logical failed
+""",
+        encoding="utf-8",
+    )
+    subprocess.run([tclsh, str(script)], check=True, capture_output=True, text=True)
+
+    event = json.loads((tmp_path / "logical/000000.event").read_text())
+    assert event["phase"] == "a_b_c"
+    assert event["elapsed_ns"] >= (int(offset) if offset.isdecimal() else 0)
+    assert json.loads((tmp_path / "logical/000000.json").read_text()) == {"modules": {}}
+    assert json.loads((tmp_path / "error.json").read_text()) == {"error": "logical capture failed"}
+    assert not list(tmp_path.rglob("*.tmp"))

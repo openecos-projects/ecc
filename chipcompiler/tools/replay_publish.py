@@ -96,15 +96,18 @@ def publish(
         sample["elapsed_ns"] = elapsed_ns
         samples.append(sample)
     timing_path = capture_dir / "subflows.jsonl"
-    events = (
-        [
-            json.loads(line)
-            for line in timing_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        if timing_path.exists()
-        else []
-    )
+    events = []
+    if timing_path.exists():
+        with timing_path.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    # The producer can be killed partway through its last append.
+                    if line.endswith("\n"):
+                        raise
     if not samples and step_kind in REPORT_ONLY:
         progress = events or [{"name": "analysis", "state": "Success", "elapsed_ns": duration_ns}]
         elapsed_ns = 0
