@@ -106,9 +106,11 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
 
             from chipcompiler.tools.replay import anchor_native_capture
 
-            anchor_native_capture()
-            if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-                yosys_env["ECC_REPLAY_OFFSET_NS"] = os.environ["ECC_REPLAY_OFFSET_NS"]
+            offset = anchor_native_capture()
+            if offset is None:
+                yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
+            else:
+                yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
             result = subprocess.run(
                 cmd,
                 cwd=cwd_dir,
