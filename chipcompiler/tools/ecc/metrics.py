@@ -4050,6 +4050,14 @@ def build_metrics_legalization(workspace: Workspace, step: EccStep) -> StepMetri
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
 
+def _design_dbu(step: EccStep) -> float | None:
+    """Database units per um recorded in the design summary of *step*."""
+    data = json_read(getattr(step.feature, "db", "") or "")
+    layout = data.get("Design Layout") if isinstance(data, dict) else None
+    dbu = _qor_number(layout.get("design_dbu")) if isinstance(layout, dict) else None
+    return float(dbu) if dbu is not None and dbu > 0 else None
+
+
 def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None:
     """
     Build and return CTS metrics dictionary.
@@ -4068,16 +4076,19 @@ def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None
     if isinstance(data, dict):
         cts = data.get(StepEnum.CTS.value, {})
         cts = cts if isinstance(cts, dict) else {}
-        for metric, source_key in (
-            ("buffer_num", "buffer_num"),
-            ("buffer_area", "buffer_area"),
-            ("clock_path_max_buffer", "clock_path_max_buffer"),
-            ("clock_path_min_buffer", "clock_path_min_buffer"),
-            ("total_clock_wirelength", "total_clock_wirelength"),
-            ("max_clock_wirelength", "max_clock_wirelength"),
-            ("max_level_of_clock_tree", "max_level_of_clock_tree"),
+        for metric in (
+            "buffer_num",
+            "buffer_area",
+            "clock_path_max_buffer",
+            "clock_path_min_buffer",
+            "max_level_of_clock_tree",
         ):
-            _add_number_metric(metrics, metric, cts.get(source_key))
+            _add_number_metric(metrics, metric, cts.get(metric))
+        # iCTS writes the clock wirelengths in database units; the metrics are in um.
+        dbu = _design_dbu(step)
+        if dbu is not None:
+            for metric in ("total_clock_wirelength", "max_clock_wirelength"):
+                _add_number_metric(metrics, metric, cts.get(metric), scale=1 / dbu)
         timing_quality = cts.get("timing_quality")
         timing_quality = timing_quality if isinstance(timing_quality, dict) else {}
         if timing_quality.get("availability") == "available":
