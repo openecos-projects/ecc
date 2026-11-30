@@ -217,6 +217,23 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 
 完整命令输出示例见 [ECC CLI 用户指南 §9](ecc-user-guide.cn.md)（终端：`ecc doc ug --lang cn`）。
 
+#### 自动几何快照
+
+`geometry.snapshot` 默认为 `true`。已有 workspace 可关闭自动生成的 Chip Viewer
+几何快照和布局缩略图：
+
+```bash
+ecc param set geometry.snapshot false --project /path/to/project --workspace default
+ecc run --project /path/to/project --workspace default --resume
+```
+
+新 workspace 可用 `ecc run --workspace fast --set geometry.snapshot=false`；
+`ecc param set` 不带 `--workspace` 则保存为项目默认值。改回 `true` 恢复输出。
+此参数不会让已成功的步骤失效，也不会删除已有快照，只影响之后执行的步骤。
+DEF、网表、GDS、报告和分析不受影响。关闭期间，即使 `geometry.clock_tree=true`，
+也不采集时钟树可视化数据。显式执行 `ecc defview` 仍输出几何快照；DreamPlace
+自己的迭代绘图由对应步骤的绘图参数单独控制。
+
 ### 1.6 按步骤的 DreamPlace 参数
 
 主目标为 DreamPlace 配置的参数（`place.*`、`legalization.*`、diff_opt 与 diff_sizing 参数）**每个流程步骤各有一个取值**：macro_placement、placement、diff_opt、diff_sizing、legalization 以及 timing_optimization 的内部合法化，各自由 workspace 基线 `config/dreamplace_ecc.json` 加该步骤的取值解析出 `<step dir>/config/dreamplace_ecc.json`，步骤之间不会互相改写。参数只能设置在其 `applies` 声明的步骤上（见 `ecc param show KEY`）；legalization 只接受 `legalization.*` 参数；不带步骤设置按步骤参数会返回 `parameter_step_required`。
@@ -403,13 +420,47 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 | `die_util.utilization` | 参数 `floorplan.core_util` → 0.4 | core 利用率（单元面积/核心面积） |
 | `die_size.width/height_micron` | 100.1 / 246.6 | `mode=die_size` 时的 die 尺寸（`die_util` 模式下不生效） |
 
-### io_placer（IO 引脚排布）
+### io_placer（IO 引脚或 IO cell 排布）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `mode` | `auto` | `auto` 自动摆放 IO 引脚；`file` 从 `file_path` 读取 IO 引脚位置 |
+| `mode` | `auto` | `auto` 自动摆放 IO 引脚；`file` 从 `file_path` 读取 IO 引脚位置；`io_cell` 自动摆放 IO pad 单元 |
 | `file_path` | `""` | `mode=file` 时使用的 IO 引脚位置文件 |
 | `io_layer_list` | `["MET3","MET4"]` | IO 引脚允许的金属层 |
+| `io_cell.definition_file_path` | `""` | `io_cell` 模式必填：定义 corner、信号、电源及 filler 单元的 JSON |
+| `io_cell.power.target_group_spacing` | 1000.0 | IO 电源组的目标间距（µm），必须大于 0 |
+| `io_cell.auto_resize.enable` | `true` | IO ring 放不下时，允许 iFP 扩大 die |
+
+通过 CLI 为项目配置自动 IO-cell 摆放：
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set "floorplan.io_placer.io_cell.definition_file_path=/absolute/path/io_cell_definition.json" \
+  --set floorplan.io_placer.io_cell.power.target_group_spacing=1000 \
+  --set floorplan.io_placer.io_cell.auto_resize.enable=true
+```
+
+这些参数由 `pre_floorplan` 和 `post_floorplan` 共享。修改已有 workspace 时，
+追加 `--workspace <名称>`，再从 `pre_floorplan` 重跑。定义文件请使用绝对路径：
+iFP 按生成的 floorplan 配置所在目录解析相对路径，不是项目目录；ECC 不会复制该文件。
+还需加载对应的 IO LEF/Liberty（§3）、通过
+`floorplan.pdn_generator.global_connect` 配置定义中电源网络与引脚的连接，
+并为 IO ring 留出足够的 core margin。定义文件由用户或 PDK 提供；ECC 不推测
+IO 单元类型，也不会自动往 RTL 插入信号 IO cell。
+
+核心与 IO 使用不同电源（如 VDD/VSS、VDDIO/VSSIO）时，还须明确哪组已声明的
+网络供给核心 rail 和 stripe：
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.pdn_generator.core_power_net=VDD \
+  --set floorplan.pdn_generator.core_ground_net=VSS
+```
+
+请填写 `global_connect` 中实际的核心电源网名。两个参数默认均为空字符串，
+保留单组电源时的原生推断行为；多电源域时 iFP 要求显式指定。
+修改已有 workspace 时加 `--workspace NAME`。
 
 ### phy_placer（物理单元插入）
 
@@ -423,6 +474,16 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 | `boundary_tap.rule_micron` | 30.0 | 边界 tap 插入规则距离（µm） |
 
 ### pdn_generator（电源网络）
+
+CX55（`pdk.name = "ics55"`）设置 `floorplan.io_placer.mode = "io_cell"` 时，
+默认采用拼片顶层和 MPW 的电源层配置：在下表的 MET4/MET5 网格上增加
+T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90、偏移 50 µm），
+同时增加 MET5–T4M2、T4M2–RDL 连接。IO-pin/MPC-core 和其他 PDK 的默认值不变。
+
+显式设置的 `floorplan.pdn_generator.stripe`、`connect_layers` 列表分别替换对应
+默认值，不会被自动追加。`ecc param show` 显示当前模式的默认配置；新建 workspace、
+刷新及两个 floorplan 步骤使用同一规则。切回 `auto`/`file` 时，未覆盖的字段恢复
+核心默认值。不修改子宏 LEF 或内部电源网，也不关闭原生电源连通性检查。
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
@@ -962,14 +1023,17 @@ insert_steps = ["lec@synthesis"]
 | `liberty[].corner` | `MAX` / `WCL` / `TYP` / `MIN` / `ML` | 时序 corner 类型（慢/最差低温/典型/快/快高温库组） |
 | `liberty[].temperature` | 125 / -40 / 25 / -40 / 125 | 标准单元库组温度（℃），用于选择对应温度的 SPEF，不覆盖 IO 库的表征温度 |
 | `liberty[].path` | SVT + LVT + HVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
+| `liberty[].rc_corner` | `Cbest`（可选） | 对该 PVT/RC 组合使用此完整库组，优先于不带该字段的 PVT 默认组；同一 PVT 各组温度必须一致 |
+| `liberty[].min_path` | `[]`（可选） | 子宏 early/min 模型路径；同名 late/max 模型放在 `path` 中，不重复加载普通标准单元库 |
 | `signoff[0]` | TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest] | 默认签核要跑的「liberty corner × RC corner」组合，共 5 个分析 corner |
 
 默认最终 STA 只检查 TYP（TT、1.2 V、25°C）和 MIN（FF、1.32 V、-40°C）的上述组合。
 `liberty` 中保留 MAX/WCL/ML 库组，供显式覆盖 `sta.signoff` 时选择；这不会让最终 STA
 自动检查这些库组，也不改变综合、CTS、Sizer 等前序阶段的用库。
-Harden 与 power_analysis 使用 TYP/TYPICAL 签核项对应的 Liberty、SPEF 和 SDC；
-`signoff` 列表顺序不会改变该选择。若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，
-这两个步骤会失败，而不会静默改用其他 corner。
+power_analysis 使用 TYP/TYPICAL 签核项对应的 Liberty、SPEF 和 SDC；
+Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入口。
+若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，这两个步骤会失败，
+不会静默改用其他 corner；列表顺序不影响默认模型选择。
 
 ics55 的 corner 命名：`Cworst/Cbest`=电容最差/最好，`RCworst/RCbest`=RC 均最差/最好，`TYPICAL`=典型。
 
@@ -981,6 +1045,33 @@ corner 加入 PDK `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` 下的 IO 库�
 温度不同，例如 MIN 的标准单元用 -40°C 库，IO 用 0°C 库；标准单元库、SPEF 温度及
 已配置的签核 corner 不受影响。`sta.liberty` 设置会替换整份默认列表，需同时列出
 标准单元库。
+
+拼片顶层还需把子宏 Liberty 加入 `sta.liberty`，仅设置 `pdk.overrides.libs`
+不会自动补入最终 STA。Harden 按 `sta.signoff` 的每个 PVT/RC 组合，以对应
+Liberty、约束和 SPEF 导出
+`output/timing_models/<PVT>_<temperature>/<RC>/<top>.lib`（max）和 `<top>_min.lib`；
+`timing_models/manifest.json` 记录模型及输入来源。原来的
+`output/<design>_harden.lib` 仍为 TYP/TYPICAL 模型。
+
+manifest 的 `path` 和 `min_path` 分别记录两份模型。最终 iSTA 按分析类型
+选择 max/min 延迟，setup/recovery 检查来自 max，hold/removal 来自 min；
+没有 min 覆盖的单元仍共用普通库。只有 max 模型不能代表子宏的 hold 检查完整。
+此接口用于最终 STA 和 Harden；暂不向不支持双模型的优化快照传递 `min_path`。
+模型交接完整不等于证明宏提取与展平设计完全等价，仍需检查原始约束及路径覆盖。
+
+同一 PVT 的子宏因 RC corner 不同而有不同模型时，为每个 RC 添加带
+`rc_corner` 的完整库组。例如以下片段中的 `path` 必须包含该组的全部
+标准单元、IO 和宏库，不能只列宏库，也不能把 TYP 宏库重命名后用于 MIN：
+
+```json
+{"corner":"MIN", "temperature":-40, "rc_corner":"Cbest",
+ "path":["/pdk/ff_std.lib", "/pdk/ff_io.lib", "/core/timing_models/MIN_m40/Cbest/core.lib"],
+ "min_path":["/core/timing_models/MIN_m40/Cbest/core_min.lib"]}
+```
+
+将完整列表用 `ecc param set sta.liberty '<JSON列表>'` 配置；已有 workspace
+需要同时指定 `--workspace`。没有精确 RC 组时，沿用该 PVT 的无 `rc_corner`
+默认组；同一 PVT/RC 的重复组会报错，不按列表顺序任选一组。
 
 每个 corner 的报告由 ecc-tools 按路径类型拆分输出（`sta_ecc/report/<lib_corner>_<温度>/<RCcorner>/`）：
 
@@ -1003,7 +1094,8 @@ corner 加入 PDK `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` 下的 IO 库�
 
 ### 13.5 emir（iEMIR）
 
-`emir_ecc.json` 只有一个公开字段 `technology_file_path`。模板值为空时，
+`emir_ecc.json` 提供 `technology_file_path`、`ploc_file_path` 和
+`supply_ground_pins`。工艺路径为空时，
 workspace 刷新会填入 workspace 内的 `config/ics55_synthetic.tech`（创建
 workspace 时从打包资源复制）。旧 workspace 中指向打包路径的默认值会在刷新时
 迁移到该副本。选择 `emir` 步骤时，预检要求配置的路径实际存在。修改方式：
@@ -1011,11 +1103,29 @@ workspace 时从打包资源复制）。旧 workspace 中指向打包路径的�
 ```bash
 ecc param list --step emir
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
+# 从 floorplan 之后开始的新流程，需要显式提供对应的 PLOC。
+ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
+# 仅在核实本设计的电源方案后，填写相应的电源/地引脚配对：
+ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace NAME
 ```
 
 iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位置文件
 （`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`）以及 `power_analysis`
-生成的逐实例功耗。子阶段为 load data → run EMIR → save data。原生报告位于
+生成的逐实例功耗。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
+指定文件，可将原 floorplan 的 PLOC 接入单独创建的续跑 workspace。请使用
+EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
+必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定
+`--workspace NAME`，然后执行 `ecc run --workspace NAME --only emir`。
+打包的 synthetic 工艺仅用于流程测试，不是 foundry 签核数据。
+
+`supply_ground_pins` 默认 `{}`，只补齐 Liberty 未指定的返回地**引脚名**，
+不会覆盖已知的 Liberty 配对，也不改变电压、功耗或 DEF 连接。
+非零分电源电流没有明确返回地时会报错。iPW 的原生 V2 TSV 保留每个电源
+的电压和功耗，ECC 原样传递。iEMIR 通过
+`emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` 记录各电源/地是否具有
+已分析的图接点。PLOC 未覆盖全部电源域时，即使执行成功也不代表全芯片电源签核通过。
+
+子阶段为 load data → run EMIR → save data。原生报告位于
 `emir_ecc/data/emir/emir_reporter/`，并会复制到 `emir_ecc/report/`。
 `emir` 是 advisory 步骤：分析未完成会被记录，但不会单独阻断后续流程。
 

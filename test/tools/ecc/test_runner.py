@@ -829,6 +829,9 @@ def test_run_rcx_propagates_init_failure(tmp_path, monkeypatch):
 
     assert ecc_runner.run_rcx(workspace, step, module) is False
 
+    assert [call for call in module.calls if call[0] == "init_rcx"] == [
+        ("init_rcx", {"config": ""})
+    ]
     call_names = [call[0] for call in module.calls]
     assert "init_rcx" in call_names
     assert "run_rcx" not in call_names
@@ -935,11 +938,13 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     config_dir.mkdir()
     max_lib = tmp_path / "pdk" / "max.lib"
     min_lib = tmp_path / "pdk" / "min.lib"
+    early_macro_lib = tmp_path / "pdk" / "macro_early.lib"
     sdc = tmp_path / "pdk" / "gcd.sdc"
     spef_root = tmp_path / "rcx_ecc" / "output"
     for path in (
         max_lib,
         min_lib,
+        early_macro_lib,
         sdc,
         spef_root / "gcd_RCworst_125C.spef",
         spef_root / "gcd_Cbest_m40C.spef",
@@ -952,7 +957,12 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
         json.dumps(
             {
                 "liberty": [
-                    {"corner": "MAX", "temperature": 125, "path": [str(max_lib)]},
+                    {
+                        "corner": "MAX",
+                        "temperature": 125,
+                        "path": [str(max_lib)],
+                        "min_path": [str(early_macro_lib)],
+                    },
                     {"corner": "MIN", "temperature": -40, "path": [str(min_lib)]},
                 ],
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
@@ -1021,6 +1031,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MAX_125" / "RCworst",
             "feature_dir": step.feature.dir / "MAX_125" / "RCworst",
             "lib_paths": [str(max_lib)],
+            "min_lib_paths": [str(early_macro_lib)],
             "sdc_path": workspace.directory
             / "origin/post_CTS"
             / ("MAX_125_RCworst.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
@@ -1035,6 +1046,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MIN_m40" / "Cbest",
             "feature_dir": step.feature.dir / "MIN_m40" / "Cbest",
             "lib_paths": [str(min_lib)],
+            "min_lib_paths": [],
             "sdc_path": workspace.directory
             / "origin/post_CTS"
             / ("MIN_m40_Cbest.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
