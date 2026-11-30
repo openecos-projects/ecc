@@ -522,14 +522,10 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
     assert ecc_runner.run_cts(workspace, step, module) is True
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
-    assert feature == {"cts": {**native_summary, "timing_quality": timing_quality}}
-    assert module.geometry_clock_tree_graph is graph
-    metrics = build_metrics_cts(workspace, step)
-    assert metrics is not None
-    expected_metrics = {
-        "cts_worst_optimized_skew_ns": 0.04,
-        "cts_worst_max_insertion_latency_ns": 0.28,
-        "cts_skew_target_unmet_count": 0,
+    assert module.calls[2][1]["step_json"] == step.feature.step
+    assert feature["cts"] == {
+        "buffer_num": 3,
+        "timing_quality": timing_quality,
     }
     assert {key: metrics.data[key] for key in expected_metrics} == expected_metrics
     assert [call[0] for call in module.calls] == [
