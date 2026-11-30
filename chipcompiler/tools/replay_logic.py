@@ -1,17 +1,25 @@
 """Keep the logical summary used by Replay; discard staging-only raw netlists."""
 
-import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import atomic_json
+from chipcompiler.tools.replay_storage import atomic_json, read_json
+
+
+def _is_top(value: object) -> bool:
+    if isinstance(value, str):
+        if value.casefold() == "true":
+            return True
+        try:
+            return bool(int(value, 2))
+        except ValueError:
+            return False
+    return type(value) in (int, bool) and value == 1
 
 
 def summarize(document):
     modules = document.get("modules", {})
-    candidates = [
-        m for m in modules.values() if int(str(m.get("attributes", {}).get("top", "0")), 2)
-    ]
+    candidates = [m for m in modules.values() if _is_top(m.get("attributes", {}).get("top"))]
     module = (
         candidates[0]
         if candidates
@@ -50,9 +58,9 @@ def collect_logical(directory: Path):
     capture = directory / "capture"
     events = sorted((capture / "logical").glob("*.event"))
     for sequence, event in enumerate(events):
-        metadata = json.loads(event.read_text())
+        metadata = read_json(event)
         source = event.with_suffix(".json")
-        summary = summarize(json.loads(source.read_text()))
+        summary = summarize(read_json(source))
         folder = directory / f"subflows/logical-{sequence:03d}/overlays"
         folder.mkdir(parents=True, exist_ok=True)
         atomic_json(folder / "logic.json", summary)

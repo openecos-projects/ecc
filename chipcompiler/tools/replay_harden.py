@@ -3,8 +3,18 @@
 import gzip
 import re
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from pathlib import Path
+
+
+def _lef_dbu(value: str, dbu: int) -> Decimal:
+    try:
+        coordinate = Decimal(value) * dbu
+    except DecimalException as error:
+        raise ValueError(f"Invalid LEF coordinate: {value}") from error
+    if not coordinate.is_finite():
+        raise ValueError(f"Invalid LEF coordinate: {value}")
+    return coordinate
 
 
 def lef_views(path: Path, def_path: Path):
@@ -13,7 +23,7 @@ def lef_views(path: Path, def_path: Path):
         compressed = raw.read(2) == b"\x1f\x8b"
     units = die = None
     opener = gzip.open if compressed else open
-    with opener(def_path, "rt", errors="replace") as stream:
+    with opener(def_path, "rt", encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if line.lstrip().startswith(("UNITS", "DIEAREA")):
                 while ";" not in line:
@@ -32,7 +42,7 @@ def lef_views(path: Path, def_path: Path):
     pin, layer, context = None, "", ""
     groups = defaultdict(list)
     unsupported = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         tokens = line.strip().rstrip(";").split()
         if not tokens:
             continue
@@ -47,11 +57,11 @@ def lef_views(path: Path, def_path: Path):
         ):
             pin, layer, context = None, "", ""
         elif tokens[0] == "ORIGIN" and tokens[1:3] != ["0.0", "0.0"]:
-            if any(Decimal(value) != 0 for value in tokens[1:3]):
+            if any(_lef_dbu(value, 1) != 0 for value in tokens[1:3]):
                 raise ValueError("Nonzero abstract origin requires an explicit placement transform")
         elif tokens[0] == "SIZE" and len(tokens) == 4 and tokens[2] == "BY":
             w, h = (
-                int((Decimal(value) * dbu).to_integral_value()) for value in (tokens[1], tokens[3])
+                int(_lef_dbu(value, dbu).to_integral_value()) for value in (tokens[1], tokens[3])
             )
             groups["boundary"].append(
                 {"label": path.stem, "bboxes": [[*origin, origin[0] + w, origin[1] + h]]}
@@ -59,7 +69,7 @@ def lef_views(path: Path, def_path: Path):
         elif tokens[0] == "RECT" and context and len(tokens) == 5:
             # ECC's abstract writer exports iDB coordinates directly, including
             # a nonzero die origin. Adding the origin again would shift pins/OBS.
-            coords = [int((Decimal(value) * dbu).to_integral_value()) for value in tokens[1:]]
+            coords = [int(_lef_dbu(value, dbu).to_integral_value()) for value in tokens[1:]]
             if coords[0] > coords[2] or coords[1] > coords[3]:
                 raise ValueError("Inverted abstract rectangle")
             groups[f"{context} · {layer}"].append(
@@ -89,7 +99,12 @@ def lef_views(path: Path, def_path: Path):
 
 def liberty_views(path: Path):
     """Tokenize exported Liberty ports/arcs; retain the raw library for tables."""
-    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+    text = re.sub(
+        r'("(?:\\.|[^"\\])*")|/\*.*?\*/|//[^\n]*',
+        lambda match: match[1] or " ",
+        path.read_text(encoding="utf-8"),
+        flags=re.S,
+    )
     tokens = re.findall(r'"(?:\\.|[^"\\])*"|[{}():;,]|[^\s{}():;,]+', text)
     stack, ports, global_fields = [], {}, {}
     current_pin = None
