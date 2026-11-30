@@ -1855,6 +1855,8 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 
 读取 `home/checklist.json`（schema v3 签核清单，由 flow 步骤/`ecc signoff inspect` 维护）渲染状态报告：总览（passed/blocked/attention/unavailable）、**BLOCKED 项明细**（含失败原因与 evidence 路径）、ATTENTION 项、全量表。清单不存在时返回 `checklist_unavailable`。默认写 `<workspace>/signoff/checklist_report.txt`。
 
+每个设计步骤（从综合到 filler，以及 harden）都会检查它交给下一步的文件：综合检查映射网表（`artifact.synthesis.netlist`），布局布线各步骤检查输出的 DEF 与网表（`artifact.<step>.def`、`artifact.<step>.verilog`），harden 检查 GDS/LEF/LIB。文件缺失或为空会拦下该步骤的清单，因此失败或被取消的步骤会指出它没有产出的文件。
+
 ```bash
 ecc signoff inspect --project gcd    # 先刷新 checklist（若还没有）
 ecc report checklist --project gcd

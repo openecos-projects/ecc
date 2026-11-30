@@ -582,14 +582,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-所有必需清单项均 PASS（映射网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
+所有必需清单项均 PASS（映射网表、各设计步骤交给下一步的 DEF 与网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
 
 ### 5.6 在 KLayout 中打开 step 的 GDS（可选）：ecc gdsview
 

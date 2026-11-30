@@ -564,7 +564,11 @@ def test_build_flow_for_dynamic_workspace_initializes_step_metadata_files(
     assert all(step["state"] == "Unstart" for step in step_subflow["steps"])
     assert step_checklist["schema_version"] == 3
     assert step_checklist["kind"] == "signoff_checklist"
-    assert step_checklist["checklist"] == []
+    # Before CTS runs, the design it hands on does not exist yet.
+    assert [(item["id"], item["state"]) for item in step_checklist["checklist"]] == [
+        ("artifact.cts.def", "failed"),
+        ("artifact.cts.verilog", "failed"),
+    ]
     assert home_checklist["schema_version"] == 3
     assert home_checklist["kind"] == "signoff_checklist"
     flow_items = {item["id"]: item for item in home_checklist["checklist"]}
