@@ -40,6 +40,14 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
     "detailed_place_timing_weight_mode": (
         "timing net-weighting mode for detailed placement: slack or star_tdp"
     ),
+    "detailed_place_iters": "number of outer ABCDPlace detailed-placement passes",
+    "detailed_place_sequential_max_disp_rows": (
+        "maximum Manhattan displacement in row heights per DP pass for sequential "
+        "clock-sink cells (registers/latches); negative disables the bound"
+    ),
+    "detailed_place_zero_clock_net_weight_flag": (
+        "whether detailed placement zeroes out clock net weights when timing guidance is active"
+    ),
     "bndry_padding_y": "vertical padding around the edges of the floorplan",
     "buffering_continuous_steps": "number of steps in the standalone buffering optimizer",
     "buffering_fixed_buffer_master": "physical buffer master used for Segment buffering",
@@ -255,8 +263,11 @@ SCHEMAS = (
     _place("detailed_place_command", ""),
     _place("detailed_place_engine", ""),
     _place("detailed_place_flag", 1),
+    _place("detailed_place_iters", 2),
     _place("detailed_place_with_padding_flag", 1),
     _place("detailed_place_timing_weight_mode", "star_tdp", choices=("slack", "star_tdp")),
+    _place("detailed_place_sequential_max_disp_rows", -1.0),
+    _place("detailed_place_zero_clock_net_weight_flag", 1),
     _place("deterministic_flag", 1),
     _place("discrete_gradient_topk_up_percent", 30.0),
     _place("discrete_gradient_topk_vt_percent", 10.0),

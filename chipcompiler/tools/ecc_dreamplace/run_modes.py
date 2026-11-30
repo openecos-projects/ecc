@@ -96,6 +96,7 @@ MODE_FLAGS: Final = {
         "detailed_place_sequential_max_disp_rows": 14.0,
         "detailed_place_lock_clock_tree_flag": 1,
         "zero_clock_net_weight_flag": 1,
+        "detailed_place_zero_clock_net_weight_flag": 1,
         "with_sta": 1,
         "enable_fillers": 0,
         "random_center_init_flag": 0,
