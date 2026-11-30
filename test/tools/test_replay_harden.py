@@ -88,3 +88,48 @@ def test_export_events_are_opt_in_and_do_not_swallow_export_errors(tmp_path, mon
     )
     assert [event["phase"] for event in events] == ["lef_export_started", "lef_export_failed"]
     assert all(event["scope"] == "patch" and event["objects"] == {} for event in events)
+
+
+def test_bad_lef_coordinates_do_not_hide_valid_harden_reports(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from chipcompiler.tools.replay_analysis import collect_analysis
+
+    output = tmp_path / "output"
+    output.mkdir()
+    design = tmp_path / "design.def"
+    design.write_text("UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 10 10 ) ;\n")
+    (output / "invalid.lef").write_text("SIZE invalid BY 3 ;\n")
+    (output / "valid.lef").write_text("SIZE 2 BY 3 ;\n")
+    step = SimpleNamespace(
+        name="harden",
+        directory=tmp_path,
+        input=SimpleNamespace(def_=design),
+        output=SimpleNamespace(),
+    )
+    attempt = tmp_path / "attempt"
+
+    result = collect_analysis(step, attempt, 0)
+    index = json.loads((attempt / result["analysis"]).read_text())
+
+    assert [view["kind"] for view in index["views"]] == ["artifacts", "abstract"]
+    assert "output/invalid.lef: Invalid LEF coordinate" in index["unavailable"][0]
+
+
+def test_liberty_preserves_comment_tokens_inside_quotes(tmp_path):
+    lib = tmp_path / "core.lib"
+    lib.write_text(
+        "library (core) { // libraries\n"
+        '  time_unit : "https://example.com/*ns*/" ; /* comment */\n'
+        '  cell (core) { pin ("IN//P") {\n'
+        "    direction : input ;\n"
+        "  } }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (view,) = liberty_views(lib)
+    assert view["summary"]["time_unit"] == "https://example.com/*ns*/"
+    assert view["items"] == [
+        {"label": "IN//P", "pins": ["IN//P"], "details": {"arcs": [], "direction": "input"}}
+    ]

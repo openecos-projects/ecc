@@ -56,3 +56,28 @@ def test_synthesis_publishes_only_the_logical_summary_used_by_replay(tmp_path):
         "cell_types": {"AND": 1},
         "connections": [],
     }
+
+
+def test_yosys_top_ignores_unrecognized_attributes_and_accepts_true():
+    from chipcompiler.tools.replay_logic import summarize
+
+    def module(top, cell_type, count):
+        return {
+            "attributes": {"top": top},
+            "cells": {str(i): {"type": cell_type} for i in range(count)},
+        }
+
+    document = {
+        "modules": {
+            "unspecified": module(None, "A", 4),
+            "empty": module("", "B", 3),
+            "nonbinary": module("2", "C", 2),
+            "top": module("true", "D", 1),
+        }
+    }
+    assert summarize(document) == {
+        "cell_count": 1,
+        "net_count": 0,
+        "cell_types": {"D": 1},
+        "connections": [],
+    }
