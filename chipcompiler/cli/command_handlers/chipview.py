@@ -363,11 +363,15 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     resolved = _resolve_step_geometry(workspace, command_input.step)
     bundle = resolved["eccdb"]
     manifest = resolved["manifest"]
+    is_drc = resolved["name"].lower().startswith("drc")
     if bundle.is_file():
         args = ["--eccdb", str(bundle), "--mode", "view"]
         artifact = {"eccdb": str(bundle)}
+        drc_data = resolved["map_root"] / "drc.step.json"
+        if is_drc and drc_data.is_file():
+            args.extend(["--drc-data", str(drc_data)])
     else:
-        _validate_manifest(manifest, require_drc=resolved["name"].lower().startswith("drc"))
+        _validate_manifest(manifest, require_drc=is_drc)
         args = ["--manifest", str(manifest), "--mode", "view"]
         artifact = {"manifest": str(manifest)}
 
@@ -375,7 +379,7 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     viewer, viewer_source = _resolve_viewer(env)
     _require_display()
 
-    if resolved["drc_statis"].is_file() and resolved["name"].lower().startswith("drc"):
+    if resolved["drc_statis"].is_file() and is_drc:
         args.extend(["--drc-statis", str(resolved["drc_statis"])])
     if resolved["map_root"].is_dir():
         args.extend(["--map-root", str(resolved["map_root"])])

@@ -1,7 +1,11 @@
 import json
+from importlib import import_module
+
+import pytest
 
 from chipcompiler.data import EccData, EccFeature, EccStep, StepEnum
-from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
+from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
 
 
 def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
@@ -35,3 +39,54 @@ def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
             },
         }
     }
+
+
+@pytest.mark.parametrize("clean", [False, True])
+def test_populate_drc_pack_replaces_previous_violations(tmp_path, clean):
+    database = database_type().create_empty()
+    database.netlist.create_net("IN")
+    database.netlist.create_net("OUT")
+    indices = {net["name"]: index for index, net in enumerate(database.netlist.nets())}
+    Rect = import_module("ecc_tools_bin.ecc_py").eccdb.Rect
+    database.packs.add_drc_violation(Rect(1, 1, 2, 2), "stale", "M1")
+    rows = [
+        {"type": "Short", "shape": [1, 2, 3, 4, "M1"], "net": ["IN", "unknown", "OUT"]},
+        {
+            "type": "CutSpacing",
+            "shape": [2, 3, 4, 5, "M1"],
+            "layer": "V1",
+            "required_size": 20,
+            "is_routing": False,
+        },
+    ]
+    (tmp_path / "violation_map.json").write_text(json.dumps([] if clean else rows))
+    step = EccStep(name=StepEnum.DRC.value, data=EccData(steps={StepEnum.DRC.value: tmp_path}))
+
+    assert populate_drc_pack(step, EccDbModule(database))
+
+    actual = database.packs.drc_violations()
+    for row in actual:
+        box = row["bounds"]
+        row["bounds"] = (box.ll_x, box.ll_y, box.ur_x, box.ur_y)
+    assert actual == (
+        []
+        if clean
+        else [
+            {
+                "bounds": (1, 2, 3, 4),
+                "type": "Short",
+                "layer": "M1",
+                "net_indices": [indices["IN"], indices["OUT"]],
+                "required_size": 0,
+                "is_routing": True,
+            },
+            {
+                "bounds": (2, 3, 4, 5),
+                "type": "CutSpacing",
+                "layer": "V1",
+                "net_indices": [],
+                "required_size": 20,
+                "is_routing": False,
+            },
+        ]
+    )

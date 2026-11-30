@@ -1,29 +1,27 @@
 """Translation between iDRC output and ECC's DRC feature schema."""
 
+from importlib import import_module
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
 
-def save_drc_feature(step: EccStep) -> bool:
+def _read_violations(step: EccStep) -> list[dict] | None:
     data_dir = (step.data.steps or {}).get(StepEnum.DRC.value)
-    feature_path = step.feature.step
-    if data_dir is None or feature_path is None:
-        return False
+    if data_dir is None:
+        return None
 
-    violation_map_path = Path(data_dir) / "violation_map.json"
     try:
-        violations = json_read_strict(violation_map_path)
+        violations = json_read_strict(Path(data_dir) / "violation_map.json")
     except (OSError, JsonReadError):
-        return False
+        return None
     if not isinstance(violations, list):
-        return False
+        return None
 
-    distribution = {}
     for violation in violations:
         if not isinstance(violation, dict):
-            return False
+            return None
         violation_type = violation.get("type")
         shape = violation.get("shape")
         if (
@@ -34,8 +32,62 @@ def save_drc_feature(step: EccStep) -> bool:
             or not isinstance(shape[4], str)
             or not shape[4]
         ):
-            return False
+            return None
+    return violations
 
+
+def populate_drc_pack(step: EccStep, ecc_module) -> bool:
+    database = getattr(ecc_module, "eccdb_database", None)
+    if database is None:
+        return True
+    violations = _read_violations(step)
+    if violations is None:
+        return False
+
+    rect = import_module("ecc_tools_bin.ecc_py").eccdb.Rect
+    # The bundle uses the dense net table order, including slots for special nets.
+    net_indices = (
+        {
+            net["name"]: index
+            for index, net in enumerate(database.netlist.nets())
+            if not net["special"]
+        }
+        if any(violation.get("net") for violation in violations)
+        else {}
+    )
+    rows = [
+        {
+            "bounds": rect(*violation["shape"][:4]),
+            "type": violation["type"],
+            "layer": violation.get("layer", violation["shape"][4]),
+            "net_indices": [
+                net_indices[name] for name in violation.get("net", ()) if name in net_indices
+            ],
+            "required_size": violation.get("required_size", 0),
+            "is_routing": violation.get("is_routing", True),
+        }
+        for violation in violations
+    ]
+
+    packs = database.packs
+    packs.clear_drc_violations()
+    for row in rows:
+        packs.add_drc_violation(**row)
+    return True
+
+
+def save_drc_feature(step: EccStep) -> bool:
+    feature_path = step.feature.step
+    if feature_path is None:
+        return False
+    violations = _read_violations(step)
+    if violations is None:
+        return False
+
+    distribution = {}
+    for violation in violations:
+        violation_type = violation["type"]
+        shape = violation["shape"]
         layers = distribution.setdefault(violation_type, {"layers": {}})["layers"]
         layer = layers.setdefault(shape[4], {"number": 0})
         layer["number"] += 1

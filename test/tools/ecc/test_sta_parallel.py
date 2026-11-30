@@ -257,7 +257,11 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
     step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
     root = tmp_path / "temporary"
     root.mkdir()
-    module = SimpleNamespace(save_data=_write_v3_bundle)
+    def save_data(path, *, codec):
+        assert codec == "none"
+        _write_v3_bundle(path)
+
+    module = SimpleNamespace(save_data=save_data)
     proxy = sta._ParallelTiming(module, workspace, step, 2, 13, tmp_path / "temporary")
     originals: list[dict[str, Any]] = [
         dict(
@@ -482,7 +486,11 @@ def _write_v3_bundle(path, *, chunks=None, magic=b"ECCDB\x03\x00\x00"):
 
 
 def test_v3_snapshot_passes_bundle_to_workers(tmp_path, monkeypatch):
-    module = SimpleNamespace(save_data=_write_v3_bundle)
+    def save_data(path, *, codec):
+        assert codec == "none"
+        _write_v3_bundle(path)
+
+    module = SimpleNamespace(save_data=save_data)
     step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
     timing = sta._ParallelTiming(module, _workspace(tmp_path), step, 2, 1, tmp_path)
     snapshots = []

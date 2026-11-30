@@ -248,7 +248,7 @@ class _ParallelTiming:
         if len(self.jobs) != self.count:
             return
         snapshot = self.root / "design.edb"
-        self.module.save_data(snapshot)
+        self.module.save_data(snapshot, codec="none")
         _validate_sta_bundle(snapshot)
         tasks = []
         for index, original in enumerate(self.jobs):

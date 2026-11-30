@@ -16,7 +16,7 @@ from chipcompiler.data.handshake import ParasiticsSource, load_request, parasiti
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
-from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
+from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.harden import export_harden_views
@@ -521,6 +521,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
         if not ecc_module.run_cts(
             config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
             output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
+            step_json=step.feature.step,
         ):
             workspace.logger.error("CTS failed")
             sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
@@ -568,7 +569,10 @@ def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | Non
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
+        ecc_module.run_routing(
+            config=workspace.config.get(StepEnum.ROUTING.value, ""),
+            step_json=step.feature.step,
+        )
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
 
@@ -600,6 +604,9 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
         ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
         ecc_module.run_drc()
         ecc_module.destroy_drc()
+        if not populate_drc_pack(step, ecc_module):
+            workspace.logger.error("Failed to embed DRC violations in the snapshot")
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Success)
 

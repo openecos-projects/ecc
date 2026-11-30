@@ -500,6 +500,7 @@ def test_run_cts_merges_structured_timing_into_step_feature(tmp_path, monkeypatc
     assert ecc_runner.run_cts(workspace, step, module) is True
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
+    assert module.calls[2][1]["step_json"] == step.feature.step
     assert feature["cts"] == {
         "buffer_num": 3,
         "timing_quality": timing_quality,
