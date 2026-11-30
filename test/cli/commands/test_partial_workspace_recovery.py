@@ -201,7 +201,7 @@ def test_overwrite_snapshot_failure_restores_registered_workspace(
         "chipcompiler.engine.snapshot.store.create_engineering_snapshot", fail_snapshot
     )
     assert cli_main.run(["run", "--workspace", "old", "--overwrite", *args]) == 1
-    assert "error=workspace_failed" in capsys.readouterr().out
+    assert "error=flow_failed" in capsys.readouterr().out
     assert target.stat().st_ino == original_inode
     assert (fresh_project / "project.json").read_bytes() == original_manifest
     assert not list(fresh_project.glob("old.overwritten-*"))

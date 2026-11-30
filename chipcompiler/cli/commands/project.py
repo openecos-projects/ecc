@@ -48,10 +48,6 @@ def rtl_import_cmd(
     verilog: Annotated[list[str] | None, typer.Option("--verilog")] = None,
     project: ProjectOption = None,
     force: Annotated[bool, typer.Option("--force")] = False,
-    dry_run: Annotated[
-        bool,
-        typer.Option("--dry-run", help="Validate RTL targets without copying or editing ecc.toml"),
-    ] = False,
     plain: PlainOption = False,
 ) -> None:
     if not filelist and not verilog:
@@ -62,7 +58,6 @@ def rtl_import_cmd(
         filelist=filelist,
         verilog=tuple(verilog or ()),
         force=force,
-        dry_run=dry_run,
     )
     execute_command("project", command_input, project_handlers.import_rtl)
 
