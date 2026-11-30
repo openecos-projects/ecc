@@ -378,17 +378,26 @@ collect_area() {
 }
 
 collect_frequency() {
-  local sta_dir model
+  csv_row kind metric value unit status detail source present
+
+  local sta_dir
   sta_dir="$(step_directory sta)"
-  if [[ -n "${ECC_FREQUENCY_MODEL:-}" ]]; then
-    model="${ECC_FREQUENCY_MODEL}"
+  local metrics="${workspace}/${sta_dir}/analysis/qor_metrics.json"
+  local source
+  source="$(relative_path "${metrics}")"
+  local value present metric_count status detail
+  value="$(json_metric_value "${metrics}" sta_target_frequency_mhz)"
+  present="$(json_metric_present "${metrics}" sta_target_frequency_mhz)"
+  metric_count="$(jq -r --arg id sta_target_frequency_mhz \
+    '([.metrics[]? | select(.id == $id)] | length)' "${metrics}" 2>/dev/null || printf '0')"
+  if [[ "${present}" == true && "${metric_count}" == 1 && -n "${value}" ]]; then
+    status=pass
+    detail=""
   else
-    model="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/frequency_model.py"
+    status=unavailable
+    detail=native_target_unavailable
   fi
-  "${PYTHON:-python3}" "${model}" \
-    --input "${workspace}/home/frequency.json" \
-    --sta-metrics "${workspace}/${sta_dir}/analysis/qor_metrics.json" \
-    --output "${out_dir}/frequency.csv"
+  csv_row frequency target_frequency_mhz "$value" MHz "$status" "$detail" "$source" "$present"
 }
 
 contains_check() {
@@ -413,7 +422,6 @@ lec_status=pass
 harden_status=pass
 area_status=pass
 frequency_status=unavailable
-frequency_evidence_mode=
 sta_rows=0
 drc_rows=0
 lec_rows=0
@@ -450,11 +458,10 @@ for check in "${check_array[@]}"; do
       ;;
     frequency)
       frequency_selected=1
-      collect_frequency
+      collect_frequency > "${out_dir}/frequency.csv"
       frequency_rows=$(($(wc -l < "${out_dir}/frequency.csv") - 1))
-      frequency_status="$(awk -F, 'NR > 1 && $2 == "recommended_frequency_mhz" {print $5; exit}' "${out_dir}/frequency.csv")"
+      frequency_status="$(awk -F, 'NR > 1 && $2 == "target_frequency_mhz" {print $5; exit}' "${out_dir}/frequency.csv")"
       frequency_status="${frequency_status:-unavailable}"
-      frequency_evidence_mode="$(awk -F, 'NR > 1 && $2 == "evidence_mode" {print $3; exit}' "${out_dir}/frequency.csv")"
       ;;
   esac
 done
@@ -542,7 +549,6 @@ manifest="$(
     --arg harden_status "${harden_status}" \
     --arg area_status "${area_status}" \
     --arg frequency_status "${frequency_status}" \
-    --arg frequency_evidence_mode "${frequency_evidence_mode}" \
     --argjson sta_rows "${sta_rows}" \
     --argjson drc_rows "${drc_rows}" \
     --argjson lec_rows "${lec_rows}" \
@@ -573,7 +579,7 @@ manifest="$(
          + (if $lec_selected == "1" then {"lec": {"status": $lec_status, "rows": $lec_rows, "file": $lec_file}} else {} end)
          + (if $harden_selected == "1" then {"harden": {"status": $harden_status, "rows": $harden_rows, "file": $harden_file}} else {} end)
          + (if $area_selected == "1" then {"area": {"status": $area_status, "rows": $area_rows, "file": $area_file}} else {} end)
-         + (if $frequency_selected == "1" then {"frequency": {"status": $frequency_status, "rows": $frequency_rows, "file": $frequency_file, "evidence_mode": $frequency_evidence_mode}} else {} end)
+         + (if $frequency_selected == "1" then {"frequency": {"status": $frequency_status, "rows": $frequency_rows, "file": $frequency_file}} else {} end)
        ),
        files: (
          (if $sta_selected == "1" then {"sta": $sta_path} else {} end)

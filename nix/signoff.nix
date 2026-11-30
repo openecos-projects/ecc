@@ -5,13 +5,12 @@
 { pkgs, ... }:
 
 let
-  inherit (pkgs) lit jq writeShellApplication symlinkJoin coreutils findutils gawk gnused python3;
+  inherit (pkgs) lit jq writeShellApplication symlinkJoin coreutils findutils gawk gnused;
 
   filecheck = pkgs.llvmPackages_21.libllvm;
 
   exportCsvSh = ./scripts/export-signoff-csv.sh;
   signoffCsvExportSh = ./scripts/signoff_csv/export.sh;
-  frequencyModelPy = ./scripts/signoff_csv/frequency_model.py;
   signoffCsvFixtureSh = ./scripts/signoff-csv-fixture.sh;
   signoffLitSh = ./scripts/signoff-lit.sh;
 
@@ -43,12 +42,10 @@ let
       findutils
       gawk
       gnused
-      python3
     ];
     text = ''
       root="''${ECC_REPO_ROOT:-$PWD}"
       export ECC_REPO_ROOT="$root"
-      export ECC_FREQUENCY_MODEL="''${ECC_FREQUENCY_MODEL:-${frequencyModelPy}}"
       exec bash ${signoffCsvExportSh} "$@"
     '';
   };

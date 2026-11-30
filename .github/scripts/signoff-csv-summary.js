@@ -173,52 +173,17 @@ function buildStaSection(rows) {
 
 function buildFrequencySection(rows) {
   if (!rows.length) return [];
-  const byMetric = new Map(rows.map((row) => [row.metric, row]));
-  const evidence = rows.find((row) => row.evidence_mode === 'fixture') ? ' [FIXTURE]' : '';
-  const lines = [
-    `#### Recommended frequency${evidence}`,
+  const target = rows.find((row) => row.metric === 'target_frequency_mhz');
+  if (!target) return [];
+  const detail = target.detail ? sanitizeCell(target.detail) : '';
+  return [
+    '#### Target frequency',
     '',
     '| Metric | Value | Status | Detail |',
     '| --- | --- | --- | --- |',
+    `| Target | ${formatValue(target)} | ${sanitizeCell(target.status || 'unavailable')} | ${detail} |`,
+    '',
   ];
-  const selected = [
-    ['target_frequency_mhz', 'Target'],
-    ['pll_output_frequency_mhz', 'PLL output'],
-    ['achieved_fmax_mhz', 'Achieved Fmax'],
-    ['verified_frequency_mhz', 'Verified'],
-    ['guard_limit_mhz', 'Guardband limit'],
-    ['recommended_frequency_mhz', 'Recommended'],
-  ];
-  for (const [metric, label] of selected) {
-    const row = byMetric.get(metric);
-    if (!row) continue;
-    const details = [];
-    if (metric === 'pll_output_frequency_mhz' && row.value) {
-      const mode = byMetric.get('mode');
-      if (mode && mode.value === 'bypass') {
-        details.push('bypass');
-      } else {
-        const n = byMetric.get('n');
-        const select = byMetric.get('select');
-        const od = byMetric.get('od_code');
-        const vco = byMetric.get('vco_mhz');
-        if (n && n.value) details.push(`N=${n.value}`);
-        if (select && select.value) details.push(`s=${select.value}`);
-        if (od && od.value) details.push(`OD=${od.value}`);
-        if (vco && vco.value) details.push(`VCO=${vco.value} MHz`);
-      }
-    }
-    if (row.detail) details.push(row.detail);
-    if (metric !== 'pll_output_frequency_mhz' && row.run_id) {
-      details.push(`run ${row.run_id}`);
-    }
-    lines.push(
-      `| ${label} | ${formatValue(row)} | ${sanitizeCell(row.status || 'unavailable')} | ` +
-        `${sanitizeCell(details.join('; '))} |`
-    );
-  }
-  lines.push('');
-  return lines;
 }
 
 function loadReport(design) {

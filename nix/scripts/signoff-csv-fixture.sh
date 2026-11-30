@@ -133,28 +133,6 @@ write_json "$workspace/sta_ecc/feature/MAX_125/RCworst/qor_summary.json" <<'JSON
 }
 JSON
 
-write_json "$workspace/home/frequency.json" <<'JSON'
-{
-  "schema_version": 1,
-  "kind": "frequency_run_results",
-  "design": "gcd",
-  "base_id": "fixture-gcd-v1",
-  "evidence_mode": "fixture",
-  "params": {
-    "pll_refclk_mhz": "20",
-    "pll_bypass": false,
-    "frequency_min_mhz": "150",
-    "frequency_max_mhz": "200",
-    "guardband_frequency_ratio": "0.05"
-  },
-  "runs": [
-    {"candidate_mhz": "200", "phase": "verification", "run_id": "v200", "base_id": "fixture-gcd-v1", "status": "fail", "coverage_status": "pass"},
-    {"candidate_mhz": "195", "phase": "verification", "run_id": "v195", "base_id": "fixture-gcd-v1", "status": "fail", "coverage_status": "pass"},
-    {"candidate_mhz": "190", "phase": "verification", "run_id": "v190", "base_id": "fixture-gcd-v1", "status": "pass", "coverage_status": "pass"},
-    {"candidate_mhz": "180", "phase": "guardband", "run_id": "g180", "base_id": "fixture-gcd-v1", "status": "pass", "coverage_status": "pass"}
-  ]
-}
-JSON
 
 printf 'module gcd;\nendmodule\n' > "$workspace/golden.v"
 printf 'module gcd_gate;\nendmodule\n' > "$workspace/gate.v"
