@@ -501,3 +501,35 @@ def test_capture_timing_hooks_tolerate_invalid_environment(tmp_path, monkeypatch
     assert not (tmp_path / "subflows.jsonl").exists()
     assert "Cannot capture Replay subflow timing" in caplog.text
     assert "Cannot anchor native Replay timing" in caplog.text
+
+
+def test_earlier_patch_is_applied_after_native_input(tmp_path):
+    directory = tmp_path / "attempts/a"
+    capture = directory / "capture"
+    baseline = {"inst:a": instance(0), "inst:b": instance(30)}
+    atomic_json(
+        capture / "native-input.json",
+        dict(
+            sequence=0,
+            elapsed_ns=250,
+            phase="initial",
+            subflow="place",
+            state_domain="native_input",
+            objects=baseline,
+        ),
+    )
+    sample(capture, 1, {"inst:a": instance(20)}, scope="patch")
+    sample(capture, 4, {"inst:a": instance(20)}, scope="patch", final=True)
+    (capture / "4.json").rename(capture / "native-final.json")
+
+    publish(tmp_path, "a", "placement", "dreamplace", 400)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    frames = manifest["frames"]
+    assert [frame["elapsed_ns"] for frame in frames] == [250, 250, 400]
+    assert manifest["capabilities"]["max_sample_gap_ns"] == 150
+    initial, patch, final = (
+        json.loads((directory / frame["path"]).read_text()) for frame in frames
+    )
+    assert initial["upsert"] == baseline
+    assert patch["translate"] == {"inst:a": [20, 0]}
+    assert final["touched"] == ["inst:a"]
