@@ -914,7 +914,9 @@ class EngineFlow:
         # completion (the snapshot commit) and rolls the state back when that
         # commit fails: a sibling step of a parallel wave never publishes a
         # snapshot holding a state that is then rolled back.
-        with ledger_lock(ledger):
+        from chipcompiler.tools.replay_retention import cleanup_after_completion
+
+        with cleanup_after_completion(workspace_step, replay_attempt), ledger_lock(ledger):
             try:
                 try:
                     if resources is not None:

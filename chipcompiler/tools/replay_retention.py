@@ -4,8 +4,10 @@ import json
 import logging
 import re
 import shutil
+import uuid
+from contextlib import contextmanager
 
-from chipcompiler.tools.replay_storage import read_pointer, within
+from chipcompiler.tools.replay_storage import read_pointer, replay_root, within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 logger = logging.getLogger(__name__)
@@ -56,32 +58,82 @@ def prune_completed(root):
                 raise ValueError("Replay retirement directory is a symlink")
             garbage.mkdir(exist_ok=True)
             within(root, garbage)
-            retired.extend(
-                path
-                for path in garbage.iterdir()
-                if path.is_dir()
-                and not path.is_symlink()
-                and re.fullmatch(r"[0-9a-f]{32}", path.name)
-            )
             keep = {path for path in candidates if path.name == current.get("attempt_id")}
             if completed:
                 keep.add(completed[0][1])
             for path in keep:
                 capture = path / "capture"
                 if not capture.is_symlink() and capture.is_dir():
-                    retired.append(capture)
+                    capture.rename(garbage / uuid.uuid4().hex)
             for path in candidates - keep:
                 destination = garbage / path.name
                 if destination.is_symlink() or destination.exists():
                     continue
                 path.rename(destination)
-                retired.append(destination)
+            for path in garbage.iterdir():
+                if (
+                    not path.is_symlink()
+                    and path.is_dir()
+                    and re.fullmatch(r"[0-9a-f]{32}", path.name)
+                ):
+                    claimed = garbage / f".deleting-{uuid.uuid4().hex}"
+                    path.rename(claimed)
+                    retired.append(claimed)
+    except (OSError, ValueError):
+        logger.warning("Replay history cleanup deferred", exc_info=True)
+    finally:
         # Large deletions never hold the publication lock. Open viewers reject
         # a changed current pointer before seeking into an older recording.
         for path in retired:
             try:
                 shutil.rmtree(path)
-            except FileNotFoundError:
-                continue
+            except OSError:
+                logger.warning("Cannot remove retired Replay directory %s", path, exc_info=True)
+                try:
+                    with workspace_lock(root):
+                        path.rename(path.parent / uuid.uuid4().hex)
+                except OSError:
+                    logger.warning(
+                        "Cannot requeue retired Replay directory %s", path, exc_info=True
+                    )
+
+
+def discard_capture(root, attempt: str) -> None:
+    """Remove only staging owned by this attempt."""
+    try:
+        attempts = root / "attempts"
+        directory = attempts / attempt
+        capture = directory / "capture"
+        if any(path.is_symlink() for path in (root, attempts, directory, capture)):
+            return
+        if capture.is_dir():
+            shutil.rmtree(within(attempts, capture))
     except (OSError, ValueError):
-        logger.warning("Replay history cleanup deferred", exc_info=True)
+        logger.warning("Cannot remove raw Replay capture for %s", attempt, exc_info=True)
+
+
+def cleanup_replay(step, attempt: str | None) -> None:
+    if attempt is None:
+        return
+    root = replay_root(step)
+    if root is None or root.is_symlink():
+        return
+    try:
+        pointer = read_pointer(root)
+        if pointer.get("attempt_id") != attempt:
+            return
+        if pointer.get("status") == "unavailable":
+            discard_capture(root, attempt)
+        elif pointer.get("status") in {"complete", "diagnostic_only"}:
+            prune_completed(root)
+    except (OSError, ValueError):
+        logger.warning("Cannot clean up Replay for %s", step.name, exc_info=True)
+
+
+@contextmanager
+def cleanup_after_completion(step, attempt: str | None):
+    """Let callers release their completion lock before touching raw history."""
+    try:
+        yield
+    finally:
+        cleanup_replay(step, attempt)

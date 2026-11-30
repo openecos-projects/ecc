@@ -49,13 +49,13 @@ def finalize(
         if pointer.get("attempt_id") != attempt:
             return
         if pointer.get("status") != "sealed":
-            if state != "Success" and pointer.get("status") == "recording":
+            if pointer.get("status") == "recording":
                 update_pointer(
                     root,
                     {
                         "status": "unavailable",
                         "attempt_id": attempt,
-                        "reason": f"Flow step ended with {state}",
+                        "reason": f"Flow step ended with {state} before Replay was sealed",
                     },
                     expected=attempt,
                 )
@@ -100,9 +100,8 @@ def finalize(
         manifest["result_metrics"] = attach_comparisons(
             manifest.get("result_metrics", []), baseline
         )
-        from chipcompiler.tools.replay_integrity import fingerprint, inventory
+        from chipcompiler.tools.replay_integrity import fingerprint
 
-        manifest["files"] = inventory(directory)
         manifest["results_frozen"] = True
         manifest["status"] = "diagnostic_only" if diagnostic else "complete"
         # Only the short commit is locked. Artifact preparation happens outside it.
@@ -121,9 +120,6 @@ def finalize(
                 },
                 expected=attempt,
             )
-        from chipcompiler.tools.replay_retention import prune_completed
-
-        prune_completed(root)
     except Exception as error:
         logger.warning("Cannot finalize Replay for %s: %s", step.name, error)
         try:
