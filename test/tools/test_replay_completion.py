@@ -176,3 +176,23 @@ def test_completion_ignores_bad_metrics_and_sanitizes_checklist(tmp_path):
     }
     assert manifest["result_metrics"] == []
     assert all("qor_metrics.json:" in reason for reason in manifest["unavailable"])
+
+
+def test_worker_seals_inventory_before_parent_completes(tmp_path, monkeypatch):
+    from chipcompiler.tools import replay_integrity
+
+    workspace, step = setup(tmp_path)
+    attempt = prepare(workspace, step)
+    with capture_step(workspace, step, attempt_id=attempt) as outcome:
+        capture_subflow("run yosys", "Success")
+        outcome["ok"] = True
+    root = step.directory / "output/geometry/replay"
+    manifest = root / f"attempts/{attempt}/manifest.json"
+    files = json.loads(manifest.read_text())["files"]
+    assert files
+    inventory = Mock(side_effect=AssertionError("inventory must be sealed by the worker"))
+    monkeypatch.setattr(replay_integrity, "inventory", inventory)
+    finalize(workspace, step, attempt, "Success")
+    assert json.loads(manifest.read_text())["files"] == files
+    assert json.loads((root / "manifest.json").read_text())["status"] == "complete"
+    inventory.assert_not_called()

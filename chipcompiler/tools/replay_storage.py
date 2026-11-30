@@ -62,14 +62,24 @@ def replay_root(step) -> Path | None:
 
 def read_pointer(root: Path) -> dict:
     path = root / "manifest.json"
-    return read_json(path) if path.exists() else {}
+    try:
+        pointer = read_json(path)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(pointer, dict):
+        raise ValueError("Replay pointer must be a JSON object")
+    return pointer
 
 
-def update_pointer(root: Path, value: dict, *, expected: str | None = None) -> bool:
+def update_pointer(
+    root: Path, value: dict, *, expected: str | None = None, allow_missing: bool = False
+) -> bool:
     """Only the still-current attempt may complete or fail a recording."""
     with workspace_lock(root):
-        if expected is not None and read_pointer(root).get("attempt_id") != expected:
-            return False
+        if expected is not None:
+            current = read_pointer(root)
+            if current.get("attempt_id") != expected and not (allow_missing and not current):
+                return False
         atomic_json(root / "manifest.json", {"schema": "ecos.replay.v1", **value})
         return True
 

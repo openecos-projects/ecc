@@ -8,7 +8,6 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.tools.replay_storage import (
     atomic_json,
     read_json,
-    read_pointer,
     sanitize_floats,
     update_pointer,
 )
@@ -407,8 +406,13 @@ def publish(
         **(results or {}),
         "unavailable": list(dict.fromkeys(unavailable)),
     }
+    if defer_completion:
+        from chipcompiler.tools.replay_integrity import inventory
+
+        manifest["files"] = inventory(directory)
     atomic_json(directory / "manifest.json", manifest)
-    pointer = read_pointer(root)
+    # Raw samples are staging data; published checkpoints/diffs own the history.
+    shutil.rmtree(capture_dir)
     update_pointer(
         root,
         {
@@ -417,7 +421,6 @@ def publish(
             "attempt_id": attempt,
             "manifest": f"attempts/{attempt}/manifest.json",
         },
-        expected=attempt if pointer else None,
+        expected=attempt,
+        allow_missing=not defer_completion,
     )
-    # Raw samples are staging data; published checkpoints/diffs own the history.
-    shutil.rmtree(directory / "capture")

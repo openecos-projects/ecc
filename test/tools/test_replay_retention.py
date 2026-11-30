@@ -70,3 +70,34 @@ def test_symlinked_replay_root_is_never_pruned(tmp_path):
 
     assert len(list((external / "attempts").iterdir())) == 3
     assert not (external / ".retired").exists()
+
+
+def test_retired_cleanup_continues_after_a_busy_directory(tmp_path, monkeypatch):
+    import errno
+
+    from chipcompiler.tools import replay_retention
+
+    root = tmp_path / "replay"
+    atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "current"})
+    (root / "attempts").mkdir()
+    for i in range(2):
+        (root / ".retired" / f"{i:032x}").mkdir(parents=True)
+    deleted = []
+    rmtree = replay_retention.shutil.rmtree
+
+    def delete(path):
+        deleted.append(path.name)
+        assert path.name.startswith(".deleting-")
+        if len(deleted) == 1:
+            # A competing pruner must leave both claimed directories alone.
+            prune_completed(root)
+            raise OSError(errno.EBUSY, "busy")
+        rmtree(path)
+
+    monkeypatch.setattr(replay_retention.shutil, "rmtree", delete)
+    prune_completed(root)
+    assert len(deleted) == 2
+    assert len(list((root / ".retired").iterdir())) == 1
+    prune_completed(root)
+    assert len(deleted) == 3
+    assert not list((root / ".retired").iterdir())

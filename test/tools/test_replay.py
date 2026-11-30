@@ -590,3 +590,35 @@ def test_result_capture_excludes_escaping_artifacts_and_oversized_maps(tmp_path)
         attempt / result["maps"] / "density_map/layout.csv"
     ]
     assert len(result["unavailable"]) == 5
+
+
+def test_publish_cannot_replace_pointer_created_during_sealing(tmp_path, monkeypatch):
+    from chipcompiler.tools import replay_publish
+    from chipcompiler.tools.replay_storage import read_pointer, update_pointer
+
+    directory = tmp_path / "attempts/old"
+    sample(directory / "capture", 0, {"inst:a": instance(0)}, final=True)
+
+    def create_newer(*args, **kwargs):
+        update_pointer(tmp_path, {"attempt_id": "new", "status": "recording"})
+        return update_pointer(*args, **kwargs)
+
+    monkeypatch.setattr(replay_publish, "update_pointer", create_newer)
+    publish(tmp_path, "old", "placement", "dreamplace", 10)
+
+    assert read_pointer(tmp_path)["attempt_id"] == "new"
+    assert not (directory / "capture").exists()
+
+
+def test_failed_publication_releases_raw_capture_and_retains_reason(execution):
+    workspace, step = execution
+    workspace.parameters.data["replay"] = {"enabled": True}
+    with capture_step(workspace, step) as outcome:
+        capture = Path(os.environ["ECC_REPLAY_CAPTURE_DIR"])
+        sample(capture, 0, {"inst:a": instance(0)})
+        outcome["ok"] = True
+
+    pointer = json.loads((step.output.geometry / "replay/manifest.json").read_text())
+    assert pointer["status"] == "unavailable"
+    assert "did not provide a committed final" in pointer["reason"]
+    assert not capture.exists()

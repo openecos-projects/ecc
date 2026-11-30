@@ -320,6 +320,14 @@ def capture_step(workspace, step, *, attempt_id: str | None = None):
                             "Cannot publish Replay failure; recording remains incomplete",
                             exc_info=True,
                         )
+                    finally:
+                        from chipcompiler.tools.replay_retention import discard_capture
+
+                        discard_capture(root, attempt)
         finally:
+            if attempt_id is None:
+                from chipcompiler.tools.replay_retention import cleanup_replay
+
+                cleanup_replay(step, attempt)
             clear_capture_environment()
             os.environ.update(previous)
