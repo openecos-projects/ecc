@@ -74,6 +74,7 @@ MODE_FLAGS: Final = {
         "skip_legalize_if_legal_flag": 1,
         # Geometry-only legalization preserves the repaired hold timing.
         "detailed_place_flag": 0,
+        "detailed_place_with_padding_flag": 0,
         "enable_fillers": 0,
         "random_center_init_flag": 0,
         "auto_adjust_bins": 1,

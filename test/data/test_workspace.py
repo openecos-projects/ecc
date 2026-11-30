@@ -1026,7 +1026,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
     placement_edits = {
         "place.target_density": 0.42,
         "place.stop_overflow": 0.07,
-        "place.cell_padding_x": 444,
+        "place.cell_padding_sites": 3,
         "place.routability_opt_flag": 0,
     }
     for param, value in edits.items():

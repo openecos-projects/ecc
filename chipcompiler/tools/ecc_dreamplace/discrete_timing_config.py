@@ -15,7 +15,6 @@ def apply_discrete_timing_defaults(params, coefficients):
         random_center_init_flag=0,
         gp_noise_ratio=0.0,
         enable_fillers=0,
-        cell_padding_x=0,
         cell_padding_y=0,
         cell_padding_sites=0,
         single_side_cell_padding_flag=0,

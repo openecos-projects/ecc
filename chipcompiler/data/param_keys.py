@@ -64,7 +64,7 @@ AGENT_KNOB_MAP: dict[str, AgentKnob] = {
     "floorplan.die_height": AgentKnob("floorplan.die_builder.die_size.height_micron"),
     "place.target_density": AgentKnob("place.target_density"),
     "place.target_overflow": AgentKnob("place.stop_overflow"),
-    "place.cell_padding_x": AgentKnob("place.cell_padding_x"),
+    "place.cell_padding_sites": AgentKnob("place.cell_padding_sites"),
     "place.routability_opt": AgentKnob("place.routability_opt_flag", _boolean_to_int),
     "cts.max_fanout": AgentKnob("cts.max_fanout"),
     "route.bottom_layer": AgentKnob("route.bottom_layer"),

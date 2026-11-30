@@ -25,10 +25,9 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
         "automatically derive num_bins_x and num_bins_y from the number of physical nodes"
     ),
     "bndry_padding_x": "horizontal padding around the edges of the floorplan",
-    "cell_padding_x": "horizontal padding around macros for MFP macro overlap",
     "cell_padding_sites": (
-        "horizontal cell padding expressed in placement site widths; when positive overrides "
-        "cell_padding_x at database setup"
+        "horizontal cell padding expressed in placement site widths; automatically degrades "
+        "down to 0 if padded movable area exceeds utilization limit or legalization fails"
     ),
     "single_side_cell_padding_flag": (
         "whether horizontal cell padding adds 1x width on the right side only (1) instead of "
@@ -252,7 +251,6 @@ SCHEMAS = (
         "piecewise_gradient_mode", "native_piecewise", choices=("linear6_ste", "native_piecewise")
     ),
     _place("timing_rc_mode", "placement", choices=("placement", "gr", "spef")),
-    _place("cell_padding_sites", 0),
     _place("single_side_cell_padding_flag", 0),
     _place("detailed_place_command", ""),
     _place("detailed_place_engine", ""),

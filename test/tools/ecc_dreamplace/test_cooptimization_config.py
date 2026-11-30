@@ -32,7 +32,6 @@ def test_default_placement_recipe_preserves_tested_optimization_policy(dreamplac
         ).read_text()
     )
     fields = (
-        "cell_padding_x",
         "target_density",
         "stop_overflow",
         "timing_placement_carrier",
