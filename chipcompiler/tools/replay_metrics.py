@@ -1,9 +1,13 @@
 """Compare only explicit physical-input metrics under compatible measurement conditions."""
 
 import hashlib
-import json
+import logging
 import math
 from pathlib import Path
+
+from chipcompiler.tools.replay_storage import read_json, sanitize_floats
+
+logger = logging.getLogger(__name__)
 
 STRUCTURAL = {
     "clock_area",
@@ -24,9 +28,10 @@ STRUCTURAL = {
 
 def finite_metrics(records):
     return [
-        record
+        {key: sanitize_floats(value) for key, value in record.items()}
         for record in records
-        if not isinstance(record.get("value"), float) or math.isfinite(record["value"])
+        if isinstance(record, dict)
+        and (not isinstance(record.get("value"), float) or math.isfinite(record["value"]))
     ]
 
 
@@ -44,11 +49,16 @@ def capture_baseline(step) -> dict | None:
         return None
     with source.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    try:
+        records = finite_metrics(read_json(metrics, optional_floats=True).get("metrics", []))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        logger.warning("Cannot read Replay baseline metrics %s: %s", metrics, error)
+        return None
     return {
         "source_step": owner.name,
         "input_path": str(source),
         "input_sha256": digest,
-        "metrics": finite_metrics(json.loads(metrics.read_text()).get("metrics", [])),
+        "metrics": records,
     }
 
 

@@ -5,7 +5,13 @@ import shutil
 from pathlib import Path
 
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.tools.replay_storage import atomic_json, read_pointer, update_pointer
+from chipcompiler.tools.replay_storage import (
+    atomic_json,
+    read_json,
+    read_pointer,
+    sanitize_floats,
+    update_pointer,
+)
 
 REPORT_ONLY = {StepEnum.SYNTHESIS, StepEnum.LEC, SkippableStepEnum.POST_ROUTE_LEC}
 UNCHANGED_LAYOUT = {
@@ -49,10 +55,24 @@ def publish(
     capture_dir = directory / "capture"
     tiers = {"native-input.json": 0, "native-final.json": 2, "native-analysis-final.json": 2}
     loaded = []
+    unavailable = list((results or {}).get("unavailable", []))
     for path in capture_dir.glob("*.json"):
-        sample = json.loads(path.read_bytes())
-        if not isinstance(sample["objects"], dict):
-            raise ValueError("Replay sample objects must be an object")
+        try:
+            sample = read_json(path, optional_floats=True)
+            if (
+                not isinstance(sample["objects"], dict)
+                or type(sample["elapsed_ns"]) is not int
+                or type(sample["sequence"]) is not int
+                or any(
+                    not isinstance(sample[key], str) for key in ("phase", "subflow", "state_domain")
+                )
+            ):
+                raise ValueError("Invalid Replay sample")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if not path.name.startswith("kepler-"):
+                raise
+            unavailable.append(f"{path.name}: {error}")
+            continue
         sample["has_objects"] = bool(sample["objects"])
         if path.stat().st_size >= 1024 * 1024:
             sample["objects"] = None
@@ -77,7 +97,11 @@ def publish(
         samples.append(sample)
     timing_path = capture_dir / "subflows.jsonl"
     events = (
-        [json.loads(line) for line in timing_path.read_text().splitlines() if line.strip()]
+        [
+            json.loads(line)
+            for line in timing_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
         if timing_path.exists()
         else []
     )
@@ -136,7 +160,7 @@ def publish(
         elapsed_ns = sample["elapsed_ns"]
         incoming = sample.pop("objects")
         if incoming is None:
-            incoming = json.loads(sample["source_path"].read_bytes())["objects"]
+            incoming = read_json(sample["source_path"], optional_floats=True)["objects"]
         incoming = identities.convert(incoming)
         # Placement only replaces instances. Preserve floorplan objects captured by iFP.
         scope = sample.get("scope")
@@ -298,9 +322,9 @@ def publish(
                 "path": relative,
                 "encoding": encoding,
                 "checkpoint": checkpoint,
-                "iteration": sample.get("iteration"),
-                "logical": sample.get("logical"),
-                "metrics": sample.get("metrics", {}),
+                "iteration": sanitize_floats(sample.get("iteration")),
+                "logical": sanitize_floats(sample.get("logical")),
+                "metrics": sanitize_floats(sample.get("metrics", {})),
             }
         )
         objects = current
@@ -378,6 +402,7 @@ def publish(
         else "physical_bounds",
         "started_at_unix_ns": started_unix_ns,
         **(results or {}),
+        "unavailable": list(dict.fromkeys(unavailable)),
     }
     atomic_json(directory / "manifest.json", manifest)
     pointer = read_pointer(root)

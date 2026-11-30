@@ -1,10 +1,36 @@
 """Attempt identity and atomic publication shared by Replay producers and the flow."""
 
 import json
+import math
 import tempfile
 from pathlib import Path
 
 from chipcompiler.utility.workspace_lock import workspace_lock
+
+
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Non-finite JSON number: {value}")
+    return number
+
+
+def read_json(path: Path, *, optional_floats: bool = False):
+    """Read strict JSON unless the caller validates values and sanitizes optional fields."""
+    with path.open(encoding="utf-8") as stream:
+        if optional_floats:
+            return json.load(stream)
+        return json.load(stream, parse_float=_finite_float, parse_constant=_finite_float)
+
+
+def sanitize_floats(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: sanitize_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [sanitize_floats(item) for item in value]
+    return value
 
 
 def atomic_json(path: Path, value: object) -> None:
@@ -36,7 +62,7 @@ def replay_root(step) -> Path | None:
 
 def read_pointer(root: Path) -> dict:
     path = root / "manifest.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return read_json(path) if path.exists() else {}
 
 
 def update_pointer(root: Path, value: dict, *, expected: str | None = None) -> bool:

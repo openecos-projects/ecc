@@ -156,3 +156,23 @@ def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_
     assert manifest["geometry_detail"] == "physical_bounds"
     first = (root / pointer["manifest"]).parent / manifest["frames"][0]["path"]
     assert json.loads(first.read_text())["upsert"] == scene
+
+
+def test_completion_ignores_bad_metrics_and_sanitizes_checklist(tmp_path):
+    workspace, step = setup(tmp_path)
+    step.analysis = SimpleNamespace(qor_metrics=tmp_path / "qor_metrics.json")
+    with capture_step(workspace, step) as outcome:
+        step.analysis.qor_metrics.write_text("{", encoding="utf-8")
+        step.checklist.path.write_text(
+            '{"checklist":[{"value":NaN,"detail":{"overflow":1e999}}]}', encoding="utf-8"
+        )
+        outcome["ok"] = True
+
+    root = step.directory / "output/geometry/replay"
+    pointer = json.loads((root / "manifest.json").read_text())
+    manifest = json.loads((root / pointer["manifest"]).read_text())
+    assert manifest["result_checklist"] == {
+        "checklist": [{"value": None, "detail": {"overflow": None}}]
+    }
+    assert manifest["result_metrics"] == []
+    assert all("qor_metrics.json:" in reason for reason in manifest["unavailable"])

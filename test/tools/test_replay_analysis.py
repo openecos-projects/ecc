@@ -175,3 +175,34 @@ def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
     assert (
         collect_analysis(step, attempt, report.stat().st_mtime_ns + 1)["analysis_view_count"] == 0
     )
+
+
+def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
+    from types import SimpleNamespace
+
+    from chipcompiler.tools.replay_analysis import collect_analysis
+
+    step = SimpleNamespace(name="sta", directory=tmp_path / "sta")
+    report = step.directory / "feature/corner/timing_paths.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(
+        '{"paths":[{"slack_ns":-1.0,"arrival_ns":NaN,"required_ns":Infinity,'
+        '"stages":[{"incremental_delay_ns":1e999}]}]}',
+        encoding="utf-8",
+    )
+    invalid = report.parent.parent / report.name
+    invalid.write_text('{"paths":[{"slack_ns":Infinity}]}', encoding="utf-8")
+    destination = tmp_path / "attempt"
+
+    result = collect_analysis(step, destination, 0)
+    index = json.loads((destination / result["analysis"]).read_text())
+    (view,) = index["views"]
+    (item,) = view["items"]
+    assert item["value"] == -1.0
+    assert item["details"] == {
+        "slack_ns": -1.0,
+        "arrival_ns": None,
+        "required_ns": None,
+        "stages": [{"incremental_delay_ns": None}],
+    }
+    assert index["unavailable"] == ["feature/timing_paths.json: Non-finite analysis value"]

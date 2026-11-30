@@ -1,11 +1,16 @@
 """Seal tool recordings and publish results only after the parent flow has finalized."""
 
-import json
 import logging
 import uuid
 
 from chipcompiler.data.types import inserted_step_kind
-from chipcompiler.tools.replay_storage import atomic_json, read_pointer, replay_root, update_pointer
+from chipcompiler.tools.replay_storage import (
+    atomic_json,
+    read_json,
+    read_pointer,
+    replay_root,
+    update_pointer,
+)
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 logger = logging.getLogger(__name__)
@@ -56,7 +61,7 @@ def finalize(
                 )
             return
         directory = root / "attempts" / attempt
-        manifest = json.loads((directory / "manifest.json").read_text())
+        manifest = read_json(directory / "manifest.json")
         if manifest.get("attempt_id") != attempt or manifest.get("status") != "sealed":
             raise ValueError("Replay sealed attempt identity mismatch")
         diagnostic = manifest.get("diagnostic_only") is True and state == "Incomplete"
@@ -78,7 +83,9 @@ def finalize(
         manifest["result_checklist"] = completion_checklist(
             workspace, step, freshness_ns, freshly_written=checklist_current
         )
-        metrics = current_metrics(step, freshness_ns)
+        metrics = current_metrics(
+            step, freshness_ns, unavailable=manifest.setdefault("unavailable", [])
+        )
         if metrics:
             merged = {m["id"]: m for m in manifest.get("result_metrics", [])}
             merged.update((m["id"], m) for m in metrics)
@@ -86,7 +93,7 @@ def finalize(
         from chipcompiler.tools.replay_metrics import attach_comparisons
 
         baseline_path = directory / "baseline.json"
-        baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else None
+        baseline = read_json(baseline_path) if baseline_path.exists() else None
         manifest["result_metrics"] = attach_comparisons(
             manifest.get("result_metrics", []), baseline
         )
