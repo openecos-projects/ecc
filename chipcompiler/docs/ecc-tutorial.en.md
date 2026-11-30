@@ -42,19 +42,19 @@ Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb) with the o
 > This tutorial targets v0.1.0-alpha.12. Earlier releases do not provide every command used here (`ecc doctor`, `ecc doc`, the `signoff`/`report` groups, and all `run` workspace/range selectors). Check with `ecc --version`; for source-tree development, follow [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli).
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 Install Yosys (OSS CAD Suite with the slang frontend built in) and the ICS55 PDK as well (recommended; the flow in this tutorial works out of the box):
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
