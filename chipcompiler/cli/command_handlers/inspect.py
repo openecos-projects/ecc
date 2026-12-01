@@ -10,7 +10,7 @@ from chipcompiler.cli.core.output import (
     flow_step_status,
 )
 from chipcompiler.cli.core.records import error_record
-from chipcompiler.cli.core.types import CommandContext, CommandResult
+from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 
 
 def _config_error_result(ctx: CommandContext, reason: str) -> CommandResult:
@@ -56,6 +56,7 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
         get_run_status,
         read_flow_json,
     )
+    from chipcompiler.cli.inspection.failure import failure_fields
 
     flow_data = read_flow_json(run_dir)
     display_run = ctx.run_id or os.path.basename(run_dir)
@@ -122,6 +123,7 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
                 checklist_blocked=bool(projection.get("blocked")),
                 checklist_failed_items=projection.get("failed_items", []),
             )
+        record.update(failure_fields(step, json_output=ctx.output_mode is OutputMode.JSON))
         records.append(record)
 
     return CommandResult.ok(records)

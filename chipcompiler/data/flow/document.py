@@ -1,9 +1,12 @@
 """Types for the persisted ``home/flow.json`` ledger document."""
 
 from pathlib import Path
-from typing import Final, Literal, NotRequired, Required, TypedDict, cast
+from typing import TYPE_CHECKING, Final, Literal, NotRequired, Required, TypedDict, cast
 
 from chipcompiler.data.types import StateEnum, flow_step_kind
+
+if TYPE_CHECKING:
+    from chipcompiler.data.step.failure import StepFailure
 
 _STEP_STATES: Final = frozenset(state.value for state in StateEnum)
 
@@ -39,6 +42,7 @@ FlowStepEntry = TypedDict(
         "checklist": NotRequired[list[dict]],
         "checklist_status": NotRequired[ChecklistStatus],
         "resource_observation": NotRequired[dict],
+        "failure": NotRequired["StepFailure"],
     },
 )
 

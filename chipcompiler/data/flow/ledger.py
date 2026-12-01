@@ -15,7 +15,7 @@ import logging
 import threading
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from chipcompiler.data.flow.build import FLOW_JSON_SCHEMA_VERSION
 from chipcompiler.data.flow.document import (
@@ -25,6 +25,9 @@ from chipcompiler.data.flow.document import (
 )
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
 from chipcompiler.data.types import StateEnum
+
+if TYPE_CHECKING:
+    from chipcompiler.data.step.failure import StepFailure
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +147,7 @@ def reset_step_record(record: FlowStepEntry) -> None:
     record["peak memory (mb)"] = 0
     record.pop("resource_observation", None)
     record.pop("checklist_waiver", None)
+    record.pop("failure", None)
 
 
 def _reset_stale_steps(
@@ -205,10 +209,13 @@ def set_flow_state(
     peak_memory: float | None = None,
     *,
     clear_runtime_operation: bool = False,
+    failure: "StepFailure | None" = None,
     persist=None,
 ) -> bool:
     """Move one ledger step to *state*, rolling memory back if the save fails.
 
+    The step keeps *failure* as the record of why it did not finish; any
+    earlier failure record is dropped, so only the last attempt's remains.
     ``persist`` overrides the writer (the engine passes its own ``save`` so
     callers can substitute persistence); it defaults to :func:`save_ledger`.
     """
@@ -230,6 +237,10 @@ def set_flow_state(
                 step["runtime"] = runtime
             if peak_memory is not None:
                 step["peak memory (mb)"] = peak_memory
+            if failure is not None:
+                step["failure"] = failure
+            else:
+                step.pop("failure", None)
             if clear_runtime_operation:
                 info = step.get("info", {})
                 info.pop("runtime_operation", None)

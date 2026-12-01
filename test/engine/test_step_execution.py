@@ -103,7 +103,7 @@ def test_engine_flow_worker_failure_marks_incomplete_not_success(
     monkeypatch,
     tmp_path,
 ):
-    """A worker-side failure reaches a terminal Incomplete ledger state."""
+    """A worker-side failure reaches a terminal Incomplete ledger state with its reason."""
     workspace: Any = Workspace(directory=tmp_path)
     flow_path = tmp_path / "home" / "flow.json"
     flow_path.parent.mkdir(parents=True)
@@ -148,6 +148,10 @@ def test_engine_flow_worker_failure_marks_incomplete_not_success(
     assert step_feature_path is not None
     step_feature_path.parent.mkdir(parents=True, exist_ok=True)
     step_feature_path.write_text("{}", encoding="utf-8")
+    log = tmp_path / "log" / "routing.log"
+    log.parent.mkdir()
+    log.write_text("routing nets\n[ERROR DRT-0073] No access point for u1/A.\n", encoding="utf-8")
+    workspace_step.log.file = log
     engine_flow: Any = EngineFlow(workspace)
     engine_flow.workspace_steps = [workspace_step]
     engine_flow.engine_db = SimpleNamespace(engine=None)
@@ -176,3 +180,12 @@ def test_engine_flow_worker_failure_marks_incomplete_not_success(
     assert result == StateEnum.Imcomplete
     persisted = json.loads(flow_path.read_text(encoding="utf-8"))
     assert persisted["steps"][0]["state"] == StateEnum.Imcomplete.value
+    assert persisted["steps"][0]["failure"] == {
+        "kind": "tool_error",
+        "summary": "[ERROR DRT-0073] No access point for u1/A.",
+        "message": "layout render exploded",
+        "log": "log/routing.log",
+        "evidence": [
+            {"line": 2, "level": "error", "text": "[ERROR DRT-0073] No access point for u1/A."}
+        ],
+    }

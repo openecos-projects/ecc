@@ -8,6 +8,14 @@ from chipcompiler.cli import main as cli_main
 from chipcompiler.engine import StepRunResult
 from test.flow_fixture import step_fields
 
+PLACEMENT_CRASH = {
+    "kind": "tool_crash",
+    "summary": "Segmentation fault (core dumped)",
+    "message": "placement(dreamplace) worker exited with code -11.",
+    "log": "06_placement_dreamplace/log/placement.log",
+    "evidence": [{"line": 812, "level": "crash", "text": "Segmentation fault (core dumped)"}],
+}
+
 
 class TestRun:
     def test_run_calls_create_workspace(self, tmp_path, create_cli_project, flow_mocks):
@@ -325,8 +333,9 @@ class TestWorkspaceRun:
             for name, tool in chain
         ]
         steps[-1]["state"] = "Unstart"  # something left to resume
+        flow_data = {"schema_version": 3, "steps": steps}
         with open(os.path.join(home, "flow.json"), "w") as f:
-            json.dump({"schema_version": 3, "steps": steps}, f)
+            json.dump(flow_data, f)
         assert save_workspace_config(
             run_dir,
             {
@@ -354,6 +363,7 @@ class TestWorkspaceRun:
             event_sinks=[],
             max_parallel_steps=[],
             result=StepRunResult(ok=True, executed=("placement",)),
+            flow_data=flow_data,
         )
 
         class Flow:
@@ -404,7 +414,7 @@ class TestWorkspaceRun:
 
         def fake_load_workspace(path):
             seen.load_path = path
-            return SimpleNamespace(name="workspace")
+            return SimpleNamespace(name="workspace", flow=SimpleNamespace(data=seen.flow_data))
 
         monkeypatch.setattr("chipcompiler.data.load_workspace", fake_load_workspace)
         monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
@@ -584,6 +594,10 @@ class TestWorkspaceRun:
         self, workspace_mocks, capsys, plain_records
     ):
         workspace_mocks.result = StepRunResult(ok=False, executed=(), failed="placement")
+        placement = next(
+            step for step in workspace_mocks.flow_data["steps"] if step["name"] == "placement"
+        )
+        placement["failure"] = PLACEMENT_CRASH
 
         rc = cli_main.run(
             [
@@ -607,8 +621,40 @@ class TestWorkspaceRun:
             "executed_steps": "[]",
             "no_op": "false",
             "failed_step": "placement",
-            "resume_cmd": "ecc run --workspace workspace --resume",
+            "failure_kind": "tool_crash",
+            "reason": "Segmentation fault (core dumped)",
+            "reason_log": "06_placement_dreamplace/log/placement.log:812",
+            "log_cmd": (
+                f"ecc log placement --project {workspace_mocks.project} --workspace workspace"
+            ),
+            "resume_cmd": (
+                f"ecc run --project {workspace_mocks.project} --workspace workspace --resume"
+            ),
         }
+
+    def test_failed_run_json_carries_the_failure_record(self, workspace_mocks, capsys):
+        workspace_mocks.result = StepRunResult(ok=False, executed=(), failed="placement")
+        placement = next(
+            step for step in workspace_mocks.flow_data["steps"] if step["name"] == "placement"
+        )
+        placement["failure"] = PLACEMENT_CRASH
+
+        rc = cli_main.run(
+            [
+                "run",
+                "--project",
+                workspace_mocks.project,
+                "--workspace",
+                "workspace",
+                "--only",
+                "placement",
+                "--json",
+            ]
+        )
+
+        record = json.loads(capsys.readouterr().out)[0]
+        assert rc == 1
+        assert (record["failure_kind"], record["failure"]) == ("tool_crash", PLACEMENT_CRASH)
 
     def test_invalid_workspace(self, tmp_path, capsys, plain_records):
         rc = cli_main.run(["run", "--workspace", str(tmp_path / "missing"), "--plain"])
