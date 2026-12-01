@@ -538,6 +538,7 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         # against what the ledger actually holds.
         import copy
 
+        from chipcompiler.data.flow.topology import stamp_flow_topology
         from chipcompiler.data.step import next_step_index
         from chipcompiler.data.workspace import _flow_step_template
 
@@ -549,6 +550,7 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
                 continue
             steps.append(_flow_step_template(name, tool, "Unstart", index=next_step_index(steps)))
             appended.append(name)
+        stamp_flow_topology(flow_data)
         if not json_write(workspace_dir / "home" / "flow.json", flow_data):
             return ReconcileResult(
                 outcome="mismatch",
