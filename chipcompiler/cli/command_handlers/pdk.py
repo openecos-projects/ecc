@@ -55,6 +55,24 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     return "", "unbound"
 
 
+def _contents_problem(cfg, root: str) -> str | None:
+    """Name on one line what the PDK at *root* lacks for the project; None when ready.
+
+    Beyond the files every flow needs, the steps of the project's flow target
+    decide what else the PDK must provide, as they do for `ecc run`.
+    """
+    from chipcompiler.cli.project import run_preflight
+    from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
+
+    if cfg is None:
+        problem = _validate_pdk_contents("", root)
+    else:
+        problem = _validate_pdk_contents(
+            cfg.pdk_name, root, resolve_pdk_overrides(cfg)
+        ) or run_preflight.pdk_problem_for_project(cfg)
+    return problem.replace("\n", " ") if problem else None
+
+
 def set_root(command_input, ctx: CommandContext) -> CommandResult:
     from chipcompiler.cli.project.config import find_config_path
 
@@ -104,15 +122,13 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
 
     cfg = load_project_config(config_path)
     if cfg is not None:
-        from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
-
-        problem = _validate_pdk_contents(cfg.pdk_name, path, resolve_pdk_overrides(cfg))
+        problem = _contents_problem(cfg, path)
         if problem:
             records.append(
                 {
                     "pdk": "contents",
                     "status": "incomplete",
-                    "reason": problem.replace("\n", " "),
+                    "reason": problem,
                     "hint": (
                         "populate the PDK root (e.g. `make unzip`), or override the missing "
                         "path(s) under [pdk.overrides] in ecc.toml"
@@ -165,16 +181,12 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
         }
     ]
     if os.path.isdir(root):
-        from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
-
-        problem = _validate_pdk_contents(
-            pdk_name, root, resolve_pdk_overrides(cfg) if cfg else None
-        )
+        problem = _contents_problem(cfg, root)
         records.append(
             {
                 "pdk": "contents",
                 "status": "pass" if problem is None else "incomplete",
-                "reason": problem.replace("\n", " ") if problem else None,
+                "reason": problem,
             }
         )
     else:

@@ -12,19 +12,19 @@
 安装 `ecc` CLI（Linux x86_64，glibc 2.34+）：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 同时安装 Yosys（OSS CAD Suite，含 slang 前端）与 ICS55 PDK：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
@@ -375,7 +375,7 @@ max_parallel_steps = 4
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
+校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
 
 ```console
 $ ecc check        # PDK 未就绪时
@@ -1512,7 +1512,8 @@ ecc pdk unset                            # 清空 root，回落环境变量 / �
 ecc pdk set-root /bad/path               # → [error] invalid_pdk_path（目录不存在）
 ```
 
-`pdk verify` 只读重跑解析 PDK 的内容校验（即 `pdk show` 报告的同一探测），但会强制
+`pdk verify` 只读重跑解析 PDK 的内容校验（即 `pdk show`、`pdk set-root`、`ecc doctor`、`ecc check`
+报告的同一探测；在项目内还会像 `ecc run` 一样检查项目流程目标所需的资源），但会强制
 结果：内容校验未通过时退出码为 1（解析 root 不可用时报 `pdk_contents_unavailable`）
 ——打包 smoke 测试用的就是这一形式。`show` 与 `verify` 都支持 `--json`。
 
