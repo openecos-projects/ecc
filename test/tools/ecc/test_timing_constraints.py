@@ -326,29 +326,26 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     else:
         monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)
-    native_module.ecc = Mock()
-    native_module.ecc.replay_geometry.return_value = "{}"
-    manifest = step.output.geometry_manifest
-    assert manifest is not None
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text("previous attempt")
+    native_module.replay_geometry.return_value = "{}"
+    assert step.output.db is not None
+    database = Path(step.output.db)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_text("previous attempt")
 
-    def write_geometry(**kwargs):
+    def write_database(path, **_kwargs):
         if snapshot == "exception":
             raise RuntimeError("test snapshot error")
         if snapshot == "saved":
-            manifest.write_text("new snapshot")
+            path.write_bytes(b"EDB")
         return snapshot != "failed"
 
     warning = Mock()
     monkeypatch.setattr(workspace.logger, "warning", warning)
-    native_module.geometry_snapshot_save.side_effect = write_geometry
+    native_module.save_data.side_effect = write_database
     assert runner.run_harden(workspace, step)
     analyze.assert_called_once()
-    native_module.geometry_snapshot_save.assert_called_once_with(
-        output_dir=step.output.geometry, thumbnail_path=step.output.image
-    )
-    assert manifest.is_file() == (snapshot == "saved")
+    native_module.save_data.assert_called_once()
+    assert database.is_file() == (snapshot == "saved")
     assert warning.called == (snapshot != "saved")
     native_module.write_abstract_lef.assert_called_once()
     native_module.gds_save.assert_called_once()
@@ -358,7 +355,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         frame = json.loads(final_sample.read_text())
         assert frame["subflow"] == "run harden"
         if snapshot == "saved":
-            native_module.ecc.replay_geometry.assert_not_called()
+            native_module.replay_geometry.assert_not_called()
             assert frame["scope"] == "shared_geometry"
         else:
             baseline = json.loads((capture / "native-input.json").read_text(encoding="utf-8"))

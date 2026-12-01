@@ -53,7 +53,12 @@ def interrupted_delete(tmp_path, minimal_ics55_pdk_factory):
     }
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     workspace = project / "baseline"
-    create_workspace_from_spec(workspace, payload["workspaceSpec"], bindings, "create-1")
+    created = create_workspace_from_spec(workspace, payload["workspaceSpec"], bindings, "create-1")
+    # Recovery runs after the process that created the workspace has exited.
+    # An open log would keep a deleted NFS directory alive in this process.
+    for handler in created.logger.logger.handlers[:]:
+        created.logger.logger.removeHandler(handler)
+        handler.close()
     _register_workspace(project, "baseline")
     manifest = load_project_manifest(project)
     snapshot = read_engineering_snapshot_from_directory(workspace)

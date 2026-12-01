@@ -14,6 +14,7 @@ from chipcompiler.tools.ecc.emir_artifacts import (
 )
 from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
+from chipcompiler.tools.geometry_display import display_manifest
 from chipcompiler.utility import json_read
 
 
@@ -23,7 +24,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
     from chipcompiler.tools.ecc import runner
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
+    manifest = display_manifest(step)
+    discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], manifest)
     config = json_read(workspace.config[StepEnum.EMIR.value])
     if config.get("allow_unmapped_pg_pins", False):
         workspace.logger.warning(
@@ -65,6 +67,9 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
             workspace.logger.error("Failed to initialize EMIR")
             sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
             return False
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         if not ecc_module.run_emir():
             workspace.logger.error("EMIR analysis failed")
             sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
@@ -84,8 +89,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
         return False
     report_dir = step.report.dir
     try:
-        if step.output.geometry_manifest is not None:
-            publish_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
+        if manifest is not None and manifest.is_file():
+            publish_ir_snapshot(step.data.steps[StepEnum.EMIR.value], manifest)
     except (OSError, ValueError, KeyError) as error:
         workspace.logger.warning("Failed to publish IR spatial data: %s", error)
     if report_dir is None:

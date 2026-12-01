@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc.eccdb_module import EccModule
+from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
@@ -83,7 +84,9 @@ def export_harden_views(
         ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
     with export_phase("gds", str(step.output.gds or "")):
         ecc_module.gds_save(
-            output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
+            output_path=step.output.gds or "",
+            layer_map_path=workspace.pdk.mapping_file,
+            lib_gds_paths=pdk_gds_files(workspace.pdk),
         )
     assert typical_model is not None
     shutil.copyfile(typical_model, default_lib)

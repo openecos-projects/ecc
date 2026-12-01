@@ -100,15 +100,15 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
     )
     step = build_step(workspace, StepEnum.ROUTING.value, None, None)
     build_step_space(step)
-    native_snapshot.ecc = Mock()
-    native_snapshot.ecc.replay_geometry.return_value = json.dumps(
+    native_snapshot.replay_geometry.return_value = json.dumps(
         {"inst:u": {"kind": "instance", "bbox": [0, 0, 1, 1]}}
     )
     with capture_step(workspace, step) as outcome:
         outcome["ok"] = runner.save_data(workspace, step, native_snapshot)
     assert outcome["ok"]
-    assert native_snapshot.geometry_snapshot_save.called is snapshot
-    assert native_snapshot.ecc.replay_geometry.called is record
+    native_snapshot.save_data.assert_called_once()
+    assert native_snapshot.render_thumbnail_png.called is snapshot
+    assert native_snapshot.replay_geometry.called is record
     assert step.output.dir is not None
     root = step.output.dir / "geometry/replay"
     assert root.exists() is record
@@ -117,4 +117,4 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         assert pointer["status"] == "complete"
         manifest = json.loads((root / pointer["manifest"]).read_text())
         assert manifest["frames"]
-        assert ("shared_geometry" in manifest) is snapshot
+        assert manifest["shared_geometry"]["manifest"] == "design.edb"

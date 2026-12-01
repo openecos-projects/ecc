@@ -6,13 +6,14 @@ a physical flow input; it provides a saved view of the design that was checked.
 
 from chipcompiler.data import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.builder import build_step
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.runner import create_db_engine
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.utility.path import require_path
 
 
 def save_checked_layout(
-    workspace: Workspace, step: WorkspaceStep, module: ECCToolsModule | None = None
+    workspace: Workspace, step: WorkspaceStep, module: EccDbModule | None = None
 ) -> bool:
     if not step.input.def_:
         return False
@@ -24,8 +25,6 @@ def save_checked_layout(
         tool=step.tool,
         step_directory=step.directory,
     )
-    if view.output.geometry is None:
-        return False
     owned = module is None
     try:
         if module is None:
@@ -33,13 +32,8 @@ def save_checked_layout(
         if module is None:
             raise ValueError("Cannot load the checked physical input")
         module.def_save(def_path=require_path(view.output.def_, "checked DEF"))
-        if not module.geometry_snapshot_save(
-            output_dir=require_path(view.output.geometry, "checked geometry"),
-            thumbnail_path=view.output.image,
-        ):
-            raise ValueError("Geometry export failed")
-        if not require_path(view.output.geometry_manifest, "checked geometry manifest").is_file():
-            raise ValueError("Geometry manifest is missing")
+        if not save_eccdb_snapshot(workspace, view, module):
+            raise ValueError("EccDB snapshot was not published")
         return True
     except Exception as error:
         workspace.logger.warning("Post-route LEC layout unavailable: %s", error)

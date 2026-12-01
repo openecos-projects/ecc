@@ -5,6 +5,8 @@ import json
 import shutil
 from pathlib import Path
 
+from chipcompiler.tools.geometry_display import display_manifest
+
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
 
@@ -49,8 +51,8 @@ def publish_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> 
 
 def refresh_ir_snapshot(step) -> None:
     """Rebind legacy IR when another reporter updated the shared geometry manifest."""
-    manifest = step.output.geometry_manifest
-    if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
+    manifest = display_manifest(step)
+    if manifest is not None:
         publish_ir_snapshot(step.data.steps["emir"], manifest)
 
 

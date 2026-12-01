@@ -196,10 +196,10 @@ def test_begin_uses_filesystem_clock_and_invalidates_drc_binding(tmp_path, monke
 
     def touch_with_server_clock(path, *args, **kwargs):
         original(path, *args, **kwargs)
-        os.utime(path, ns=(123456, 123456))
+        os.utime(path, (123456, 123456))
 
     monkeypatch.setattr(Path, "touch", touch_with_server_clock)
-    assert begin(step) == 123456
+    assert begin(step) == 123_456_000_000_000
     assert "drc=" not in manifest.read_text()
     assert list((tmp_path / "data").iterdir()) == []
 
@@ -341,3 +341,60 @@ def test_invalidate_holds_display_lock_and_cleans_up_failed_replace(tmp_path, mo
     assert manifest.read_text(encoding="utf-8") == content
     assert list(manifest.parent.iterdir()) == [manifest]
     assert not held
+
+
+@pytest.mark.parametrize("summary_source", ["feature", "binary"])
+def test_eccdb_sidecar_binds_current_assets_to_the_binary(tmp_path, monkeypatch, summary_source):
+    from unittest.mock import Mock
+
+    from chipcompiler.replay.results import collect_results
+    from chipcompiler.tools.ecc import eccdb_module
+    from chipcompiler.tools.geometry_display import display_manifest
+
+    database = tmp_path / "output/design.edb"
+    database.parent.mkdir()
+    step = EccStep(name="power_analysis", directory=tmp_path, output=EccOutput(db=database))
+    feature = tmp_path / "feature/power_analysis.db.json"
+    step.feature.db = feature
+    feature.parent.mkdir()
+    opener = Mock()
+    monkeypatch.setattr(eccdb_module, "database_type", lambda: SimpleNamespace(open_binary=opener))
+    summary = {"Design Layout": {"design_dbu": 1000}}
+    if summary_source == "feature":
+        feature.write_text(json.dumps(summary))
+    else:
+        opener.return_value.report_summary.return_value = summary
+
+    old = tmp_path / "data/stale.gdisplay"
+    asset(old, key="previous")
+    os.utime(old, ns=(1, 1))
+    assert begin(step) > 0  # The database need not exist at the start of the worker.
+    database.write_bytes(b"ECCDB\x03\x00\x00")
+    source = tmp_path / "data/current.gdisplay"
+    expected = asset(source)
+    manifest = display_manifest(step)
+    assert manifest is not None
+    assert manifest == database.with_name("display.manifest")
+
+    asset(source, dbu=2000)
+    with pytest.raises(ValueError, match="unit mismatch"):
+        publish(step, 2)
+    assert not manifest.exists()
+    asset(source)
+    assert publish(step, 2)
+    header, entry = manifest.read_text().splitlines()
+    assert header == "dbu_per_micron=1000"
+    relative = entry.split("=", 1)[1]
+    assert metadata(manifest.parent / relative) == expected
+    assert opener.call_count == (2 if summary_source == "binary" else 0)
+
+    results = collect_results(step, tmp_path / "attempt", 2, tmp_path)
+    assert results["shared_geometry"]["manifest"] == database.name
+    assert set(results["shared_geometry"]["files"]) == {database.name, manifest.name, relative}
+    assert results["analysis_view_count"] == 1
+
+    invalidate(step)
+    assert not manifest.exists()
+    assert database.is_file() and (manifest.parent / relative).is_file()
+    results = collect_results(step, tmp_path / "no-display-attempt", 2, tmp_path)
+    assert set(results["shared_geometry"]["files"]) == {database.name}

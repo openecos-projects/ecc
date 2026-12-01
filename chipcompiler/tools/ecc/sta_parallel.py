@@ -112,6 +112,7 @@ def _run_eccdb_corner(path: Path, job) -> None:
 
     database = database_type().open_binary(path, load_mask="netlist_only")
     modes = job["output_modes"]
+    threads = job.get("thread_number")
     database.run_sta(
         config=job["config"],
         options={
@@ -124,9 +125,10 @@ def _run_eccdb_corner(path: Path, job) -> None:
             "temp_directory_path": os.fspath(job["work_dir"]),
             "output_timing_reports": int("report" in modes),
             "output_timing_features": int("structured" in modes),
-            "timing_path_limit": job["max_paths_per_analysis"],
+            "timing_path_limit": job.get("max_paths_per_analysis", 20),
             "max_paths": job["max_paths"],
             "timing_corner": job["corner"],
+            **({"thread_number": threads} if threads is not None else {}),
         },
     )
     publish_sta_artifacts(job["work_dir"], job["report_dir"], job["feature_dir"], modes)
@@ -251,6 +253,7 @@ class _ParallelTiming:
         self.module.save_data(snapshot, codec="none")
         _validate_sta_bundle(snapshot)
         tasks = []
+        budget = env_thread_budget()
         for index, original in enumerate(self.jobs):
             root = self.root / str(index)
             job = dict(
@@ -259,6 +262,8 @@ class _ParallelTiming:
                 report_dir=root / "report",
                 feature_dir=root / "feature",
             )
+            if budget is not None:
+                job["thread_number"] = max(1, budget // self.workers)
             for key in ("work_dir", "report_dir", "feature_dir"):
                 job[key].mkdir(parents=True)
             log_path = (
@@ -300,6 +305,9 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
             module = runner.create_db_engine(workspace, step)
         if module is None:
             return False
+        from chipcompiler.replay.capture import capture_native
+
+        capture_native(module)
         try:
             data_dir = require_path(step.data.dir, "STA data directory")
             with TemporaryDirectory(prefix="agent-sta-", dir=data_dir) as directory:

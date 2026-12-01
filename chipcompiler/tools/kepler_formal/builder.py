@@ -90,6 +90,8 @@ def build_step(
     gate_verilog = optional_path(input_verilog)
     golden_verilog = optional_path(input_db) or derive_golden_path(gate_verilog)
 
+    checked_layout = step_name == SkippableStepEnum.POST_ROUTE_LEC and bool(input_def)
+
     return KeplerFormalStep(
         name=step_name,
         tool="kepler_formal",
@@ -104,12 +106,11 @@ def build_step(
         output=OutputPaths(
             dir=output_dir,
             image=(
-                output_dir / f"{workspace.design.name}_{step_name}.png"
-                if step_name == SkippableStepEnum.POST_ROUTE_LEC
-                and input_def
-                and geometry_snapshot_requested(workspace)
+                output_dir / "thumbnail.png"
+                if checked_layout and geometry_snapshot_requested(workspace)
                 else None
             ),
+            db=output_dir / "design.edb" if checked_layout else None,
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
         ),
         data=KeplerFormalData(dir=data_dir, config=data_dir / "lec_config.yaml"),

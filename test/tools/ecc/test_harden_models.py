@@ -150,9 +150,9 @@ def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
     monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
     scene = {"inst:a": {"kind": "instance", "bbox": [10, 0, 20, 10]}}
-    native.ecc = Mock()
-    native.ecc.replay_geometry.return_value = json.dumps(scene)
-    native.geometry_snapshot_save.return_value = False
+    native.replay_geometry.return_value = json.dumps(scene)
+    native.save_data.side_effect = None
+    native.save_data.return_value = False
     capture_native(native)
     assert json.loads((capture / "native-input.json").read_text())["objects"] == {}
 

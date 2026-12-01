@@ -333,6 +333,9 @@ def test_emir_reads_the_power_analysis_a_derived_workspace_inherited(emir_case, 
 
 def test_emir_publishes_spatial_result_only_after_new_geometry_is_saved(emir_case):
     workspace, step, module, save_data = emir_case
+    assert step.output.dir is not None
+    manifest = step.output.dir / "geometry/geometry.manifest"
+    step.output.geometry_manifest = manifest
     payload = {
         "schema": "ecos.emir.ir.v1",
         "coordinate_unit": "dbu",
@@ -347,14 +350,14 @@ def test_emir_publishes_spatial_result_only_after_new_geometry_is_saved(emir_cas
         return True
 
     def save(**_kwargs):
-        step.output.geometry_manifest.parent.mkdir(parents=True, exist_ok=True)
-        step.output.geometry_manifest.write_text("dbu_per_micron=1000\n")
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("dbu_per_micron=1000\n")
         return True
 
     module.run_emir.side_effect = analyze
     save_data.side_effect = save
     assert runner.run_step(workspace, step, module) is True
-    published = json_read(step.output.geometry_manifest.parent / "ir/ir_drop.json")
+    published = json_read(manifest.parent / "ir/ir_drop.json")
     assert published.pop("geometry_manifest_sha256")
     assert published == payload
     assert json_read(step.report.dir / "ir_drop.json") == payload
@@ -378,7 +381,8 @@ def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case,
 
 def test_emir_failed_rerun_removes_previous_spatial_result(emir_case):
     workspace, step, module, _save_data = emir_case
-    target = step.output.geometry_manifest.parent / "ir/ir_drop.json"
+    assert step.output.dir is not None
+    target = step.output.dir / "ir/ir_drop.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("stale")
     write_native_emir_reports(step, "ir_drop.json")

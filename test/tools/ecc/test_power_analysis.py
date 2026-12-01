@@ -21,6 +21,7 @@ from chipcompiler.data.workspace.timing_constraints import generate_timing_scrip
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc import signoff
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.sta_qor import (
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
@@ -361,17 +362,26 @@ def test_power_analysis_subflow_and_directory_contract(tmp_path):
     ]
 
 
-def test_power_replay_native_config_is_opt_in_and_uses_string_path(tmp_path):
+def test_power_replay_native_config_is_opt_in_and_uses_string_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_THREADS", "6")
     native = Mock()
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = native
+    module = EccDbModule(native)
     geometry = tmp_path / "geometry/power"
+    defaults = {
+        "temp_directory_path": str(tmp_path),
+        "liberty_files": [],
+        "sdc_file": "",
+        "spef_file": "",
+        "thread_number": 6,
+    }
+    module.init_pw(tmp_path)
+    module.run_pw()
+    native.run_pw.assert_called_once_with(options=defaults)
+
     module.init_pw(tmp_path, replay_geometry_dir=geometry)
-    native.init_pw.assert_called_once_with(
-        config_dict={
-            "-temp_directory_path": str(tmp_path),
-            "-replay_geometry_directory": str(geometry),
-        }
+    module.run_pw()
+    native.run_pw.assert_called_with(
+        options={**defaults, "replay_geometry_directory": str(geometry)}
     )
 
 

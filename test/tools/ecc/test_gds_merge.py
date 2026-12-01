@@ -152,3 +152,20 @@ def test_merge_pdk_cell_layouts_and_run_filler_fail_closed(tmp_path, monkeypatch
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: FakeFiller())
     assert ecc_runner.run_filler(workspace, step) is False
+
+
+def test_native_gds_keeps_referenced_library_cells_under_the_design_top(tmp_path):
+    path = tmp_path / "native.gds"
+    layout = db.Layout()
+    top = layout.create_cell("top")
+    used = layout.create_cell("used")
+    layout.create_cell("unused")
+    top.insert(db.CellInstArray(used.cell_index(), db.Trans()))
+    layout.write(str(path))
+
+    merge_pdk_gds(path, [], top_name="top")
+
+    result = db.Layout()
+    result.read(str(path))
+    assert [cell.name for cell in result.top_cells()] == ["top"]
+    assert {cell.name for cell in result.each_cell()} == {"top", "used"}

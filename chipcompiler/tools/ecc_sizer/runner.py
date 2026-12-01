@@ -8,7 +8,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.snapshot import publish_snapshot
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
@@ -264,7 +264,7 @@ def run_step(
                 if module is None:
                     raise RuntimeError("Could not open preplace output")
                 try:
-                    if not publish_snapshot(workspace, step, module):
+                    if not save_eccdb_snapshot(workspace, step, module):
                         raise RuntimeError("Could not publish preplace snapshot")
                 finally:
                     module.close()

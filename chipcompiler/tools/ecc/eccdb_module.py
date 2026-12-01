@@ -1,15 +1,18 @@
 """ChipCompiler's native EccDB point-tool and artifact adapter."""
 
 import gzip
+import os
 import shutil
-from contextlib import ExitStack
+import warnings
+from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 from chipcompiler.utility import json_read_strict, json_write
 from chipcompiler.utility.path import PathArg
+from chipcompiler.utility.threads import env_thread_budget, resolve_thread_count, thread_budget
 
 from .module import _normalize_sta_output_modes
 from .sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
@@ -17,6 +20,24 @@ from .sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
 
 def database_type():
     return import_module("ecc_tools_bin.ecc_py").eccdb.Database
+
+
+@contextmanager
+def _threaded_config(config: PathArg, key: str, *, section: str = ""):
+    """Keep file-only native configuration overrides local to one tool call."""
+    threads = env_thread_budget()
+    if threads is None:
+        yield config
+        return
+    source = Path(config)
+    payload = json_read_strict(source)
+    (payload[section] if section else payload)[key] = threads
+    with NamedTemporaryFile(
+        dir=source.parent, prefix=f".{source.stem}-", suffix=".json"
+    ) as scratch:
+        if not json_write(scratch.name, payload):
+            raise OSError(f"Cannot apply ECC_THREADS to {source}")
+        yield scratch.name
 
 
 class EccDbModule:
@@ -66,6 +87,9 @@ class EccDbModule:
         self.eccdb_database.write_binary(path, codec=codec)
         return True
 
+    def replay_geometry(self) -> str:
+        return self.eccdb_database.replay_geometry()
+
     def def_save(self, def_path):
         path = Path(def_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,12 +113,12 @@ class EccDbModule:
         self.eccdb_database.write_verilog(output_verilog, exclude_cell_names=excluded)
         return True
 
-    def gds_save(self, output_path, layer_map_path):
+    def gds_save(self, output_path, layer_map_path, *, lib_gds_paths=()):
         if not layer_map_path:
             raise ValueError(
                 "PDK layer mapping file is required for GDS export; set pdk.mapping_file"
             )
-        self.eccdb_database.write_gds(output_path, layer_map_path)
+        self.eccdb_database.write_gds(output_path, layer_map_path, lib_gds_paths)
         return True
 
     def write_abstract_lef(self, output_lef_path):
@@ -122,7 +146,9 @@ class EccDbModule:
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="ecc-eval-map-") as scratch:
-            self.eccdb_database.eval_map(json_path=destination, work_dir=Path(scratch), threads=1)
+            self.eccdb_database.eval_map(
+                json_path=destination, work_dir=Path(scratch), threads=thread_budget(default=1)
+            )
         return True
 
     def feature_step(self, step, json_path):
@@ -138,11 +164,13 @@ class EccDbModule:
         self.fp_config = config
 
     def run_simple_fp(self):
-        self.eccdb_database.run_fp(self.fp_config, {"simple": True})
+        with _threaded_config(self.fp_config, "thread_number", section="ifp") as config:
+            self.eccdb_database.run_fp(config, {"simple": True})
         return True
 
     def run_fp(self):
-        self.eccdb_database.run_fp(self.fp_config)
+        with _threaded_config(self.fp_config, "thread_number", section="ifp") as config:
+            self.eccdb_database.run_fp(config)
         return True
 
     def destroy_fp(self):
@@ -180,16 +208,32 @@ class EccDbModule:
         return json_write(json_path, self.eccdb_database.placement_eval())
 
     def run_routing(self, config, *, step_json=None):
+        options = {}
         if step_json:
-            self.eccdb_database.run_rt(config, {"step_json": str(step_json)})
+            options["step_json"] = str(step_json)
+        if (threads := env_thread_budget()) is not None:
+            options["thread_number"] = threads
+        if options:
+            self.eccdb_database.run_rt(config, options)
         else:
             self.eccdb_database.run_rt(config)
         return True
 
-    def init_drc(self, output_dir, therad_number=128):
+    def init_drc(
+        self, output_dir, thread_number: int | None = None, *, therad_number: int | None = None
+    ):
+        if therad_number is not None:
+            if thread_number is not None:
+                raise TypeError("init_drc() got both 'thread_number' and 'therad_number'")
+            warnings.warn(
+                "init_drc(therad_number=...) is deprecated; use thread_number",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            thread_number = therad_number
         self.drc_options = {
             "temp_directory_path": str(output_dir),
-            "thread_number": therad_number,
+            "thread_number": resolve_thread_count(thread_number, default=128),
         }
 
     def run_drc(self) -> bool:
@@ -203,11 +247,11 @@ class EccDbModule:
         self.lvs_reference = {"reference_verilog": str(verilog), "top_module": top_module}
         return True
 
-    def init_lvs(self, output_dir, thread_number=128):
+    def init_lvs(self, output_dir, thread_number: int | None = None):
         self.lvs_options = {
             **self.lvs_reference,
             "temp_directory_path": str(output_dir),
-            "thread_number": thread_number,
+            "thread_number": resolve_thread_count(thread_number, default=128),
         }
 
     def run_lvs(self):
@@ -247,19 +291,30 @@ class EccDbModule:
         return True
 
     def run_rcx(self):
-        self.eccdb_database.run_rcx(self.rcx_config)
+        with _threaded_config(self.rcx_config, "thread_num") as config:
+            self.eccdb_database.run_rcx(config)
         return True
 
     def destroy_rcx(self):
         return True
 
-    def init_pw(self, output_dir, lib_paths=None, sdc_path: PathArg = "", spef_path: PathArg = ""):
+    def init_pw(
+        self,
+        output_dir,
+        lib_paths=None,
+        sdc_path: PathArg = "",
+        spef_path: PathArg = "",
+        replay_geometry_dir: PathArg = "",
+    ):
         self.pw_options = {
             "temp_directory_path": str(output_dir),
             "liberty_files": list(map(str, lib_paths or ())),
             "sdc_file": str(sdc_path),
             "spef_file": str(spef_path),
+            "thread_number": thread_budget(default=128),
         }
+        if replay_geometry_dir:
+            self.pw_options["replay_geometry_directory"] = os.fspath(replay_geometry_dir)
         return True
 
     def run_pw(self):
@@ -287,6 +342,7 @@ class EccDbModule:
             "ploc_file_path": str(ploc_file_path),
             "supply_ground_pins": supply_ground_pins or {},
             "allow_unmapped_pg_pins": allow_unmapped_pg_pins,
+            "thread_number": thread_budget(default=128),
         }
         return True
 
@@ -298,6 +354,8 @@ class EccDbModule:
         return True
 
     def _run_sta(self, config, work_dir, lib_paths, min_lib_paths, sdc_path, spef_path, **options):
+        if (threads := env_thread_budget()) is not None:
+            options.setdefault("thread_number", threads)
         self.eccdb_database.run_sta(
             config,
             {

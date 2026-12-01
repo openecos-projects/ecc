@@ -8,7 +8,7 @@ import pytest
 from chipcompiler.data import PDK, EccOutput, EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import clock_tree, runner
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
-from chipcompiler.tools.ecc.snapshot import publish_snapshot
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 
 
 def _workspace(tmp_path, *, enabled=True, snapshots=True):
@@ -77,7 +77,7 @@ def test_snapshot_clears_ineligible_clock_tree_before_writing(tmp_path, name, en
     module = Mock()
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"bundle")
 
-    assert publish_snapshot(workspace, step, module)
+    assert save_eccdb_snapshot(workspace, step, module)
     methods = [method for method, _, _ in module.mock_calls]
     assert methods == (["clear_clock_tree", "save_data"] if clears else ["save_data"])
 

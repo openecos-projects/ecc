@@ -14,7 +14,13 @@ from pathlib import Path
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.replay.harden import lef_views, liberty_views
 from chipcompiler.replay.reports import deliverables, formal, rcx
-from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
+from chipcompiler.replay.storage import (
+    atomic_json,
+    current_artifact,
+    read_json,
+    sanitize_floats,
+    within,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -204,16 +210,17 @@ def collect_analysis(
     step, directory: Path, started_unix_ns: int, *, use_display: bool = True, workspace_dir=None
 ) -> dict:
     step_kind = inserted_step_kind(step.name) or step.name
-    from chipcompiler.tools.geometry_display import belongs_to_step, metadata
+    from chipcompiler.tools.geometry_display import belongs_to_step, display_manifest, metadata
 
     unavailable = []
-    manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
+    manifest = display_manifest(step)
     lines = []
     if use_display and manifest:
         manifest = Path(manifest)
         try:
-            if manifest.is_file() and manifest.stat().st_mtime_ns >= started_unix_ns:
-                lines = manifest.read_text(encoding="utf-8").splitlines()
+            source = current_artifact(manifest, started_unix_ns, workspace_dir=workspace_dir)
+            if source is not None:
+                lines = source.read_text(encoding="utf-8").splitlines()
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             unavailable.append(f"{manifest}: {error}")
     if lines and manifest is not None:
@@ -232,7 +239,7 @@ def collect_analysis(
                 continue
             if not belongs_to_step(step.name, kind):
                 continue
-            if kind in {"power", "timing", "lvs", "antenna", "em", "rcx"} or (
+            if kind in {"power", "timing", "lvs", "antenna", "em", "rcx", "drc"} or (
                 kind == "ir" and not info.get("layer")
             ):
                 native_views += 1

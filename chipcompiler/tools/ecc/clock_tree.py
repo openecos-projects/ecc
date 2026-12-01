@@ -120,25 +120,28 @@ def capture_filler_clock_tree(workspace: Workspace, step: EccStep, ecc_module: E
         if not sdc or not Path(sdc).is_file():
             raise ClockTreeCaptureError(f"Filler clock-tree SDC does not exist: {sdc}")
         clock_dir = Path(step.directory) / "data" / "clock_tree"
-        spef = _extract_parasitics(workspace, clock_dir, ecc_module)
-        work_dir = clock_dir / "sta"
-        if work_dir.exists():
-            shutil.rmtree(work_dir)
-        work_dir.mkdir()
-        ecc_module.capture_sta_clock_tree(
-            config,
-            work_dir,
-            liberty,
-            sdc,
-            spef,
-            stage="filler",
-            rc_corner=FILLER_RC_CORNER,
-            liberty_corner=FILLER_LIBERTY_CORNER,
-            temperature_c=FILLER_TEMPERATURE_C,
-            diagnostics=[
-                f"Filler clock timing uses {spef.name} with {FILLER_LIBERTY_CORNER} Liberty"
-            ],
-        )
+        from chipcompiler.replay.events import suspend_capture
+
+        with suspend_capture():
+            spef = _extract_parasitics(workspace, clock_dir, ecc_module)
+            work_dir = clock_dir / "sta"
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+            work_dir.mkdir()
+            ecc_module.capture_sta_clock_tree(
+                config,
+                work_dir,
+                liberty,
+                sdc,
+                spef,
+                stage="filler",
+                rc_corner=FILLER_RC_CORNER,
+                liberty_corner=FILLER_LIBERTY_CORNER,
+                temperature_c=FILLER_TEMPERATURE_C,
+                diagnostics=[
+                    f"Filler clock timing uses {spef.name} with {FILLER_LIBERTY_CORNER} Liberty"
+                ],
+            )
     except ClockTreeCaptureError:
         raise
     except (JsonReadError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
