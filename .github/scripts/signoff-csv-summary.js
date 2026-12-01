@@ -171,6 +171,21 @@ function buildStaSection(rows) {
   return lines;
 }
 
+function buildFrequencySection(rows) {
+  if (!rows.length) return [];
+  const target = rows.find((row) => row.metric === 'target_frequency_mhz');
+  if (!target) return [];
+  const detail = target.detail ? sanitizeCell(target.detail) : '';
+  return [
+    '#### Target frequency',
+    '',
+    '| Metric | Value | Status | Detail |',
+    '| --- | --- | --- | --- |',
+    `| Target | ${formatValue(target)} | ${sanitizeCell(target.status || 'unavailable')} | ${detail} |`,
+    '',
+  ];
+}
+
 function loadReport(design) {
   const directory = `${artifactRoot}/${artifactPrefix}${design}`;
   return {
@@ -179,6 +194,7 @@ function loadReport(design) {
     area: readCsv(directory, 'area.csv'),
     drc: readCsv(directory, 'drc.csv'),
     sta: readCsv(directory, 'sta.csv'),
+    frequency: readCsv(directory, 'frequency.csv'),
   };
 }
 
@@ -196,13 +212,24 @@ function buildOverviewRow(report) {
 
 function buildDesignDetails(report) {
   const lines = ['<details>', `<summary>${sanitizeHtml(report.design)}</summary>`, ''];
-  const hasData = report.manifest || report.area.length || report.drc.length || report.sta.length;
+  const hasData =
+    report.manifest ||
+    report.area.length ||
+    report.drc.length ||
+    report.sta.length ||
+    report.frequency.length;
   if (!hasData) {
     lines.push('No CSV artifact was produced by this E2E job.', '', '</details>', '');
     return lines;
   }
 
-  lines.push(...buildAreaSection(report.area), ...buildStaSection(report.sta), '</details>', '');
+  lines.push(
+    ...buildAreaSection(report.area),
+    ...buildStaSection(report.sta),
+    ...buildFrequencySection(report.frequency),
+    '</details>',
+    ''
+  );
   return lines;
 }
 

@@ -13,9 +13,9 @@ workspace already produces:
 - `harden_ecc/output/<design>_harden.{gds,lef,lib}`
 - the golden/gate netlists referenced by the selected LEC result
 
-The collector is implemented in shell (`export.sh`) with `jq`; the
-CI-only deterministic workspace fixture is `nix/scripts/signoff-csv-fixture.sh`
-and is exposed as the `.#signoff-csv-fixture` flake package.
+The collector is implemented in shell (`export.sh`) with `jq`. The CI-only
+deterministic workspace fixture is `nix/scripts/signoff-csv-fixture.sh` and is
+exposed as the `.#signoff-csv-fixture` flake package.
 
 ## Exported views
 
@@ -26,6 +26,7 @@ and is exposed as the `.#signoff-csv-fixture` flake package.
 | `lec` | `lec.csv` | mandatory |
 | `harden` | `harden.csv` | mandatory |
 | `area` | `area.csv` | report |
+| `frequency` | `frequency.csv` | report |
 
 ## Scope and limitations
 
@@ -88,6 +89,17 @@ Includes Harden QoR metrics and the three final artifacts: `gds`, `lef`, `lib`.
 Collects `synthesis_cell_area`, `die_area`, `core_area`, and `core_utilization`
 from `synthesis`, `post_floorplan`, and `harden` outputs.
 
+### `frequency.csv`
+
+`kind,metric,value,unit,status,detail,source,present`
+
+Exports `target_frequency_mhz` from the native STA QoR metric
+`sta_target_frequency_mhz` in `sta_ecc/analysis/qor_metrics.json`. A missing or
+duplicate native metric is reported as `unavailable` with detail
+`native_target_unavailable` rather than being reported as a zero or passing
+value. Frequency remains report-only and does not change the mandatory
+STA/DRC/LEC/Harden gate.
+
 ## Fixture
 
 ```bash
@@ -106,4 +118,4 @@ bash nix/scripts/signoff_csv/export.sh \
 
 The command writes one CSV per selected check and
 `signoff_csv_manifest.json`. It returns non-zero only when a mandatory CSV is
-missing or failed; `area` is report-only.
+missing or failed; `area` and `frequency` are report-only.

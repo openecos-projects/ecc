@@ -41,6 +41,7 @@ from chipcompiler.tools.ecc.sta_qor import (
     read_sta_timing_paths,
     sta_qor_summary_paths,
     sta_timing_paths_paths,
+    target_frequency_record,
     temperature_token,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
@@ -2443,6 +2444,13 @@ def build_qor_metrics_payload(
             records.append(record)
         else:
             invalid_metric_source_ids.append(record["id"])
+    if step.name == StepEnum.STA.value:
+        feature_path = getattr(step.feature, "step", None)
+        source_path = _relative_step_path(step, feature_path)
+        if feature_path is not None and source_path is not None:
+            target_record = target_frequency_record(json_read(feature_path), source_path)
+            if target_record is not None:
+                records.append(target_record)
     records.sort(key=lambda record: record["id"])
     details = []
     invalid_detail_ids = []

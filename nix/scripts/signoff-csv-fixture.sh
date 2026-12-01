@@ -33,12 +33,12 @@ write_json() {
 design=gcd
 
 mkdir -p "$workspace/home"
-cat > "$workspace/home/params.toml" <<'TOML'
+cat > "$workspace/home/params.toml" <<TOML
 schema_version = 2
 
 [design]
-name = "gcd"
-top = "gcd"
+name = "$design"
+top = "$design"
 
 [pdk]
 name = "sky130A"
@@ -104,9 +104,10 @@ write_json "$workspace/drc_ecc/analysis/qor_summary.json" <<'JSON'
 }
 JSON
 
-write_json "$workspace/sta_ecc/analysis/qor_metrics.json" <<'JSON'
+write_json "$workspace/sta_ecc/analysis/qor_metrics.json" <<JSON
 {
   "schema_version": 3,
+  "design": "$design",
   "metrics": [
     {"id": "sta_setup_wns", "value": 1.2, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_setup_tns", "value": 0.0, "unit": "", "source": {"kind": "analysis", "path": ""}},
@@ -114,7 +115,8 @@ write_json "$workspace/sta_ecc/analysis/qor_metrics.json" <<'JSON'
     {"id": "sta_hold_wns", "value": 0.15, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_hold_tns", "value": 0.0, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_hold_violation_count", "value": 0, "unit": "", "source": {"kind": "analysis", "path": ""}},
-    {"id": "sta_frequency_mhz", "value": 100.0, "unit": "", "source": {"kind": "analysis", "path": ""}},
+    {"id": "sta_frequency_mhz", "value": 195.5, "unit": "", "source": {"kind": "analysis", "path": ""}},
+    {"id": "sta_target_frequency_mhz", "value": 200.0, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_corner_count", "value": 1, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_expected_corner_count", "value": 1, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_missing_corner_count", "value": 0, "unit": "", "source": {"kind": "analysis", "path": ""}}
@@ -125,11 +127,12 @@ JSON
 write_json "$workspace/sta_ecc/feature/MAX_125/RCworst/qor_summary.json" <<'JSON'
 {
   "summary": {
-    "setup": {"wns": 1.2, "tns": 0.0, "nvp": 0, "frequency_mhz": 100.0},
+    "setup": {"wns": 1.2, "tns": 0.0, "nvp": 0, "frequency_mhz": 195.5},
     "hold": {"wns": 0.15, "tns": 0.0, "nvp": 0}
   }
 }
 JSON
+
 
 printf 'module gcd;\nendmodule\n' > "$workspace/golden.v"
 printf 'module gcd_gate;\nendmodule\n' > "$workspace/gate.v"

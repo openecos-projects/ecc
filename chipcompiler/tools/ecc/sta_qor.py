@@ -4,6 +4,7 @@ from math import isfinite
 from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
+from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.utility import json_read
 from chipcompiler.utility.json import finite_number
 
@@ -50,6 +51,38 @@ class StaTimingPaths:
     path: Path
     path_limit: int
     paths: tuple[dict, ...]
+
+
+def target_frequency_record(feature: object, source_path: str) -> dict | None:
+    """The configured STA target as a report-only metric with its feature evidence."""
+    constraints = feature.get("constraints") if isinstance(feature, dict) else None
+    sdc = constraints.get("sdc") if isinstance(constraints, dict) else None
+    if not isinstance(sdc, dict) or sdc.get("availability") != "available":
+        return None
+    try:
+        value = clock_frequency(sdc.get("target_frequency_mhz"))
+    except ValueError:
+        return None
+    return {
+        "id": "sta_target_frequency_mhz",
+        "display_name": "STA Target Frequency",
+        "value": value,
+        "unit": "MHz",
+        "category": "timing",
+        "direction": "trend_only",
+        "scope": "all_configured_corners",
+        "corner": None,
+        "project_role": "final",
+        "step_role": "primary",
+        "analysis_group": "sta_frequency_margin",
+        "rating": {"gate": False, "score": False, "trend": True},
+        "confidence": "high",
+        "source": {
+            "kind": "feature",
+            "path": source_path,
+            "selector": "/constraints/sdc/target_frequency_mhz",
+        },
+    }
 
 
 def temperature_token(temperature) -> str:
