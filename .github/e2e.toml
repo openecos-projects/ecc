@@ -1,19 +1,8 @@
 # E2E design selection policy for CI (.github/workflows/ci.yml).
+# Every event (pull request, merge queue, nightly, manual) runs every
+# non-excluded design on GitHub-hosted runners.
 # xtea: hold WNS < 0 fails strict signoff until tuned.
 # usb runs with timing_opt.hold_margin=0.10 and floorplan.core_util=0.50 from
 # the e2e job; at the default 0.40 utilization its two direct Q->D nets stay
 # at hold WNS -0.047 ns because Sizer's hold pass cannot buffer them.
 excluded = ["xtea"]
-
-# Pull requests run only these; all other events run every non-excluded design.
-smoke = [
-  "Bstage-rv32e-64B-icache",
-  "Cstage-rv32e-axi",
-  "Dstage-rv32e",
-  "Estage-minirv",
-  "Fstage-scpu",
-  "picorv32a",
-  "gcd_icg",
-  "mpw",
-  "mpc",
-]
