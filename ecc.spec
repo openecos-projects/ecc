@@ -58,6 +58,8 @@ DOC_GUIDES = (
     "chipcompiler/docs/ecc-user-guide.cn.md",
     "chipcompiler/docs/ecc-tutorial.en.md",
     "chipcompiler/docs/ecc-tutorial.cn.md",
+    "chipcompiler/docs/ecc-agent-guide.en.md",
+    "chipcompiler/docs/ecc-agent-guide.cn.md",
 )
 
 LINUX_RUNTIME_LIBS = (
