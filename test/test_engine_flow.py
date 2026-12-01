@@ -1642,8 +1642,17 @@ def test_checklist_gate_blocks_the_step_after_a_synced_blocked_prerequisite(tmp_
         lambda **_kwargs: pytest.fail("blocked step must not run its tool"),
     )
 
-    assert flow.run_step(EccStep(name="filler", tool="ecc")) is StateEnum.Invalid
+    completed = []
+    observer = SimpleNamespace(
+        on_step_completed=lambda step, state, error: completed.append((step.name, state, error))
+    )
 
+    assert flow.run_step(EccStep(name="filler", tool="ecc"), observer=observer) is (
+        StateEnum.Invalid
+    )
+
+    # The run reports the blocked step like a step that failed.
+    assert completed == [("filler", StateEnum.Invalid, "routing")]
     entry = flow.get_step("filler", "ecc")
     assert entry == {
         "name": "filler",
@@ -1656,6 +1665,15 @@ def test_checklist_gate_blocks_the_step_after_a_synced_blocked_prerequisite(tmp_
             "blocked": True,
             "failed_items": ["prerequisite:routing"],
             "source": "home/flow.json",
+        },
+        # Why the step did not run, reported like the failure of a step.
+        "failure": {
+            "kind": "gate_blocked",
+            "summary": "blocked by the checklist of routing: routing",
+            "message": "blocked by the checklist of routing: routing",
+            "code": "checklist.prerequisite_blocked",
+            "hint": "The checklist of routing blocks the steps after it; ecc report checklist "
+            "shows why. Fix the cause and run the flow again.",
         },
     }
     assert "checklist" not in entry

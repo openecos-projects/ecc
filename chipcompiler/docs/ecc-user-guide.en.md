@@ -671,7 +671,7 @@ When a step does not finish, ECC records why in the step's ledger record (`home/
 | Field | Meaning |
 |---|---|
 | `failed_step` | the first step that did not finish (`ecc run` only) |
-| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step; `input_error`: a design input or setting is wrong; `missing_tool`: the step's tool is not installed (these two only with a recognized cause, below) |
+| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step; `input_error`: a design input or setting is wrong; `missing_tool`: the step's tool is not installed (these two only with a recognized cause, below); `gate_blocked`: the step did not run because the checklist of a step before it is blocked (the step keeps its state) |
 | `reason` | one line saying why: the root error line of the step log, or what ECC observed when the log shows none |
 | `reason_log` | where `reason` is: `<step log>:<line>`, relative to the workspace |
 | `failure_code`, `hint` | when ECC recognizes the cause: its stable code, and what to do about it (table below) |
@@ -722,6 +722,7 @@ Recognized causes. For these, the record also has `code` and `hint` (`failure_co
 | `step.input_missing` | `input_error` | `… cannot run: missing …` | declare the input in `[design]`, or start the range at a step that produces it |
 | `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
 | `worker.killed` | `tool_crash` | the step worker exited with SIGKILL (code -9) | most often out of memory: free memory, or lower `[flow] max_parallel_steps` |
+| `checklist.prerequisite_blocked` | `gate_blocked` | the checklist gate kept the step from running | the blocked items of the earlier step; `ecc report checklist` shows why |
 
 A design input fixed in the project (`ecc project set …`, an edited RTL or timing file) does not reach an existing workspace by itself: the workspace keeps the inputs it was created with until `ecc workspace refresh NAME` rebuilds it from `ecc.toml` (§8.5); then run it again. A new workspace takes the fixed inputs directly.
 

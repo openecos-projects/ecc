@@ -15,7 +15,9 @@ same record: ``ecc run`` / ``ecc status`` output, ECOS Studio and agents.
   finished (killed, machine restarted); recorded when the run is reaped;
 * ``engine_error``: ECC itself could not run or record the step;
 * ``input_error``: a design input or setting is wrong (a recognized cause);
-* ``missing_tool``: the step's tool is not installed (a recognized cause).
+* ``missing_tool``: the step's tool is not installed (a recognized cause);
+* ``gate_blocked``: the step did not run because the checklist of a step
+  before it is blocked (``checklist_gate_failure``); the step keeps its state.
 
 A failure whose cause ECC recognizes also has ``code`` and ``hint``, and the
 kind of that cause (``chipcompiler.data.step.causes``).
@@ -23,8 +25,9 @@ kind of that cause (``chipcompiler.data.step.causes``).
 
 import enum
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from chipcompiler.utility.tool_log import (
     LeveledLine,
@@ -53,6 +56,7 @@ class FailureKind(enum.StrEnum):
     ENGINE_ERROR = "engine_error"
     INPUT_ERROR = "input_error"
     MISSING_TOOL = "missing_tool"
+    GATE_BLOCKED = "gate_blocked"
 
 
 class FailureEvidence(TypedDict):
@@ -100,6 +104,23 @@ def step_failure(
     if cause is not None:
         failure.update(kind=cause.kind.value, code=cause.code, hint=cause.hint)
     return failure
+
+
+def checklist_gate_failure(prerequisite: Mapping[str, Any]) -> StepFailure:
+    """Why the checklist gate kept a step from running: *prerequisite*'s blocked items."""
+    name = str(prerequisite.get("name") or "the previous step")
+    checklist = prerequisite.get("checklist_status")
+    items = checklist.get("failed_items") if isinstance(checklist, Mapping) else None
+    blocked = ", ".join(str(item) for item in items or []) or "its checklist is blocked"
+    summary = _clip(f"blocked by the checklist of {name}: {blocked}")
+    return {
+        "kind": FailureKind.GATE_BLOCKED.value,
+        "summary": summary,
+        "message": summary,
+        "code": "checklist.prerequisite_blocked",
+        "hint": f"The checklist of {name} blocks the steps after it; ecc report checklist "
+        "shows why. Fix the cause and run the flow again.",
+    }
 
 
 def _add_log_evidence(
