@@ -33,7 +33,7 @@ def test_legalization_params_follow_owner(tmp_path, owner, detailed_place_flag):
         config_path,
         {
             "macro_only": 1,
-            "cell_padding_x": 300,
+            "cell_padding_sites": 3,
             "detailed_place_flag": 0,
             "post_legalization_adaptive_padding_flag": 1,
         },
@@ -68,14 +68,14 @@ def test_legalization_params_follow_owner(tmp_path, owner, detailed_place_flag):
         "global_place_flag": params.global_place_flag,
         "legalize_flag": params.legalize_flag,
         "detailed_place_flag": params.detailed_place_flag,
-        "cell_padding_x": params.cell_padding_x,
+        "cell_padding_sites": params.cell_padding_sites,
         "post_legalization_adaptive_padding_flag": params.post_legalization_adaptive_padding_flag,
     } == {
         "macro_only": 0,
         "global_place_flag": 0,
         "legalize_flag": 1,
         "detailed_place_flag": detailed_place_flag,
-        "cell_padding_x": 300,
+        "cell_padding_sites": 3,
         "post_legalization_adaptive_padding_flag": 0,
     }
 
@@ -110,7 +110,7 @@ def test_geometry_legalization_preserves_configured_padding(
             Path(path).write_text("fixture")
 
         def run(self):
-            seen.append((self.params.detailed_place_flag, self.params.cell_padding_x))
+            seen.append((self.params.detailed_place_flag, self.params.cell_padding_sites))
             return {"hpwl": 1.0}
 
     module: Any = _module_for_owner(tmp_path, owner)
@@ -118,12 +118,12 @@ def test_geometry_legalization_preserves_configured_padding(
         dir_workspace=str(tmp_path),
         verilog_save=lambda **kwargs: Path(kwargs["output_verilog"]).write_text("fixture"),
     )
-    json_write(module.param_path, {"cell_padding_x": 999, "detailed_place_flag": 1})
+    json_write(module.param_path, {"cell_padding_sites": 4, "detailed_place_flag": 1})
     monkeypatch.setattr(params_module, "Params", FakeParams)
     monkeypatch.setattr(placer_module, "PlacementEngine", FakeEngine)
 
     assert module.run_legalization() is True
-    assert seen == [(0, 999)]
+    assert seen == [(0, 4)]
 
 
 def _module_for_owner(tmp_path, step_name: str) -> DreamplaceModule:
@@ -379,7 +379,7 @@ def test_timing_driven_dp_params_and_log_isolation(tmp_path):
     json_write(
         timing_opt.param_path,
         {
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "detailed_place_flag": 0,
             "with_sta": 0,
             "timing_rc_mode": "placement",

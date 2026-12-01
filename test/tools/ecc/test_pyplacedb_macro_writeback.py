@@ -353,6 +353,7 @@ def test_macro_placement_engine_smoke_commits_candidates_as_fixed(mixed_macro_pl
     params.macro_pin_halo_x = -1
     params.macro_pin_halo_y = -1
     params.cell_padding_x = 0
+    params.cell_padding_sites = 0
     params.enable_fillers = 0
     params.target_density = 1.0
     # The single tiny standard cell amplifies sub-percent bin discretization error.
@@ -459,6 +460,7 @@ def test_macro_placement_engine_smoke_commits_candidates_as_fixed(mixed_macro_pl
     normal_params.macro_halo_x = 0
     normal_params.macro_halo_y = 0
     normal_params.cell_padding_x = 0
+    normal_params.cell_padding_sites = 0
     normal_params.enable_fillers = 0
     normal_params.auto_adjust_bins = 0
     normal_params.num_bins_x = 4
