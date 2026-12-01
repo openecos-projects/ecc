@@ -673,6 +673,7 @@ When a step does not finish, ECC records why in the step's ledger record (`home/
 | `reason` | one line saying why: the root error line of the step log, or what ECC observed when the log shows none |
 | `reason_log` | where `reason` is: `<step log>:<line>`, relative to the workspace |
 | `log_cmd` | the command that shows the step log |
+| `resume_cmd` | the command that runs the flow again from the failed step (`ecc run` only) |
 
 ```console
 $ ecc run --plain        # design.top misspelled in ecc.toml

@@ -44,7 +44,11 @@ def run_failure_fields(
     workspace: str | None,
     json_output: bool,
 ) -> dict[str, Any]:
-    """The failed step of a run, why it failed and the command showing its log."""
+    """The failed step of a run, why it failed, and the commands to read its log and resume.
+
+    Resume after fixing the cause; only a cancelled or interrupted step runs
+    again as it was.
+    """
     if not failed_step:
         return {}
     steps = flow_data.get("steps", []) if isinstance(flow_data, Mapping) else []
@@ -56,6 +60,7 @@ def run_failure_fields(
         "failed_step": failed_step,
         **failure_fields(record, json_output=json_output),
         "log_cmd": disclosure_cmd(f"ecc log {failed_step}", project, workspace),
+        "resume_cmd": disclosure_cmd("ecc run", project, workspace) + " --resume",
     }
 
 

@@ -625,7 +625,9 @@ class TestWorkspaceRun:
             "log_cmd": (
                 f"ecc log placement --project {workspace_mocks.project} --workspace workspace"
             ),
-            "resume_cmd": "ecc run --workspace workspace --resume",
+            "resume_cmd": (
+                f"ecc run --project {workspace_mocks.project} --workspace workspace --resume"
+            ),
         }
 
     def test_failed_run_json_carries_the_failure_record(self, workspace_mocks, capsys):

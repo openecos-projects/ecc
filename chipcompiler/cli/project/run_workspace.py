@@ -12,7 +12,6 @@ lock. Imported lazily by the run handler; keep module-level imports cheap.
 """
 
 import os
-import shlex
 from pathlib import Path
 
 from chipcompiler.cli.core.types import CommandResult
@@ -366,5 +365,4 @@ def _execute_workspace_run(
             json_output=json_output,
         )
     )
-    record["resume_cmd"] = f"ecc run --workspace {shlex.quote(workspace_id or 'default')} --resume"
     return CommandResult.err([record] + warnings)

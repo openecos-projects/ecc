@@ -734,6 +734,7 @@ $ ecc run --workspace a/b     # 相对路径非法；应使用单段名称或完
 | `reason` | 一句话原因：步骤日志里的根因错误行；日志里没有错误行时，是 ECC 观察到的情况 |
 | `reason_log` | `reason` 所在位置：`<步骤日志>:<行号>`，相对 workspace |
 | `log_cmd` | 查看该步骤日志的命令 |
+| `resume_cmd` | 从失败步骤起重新运行的命令（仅 `ecc run`） |
 
 ```console
 $ ecc run --plain        # ecc.toml 里 design.top 写错
