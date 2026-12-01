@@ -175,6 +175,15 @@ def run_cmd(
     log_file: Annotated[str, typer.Option("--log-file")] = "",
     plain: PlainOption = False,
     json_output: JsonOption = False,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="Terminal progress also shows each finished stage of a step and, "
+            "for a failed step, the step-log lines around the error",
+        ),
+    ] = False,
 ) -> None:
     """Run the configured RTL-to-GDS flow.
 
@@ -198,7 +207,7 @@ def run_cmd(
     See 'ecc doc config' for the full reference.
     """
     command_input = RunInput(
-        output=output_options(plain=plain, json_output=json_output),
+        output=output_options(plain=plain, json_output=json_output, verbose=verbose),
         project=project_options(project),
         overwrite=overwrite,
         param_set=tuple(param_set or ()),

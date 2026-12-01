@@ -27,18 +27,21 @@ def test_console_warnings_go_to_stderr(capsys, logger_name):
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "WARNING - step finished with a note" in captured.err
+    assert "WARNING: step finished with a note\n" in captured.err
     assert "below the console level" not in captured.err
 
 
 def test_log_file_receives_every_level(capsys, tmp_path, logger_name):
     logger = create_logger(name=logger_name, log_dir=tmp_path)
 
+    logger.debug("a note for troubleshooting")
     logger.info("kept in the file")
     logger.warning("on the console as well")
 
     (log_file,) = tmp_path.iterdir()
     text = log_file.read_text()
-    assert "INFO - kept in the file" in text
-    assert "WARNING - on the console as well" in text
-    assert capsys.readouterr().out == ""
+    assert " DEBUG a note for troubleshooting\n" in text
+    assert " INFO kept in the file\n" in text
+    assert " WARNING on the console as well\n" in text
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "WARNING: on the console as well\n")

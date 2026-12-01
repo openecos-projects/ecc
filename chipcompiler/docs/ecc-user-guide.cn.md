@@ -522,6 +522,7 @@ ecc run [OPTIONS]
   --set KEY=VALUE    参数覆盖，可重复（如 --set placement:place.target_density=0.65），会记录到 run 的 provenance
   --plain           面向脚本的 key=value 输出
   --json             以 JSON 数组输出记录；失败的运行附带完整的失败记录（§5.4）
+  -v, --verbose      终端进度另外显示步骤内每个结束的子阶段，以及失败步骤日志里错误附近的行（§5.4）
 ```
 
 自动化选项（供 ECOS Studio 与 CI 驱动使用，交互式使用可忽略）：`--expected-revision N`
@@ -744,7 +745,19 @@ $ ecc run --plain        # ecc.toml 里 design.top 写错
 workspace_id=default status=failed ... failed_step=synthesis failure_kind=tool_error reason="ERROR: Module `gcd_wrong' not found!" reason_log=01_synthesis_yosys/log/synthesis.log:78 log_cmd="ecc log synthesis --workspace default" resume_cmd="ecc run --workspace default --resume"
 ```
 
-TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。`--json`（`run` 与 `status`）另外附带完整的 `failure` 记录：
+TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在终端里，进度显示也会在失败步骤下方直接给出原因，以及带行号的证据行：
+
+```console
+> synthesis (yosys)
+✗ synthesis (yosys) incomplete 0:00:02
+  log: 01_synthesis_yosys/log/synthesis.log
+  inspect: ecc log synthesis --workspace default
+  reason: ERROR: Module `gcd_wrong' not found! (tool_error)
+    78 ERROR ERROR: Module `gcd_wrong' not found!
+    79 ERROR ERROR: TCL interpreter returned an error: Yosys command produced an error
+```
+
+`ecc run -v` 另外为步骤内每个结束的子阶段显示一行 `· <子阶段> <状态> <耗时>`，并在失败步骤下方显示最后一个错误附近最多 50 行步骤日志（完整日志用 `ecc log STEP`）。`--json`（`run` 与 `status`）另外附带完整的 `failure` 记录：
 
 ```json
 "failure": {
@@ -867,7 +880,9 @@ rc=22
 ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
 ```
 
-不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮错误行与警告行，识别方式见 §5.4）。STEP 接受步骤名（`synthesis`）或别名（`synth`）；步骤尚未运行（日志不存在）时报 `log status: missing`，名字拼错报 `unknown_step`。
+不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮错误行与警告行，识别方式见 §5.4）。
+
+运行日志（`log/<design>.<时间>`）每件事一行，格式为 `<时间> <级别> <内容>`：载入 workspace 时记录 workspace 与参数；之后每个单独运行的步骤依次有 `== <tool> - begin step - <step> ==`、`[STEP] … worker started`、`[RESULT] … state=… runtime=… mem=…` 和 `== … end step … ==`（并行运行的步骤只有 `[STEP]`/`[RESULT]` 两行）；运行结束时记录一张各步骤状态表。`DEBUG` 行是排查用的说明，表示的是正常情况，例如某一步没有指标。警告和错误同时以 `WARNING: <内容>` 写到 stderr。一次运行的结构化记录是它的事件流（§5.4）。STEP 接受步骤名（`synthesis`）或别名（`synth`）；步骤尚未运行（日志不存在）时报 `log status: missing`，名字拼错报 `unknown_step`。
 
 ```console
 $ ecc log

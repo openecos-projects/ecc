@@ -67,8 +67,7 @@ def test_fresh_plain_run_keeps_logger_warnings_off_stdout(capsys, project, plain
 
     captured = capsys.readouterr()
     assert NOTE not in captured.out
-    workspace = (project / "fresh").resolve()
-    assert f"{DESIGN}:{workspace} - WARNING - {NOTE}" in captured.err
+    assert f"WARNING: {NOTE}\n" in captured.err
     lines = [line for line in captured.out.splitlines() if line.strip()]
     records = plain_records(captured.out)
     assert len(records) == len(lines), captured.out

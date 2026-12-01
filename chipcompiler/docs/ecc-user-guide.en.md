@@ -466,6 +466,8 @@ ecc run [OPTIONS]
   --set KEY=VALUE    parameter override, repeatable (e.g. --set placement:place.target_density=0.65), recorded in the run provenance
   --plain            key=value output for scripting
   --json             the records as a JSON array; a failed run carries its whole failure record (§5.4)
+  -v, --verbose      terminal progress also shows each finished stage of a step and, for a failed step,
+                     the step-log lines around the error (§5.4)
 ```
 
 Automation options (used by ECOS Studio and CI drivers; optional for interactive use): `--expected-revision N` fails with `revision_conflict` (exit 21) when the workspace revision moved, `--command-id TEXT` stamps the mutation for idempotency/audit (a command repeated with the same id and the same arguments returns the first result without applying the change again; a different request under that id is `idempotency_conflict`; `--expected-revision` is part of the request only when it is given), `--no-wait` never blocks on a busy workspace (other mutation errors instead of waiting), `--run-id`/`--runtime-id` name the registered run process, and `--log-file PATH` redirects the whole run's stdout/stderr into a restricted-mode run log owned before preflight. The same revision/wait flags recur on other mutating commands (`param apply`, `macro import`, `workspace …`); `signoff export` accepts `--expected-revision` and `--no-wait`, but not `--command-id`. Runs registered this way are controlled with `ecc process` (§6.5).
@@ -683,7 +685,19 @@ $ ecc run --plain        # design.top misspelled in ecc.toml
 workspace_id=default status=failed ... failed_step=synthesis failure_kind=tool_error reason="ERROR: Module `gcd_wrong' not found!" reason_log=01_synthesis_yosys/log/synthesis.log:78 log_cmd="ecc log synthesis --workspace default" resume_cmd="ecc run --workspace default --resume"
 ```
 
-TEXT output shows the same as `failed step:`, `reason:` and `at:` lines. `--json` (on `run` and `status`) adds `failure`, the whole record:
+TEXT output shows the same as `failed step:`, `reason:` and `at:` lines. On a terminal, the progress also shows it right under the failed step, with the evidence lines and their line numbers:
+
+```console
+> synthesis (yosys)
+✗ synthesis (yosys) incomplete 0:00:02
+  log: 01_synthesis_yosys/log/synthesis.log
+  inspect: ecc log synthesis --workspace default
+  reason: ERROR: Module `gcd_wrong' not found! (tool_error)
+    78 ERROR ERROR: Module `gcd_wrong' not found!
+    79 ERROR ERROR: TCL interpreter returned an error: Yosys command produced an error
+```
+
+`ecc run -v` adds a `· <stage> <state> <runtime>` line for each finished stage of a step and, under a failed step, up to 50 step-log lines around the last error (`ecc log STEP` shows the whole log). `--json` (on `run` and `status`) adds `failure`, the whole record:
 
 ```json
 "failure": {
@@ -800,7 +814,9 @@ rc=22
 ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
 ```
 
-Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights the error and warning lines, recognized as in §5.4). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
+Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights the error and warning lines, recognized as in §5.4).
+
+The run log (`log/<design>.<time>`) has one line per event, `<time> <LEVEL> <message>`: the workspace and its parameters when the workspace is loaded, then for each step run alone `== <tool> - begin step - <step> ==`, `[STEP] … worker started`, `[RESULT] … state=… runtime=… mem=…` and `== … end step … ==` (steps that run in parallel only have the `[STEP]`/`[RESULT]` lines), and one table of the step states when the run ends. `DEBUG` lines are notes for troubleshooting that are normal, such as a step without metrics. Warnings and errors are also written to stderr as `WARNING: <message>`. The structured record of a run is its event log (§5.4). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
 
 ```console
 $ ecc log

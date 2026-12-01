@@ -18,6 +18,8 @@ class CommandContext:
     run_dir: str
     run_id: str | None
     output_mode: OutputMode
+    #: ``--verbose``: interactive progress shows more (``ecc run``).
+    verbose: bool = False
     config_error: str | None = None
     config: ProjectConfig | None = None
     # project.json manifest state: "manifest" | "legacy" | "virgin" | None
