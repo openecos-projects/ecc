@@ -10,7 +10,7 @@
 
 ```mermaid
 graph LR
-    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>powerAnalysis.step.json"] --> B["ECC QoR V3 引擎<br/>（唯一计算方）"]
+    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V3 引擎<br/>（唯一计算方）"]
     B --> C["home/qor_report.json<br/>每步成功后自动刷新"]
     C --> D["ECOS Studio<br/>（渲染方：五维分解/门禁/诊断）"]
     B --> E["ecc report qor<br/>文本报告 → signoff/*.txt"]
@@ -47,9 +47,9 @@ ecc report qor -o /tmp/qor.txt        # 自定义输出路径
   ECC QoR ANALYSIS REPORT - Design: gcd
   Workspace: ~/ecc-demo/gcd/ws_0001
 ==============================================================================
-  FEASIBILITY STATUS : PASS [All 7 Physical Signoff Gates Clean]
+  FEASIBILITY STATUS : PASS [All 10 Physical Signoff Gates Clean]
   EVIDENCE STATE     : HIGH [Integrity: 100.0%, Coverage: 100.0%, Consistency: 100.0%]
-  QoR COMPOSITE      : 99.0 / 100 (Status: GREEN, Profile: balanced)
+  QoR COMPOSITE      : 99.0 / 100 (Status: GREEN (provisional), Profile: balanced, Coverage: 85.0%)
 ------------------------------------------------------------------------------
   [PHYSICAL QoR RECORD BREAKDOWN]
     Timing Quality (Q_T)      : 100.0 / 100 [OPPORTUNITY] (WS: +16.622ns, WNS: 0ns)
@@ -141,9 +141,9 @@ $$
 - `I_route`（详细布线膨胀）：引脚接入、换层过孔、DRC 避让；
 - 分母为 0/缺失时比值严格为 UNKNOWN，**禁止 ε 填充**（会破坏恒等式）。
 
-**跨阶段兼容性（当前实现的降级路径）**：`I_route`/`I_total` 的分子分母来自不同阶段（place → route），CTS 会在两阶段之间插入时钟树网络。当前工具链没有输出网络级映射，因此：
+**跨阶段兼容性（当前实现的降级路径）**：`I_route`/`I_total` 的分子分母来自不同阶段（placement → routing），CTS 会在两阶段之间插入时钟树网络。当前工具链没有输出网络级映射，因此：
 
-- CTS 插入了缓冲（或计数未知）→ place→route 判 `INCOMPATIBLE`，`I_route`/`I_total` 严格 UNKNOWN；
+- CTS 插入了缓冲（或计数未知）→ placement→routing 判 `INCOMPATIBLE`，`I_route`/`I_total` 严格 UNKNOWN；
 - Q_I 退化为按 `I_place`（place 阶段内部，同一网表，`EXACT_COMPATIBLE`）评分，报告中如实标注 `INCOMPATIBLE route side`；
 - 待工具链输出网络映射后启用完整 `I_total` 路径（届时同一设计 Q_I 会变化，见 §4.4 示例）。
 
@@ -189,7 +189,7 @@ $$
 | P_total ≥ P_budget | 0.0（钳位） |
 | 未申报预算 | null（UNKNOWN，排除出总分） |
 
-- P_total 取独立 `powerAnalysis` 步骤中 iPW 的总签核功耗（dynamic + leakage，单位 µW）；该结果不可得时回退综合后 post-synthesis STA 功耗估计（报告 `power.source_kind` 标明 `signoff` / `synthesis`）。
+- P_total 取独立 `power_analysis` 步骤中 iPW 的总签核功耗（dynamic + leakage，单位 µW）；该结果不可得时回退综合后 post-synthesis STA 功耗估计（报告 `power.source_kind` 标明 `signoff` / `synthesis`）。
 - 预算单位是**瓦**：`qor_power_budget_w = 0.5` 即 0.5 W（§8）。
 
 ### 3.5 Q_R 鲁棒性质量
@@ -249,16 +249,20 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 | Q_R | 0.5·0 + 0.5·(2.358/20) = 0.1179 → **94.1** | 同左 |
 | 总分 | (0.30+0.25+0.15)·100 + 0.15·94.105，除以 0.85 → **98.96 GREEN** | 77.97/0.85 → **91.7 GREEN** |
 
-## 5. 可行性门禁（7 条）
+## 5. 可行性门禁（11 条）
 
 | 门禁 | 阶段 | 输入指标 | 通过谓词 |
 |---|---|---|---|
 | GATE_DRC | DRC | `drc_count` | == 0 |
 | GATE_LVS | LVS | `lvs_count` | == 0 |
+| GATE_ANTENNA | Antenna | `antenna_violation_count` | == 0（要求 `antenna_signal_net_count > 0`、`antenna_gate_pin_count > 0`；仅当流程含 `antenna_check` 时评估） |
 | GATE_SETUP_SLACK | STA | `sta_setup_wns`（WS） | ≥ 0.0 ns |
 | GATE_HOLD_SLACK | STA | `sta_hold_wns`（WS） | ≥ 0.0 ns |
 | GATE_SETUP_NVP | STA | `sta_setup_violation_count` | == 0 |
 | GATE_HOLD_NVP | STA | `sta_hold_violation_count` | == 0 |
+| GATE_MAX_TRANSITION | STA | `sta_max_transition_violation_count` | == 0 |
+| GATE_MAX_CAPACITANCE | STA | `sta_max_capacitance_violation_count` | == 0 |
+| GATE_MAX_FANOUT | STA | `sta_max_fanout_violation_count` | == 0 |
 | GATE_HARDEN_ARTIFACTS | Harden | `harden_artifact_missing_count` | == 0（GDS/LEF/LIB 齐全） |
 
 要点：
@@ -266,7 +270,9 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 - **RCX 不是门禁**——寄生提取的 corner 覆盖进**证据指数**（§6），提取缺失会压低证据等级或触发 UNKNOWN，但本身不构成物理失败。
 - 门禁不可用（`unavailable`）分两种：`not_verified`（该步骤未成功执行）与 `corrupt`（步骤成功但证据缺失/损坏）。前者 → 总体 NOT_VERIFIED，后者 → UNKNOWN，都不是 FAIL。
 - 中间步骤的异常（布线中的 DR 违规、布局拥塞溢出）只触发特征级 WATCH/FAIL 诊断，不触发 PHYSICAL_FAIL——只有**最终签核检查**持续失败才算。
+- **setup/hold slack 门禁按逐 corner 评估**：读取逐 corner 的 `qor_summary.json` 并与总汇总 `sta_setup/hold_wns` 及违规数交叉校验：任一 corner 失败 → FAIL（最差 corner 决定）；有效 corner 少于 `sta_expected_corner_count`、slack 偏差超过 1.5 ps 或违规总数不一致 → `corrupt`（UNKNOWN）并附带 `reason`。完全没有逐 corner 摘要的工作区仍由总汇总决定。
 - 时序门禁附带完整 slack 视图：`ws_ns`（有符号）、`wns_ns`（钳位）、`tns_ns`、`nvp`、`worst_corner`。
+- 在步骤签核摘要与 `home/checklist.json` 中的 `qor.sta.drv_clean`（`blocking: false` / `policy: "warn"`）以及工作区门禁 `GATE_MAX_TRANSITION`、`GATE_MAX_CAPACITANCE`、`GATE_MAX_FANOUT`（`blocks_tapeout: false`）均为告警模式：可在不触发 `PHYSICAL_FAIL` 或将综合评分归零的前提下暴露 DRV 违例。
 
 ## 6. 证据完整性指数 I_E
 
@@ -285,6 +291,7 @@ I_E = 100 × E_integrity × E_coverage × E_consistency（乘性合成，故意�
 
 - **C1**：`RWL ≥ place_hpwl`（网群体兼容时才计，INCOMPATIBLE → 不适用）；
 - **C2**：`(WS ≥ 0) ⇔ (NVP = 0)`（同 scope/corner/端点总体时才计，防假扣分）；
+- **C2b**：逐 corner 的 `(WS ≥ 0) ⇔ (NVP = 0)`（setup 与 hold）以及逐 corner 与 STA 总汇总的一致性检查（与 slack 门禁同口径；缺失 corner 时跳过，该情况已由 E_coverage 扣分）；
 - **C3**：`via_count > 0 ⇒ RWL > 0`（单向拓扑健全性）。
 
 补充规则：STA 只输出 setup（无 hold 报告）时，HIGH 降级为 MODERATE。零分母条件一律 NOT_APPLICABLE，不做除零或假满分。
@@ -310,7 +317,7 @@ I_E = 100 × E_integrity × E_coverage × E_consistency（乘性合成，故意�
 2. **Tier 2（质量瓶颈）**：按瓶颈严重度降序，先于优化机会；
 3. **Tier 3（优化机会）**：过约束裕量的降驱动/缩尺寸建议。
 
-示例干预与公开参数旋钮（`parameter_knob` 字段）：互连瓶颈 → `route.bottom_layer` / `route.top_layer` 或 `place.routability_opt`（需试跑重布线验证）；面积 → floorplan 利用率目标；鲁棒性 → CTS 平衡与多 corner skew 目标。这些仍是待验证假设；`route.dr_search_depth` 不是公开的 `ecc param` 键。
+示例干预与公开参数旋钮（`parameter_knob` 字段）：互连瓶颈 → `route.bottom_layer` / `route.top_layer` 或 `place.routability_opt_flag`（需试跑重布线验证）；面积 → floorplan 利用率目标；鲁棒性 → cts 平衡与多 corner skew 目标。这些仍是待验证假设；`route.dr_search_depth` 不是公开的 `ecc param` 键。
 
 ## 8. 用户可配置参数
 
@@ -332,6 +339,8 @@ qor_power_budget_w = 0.5
 ```
 
 - 非法值（未知 profile、非正预算）不报错中断：降级为默认并写入报告的 `CONFIG WARNING` 行与 `config_warnings` 字段。
+- 物理范围之外的指标输入（如 `core_utilization` 不在 `(0, 1]`、计数/面积/线长为负）会被丢弃：该指标变为 UNKNOWN（不参与评分）并生成 `CONFIG WARNING`。
+- 若单步 `qor_metrics.json` 对同一指标 id 给出两条数值不同的记录，该指标判为 UNKNOWN（对应门禁不通过验证）并写入 `config_warnings`；数值相同的重复记录则接受。各步 runner（`QorMetrics`）对单指标采用同一规则。
 - `qor_profile` / `qor_power_budget_w` 尚未纳入 `ecc param` 已审核参数表与 GUI 参数面板（规划中）；当前直接编辑 `home/params.toml` 后重跑任意一步（或 `ecc report qor`）即可生效。
 - 评分阈值（τ_I_pref=1.25 等）当前为引擎常量，未开放配置；如需工艺校准请向工具链维护者反馈。
 
@@ -343,7 +352,7 @@ qor_power_budget_w = 0.5
 |---|---|---|
 | 逐步指标 | `<step_dir>/analysis/qor_metrics.json`（schema_version 3，由各步骤产出，**保持不变**） | 指标值与溯源 |
 | 逐 corner 时序 | `sta_ecc/feature/<corner>/Cworst/qor_summary.json` | 有符号 setup/hold WS、TNS、NVP；PVT 离散度 |
-| 功耗 | `powerAnalysis_ecc/feature/powerAnalysis.step.json`（读取 `power_summary`；兼容回退 `power_summary.json`，再回退 `Synthesis_yosys/feature/post_synthesis/power_summary.json`） | P_total |
+| 功耗 | `power_analysis_ecc/feature/power_analysis.step.json`（读取 `power_summary`；兼容回退 `power_summary.json`，再回退 `synthesis_yosys/feature/post_synthesis/power_summary.json`） | P_total |
 | 步骤状态 | `home/flow.json` | 只有状态为 `Success` 的步骤参与分析（invalidation 后的陈旧产物不计分） |
 | 参数 | `home/params.toml` | profile / 预算 / 频率 |
 
@@ -357,7 +366,7 @@ qor_power_budget_w = 0.5
 CTS：`cts_buffer_count`、`cts_inverter_count`、`clock_path_max_buffer/min_buffer`、`clock_wirelength`；
 布线：`route_wirelength`、`route_via_count`；
 RCX：`rcx_spef_file_count`、`rcx_expected/missing_corner_count`、`rcx_spef_parse_failure_count`、`rcx_worst_total/coupling_capacitance_ff`；
-STA：`sta_setup/hold_wns`（有符号 WS）、`sta_setup/hold_tns`、`sta_setup/hold_violation_count`、`sta_frequency_mhz`、`sta_corner_count`、`sta_expected/missing_corner_count`、`sta_worst_setup_corner`；
+STA：`sta_setup/hold_wns`（有符号 WS）、`sta_setup/hold_tns`、`sta_setup/hold_violation_count`、`sta_max_transition/max_capacitance/max_fanout_violation_count`、`sta_frequency_mhz`、`sta_corner_count`、`sta_expected/missing_corner_count`、`sta_worst_setup_corner`；
 功耗分析：`power_analysis_internal_uw`、`power_analysis_switching_uw`、`power_analysis_dynamic_uw`、`power_analysis_leakage_uw`（旧 workspace 的 `synthesis_power_*` 产物仍可兼容读取）；
 签核：`drc_count`、`lvs_count`、`harden_artifact_missing_count`。
 
@@ -366,7 +375,7 @@ STA：`sta_setup/hold_wns`（有符号 WS）、`sta_setup/hold_tns`、`sta_setup
 | 特征 | 公式 | 认识论分类 |
 |---|---|---|
 | F_SYN_LEAK_FRAC | P_leak / (P_dyn + P_leak) | EXACT_TRANSFORMATION |
-| F_PWR_LEAK_FRAC | powerAnalysis 的 P_leak / (P_dyn + P_leak) | EXACT_TRANSFORMATION |
+| F_PWR_LEAK_FRAC | power_analysis 的 P_leak / (P_dyn + P_leak) | EXACT_TRANSFORMATION |
 | F_PLAN_DENSITY | synthesis_cell_area / core_area | DERIVED_ENGINEERING |
 | F_PL_I_PLACE | GRWL / HPWL | DERIVED_ENGINEERING |
 | F_PL_CONG_CONC | EGR_max / EGR_total | DERIVED_ENGINEERING |
@@ -396,7 +405,7 @@ QoR 相关文件分工如下，GUI 只消费 ECC 已经得出的结论，不重�
 | `sta_ecc/analysis/sta_timing_issues.json` | STA；schema 1 | STA 步骤分析的必需证据，用于展示 timing issue 明细。 |
 | `<workspace>/home/checklist.json` | signoff checklist；schema 3 | 工作区签核检查的聚合权威。`requirements_status` 区分 `none`（没有要求）与 `present`（有要求）；`status` 为 `ready` / `attention` / `blocked`。 |
 | `<step_dir>/checklist.json` | 步骤完成时刷新；schema 3 | 该步骤的证据快照。聚合时优先使用它，只有快照缺失时才从 `qor_summary.json` 回填 QoR gate 项。 |
-| `<workspace>/home/flow.json` | flow 引擎 | 只保存 compact `checklist_status`：`status`、`blocked`、`failed_items`、`summary`、`requirements_status`、`revision`、`updated_at`、`source`。不再复制完整 checklist items。 |
+| `<workspace>/home/flow.json` | flow 引擎 | 只保存 compact `checklist_status`：`status`、`blocked`、`failed_items`、`summary`、`requirements_status`、`revision`、`updated_at`、`source`。不再复制完整 checklist items。 只有成功的步骤其 `status` 才会是 `passed`；失败或被取消的步骤，清单就绪时为 `unknown`，有项被拦下时为 `blocked`。 |
 
 `analysis_status` 与 `quality_status` 表达不同事实，不能合并：
 
@@ -449,10 +458,10 @@ Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required
                 "congestion_severity": 0.0, "compatibility_status": "INCOMPATIBLE"},
   "power": {"total_uw": null, "budget_uw": null, "source_path": null,
             "source_kind": null, "corner": null},
-  "flow_steps": {"Synthesis": "Success", "postFloorplan": "Success", "place": "Success",
-                 "CTS": "Success", "route": "Success", "drc": "Success",
-                 "lvs": "Success", "RCX": "Success", "sta": "Success",
-                 "Harden": "Success"},
+  "flow_steps": {"synthesis": "Success", "post_floorplan": "Success", "placement": "Success",
+                 "cts": "Success", "routing": "Success", "drc": "Success",
+                 "lvs": "Success", "rcx": "Success", "sta": "Success",
+                 "harden": "Success"},
   "config_warnings": []
 }
 ```
@@ -497,7 +506,7 @@ Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required
 没有申报功耗预算。在 `home/params.toml` 的 `[params]` 加 `qor_power_budget_w = <瓦>` 并重跑。
 
 **Q：Q_I 显示 "I_place …（INCOMPATIBLE route side）" 是什么意思？**
-当前工具链在 CTS 后没有网络级映射，place→route 线长比值按规范判不兼容、严格 UNKNOWN；Q_I 退化为 place 阶段内部的 I_place 评分（§3.2）。这不是错误，是保守降级。
+当前工具链在 CTS 后没有网络级映射，placement→routing 线长比值按规范判不兼容、严格 UNKNOWN；Q_I 退化为 place 阶段内部的 I_place 评分（§3.2）。这不是错误，是保守降级。
 
 **Q：时序 100 分但状态是 OPPORTUNITY，需要处理吗？**
 WS 超过 0.20·T_clk 的过约束提示：设计可能过度缓冲，可尝试缩驱动强度回收面积/漏功（见干预假设 Tier 3）。是否行动取决于项目余量策略。
@@ -509,7 +518,7 @@ WS 超过 0.20·T_clk 的过约束提示：设计可能过度缓冲，可尝试�
 当前是引擎常量，未开放为用户参数。它们是校准的工程默认值，随版本演进可能调整；对特定工艺的校准需求请反馈给工具链维护者。
 
 **Q：`ecc report qor` 和 `home/qor_report.json` 数值会不一致吗？**
-正常不会：报告每步成功后自动刷新，CLI 每次现算。若你手改了产物文件或正在并发跑 flow，两者可能短暂不一致；flow 走完后以重跑的 `ecc report qor` 为准。
+正常不会：报告每步成功后自动刷新，CLI 每次现算。若你手改了产物文件或正在并发跑 flow，两者可能短暂不一致；flow 走完后以重跑的 `ecc report qor` 为准，且（未使用 `-o` 重定向输出时）会同步刷新 `home/qor_report.json`。
 
 ## 13. 自动化实验与证据边界
 

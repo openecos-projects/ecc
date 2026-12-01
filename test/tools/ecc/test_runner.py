@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import (
     PDK,
     EccData,
@@ -22,12 +23,15 @@ from chipcompiler.data import (
     StepInput,
     Workspace,
 )
+from chipcompiler.data.types import AnalysisData
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.engine.flow import EngineFlow
+from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+from test.tools.ecc.sta_requests import sta_step_with_request
 
 
 class FakeEccModule:
@@ -87,6 +91,10 @@ class FakeSynthesisStaModule:
 
     def run_timing(self, **kwargs):
         self.calls.append(("run_timing", kwargs))
+
+    def feature_sammry(self, json_path):
+        json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
+        return True
 
 
 def _fake_logger() -> Any:
@@ -165,7 +173,7 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     original_config = json.loads(
         (
             Path(__file__).resolve().parents[3]
-            / "chipcompiler/tools/ecc/configs/floorplan_ecc.json"
+            / "chipcompiler/tools/ecc/configs/defaults/floorplan_ecc.json"
         ).read_text()
     )
     original_config["macro_placer"].update(
@@ -341,7 +349,7 @@ def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monke
         },
     )
     step = EccStep(
-        name="Floorplan",
+        name="floorplan",
         input=StepInput(
             def_=design_def,
             verilog=tmp_path / "origin" / "gcd.v",
@@ -557,7 +565,7 @@ def test_run_cts_merges_structured_timing_into_step_feature(tmp_path, monkeypatc
     )
     build_step_space(step)
     assert step.feature.step is not None
-    step.feature.step.write_text(json.dumps({"CTS": {"buffer_num": 3}}))
+    step.feature.step.write_text(json.dumps({"cts": {"buffer_num": 3}}))
     timing_quality = {
         "schema_version": 1,
         "analysis_stage": "cts_fast_sta_post_optimization",
@@ -588,7 +596,7 @@ def test_run_cts_merges_structured_timing_into_step_feature(tmp_path, monkeypatc
     assert ecc_runner.run_cts(workspace, step, module) is True
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
-    assert feature["CTS"] == {
+    assert feature["cts"] == {
         "buffer_num": 3,
         "timing_quality": timing_quality,
     }
@@ -691,24 +699,27 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     for path in (netlist, techlef, lef, liberty, sdc):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
+    sdc.write_text(SDC_INPUT_TEMPLATE)
 
     logger: Any = FakeLogger()
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(tech=techlef, lefs=[lef], libs=[liberty], sdc=sdc),
+        pdk=PDK(name="ics55", version="v1", tech=techlef, lefs=[lef], libs=[liberty]),
         config={
             "db": tmp_path / "config" / "db.json",
             StepEnum.STA.value: tmp_path / "config" / "sta_ecc.json",
         },
         logger=logger,
     )
+    workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
+    generate_timing_scripts(workspace)
     step = EccStep(
         output=EccOutput(verilog=netlist),
         name=StepEnum.SYNTHESIS.value,
-        data=EccData(dir=tmp_path / "Synthesis_yosys" / "data"),
-        feature=EccFeature(dir=tmp_path / "Synthesis_yosys" / "feature"),
-        report=EccReport(dir=tmp_path / "Synthesis_yosys" / "report"),
+        data=EccData(dir=tmp_path / "synthesis_yosys" / "data"),
+        feature=EccFeature(dir=tmp_path / "synthesis_yosys" / "feature"),
+        report=EccReport(dir=tmp_path / "synthesis_yosys" / "report"),
     )
     assert step.data.dir is not None
     module = FakeSynthesisStaModule()
@@ -738,7 +749,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "report_dir": step.report.dir / "post_synthesis",
                 "feature_dir": step.feature.dir / "post_synthesis",
                 "lib_paths": [liberty],
-                "sdc_path": workspace.directory / "origin/pre_CTS" / f"{sdc.name}.ecc.tcl",
+                "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
                 "max_paths": 1000,
                 "corner": "post_synthesis",
             },
@@ -764,8 +775,8 @@ def test_run_sta_without_spef_warns_when_sdc_is_missing(tmp_path):
     )
     step = EccStep(
         output=EccOutput(verilog=netlist),
-        data=EccData(dir=tmp_path / "Synthesis_yosys" / "data"),
-        report=EccReport(dir=tmp_path / "Synthesis_yosys" / "report"),
+        data=EccData(dir=tmp_path / "synthesis_yosys" / "data"),
+        report=EccReport(dir=tmp_path / "synthesis_yosys" / "report"),
     )
 
     assert ecc_runner.run_sta_without_spef(workspace, step) is False
@@ -776,8 +787,8 @@ def test_run_sta_without_spef_removes_stale_power_report_on_failure(tmp_path):
     netlist = tmp_path / "output" / "gcd.v"
     liberty = tmp_path / "pdk" / "std.lib"
     stale_reports = [
-        tmp_path / "Synthesis_yosys" / "feature" / "post_synthesis" / "power_summary.json",
-        tmp_path / "Synthesis_yosys" / "report" / "post_synthesis" / "power.rpt",
+        tmp_path / "synthesis_yosys" / "feature" / "post_synthesis" / "power_summary.json",
+        tmp_path / "synthesis_yosys" / "report" / "post_synthesis" / "power.rpt",
     ]
     for path in (netlist, liberty, *stale_reports):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -792,97 +803,20 @@ def test_run_sta_without_spef_removes_stale_power_report_on_failure(tmp_path):
     )
     step = EccStep(
         output=EccOutput(verilog=netlist),
-        data=EccData(dir=tmp_path / "Synthesis_yosys" / "data"),
-        feature=EccFeature(dir=tmp_path / "Synthesis_yosys" / "feature"),
-        report=EccReport(dir=tmp_path / "Synthesis_yosys" / "report"),
+        data=EccData(dir=tmp_path / "synthesis_yosys" / "data"),
+        feature=EccFeature(dir=tmp_path / "synthesis_yosys" / "feature"),
+        report=EccReport(dir=tmp_path / "synthesis_yosys" / "report"),
     )
 
     assert ecc_runner.run_sta_without_spef(workspace, step) is False
     assert not any(path.exists() for path in stale_reports)
 
 
-def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    sta_config = config_dir / "sta_ecc.json"
-    rcx_config = config_dir / "rcx_ecc.json"
-    sta_config.write_text(
-        json.dumps(
-            {
-                "liberty": [{"corner": "MAX", "temperature": 125, "path": ["max.lib"]}],
-                "signoff": [{"MAX": ["Cworst"]}],
-            }
-        )
-    )
-    rcx_config.write_text(json.dumps({"output": str(tmp_path / "RCX_ecc" / "data")}))
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="project_gcd_ws_0002", top_module="gcd"),
-        config={"sta": sta_config, "RCX": rcx_config},
-    )
-
-    items = ecc_runner.collect_sta_signoff_items(workspace)
-
-    assert items[0]["spef_file"] == str(tmp_path / "RCX_ecc" / "output" / "gcd_Cworst_125C.spef")
-
-
-def test_sta_entry_workspace_uses_declared_spef(tmp_path):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    sta_config = config_dir / "sta_ecc.json"
-    sta_config.write_text(
-        json.dumps(
-            {
-                "liberty": [{"corner": "MAX", "temperature": 125, "path": ["max.lib"]}],
-                "signoff": [{"MAX": ["Cworst"]}],
-            }
-        )
-    )
-    declared_spef = tmp_path / "origin" / "gcd.spef"
-    declared_spef.parent.mkdir()
-    declared_spef.write_text("*SPEF\n", encoding="utf-8")
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        config={"sta": sta_config},
-    )
-    workspace.pdk.spef = declared_spef
-    # An STA-entry flow has no RCX step.
-    workspace.flow.data = {
-        "steps": [{"name": StepEnum.STA.value, "tool": "ecc", "state": "Unstart"}]
-    }
-
-    items = ecc_runner.collect_sta_signoff_items(workspace)
-
-    assert [item["spef_file"] for item in items] == [str(declared_spef)]
-
-
-def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path):
-    template = Path(ecc_runner.__file__).parent / "configs" / "sta_ecc.json"
-    sta_config = tmp_path / "config" / "sta_ecc.json"
-    sta_config.parent.mkdir()
-    sta_config.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-    )
-
-    items = ecc_runner.collect_sta_signoff_items(workspace)
-
-    assert [(item["corner"], item["rcx_corner"]) for item in items] == [
-        ("TYP", "TYPICAL"),
-        ("MIN", "Cworst"),
-        ("MIN", "RCworst"),
-        ("MIN", "Cbest"),
-        ("MIN", "RCbest"),
-    ]
-
-
 def _make_rcx_step(tmp_path):
     return EccStep(
         name=StepEnum.RCX.value,
-        data=EccData(dir=tmp_path / "RCX_ecc" / "data"),
-        output=EccOutput(dir=tmp_path / "RCX_ecc" / "output"),
+        data=EccData(dir=tmp_path / "rcx_ecc" / "data"),
+        output=EccOutput(dir=tmp_path / "rcx_ecc" / "output"),
     )
 
 
@@ -895,6 +829,9 @@ def test_run_rcx_propagates_init_failure(tmp_path, monkeypatch):
 
     assert ecc_runner.run_rcx(workspace, step, module) is False
 
+    assert [call for call in module.calls if call[0] == "init_rcx"] == [
+        ("init_rcx", {"config": ""})
+    ]
     call_names = [call[0] for call in module.calls]
     assert "init_rcx" in call_names
     assert "run_rcx" not in call_names
@@ -927,7 +864,7 @@ def test_run_rcx_propagates_native_run_failure(tmp_path, monkeypatch):
 def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, logger=_fake_logger())
     step = _make_rcx_step(tmp_path)
-    spef_writer = tmp_path / "RCX_ecc" / "data" / "spef_writer"
+    spef_writer = tmp_path / "rcx_ecc" / "data" / "spef_writer"
     spef_writer.mkdir(parents=True)
     module: Any = FakeRcxModule()
 
@@ -945,7 +882,7 @@ def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monk
 
     assert ecc_runner.run_rcx(workspace, step, module) is True
 
-    published = tmp_path / "RCX_ecc" / "output" / "gcd_Cworst_125C.spef"
+    published = tmp_path / "rcx_ecc" / "output" / "gcd_Cworst_125C.spef"
     assert published.read_text(encoding="utf-8") == "*SPEF\n"
     assert step.output.spef == [published]
     call_names = [call[0] for call in module.calls]
@@ -959,7 +896,7 @@ def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monk
 def test_run_rcx_wipes_stale_spef_and_fails_when_extraction_produces_nothing(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, logger=_fake_logger())
     step = _make_rcx_step(tmp_path)
-    spef_writer = tmp_path / "RCX_ecc" / "data" / "spef_writer"
+    spef_writer = tmp_path / "rcx_ecc" / "data" / "spef_writer"
     spef_writer.mkdir(parents=True)
     stale_spef = spef_writer / "stale.spef"
     stale_spef.write_text("*SPEF\nstale\n", encoding="utf-8")
@@ -970,7 +907,7 @@ def test_run_rcx_wipes_stale_spef_and_fails_when_extraction_produces_nothing(tmp
     assert ecc_runner.run_rcx(workspace, step, module) is False
 
     assert not stale_spef.exists()
-    assert not (tmp_path / "RCX_ecc" / "output" / "stale.spef").exists()
+    assert not (tmp_path / "rcx_ecc" / "output" / "stale.spef").exists()
     assert {
         "step_name": EccSubFlowEnum.run_rcx.value,
         "state": StateEnum.Imcomplete,
@@ -1001,23 +938,31 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     config_dir.mkdir()
     max_lib = tmp_path / "pdk" / "max.lib"
     min_lib = tmp_path / "pdk" / "min.lib"
+    early_macro_lib = tmp_path / "pdk" / "macro_early.lib"
     sdc = tmp_path / "pdk" / "gcd.sdc"
-    spef_root = tmp_path / "RCX_ecc" / "output"
+    spef_root = tmp_path / "rcx_ecc" / "output"
     for path in (
         max_lib,
         min_lib,
+        early_macro_lib,
         sdc,
         spef_root / "gcd_RCworst_125C.spef",
         spef_root / "gcd_Cbest_m40C.spef",
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
+    sdc.write_text("create_clock -name CORE -period 7.5 [get_ports clk]\n")
     sta_config = config_dir / "sta_ecc.json"
     sta_config.write_text(
         json.dumps(
             {
                 "liberty": [
-                    {"corner": "MAX", "temperature": 125, "path": [str(max_lib)]},
+                    {
+                        "corner": "MAX",
+                        "temperature": 125,
+                        "path": [str(max_lib)],
+                        "min_path": [str(early_macro_lib)],
+                    },
                     {"corner": "MIN", "temperature": -40, "path": [str(min_lib)]},
                 ],
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
@@ -1027,7 +972,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     )
     rcx_config = config_dir / "rcx_ecc.json"
     rcx_config.write_text(
-        json.dumps({"output": str(tmp_path / "RCX_ecc" / "data")}),
+        json.dumps({"output": str(tmp_path / "rcx_ecc" / "data")}),
         encoding="utf-8",
     )
     incorrect_sta_config = tmp_path / "shared-config" / "sta_ecc.json"
@@ -1037,13 +982,14 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(libs=[max_lib, min_lib], sdc=sdc),
+        pdk=PDK(name="ics55", version="v1", libs=[max_lib, min_lib], sdc=sdc),
         parameters=Parameters(data={"sta_max_paths": 500, "clock": "clk", "frequency_max": 100}),
         config={StepEnum.STA.value: incorrect_sta_config, StepEnum.RCX.value: rcx_config},
         logger=logger,
     )
     step = EccStep(
         name=StepEnum.STA.value,
+        directory=sta_step_with_request(tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"}).directory,
         data=EccData(steps={StepEnum.STA.value: tmp_path / "sta_ecc" / "data" / "sta"}),
         report=EccReport(dir=tmp_path / "sta_ecc" / "report"),
         feature=EccFeature(
@@ -1085,11 +1031,10 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MAX_125" / "RCworst",
             "feature_dir": step.feature.dir / "MAX_125" / "RCworst",
             "lib_paths": [str(max_lib)],
-            "sdc_path": (
-                workspace.directory / "origin/post_CTS/MAX_125_RCworst.tcl"
-                if generated_sdc
-                else workspace.directory / "origin/post_CTS" / f"{sdc.name}.ecc.tcl"
-            ),
+            "min_lib_paths": [str(early_macro_lib)],
+            "sdc_path": workspace.directory
+            / "origin/post_CTS"
+            / ("MAX_125_RCworst.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_RCworst_125C.spef"),
             "output_modes": ("report", "structured"),
             "max_paths": 500,
@@ -1101,11 +1046,10 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MIN_m40" / "Cbest",
             "feature_dir": step.feature.dir / "MIN_m40" / "Cbest",
             "lib_paths": [str(min_lib)],
-            "sdc_path": (
-                workspace.directory / "origin/post_CTS/MIN_m40_Cbest.tcl"
-                if generated_sdc
-                else workspace.directory / "origin/post_CTS" / f"{sdc.name}.ecc.tcl"
-            ),
+            "min_lib_paths": [],
+            "sdc_path": workspace.directory
+            / "origin/post_CTS"
+            / ("MIN_m40_Cbest.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_Cbest_m40C.spef"),
             "output_modes": ("report", "structured"),
             "max_paths": 500,
@@ -1159,7 +1103,7 @@ def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypat
     module.feature_sammry.return_value = False
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **kwargs: module)
-    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda _: [{}])
+    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: [{}])
     monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
 
     with pytest.raises(RuntimeError, match="Cannot export current iDB IO-cell count"):
@@ -1172,7 +1116,7 @@ def test_run_sta_returns_false_when_sdc_is_missing(tmp_path, monkeypatch):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     max_lib = tmp_path / "pdk" / "max.lib"
-    spef = tmp_path / "RCX_ecc" / "output" / "gcd_RCworst_125C.spef"
+    spef = tmp_path / "rcx_ecc" / "output" / "gcd_RCworst_125C.spef"
     for path in (max_lib, spef):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
@@ -1188,7 +1132,7 @@ def test_run_sta_returns_false_when_sdc_is_missing(tmp_path, monkeypatch):
     )
     rcx_config = config_dir / "rcx_ecc.json"
     rcx_config.write_text(
-        json.dumps({"output": str(tmp_path / "RCX_ecc" / "data")}),
+        json.dumps({"output": str(tmp_path / "rcx_ecc" / "data")}),
         encoding="utf-8",
     )
     logger: Any = FakeLogger()
@@ -1201,6 +1145,7 @@ def test_run_sta_returns_false_when_sdc_is_missing(tmp_path, monkeypatch):
     )
     step = EccStep(
         name=StepEnum.STA.value,
+        directory=sta_step_with_request(tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"}).directory,
         data=EccData(steps={StepEnum.STA.value: tmp_path / "sta_ecc" / "data" / "sta"}),
         report=EccReport(dir=tmp_path / "sta_ecc" / "report"),
         feature=EccFeature(dir=tmp_path / "sta_ecc" / "feature"),
@@ -1428,7 +1373,7 @@ def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path):
         )
         is True
     )
-    assert module.clock_tree_stage == "CTS"
+    assert module.clock_tree_stage == "cts"
     assert module.clock_tree_graph is graph
 
 

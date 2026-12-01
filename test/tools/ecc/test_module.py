@@ -23,6 +23,7 @@ from chipcompiler.tools.ecc.metrics import (
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow
+from test.flow_fixture import step_fields
 
 ecc_py = importlib.import_module("ecc_tools_bin.ecc_py")
 
@@ -131,29 +132,11 @@ def test_close_resets_native_data_without_flow_exit():
     assert module.ecc.calls == [("reset_data", (), {})]
 
 
-def test_init_rcx_passes_pdk_when_configured():
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = FakeEcc()
-
-    assert module.init_rcx(config="/tmp/rcx_ecc.json", pdk="ics55") is True
-
-    assert module.ecc.calls == [{"config": "/tmp/rcx_ecc.json", "pdk": "ics55"}]
-
-
-def test_init_rcx_defaults_to_ics55_pdk():
+def test_init_rcx_uses_configured_process_inputs():
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = FakeEcc()
 
     assert module.init_rcx(config="/tmp/rcx_ecc.json") is True
-
-    assert module.ecc.calls == [{"config": "/tmp/rcx_ecc.json", "pdk": "ics55"}]
-
-
-def test_init_rcx_omits_explicit_empty_pdk_for_backward_compatibility():
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = FakeEcc()
-
-    assert module.init_rcx(config="/tmp/rcx_ecc.json", pdk="") is True
 
     assert module.ecc.calls == [{"config": "/tmp/rcx_ecc.json"}]
 
@@ -280,7 +263,7 @@ def test_geometry_snapshot_save_forwards_clock_graph_and_stage():
 
     assert (
         module.geometry_snapshot_save(
-            Path("/tmp/geometry"), clock_tree_stage="CTS", clock_tree_graph=graph
+            Path("/tmp/geometry"), clock_tree_stage="cts", clock_tree_graph=graph
         )
         is True
     )
@@ -291,7 +274,7 @@ def test_geometry_snapshot_save_forwards_clock_graph_and_stage():
             (),
             {
                 "output_dir": Path("/tmp/geometry"),
-                "clock_tree_stage": "CTS",
+                "clock_tree_stage": "cts",
                 "clock_tree_graph": graph,
             },
         ),
@@ -413,7 +396,7 @@ def test_ecc_runtime_wrappers_forward_path_arguments(tmp_path):
     module.report_summary(Path("/ws/report/db.rpt"))
     module.report_congestion(Path("/ws/report/cong.rpt"))
     module.report_dangling_net(Path("/ws/report/dangling.rpt"))
-    module.report_route(path=Path("/ws/report/route.rpt"))
+    module.report_route(path=Path("/ws/report/routing.rpt"))
     module.report_drc(Path("/ws/report/drc.rpt"))
     module.run_cts(Path("/ws/config/cts.json"), Path("/ws/data/cts"))
     module.report_cts(Path("/ws/report/cts"))
@@ -422,7 +405,7 @@ def test_ecc_runtime_wrappers_forward_path_arguments(tmp_path):
     module.init_drc(Path("/ws/data/drc"))
     module.run_drc()
     module.destroy_drc()
-    module.feature_placement_map(Path("/ws/feature/place_map.json"))
+    module.feature_placement_map(Path("/ws/feature/placement.map.json"))
     module.init_mj(Path("/ws/data/mj"))
     module.run_filler(Path("/ws/config/filler.json"))
     module.destroy_mj()
@@ -920,7 +903,7 @@ def test_ecc_metrics_extract_place_map_qor_metrics(tmp_path):
         for detail in json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))["details"]
     }
     assert details["place_map_metrics"]["presentation"] == "place_map_summary"
-    assert details["place_map_metrics"]["feature_source"]["path"] == "feature/place.map.json"
+    assert details["place_map_metrics"]["feature_source"]["path"] == "feature/placement.map.json"
     assert step.analysis.qor_hotspots is not None
     hotspots = json.loads(step.analysis.qor_hotspots.read_text(encoding="utf-8"))
     assert hotspots["schema_version"] == 3
@@ -937,7 +920,7 @@ def test_ecc_metrics_extract_place_map_qor_metrics(tmp_path):
         "category": "routability_physical",
         "source": {
             "kind": "feature",
-            "path": "feature/place.map.json",
+            "path": "feature/placement.map.json",
             "selector": "/Congestion/overflow/total/union",
         },
         "description": "Placement EGR overflow is present.",
@@ -961,7 +944,7 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
     step.feature.step.write_text(
         json.dumps(
             {
-                "CTS": {
+                "cts": {
                     "buffer_area": 8.4,
                     "buffer_num": 3,
                     "clock_path_max_buffer": 2,
@@ -983,6 +966,11 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         ),
         encoding="utf-8",
     )
+    assert step.feature.db is not None
+    step.feature.db.write_text(
+        json.dumps({"Design Layout": {"design_dbu": 1000}}),
+        encoding="utf-8",
+    )
     assert step.analysis.dir is not None
     legacy_metrics = step.analysis.dir / "CTS_metrics.json"
     legacy_metrics.write_text("{}", encoding="utf-8")
@@ -990,15 +978,33 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
 
-    assert metrics.data["max_clock_wirelength"] == 97514
+    # iCTS writes the clock wirelengths in database units (1000 per um here).
+    assert (metrics.data["total_clock_wirelength"], metrics.data["max_clock_wirelength"]) == (
+        261.677,
+        97.514,
+    )
     assert metrics.data["max_level_of_clock_tree"] == 2
-    assert not legacy_metrics.exists()
     assert step.analysis.qor_metrics is not None
     records = {
         record["id"]: record
         for record in json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))["metrics"]
     }
-    assert records["cts_clock_wirelength_max"]["value"] == 97514
+    # Every feature selector resolves in the payload ecc-tools wrote.
+    feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
+    selectors = [
+        record["source"]["selector"]
+        for record in records.values()
+        if (record.get("source") or {}).get("kind") == "feature"
+    ]
+    assert selectors
+    for selector in selectors:
+        node = feature
+        for part in selector.strip("/").split("/"):
+            node = node[part]
+    assert (records["clock_wirelength"]["value"], records["cts_clock_wirelength_max"]["value"]) == (
+        261.677,
+        97.514,
+    )
     assert records["cts_clock_tree_max_level"]["value"] == 2
     assert records["cts_worst_optimized_skew_ns"] == {
         "id": "cts_worst_optimized_skew_ns",
@@ -1016,8 +1022,8 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         "confidence": "medium",
         "source": {
             "kind": "feature",
-            "path": "feature/CTS.step.json",
-            "selector": "/CTS/timing_quality/worst_optimized_skew_ns",
+            "path": "feature/cts.step.json",
+            "selector": "/cts/timing_quality/worst_optimized_skew_ns",
         },
     }
     assert records["cts_worst_max_insertion_latency_ns"] == {
@@ -1036,8 +1042,8 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         "confidence": "medium",
         "source": {
             "kind": "feature",
-            "path": "feature/CTS.step.json",
-            "selector": "/CTS/timing_quality/worst_max_insertion_latency_ns",
+            "path": "feature/cts.step.json",
+            "selector": "/cts/timing_quality/worst_max_insertion_latency_ns",
         },
     }
     details = {
@@ -1056,20 +1062,56 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         },
         "feature_source": {
             "kind": "feature",
-            "path": "feature/CTS.step.json",
-            "selector": "/CTS/timing_quality",
+            "path": "feature/cts.step.json",
+            "selector": "/cts/timing_quality",
         },
     }
     assert records["clock_path_max_buffer"]["source"] == {
         "kind": "feature",
-        "path": "feature/CTS.step.json",
-        "selector": "/CTS/clock_path_max_buffer",
+        "path": "feature/cts.step.json",
+        "selector": "/cts/clock_path_max_buffer",
     }
     assert records["clock_path_min_buffer"]["source"] == {
         "kind": "feature",
-        "path": "feature/CTS.step.json",
-        "selector": "/CTS/clock_path_min_buffer",
+        "path": "feature/cts.step.json",
+        "selector": "/cts/clock_path_min_buffer",
     }
+
+
+def test_ecc_metrics_omit_cts_clock_wirelength_without_design_dbu(tmp_path):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+    )
+    step = build_step(
+        workspace=workspace,
+        step_name=StepEnum.CTS.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    build_step_space(step)
+    assert step.feature.step is not None
+    step.feature.step.write_text(
+        json.dumps(
+            {
+                "cts": {
+                    "buffer_num": 3,
+                    "max_clock_wirelength": 97514,
+                    "total_clock_wirelength": 261677,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    metrics = build_metrics_cts(workspace, step)
+    assert metrics is not None
+
+    # Without the database unit the wirelengths cannot be given in um.
+    assert {
+        key: metrics.data.get(key)
+        for key in ("buffer_num", "total_clock_wirelength", "max_clock_wirelength")
+    } == {"buffer_num": 3, "total_clock_wirelength": None, "max_clock_wirelength": None}
 
 
 def test_ecc_metrics_persists_structured_cts_timing_without_log(tmp_path):
@@ -1085,7 +1127,7 @@ def test_ecc_metrics_persists_structured_cts_timing_without_log(tmp_path):
     )
     build_step_space(step)
     assert step.feature.step is not None
-    step.feature.step.write_text(json.dumps({"CTS": {}}), encoding="utf-8")
+    step.feature.step.write_text(json.dumps({"cts": {}}), encoding="utf-8")
     timing_quality = {
         "schema_version": 1,
         "analysis_stage": "cts_fast_sta_post_optimization",
@@ -1128,7 +1170,7 @@ def test_ecc_metrics_persists_structured_cts_timing_without_log(tmp_path):
     assert metrics.data["cts_worst_max_insertion_latency_ns"] == 0.42
     assert metrics.data["cts_skew_target_unmet_count"] == 1
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
-    assert feature["CTS"]["timing_quality"] == timing_quality
+    assert feature["cts"]["timing_quality"] == timing_quality
 
 
 def test_ecc_metrics_excludes_cts_metrics_without_feature_provenance(tmp_path):
@@ -1145,7 +1187,7 @@ def test_ecc_metrics_excludes_cts_metrics_without_feature_provenance(tmp_path):
     build_step_space(step)
     untraceable_feature = tmp_path / "untraceable_cts.step.json"
     untraceable_feature.write_text(
-        json.dumps({"CTS": {"buffer_num": 3}}),
+        json.dumps({"cts": {"buffer_num": 3}}),
         encoding="utf-8",
     )
     step.feature.step = untraceable_feature
@@ -1198,7 +1240,7 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
     step.feature.step.write_text(
         json.dumps(
             {
-                "route": {
+                "routing": {
                     "LA": {
                         "cut_via_num_map": {"1": 100, "2": 200},
                         "routing_demand_map": {"1": 500, "2": 750},
@@ -1300,7 +1342,7 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
         for detail in json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))["details"]
     }
     assert details["route_layer_metrics"]["presentation"] == "layer_table"
-    assert details["route_layer_metrics"]["feature_source"]["path"] == "feature/route.step.json"
+    assert details["route_layer_metrics"]["feature_source"]["path"] == "feature/routing.step.json"
     assert step.analysis.qor_hotspots is not None
     hotspots = json.loads(step.analysis.qor_hotspots.read_text(encoding="utf-8"))
     hotspot_records = {record["metric_id"]: record for record in hotspots["hotspots"]}
@@ -1314,8 +1356,8 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
         "category": "routability_physical",
         "source": {
             "kind": "feature",
-            "path": "feature/route.step.json",
-            "selector": "/route/LA",
+            "path": "feature/routing.step.json",
+            "selector": "/routing/LA",
         },
         "description": "Route layer assignment overflow is present.",
     }
@@ -1439,7 +1481,7 @@ def test_ecc_metrics_extract_rcx_output_completeness(tmp_path):
     assert records["rcx_output_gds_exists"]["rating"]["score"] is False
     assert records["rcx_worst_total_capacitance_ff"]["source"] == {
         "kind": "feature",
-        "path": "feature/RCX.step.json",
+        "path": "feature/rcx.step.json",
         "selector": "/rcx/signoff_metrics/parasitic_envelope/worst_total_capacitance_ff",
     }
     details = {
@@ -1450,7 +1492,7 @@ def test_ecc_metrics_extract_rcx_output_completeness(tmp_path):
     assert rcx_detail["presentation"] == "rcx_spef_corner_table"
     assert rcx_detail["feature_source"] == {
         "kind": "feature",
-        "path": "feature/RCX.step.json",
+        "path": "feature/rcx.step.json",
         "selector": "/rcx/signoff_metrics",
     }
     assert rcx_detail["summary"]["coverage"] == {
@@ -1464,7 +1506,7 @@ def test_ecc_metrics_extract_rcx_output_completeness(tmp_path):
     }
     assert records["rcx_missing_corner_count"]["source"] == {
         "kind": "feature",
-        "path": "feature/RCX.step.json",
+        "path": "feature/rcx.step.json",
         "selector": "/rcx/signoff_metrics/coverage/missing_count",
     }
     assert step.feature.step is not None
@@ -1593,7 +1635,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
                 "setup": {"wns": -0.2, "tns": -1.2, "nvp": 3, "frequency_mhz": 750},
                 "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
             },
-            "design_statistics": {},
+            "design_statistics": {"tran": 2, "cap": 1, "fanout": 0},
         },
         step.feature.dir / "MIN_m40" / "Cbest" / "qor_summary.json": {
             "path_groups": [
@@ -1612,7 +1654,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
                 "setup": {"wns": 0.3, "tns": 0.0, "nvp": 0, "frequency_mhz": 900},
                 "hold": {"wns": -0.05, "tns": -0.1, "nvp": 1},
             },
-            "design_statistics": {},
+            "design_statistics": {"tran": 1, "cap": 0, "fanout": 0},
         },
     }
     for report_path, payload in reports.items():
@@ -1705,6 +1747,9 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     assert metrics.data["sta_missing_corner_count"] == 0
     assert metrics.data["setup_violation_count"] == 3
     assert metrics.data["hold_violation_count"] == 1
+    assert metrics.data["sta_max_transition_violation_count"] == 3
+    assert metrics.data["sta_max_capacitance_violation_count"] == 1
+    assert metrics.data["sta_max_fanout_violation_count"] == 0
     assert metrics.data["sta_worst_setup_corner"] == "MAX_125/RCworst"
     assert metrics.data["sta_worst_hold_corner"] == "MIN_m40/Cbest"
     assert step.analysis.metrics is not None
@@ -1817,6 +1862,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "failed",
         "qor.sta.hold_closed": "failed",
+        "qor.sta.drv_clean": "failed",
     }
     assert step.analysis.sta_timing_issues is not None
     issues = json.loads(step.analysis.sta_timing_issues.read_text(encoding="utf-8"))
@@ -1904,6 +1950,7 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "unavailable",
         "qor.sta.hold_closed": "unavailable",
+        "qor.sta.drv_clean": "unavailable",
     }
 
 
@@ -1962,7 +2009,7 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
                 {
                     "path_groups": [],
                     "summary": {"setup": setup, "hold": hold},
-                    "design_statistics": {},
+                    "design_statistics": {"tran": 0, "cap": 0, "fanout": 0},
                 }
             ),
             encoding="utf-8",
@@ -2023,6 +2070,7 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "pass",
         "qor.sta.hold_closed": "pass",
+        "qor.sta.drv_clean": "pass",
     }
     assert metrics.data["sta_worst_setup_corner"] == "MAX_125/RCworst"
 
@@ -2113,7 +2161,7 @@ def test_ecc_metrics_extract_harden_artifact_completeness(tmp_path):
     assert "harden_lib_check_exists" not in records
     assert records["harden_artifact_missing_count"]["source"] == {
         "kind": "feature",
-        "path": "feature/Harden.step.json",
+        "path": "feature/harden.step.json",
         "selector": "/harden/artifact_missing_count",
     }
     assert step.feature.step is not None
@@ -2192,11 +2240,27 @@ def test_ecc_metrics_harden_summarizes_completed_signoff_sources(tmp_path):
         design=OriginDesign(name="gcd", top_module="gcd"),
     )
     workspace.flow.data = {
+        "schema_version": 3,
         "steps": [
-            {"name": StepEnum.DRC.value, "tool": "ecc", "state": "Success"},
-            {"name": StepEnum.STA.value, "tool": "ecc", "state": "Success"},
-            {"name": StepEnum.RCX.value, "tool": "ecc", "state": "Success"},
-        ]
+            {
+                "name": StepEnum.DRC.value,
+                "tool": "ecc",
+                "state": "Success",
+                **step_fields(StepEnum.DRC.value, "ecc"),
+            },
+            {
+                "name": StepEnum.STA.value,
+                "tool": "ecc",
+                "state": "Success",
+                **step_fields(StepEnum.STA.value, "ecc"),
+            },
+            {
+                "name": StepEnum.RCX.value,
+                "tool": "ecc",
+                "state": "Success",
+                **step_fields(StepEnum.RCX.value, "ecc"),
+            },
+        ],
     }
     _write_harden_signoff_summary(tmp_path, StepEnum.DRC.value)
     _write_harden_signoff_summary(
@@ -2228,7 +2292,18 @@ def test_ecc_metrics_harden_reads_v4_signoff_summary(tmp_path):
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
     )
-    workspace.flow.data = {"steps": [{"name": StepEnum.DRC.value, "state": "Success"}]}
+    workspace.flow.data = {
+        "schema_version": 3,
+        "steps": [
+            {
+                "name": StepEnum.DRC.value,
+                "tool": "ecc",
+                "state": "Success",
+                "category": "CHECKER",
+                "directory": "drc_ecc",
+            }
+        ],
+    }
     _write_harden_signoff_v4_summary(
         tmp_path,
         StepEnum.DRC.value,
@@ -2271,11 +2346,27 @@ def test_ecc_metrics_harden_rejects_stale_signoff_summary(tmp_path):
         design=OriginDesign(name="gcd", top_module="gcd"),
     )
     workspace.flow.data = {
+        "schema_version": 3,
         "steps": [
-            {"name": StepEnum.DRC.value, "tool": "ecc", "state": "Incomplete"},
-            {"name": StepEnum.STA.value, "tool": "ecc", "state": "Success"},
-            {"name": StepEnum.RCX.value, "tool": "ecc", "state": "Success"},
-        ]
+            {
+                "name": StepEnum.DRC.value,
+                "tool": "ecc",
+                "state": "Incomplete",
+                **step_fields(StepEnum.DRC.value, "ecc"),
+            },
+            {
+                "name": StepEnum.STA.value,
+                "tool": "ecc",
+                "state": "Success",
+                **step_fields(StepEnum.STA.value, "ecc"),
+            },
+            {
+                "name": StepEnum.RCX.value,
+                "tool": "ecc",
+                "state": "Success",
+                **step_fields(StepEnum.RCX.value, "ecc"),
+            },
+        ],
     }
     _write_harden_signoff_summary(tmp_path, StepEnum.DRC.value)
     _write_harden_signoff_summary(
@@ -2532,3 +2623,64 @@ def test_ecc_builder_uses_mj_directory_for_filler(tmp_path):
     )
 
     assert step.data.steps[StepEnum.FILLER.value] == tmp_path / "filler_ecc" / "data" / "mj"
+
+
+def test_timing_model_infers_the_design_from_the_harden_output_name(tmp_path):
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = FakeEcc()
+    timing_work_dir = tmp_path / "sta"
+    # A second characterization output makes the single-candidate fallback ambiguous.
+    other = timing_work_dir / "timing_characterizer" / "other_max.lib"
+    other.parent.mkdir(parents=True)
+    other.write_text("library (other_max) {}\n", encoding="utf-8")
+    timing_output = tmp_path / "output" / "gcd_harden.lib"
+
+    module.write_timing_model(timing_output, output_dir=timing_work_dir)
+
+    assert timing_output.read_text(encoding="utf-8") == module.ecc.generated_timing_lib_contents
+
+
+class _ThreadEcc:
+    def __init__(self):
+        self.calls = []
+
+    def init_drc(self, **kwargs):
+        self.calls.append(("drc", kwargs))
+
+    def init_lvs(self, **kwargs):
+        self.calls.append(("lvs", kwargs))
+
+
+class TestDrcAndLvsThreadCount:
+    def _module_with_recorder(self):
+        module = ECCToolsModule()
+        module.ecc = _ThreadEcc()
+        return module
+
+    def test_budget_and_explicit_thread_number_across_drc_and_lvs(self, monkeypatch):
+        monkeypatch.setenv("ECC_THREADS", "6")
+        module = self._module_with_recorder()
+
+        module.init_drc(Path("/ws/data/drc"))
+        module.init_lvs(Path("/ws/data/lvs"))
+        module.init_drc(Path("/ws/data/drc"), thread_number=2)
+        module.init_lvs(Path("/ws/data/lvs"), thread_number=3)
+
+        assert [call[1]["thread_number"] for call in module.ecc.calls] == [6, 6, 2, 3]
+
+    def test_legacy_therad_number_keyword_warns_and_rejects_duplicate(self):
+        module = self._module_with_recorder()
+        with pytest.warns(DeprecationWarning, match="thread_number"):
+            module.init_drc(Path("/ws/data/drc"), therad_number=9)
+        assert module.ecc.calls[-1][1]["thread_number"] == 9
+
+        with pytest.raises(TypeError, match="therad_number"):
+            module.init_drc(Path("/ws/data/drc"), thread_number=4, therad_number=9)
+
+    @pytest.mark.parametrize("bad", [0, -1, True])
+    def test_non_positive_or_bool_thread_number_raises(self, bad):
+        module = self._module_with_recorder()
+        with pytest.raises(ValueError, match="positive integer"):
+            module.init_drc(Path("/ws/data/drc"), thread_number=bad)
+        with pytest.raises(ValueError, match="positive integer"):
+            module.init_lvs(Path("/ws/data/lvs"), thread_number=bad)

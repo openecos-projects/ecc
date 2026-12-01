@@ -2,16 +2,13 @@ import json
 
 import pytest
 
-from chipcompiler.engine.snapshot import (
-    LEGACY_SNAPSHOT_SCHEMA_VERSION,
+from chipcompiler.engine.snapshot.qor import unavailable_qor_snapshot_extension
+from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_SCHEMA_VERSION,
-    SNAPSHOT_V3_SCHEMA_VERSION,
-    SNAPSHOT_V4_SCHEMA_VERSION,
     EngineeringSnapshotError,
     read_engineering_snapshot_file,
     read_engineering_snapshot_from_directory,
 )
-from chipcompiler.engine.snapshot_qor import unavailable_qor_snapshot_extension
 
 
 @pytest.fixture
@@ -20,7 +17,7 @@ def snapshot_file(tmp_path):
         "schemaVersion": SNAPSHOT_SCHEMA_VERSION,
         "workspaceId": "archived-gcd",
         "workspaceRevision": 1,
-        "flow": {"steps": []},
+        "flow": {"schema_version": 3, "steps": []},
         "parameters": {},
         "checklist": {},
         "signoffAssessment": {},
@@ -32,7 +29,7 @@ def snapshot_file(tmp_path):
         "hotspotPreview": {},
         "workspaceSpec": {},
         "workspaceBindings": {},
-        "stepOutputs": {"directory": ".", "design": "gcd", "steps": []},
+        "stepOutputs": {"schema_version": 3, "directory": ".", "design": "gcd", "steps": []},
         "artifacts": [],
     }
     path = tmp_path / "archive" / "saved.json"
@@ -41,27 +38,16 @@ def snapshot_file(tmp_path):
     return path, snapshot
 
 
-@pytest.mark.parametrize(
-    "schema_version",
-    [
-        LEGACY_SNAPSHOT_SCHEMA_VERSION,
-        SNAPSHOT_V3_SCHEMA_VERSION,
-        SNAPSHOT_V4_SCHEMA_VERSION,
-        SNAPSHOT_SCHEMA_VERSION,
-    ],
-)
-def test_file_reader_supports_existing_schemas_without_migration(snapshot_file, schema_version):
+def test_file_reader_reads_current_schema_without_mutation(snapshot_file):
     path, snapshot = snapshot_file
-    snapshot["schemaVersion"] = schema_version
-    path.write_text(json.dumps(snapshot))
     original = path.read_bytes()
 
     assert read_engineering_snapshot_file(path) == snapshot
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("schema_version", [[], {}, None, True, "4", 4.0, 999])
-def test_invalid_schema_version_is_a_snapshot_error(snapshot_file, schema_version):
+@pytest.mark.parametrize("schema_version", [2, 3, 4, [], {}, None, True, "4", 4.0, 999])
+def test_invalid_or_legacy_schema_version_is_a_snapshot_error(snapshot_file, schema_version):
     path, snapshot = snapshot_file
     snapshot["schemaVersion"] = schema_version
     path.write_text(json.dumps(snapshot))
@@ -71,9 +57,8 @@ def test_invalid_schema_version_is_a_snapshot_error(snapshot_file, schema_versio
 
 
 @pytest.mark.parametrize("section", ["workspaceSpec", "workspaceBindings", "qorSnapshotExtension"])
-def test_invalid_optional_legacy_sections_are_rejected(snapshot_file, section):
+def test_invalid_optional_sections_are_rejected(snapshot_file, section):
     path, snapshot = snapshot_file
-    snapshot["schemaVersion"] = LEGACY_SNAPSHOT_SCHEMA_VERSION
     snapshot[section] = []
     path.write_text(json.dumps(snapshot))
 
@@ -97,12 +82,12 @@ def test_saved_snapshot_identity_does_not_depend_on_adjacent_workspace_commands(
 
 def test_oversized_file_is_rejected_before_json_read(snapshot_file, monkeypatch):
     path, _snapshot = snapshot_file
-    monkeypatch.setattr("chipcompiler.engine.snapshot.ENGINEERING_SNAPSHOT_MAX_BYTES", 16)
+    monkeypatch.setattr("chipcompiler.engine.snapshot.store.ENGINEERING_SNAPSHOT_MAX_BYTES", 16)
 
     def unexpected_parse(*args, **kwargs):
         pytest.fail("oversized input must not be parsed")
 
-    monkeypatch.setattr("chipcompiler.engine.snapshot.json.loads", unexpected_parse)
+    monkeypatch.setattr("chipcompiler.engine.snapshot.store.json.loads", unexpected_parse)
 
     with pytest.raises(EngineeringSnapshotError, match="oversized"):
         read_engineering_snapshot_file(path)
@@ -170,7 +155,7 @@ def test_oversized_qor_integer_returns_a_snapshot_error(snapshot_file):
 
 
 def test_unhashable_artifact_availability_returns_a_snapshot_error(snapshot_file):
-    from chipcompiler.engine.snapshot import _artifact_id
+    from chipcompiler.engine.snapshot.store import _artifact_id
 
     path, snapshot = snapshot_file
     reference = "output/design.gds"

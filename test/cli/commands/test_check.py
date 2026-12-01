@@ -113,8 +113,7 @@ class TestCheck:
         assert any(r.get("check") == "rtl" and r.get("status") == "fail" for r in records)
 
     def test_check_fails_empty_pdk_root(self, tmp_path, create_cli_project, monkeypatch):
-        monkeypatch.delenv("CHIPCOMPILER_ICS55_PDK_ROOT", raising=False)
-        monkeypatch.delenv("ICS55_PDK_ROOT", raising=False)
+        monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
         project_dir = create_cli_project(pdk_root="")
         rc = cli_main.run(["check", "--project", project_dir])
         assert rc == 1
@@ -147,22 +146,6 @@ class TestCheck:
             f.write(content)
         rc = cli_main.run(["check", "--project", project_dir])
         assert rc == 1
-
-    def test_check_accepts_legacy_preset_aliases(
-        self, tmp_path, create_cli_project, monkeypatch, minimal_ics55_pdk_factory
-    ):
-        # Presets folded into the canonical chain stay valid for existing
-        # configs: they resolve as legacy ranges.
-        pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
-        project_dir = create_cli_project(pdk_root=pdk_root)
-        toml_path = os.path.join(project_dir, "ecc.toml")
-        with open(toml_path) as f:
-            content = f.read()
-        content = content.replace('preset = "rtl2gds"', 'preset = "harden"')
-        with open(toml_path, "w") as f:
-            f.write(content)
-        rc = cli_main.run(["check", "--project", project_dir])
-        assert rc == 0
 
     def test_check_fails_non_positive_frequency(self, tmp_path, create_cli_project):
         project_dir = create_cli_project()
@@ -432,15 +415,15 @@ class TestMissingConfigErrorRecord:
             f.write(
                 "\n[pdk.overrides]\n"
                 'tech = "prtech/techLEF/N551P6M_ecos.lef"\n'
-                'lefs = ["IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR'
-                '/lef/ics55_LLSC_H7CR_ecos.lef"]\n'
-                'libs = ["IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR'
-                '/liberty/ics55_LLSC_H7CR_ss_rcworst_1p08_125_nldm.lib"]\n'
+                'lefs = ["IP/STD_cell/ICsprout55_SC9T_BASIC_SVT'
+                '/lef/ICsprout55_9TSVT_basic.lef"]\n'
+                'libs = ["IP/STD_cell/ICsprout55_SC9T_BASIC_SVT'
+                '/liberty/ICsprout55_9TSVT_ss_v1p08_125c_basic_nldm.lib"]\n'
             )
 
         rc = cli_main.run(["check", "--project", project_dir])
 
-        assert rc == 0
+        assert rc == 1
 
     def test_check_pdk_overrides_missing_relative_lef_reports_pdk_root_resolved_path(
         self, tmp_path, create_cli_project, minimal_ics55_pdk_factory, capsys

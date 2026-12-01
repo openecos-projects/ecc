@@ -15,18 +15,20 @@ from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandResult
 
 
+def _declared_selection(flow_config) -> dict:
+    """The declared skipped and inserted steps a run's flow config carries."""
+    if not isinstance(flow_config, dict):
+        return {}
+    return {key: flow_config[key] for key in ("skip_steps", "insert_steps") if key in flow_config}
+
+
 def _workspace_range_target(run_dir: str, flow_config) -> dict | None:
-    """Preserve an explicit workspace range while applying declared skip policy.
+    """Preserve an explicit workspace range while applying the declared selection.
 
     Project presets seed fresh workspaces. An explicit persisted range (for
     example a bounded derive) remains the target of subsequent resumes.
     """
-    declared = (
-        flow_config.get("skip_steps")
-        if isinstance(flow_config, dict) and "skip_steps" in flow_config
-        else None
-    )
-    from chipcompiler.data.workspace_config import (
+    from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
         load_workspace_config,
@@ -38,7 +40,7 @@ def _workspace_range_target(run_dir: str, flow_config) -> dict | None:
         return None
     if "start" not in workspace_flow or "end" not in workspace_flow:
         return None
-    return {**workspace_flow, **({"skip_steps": declared} if declared is not None else {})}
+    return {**workspace_flow, **_declared_selection(flow_config)}
 
 
 def _diverging_workspace_param_fixes(
@@ -53,8 +55,7 @@ def _diverging_workspace_param_fixes(
     """
     import json as _json
 
-    from chipcompiler.cli.project.params import lookup_schema
-    from chipcompiler.data.workspace_parameters import workspace_param_value
+    from chipcompiler.params import lookup_schema, workspace_param_value
 
     fixes = []
     for key, value in sorted(overrides.items()):
@@ -82,6 +83,24 @@ def _diverging_workspace_param_fixes(
     return fixes
 
 
+def rejected_run_overrides(run_name: str, run_dir: str) -> CommandResult:
+    """``ecc run --set`` on an existing workspace: overrides belong to a fresh one."""
+    from chipcompiler.cli.core.records import error_record
+
+    return CommandResult.err(
+        [
+            error_record(
+                "set_requires_fresh_run",
+                workspace_id=run_name,
+                workspace=run_dir,
+                reason=(
+                    "--set applies only to fresh workspaces; use --overwrite or a new --workspace"
+                ),
+            )
+        ]
+    )
+
+
 def run_existing_workspace(
     command_input,
     ctx,
@@ -102,21 +121,7 @@ def run_existing_workspace(
     """
 
     if cli_overrides:
-        from chipcompiler.cli.core.records import error_record
-
-        return CommandResult.err(
-            [
-                error_record(
-                    "set_requires_fresh_run",
-                    workspace_id=run_name,
-                    workspace=run_dir,
-                    reason=(
-                        "--set applies only to fresh workspaces; use --overwrite "
-                        "or a new --workspace"
-                    ),
-                )
-            ]
-        )
+        return rejected_run_overrides(run_name, run_dir)
     if command_input.from_step is not None or command_input.only is not None:
         from chipcompiler.cli.project.run_workspace import execute_workspace_run
 
@@ -161,12 +166,15 @@ def _resume_existing_workspace(
                 "the workspace reuses its persisted home/params.toml",
             ),
         ]
-    from chipcompiler.cli.project.pdk_root_fallback import pdk_root_env_fallback_warning
+    from chipcompiler.cli.core.records import error_record
+    from chipcompiler.cli.project.pdk_root_persistence import missing_pdk_root_reason
     from chipcompiler.cli.project.spec_drift import workspace_spec_drift_warning
 
-    pdk_root_warning = pdk_root_env_fallback_warning(run_dir)
-    if pdk_root_warning is not None:
-        warning_records = [*warning_records, pdk_root_warning]
+    pdk_root_reason = missing_pdk_root_reason(run_dir)
+    if pdk_root_reason is not None:
+        return CommandResult.err(
+            [error_record("pdk_root_not_persisted", workspace=run_dir, reason=pdk_root_reason)]
+        )
     spec_drift = workspace_spec_drift_warning(run_dir)
     if spec_drift is not None:
         warning_records = [*warning_records, spec_drift]
@@ -175,25 +183,28 @@ def _resume_existing_workspace(
         _workspace_range_target(run_dir, flow_config) if command_input.preset is None else None
     )
     if target_section is None and not cfg.manifest_driven:
-        # The target carries the preset plus the effective declared skip
-        # policy (already resolved through the shared ecc.toml-over-manifest
-        # precedence onto the flow config), so an existing workspace
-        # classifies against the same policy a fresh creation would use.
+        # The target carries the preset plus the effective declared skipped
+        # and inserted steps (already resolved through the shared
+        # ecc.toml-over-manifest precedence onto the flow config), so an
+        # existing workspace classifies against the same selection a fresh
+        # creation would use.
         target_section = {"preset": cfg.flow_preset} if cfg.flow_preset else None
         if target_section is not None:
-            if isinstance(flow_config, dict) and "skip_steps" in flow_config:
-                target_section["skip_steps"] = flow_config["skip_steps"]
-            elif "flow.skip_steps" in cfg._explicit_keys:
-                target_section["skip_steps"] = cfg.flow_skip_steps
+            target_section.update(_declared_selection(flow_config))
+            for key, value in (
+                ("skip_steps", cfg.flow_skip_steps),
+                ("insert_steps", cfg.flow_insert_steps),
+            ):
+                if key not in target_section and f"flow.{key}" in cfg._explicit_keys:
+                    target_section[key] = value
 
-    from chipcompiler.cli.project.run_process import run_log_stdio
+    from chipcompiler.cli.project.run_process import locked_run_session
     from chipcompiler.project.runtime_processes import RuntimeProcessError
 
     try:
-        # §13.1 step 2: an explicit --log-file owns stdout/stderr before the
-        # pure-read preflight below; a log-open failure exits without running
-        # the flow.
-        with run_log_stdio(command_input, run_dir) as run_log:
+        # §13.1 step 2: lock the Workspace across run-ID validation, optional
+        # --log-file capture, preflight, and execution.
+        with locked_run_session(command_input, run_dir) as run_log:
             return _execute_existing_run(
                 command_input,
                 ctx,
@@ -231,8 +242,8 @@ def _execute_existing_run(
     project_dir = ctx.project_dir
     warnings = list(warning_records)
     from chipcompiler.data import load_workspace
-    from chipcompiler.data.schema_migrations import UnsupportedSchemaVersionError
-    from chipcompiler.data.workspace_config import (
+    from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
+    from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
     )
@@ -285,14 +296,14 @@ def _execute_existing_run(
             ]
         )
 
-    # Pure-read preflight: a divergent flow is rejected BEFORE load_workspace
-    # can migrate configs, create checklist state, or take the lock.
+    # Pure-read preflight: reject a divergent flow before loading the workspace,
+    # creating checklist state, or taking the lock.
     probe = classify_workspace(run_dir, target_section)
     if probe.outcome == "mismatch":
         return mismatch_error(probe.error or "flow_mismatch")
 
-    # Execution ownership: the ledger revalidation, migration, reconcile,
-    # and the engine run all hold the workspace lock, so two `ecc run`
+    # Execution ownership: ledger revalidation, reconciliation, and the engine
+    # run all hold the workspace lock, so two `ecc run`
     # processes can never execute the same workspace concurrently.
     from chipcompiler.engine.reconcile import reconcile_workspace_locked
     from chipcompiler.utility.workspace_lock import workspace_lock
@@ -394,6 +405,7 @@ def _execute_existing_run(
                 ]
             )
 
+        from chipcompiler.cli.project.config import resolve_max_parallel_steps
         from chipcompiler.cli.rendering.progress import (
             preserve_cli_stdio,
             run_with_step_progress,
@@ -423,8 +435,9 @@ def _execute_existing_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as outcome:
                 engine_flow = EngineFlow(workspace=workspace)
+                engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
                 flow_ok = True
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
@@ -466,6 +479,8 @@ def _execute_existing_run(
                     )
                     failure = preflight_failure(preflight)
                     if failure is not None:
+                        if outcome is not None:
+                            outcome.error = {"code": failure["error"], "message": failure["reason"]}
                         return CommandResult.err(
                             warnings
                             + [
@@ -521,6 +536,12 @@ def _execute_existing_run(
                                 through=through,
                             )
                     flow_ok = run_result.ok
+                    if outcome is not None:
+                        outcome.record_execution(
+                            succeeded=flow_ok, failed_step_error=run_result.failed_step_error
+                        )
+                elif outcome is not None:
+                    outcome.record_execution(succeeded=flow_ok)
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 

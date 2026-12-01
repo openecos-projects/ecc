@@ -12,6 +12,7 @@ from chipcompiler.data import (
     WorkspaceStep,
     build_workspace_config_paths,
 )
+from chipcompiler.data.step_parameters import step_parameter_view
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc_dreamplace.parameter_overrides import (
     apply_direct_config_overrides,
@@ -24,6 +25,7 @@ from chipcompiler.utility.path import require_path
 
 from .diff_opt import apply_diff_opt_defaults
 from .diff_opt import prepare_drive_table as prepare_diff_opt_drive_table
+from .run_modes import force_mode_config, step_geometry_mode
 from .timing_coefficients import resolve_timing_coefficients
 
 
@@ -87,23 +89,29 @@ def _apply_placement_buffering_profile(
     }
 
 
+STEP_CONFIG_FILE = "dreamplace_ecc.json"
+
+
 def step_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
-    if step.name == SkippableStepEnum.DIFF_OPT.value:
-        return (
-            require_path(step.data.workdir_for(step.name), "DreamPlace diff-opt workdir")
-            / "dreamplace_diff_opt.json"
-        )
-    if step.name == StepEnum.DIFF_BUFFERING.value:
-        return (
-            require_path(step.data.workdir_for(step.name), "DreamPlace diff-buffering workdir")
-            / "dreamplace_diff_buffering.json"
-        )
-    if step.name == StepEnum.DIFF_SIZING.value:
-        return (
-            require_path(step.data.workdir_for(step.name), "DreamPlace diff-sizing workdir")
-            / "dreamplace_diff_sizing.json"
-        )
-    return Path(workspace.config["dreamplace"])
+    """The step's own DreamPlace config, ``<step dir>/config/dreamplace_ecc.json``.
+
+    The workspace ``config/dreamplace_ecc.json`` is the baseline every step
+    starts from; each DreamPlace step (and an owner of inner legalization)
+    resolves its effective config into its own step directory, so no step
+    rewrites another's inputs.
+    """
+    _ = workspace
+    return require_path(step.directory, "DreamPlace step directory") / "config" / STEP_CONFIG_FILE
+
+
+def effective_config_path(workspace: Workspace, step: WorkspaceStep) -> Path | None:
+    """The step's config once it is built, else the workspace baseline."""
+    if step.directory is not None:
+        path = step_config_path(workspace, step)
+        if path.is_file():
+            return path
+    baseline = workspace.config.get("dreamplace") if workspace.config else None
+    return Path(baseline) if baseline else None
 
 
 def _resolve_diff_sizing_rc_mode(result: dict, explicit_keys) -> str:
@@ -198,8 +206,8 @@ def _apply_diff_sizing_defaults(params: dict, *, explicit_keys=None) -> dict:
         joint_segment_virtual_density_enabled=0,
         gpu=0,
         gpugr_backend="cpu_pr_maze",
-        gpugr_bottom_routing_layer=result.get("gpugr_bottom_routing_layer") or "MET2",
-        gpugr_top_routing_layer=result.get("gpugr_top_routing_layer") or "MET5",
+        gpugr_bottom_routing_layer=result.get("gpugr_bottom_routing_layer") or "",
+        gpugr_top_routing_layer=result.get("gpugr_top_routing_layer") or "",
         gr_sizing_rrr_iters=3 if timing_rc_mode == "gr" else 0,
         enable_fillers=0,
         random_center_init_flag=0,
@@ -253,6 +261,8 @@ def build_step(
     output_def: Path | None = None,
     output_verilog: Path | None = None,
     output_gds: Path | None = None,
+    *,
+    step_directory: Path | None = None,
 ) -> EccStep:
     step = ecc_builder.build_step(
         workspace=workspace,
@@ -263,6 +273,7 @@ def build_step(
         output_def=output_def,
         output_verilog=output_verilog,
         output_gds=output_gds,
+        step_directory=step_directory,
         tool="dreamplace",
     )
 
@@ -280,12 +291,16 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
     from .checklist import DreamplaceChecklist
 
     DreamplaceChecklist(workspace=workspace, workspace_step=step)
+    write_step_config(workspace, step)
 
+
+def write_step_config(workspace: Workspace, step: EccStep) -> Path:
+    """Resolve *step*'s DreamPlace config from the workspace baseline into its step directory."""
     if not workspace.config:
         workspace.config = build_workspace_config_paths(workspace)
-
     params = json_read(workspace.config["dreamplace"])
-    parameter_data = _current_parameter_data(workspace)
+    # The step's own values replay as part of its direct config patch.
+    parameter_data = step_parameter_view(_current_parameter_data(workspace), step.name)
     params = apply_parameter_overrides(params, parameter_data)
     params = apply_direct_config_overrides(params, parameter_data)
     params, internal_buffering_keys = _apply_placement_buffering_profile(workspace, step, params)
@@ -297,14 +312,20 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
         params = prepare_diff_opt_drive_table(workspace, step, apply_diff_opt_defaults(params))
     elif step.name == StepEnum.DIFF_SIZING.value:
         params = _apply_diff_sizing_defaults(params, explicit_keys=explicit_keys)
-    elif step.name == StepEnum.DIFF_BUFFERING.value:
-        # Legacy workspaces retain the old step name, but execute the
-        # placement-parasitic diff_opt controller and its canonical tuple
-        # configuration.  Keep the old fields as aliases for migration.
-        params = prepare_diff_opt_drive_table(workspace, step, apply_diff_opt_defaults(params))
 
     from dreamplace.flows.flow_config import resolve_flow_config
 
+    # Process bindings and generated candidate tables are explicit inputs;
+    # generic flow profiles must not replace them with schema placeholders.
+    explicit_keys.update(
+        {
+            "buffering_fixed_buffer_master",
+            "openroad_vt_suffixes",
+            "buffering_candidate_drive_type_mode",
+            "buffering_candidate_drive_strength_table",
+        }
+        & params.keys()
+    )
     params = resolve_flow_config(params, explicit_keys=explicit_keys)
     # Canonical profiles own defaults; explicit workspace values own the final
     # effective config and therefore must be replayed after profile expansion.
@@ -316,10 +337,13 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
         # Workspace-level placement values (density, padding and routability)
         # are intentionally not shared with the standalone sizing lane.
         params = _apply_diff_sizing_defaults(params, explicit_keys=explicit_keys)
-    elif step.name == StepEnum.DIFF_BUFFERING.value:
-        params = prepare_diff_opt_drive_table(workspace, step, apply_diff_opt_defaults(params))
+    mode = step_geometry_mode(step.name)
+    if mode is not None:
+        params = force_mode_config(params, mode)
     params = _set_step_fields(params, step)
 
     config_path = step_config_path(workspace, step)
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    json_write(config_path, params)
+    if not json_write(config_path, params):
+        raise OSError(f"Failed to write DreamPlace step config: {config_path}")
+    return config_path

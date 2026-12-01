@@ -1,8 +1,13 @@
 import os
+from typing import TYPE_CHECKING
 
 from chipcompiler.cli.core.output import disclosure_cmd
 
 _ABSENT = object()
+
+if TYPE_CHECKING:
+    from chipcompiler.cli.project.config import ProjectConfig
+    from chipcompiler.data.parameter_schema import ResolvedParam
 
 
 def build_project_config_items(
@@ -12,12 +17,12 @@ def build_project_config_items(
     run_id: str | None = None,
     *,
     resolved: tuple | None = None,
-    workspace_id: str | None = None,
 ) -> tuple[list[dict], int]:
     from chipcompiler.cli.project.config import (
         _resolve_path,
         find_config_path,
         load_project_config,
+        resolve_max_parallel_steps,
         resolve_pdk_root,
         validate_project_config,
     )
@@ -103,6 +108,31 @@ def build_project_config_items(
     else:
         entries.append(("flow.skip_steps", declared, declared, source))
 
+    # Inserted steps: ecc.toml's, plus the synthesis LEC a project.json entry
+    # implies (manifest_flow.manifest_synthesis_lec) in the effective config.
+    from chipcompiler.rtl2gds import resolve_insert_steps
+
+    insert_source = "ecc.toml" if "flow.insert_steps" in explicit else "default"
+    declared_insert = cfg.flow_insert_steps if insert_source == "ecc.toml" else None
+    if resolved is not None and isinstance(flow_config, dict) and "insert_steps" in flow_config:
+        if insert_source == "default":
+            insert_source = "project.json"
+            declared_insert = list(flow_config["insert_steps"])
+        effective_insert = resolve_insert_steps(flow_config)
+    else:
+        effective_insert = resolve_insert_steps(
+            None if declared_insert is None else {"insert_steps": declared_insert}
+        )
+    entries.append(("flow.insert_steps", declared_insert, list(effective_insert), insert_source))
+    entries.append(
+        (
+            "flow.max_parallel_steps",
+            cfg.flow_max_parallel_steps,
+            resolve_max_parallel_steps(cfg),
+            "ecc.toml" if "flow.max_parallel_steps" in explicit else "default",
+        )
+    )
+
     inspect = disclosure_cmd("ecc config", project, run_id)
 
     for key, value, resolved, source in entries:
@@ -180,12 +210,14 @@ def build_project_config_items(
     )
 
     # Parameter records with source information
-    from chipcompiler.cli.project.params import resolve_parameters
+    from chipcompiler.cli.project.params import project_parameter_pdk
+    from chipcompiler.params import resolve_parameters
 
-    cli_provenance, prov_error = _load_cli_provenance(run_dir)
+    pdk = cfg.pdk_name or None
+    cli_provenance, prov_error = _load_cli_provenance(run_dir, pdk)
     if prov_error:
         return [{"kind": "error", "status": "invalid_config", "reason": prov_error}], 1
-    workspace_parameters, workspace_error = _workspace_parameters(run_dir, workspace_id)
+    workspace_parameters, workspace_error = _workspace_parameters(run_dir)
     if workspace_error:
         return [{"kind": "error", "status": "invalid_config", "reason": workspace_error}], 1
     toml_overrides = dict(cfg.params_overrides)
@@ -199,57 +231,62 @@ def build_project_config_items(
         toml_overrides["design.frequency_mhz"] = cfg.design_frequency_mhz
     resolved_params, resolve_errors = resolve_parameters(
         toml_overrides=toml_overrides,
-        # An existing workspace ignores create-time --set: its params.toml is
-        # authoritative, so the provenance is history, never the value.
-        cli_overrides={} if workspace_parameters is not None else cli_provenance,
+        cli_overrides=cli_provenance if workspace_parameters is None else {},
         manifest_overrides=_manifest_parameter_overrides(cfg),
+        pdk=project_parameter_pdk(cfg),
     )
-    from chipcompiler.cli.command_handlers.param import _maps_to_str
+    from chipcompiler.cli.command_handlers.param_step_values import maps_to_str, record_at_step
+    from chipcompiler.data.step_parameters import is_step_scoped, step_key
 
-    def param_item(rp, *, scope: str, value: object, source: str, workspace: str | None):
-        return {
-            "kind": "param",
-            "scope": scope,
-            "key": rp.param,
-            "value": value,
-            "default": rp.default,
-            "source": source,
-            "maps_to": _maps_to_str(rp.schema.maps_to),
-            "inspect_cmd": disclosure_cmd(f"ecc param show {rp.param}", project, workspace),
-        }
-
+    by_key = {rp.key: rp for rp in resolved_params}
+    flow_steps = _flow_step_names(cfg, flow_config)
+    shown_params: list[tuple[str, ResolvedParam]] = []
     for rp in resolved_params:
-        workspace_items = []
-        current = _ABSENT
-        if workspace_parameters is not None:
-            current = workspace_parameters.get(rp.param, _ABSENT)
-            if current is not _ABSENT and current != rp.value:
-                workspace_items.append(
-                    param_item(
-                        rp, scope="workspace", value=current, source="workspace", workspace=run_id
-                    )
-                )
-            provenance = cli_provenance.get(rp.param, _ABSENT)
-            if provenance is not _ABSENT and provenance != current:
-                workspace_items.append(
-                    param_item(
-                        rp,
-                        scope="workspace",
-                        value=provenance,
-                        source="cli (create-time)",
-                        workspace=run_id,
-                    )
-                )
-        # Direct-config parameters stay hidden unless an explicit layer sets
-        # them; a workspace-layer value is such a layer.
-        hidden_direct = rp.schema.has_direct_target and not rp.is_explicit
-        if hidden_direct and not workspace_items:
+        if rp.step is not None:
+            continue  # step values are shown through their parameter's step rows
+        if not is_step_scoped(rp.schema):
+            shown_params.append((rp.key, rp))
             continue
-        if not hidden_direct:
+        # A step-scoped parameter has no project-wide value: show it at each
+        # declared step in the flow (and at any step a layer sets explicitly),
+        # keyed <step>:<param> so its inspect command resolves.
+        for step in rp.schema.steps:
+            shown = record_at_step(by_key, rp, step)
+            if (
+                not flow_steps
+                or step in flow_steps
+                or shown.is_explicit
+                or (
+                    workspace_parameters is not None
+                    and step_key(step, rp.param) in workspace_parameters
+                )
+            ):
+                shown_params.append((step_key(step, rp.param), shown))
+
+    for key, rp in shown_params:
+        values = []
+        if not rp.schema.has_direct_target or rp.is_explicit:
+            values.append(("project", rp.value, rp.source, None))
+        if workspace_parameters is not None:
+            current = workspace_parameters.get(key, _ABSENT)
+            if current is not _ABSENT:
+                values.append(("workspace", current, "workspace", run_id))
+            provenance = cli_provenance.get(key, _ABSENT)
+            if provenance is not _ABSENT and provenance != current:
+                values.append(("workspace", provenance, "cli (create-time)", run_id))
+        for scope, value, source, workspace in values:
             items.append(
-                param_item(rp, scope="project", value=rp.value, source=rp.source, workspace=None)
+                {
+                    "kind": "param",
+                    "scope": scope,
+                    "key": key,
+                    "value": value,
+                    "default": rp.default,
+                    "source": source,
+                    "maps_to": maps_to_str(rp.schema.maps_to),
+                    "inspect_cmd": disclosure_cmd(f"ecc param show {key}", project, workspace),
+                }
             )
-        items.extend(workspace_items)
 
     # Parameter resolution errors (including ecc.toml [params] parse errors)
     # must not be swallowed: a view that silently shows defaults hides that
@@ -265,7 +302,40 @@ def build_project_config_items(
     return items, 0
 
 
-def _load_cli_provenance(run_dir: str) -> tuple[dict[str, object], str | None]:
+def _workspace_parameters(run_dir: str) -> tuple[dict[str, object] | None, str | None]:
+    """Read current workspace values, including qualified per-step parameter keys."""
+    if not os.path.isfile(os.path.join(run_dir, "home", "params.toml")):
+        return None, None
+    from chipcompiler.data import load_workspace
+    from chipcompiler.engine.workspace.configuration import build_workspace_configuration_projection
+    from chipcompiler.utility import JsonReadError
+
+    try:
+        workspace = load_workspace(run_dir, read_only=True)
+        if workspace is None:
+            return None, "unreadable workspace parameters"
+        projection = build_workspace_configuration_projection(workspace, strict=True)
+    except (OSError, ValueError, JsonReadError) as exc:
+        return None, f"unreadable workspace parameters: {exc}"
+    return projection["workspaceSpec"]["parameters"], None
+
+
+def _flow_step_names(cfg: "ProjectConfig", flow_config: dict | None) -> set[str]:
+    """Names of the steps of the project's flow; empty when it cannot be built."""
+    from chipcompiler.rtl2gds import build_flow_range, get_flow_builders
+
+    if isinstance(flow_config, dict) and "start_step" in flow_config:
+        try:
+            steps = build_flow_range(flow_config["start_step"], flow_config["end_step"])
+        except (KeyError, ValueError):
+            return set()
+    else:
+        builder = get_flow_builders().get(cfg.flow_preset)
+        steps = builder() if builder is not None else []
+    return {str(step) for step, _tool, _state in steps}
+
+
+def _load_cli_provenance(run_dir: str, pdk: str | None) -> tuple[dict[str, object], str | None]:
     import json
 
     provenance_path = os.path.join(run_dir, "home", "cli-param-overrides.json")
@@ -278,41 +348,13 @@ def _load_cli_provenance(run_dir: str) -> tuple[dict[str, object], str | None]:
         return {}, f"invalid CLI parameter provenance: {exc}"
     if not isinstance(data, dict):
         return {}, "invalid CLI parameter provenance: expected object"
-    from chipcompiler.cli.project.params import parse_cli_overrides
+    from chipcompiler.params import parse_cli_overrides
 
     items = [f"{k}={v}" for k, v in data.items()]
-    validated, errors = parse_cli_overrides(items)
+    validated, errors = parse_cli_overrides(items, pdk)
     if errors:
         return {}, f"invalid CLI parameter provenance: {errors[0]}"
     return validated, None
-
-
-def _workspace_parameters(
-    run_dir: str, workspace_id: str | None
-) -> tuple[dict[str, object] | None, str | None]:
-    """A selected workspace's current parameter projection.
-
-    An existing workspace's params.toml is authoritative, so it is presented
-    as the workspace layer. A declared entry whose directory has no
-    params.toml yet has no layer to show (that is a lifecycle problem for
-    doctor, not a configuration value).
-    """
-    if workspace_id is None or not os.path.isfile(os.path.join(run_dir, "home", "params.toml")):
-        return None, None
-    from chipcompiler.data import load_workspace
-    from chipcompiler.engine.workspace_configuration import (
-        build_workspace_configuration_projection,
-    )
-    from chipcompiler.utility import JsonReadError
-
-    try:
-        workspace = load_workspace(run_dir, read_only=True)
-        if workspace is None:
-            return None, None
-        projection = build_workspace_configuration_projection(workspace)
-    except (OSError, ValueError, JsonReadError) as exc:
-        return None, f"unreadable workspace parameters: {exc}"
-    return dict(projection["workspaceSpec"]["parameters"]), None
 
 
 def build_step_config_items(
@@ -322,19 +364,17 @@ def build_step_config_items(
     run_id: str | None = None,
     project_dir: str | None = None,
 ) -> tuple[list[dict], int]:
-    from chipcompiler.cli.core.output import normalize_step_name
     from chipcompiler.cli.inspection.discovery import (
         _safe_steps,
         discover_step_dirs,
         read_flow_json,
-        step_dir_step_name,
-        step_dir_tool,
     )
     from chipcompiler.data import step_config_paths
+    from chipcompiler.data.step import STEP_TOOLS
 
     base_dir = project_dir or os.path.dirname(os.path.dirname(run_dir))
     requested_step_token = step_token or ""
-    step_token = normalize_step_name(requested_step_token)
+    step_token = str(requested_step_token)
     flow_data = read_flow_json(run_dir)
     if flow_data is None:
         return [{"kind": "error", "status": "unknown_step", "step": requested_step_token}], 1
@@ -343,7 +383,7 @@ def build_step_config_items(
 
     step_dirs = discover_step_dirs(run_dir)
     steps = _safe_steps(flow_data)
-    flow_step_by_token = {normalize_step_name(s.get("name", "")): s for s in steps}
+    flow_step_by_token = {s.get("name", ""): s for s in steps}
 
     if step_token not in flow_step_by_token and step_token not in step_dirs:
         return [{"kind": "error", "status": "unknown_step", "step": requested_step_token}], 1
@@ -352,19 +392,30 @@ def build_step_config_items(
     data_step = step_info.get("name")
     tool = step_info.get("tool")
     step_dir = step_dirs.get(step_token)
-    if tool is None and step_dir is not None:
-        tool = step_dir_tool(step_dir)
     if data_step is None and step_dir is not None:
-        data_step = step_dir_step_name(step_dir)
+        # A step the ledger does not record runs its canonical tool.
+        data_step = step_token
+        tool = STEP_TOOLS.get(step_token)
 
     items = []
     display_run = run_id or "default"
 
-    config_paths = ()
+    config_paths: list[tuple[str, str]] = []
     if data_step is not None:
-        config_paths = step_config_paths(run_dir, data_step, tool, existing_only=True)
+        config_paths = [
+            ("workspace_config", str(path))
+            for path in step_config_paths(run_dir, data_step, tool, existing_only=True)
+        ]
+    # A step that resolves its own config (DreamPlace) keeps it in <step dir>/config.
+    step_config_dir = os.path.join(step_dir, "config") if step_dir is not None else ""
+    if step_config_dir and os.path.isdir(step_config_dir):
+        config_paths.extend(
+            ("step_config", os.path.join(step_config_dir, name))
+            for name in sorted(os.listdir(step_config_dir))
+            if name.endswith(".json")
+        )
 
-    for fpath in config_paths:
+    for source, fpath in config_paths:
         items.append(
             {
                 "kind": "config",
@@ -372,8 +423,8 @@ def build_step_config_items(
                 "step": requested_step_token,
                 "role": "config",
                 "workspace_id": display_run,
-                "path": os.path.relpath(str(fpath), base_dir),
-                "source": "workspace_config",
+                "path": os.path.relpath(fpath, base_dir),
+                "source": source,
                 "inspect_cmd": disclosure_cmd(
                     f"ecc config {requested_step_token}", project, run_id
                 ),
@@ -393,25 +444,17 @@ def build_step_config_items(
     return items, 0
 
 
-def _manifest_parameter_overrides(cfg) -> dict:
-    """The manifest layer's parameter values in dotted registry-key form.
+def _manifest_parameter_overrides(cfg: "ProjectConfig") -> dict[str, float]:
+    """The manifest layer's one registry value: the declared clock frequency.
 
-    Execution layers ``base_design.parameters`` / ``parameter_patch`` beneath
-    ecc.toml and CLI overrides; the resolved view must present them instead
-    of reporting registry defaults. Generated manifests hoist geometry values
-    to GUI-flat aliases (utilitization, margin, ...), so the lookup runs on
-    the canonical projection whose nested keys match the registry's maps_to.
+    The manifest carries design identity only, but its ``frequency_mhz``
+    fills the config when ecc.toml declares none; the resolved view must
+    present it as the ``project.json`` layer instead of a registry default.
     """
-    from chipcompiler.cli.project.params import PARAM_REGISTRY, manifest_value_for
-    from chipcompiler.data.parameter_keys import geometry_to_parameters
-
-    manifest_parameters = getattr(cfg, "manifest_parameters", None) or {}
-    if not isinstance(manifest_parameters, dict):
+    if (
+        "design.frequency_mhz" in getattr(cfg, "_explicit_keys", frozenset())
+        or "design.frequency_mhz" in cfg.params_overrides
+        or not cfg.design_frequency_mhz
+    ):
         return {}
-    canonical = geometry_to_parameters(manifest_parameters)
-    overrides = {}
-    for schema in PARAM_REGISTRY:
-        value, present = manifest_value_for(canonical, schema.maps_to)
-        if present:
-            overrides[schema.param] = value
-    return overrides
+    return {"design.frequency_mhz": cfg.design_frequency_mhz}

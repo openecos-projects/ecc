@@ -20,6 +20,8 @@ from chipcompiler.data import (
     build_workspace_config_paths,
     update_step_config,
 )
+from chipcompiler.data.flow.options import geometry_snapshot_requested
+from chipcompiler.data.step import new_step_directory
 
 
 def build_step(
@@ -31,8 +33,9 @@ def build_step(
     output_def: Path | None = None,
     output_verilog: Path | None = None,
     output_gds: Path | None = None,
-    tool: str = "ecc",
+    *,
     step_directory: Path | None = None,
+    tool: str = "ecc",
 ) -> EccStep:
     """
     Build the given step in the specified workspace.
@@ -41,7 +44,7 @@ def build_step(
     directory = (
         Path(step_directory)
         if step_directory
-        else Path(workspace.directory) / f"{step_name}_{tool}"
+        else Path(workspace.directory) / new_step_directory(step_name, tool)
     )
     design = workspace.design.name
     output_dir = directory / "output"
@@ -51,7 +54,8 @@ def build_step(
     report_dir = directory / "report"
     analysis_dir = directory / "analysis"
     qor_metrics_path = analysis_dir / "qor_metrics.json"
-    output_geometry = output_dir / "geometry"
+    capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
+    output_geometry = output_dir / "geometry" if capture_geometry else None
 
     return EccStep(
         name=step_name,
@@ -73,10 +77,10 @@ def build_step(
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
             db=output_dir / f"{design}_{step_name}_db",
-            image=output_dir / f"{design}_{step_name}.png",
+            image=output_dir / f"{design}_{step_name}.png" if capture_geometry else None,
             json=output_dir / f"{design}_{step_name}.json",
             geometry=output_geometry,
-            geometry_manifest=output_geometry / "geometry.manifest",
+            geometry_manifest=output_geometry / "geometry.manifest" if output_geometry else None,
             lef=output_dir / f"{design}_{step_name}.lef",
             lib=output_dir / f"{design}_{step_name}.lib",
             spef=[],
@@ -90,7 +94,6 @@ def build_step(
                 StepEnum.PREPLACE.value: data_dir / "preplace",
                 StepEnum.PLACEMENT.value: data_dir / "pl",
                 SkippableStepEnum.DIFF_OPT.value: data_dir / "diff_opt",
-                StepEnum.DIFF_BUFFERING.value: data_dir / "diff_buffering",
                 StepEnum.DIFF_SIZING.value: data_dir / "diff_sizing",
                 StepEnum.LEGALIZATION.value: data_dir / "pl",
                 StepEnum.FILLER.value: data_dir / "mj",
@@ -214,7 +217,7 @@ def build_step_config(workspace: Workspace, step: EccStep):
 
         rcx_config = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         step.output.spef = [
-            spef_path
+            Path(spef_path)
             for corner in rcx_config.get("corners", [])
             for spef_item in (
                 corner.get("spef_file", [])

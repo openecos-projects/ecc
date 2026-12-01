@@ -17,6 +17,7 @@ from chipcompiler.utility.json import (
     json_read_strict,
     json_write,
 )
+from test.flow_fixture import step_fields
 
 
 class Unserializable:
@@ -244,11 +245,23 @@ class TestFlowSetStatePersistence:
 
     def test_set_state_rolls_back_when_save_fails(self, tmp_path, monkeypatch):
         from chipcompiler.data import StateEnum
-        from chipcompiler.engine.flow import EngineFlow
+        from chipcompiler.engine.flow.runner import EngineFlow
 
         flow_path = tmp_path / "flow.json"
         flow_path.write_text(
-            json.dumps({"steps": [{"name": "SYNTHESIS", "tool": "yosys", "state": "Unstart"}]})
+            json.dumps(
+                {
+                    "schema_version": 3,
+                    "steps": [
+                        {
+                            "name": "synthesis",
+                            "tool": "yosys",
+                            "state": "Unstart",
+                            **step_fields("synthesis", "yosys"),
+                        }
+                    ],
+                }
+            )
         )
 
         workspace: Any = type(
@@ -277,7 +290,7 @@ class TestFlowSetStatePersistence:
 
         monkeypatch.setattr("chipcompiler.utility.json_write", lambda *a, **kw: False)
 
-        result = flow.set_state("SYNTHESIS", "yosys", StateEnum.Ongoing)
+        result = flow.set_state("synthesis", "yosys", StateEnum.Ongoing)
         assert result is False
         assert workspace.flow.data["steps"][0]["state"] == StateEnum.Unstart.value
 
@@ -285,14 +298,25 @@ class TestFlowSetStatePersistence:
         """When save() fails, file stays stale; a fresh resume load sees stale state."""
         from chipcompiler.data import StateEnum
         from chipcompiler.engine import rerun
-        from chipcompiler.engine.flow import EngineFlow
+        from chipcompiler.engine.flow.runner import EngineFlow
 
         flow_path = tmp_path / "flow.json"
         flow_data = {
+            "schema_version": 3,
             "steps": [
-                {"name": "SYNTHESIS", "tool": "yosys", "state": "Unstart"},
-                {"name": "FLOORPLAN", "tool": "ecc", "state": "Unstart"},
-            ]
+                {
+                    "name": "synthesis",
+                    "tool": "yosys",
+                    "state": "Unstart",
+                    **step_fields("synthesis", "yosys"),
+                },
+                {
+                    "name": "pre_floorplan",
+                    "tool": "ecc",
+                    "state": "Unstart",
+                    **step_fields("pre_floorplan", "ecc"),
+                },
+            ],
         }
         flow_path.write_text(json.dumps(flow_data))
 
@@ -302,11 +326,11 @@ class TestFlowSetStatePersistence:
         workspace.flow.data = json.loads(json.dumps(flow_data))
         engine_flow = EngineFlow(workspace)
         engine_flow.workspace_steps = [
-            EccStep(name="SYNTHESIS", directory=tmp_path, tool="yosys"),
-            EccStep(name="FLOORPLAN", directory=tmp_path, tool="ecc"),
+            EccStep(name="synthesis", directory=tmp_path, tool="yosys"),
+            EccStep(name="pre_floorplan", directory=tmp_path, tool="ecc"),
         ]
         monkeypatch.setattr("chipcompiler.utility.json_write", lambda *a, **kw: False)
-        engine_flow.set_state("SYNTHESIS", "yosys", StateEnum.Ongoing)
+        engine_flow.set_state("synthesis", "yosys", StateEnum.Ongoing)
         # File is still Unstart (save failed)
 
         # Simulate resume: fresh load from disk (what production does)
@@ -315,21 +339,32 @@ class TestFlowSetStatePersistence:
         engine_flow2 = EngineFlow(workspace2)
         # workspace2.flow.data was loaded from stale file
         selected = rerun.selected_step_names(engine_flow2)
-        assert "SYNTHESIS" in selected
-        assert "FLOORPLAN" in selected
+        assert "synthesis" in selected
+        assert "pre_floorplan" in selected
 
     def test_persisted_success_skips_on_resume(self, tmp_path):
         """When save() succeeds, resume correctly skips successful steps."""
         from chipcompiler.data import StateEnum
         from chipcompiler.engine import rerun
-        from chipcompiler.engine.flow import EngineFlow
+        from chipcompiler.engine.flow.runner import EngineFlow
 
         flow_path = tmp_path / "flow.json"
         flow_data = {
+            "schema_version": 3,
             "steps": [
-                {"name": "SYNTHESIS", "tool": "yosys", "state": "Unstart"},
-                {"name": "FLOORPLAN", "tool": "ecc", "state": "Unstart"},
-            ]
+                {
+                    "name": "synthesis",
+                    "tool": "yosys",
+                    "state": "Unstart",
+                    **step_fields("synthesis", "yosys"),
+                },
+                {
+                    "name": "pre_floorplan",
+                    "tool": "ecc",
+                    "state": "Unstart",
+                    **step_fields("pre_floorplan", "ecc"),
+                },
+            ],
         }
         flow_path.write_text(json.dumps(flow_data))
 
@@ -340,8 +375,8 @@ class TestFlowSetStatePersistence:
         engine_flow = EngineFlow(workspace)
 
         # Mark SYNTHESIS as Success — save() succeeds
-        engine_flow.set_state("SYNTHESIS", "yosys", StateEnum.Ongoing)
-        engine_flow.set_state("SYNTHESIS", "yosys", StateEnum.Success)
+        engine_flow.set_state("synthesis", "yosys", StateEnum.Ongoing)
+        engine_flow.set_state("synthesis", "yosys", StateEnum.Success)
 
         # Verify file was updated
         persisted = json.loads(flow_path.read_text())
@@ -349,4 +384,15 @@ class TestFlowSetStatePersistence:
 
         # resume: only FLOORPLAN should be selected
         selected = rerun.selected_step_names(engine_flow)
-        assert selected == ["FLOORPLAN"]
+        assert selected == ["pre_floorplan"]
+
+
+def test_json_read_corrupt_file_logs_single_line_warning(tmp_path, caplog):
+    path = tmp_path / "truncated.json"
+    path.write_text('{"a": ', encoding="utf-8")
+    with caplog.at_level("WARNING", logger="chipcompiler.utility.json"):
+        assert json_read(path) == {}
+    records = [r for r in caplog.records if r.name == "chipcompiler.utility.json"]
+    assert len(records) == 1
+    assert records[0].exc_info is None
+    assert "Failed to parse JSON file" in records[0].getMessage()

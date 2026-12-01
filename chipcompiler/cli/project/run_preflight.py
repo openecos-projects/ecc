@@ -4,8 +4,8 @@
 from dataclasses import asdict, fields
 from pathlib import Path
 
-_PDK_MAPPING_STEPS = frozenset({"filler", "Harden"})
-_PDK_SDC_STEPS = frozenset({"sta", "powerAnalysis", "Harden"})
+_PDK_MAPPING_STEPS = frozenset({"filler", "harden"})
+_PDK_SDC_STEPS = frozenset({"sta", "power_analysis", "harden"})
 
 
 def _issue(component: str, detail: str, remediation: str, *, required: bool = True) -> dict:
@@ -32,8 +32,8 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
             _issue(
                 "pdk",
                 f"pdk.name={cfg.pdk_name}",
-                "Set pdk.root in ecc.toml, or export CHIPCOMPILER_ICS55_PDK_ROOT / "
-                "ICS55_PDK_ROOT pointing at the icsprout55-pdk checkout.",
+                "Set pdk.root in ecc.toml, or export ECC_PDK_ROOT pointing at the "
+                "icsprout55-pdk checkout.",
             )
         ]
     try:
@@ -43,6 +43,24 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
     # SDC is generated during workspace creation, so only the PDK contents
     # and target-specific mapping requirement can be checked here.
     return pdk_issues(pdk, step_names, check_sdc=False)
+
+
+def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
+    """Name what the PDK lacks for a fresh run of the project's flow; None when ready.
+
+    Commands that judge a PDK without running it answer with the checks
+    `ecc run` applies before it creates a workspace.
+    """
+    from chipcompiler.cli.project.flow_selection import project_flow_plan
+
+    try:
+        plan = project_flow_plan(cfg, flow_config)
+    except ValueError:
+        # Config validation reports an invalid step policy.
+        plan = None
+    issues = pdk_issues_for_config(cfg, plan.enabled_steps if plan else ())
+    failure = preflight_failure({"issues": issues})
+    return failure["reason"] if failure else None
 
 
 def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
@@ -129,9 +147,9 @@ def config_issues(workspace, selected_steps) -> list[dict]:
     for step in selected_steps:
         for path in step_config_paths(workspace_dir, step.name, step.tool):
             # macro_location.tcl is a handoff written by macro placement and
-            # refreshed for postFloorplan; it is checked only when that step
+            # refreshed for post_floorplan; it is checked only when that step
             # actually consumes it.
-            if path.name == "macro_location.tcl" and step.name != "postFloorplan":
+            if path.name == "macro_location.tcl" and step.name != "post_floorplan":
                 continue
             if not path.is_file():
                 issues.append(

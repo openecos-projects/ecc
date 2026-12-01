@@ -5,7 +5,7 @@ import shlex
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.records import error_record
+from chipcompiler.cli.core.records import error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import (
     resolve_loaded_workspace,
@@ -67,7 +67,7 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
     if failure is not None:
         return failure
 
-    from chipcompiler.engine.qor_report import build_qor_report, generate_qor_report
+    from chipcompiler.analysis.qor.report import build_qor_report, generate_qor_report
 
     try:
         # Build once and render that snapshot: a second traversal could read
@@ -102,7 +102,7 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
             )
         extra["qor"] = to_dict()
 
-    return _write_report(
+    result = _write_report(
         "qor",
         f"{report.design or 'design'}_qor_report.txt",
         content,
@@ -110,6 +110,21 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
         ctx,
         extra=extra,
     )
+    if result.exit_code != 0:
+        return result
+
+    # Keep home/qor_report.json (what ECOS Studio reads) in step with the text
+    # report, from the same snapshot, unless the caller redirected output with -o.
+    if command_input.output_path is None:
+        from chipcompiler.analysis.qor import write_qor_report
+
+        try:
+            write_qor_report(workspace, report)
+        except OSError as exc:
+            return CommandResult.ok(
+                [*result.records, warning_record("qor_json_refresh_failed", reason=str(exc))]
+            )
+    return result
 
 
 def checklist(command_input, ctx: CommandContext) -> CommandResult:
@@ -165,10 +180,13 @@ def _design_name(workspace) -> str:
     if isinstance(parameters, dict):
         return parameters.get("design") or parameters.get("Design") or "design"
 
-    from chipcompiler.utility.json import json_read
+    from chipcompiler.data.workspace.config import load_workspace_config
 
-    parameters = json_read(os.path.join(workspace.directory, "home", "parameters.json"))
-    return parameters.get("design") or parameters.get("Design") or "design"
+    try:
+        parameters = load_workspace_config(workspace.directory)
+    except (OSError, ValueError):
+        return "design"
+    return parameters.get("design") or "design"
 
 
 def summary(command_input, ctx: CommandContext) -> CommandResult:
@@ -198,12 +216,18 @@ def _resolve_workspace_dir(command_input, ctx: CommandContext) -> str:
     """Resolve the workspace directory without loading a Workspace.
 
     `report step` previews current artifacts only; load_workspace would
-    migrate configs and append a workspace log file on every invocation.
+    append a workspace log file on every invocation.
     Error records match resolve_command_workspace's contract. Unlike the
     loaded variant, the conflict check uses the resolved ctx.run_id, so a
     run selected via ecc.toml or the manifest also conflicts with
     --workspace.
     """
+    if ctx.manifest_error:
+        # A selection error is not a missing workspace: report it under its
+        # own code instead of pointing the user at `ecc run`.
+        from chipcompiler.cli.core.records import manifest_error_record
+
+        raise CommandError([manifest_error_record(ctx.manifest_error)])
     workspace_dir, error = resolve_workspace_path(
         command_input.workspace, ctx.project, ctx.run_id, ctx.run_dir
     )

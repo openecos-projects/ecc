@@ -32,7 +32,7 @@ def test_build_run_preflight_reports_missing_inputs(tmp_path):
     flow = SimpleNamespace(
         workspace_steps=[
             SimpleNamespace(
-                name="place",
+                name="placement",
                 tool="ecc",
                 input=StepInput(verilog=existing, def_=missing),
                 output=OutputPaths(),
@@ -40,11 +40,11 @@ def test_build_run_preflight_reports_missing_inputs(tmp_path):
         ]
     )
 
-    result = build_run_preflight(flow, ["place"], only="place", force=False)
+    result = build_run_preflight(flow, ["placement"], only="placement", force=False)
 
     assert result["ready"] is False
     assert result["selected_steps"][0]["tool"] == "ecc"
-    assert result["missing_inputs"] == [{"step": "place", "input": "def", "path": str(missing)}]
+    assert result["missing_inputs"] == [{"step": "placement", "input": "def", "path": str(missing)}]
 
 
 def test_output_paths_serializes_declared_paths(tmp_path):
@@ -72,6 +72,7 @@ def test_build_run_preflight_checks_tools_pdk_and_config(tmp_path, monkeypatch):
             mapping_file=None,
             sdc=None,
             validate=lambda: None,
+            description={},
         ),
     )
     flow = SimpleNamespace(
@@ -129,6 +130,7 @@ def test_build_run_preflight_accepts_present_pdk_and_config_resources(tmp_path, 
                 mapping_file=mapping_file,
                 sdc=None,
                 validate=lambda: None,
+                description={},
             ),
         ),
         workspace_steps=[
@@ -157,6 +159,7 @@ def test_fresh_target_pdk_preflight_does_not_require_generated_sdc(tmp_path, mon
         mapping_file=tmp_path / "pdk" / "icsprout55.layermap",
         sdc=None,
         validate=lambda: None,
+        description={},
     )
     pdk.mapping_file.parent.mkdir()
     pdk.mapping_file.write_text("layermap")
@@ -170,7 +173,9 @@ def test_fresh_target_pdk_preflight_does_not_require_generated_sdc(tmp_path, mon
     )
     monkeypatch.setattr("chipcompiler.data.pdk.get_pdk", lambda *args, **kwargs: pdk)
 
-    issues = pdk_issues_for_config(SimpleNamespace(pdk_name="ics55"), ["filler", "sta"])
+    from chipcompiler.cli.project.config import ProjectConfig
+
+    issues = pdk_issues_for_config(ProjectConfig(pdk_name="ics55"), ["filler", "sta"])
 
     assert issues == []
 
@@ -198,3 +203,34 @@ def test_config_preflight_reports_missing_emir_technology_file(tmp_path):
             "remediation": "Set technology_file_path in config/emir_ecc.json.",
         }
     ]
+
+
+def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exist(tmp_path):
+    from pathlib import Path
+
+    from chipcompiler.data import PDK, OriginDesign, Workspace
+    from chipcompiler.data.parameter import get_parameters
+    from chipcompiler.data.workspace import init_workspace_config
+
+    workspace = Workspace(
+        directory=tmp_path / "workspace",
+        design=OriginDesign(name="gcd"),
+        pdk=PDK(tech=Path("tech.lef"), lefs=[Path("std.lef")]),
+        parameters=get_parameters("ics55"),
+    )
+    init_workspace_config(workspace)
+    steps = [
+        SimpleNamespace(name=name, tool=tool)
+        for name, tool in (
+            ("macro_placement", "dreamplace"),
+            ("placement", "dreamplace"),
+            ("diff_opt", "dreamplace"),
+            ("diff_sizing", "dreamplace"),
+            ("legalization", "dreamplace"),
+            ("timing_optimization", "sizer"),
+        )
+    ]
+
+    issues = real_config_issues(workspace, steps)
+
+    assert (issues, sorted(workspace.directory.glob("*/config/dreamplace_ecc.json"))) == ([], [])

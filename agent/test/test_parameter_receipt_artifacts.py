@@ -16,6 +16,9 @@ from agent.workspace_api import (
     _parameter_receipt_context,
     _stable_hash,
 )
+from chipcompiler.data import OriginDesign
+from chipcompiler.data.parameter import load_parameter
+from test.flow_fixture import step_fields
 
 HASH = "sha256:" + "a" * 64
 PRODUCER = Path(__file__).parents[1] / "data/parameter_runtime_observer.py"
@@ -65,22 +68,34 @@ def _materialized_workspace(
     (origin / "filelist").write_text("top.v\n", encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
-    (home / "parameters.json").write_text(
-        json.dumps({"PDK Root": str(tmp_path / "pdk")}),
-        encoding="utf-8",
-    )
+    from chipcompiler.data.workspace.config import save_workspace_config
+
+    assert save_workspace_config(tmp_path, {"pdk_root": str(tmp_path / "pdk")})
     config = tmp_path / "config" / "dreamplace.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({knob_id.removeprefix("place."): before}), encoding="utf-8")
     workspace = SimpleNamespace(
         directory=tmp_path,
+        design=OriginDesign(),
         config={"dreamplace": config},
+        parameters=load_parameter(home / "params.toml"),
         pdk=SimpleNamespace(tech=tech, site_core="core7"),
-        flow=SimpleNamespace(data={"steps": [{"name": "place", "tool": "dreamplace"}]}),
+        flow=SimpleNamespace(
+            data={
+                "schema_version": 3,
+                "steps": [
+                    {
+                        "name": "placement",
+                        "tool": "dreamplace",
+                        **step_fields("placement", "dreamplace"),
+                    }
+                ],
+            }
+        ),
     )
     materialize_candidate_config(
         workspace,
-        "place",
+        "placement",
         [{"knob_id": knob_id, "value": written}],
         candidate_id,
     )
@@ -103,7 +118,7 @@ def test_candidate_parameter_receipt_is_written_atomically(tmp_path: Path) -> No
     )
     request = SimpleNamespace(
         candidate_id="candidate-1",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -125,14 +140,17 @@ def test_candidate_parameter_receipt_is_written_atomically(tmp_path: Path) -> No
     assert receipt["tool"] == TOOL
     assert receipt["context"]["parameter_card_sha256"] == HASH
     materialization_ref = receipt["materialization"]
-    assert materialization_ref["target_step"] == "place"
-    assert materialization_ref["config_ref"] == "config/dreamplace.json"
-    assert materialization_ref["before_snapshot_ref"].endswith("dreamplace.before.json")
-    assert materialization_ref["after_snapshot_ref"].endswith("dreamplace.after.json")
+    assert materialization_ref["target_step"] == "placement"
+    assert materialization_ref["config_ref"] == "home/params.toml"
+    assert materialization_ref["before_snapshot_ref"].endswith("parameters.before.json")
+    assert materialization_ref["after_snapshot_ref"].endswith("parameters.after.json")
     assert materialization_ref["receipt_sha256"] != materialization_ref["registry_sha256"]
 
 
-def test_parameter_receipt_context_aggregates_all_rtl_and_sdc_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filelist_name", ["design.f", "filelist", None])
+def test_parameter_receipt_context_aggregates_all_rtl_and_sdc_files(
+    tmp_path: Path, filelist_name: str | None
+) -> None:
     workspace, _ = _materialized_workspace(
         tmp_path,
         candidate_id="candidate-multifile",
@@ -143,21 +161,31 @@ def test_parameter_receipt_context_aggregates_all_rtl_and_sdc_files(tmp_path: Pa
     origin = tmp_path / "origin"
     (origin / "worker.v").write_text("module worker; endmodule\n", encoding="utf-8")
     (origin / "timing.sdc").write_text("set_input_delay 1 clk\n", encoding="utf-8")
-    (origin / "filelist").write_text("top.v\nworker.v\n", encoding="utf-8")
+    rtl_paths = sorted(origin.glob("*.v"))
+    if filelist_name is None:
+        (origin / "filelist").unlink()
+        filelist_sha256 = _stable_hash({"rtl_files": [f"origin/{path.name}" for path in rtl_paths]})
+    else:
+        filelist = origin / filelist_name
+        filelist.write_text("+define+FAST\ntop.v\nworker.v\n", encoding="utf-8")
+        if filelist_name == "design.f":
+            workspace.parameters.data["file_list"] = "origin/design.f"
+            workspace.design.input_filelist = filelist
+        filelist_sha256 = sha256_path(filelist)
     request = SimpleNamespace(
         candidate_id="candidate-multifile",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         seed=17,
     )
 
     context = _parameter_receipt_context(workspace, request, HASH)
 
-    rtl_sha256 = _stable_hash({"files": [sha256_path(path) for path in sorted(origin.glob("*.v"))]})
+    rtl_sha256 = _stable_hash({"files": [sha256_path(path) for path in rtl_paths]})
     sdc_sha256 = _stable_hash(
         {"files": [sha256_path(path) for path in sorted(origin.glob("*.sdc"))]}
     )
-    filelist_sha256 = sha256_path(origin / "filelist")
+    assert context["filelist_sha256"] == filelist_sha256
     assert context["rtl_sha256"] == rtl_sha256
     assert context["sdc_sha256"] == sdc_sha256
     assert context["design_sha256"] == _stable_hash(
@@ -169,7 +197,7 @@ def test_parameter_receipt_context_aggregates_all_rtl_and_sdc_files(tmp_path: Pa
     )
 
 
-def test_parameter_receipt_context_uses_loaded_pdk_tech_without_legacy_json(
+def test_parameter_receipt_context_uses_loaded_pdk_tech(
     tmp_path: Path,
 ) -> None:
     workspace, _ = _materialized_workspace(
@@ -179,10 +207,9 @@ def test_parameter_receipt_context_uses_loaded_pdk_tech_without_legacy_json(
         before=0.5,
         written=0.85,
     )
-    (tmp_path / "home" / "parameters.json").unlink()
     request = SimpleNamespace(
         candidate_id="candidate-canonical-config",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         seed=17,
     )
@@ -203,7 +230,7 @@ def test_cell_padding_receipt_preserves_surface_site_value(tmp_path: Path, monke
     )
     request = SimpleNamespace(
         candidate_id="candidate-padding",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.cell_padding_x", "value": 1}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -240,7 +267,7 @@ def test_candidate_parameter_receipt_rejects_incomplete_materialization(tmp_path
     )
     request = SimpleNamespace(
         candidate_id="candidate-1",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -291,7 +318,7 @@ def test_candidate_receipt_preserves_minimal_runtime_observation(
     )
     request = SimpleNamespace(
         candidate_id="candidate-floor",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.2}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -327,7 +354,7 @@ def test_candidate_parameter_receipt_rejects_runtime_report_for_another_knob(
     )
     request = SimpleNamespace(
         candidate_id="candidate-density",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -361,7 +388,7 @@ def test_candidate_parameter_receipt_requires_parent_flow_sha256(
     )
     request = SimpleNamespace(
         candidate_id="candidate-no-parent",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -395,7 +422,7 @@ def test_candidate_parameter_receipt_rejects_stripped_unknown_ecc_revision(
     )
     request = SimpleNamespace(
         candidate_id="candidate-unknown-revision",
-        target_step="place",
+        target_step="placement",
         patch=[{"knob_id": "place.target_density", "value": 0.85}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
@@ -418,7 +445,7 @@ def test_parameter_receipt_rejects_unbound_tool_metadata() -> None:
         build_parameter_application_receipt(
             receipt_id="parameter-receipt-1",
             tool={"name": "DREAMPlace", "revision": "bound"},
-            context={"stage": "place"},
+            context={"stage": "placement"},
             requested={"knob_id": "place.target_density", "value": 0.85, "unit": "ratio"},
             materialization={},
             runtime_report={

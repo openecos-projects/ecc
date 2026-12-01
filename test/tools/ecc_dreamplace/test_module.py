@@ -1,15 +1,20 @@
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import (
+    PDK,
     EccData,
     EccStep,
     OriginDesign,
     StepEnum,
     Workspace,
 )
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
+from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule, DreamplaceRunMode
 from chipcompiler.utility import json_write
 
@@ -57,7 +62,8 @@ def test_run_accepts_only_the_defined_empty_macro_short_circuit(
         def run(self):
             return result
 
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(config_path, {})
     workspace = Workspace(
         directory=tmp_path / "workspace",
@@ -65,6 +71,7 @@ def test_run_accepts_only_the_defined_empty_macro_short_circuit(
         config={"dreamplace": config_path},
     )
     step = EccStep(
+        directory=tmp_path / "step",
         name=(
             StepEnum.MACRO_PLACEMENT.value
             if mode is DreamplaceRunMode.MACRO_PLACEMENT
@@ -94,7 +101,8 @@ def test_run_accepts_only_the_defined_empty_macro_short_circuit(
 
 
 def test_build_params_preserves_placement_timing_config(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(
         config_path,
         {
@@ -116,6 +124,7 @@ def test_build_params_preserves_placement_timing_config(tmp_path):
     result_dir = tmp_path / "data" / "pl"
     step_data = EccData(dir=tmp_path / "data", steps={StepEnum.PLACEMENT.value: result_dir})
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.PLACEMENT.value,
         data=step_data,
     )
@@ -148,7 +157,8 @@ def test_build_params_preserves_placement_timing_config(tmp_path):
 
 
 def test_build_params_uses_empty_string_for_unset_inputs(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text("{}", encoding="utf-8")
     workspace = Workspace(
         directory=tmp_path / "workspace",
@@ -157,7 +167,7 @@ def test_build_params_uses_empty_string_for_unset_inputs(tmp_path):
     )
     result_dir = tmp_path / "data" / "pl"
     step_data = EccData(dir=tmp_path / "data", steps={StepEnum.PLACEMENT.value: result_dir})
-    step = EccStep(name=StepEnum.PLACEMENT.value, data=step_data)
+    step = EccStep(directory=tmp_path / "step", name=StepEnum.PLACEMENT.value, data=step_data)
     module = DreamplaceModule(
         workspace=workspace,
         step=step,
@@ -176,7 +186,8 @@ def test_build_params_uses_empty_string_for_unset_inputs(tmp_path):
 
 
 def test_build_params_diff_sizing_uses_standalone_s50_profile(tmp_path, dreamplace_default_config):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     inherited = dict(
         dreamplace_default_config,
         auto_adjust_bins=1,
@@ -199,6 +210,7 @@ def test_build_params_diff_sizing_uses_standalone_s50_profile(tmp_path, dreampla
     )
     result_dir = tmp_path / "data" / "diff_sizing"
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.DIFF_SIZING.value,
         data=EccData(dir=tmp_path / "data", steps={StepEnum.DIFF_SIZING.value: result_dir}),
     )
@@ -284,12 +296,14 @@ def test_build_params_diff_sizing_uses_standalone_s50_profile(tmp_path, dreampla
     assert params.design_inputs["rcx_config"] == ""
 
 
-def test_build_params_resolves_openroad_timing_inputs(tmp_path):
+@pytest.mark.parametrize("legacy_sdc", [False, True])
+def test_build_params_resolves_openroad_timing_inputs(tmp_path, legacy_sdc):
     pdk_root = tmp_path / "pdk"
     pdk_root.mkdir()
     rc_tcl = pdk_root / "setRC.tcl"
     rc_tcl.write_text("set_wire_rc -signal -layer MET3\n", encoding="utf-8")
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(
         config_path,
         {
@@ -302,22 +316,38 @@ def test_build_params_resolves_openroad_timing_inputs(tmp_path):
     workspace = Workspace(
         directory=tmp_path / "workspace",
         design=OriginDesign(name="gcd"),
+        pdk=PDK(name="ics55", version="v1"),
         config={"dreamplace": config_path},
     )
     workspace.pdk.root = pdk_root
     workspace.pdk.tech = pdk_root / "tech.lef"
     workspace.pdk.lefs = [pdk_root / "cells.lef"]
     workspace.pdk.libs = [pdk_root / "cells.lib"]
-    workspace.pdk.sdc = tmp_path / "gcd.sdc"
+    timing_input = tmp_path / "gcd.sdc"
+    if legacy_sdc:
+        timing_input.write_text("create_clock -period 10 [get_ports clk]\n")
+        workspace.pdk.sdc = timing_input
+    else:
+        timing_input.write_text(SDC_INPUT_TEMPLATE)
+        workspace.parameters.data.update(SdcInputs.from_file(timing_input).parameters())
+    generate_timing_scripts(workspace)
     result_dir = tmp_path / "data" / "pl"
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.PLACEMENT.value,
         data=EccData(dir=tmp_path / "data", steps={StepEnum.PLACEMENT.value: result_dir}),
     )
+    native = Mock()
+
+    def export(json_path):
+        json_write(json_path, {"Instances": {"iopads": {"num": 0}}})
+        return True
+
+    native.feature_sammry.side_effect = export
     module = DreamplaceModule(
         workspace=workspace,
         step=step,
-        ecc_module=None,
+        ecc_module=native,
         input_def=tmp_path / "input.def",
         input_verilog=tmp_path / "input.v",
         output_def=tmp_path / "output.def",
@@ -337,13 +367,20 @@ def test_build_params_resolves_openroad_timing_inputs(tmp_path):
         "lib": [pdk_root / "cells.lib"],
         "def": tmp_path / "input.def",
         "verilog": tmp_path / "input.v",
-        "sdc": workspace.directory / "origin/pre_CTS/gcd.sdc.ecc.tcl",
+        "sdc": workspace.directory
+        / "origin/pre_CTS"
+        / ("gcd.sdc.ecc.tcl" if legacy_sdc else "TYP_25_TYPICAL.tcl"),
         "rc_tcl": rc_tcl,
     }
+    if legacy_sdc:
+        native.feature_sammry.assert_not_called()
+    else:
+        native.feature_sammry.assert_called_once()
 
 
 def test_build_params_accepts_ecc_geometry_only_placement(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(config_path, {"place_io_engine": "ecc"})
     workspace = Workspace(
         directory=tmp_path / "workspace",
@@ -351,6 +388,7 @@ def test_build_params_accepts_ecc_geometry_only_placement(tmp_path):
         config={"dreamplace": config_path},
     )
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.PLACEMENT.value,
         data=EccData(
             dir=tmp_path / "data",
@@ -374,7 +412,8 @@ def test_build_params_accepts_ecc_geometry_only_placement(tmp_path):
 
 
 def test_build_params_resolves_ecc_timing_inputs(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(
         config_path,
         {"place_io_engine": "ecc", "with_sta": 1},
@@ -384,7 +423,11 @@ def test_build_params_resolves_ecc_timing_inputs(tmp_path):
         design=OriginDesign(name="gcd"),
         config={"dreamplace": config_path},
     )
-    step = EccStep(name=StepEnum.PLACEMENT.value, data=EccData(dir=tmp_path / "data"))
+    step = EccStep(
+        directory=tmp_path / "step",
+        name=StepEnum.PLACEMENT.value,
+        data=EccData(dir=tmp_path / "data"),
+    )
     module = DreamplaceModule(
         workspace=workspace,
         step=step,
@@ -407,7 +450,8 @@ def test_build_params_resolves_ecc_timing_inputs(tmp_path):
 
 
 def test_build_params_uses_empty_strings_for_missing_inputs(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(config_path, {})
     workspace = Workspace(
         directory=tmp_path / "workspace",
@@ -417,6 +461,7 @@ def test_build_params_uses_empty_strings_for_missing_inputs(tmp_path):
     result_dir = tmp_path / "data" / "pl"
     step_data = EccData(dir=tmp_path / "data", steps={StepEnum.PLACEMENT.value: result_dir})
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.PLACEMENT.value,
         data=step_data,
     )
@@ -437,7 +482,8 @@ def test_build_params_uses_empty_strings_for_missing_inputs(tmp_path):
 
 
 def test_macro_placement_forces_selective_non_routable_placement_params(tmp_path):
-    config_path = tmp_path / "dreamplace_ecc.json"
+    config_path = tmp_path / "step" / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     json_write(
         config_path,
         {
@@ -457,6 +503,7 @@ def test_macro_placement_forces_selective_non_routable_placement_params(tmp_path
         config={"dreamplace": config_path},
     )
     step = EccStep(
+        directory=tmp_path / "step",
         name=StepEnum.MACRO_PLACEMENT.value,
         data=EccData(
             dir=tmp_path / "data",

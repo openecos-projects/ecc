@@ -22,24 +22,31 @@ from chipcompiler.analysis.qor import (
 from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
 from chipcompiler.analysis.qor.models import PowerObservation
 from chipcompiler.analysis.qor.schema import validate_report
+from test.analysis.qor.helpers import touch_qor_evidence
+from test.flow_fixture import step_fields
 
 SUCCESS = "Success"
 
 _FLOW_STEPS = {
-    "Synthesis": SUCCESS,
-    "postFloorplan": SUCCESS,
-    "place": SUCCESS,
-    "CTS": SUCCESS,
-    "route": SUCCESS,
+    "synthesis": SUCCESS,
+    "post_floorplan": SUCCESS,
+    "placement": SUCCESS,
+    "cts": SUCCESS,
+    "routing": SUCCESS,
     "drc": SUCCESS,
     "lvs": SUCCESS,
-    "RCX": SUCCESS,
+    "rcx": SUCCESS,
     "sta": SUCCESS,
-    "Harden": SUCCESS,
+    "harden": SUCCESS,
 }
 
 
+_STEP_TOOLS = {"synthesis": "yosys", "placement": "dreamplace"}
+
+
 def _write(path, payload):
+    if str(path).endswith("qor_metrics.json"):
+        touch_qor_evidence(path, payload)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(payload, f)
@@ -58,7 +65,7 @@ def _metric(metric_id, value, project_role="final", unit=""):
         "project_role": project_role,
         "step_role": "primary",
         "rating": {"gate": False, "score": True, "trend": True},
-        "source": {"kind": "analysis", "path": "feature", "selector": "/x"},
+        "source": {"kind": "analysis", "path": "feature/x.json", "selector": "/x"},
     }
 
 
@@ -76,52 +83,58 @@ def _make_gcd_workspace(tmp_path):
     _write(
         os.path.join(root, "home", "flow.json"),
         {
+            "schema_version": 3,
             "steps": [
-                {"name": name, "tool": "ecc", "state": state} for name, state in _FLOW_STEPS.items()
-            ]
+                {
+                    "name": name,
+                    "tool": _STEP_TOOLS.get(name, "ecc"),
+                    "state": state,
+                    **step_fields(name, _STEP_TOOLS.get(name, "ecc")),
+                }
+                for name, state in _FLOW_STEPS.items()
+            ],
         },
     )
-    _write(
-        os.path.join(root, "home", "parameters.json"),
-        {"Design": "gcd", "frequency_max": 50.0},
-    )
+    from chipcompiler.data.workspace.config import save_workspace_config
+
+    assert save_workspace_config(root, {"design": "gcd", "frequency_max": 50.0})
 
     directory_by_step = {
-        "Synthesis": "Synthesis_yosys",
-        "postFloorplan": "postFloorplan_ecc",
-        "place": "place_dreamplace",
-        "CTS": "CTS_ecc",
-        "route": "route_ecc",
+        "synthesis": "synthesis_yosys",
+        "post_floorplan": "post_floorplan_ecc",
+        "placement": "placement_dreamplace",
+        "cts": "cts_ecc",
+        "routing": "routing_ecc",
         "drc": "drc_ecc",
         "lvs": "lvs_ecc",
-        "RCX": "RCX_ecc",
+        "rcx": "rcx_ecc",
         "sta": "sta_ecc",
-        "Harden": "Harden_ecc",
+        "harden": "harden_ecc",
     }
     payloads = {
-        "Synthesis": [_metric("synthesis_cell_area", 800.0, "trend", "um^2")],
-        "postFloorplan": [
+        "synthesis": [_metric("synthesis_cell_area", 800.0, "trend", "um^2")],
+        "post_floorplan": [
             _metric("core_area", 1538.46, "trend", "um^2"),
             _metric("core_utilization", 0.52, "trend"),
         ],
-        "place": [
+        "placement": [
             _metric("place_hpwl", 3143.52, "trend", "um"),
             _metric("place_grwl", 3812.00, "trend", "um"),
             _metric("place_rudy_utilization_max", 0.0, "trend"),
         ],
-        "CTS": [
+        "cts": [
             _metric("cts_buffer_count", 4, "trend"),
             _metric("cts_inverter_count", 0, "trend"),
             _metric("clock_path_max_buffer", 4, "trend"),
             _metric("clock_path_min_buffer", 4, "trend"),
         ],
-        "route": [
+        "routing": [
             _metric("route_wirelength", 4315.53, "final", "um"),
             _metric("route_via_count", 608, "final"),
         ],
         "drc": [_metric("drc_count", 0, "gate")],
         "lvs": [_metric("lvs_count", 0, "gate")],
-        "RCX": [
+        "rcx": [
             _metric("rcx_spef_file_count", 2, "gate"),
             _metric("rcx_expected_corner_count", 2, "trend"),
             _metric("rcx_missing_corner_count", 0, "gate"),
@@ -133,10 +146,13 @@ def _make_gcd_workspace(tmp_path):
             _metric("sta_hold_tns", 0.0, "gate", "ns"),
             _metric("sta_setup_violation_count", 0, "gate"),
             _metric("sta_hold_violation_count", 0, "gate"),
+            _metric("sta_max_transition_violation_count", 0, "gate"),
+            _metric("sta_max_capacitance_violation_count", 0, "gate"),
+            _metric("sta_max_fanout_violation_count", 0, "gate"),
             _metric("sta_expected_corner_count", 2, "trend"),
             _metric("sta_missing_corner_count", 0, "gate"),
         ],
-        "Harden": [_metric("harden_artifact_missing_count", 0, "final")],
+        "harden": [_metric("harden_artifact_missing_count", 0, "final")],
     }
     for step_value, metrics in payloads.items():
         _write(
@@ -175,7 +191,7 @@ class TestReferenceGcd:
     def test_feasibility_passes_all_gates(self, analysis):
         assert analysis.feasibility.status == "PASS"
         assert all(gate.state == "passed" for gate in analysis.feasibility.gates)
-        assert len(analysis.feasibility.gates) == 7
+        assert len(analysis.feasibility.gates) == 10
 
     def test_evidence_is_high(self, analysis):
         assert analysis.evidence.state == "HIGH"
@@ -231,9 +247,9 @@ class TestReferenceGcd:
         analysis = build_qor_analysis(workspace)
         text = render_qor_analysis(analysis, load_workspace_qor_inputs(workspace))
         assert "ECC QoR ANALYSIS REPORT" in text
-        assert "FEASIBILITY STATUS : PASS [All 7 Physical Signoff Gates Clean]" in text
+        assert "FEASIBILITY STATUS : PASS [All 10 Physical Signoff Gates Clean]" in text
         assert "EVIDENCE STATE     : HIGH" in text
-        assert "Status: GREEN, Profile: balanced" in text
+        assert "Status: GREEN (provisional), Profile: balanced, Coverage: 85.0%" in text
         assert "Q_T" in text
         assert "WS: +16.622ns" in text
         assert "[PRIORITIZED INTERVENTION HYPOTHESES]" in text
@@ -251,4 +267,27 @@ class TestReferenceGcd:
             ),
         )
         text = render_qor_analysis(report)
-        assert "Ptotal: 0.012W; no budget declared" in text
+        assert "Ptotal: 12.400mW; no budget declared" in text
+
+    @pytest.mark.parametrize(
+        ("total_uw", "expected"),
+        [
+            (334.25, "334.25µW"),
+            (12_400.0, "12.400mW"),
+            (2_500_000.0, "2.500W"),
+        ],
+    )
+    def test_power_units_auto_scale(self, analysis, total_uw, expected):
+        report = replace(
+            analysis,
+            power=PowerObservation(
+                total_uw=total_uw,
+                budget_uw=None,
+                source_path="/ws/power_summary.json",
+                source_kind="signoff",
+                corner="MAX_125/Cworst",
+            ),
+        )
+        text = render_qor_analysis(report)
+        assert f"Ptotal: {expected}; no budget declared" in text
+        assert "0.000W" not in text

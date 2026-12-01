@@ -8,6 +8,7 @@ from typing import Any
 
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
 from chipcompiler.utility.path import PathArg, path_list, path_text
+from chipcompiler.utility.threads import resolve_thread_count
 
 # ecc-tools loggers terminate the host process on error by default; embedded in
 # Python they must raise instead so failures surface as Python exceptions.
@@ -58,7 +59,6 @@ def _place_timing_kwargs(inputs: dict[str, object]) -> dict[str, Any]:
         "sdc_path": first("sdc_path", "sdc"),
         "spef_path": first("spef_path", "spef"),
         "rcx_config": first("rcx_config"),
-        "rcx_pdk": str(first("rcx_pdk")),
         "rcx_output_dir": first("rcx_output_dir"),
         "rcx_spef_path": first("rcx_spef_path"),
         "config": first("config", "sta_config"),
@@ -160,7 +160,6 @@ class ECCToolsModule:
         sdc_path: PathArg,
         spef_path: PathArg = "",
         rcx_config: PathArg = "",
-        rcx_pdk: str = "",
         rcx_output_dir: PathArg = "",
         rcx_spef_path: PathArg = "",
         config: PathArg = "",
@@ -186,7 +185,6 @@ class ECCToolsModule:
         if normalized_rcx:
             normalized_spef, rcx_summary = self._extract_place_parasitics(
                 normalized_rcx,
-                pdk=rcx_pdk,
                 output_dir=normalized_rcx_output,
                 requested_spef=os.fspath(rcx_spef_path) or normalized_spef,
             )
@@ -227,7 +225,6 @@ class ECCToolsModule:
             "sdc_path": normalized_sdc,
             "spef_path": normalized_spef,
             "rcx_config": normalized_rcx,
-            "rcx_pdk": rcx_pdk,
             "rcx_output_dir": normalized_rcx_output,
             "rcx_spef_path": normalized_spef if normalized_rcx else "",
             "config": sta_config,
@@ -252,12 +249,11 @@ class ECCToolsModule:
         self,
         config: PathArg,
         *,
-        pdk: str = "",
         output_dir: PathArg = "",
         requested_spef: str = "",
     ) -> tuple[str, dict[str, object]]:
         """Run the configured native RCX backend and select its fresh SPEF."""
-        if self.init_rcx(config=config, pdk=pdk) is not True:
+        if self.init_rcx(config=config) is not True:
             raise RuntimeError("ECC placement timing RCX initialization failed")
         try:
             if self.run_rcx() is not True:
@@ -690,32 +686,39 @@ class ECCToolsModule:
     ########################################################################
     # DRC api
     ########################################################################
-    def init_drc(self, output_dir: PathArg, therad_number: int = 128):
-        """
-        init drc config
-        """
-        self.ecc.init_drc(temp_directory_path=output_dir, thread_number=therad_number)
+    def init_drc(
+        self,
+        output_dir: PathArg,
+        thread_number: int | None = None,
+        *,
+        therad_number: int | None = None,
+    ):
+        """Init DRC config (``therad_number`` is a deprecated keyword alias)."""
+        if therad_number is not None:
+            if thread_number is not None:
+                raise TypeError("init_drc() got both 'thread_number' and 'therad_number'")
+            import warnings
+
+            msg = "init_drc(therad_number=...) is deprecated; use thread_number"
+            warnings.warn(msg, DeprecationWarning, stacklevel=2)
+            thread_number = therad_number
+        threads = resolve_thread_count(thread_number, default=128)
+        self.ecc.init_drc(temp_directory_path=output_dir, thread_number=threads)
 
     def run_drc(self) -> bool:
-        """
-        run drc check
-        """
+        """run drc check"""
         return self.ecc.run_drc()
 
     def destroy_drc(self) -> bool:
-        """
-        release drc resources
-        """
+        """release drc resources"""
         return self.ecc.destroy_drc()
 
     ########################################################################
     # LVS api
     ########################################################################
-    def init_lvs(self, output_dir: PathArg, thread_number: int = 128):
-        return self.ecc.init_lvs(
-            temp_directory_path=output_dir,
-            thread_number=thread_number,
-        )
+    def init_lvs(self, output_dir: PathArg, thread_number: int | None = None):
+        threads = resolve_thread_count(thread_number, default=128)
+        return self.ecc.init_lvs(temp_directory_path=output_dir, thread_number=threads)
 
     def run_lvs(self):
         return self.ecc.run_lvs()
@@ -792,9 +795,7 @@ class ECCToolsModule:
     ########################################################################
     # RCX api
     ########################################################################
-    def init_rcx(self, config: PathArg, pdk: str = "ics55"):
-        if pdk:
-            return self.ecc.init_rcx(config=config, pdk=pdk)
+    def init_rcx(self, config: PathArg):
         return self.ecc.init_rcx(config=config)
 
     def run_rcx(self):
@@ -839,12 +840,21 @@ class ECCToolsModule:
         instance_power_file_path: PathArg,
         technology_file_path: PathArg,
         ploc_file_path: PathArg,
+        spef_path: PathArg = "",
+        supply_ground_pins: dict[str, str] | None = None,
+        *,
+        allow_unmapped_pg_pins: bool = False,
     ):
+        normalized_spef = os.fspath(spef_path)
+        if normalized_spef and self.ecc.spef_init(normalized_spef) is not True:
+            raise RuntimeError("ECC EMIR SPEF initialization failed")
         return self.ecc.init_emir(
             temp_directory_path=output_dir,
             instance_power_file_path=instance_power_file_path,
             technology_file_path=technology_file_path,
             ploc_file_path=ploc_file_path,
+            supply_ground_pins={} if supply_ground_pins is None else supply_ground_pins,
+            allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )
 
     def run_emir(self):
@@ -869,6 +879,7 @@ class ECCToolsModule:
         max_paths_per_analysis: int = 20,
         max_paths: int = 1000,
         corner: str = "",
+        min_lib_paths: list[str] | None = None,
     ):
         if lib_paths is None:
             lib_paths = []
@@ -890,7 +901,7 @@ class ECCToolsModule:
 
         discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes)
 
-        if not self.ecc.lib_init(lib_paths=lib_paths):
+        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for STA")
         self.ecc.sdc_init(sdc_path)
         self.ecc.spef_init(spef_path)
@@ -907,7 +918,7 @@ class ECCToolsModule:
         )
         if corner:
             config_dict["-timing_corner"] = corner
-        self.ecc.init_sta(config=config, config_dict=config_dict)
+        self.ecc.init_sta(config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or [])
         try:
             self.ecc.run_sta()
         finally:
@@ -933,6 +944,8 @@ class ECCToolsModule:
         sdc_path: PathArg = "",
         spef_path: PathArg = "",
         design_name: str = "",
+        min_lib_paths: list[str] | None = None,
+        output_min_lib_path: PathArg | None = None,
     ):
         output_lib_path = Path(output_lib_path or "")
         output_lib_path.parent.mkdir(parents=True, exist_ok=True)
@@ -943,41 +956,35 @@ class ECCToolsModule:
         analysis_mode = analysis_mode.lower()
         if not design_name:
             design_name = output_lib_path.stem
-            if design_name.endswith("_Harden"):
-                design_name = design_name[: -len("_Harden")]
+            from chipcompiler.data import StepEnum
+
+            harden_suffix = f"_{StepEnum.HARDEN.value}"
+            if design_name.endswith(harden_suffix):
+                design_name = design_name[: -len(harden_suffix)]
 
         sta_output_dir = Path(output_dir) if output_dir else output_lib_path.parent
-        if not self.ecc.lib_init(lib_paths=lib_paths):
+        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for timing model")
         self.ecc.sdc_init(sdc_path)
         self.ecc.spef_init(spef_path)
         config_dict = {"-temp_directory_path": os.fspath(sta_output_dir)}
-        self.ecc.init_sta(config=config, config_dict=config_dict)
+        self.ecc.init_sta(config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or [])
         try:
             self.ecc.extract_lib()
         finally:
             self.ecc.destroy_sta()
 
-        source_lib_path = (
-            sta_output_dir / "timing_characterizer" / f"{design_name}_{analysis_mode}.lib"
-        )
-        if not source_lib_path.exists():
-            candidates = sorted(
-                (sta_output_dir / "timing_characterizer").glob(f"*_{analysis_mode}.lib")
-            )
-            if len(candidates) == 1:
-                source_lib_path = candidates[0]
-            else:
-                raise FileNotFoundError(source_lib_path)
-
-        if source_lib_path.resolve() != output_lib_path.resolve():
-            shutil.copyfile(source_lib_path, output_lib_path)
-
-        if output_lib_path.stat().st_size <= 0:
-            output_lib_path.write_text(
-                f"library ({design_name}_{analysis_mode}) {{\n"
-                f"  cell ({design_name}) {{\n"
-                "  }\n"
-                "}\n",
-                encoding="utf-8",
-            )
+        outputs = {analysis_mode: output_lib_path}
+        if output_min_lib_path is not None:
+            outputs["min"] = Path(output_min_lib_path)
+        sources = {
+            mode: sta_output_dir / "timing_characterizer" / f"{design_name}_{mode}.lib"
+            for mode in outputs
+        }
+        for source in sources.values():
+            if not source.is_file() or source.stat().st_size == 0:
+                raise RuntimeError(f"Timing model is missing or empty: {source}")
+        for mode, destination in outputs.items():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if sources[mode].resolve() != destination.resolve():
+                shutil.copyfile(sources[mode], destination)

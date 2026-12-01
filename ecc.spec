@@ -19,6 +19,7 @@ from chipcompiler.pyinstaller_utils import (
     collect_package_extension_binaries,
     filter_collected_payloads,
     filter_hiddenimports,
+    normalize_python_extension,
 )
 
 ECC_DIR = Path(SPECPATH)
@@ -41,7 +42,8 @@ REQUIRED_DISTRIBUTION_METADATA = (
 ECC_PACKAGE_RESOURCES = (
     "chipcompiler/tools/ecc/configs",
     "chipcompiler/tools/yosys/scripts",
-    "chipcompiler/tools/ecc_dreamplace/configs/dreamplace_ecc.json",
+    "chipcompiler/tools/ecc_dreamplace/configs",
+    "chipcompiler/tools/ecc_sizer/configs",
 )
 
 DREAMPLACE_THIRDPARTY_FILES = (
@@ -70,6 +72,18 @@ LINUX_RUNTIME_LIBS = (
     "/lib/x86_64-linux-gnu/libfreetype.so.6",
 )
 
+XPLACE_RUNTIME_FILES = (
+    "cpp_to_py/__init__.py",
+    "src/core/dct2_fft2.py",
+    "src/core/flute.py",
+    "src/core/route_force.py",
+    "src/core/torch_dct.py",
+    "thirdparty/flute/POST9.dat",
+    "thirdparty/flute/POWV9.dat",
+    "utils/io_parser.py",
+    "utils/logger.py",
+)
+
 HIDDENIMPORTS = [
     "numpy",
     "pandas",
@@ -80,6 +94,7 @@ HIDDENIMPORTS = [
     "yaml",
     "tqdm",
     "klayout",
+    "ecc_tools_bin.ecc_py",
     "click",
     "typer",
     "shellingham",
@@ -179,18 +194,36 @@ def collect_dreamplace_thirdparty_files():
 
 
 def collect_xplace_runtime():
-    root = Path(sysconfig.get_path("platlib")) / "thirdparty" / "xplace"
-    datas = []
-    binaries = []
-    if not root.is_dir():
-        return datas, binaries
-    for path in root.rglob("*"):
-        if not path.is_file():
+    candidates = (
+        Path(sysconfig.get_path("platlib")) / "thirdparty" / "xplace",
+        ECC_DIR
+        / "chipcompiler"
+        / "thirdparty"
+        / "ecc-dreamplace"
+        / "thirdparty"
+        / "xplace",
+    )
+    for root in candidates:
+        if not root.is_dir():
             continue
-        destination = str(Path("thirdparty/xplace") / path.relative_to(root).parent)
-        entry = (str(path), destination)
-        (binaries if path.suffix == ".so" else datas).append(entry)
-    return datas, binaries
+        datas = []
+        binaries = []
+        for relpath in XPLACE_RUNTIME_FILES:
+            path = root / relpath
+            if not path.is_file():
+                warnings.warn(
+                    f"Xplace runtime file not found and will not be bundled: {path}",
+                    stacklevel=2,
+                )
+                continue
+            destination = str(Path("thirdparty/xplace") / Path(relpath).parent)
+            datas.append((str(path), destination))
+        cpybin = root / "cpp_to_py" / "cpybin"
+        for path in sorted(cpybin.glob("*.so")):
+            binaries.append((str(path), "thirdparty/xplace/cpp_to_py/cpybin"))
+        if datas or binaries:
+            return datas, binaries
+    return [], []
 
 
 def collect_doc_guides():
@@ -231,11 +264,14 @@ def collect_ecc_tools_extension_binaries():
     if module_spec is None or module_spec.submodule_search_locations is None:
         return []
 
-    return collect_package_extension_binaries(
-        module_spec.submodule_search_locations,
-        "ecc_py*.so",
-        "ecc_tools_bin",
-    )
+    return [
+        (normalize_python_extension(source, ECC_DIR / "build" / "native_extensions"), destination)
+        for source, destination in collect_package_extension_binaries(
+            module_spec.submodule_search_locations,
+            "ecc_py*.so",
+            "ecc_tools_bin",
+        )
+    ]
 
 
 def filter_host_fontconfig(binaries):
@@ -279,7 +315,9 @@ def rich_unicode_data_hiddenimports():
     return names
 
 
-ecc_datas, ecc_binaries, ecc_hiddenimports = collect_all("chipcompiler")
+ecc_datas, ecc_binaries, ecc_hiddenimports = collect_all(
+    "chipcompiler", exclude_datas=["thirdparty/**"]
+)
 ecc_tools_datas, ecc_tools_binaries, ecc_tools_hiddenimports = collect_all("ecc_tools_bin")
 klayout_datas, klayout_binaries, klayout_hiddenimports = collect_all("klayout")
 dreamplace_datas, dreamplace_binaries, dreamplace_hiddenimports = collect_all("dreamplace")
@@ -329,6 +367,12 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
+    # Candidate receipts hash the observer's source bytes, also inside frozen workers.
+    module_collection_mode={
+        "agent.data.routing_parameter_observer": "pyz+py",
+        "agent.data.floorplan_parameter_observer": "pyz+py",
+        "agent.data.parameter_runtime_observer": "pyz+py",
+    },
     hookspath=[str(HOOKS_DIR)],
     excludes=EXCLUDES,
     noarchive=False,

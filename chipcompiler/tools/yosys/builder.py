@@ -22,6 +22,7 @@ from chipcompiler.data import (
     YosysReport,
     YosysStep,
 )
+from chipcompiler.data.step import new_step_directory
 from chipcompiler.utility import json_read
 from chipcompiler.utility.path import require_path
 
@@ -41,8 +42,10 @@ def _synthesis_libraries(paths: list[Path]) -> list[str]:
     for path in paths:
         if not path or not path.is_file():
             continue
-        # H7CH is backend-only; latch techmap also selects from loaded libraries.
-        if path.name.startswith("ics55_LLSC_H7CH_"):
+        # HVT is backend-only for ICS55; keep the legacy H7CH spelling and
+        # recognize the v2 9T library name without coupling to its directory.
+        name = path.name.lower()
+        if "h7ch" in name or "_9thvt_" in name:
             continue
         abs_path = os.path.abspath(path)
         if abs_path in seen:
@@ -89,20 +92,57 @@ def _plain_verilog_filelist_paths(filelist: str) -> list[str] | None:
     return sources or None
 
 
-def _yosys_source_config(workspace: Workspace, step: WorkspaceStep) -> tuple[bool, list[str], str]:
-    """Classify RTL input as native-Verilog or Slang-required."""
+def _declared_filelist(workspace: Workspace) -> str:
     raw_filelist = workspace.design.input_filelist or workspace.parameters.data.get("file_list", "")
     filelist = str(raw_filelist) if isinstance(raw_filelist, (str, Path)) else ""
-    if filelist and os.path.exists(filelist):
-        plain_sources = _plain_verilog_filelist_paths(filelist)
-        if plain_sources is not None:
-            return False, plain_sources, ""
-        return True, [], filelist
+    return filelist if filelist and os.path.exists(filelist) else ""
 
-    rtl_file = step.input.verilog or ""
+
+def synthesis_rtl(workspace: Workspace, step: WorkspaceStep) -> Path | None:
+    """The RTL the Synthesis step reads: its filelist, else its RTL file."""
+    if filelist := _declared_filelist(workspace):
+        return Path(filelist)
+    rtl_file = step.input.verilog
+    return Path(rtl_file) if rtl_file else None
+
+
+#: The macros each Synthesis frontend defines: the native ``read_verilog``
+#: predefines SYNTHESIS and YOSYS; ``read_slang`` is given SYNTHESIS
+#: (``yosys_synthesis.tcl``).
+_NATIVE_DEFINES = ("SYNTHESIS", "YOSYS")
+_SLANG_DEFINES = ("SYNTHESIS",)
+
+
+def _native_rtl_sources(workspace: Workspace, rtl_file: Path | str) -> list[str] | None:
+    """The sources the native ``read_verilog`` reads; None when Slang is required."""
+    if filelist := _declared_filelist(workspace):
+        return _plain_verilog_filelist_paths(filelist)
     if rtl_file and os.path.exists(rtl_file) and Path(rtl_file).suffix.lower() == ".v":
-        return False, [os.path.abspath(rtl_file)], ""
-    return True, [], ""
+        return [os.path.abspath(rtl_file)]
+    return None
+
+
+def synthesis_reads_filelist(workspace: Workspace, rtl: Path | str) -> bool:
+    """Whether *rtl*, the RTL Synthesis reads (:func:`synthesis_rtl`), is its filelist.
+
+    Decided by role, not by name: a generated filelist has no suffix.
+    """
+    filelist = _declared_filelist(workspace)
+    return bool(filelist) and os.path.abspath(filelist) == os.path.abspath(rtl)
+
+
+def synthesis_defines(workspace: Workspace, rtl: Path | str) -> tuple[str, ...]:
+    """The macros Synthesis defines while reading *rtl*, its :func:`synthesis_rtl`."""
+    native = _native_rtl_sources(workspace, rtl) is not None
+    return _NATIVE_DEFINES if native else _SLANG_DEFINES
+
+
+def _yosys_source_config(workspace: Workspace, step: WorkspaceStep) -> tuple[bool, list[str], str]:
+    """Classify RTL input as native-Verilog or Slang-required."""
+    native_sources = _native_rtl_sources(workspace, step.input.verilog or "")
+    if native_sources is not None:
+        return False, native_sources, ""
+    return True, [], _declared_filelist(workspace)
 
 
 def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
@@ -151,10 +191,8 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     dont_use_cells = pdk.dont_use if pdk.dont_use else []
 
     tie_low_cell = pdk.tie_low_cell if pdk.tie_low_cell else ""
-    tie_low_port = pdk.tie_low_port if pdk.tie_low_port else ""
     tie_high_cell = pdk.tie_high_cell if pdk.tie_high_cell else ""
-    tie_high_port = pdk.tie_high_port if pdk.tie_high_port else ""
-    abc_driver_cell = pdk.abc_driver_cell if pdk.abc_driver_cell else "BUFX4H7L"
+    abc_driver_cell = pdk.abc_driver_cell
     abc_load = pdk.abc_load if pdk.abc_load else DEFAULT_ABC_LOAD
 
     lib_stdcell_paths = workspace.pdk.libs if workspace.pdk.libs else []
@@ -204,9 +242,7 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     script.comment("Cell configurations")
     script.set_list("dont_use_cells", dont_use_cells)
     script.set("tie_low_cell", tcl.word(tie_low_cell))
-    script.set("tie_low_port", tcl.word(tie_low_port))
     script.set("tie_high_cell", tcl.word(tie_high_cell))
-    script.set("tie_high_port", tcl.word(tie_high_port))
     script.set("abc_driver_cell", tcl.word(abc_driver_cell))
     script.set("abc_load", abc_load)
     script.blank_line()
@@ -214,6 +250,27 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     script.comment("Library files")
     script.set_list("lib_stdcell_list", lib_stdcell)
     script.set_list("lib_list", lib_files)
+    script.blank_line()
+
+    # Pins are resolved from the loaded Liberty in Tcl: outputs (tie, latch Q,
+    # inverter/tbuf Y) by direction, and each enable as the leftover input.
+    # Only the data/reset/set role names are PDK-level facts.
+    script.comment("Latch and tri-state cell configurations")
+    latch_cells = pdk.latch_cells
+    latch_pins = pdk.latch_pins
+    tbuf_pins = pdk.tbuf_pins
+    script.set("latch_cell_n", tcl.word(latch_cells.get("$_DLATCH_N_", "")))
+    script.set("latch_cell_p", tcl.word(latch_cells.get("$_DLATCH_P_", "")))
+    script.set("latch_cell_nn0", tcl.word(latch_cells.get("$_DLATCH_NN0_", "")))
+    script.set("latch_cell_nn1", tcl.word(latch_cells.get("$_DLATCH_NN1_", "")))
+    script.set("latch_cell_pn0", tcl.word(latch_cells.get("$_DLATCH_PN0_", "")))
+    script.set("latch_cell_pn1", tcl.word(latch_cells.get("$_DLATCH_PN1_", "")))
+    script.set("latch_pin_data", tcl.word(latch_pins.get("data", "")))
+    script.set("latch_pin_reset", tcl.word(latch_pins.get("reset", "")))
+    script.set("latch_pin_set", tcl.word(latch_pins.get("set", "")))
+    script.set("inverter_cell", tcl.word(pdk.inverter_cell))
+    script.set("tbuf_cell", tcl.word(pdk.tbuf_cell))
+    script.set("tbuf_pin_data", tcl.word(tbuf_pins.get("data", "")))
     script.blank_line()
 
     script.comment("Working directories")
@@ -244,6 +301,8 @@ def build_step(
     output_def: Path | None = None,
     output_verilog: Path | None = None,
     output_gds: Path | None = None,
+    *,
+    step_directory: Path | None = None,
 ) -> YosysStep:
     """
     Build the synthesis step in the specified workspace.
@@ -252,7 +311,7 @@ def build_step(
     Synthesis doesn't produce DEF; output_def points to verilog for flow compatibility.
     """
     design = workspace.design.name
-    directory = Path(workspace.directory) / f"{step_name}_yosys"
+    directory = step_directory or Path(workspace.directory) / new_step_directory(step_name, "yosys")
     output_dir = directory / "output"
     data_dir = directory / "data"
 

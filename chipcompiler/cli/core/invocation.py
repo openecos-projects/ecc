@@ -7,6 +7,7 @@ from typing import Protocol, TypeVar
 import typer
 
 from chipcompiler.cli.core.inputs import (
+    CheckInput,
     InitInput,
     OutputOptions,
     ProjectOptions,
@@ -50,6 +51,7 @@ def _resolve_manifest_workspace(
     workspace_name: str | None,
     *,
     allow_create: bool,
+    allow_bare_project: bool = False,
     workspace_path: str | None = None,
     path_selector: bool = False,
 ) -> tuple[str, str | None, str | None]:
@@ -57,7 +59,9 @@ def _resolve_manifest_workspace(
 
     Returns (workspace_dir, workspace_id, error). A run may name a new
     single-segment workspace or select an absolute path; read-only commands
-    may only select declarations.
+    may only select declarations. ``allow_bare_project`` is for a command
+    that also works on the project itself: with no selector and no active
+    workspace it gets no workspace id instead of a selection error.
     """
     from chipcompiler.cli.project.run_prepare import invalid_workspace_name
     from chipcompiler.project.manifest import load_manifest
@@ -84,6 +88,8 @@ def _resolve_manifest_workspace(
         ids = ", ".join(w.workspace_id for w in active) or "(none)"
         if allow_create and not active:
             return os.path.join(project_dir, "default"), "default", None
+        if allow_bare_project and not active:
+            return os.path.join(project_dir, "default"), None, None
         return (
             os.path.join(project_dir, "default"),
             None,
@@ -226,6 +232,9 @@ def build_context(command_input: CommandInput) -> CommandContext:
                     allow_create=isinstance(
                         command_input, (RunInput, WorkspaceCreateInput, WorkspaceImportInput)
                     ),
+                    # `ecc check` runs before the first workspace exists
+                    # (`ecc init` hints it): it then validates the project.
+                    allow_bare_project=isinstance(command_input, CheckInput),
                     workspace_path=workspace_path,
                     path_selector=workspace_path_selector,
                 )
@@ -283,58 +292,13 @@ def _should_colorize():
     return supports_color(file=sys.stdout)
 
 
-def _with_legacy_hint(command: str, command_input, result, ctx):
-    """Append the legacy-layout hint at the command-result boundary.
-
-    run/check/status on a legacy runs/ project carry the migration hint on
-    every outcome.
-    """
+def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
+    """Fail run/check/status before touching a removed runs/ project."""
     if command not in ("run", "check", "status") or ctx.project_state != "legacy":
-        return result
-    from chipcompiler.cli.core.records import legacy_layout_hint_record
+        return None
+    from chipcompiler.cli.core.records import legacy_workspace_error_record
 
-    return CommandResult(
-        records=(*result.records, legacy_layout_hint_record(ctx.project)),
-        exit_code=result.exit_code,
-    )
-
-
-def _with_config_shadow_hint(command: str, command_input, result, ctx):
-    """Append the shadowed-config warning at the command-result boundary.
-
-    run/check/status on a workspace whose home/ holds BOTH the canonical
-    params.toml and a legacy parameters.json carry the warning on every
-    outcome: the JSON is inert, and a user editing it would otherwise see
-    nothing happen. One lexists pair per command (lexists, not isfile: a
-    dangling link still shadows); no workspace load, no file mutation —
-    deleting the JSON stays the user's call.
-    """
-    if command not in ("run", "check", "status"):
-        return result
-    from chipcompiler.cli.core.records import warning_record
-    from chipcompiler.data.workspace_config import (
-        LEGACY_PARAMETERS_FILENAME,
-        WORKSPACE_CONFIG_FILENAME,
-    )
-
-    workspace_dir = ctx.run_dir
-    home = os.path.join(workspace_dir, "home")
-    if not (
-        os.path.lexists(os.path.join(home, WORKSPACE_CONFIG_FILENAME))
-        and os.path.lexists(os.path.join(home, LEGACY_PARAMETERS_FILENAME))
-    ):
-        return result
-    return CommandResult(
-        records=(
-            *result.records,
-            warning_record(
-                "workspace_config_shadowed",
-                reason="home/params.toml wins over home/parameters.json; "
-                "the legacy JSON is inert — delete it to silence this",
-            ),
-        ),
-        exit_code=result.exit_code,
-    )
+    return CommandResult.err([legacy_workspace_error_record()])
 
 
 def execute_command(
@@ -345,8 +309,9 @@ def execute_command(
 ) -> None:
     command_input = apply_location_defaults(command_input)
     ctx = build_context(command_input)
-    result = _with_legacy_hint(command, command_input, handler(command_input, ctx), ctx)
-    result = _with_config_shadow_hint(command, command_input, result, ctx)
+    result = _legacy_workspace_result(command, ctx)
+    if result is None:
+        result = handler(command_input, ctx)
     color = _should_colorize()
     selected_render_key = render_key or command
 

@@ -4,14 +4,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from chipcompiler.engine.qor_report import build_qor_report, generate_qor_report
+from chipcompiler.analysis.qor.report import build_qor_report, generate_qor_report
 from chipcompiler.engine.signoff.report_checklist import (
     build_checklist_report,
     generate_checklist_report,
 )
+from test.analysis.qor.helpers import touch_qor_evidence
+from test.flow_fixture import step_fields
 
 
 def _write(path, payload):
+    if str(path).endswith("qor_metrics.json"):
+        touch_qor_evidence(path, payload)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump(payload, f)
@@ -30,7 +34,7 @@ def _metric(metric_id, value, project_role="final", **overrides):
         "project_role": project_role,
         "step_role": "primary",
         "rating": {"gate": False, "score": True, "trend": True},
-        "source": {"kind": "analysis", "path": "x"},
+        "source": {"kind": "analysis", "path": "feature/x.json"},
     }
     record.update(overrides)
     return record
@@ -49,21 +53,74 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
     _write(
         root / "home" / "flow.json",
         {
+            "schema_version": 3,
             "steps": [
-                {"name": "Synthesis", "tool": "yosys", "state": "Success"},
-                {"name": "Floorplan", "tool": "ecc", "state": "Success"},
-                {"name": "place", "tool": "dreamplace", "state": "Success"},
-                {"name": "CTS", "tool": "ecc", "state": "Success"},
-                {"name": "route", "tool": "ecc", "state": "Success"},
-                {"name": "drc", "tool": "ecc", "state": "Success"},
-                {"name": "lvs", "tool": "ecc", "state": "Success"},
-                {"name": "RCX", "tool": "ecc", "state": "Success"},
-                {"name": "sta", "tool": "ecc", "state": "Success"},
-                {"name": "Harden", "tool": "ecc", "state": "Success"},
-            ]
+                {
+                    "name": "synthesis",
+                    "tool": "yosys",
+                    "state": "Success",
+                    **step_fields("synthesis", "yosys"),
+                },
+                {
+                    "name": "floorplan",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("floorplan", "ecc"),
+                },
+                {
+                    "name": "placement",
+                    "tool": "dreamplace",
+                    "state": "Success",
+                    **step_fields("placement", "dreamplace"),
+                },
+                {
+                    "name": "cts",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("cts", "ecc"),
+                },
+                {
+                    "name": "routing",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("routing", "ecc"),
+                },
+                {
+                    "name": "drc",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("drc", "ecc"),
+                },
+                {
+                    "name": "lvs",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("lvs", "ecc"),
+                },
+                {
+                    "name": "rcx",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("rcx", "ecc"),
+                },
+                {
+                    "name": "sta",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("sta", "ecc"),
+                },
+                {
+                    "name": "harden",
+                    "tool": "ecc",
+                    "state": "Success",
+                    **step_fields("harden", "ecc"),
+                },
+            ],
         },
     )
-    _write(root / "home" / "parameters.json", {"Design": "gcd", "frequency_max": 50.0})
+    from chipcompiler.data.workspace.config import save_workspace_config
+
+    assert save_workspace_config(root, {"design": "gcd", "frequency_max": 50.0})
     if with_metrics:
         _write(
             root / "drc_ecc" / "analysis" / "qor_metrics.json",
@@ -74,7 +131,7 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
             _metrics_payload([_metric("lvs_count", 0, "gate")]),
         )
         _write(
-            root / "RCX_ecc" / "analysis" / "qor_metrics.json",
+            root / "rcx_ecc" / "analysis" / "qor_metrics.json",
             _metrics_payload(
                 [
                     _metric("rcx_spef_file_count", 1, "gate"),
@@ -93,13 +150,16 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
                     _metric("sta_hold_tns", 0.0, "gate", unit="ns"),
                     _metric("sta_setup_violation_count", 0, "gate"),
                     _metric("sta_hold_violation_count", 0, "gate"),
+                    _metric("sta_max_transition_violation_count", 0, "gate"),
+                    _metric("sta_max_capacitance_violation_count", 0, "gate"),
+                    _metric("sta_max_fanout_violation_count", 0, "gate"),
                     _metric("sta_expected_corner_count", 1, "trend"),
                     _metric("sta_missing_corner_count", 0, "gate"),
                 ]
             ),
         )
         _write(
-            root / "Harden_ecc" / "analysis" / "qor_metrics.json",
+            root / "harden_ecc" / "analysis" / "qor_metrics.json",
             _metrics_payload([_metric("harden_artifact_missing_count", 0, "final")]),
         )
     if with_checklist:
@@ -115,9 +175,10 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
                 "checklist": [
                     {
                         "id": "flow.route",
-                        "step": "route",
+                        "step": "routing",
                         "category": "flow",
                         "title": "Routing complete",
+                        "owner": "checklist",
                         "policy": "block",
                         "state": "pass",
                         "blocked": False,
@@ -130,6 +191,7 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
                         "step": "drc",
                         "category": "quality",
                         "title": "DRC clean",
+                        "owner": "checklist",
                         "policy": "block",
                         "state": "failed",
                         "blocked": True,
@@ -141,9 +203,10 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
                     },
                     {
                         "id": "harden.gds",
-                        "step": "Harden",
+                        "step": "harden",
                         "category": "artifact",
                         "title": "Harden GDS",
+                        "owner": "checklist",
                         "policy": "warn",
                         "state": "warning",
                         "blocked": False,
@@ -156,6 +219,7 @@ def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
                         "step": "sta",
                         "category": "quality",
                         "title": "Corner coverage",
+                        "owner": "checklist",
                         "policy": "block",
                         "state": "pass",
                         "blocked": False,
@@ -196,6 +260,12 @@ class TestBuildQorReport:
         assert by_key["timing"].state == "WATCH"
         assert report.overall_score == pytest.approx(52.5)
         assert report.scalar_summary.status == "RED"
+        # Only timing is evaluated (weight 0.30): the band is provisional.
+        assert report.scalar_summary.coverage == pytest.approx(0.30)
+        assert report.scalar_summary.band_provisional is True
+        text = generate_qor_report(_make_workspace(tmp_path))
+        assert "Status: RED (provisional)" in text
+        assert "Coverage: 30.0%" in text
 
     def test_dimension_scores_carry_the_five_coordinates(self, tmp_path):
         report = build_qor_report(_make_workspace(tmp_path))
@@ -276,6 +346,21 @@ class TestBuildQorReport:
         assert "(No active feasibility blockers detected)" in text
 
 
+class TestWriteQorReportSnapshot:
+    def test_prebuilt_snapshot_is_persisted_to_home_json(self, tmp_path):
+        from chipcompiler.analysis.qor import report_path, write_qor_report
+
+        workspace = _make_workspace(tmp_path)
+        report = build_qor_report(workspace)
+
+        destination = write_qor_report(workspace, report)
+
+        assert destination == report_path(workspace)
+        saved = json.loads(destination.read_text())
+        assert saved["timestamp"] == report.timestamp
+        assert saved["scoring_engine"] == report.scoring_engine
+
+
 class TestChecklistReport:
     def test_build_from_checklist_json(self, tmp_path):
         report = build_checklist_report(_make_workspace(tmp_path))
@@ -302,3 +387,14 @@ class TestChecklistReport:
     def test_unavailable_text(self, tmp_path):
         text = generate_checklist_report(_make_workspace(tmp_path, with_checklist=False))
         assert "Checklist unavailable" in text
+
+
+class TestGateEvidence:
+    def test_deleted_gate_evidence_makes_gate_unknown(self, tmp_path):
+        workspace = _make_workspace(tmp_path)
+        assert build_qor_report(workspace).feasibility.status != "UNKNOWN"
+        os.remove(os.path.join(workspace.directory, "lvs_ecc", "feature", "x.json"))
+        report = build_qor_report(workspace)
+        gate = next(g for g in report.feasibility.gates if g.id == "GATE_LVS")
+        assert gate.state == "unavailable"
+        assert report.feasibility.status == "UNKNOWN"

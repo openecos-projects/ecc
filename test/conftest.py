@@ -7,10 +7,13 @@ TEST_DIR = Path(__file__).resolve().parent
 
 
 @pytest.fixture(autouse=True)
-def _step_subprocess_disabled(monkeypatch):
-    """Unit tests drive fake flows with in-memory state; keep step execution
-    in process unless a test explicitly enables the worker subprocess."""
-    monkeypatch.setenv("ECC_STEP_SUBPROCESS", "0")
+def _step_worker_double(monkeypatch, request):
+    if request.node.get_closest_marker("real_step_worker") is not None:
+        return
+    from chipcompiler.engine.step import execution as step_execution
+    from test.engine.step_execution_double import execute_in_process
+
+    monkeypatch.setattr(step_execution, "_execute_in_worker", execute_in_process)
 
 
 def _load_complete_ics55_pdk_available():
@@ -46,21 +49,36 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_missing_pdk)
 
 
-def create_minimal_ics55_pdk(root):
+def create_minimal_ics55_pdk(root, release="v1"):
     root = Path(root)
     tech_path = root / "prtech" / "techLEF" / "N551P6M_ecos.lef"
     tech_path.parent.mkdir(parents=True, exist_ok=True)
     tech_path.write_text("VERSION 5.8 ;\n")
 
-    stdcell_root = root / "IP" / "STD_cell" / "ics55_LLSC_H7C_V1p10C100"
-    for flavor in ("ics55_LLSC_H7CR", "ics55_LLSC_H7CL"):
-        lef_path = stdcell_root / flavor / "lef" / f"{flavor}_ecos.lef"
-        lef_path.parent.mkdir(parents=True, exist_ok=True)
-        lef_path.write_text("VERSION 5.8 ;\n")
+    if release == "v1":
+        stdcell_root = root / "IP" / "STD_cell" / "ics55_LLSC_H7C_V1p10C100"
+        for flavor in ("ics55_LLSC_H7CR", "ics55_LLSC_H7CL"):
+            lef_path = stdcell_root / flavor / "lef" / f"{flavor}_ecos.lef"
+            lef_path.parent.mkdir(parents=True, exist_ok=True)
+            lef_path.write_text("VERSION 5.8 ;\n")
 
-        lib_path = stdcell_root / flavor / "liberty" / f"{flavor}_ss_rcworst_1p08_125_nldm.lib"
-        lib_path.parent.mkdir(parents=True, exist_ok=True)
-        lib_path.write_text("library(test) { }\n")
+            lib_path = stdcell_root / flavor / "liberty" / f"{flavor}_ss_rcworst_1p08_125_nldm.lib"
+            lib_path.parent.mkdir(parents=True, exist_ok=True)
+            lib_path.write_text("library(test) { }\n")
+    elif release == "v2":
+        (root / "VERSION").write_text("ics55-v2\n")
+        stdcell_root = root / "IP" / "STD_cell"
+        for vt in ("SVT", "LVT", "HVT"):
+            flavor_dir = stdcell_root / f"ICsprout55_SC9T_BASIC_{vt}"
+            lef_path = flavor_dir / "lef" / f"ICsprout55_9T{vt}_basic.lef"
+            lef_path.parent.mkdir(parents=True, exist_ok=True)
+            lef_path.write_text("VERSION 5.8 ;\n")
+
+            lib_path = flavor_dir / "liberty" / f"ICsprout55_9T{vt}_ss_v1p08_125c_basic_nldm.lib"
+            lib_path.parent.mkdir(parents=True, exist_ok=True)
+            lib_path.write_text("library(test) { }\n")
+    else:
+        raise ValueError(f"unknown ICS55 release fixture: {release!r}")
 
     return root
 

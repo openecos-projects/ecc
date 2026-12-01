@@ -10,9 +10,11 @@ from chipcompiler.project.manifest_write import manifest_lock, update_manifest_l
 from chipcompiler.project.runtime_processes import (
     RuntimeProcessError,
     identity_is_live,
+    is_stale_local_entry,
     read_runtime_process,
     signal_runtime_process,
     validate_runtime_entry,
+    write_run_result,
 )
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -72,15 +74,20 @@ def reconcile_process(
         if run_id is None:
             # Orphan mode: a registry entry appeared after the Workspace lock
             # was acquired — a live run owns the Workspace, so back off busy
-            # instead of recovering its flow as interrupted (§14.3).
-            raise RuntimeProcessError(
-                "workspace_busy", "A runtime process registered during orphan reconcile"
-            )
+            # instead of recovering its flow as interrupted (§14.3). The entry
+            # of a run that was killed on this host is the stale entry this
+            # command exists to clear: recover it like its --run-id form.
+            if not is_stale_local_entry(entry, live_check=identity_is_live):
+                raise RuntimeProcessError(
+                    "workspace_busy", "A runtime process registered during orphan reconcile"
+                )
+            run_id = entry["run_id"]
         if entry["run_id"] != run_id:
             raise RuntimeProcessError("process_not_found", "Registered run ID does not match")
         if _entry_is_local(entry) and identity_is_live(entry):
             raise RuntimeProcessError("workspace_busy", "Runtime process is still alive")
         recovered = recover_interrupted_run(workspace, run_id=run_id, allow_markerless=False)
+        write_run_result(workspace, workspace_id, entry, "interrupted")
 
         def mutate(document: dict) -> None:
             current = document.get("runtime_processes", {})

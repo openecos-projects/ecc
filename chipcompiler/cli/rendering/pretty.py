@@ -217,7 +217,12 @@ def render_status(records, file=None, *, color=True):
             line = f"    {step_label} ({tool}) {status_label}"
             if runtime:
                 line += f" {runtime}"
+            if r.get("stale"):
+                line += f" {style('stale', YELLOW, enabled=color) if color else 'stale'}"
             target.write(f"{line}\n")
+            if r.get("stale_from"):
+                label = style("stale from:", DIM, enabled=color) if color else "stale from:"
+                target.write(f"      {label} {', '.join(r['stale_from'])}\n")
             _render_step_disclosure(target, r, color)
 
     target.write("\n")
@@ -404,7 +409,10 @@ def render_param_diff_text(records, file=None):
         print("  No overrides.", file=target)
         return
     for r in records:
-        print(f"  {r['param']:30s} {r['value']} (was {r['default']}, {r['source']})", file=target)
+        # A project override is compared with the default, a workspace override
+        # with the value the workspace had before it (its baseline).
+        previous = r["default"] if "default" in r else r.get("baseline")
+        print(f"  {r['param']:30s} {r['value']} (was {previous}, {r['source']})", file=target)
 
 
 def render_signoff_inspect_text(records, file=None):

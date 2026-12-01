@@ -1,3 +1,4 @@
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 EXCLUDED_PAYLOAD_PREFIXES = (
@@ -15,6 +16,9 @@ EXCLUDED_PAYLOAD_PREFIXES = (
     "torch/test",
     "torch/testing/_internal",
 )
+
+#: Agent instruction files sit beside the code they describe and never ship.
+EXCLUDED_PAYLOAD_NAMES = ("AGENTS.md",)
 
 EXCLUDED_HIDDENIMPORT_PREFIXES = (
     "torch.distributed._shard.checkpoint",
@@ -44,6 +48,34 @@ def collect_package_extension_binaries(search_locations, pattern, destination):
     return binaries
 
 
+def normalize_python_extension(path, build_root):
+    path = Path(path)
+    full_tag = next(
+        (suffix for suffix in EXTENSION_SUFFIXES if suffix.startswith(".cpython-")), None
+    )
+    if full_tag is None:
+        return path
+    for suffix in EXTENSION_SUFFIXES:
+        if not path.name.endswith(suffix):
+            continue
+        if suffix == full_tag:
+            return path
+        stem = (
+            path.name.split(".cpython-", 1)[0]
+            if ".cpython-" in path.name
+            else path.name.removesuffix(suffix)
+        )
+        target = Path(build_root) / f"{stem}{full_tag}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            if target.resolve() == path.resolve():
+                return target
+            target.unlink()
+        target.symlink_to(path.resolve())
+        return target
+    return path
+
+
 def payload_path_matches(path, prefix):
     normalized = str(path).replace("\\", "/")
     return (
@@ -60,6 +92,8 @@ def payload_is_excluded(item):
         return False
 
     paths = item[:2] if isinstance(item, (tuple, list)) else (item,)
+    if any(Path(str(path).replace("\\", "/")).name in EXCLUDED_PAYLOAD_NAMES for path in paths):
+        return True
     return any(
         payload_path_matches(path, prefix) for path in paths for prefix in EXCLUDED_PAYLOAD_PREFIXES
     )

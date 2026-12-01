@@ -5,49 +5,26 @@ from chipcompiler.data.config_params import (
     CONFIG_PARAM_SCHEMAS,
     validate_config_registry,
 )
+from chipcompiler.params import list_schemas
 
 # Template location constants were vendored from the former
 # chipcompiler.data.config_params.coverage module: they describe test-only
 # traversal policy and belong beside the tests that consume them.
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "chipcompiler"
 TEMPLATES = {
-    "db": _PACKAGE_ROOT / "tools/ecc/configs/db_ecc.json",
-    "CTS": _PACKAGE_ROOT / "tools/ecc/configs/cts_ecc.json",
-    "Floorplan": _PACKAGE_ROOT / "tools/ecc/configs/floorplan_ecc.json",
-    "dreamplace": _PACKAGE_ROOT / "tools/ecc_dreamplace/configs/dreamplace_ecc.json",
-    "route": _PACKAGE_ROOT / "tools/ecc/configs/route_ecc.json",
-    "filler": _PACKAGE_ROOT / "tools/ecc/configs/filler_ecc.json",
-    "RCX": _PACKAGE_ROOT / "tools/ecc/configs/rcx_ecc.json",
-    "sta": _PACKAGE_ROOT / "tools/ecc/configs/sta_ecc.json",
-    "emir": _PACKAGE_ROOT / "tools/ecc/configs/emir_ecc.json",
-    "sizer": _PACKAGE_ROOT / "tools/ecc/configs/sizer_ecc.json",
+    "db": _PACKAGE_ROOT / "tools/ecc/configs/defaults/db_ecc.json",
+    "cts": _PACKAGE_ROOT / "tools/ecc/configs/defaults/cts_ecc.json",
+    "floorplan": _PACKAGE_ROOT / "tools/ecc/configs/defaults/floorplan_ecc.json",
+    "dreamplace": _PACKAGE_ROOT / "tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json",
+    "routing": _PACKAGE_ROOT / "tools/ecc/configs/defaults/routing_ecc.json",
+    "filler": _PACKAGE_ROOT / "tools/ecc/configs/defaults/filler_ecc.json",
+    "rcx": _PACKAGE_ROOT / "tools/ecc/configs/defaults/rcx_ecc.json",
+    "sta": _PACKAGE_ROOT / "tools/ecc/configs/defaults/sta_ecc.json",
+    "emir": _PACKAGE_ROOT / "tools/ecc/configs/defaults/emir_ecc.json",
+    "sizer": _PACKAGE_ROOT / "tools/ecc_sizer/configs/defaults/sizer_ecc.json",
 }
 # drc_ecc.json is empty today; add it here once it grows static fields so the
 # coverage test starts pinning them.
-
-LEGACY_FIELDS = {
-    "db": {("LayerSettings", "routing_layer_1st")},
-    "CTS": {("max_fanout",)},
-    "Floorplan": {
-        ("die_builder", "die_util", "utilization"),
-        ("die_builder", "die_util", "aspect_ratio"),
-        ("die_builder", "margin", "left_micron"),
-        ("die_builder", "margin", "right_micron"),
-        ("die_builder", "margin", "top_micron"),
-        ("die_builder", "margin", "bottom_micron"),
-    },
-    "dreamplace": {
-        ("target_density",),
-        ("stop_overflow",),
-        ("cell_padding_x",),
-        ("routability_opt_flag",),
-    },
-    "route": {
-        ("RT", "-bottom_routing_layer"),
-        ("RT", "-top_routing_layer"),
-    },
-    "sizer": set(),
-}
 
 PROTECTED_FIELDS = {
     "db": {
@@ -59,10 +36,9 @@ PROTECTED_FIELDS = {
         ("INPUT", "sdc_path"),
         ("OUTPUT", "output_dir_path"),
     },
-    "Floorplan": {
+    "floorplan": {
         ("ifp", "temp_directory_path"),
         ("macro_placer", "file_path"),
-        ("io_placer", "mode"),
         ("io_placer", "file_path"),
     },
     "dreamplace": {
@@ -73,9 +49,15 @@ PROTECTED_FIELDS = {
         ("macro_only",),
         ("result_dir",),
         ("verilog_input",),
+        ("diff_buffering_rounds",),
+        ("diff_buffering_selection_fraction",),
+        ("diff_buffering_coefficients", "wns"),
+        ("diff_buffering_coefficients", "tns"),
+        ("diff_buffering_coefficients", "slew"),
+        ("diff_buffering_coefficients", "cap"),
     },
-    "route": {("RT", "-temp_directory_path")},
-    "RCX": {("output",)},
+    "routing": {("RT", "-temp_directory_path")},
+    "rcx": {("output",)},
 }
 
 
@@ -84,12 +66,11 @@ def template_fields() -> dict[str, set[tuple[str, ...]]]:
 
 
 def covered_fields() -> dict[str, set[tuple[str, ...]]]:
-    fields: dict[str, set[tuple[str, ...]]] = {
-        key: set(value) for key, value in LEGACY_FIELDS.items()
-    }
-    for schema in CONFIG_PARAM_SCHEMAS:
-        target = schema.config_target
-        if target is not None:
+    fields: dict[str, set[tuple[str, ...]]] = {}
+    # Every registered schema, including the semantic ones and every fanned-out
+    # or per-element target, so no template field needs an exemption.
+    for schema in list_schemas():
+        for target in schema.config_targets:
             fields.setdefault(target.config_key, set()).update(
                 _iter_fields(schema.default, target.json_path)
             )
@@ -111,6 +92,8 @@ def _iter_fields(value: object, path: tuple[str, ...] = ()):  # noqa: ANN001
         return
     yield path
 
+
+def test_config_registry_is_valid():
     assert validate_config_registry() == []
 
 

@@ -5,7 +5,11 @@
 # design is a self-contained ECC project: <name>/ecc.toml + rtl/ (+ optional
 # constraints/ and FileCheck .check files consumed by the lit e2e suite).
 # pdk.root stays empty in ecc.toml; the PDK is injected here via
-# CHIPCOMPILER_ICS55_PDK_ROOT.
+# ECC_PDK_ROOT.
+# An optional prepare.sh runs in an initialized copy before ecc run, with the
+# absolute ecc binary as its sole argument and ECC_PDK_ROOT in its environment.
+# Use it to build dependent cores and configure fresh macro/IO inputs. A failed
+# preparation fails that design without running its top-level flow.
 #
 # Usage:
 #   run-designs.sh --ecc BIN --designs-dir DIR [--design NAME ...]
@@ -15,12 +19,12 @@
 #   <name>/          copied project; flow output in <name>/default/
 #   <name>.log       full ecc run log
 #
-# Exit status is 0 only if every selected design produced
-# <name>/default/home/flow.json; failures of one design do not stop the rest.
+# Exit status is 0 only if every selected design completed its flow and
+# exported <name>/signoff.tar.gz; failures of one design do not stop the rest.
 
 set -euo pipefail
 
-usage() { sed -n '2,20p' "$0"; exit 2; }
+usage() { sed -n '2,24p' "$0"; exit 2; }
 
 ecc=""
 designs_dir=""
@@ -51,7 +55,7 @@ designs_dir="$(cd "$designs_dir" && pwd)"
 ecc="$(cd "$(dirname "$ecc")" && pwd)/$(basename "$ecc")"
 
 if [[ -z "$pdk_root" ]]; then
-  pdk_root="${CHIPCOMPILER_ICS55_PDK_ROOT:-}"
+  pdk_root="${ECC_PDK_ROOT:-}"
 fi
 if [[ -z "$pdk_root" ]]; then
   for candidate in "$PWD/../pdk/icsprout55-pdk" "${ECC_REPO_ROOT:-$PWD}/../pdk/icsprout55-pdk"; do
@@ -59,9 +63,10 @@ if [[ -z "$pdk_root" ]]; then
   done
 fi
 [[ -n "$pdk_root" && -d "$pdk_root" ]] || {
-  echo "error: PDK root not found; pass --pdk-root or set CHIPCOMPILER_ICS55_PDK_ROOT" >&2
+  echo "error: PDK root not found; pass --pdk-root or set ECC_PDK_ROOT" >&2
   exit 1
 }
+pdk_root="$(cd "$pdk_root" && pwd)"
 
 if [[ ${#designs[@]} -eq 0 ]]; then
   while IFS= read -r path; do
@@ -70,6 +75,8 @@ if [[ ${#designs[@]} -eq 0 ]]; then
 fi
 [[ ${#designs[@]} -gt 0 ]] || { echo "error: no designs (no */ecc.toml under $designs_dir)" >&2; exit 2; }
 
+# Invoked by the exported function in xargs' child shells.
+# shellcheck disable=SC2329
 run_one() {
   set -o pipefail
   local name="$1"
@@ -83,15 +90,39 @@ run_one() {
   fi
   rm -rf "$dst"
   mkdir -p "$OUT_ROOT"
-  if [[ "${CI:-}" == true ]]; then
-    cp -r --no-preserve=ownership "$src" "$dst"
-  else
-    cp -a "$src" "$dst"
+  : >"$log"
+  # Parameter edits need project.json, which bare design inputs do not carry.
+  if [[ -f "$src/prepare.sh" ]]; then
+    if ! "$ECC" init "$dst" --design-name "$name" --plain >>"$log" 2>&1; then
+      echo "FAIL $name (project initialization, log: $log)"
+      return 1
+    fi
   fi
-  if CHIPCOMPILER_ICS55_PDK_ROOT="$PDK_ROOT" PYTHONUNBUFFERED=1 \
-    "$ECC" run --project "$dst" --workspace default --plain 2>&1 | tee "$log" \
-    && [[ -f "$dst/default/home/flow.json" ]]; then
-    echo "PASS $name"
+  mkdir -p "$dst"
+  if [[ "${CI:-}" == true ]]; then
+    cp -r --no-preserve=ownership "$src/." "$dst/"
+  else
+    cp -a "$src/." "$dst/"
+  fi
+  local archive="$dst/signoff.tar.gz"
+
+  if [[ -f "$dst/prepare.sh" ]]; then
+    if ! (cd "$dst" && ECC_PDK_ROOT="$PDK_ROOT" PYTHONUNBUFFERED=1 \
+      bash ./prepare.sh "$ECC") 2>&1 | tee -a "$log"; then
+      echo "FAIL $name (preparation, log: $log)"
+      return 1
+    fi
+  fi
+
+  if ECC_PDK_ROOT="$PDK_ROOT" PYTHONUNBUFFERED=1 \
+    "$ECC" run --project "$dst" --workspace default --plain 2>&1 | tee -a "$log"; then
+    if "$ECC" signoff export --project "$dst" --workspace default \
+      --output "$archive" --plain >>"$log" 2>&1 && [[ -s "$archive" ]]; then
+      echo "PASS $name"
+    else
+      echo "FAIL $name (signoff export, log: $log)"
+      return 1
+    fi
   else
     echo "FAIL $name (log: $log)"
     return 1

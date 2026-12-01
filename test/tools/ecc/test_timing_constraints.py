@@ -1,23 +1,44 @@
 """Runtime selection of workspace-owned pre/post-CTS constraints."""
 
 import json
+import tomllib
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import tomli_w
 
 from chipcompiler.data import PDK, OriginDesign, Parameters, StepEnum, Workspace
+from chipcompiler.data.handshake import (
+    DesignFiles,
+    ResponseStatus,
+    StepInputs,
+    StepRequest,
+    StepResponse,
+    UpstreamResponse,
+    write_request,
+    write_response,
+)
+from chipcompiler.data.types import AnalysisData, DesignState
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts, timing_scenarios
+from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
+from test.flow_fixture import publish_response
+
+_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
+
+
+def _default_sta_config():
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v1"))
 
 
 @pytest.fixture
 def timing_workspace(tmp_path):
-    template = Path(runner.__file__).parent / "configs" / "sta_ecc.json"
-    config = json.loads(template.read_text())
+    config = _default_sta_config()
     for library in config["liberty"]:
         library["path"] = [str(tmp_path / Path(path).name) for path in library["path"]]
         for path in library["path"]:
@@ -30,7 +51,9 @@ def timing_workspace(tmp_path):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(libs=[Path(path) for path in config["liberty"][0]["path"]]),
+        pdk=PDK(
+            name="ics55", version="v1", libs=[Path(path) for path in config["liberty"][0]["path"]]
+        ),
         config={StepEnum.STA.value: config_path},
         parameters=Parameters(data={"clock": "clk", "frequency_max": 100}),
     )
@@ -131,25 +154,29 @@ def test_native_probe_is_closed_and_failed_export_never_reuses_old_count(
         (StepEnum.POWER_ANALYSIS, "post_CTS"),
     ],
 )
-def test_custom_constraints_select_phase_without_native_probe(
+def test_external_timing_inputs_select_phase_after_native_probe(
     timing_workspace, native_module, suffix, step_name, phase
 ):
     workspace = timing_workspace
     custom = workspace.directory / f"custom{suffix}"
-    contents = b"# custom \xff\ncreate_clock -period 5 [get_ports fast_clk]\n"
-    custom.write_bytes(contents)
-    workspace.pdk.sdc = custom
+    from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
+
+    values = tomllib.loads(SDC_INPUT_TEMPLATE)
+    values["primary_clocks"] = "create_clock -name FAST -period 10 [get_ports fast_clk]\n"
+    contents = tomli_w.dumps(values)
+    custom.write_text(contents)
+    workspace.parameters.data.update(SdcInputs.from_file(custom).parameters())
     workspace.config.clear()
     step = build_step(workspace, step_name.value, input_def=None, input_verilog=None)
-    files = {path: path.read_bytes() for path in (workspace.directory / "origin").rglob("*.tcl")}
+    build_step_space(step)
     generate_timing_scripts(workspace)
     prepare_timing_context(workspace, step, native_module)
-    expected = workspace.directory / "origin" / phase / f"{custom.name}.ecc.tcl"
+    expected = workspace.directory / "origin" / phase / "TYP_25_TYPICAL.tcl"
     assert step_tcl_path(workspace, step) == expected
     assert expected.is_file()
-    assert custom.read_bytes() == contents
-    assert {path: path.read_bytes() for path in files} == files
-    assert native_module.mock_calls == []
+    assert custom.read_text() == contents
+    assert 'set clk_port_name "fast_clk"' in expected.read_text()
+    native_module.feature_sammry.assert_called_once()
 
 
 def test_final_sta_selects_each_actual_corner(timing_workspace):
@@ -160,6 +187,33 @@ def test_final_sta_selects_each_actual_corner(timing_workspace):
         assert path.parent == timing_workspace.directory / "origin/post_CTS"
         assert f'set corner "{scenario.corner}"' in path.read_text()
         assert f'set rc_para "{scenario.rc}"' in path.read_text()
+
+
+@pytest.mark.parametrize(
+    ("step_name", "phase"),
+    [(StepEnum.CTS, "pre_CTS"), (StepEnum.STA, "post_CTS"), (StepEnum.POWER_ANALYSIS, "post_CTS")],
+)
+def test_legacy_full_sdc_uses_phase_wrapper_without_native_io_probe(
+    timing_workspace, native_module, step_name, phase
+):
+    workspace = timing_workspace
+    source = workspace.directory / "origin" / "legacy.sdc"
+    contents = "create_clock -name USER -period 8 [get_ports clk]\n"
+    source.write_text(contents)
+    workspace.pdk.sdc = source
+    step = build_step(workspace, step_name.value, input_def=None, input_verilog=None)
+    build_step_space(step)
+
+    prepare_timing_context(workspace, step, native_module)
+
+    assert native_module.mock_calls == []
+    paths = {
+        step_tcl_path(workspace, step, corner=scenario.corner, rc=scenario.rc)
+        for scenario in timing_scenarios(workspace)
+    }
+    assert paths == {workspace.directory / "origin" / phase / "legacy.sdc.ecc.tcl"}
+    assert source.read_text() == contents
+    assert workspace.pdk.sdc == source
 
 
 def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(timing_workspace):
@@ -173,12 +227,28 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
     config_before = config_path.read_bytes()
     generate_timing_scripts(workspace)
 
-    items = runner.collect_sta_signoff_items(workspace)
+    step = build_step(workspace, StepEnum.STA.value, input_def=None, input_verilog=None)
+    assert step.directory is not None
+    # STA reads its parasitics from the RCX step its req.json names.
+    write_request(
+        StepRequest(
+            workspace_directory=workspace.directory,
+            step=StepEnum.STA.value,
+            tool="ecc",
+            step_directory=step.directory.name,
+            attempt_id="attempt-sta",
+            inputs=StepInputs(),
+            design_source=None,
+            upstream={AnalysisData.PARASITICS: publish_response(workspace.directory, "rcx_ecc")},
+            final_step=False,
+            layout_image=False,
+        )
+    )
+    items = runner.collect_sta_signoff_items(workspace, step)
     assert [(item["corner"], item["temperature"], item["rcx_corner"]) for item in items] == [
         ("MAX", 85, "Cworst"),
         ("MAX", 85, "RCbest"),
     ]
-    step = build_step(workspace, StepEnum.STA.value, input_def=None, input_verilog=None)
     paths = [
         step_tcl_path(workspace, step, corner=item["corner"], rc=item["rcx_corner"])
         for item in items
@@ -189,11 +259,13 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
     ]
     assert all(path is not None and path.is_file() for path in paths)
 
+    # The workspace no longer declares TYP, so default consumers follow its
+    # own first scenario rather than a corner name its config dropped.
     for name, phase in ((StepEnum.PREPLACE, "pre_CTS"), (StepEnum.HARDEN, "post_CTS")):
         step = build_step(workspace, name.value, input_def=None, input_verilog=None)
-        typical = step_tcl_path(workspace, step)
-        assert typical == workspace.directory / "origin" / phase / "TYP_25_TYPICAL.tcl"
-        assert typical is not None and typical.is_file()
+        default = step_tcl_path(workspace, step)
+        assert default == workspace.directory / "origin" / phase / "MAX_85_Cworst.tcl"
+        assert default is not None and default.is_file()
     assert config_path.read_bytes() == config_before
 
 
@@ -208,9 +280,32 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     workspace.pdk.mapping_file = workspace.directory / "layer.map"
     step = build_step(workspace, StepEnum.HARDEN.value, input_def=None, input_verilog=None)
     build_step_space(step)
+    assert step.directory is not None
+    write_request(
+        StepRequest(
+            workspace_directory=workspace.directory,
+            step=StepEnum.HARDEN.value,
+            tool="ecc",
+            step_directory=step.directory.name,
+            attempt_id="attempt-harden",
+            inputs=StepInputs(),
+            design_source=None,
+            upstream={AnalysisData.PARASITICS: publish_response(workspace.directory, "rcx_ecc")},
+            final_step=False,
+            layout_image=False,
+        )
+    )
     monkeypatch.setattr(runner, "EccSubFlow", Mock())
     monkeypatch.setattr(runner, "get_eda_instance", lambda **_: native_module)
     monkeypatch.setattr(runner, "run_analysis", lambda **_: None)
+
+    def write_model(**kwargs):
+        for key in ("output_lib_path", "output_min_lib_path"):
+            path = kwargs[key]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("library(gcd) {}")
+
+    native_module.write_timing_model.side_effect = write_model
 
     assert runner.run_harden(workspace, step) is True
 
@@ -218,7 +313,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     timing_model = native_module.write_timing_model.call_args.kwargs
     assert timing_model["lib_paths"] == typical["path"]
     assert timing_model["spef_path"] == str(
-        workspace.directory / "RCX_ecc" / "output" / "gcd_TYPICAL_25C.spef"
+        workspace.directory / "rcx_ecc" / "output" / "gcd_TYPICAL_25C.spef"
     )
     assert timing_model["sdc_path"] == (
         workspace.directory / "origin" / "post_CTS" / "TYP_25_TYPICAL.tcl"
@@ -230,11 +325,11 @@ def test_cts_receives_pre_cts_constraints(timing_workspace, native_module, monke
     workspace = timing_workspace
     filename = "TYP_25_TYPICAL.tcl"
     if custom:
-        workspace.pdk.sdc = workspace.directory / "user.sdc"
-        workspace.pdk.sdc.write_text(
-            "create_clock -period 10 [get_ports clk]\nset_propagated_clock [all_clocks]\n"
-        )
-        filename = "user.sdc.ecc.tcl"
+        from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
+
+        source = workspace.directory / "user.tcl"
+        source.write_text(SDC_INPUT_TEMPLATE)
+        workspace.parameters.data.update(SdcInputs.from_file(source).parameters())
     step = build_step(workspace, StepEnum.CTS.value, input_def=None, input_verilog=None)
     build_step_space(step)
     native_module.run_cts.return_value = False
@@ -258,4 +353,55 @@ def test_post_synthesis_sta_receives_pre_cts_typical(timing_workspace, native_mo
     assert (
         native_module.run_timing.call_args.kwargs["sdc_path"]
         == workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source_states", "phase"),
+    [
+        # CTS ran upstream: the clock tree travels with the design.
+        (frozenset({DesignState.PLACED, DesignState.CLOCK_TREE, DesignState.LEGAL}), "post_CTS"),
+        # The flow skipped CTS: routing keeps the ideal-clock constraints.
+        (frozenset({DesignState.PLACED, DesignState.LEGAL}), "pre_CTS"),
+    ],
+)
+def test_constraint_phase_follows_the_clock_tree_of_the_input_design(
+    timing_workspace, source_states, phase
+):
+    workspace = timing_workspace
+    source = UpstreamResponse("11_legalization_dreamplace", "attempt-legal")
+    write_response(
+        workspace.directory / source.step_directory,
+        StepResponse(
+            step=StepEnum.LEGALIZATION.value,
+            tool="dreamplace",
+            attempt_id="attempt-legal",
+            status=ResponseStatus.SUCCESS,
+            design=DesignFiles(),
+            design_states=source_states,
+            outputs={},
+            design_source=None,
+            upstream={},
+            warnings=frozenset(),
+        ),
+    )
+    step = build_step(workspace, StepEnum.ROUTING.value, input_def=None, input_verilog=None)
+    assert step.directory is not None
+    write_request(
+        StepRequest(
+            workspace_directory=workspace.directory,
+            step=StepEnum.ROUTING.value,
+            tool="ecc",
+            step_directory=step.directory.name,
+            attempt_id="attempt-route",
+            inputs=StepInputs(),
+            design_source=source,
+            upstream={},
+            final_step=False,
+            layout_image=False,
+        )
+    )
+
+    assert step_tcl_path(workspace, step) == (
+        workspace.directory / "origin" / phase / "TYP_25_TYPICAL.tcl"
     )

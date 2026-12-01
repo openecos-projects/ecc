@@ -6,10 +6,11 @@ from hashlib import sha256
 from pathlib import Path
 
 import chipcompiler
+from chipcompiler.data.types import StepEnum
 from chipcompiler.utility.path import path_is_within
 
 from .candidate_clone import candidate_clone_ignore
-from .candidate_worker import run_candidate_steps_isolated
+from .candidate_verification import verify_candidate_step_configs
 from .data import (
     FoundationExtractor,
     bind_candidate_input,
@@ -20,11 +21,13 @@ from .data import (
     validate_candidate_step_contract,
 )
 from .data.candidate_artifacts import sha256_path, validate_candidate_id, write_json_atomic
+from .data.candidate_input_binding import candidate_source_step
 from .data.candidate_materialization import (
     candidate_written_patch,
     validate_candidate_materialization_receipt,
 )
 from .data.candidate_registry import FLOORPLAN_TARGET_FLOW_STEP
+from .data.candidate_step_values import seed_steps, store_candidate_seed
 from .data.parameter_application_receipt import build_parameter_application_receipt
 from .engine import AgentEngineFlow
 from .floorplan_mode import (
@@ -44,9 +47,6 @@ from .requests import (
 from .runtime_env import preflight_sizer_runtime
 from .runtime_support import (
     AgentApplicationError as RuntimeApiError,
-)
-from .runtime_support import (
-    init_db_engine_for_workspace_step as _init_db_engine_for_workspace_step,
 )
 from .runtime_support import (
     state_value as _state_value,
@@ -70,6 +70,10 @@ def candidate_operation_workspace_id(workspace_id: str, candidate_id: str) -> st
 
 
 def _parameter_unit(knob_id: str) -> str:
+    if knob_id.startswith("route."):
+        return {"thread_number": "thread", "enable_timing": "boolean"}.get(
+            knob_id.split(".")[1], "layer"
+        )
     if knob_id.endswith("routability_opt"):
         return "boolean"
     if knob_id.endswith("cell_padding_x"):
@@ -118,7 +122,7 @@ class FlowAgentRuntimeApi:
         )
 
     def candidate_rerun(self, request: CandidateRerunRequest) -> dict:
-        _validate_candidate_rerun_request(request)
+        validate_candidate_rerun_request(request)
         session = self.ecc_api._get_session(request.workspace_id)
         self.ecc_api._validate_workspace_revision(session, request.expected_workspace_revision)
         self._reject_active_source_operation(request.workspace_id)
@@ -177,14 +181,20 @@ class FlowAgentRuntimeApi:
             if not preflight_done:
                 _preflight_candidate_steps(steps)
             prepare_floorplan_mode(candidate_workspace, request)
-            _materialize_candidate_rerun(candidate_workspace, flow, request)
+            _materialize_candidate_rerun(candidate_workspace, flow, request, steps)
             _prepare_candidate_rerun(candidate_workspace, flow, steps)
             _notify_candidate_rerun_prepared(observer, steps, request)
             if request.patch:
                 _reapply_candidate_input(candidate_workspace, flow, request.target_step)
             else:
                 reapply_candidate_input_binding(candidate_workspace, flow, request.target_step)
-            run_candidate_steps_isolated(flow, steps, observer=observer)
+            _run_candidate_steps(flow, steps, observer)
+            verify_candidate_step_configs(
+                candidate_workspace,
+                request,
+                executed_steps=steps,
+                seed_step_names=seed_steps(steps),
+            )
             if candidate_root_ref is None or parent is None:
                 raise RuntimeApiError("command_failed", "candidate rerun identity is unavailable")
             return _candidate_rerun_result(
@@ -322,7 +332,7 @@ def _candidate_step_range(
         _step_value(step, "name") == target_step for step in steps
     ):
         # Flows running the floorplan phase as sub-steps have no literal
-        # "Floorplan" step; start the range at its first sub-step instead.
+        # "floorplan" step; start the range at its first sub-step instead.
         range_target = FLOORPLAN_TARGET_FLOW_STEP[target_step]
     target_index = next(
         (index for index, step in enumerate(steps) if _step_value(step, "name") == range_target),
@@ -354,7 +364,7 @@ def _step_value(step, field: str):
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
-def _validate_candidate_rerun_request(request: CandidateRerunRequest) -> None:
+def validate_candidate_rerun_request(request: CandidateRerunRequest) -> None:
     validate_floorplan_mode_request(request)
     if request.expected_workspace_revision is not None and (
         type(request.expected_workspace_revision) is not int
@@ -372,8 +382,10 @@ def _validate_candidate_rerun_request(request: CandidateRerunRequest) -> None:
         validate_candidate_id(request.candidate_id)
     except ValueError as exc:
         raise RuntimeApiError("invalid_request", "candidate rerun candidate_id is invalid") from exc
-    if request.end_step != "Harden":
-        raise RuntimeApiError("invalid_request", "candidate rerun end step must be Harden")
+    if request.end_step != StepEnum.HARDEN.value:
+        raise RuntimeApiError(
+            "invalid_request", f"candidate rerun end step must be {StepEnum.HARDEN.value}"
+        )
     if request.execution_scope != "full_flow":
         raise RuntimeApiError(
             "invalid_request", "candidate rerun execution scope must be full_flow"
@@ -470,16 +482,14 @@ def _workspace_state_sha256(root: Path) -> str:
     relative_files = (
         FLOORPLAN_MODE_REF,
         "home/flow.json",
-        "home/parameters.json",
+        "home/params.toml",
         "config/floorplan_ecc.json",
         "config/cts_ecc.json",
         "config/dreamplace_ecc.json",
         "config/dreamplace.json",
     )
-    if (root / FLOORPLAN_MODE_REF).is_file():
-        relative_files += ("home/params.toml",)
     hashes = {
-        relative: _required_file_sha256(root / relative, relative)
+        relative: required_file_sha256(root / relative, relative)
         for relative in relative_files
         if (root / relative).is_file() and not (root / relative).is_symlink()
     }
@@ -526,7 +536,7 @@ def _candidate_parent_root(workspace_root: Path, candidate_root_ref: str | None)
 
 def _candidate_parent_binding(workspace_root: Path, candidate_root_ref: str | None) -> dict:
     source = _candidate_parent_root(workspace_root, candidate_root_ref)
-    flow_sha256 = _required_file_sha256(source / "home" / "flow.json", "parent flow")
+    flow_sha256 = required_file_sha256(source / "home" / "flow.json", "parent flow")
     state_sha256 = _workspace_state_sha256(source)
     binding = {
         "root": source,
@@ -540,7 +550,7 @@ def _candidate_parent_binding(workspace_root: Path, candidate_root_ref: str | No
         return binding
     manifest_ref = f"{candidate_root_ref}/analysis/{_CANDIDATE_WORKSPACE_MANIFEST}"
     manifest_path = workspace_root / manifest_ref
-    manifest_sha256 = _required_file_sha256(manifest_path, "parent manifest")
+    manifest_sha256 = required_file_sha256(manifest_path, "parent manifest")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -553,14 +563,14 @@ def _candidate_parent_binding(workspace_root: Path, candidate_root_ref: str | No
         "candidate_flow_sha256": flow_sha256,
         "candidate_state_sha256": state_sha256,
         "terminal_state": "succeeded",
-        "end_step": "Harden",
+        "end_step": StepEnum.HARDEN.value,
         "execution_scope": "full_flow",
     }
     if not isinstance(manifest, dict) or any(
         manifest.get(key) != value for key, value in expected.items()
     ):
         raise RuntimeApiError(
-            "command_failed", "candidate parent is not a verified successful Harden candidate"
+            "command_failed", "candidate parent is not a verified successful harden candidate"
         )
     return {
         **binding,
@@ -591,7 +601,7 @@ def _candidate_workspace_root(parent_root: Path, candidate_id: str) -> Path:
     return root
 
 
-def _required_file_sha256(path: Path, label: str) -> str:
+def required_file_sha256(path: Path, label: str) -> str:
     if path.is_symlink() or not path.is_file() or (digest := sha256_path(path)) is None:
         raise RuntimeApiError("command_failed", f"candidate {label} is missing or unsafe")
     return digest
@@ -617,7 +627,7 @@ def _candidate_workspace_receipt(
     manifest_path = candidate_root / "analysis" / _CANDIDATE_WORKSPACE_MANIFEST
     if manifest_path.parent.is_symlink():
         raise RuntimeApiError("command_failed", "candidate manifest path is unsafe")
-    candidate_flow_sha256 = _required_file_sha256(candidate_root / "home" / "flow.json", "flow")
+    candidate_flow_sha256 = required_file_sha256(candidate_root / "home" / "flow.json", "flow")
     candidate_state_sha256 = _workspace_state_sha256(candidate_root)
     manifest = {
         "schema": _CANDIDATE_WORKSPACE_SCHEMA,
@@ -648,29 +658,42 @@ def _candidate_workspace_receipt(
         if artifact.is_file() and not artifact.is_symlink():
             artifacts[key] = {
                 "ref": relative,
-                "sha256": _required_file_sha256(artifact, key),
+                "sha256": required_file_sha256(artifact, key),
             }
     if terminal_state == "succeeded":
         design_name = getattr(getattr(workspace, "design", None), "name", None)
         if not isinstance(design_name, str) or not design_name:
             raise RuntimeApiError("command_failed", "candidate design name is unavailable")
+        records = workspace.flow.data.get("steps", [])
+        harden_directory = next(
+            (
+                row["directory"]
+                for row in records
+                if row.get("name") == StepEnum.HARDEN.value and "directory" in row
+            ),
+            "harden_ecc",
+        )
+        from chipcompiler.data.step.directories import is_step_directory_name
+
+        if not isinstance(harden_directory, str) or not is_step_directory_name(harden_directory):
+            raise RuntimeApiError("command_failed", "candidate harden step directory is invalid")
         for key, suffix in (
             ("harden_gds", "gds"),
             ("harden_lef", "lef"),
             ("harden_lib", "lib"),
         ):
-            relative = f"Harden_ecc/output/{design_name}_Harden.{suffix}"
+            relative = f"{harden_directory}/output/{design_name}_harden.{suffix}"
             artifact = candidate_root / relative
             artifacts[key] = {
                 "ref": relative,
-                "sha256": _required_file_sha256(artifact, key),
+                "sha256": required_file_sha256(artifact, key),
             }
     manifest["artifacts"] = artifacts
     try:
         write_json_atomic(manifest_path, manifest)
     except OSError as exc:
         raise RuntimeApiError("command_failed", f"candidate manifest write failed: {exc}") from exc
-    manifest_sha256 = _required_file_sha256(manifest_path, "manifest")
+    manifest_sha256 = required_file_sha256(manifest_path, "manifest")
     replay_path = candidate_root / "analysis" / "candidate_execution_receipt.v1.json"
     replay = {
         "schema": "ecc.candidate_execution_receipt.v1",
@@ -782,7 +805,12 @@ def _candidate_parameter_receipt(
     snapshot = materialization["snapshots"][0]
     knob_id = patch["knob_id"]
     unit = _parameter_unit(knob_id)
-    tool_name = "ECC-Floorplan" if knob_id.startswith("floorplan.") else "DREAMPlace"
+    if knob_id.startswith("route."):
+        from .data.routing_parameter_observer import ROUTING_TOOL
+
+        tool_name = ROUTING_TOOL
+    else:
+        tool_name = "ECC-Floorplan" if knob_id.startswith("floorplan.") else "DREAMPlace"
     runtime_report_path = (
         Path(workspace.directory) / "analysis" / "parameter_runtime_report.v2.json"
     )
@@ -857,7 +885,15 @@ def _parameter_receipt_context(workspace, request, parent_flow_sha256: str) -> d
         .removesuffix(".gz")
         .endswith((".v", ".sv", ".vh", ".svh", ".vhd", ".vhdl"))
     )
-    sdc_files = sorted(origin.glob("*.sdc"))
+    sdc_files = sorted(
+        path
+        for path in origin.rglob("*")
+        if path.is_file()
+        and (
+            path.suffix == ".sdc"
+            or (path.suffix == ".tcl" and path.parent.name in {"pre_CTS", "post_CTS"})
+        )
+    )
     if not rtl_files or not sdc_files:
         raise RuntimeApiError("command_failed", "candidate input fingerprints are unavailable")
     try:
@@ -889,13 +925,22 @@ def _parameter_receipt_context(workspace, request, parent_flow_sha256: str) -> d
         raise RuntimeApiError("command_failed", "candidate PDK fingerprint is unavailable") from exc
     rtl_hashes = [f"sha256:{sha256(path.read_bytes()).hexdigest()}" for path in rtl_files]
     sdc_hashes = [f"sha256:{sha256(path.read_bytes()).hexdigest()}" for path in sdc_files]
-    filelist = next(
-        (path for path in (origin / "filelist", origin / "filelist.f") if path.is_file()),
-        None,
+    declared = workspace.parameters.data.get("file_list") or workspace.design.input_filelist
+    filelist = (
+        root / declared
+        if declared
+        else next(
+            (path for path in (origin / "filelist", origin / "filelist.f") if path.is_file()), None
+        )
     )
     if filelist is None:
-        raise RuntimeApiError("command_failed", "candidate filelist fingerprint is unavailable")
-    filelist_sha256 = f"sha256:{sha256(filelist.read_bytes()).hexdigest()}"
+        filelist_sha256 = _stable_hash(
+            {"rtl_files": [path.relative_to(root).as_posix() for path in rtl_files]}
+        )
+    else:
+        if not path_is_within(filelist, root):
+            raise RuntimeApiError("command_failed", "candidate filelist is outside its workspace")
+        filelist_sha256 = required_file_sha256(filelist, "filelist")
     rtl_sha256 = rtl_hashes[0] if len(rtl_hashes) == 1 else _stable_hash({"files": rtl_hashes})
     sdc_sha256 = sdc_hashes[0] if len(sdc_hashes) == 1 else _stable_hash({"files": sdc_hashes})
     design_sha256 = _stable_hash(
@@ -932,7 +977,9 @@ def _parameter_receipt_context(workspace, request, parent_flow_sha256: str) -> d
     return context
 
 
-def _materialize_candidate_rerun(workspace, flow, request: CandidateRerunRequest) -> None:
+def _materialize_candidate_rerun(
+    workspace, flow, request: CandidateRerunRequest, steps: list
+) -> None:
     _remove_stale_parameter_receipts(Path(workspace.directory))
     source_step = _candidate_source_step(flow, request.target_step)
     bind_candidate_input(
@@ -942,15 +989,13 @@ def _materialize_candidate_rerun(workspace, flow, request: CandidateRerunRequest
         source_step,
         request.candidate_id,
     )
-    dreamplace_path = Path(workspace.config["dreamplace"])
+    # The seed is a value of each rerun step that consumes it (placement); a
+    # target after those steps (cts, routing, ...) reruns no seeded step, so
+    # their stored values stay what the parent's steps ran with.
     try:
-        dreamplace_config = json.loads(dreamplace_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise RuntimeApiError("command_failed", "candidate DREAMPlace config is invalid") from exc
-    if not isinstance(dreamplace_config, dict):
-        raise RuntimeApiError("command_failed", "candidate DREAMPlace config is invalid")
-    dreamplace_config["random_seed"] = request.seed
-    write_json_atomic(dreamplace_path, dreamplace_config)
+        store_candidate_seed(workspace, seed_steps(steps), request.seed)
+    except ValueError as exc:
+        raise RuntimeApiError("command_failed", f"candidate seed is invalid: {exc}") from exc
     if request.patch:
         materialize_candidate_config(
             workspace,
@@ -992,20 +1037,13 @@ def _validate_runtime_report_binding(
 
 
 def _candidate_source_step(flow, target_step: str) -> str:
-    # The RPC-level "Floorplan" target binds the post-synthesis netlist: the
-    # floorplan sub-steps consume the Synthesis output as their phase input.
-    if target_step == "Floorplan":
-        return "Synthesis"
-    steps = flow.workspace.flow.data.get("steps", [])
-    for index, step in enumerate(steps):
-        if step.get("name") == target_step and index:
-            for source_step in reversed(steps[:index]):
-                if source_step.get("tool") == "yosys_lec":
-                    continue
-                source = source_step.get("name")
-                if isinstance(source, str):
-                    return source
-    raise RuntimeApiError("invalid_request", f"candidate target has no predecessor: {target_step}")
+    records = flow.workspace.flow.data.get("steps", [])
+    source_step = candidate_source_step(records, target_step)
+    if source_step is None:
+        raise RuntimeApiError(
+            "invalid_request", f"candidate target has no predecessor: {target_step}"
+        )
+    return source_step
 
 
 def _reapply_candidate_input(workspace, flow, target_step: str) -> None:
@@ -1065,8 +1103,15 @@ def _clear_candidate_artifact_dir(workspace_root: Path, directory: Path, step_na
     directory.mkdir(parents=True, exist_ok=True)
 
 
+def _run_candidate_steps(flow, steps, observer) -> None:
+    for step in steps:
+        callback = getattr(observer, "raise_if_cancelled", None)
+        if callable(callback):
+            callback()
+        _run_candidate_step(flow, step, observer=observer)
+
+
 def _run_candidate_step(flow, step, *, observer) -> None:
-    _init_db_engine_for_workspace_step(flow, step)
     state = flow.run_step(step, rerun=True, observer=observer)
     if _state_value(state) != "Success":
         raise RuntimeApiError(

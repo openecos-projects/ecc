@@ -6,20 +6,35 @@ to assemble a signoff package.
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
-from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS
+from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_policy
 from chipcompiler.analysis.qor.summary_contract import summary_gates
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
     Checklist,
+    ChecklistItem,
+    CheckOwner,
+    CheckPolicy,
+    CheckState,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
     Workspace,
     WorkspaceStep,
+    inserted_step_kind,
 )
-from chipcompiler.data.step import STEP_DIRECTORIES, all_step_directories, flow_step_directory
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
+from chipcompiler.tools.ecc.antenna import (
+    antenna_coverage,
+    antenna_diagnostics,
+    read_antenna_check,
+)
+from chipcompiler.tools.ecc.lec_gates import (
+    inserted_lec_results as _inserted_lec_results,
+)
 from chipcompiler.tools.ecc.lec_gates import (
     latest_pnr_output as _latest_pnr_output,
 )
@@ -111,22 +126,23 @@ def _item(
     source: dict | None = None,
     evidence: list[dict] | None = None,
 ) -> dict:
-    return {
-        "id": item_id,
-        "step": step,
-        "category": category,
-        "owner": owner,
-        "policy": policy,
-        "state": state,
-        "blocked": policy == "block" and state in {"failed", "unavailable"},
-        "title": title,
-        "summary": summary,
-        "source": source or {},
-        "evidence": evidence or [],
-    }
+    return ChecklistItem(
+        id=item_id,
+        step=step,
+        category=category,
+        owner=CheckOwner(owner),
+        policy=CheckPolicy(policy),
+        state=CheckState(state),
+        title=title,
+        summary=summary,
+        source=source or {},
+        evidence=evidence or [],
+    ).to_record()
 
 
-def _prefixed_evidence(step_directory: str, evidence: list) -> list[dict]:
+def _prefixed_evidence(
+    step_directory: str, evidence: list, step_directories: list[str]
+) -> list[dict]:
     result = []
     for entry in evidence:
         if not isinstance(entry, dict):
@@ -134,8 +150,7 @@ def _prefixed_evidence(step_directory: str, evidence: list) -> list[dict]:
         item = dict(entry)
         path = item.get("path")
         is_workspace_step_path = isinstance(path, str) and any(
-            path == directory or path.startswith(directory + "/")
-            for directory in all_step_directories()
+            path == directory or path.startswith(directory + "/") for directory in step_directories
         )
         if (
             isinstance(path, str)
@@ -201,7 +216,7 @@ def _quality_gate_items_from_summary(
                     step=step_name,
                     category="quality_gate",
                     owner="qor",
-                    policy="block",
+                    policy=step_gate_policy(gate_id, "unavailable"),
                     state="unavailable",
                     title=gate_id,
                     summary="Current QoR gate is unavailable; rerun analysis for this step.",
@@ -221,7 +236,7 @@ def _quality_gate_items_from_summary(
                 step=step_name,
                 category="quality_gate",
                 owner="qor",
-                policy="block",
+                policy=step_gate_policy(gate_id, state, blocking=bool(gate.get("blocking", True))),
                 state=state,
                 title=str(gate.get("title") or gate_id),
                 summary=_gate_summary(gate),
@@ -230,7 +245,11 @@ def _quality_gate_items_from_summary(
                     "path": _path_text(workspace, summary_path),
                     "gate_id": gate_id,
                 },
-                evidence=_prefixed_evidence(step_directory_text, gate.get("evidence", [])),
+                evidence=_prefixed_evidence(
+                    step_directory_text,
+                    gate.get("evidence", []),
+                    StepDirectories.of(workspace).scan_names(),
+                ),
             )
         )
     return result
@@ -244,6 +263,26 @@ def _quality_gate_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]
         step.name,
         step_directory,
         Path(summary_path) if summary_path else step_directory / "analysis" / "qor_summary.json",
+    )
+
+
+def _antenna_coverage_item(workspace: Workspace, step: WorkspaceStep) -> dict:
+    """Zero-coverage or dropped-geometry antenna checks warn, never pass silently."""
+    step_json = getattr(step.feature, "step", None)
+    block = read_antenna_check(step_json)
+    verified, message = antenna_coverage(block)
+    has_diags = bool(antenna_diagnostics(block))
+    return _item(
+        item_id="quality.antenna.coverage",
+        step=step.name,
+        category="quality",
+        owner="checklist",
+        policy="warn",
+        state="pass" if verified and not has_diags else "warning",
+        title="Antenna check coverage",
+        summary=message,
+        source={"kind": "feature", "path": _path_text(workspace, step_json)},
+        evidence=[{"kind": "feature", "path": _path_text(workspace, step_json)}],
     )
 
 
@@ -272,16 +311,45 @@ def _manual_macro_placement_items(workspace: Workspace, step: WorkspaceStep) -> 
                 else (
                     "macro.manual_placement is enabled, but macro.placements and "
                     f"{macro_location} are not ready. Place macros in Chip Viewer or run "
-                    "`ecc macro`, then rerun macroPlacement."
+                    "`ecc macro`, then rerun macro_placement."
                 )
             ),
         )
     ]
 
 
+def _builds_design(step_name: str) -> bool:
+    """Whether *step_name* is a flow step that builds the design for the next step.
+
+    Design-building steps (category PNR) declare the design data they need;
+    utility steps outside the flow chain declare none. LEC compares netlists
+    and hands no design on.
+    """
+    kind = inserted_step_kind(step_name) or step_name
+    policy = FLOW_STEP_POLICIES.get(kind)
+    return (
+        kind != StepEnum.LEC.value
+        and policy is not None
+        and policy.category is FlowStepCategory.PNR
+        and bool(policy.requires)
+    )
+
+
+def _design_output_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
+    """The declared DEF and netlist that a design-building step hands to the next step."""
+    outputs = (
+        ("def", "Output DEF", step.output.def_),
+        ("verilog", "Output netlist", step.output.verilog),
+    )
+    return _artifact_items(workspace, step, [output for output in outputs if output[2]])
+
+
 def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     if step.name == StepEnum.MACRO_PLACEMENT.value:
-        return _manual_macro_placement_items(workspace, step)
+        return [
+            *_manual_macro_placement_items(workspace, step),
+            *_design_output_items(workspace, step),
+        ]
     if step.name == StepEnum.HARDEN.value:
         artifacts = (
             ("gds", "Harden GDS", getattr(step.output, "gds", None)),
@@ -337,7 +405,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         report_state, report_summary = _file_state(report)
         return [
             _item(
-                item_id="artifact.poweranalysis.step",
+                item_id=f"artifact.{StepEnum.POWER_ANALYSIS.value}.step",
                 step=step.name,
                 category="artifact",
                 owner="checklist",
@@ -353,7 +421,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
                 evidence=[{"kind": "feature", "path": _path_text(workspace, artifact)}],
             ),
             _item(
-                item_id="artifact.poweranalysis.report",
+                item_id=f"artifact.{StepEnum.POWER_ANALYSIS.value}.report",
                 step=step.name,
                 category="report",
                 owner="checklist",
@@ -374,7 +442,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         state, summary = _file_state(report)
         return [
             _item(
-                item_id="artifact.antennacheck.report",
+                item_id=f"artifact.{StepEnum.ANTENNA_CHECK.value}.report",
                 step=step.name,
                 category="report",
                 owner="checklist",
@@ -388,7 +456,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
                 ),
                 source={"kind": "report", "path": _path_text(workspace, report)},
                 evidence=[{"kind": "report", "path": _path_text(workspace, report)}],
-            )
+            ),
+            _antenna_coverage_item(workspace, step),
         ]
     elif step.name == StepEnum.STA.value:
         report_dir = step.report.dir
@@ -513,7 +582,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         ]
     elif step.name == StepEnum.SYNTHESIS.value:
         artifacts = (("netlist", "Mapped synthesis netlist", step.output.verilog),)
-    elif step.name in {SkippableStepEnum.LEC.value, SkippableStepEnum.POST_ROUTE_LEC.value}:
+    elif step.name == SkippableStepEnum.POST_ROUTE_LEC.value or inserted_step_kind(step.name):
         step_input = getattr(step, "input", None)
         return _lec_artifact_items(
             workspace,
@@ -522,9 +591,19 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             getattr(step_input, "golden_verilog", None),
             getattr(step_input, "gate_verilog", None),
         )
+    elif _builds_design(step.name):
+        return _design_output_items(workspace, step)
     else:
         return []
+    return _artifact_items(workspace, step, artifacts)
 
+
+def _artifact_items(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    artifacts: Iterable[tuple[str, str, Path | str | None]],
+) -> list[dict]:
+    """One blocking item per declared output file: present and non-empty."""
     items = []
     for key, title, path in artifacts:
         state, summary = _file_state(path)
@@ -606,16 +685,45 @@ def _flow_items(workspace: Workspace) -> list[dict]:
         for item in (flow.steps() if flow is not None else [])
         if isinstance(item.get("name"), str)
     }
+    canonical = _canonical_flow_names()
+    window = _ledger_step_window(states, canonical)
     items = []
     for step in (*_REQUIRED_FLOW_STEPS, *sorted(ADVISORY_FLOW_STEPS)):
+        if step in canonical and window is not None:
+            index = canonical.index(step)
+            if not window[0] <= index <= window[1]:
+                # A bounded flow (for example starting at filler) does not own
+                # steps outside its ledger range; those were done upstream.
+                continue
         if step in ADVISORY_FLOW_STEPS and step not in states:
             continue
-        if step == SkippableStepEnum.POST_ROUTE_LEC.value and not _requires_post_route_lec(
-            workspace
+        skipped = states.get(step) == StateEnum.Skipped.value
+        if (
+            step == SkippableStepEnum.POST_ROUTE_LEC.value
+            and not skipped
+            and not _requires_post_route_lec(workspace)
         ):
             continue
         state = "pass" if states.get(step) == StateEnum.Success.value else "failed"
-        advisory = step in ADVISORY_FLOW_STEPS
+        advisory = step in ADVISORY_FLOW_STEPS or skipped
+        if skipped:
+            summary = (
+                "Step was deliberately skipped for this flow run; "
+                "its signoff evidence is unavailable."
+            )
+        elif state == "pass":
+            summary = (
+                "Advisory analysis completed; review its report and coverage. "
+                "Execution success is not a signoff verdict."
+                if advisory
+                else "Required flow stage completed successfully."
+            )
+        else:
+            summary = (
+                f"Advisory analysis state is {states.get(step) or 'missing'}."
+                if advisory
+                else f"Current flow state is {states.get(step) or 'missing'}."
+            )
         items.append(
             _item(
                 item_id=f"flow.{step.lower()}.completed",
@@ -625,25 +733,31 @@ def _flow_items(workspace: Workspace) -> list[dict]:
                 policy="warn" if advisory else "block",
                 state="warning" if advisory else state,
                 title=f"{step} flow completed",
-                summary=(
-                    (
-                        "Advisory analysis completed; review its report and coverage. "
-                        "Execution success is not a signoff verdict."
-                        if advisory
-                        else "Required flow stage completed successfully."
-                    )
-                    if state == "pass"
-                    else (
-                        f"Advisory analysis state is {states.get(step) or 'missing'}."
-                        if advisory
-                        else f"Current flow state is {states.get(step) or 'missing'}."
-                    )
-                ),
+                summary=summary,
                 source={"kind": "flow", "path": "home/flow.json", "step": step},
                 evidence=[{"kind": "flow", "path": "home/flow.json", "selector": f"/steps/{step}"}],
             )
         )
     return items
+
+
+def _canonical_flow_names() -> list[str]:
+    try:
+        from chipcompiler.rtl2gds import build_rtl2gds_flow
+
+        return [
+            step.value if hasattr(step, "value") else str(step)
+            for step, _tool, _state in build_rtl2gds_flow()
+        ]
+    except Exception:
+        return []
+
+
+def _ledger_step_window(states: dict[str, object], canonical: list[str]) -> tuple[int, int] | None:
+    indices = [canonical.index(name) for name in states if name in canonical]
+    if not indices:
+        return None
+    return min(indices), max(indices)
 
 
 def _workspace_items(workspace: Workspace) -> list[dict]:
@@ -737,25 +851,29 @@ def rebuild_home_checklist(
     workspace_dir = Path(workspace.directory)
     items = []
     loaded_step_checklists = set()
-    # LEC artifacts live under the engine the flow recorded (yosys_lec
-    # historically, kepler_formal today, lec_dual for cross-checking).
-    # Checklist snapshots of every INACTIVE LEC engine are stale evidence —
-    # an engine switch deliberately preserves them on disk — so only the
-    # ledger-recorded directory may contribute; the recorded postRouteLec
-    # itself is recomputed fresh below.
-    flow = getattr(workspace, "flow", None)
-    flow_steps = flow.steps() if flow is not None else None
-    post_route_lec_dir = flow_step_directory(flow_steps, SkippableStepEnum.POST_ROUTE_LEC.value)
-    from chipcompiler.data.step import inactive_lec_step_directories
-
-    inactive_lec_dirs = inactive_lec_step_directories(flow_steps)
-    for directory in all_step_directories():
-        if directory == post_route_lec_dir or directory in inactive_lec_dirs:
+    # The recorded post_route_lec is recomputed fresh below.
+    directories = StepDirectories.of(workspace)
+    post_route_lec_dir = directories.name(SkippableStepEnum.POST_ROUTE_LEC.value)
+    for directory in directories.scan_names():
+        if directory == post_route_lec_dir:
             continue
         data = json_read(workspace_dir / directory / "checklist.json")
         if data.get("schema_version") == 3 and data.get("kind") == "signoff_checklist":
             loaded_step_checklists.add(directory)
             items.extend(item for item in data.get("checklist", []) if isinstance(item, dict))
+    # Every inserted LEC the ledger records is required and judged fresh: a
+    # saved verdict may be stale, and its step checklist may be missing.
+    inserted = _inserted_lec_results(workspace)
+    items = [
+        item
+        for item in items
+        if not (
+            item.get("step") in inserted
+            and item.get("id") == f"artifact.{str(item['step']).lower()}.result"
+        )
+    ]
+    for step_name, result_json in inserted.items():
+        items.extend(_lec_artifact_items(workspace, step_name, result_json, None, None))
     if _requires_post_route_lec(workspace):
         design = getattr(getattr(workspace, "design", None), "name", "") or ""
         golden, gate = _post_route_lec_netlists(workspace)
@@ -771,7 +889,7 @@ def rebuild_home_checklist(
             )
         )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
-        step_directory = workspace_dir / STEP_DIRECTORIES[step_name]
+        step_directory = directories.path(step_name)
         if step_directory.name in loaded_step_checklists:
             continue
         items.extend(

@@ -7,7 +7,7 @@ lifecycle under the sibling workspace lock (``<workspace>.lock``):
 re-probe, load, reconcile against the workspace's persisted target, and
 execute — the default resume bounded to the reconciled target so a wider
 persisted ledger is never re-run or invalidated past it. Two runs of the
-same workspace (or an overwrite/migration replacing it) serialize on the
+same workspace (or an overwrite replacing it) serialize on the
 lock. Imported lazily by the run handler; keep module-level imports cheap.
 """
 
@@ -33,15 +33,14 @@ def execute_workspace_run(
     runs only within the reconciled target range. Manifest projects register
     the active process in project.json without writing flow status there.
     """
-    from chipcompiler.cli.project.run_process import run_log_stdio
+    from chipcompiler.cli.project.run_process import locked_run_session
     from chipcompiler.project.runtime_processes import RuntimeProcessError
 
     workspace_path = os.path.abspath(workspace_path)
     try:
-        # §13.1 step 2: an explicit --log-file must exist and own stdout/
-        # stderr before the pure-read preflight below; a log-open failure
-        # exits here without running the flow.
-        with run_log_stdio(command_input, workspace_path) as run_log:
+        # §13.1 step 2: lock the Workspace across run-ID validation, optional
+        # --log-file capture, preflight, and execution.
+        with locked_run_session(command_input, workspace_path) as run_log:
             return _execute_workspace_run(
                 command_input,
                 workspace_path,
@@ -69,9 +68,10 @@ def _execute_workspace_run(
     run_log,
     ctx,
 ) -> CommandResult:
+    from chipcompiler.cli.project.config import resolve_max_parallel_steps
     from chipcompiler.data import load_workspace
-    from chipcompiler.data.schema_migrations import UnsupportedSchemaVersionError
-    from chipcompiler.data.workspace_config import (
+    from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
+    from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
     )
@@ -87,14 +87,22 @@ def _execute_workspace_run(
     def error(kind: str, **fields) -> CommandResult:
         return CommandResult.err([{"kind": "error", "error": kind, **fields}] + warnings)
 
+    # The run's project config; None for a manifest project that declares no
+    # ecc.toml, where the code default applies. Resolved before anything is
+    # locked or registered, so an unusable value is a plain config error.
+    try:
+        max_parallel_steps = resolve_max_parallel_steps(getattr(ctx, "config", None))
+    except ValueError as exc:
+        return error("config_error", reason=str(exc))
+
     workspace_path = os.path.abspath(workspace_path)
 
-    from chipcompiler.cli.project.pdk_root_fallback import pdk_root_env_fallback_warning
+    from chipcompiler.cli.project.pdk_root_persistence import missing_pdk_root_reason
     from chipcompiler.cli.project.spec_drift import workspace_spec_drift_warning
 
-    pdk_root_warning = pdk_root_env_fallback_warning(workspace_path)
-    if pdk_root_warning is not None:
-        warnings.append(pdk_root_warning)
+    pdk_root_reason = missing_pdk_root_reason(workspace_path)
+    if pdk_root_reason is not None:
+        return error("pdk_root_not_persisted", workspace=workspace_path, reason=pdk_root_reason)
     spec_drift = workspace_spec_drift_warning(workspace_path)
     if spec_drift is not None:
         warnings.append(spec_drift)
@@ -112,8 +120,8 @@ def _execute_workspace_run(
             reason="the workspace flow target diverges from the persisted flow",
         )
 
-    # Pure-read preflight: a divergent flow is rejected BEFORE load_workspace
-    # can migrate configs, create checklist state, or take the lock.
+    # Pure-read preflight: reject a divergent flow before loading the workspace,
+    # creating checklist state, or taking the lock.
     probe = classify_workspace(workspace_path)
     if probe.outcome == "mismatch":
         return mismatch_error(probe.error or "")
@@ -125,8 +133,8 @@ def _execute_workspace_run(
         return error("invalid_workspace", workspace=workspace_path)
 
     # Everything from here holds the workspace lock: two runs of the same
-    # workspace never execute concurrently, and an overwrite or migration
-    # replacing the tree serializes against this execution.
+    # workspace never execute concurrently, and an overwrite replacing the tree
+    # serializes against this execution.
     with workspace_lock(Path(workspace_path), blocking=not command_input.no_wait):
         from chipcompiler.cli.project.revision import expected_revision_error
 
@@ -160,29 +168,7 @@ def _execute_workspace_run(
         reconcile_result = reconcile_workspace_locked(workspace_path)
         if not reconcile_result.ok:
             return mismatch_error(reconcile_result.error or "")
-        if (
-            reconcile_result.outcome == "no_op"
-            and reconcile_result.persisted
-            and command_input.from_step is None
-            and command_input.only is None
-        ):
-            # The persisted flow already covers the target and finished;
-            # resume has nothing to do. Explicit selectors (--from/--only)
-            # still re-execute on request. The flow is complete, so the
-            # manifest entry reads success even if a previous failed state
-            # is stale.
-            return CommandResult.ok(
-                warnings
-                + [
-                    {
-                        "workspace_id": workspace_id or "default",
-                        "status": "success",
-                        "workspace": workspace_path,
-                        "executed_steps": [],
-                        "no_op": True,
-                    }
-                ]
-            )
+        outcome = None
 
         def run_failed(
             kind: str,
@@ -191,6 +177,8 @@ def _execute_workspace_run(
             details=(),
             **fields,
         ) -> CommandResult:
+            if outcome is not None:
+                outcome.error = {"code": kind, "message": reason or ""}
             return CommandResult.err(
                 [
                     {
@@ -221,8 +209,30 @@ def _execute_workspace_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as outcome:
+                if (
+                    reconcile_result.outcome == "no_op"
+                    and reconcile_result.persisted
+                    and command_input.from_step is None
+                    and command_input.only is None
+                ):
+                    if outcome is not None:
+                        outcome.record_execution(succeeded=True)
+                    return CommandResult.ok(
+                        warnings
+                        + [
+                            {
+                                "workspace_id": workspace_id or "default",
+                                "status": "success",
+                                "workspace": workspace_path,
+                                "executed_steps": [],
+                                "no_op": True,
+                            }
+                        ]
+                    )
+
                 engine_flow = EngineFlow(workspace=workspace)
+                engine_flow.max_parallel_steps = max_parallel_steps
                 if not engine_flow.has_init():
                     return run_failed("missing_flow")
 
@@ -316,6 +326,10 @@ def _execute_workspace_run(
                             )
                 except ValueError as exc:
                     return run_failed("step_unavailable", str(exc))
+                if outcome is not None:
+                    outcome.record_execution(
+                        succeeded=result.ok, failed_step_error=result.failed_step_error
+                    )
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 

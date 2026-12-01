@@ -35,20 +35,20 @@ GUI（ECOS Studio）已迁移至 [ecos-studio](https://github.com/openecos-proje
 安装 `ecc` CLI（Linux x86_64，glibc 2.34+，fontconfig，libxcb）：
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 同时安装 Yosys（OSS CAD Suite）和 ICS55 PDK：
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55
 PDK），替代固定的 stable 版本：
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。
@@ -120,7 +120,7 @@ cp /path/to/gcd.v gcd/rtl/gcd.v  # 示例设计：docs/examples/gcd/gcd.v
 ```
 
 `ecc init` 会生成 `gcd/ecc.toml`，按需编辑。未设置
-`CHIPCOMPILER_ICS55_PDK_ROOT` 时必须填写 `pdk.root`（安装脚本
+`ECC_PDK_ROOT` 时必须填写 `pdk.root`（安装脚本
 `--with-toolchain` 的 wrapper 会设置该环境变量）：
 
 ```toml

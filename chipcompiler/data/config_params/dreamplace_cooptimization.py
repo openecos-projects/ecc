@@ -140,7 +140,7 @@ SCHEMAS = (
         "place.openroad_vt_suffixes",
         "dreamplace",
         ("openroad_vt_suffixes",),
-        ["H7H", "H7R", "H7L"],
+        [],
         applies="placement",
         description="OpenROAD VT suffixes used to classify equivalent Liberty cells",
     ),
@@ -288,7 +288,7 @@ SCHEMAS = (
         "place.gpugr_bottom_routing_layer",
         "dreamplace",
         ("gpugr_bottom_routing_layer",),
-        "MET2",
+        "",
         applies="placement",
         description=(
             "inclusive bottom routing-layer name passed to GPUGR; "
@@ -299,7 +299,7 @@ SCHEMAS = (
         "place.gpugr_top_routing_layer",
         "dreamplace",
         ("gpugr_top_routing_layer",),
-        "MET5",
+        "",
         applies="placement",
         description=(
             "inclusive top routing-layer name passed to GPUGR; "
@@ -403,49 +403,6 @@ SCHEMAS = (
             "mode=fixed requires wns, tns, slew and cap during S rounds only, "
             "with outer timing weight 1; placement weights are restored on exit"
         ),
-    ),
-    # Compatibility aliases for existing 13-case profiles and workspace
-    # configs.  Aliases write the canonical timing_opt_* fields directly.
-    config_param(
-        "place.inflation_s5b1_enabled",
-        "dreamplace",
-        ("timing_opt_enabled",),
-        1,
-        applies="placement",
-        description="Deprecated alias for place.timing_opt_enabled",
-    ),
-    config_param(
-        "place.inflation_s5b1_buffering_enabled",
-        "dreamplace",
-        ("timing_opt_buffering_enabled",),
-        0,
-        applies="placement",
-        description="Deprecated alias for place.timing_opt_buffering_enabled",
-    ),
-    config_param(
-        "place.inflation_s5b1_max_windows",
-        "dreamplace",
-        ("timing_opt_max_windows",),
-        5,
-        applies="placement",
-        description="Deprecated alias for place.timing_opt_max_windows",
-    ),
-    config_param(
-        "place.inflation_s5b1_overflow_milestones",
-        "dreamplace",
-        ("timing_opt_overflow_milestones",),
-        [],
-        type="list[float]",
-        applies="placement",
-        description="Deprecated alias for place.timing_opt_overflow_milestones",
-    ),
-    config_param(
-        "place.inflation_sizing_rounds",
-        "dreamplace",
-        ("timing_opt_sizing_rounds",),
-        10,
-        applies="placement",
-        description="Deprecated alias for place.timing_opt_sizing_rounds",
     ),
     config_param(
         "place.discrete_gradient_topk_shared_budget_percent",
