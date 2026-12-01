@@ -1236,7 +1236,7 @@ def _artifact_exists(primary_path, output_dir, pattern: str) -> int:
     return 1 if _existing_files_in(output_dir, pattern) else 0
 
 
-_SPEF_CAPACITANCE_UNIT_TO_FF = {
+SPEF_CAPACITANCE_UNIT_TO_FF = {
     "F": 1.0e15,
     "MF": 1.0e12,
     "UF": 1.0e9,
@@ -1252,7 +1252,7 @@ _SPEF_RESISTANCE_UNIT_TO_OHM = {
 }
 
 
-def _spef_unit_scale(tokens: list[str], units: dict[str, float]) -> float | None:
+def spef_unit_scale(tokens: list[str], units: dict[str, float]) -> float | None:
     if len(tokens) != 3:
         return None
     multiplier = _qor_number(tokens[1])
@@ -1262,7 +1262,7 @@ def _spef_unit_scale(tokens: list[str], units: dict[str, float]) -> float | None
     return float(multiplier) * unit_scale
 
 
-def _spef_entry_value(tokens: list[str]) -> float | None:
+def spef_entry_value(tokens: list[str]) -> float | None:
     value = _qor_number(tokens[-1])
     if value is None or value < 0:
         return None
@@ -1301,13 +1301,13 @@ def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
                     section = ""
                     continue
                 if directive == "*C_UNIT":
-                    capacitance_scale = _spef_unit_scale(tokens, _SPEF_CAPACITANCE_UNIT_TO_FF)
+                    capacitance_scale = spef_unit_scale(tokens, SPEF_CAPACITANCE_UNIT_TO_FF)
                     continue
                 if directive == "*R_UNIT":
-                    resistance_scale = _spef_unit_scale(tokens, _SPEF_RESISTANCE_UNIT_TO_OHM)
+                    resistance_scale = spef_unit_scale(tokens, _SPEF_RESISTANCE_UNIT_TO_OHM)
                     continue
                 if directive == "*D_NET":
-                    if len(tokens) < 3 or _spef_entry_value(tokens) is None:
+                    if len(tokens) < 3 or spef_entry_value(tokens) is None:
                         return None
                     net_count += 1
                     section = ""
@@ -1327,7 +1327,7 @@ def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
                 if section == "cap":
                     if len(tokens) not in (3, 4):
                         return None
-                    value = _spef_entry_value(tokens)
+                    value = spef_entry_value(tokens)
                     if value is None or capacitance_scale is None:
                         return None
                     if len(tokens) == 3:
@@ -1339,7 +1339,7 @@ def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
                 elif section == "res":
                     if len(tokens) != 4:
                         return None
-                    value = _spef_entry_value(tokens)
+                    value = spef_entry_value(tokens)
                     if value is None or resistance_scale is None:
                         return None
                     resistance_ohm += value * resistance_scale

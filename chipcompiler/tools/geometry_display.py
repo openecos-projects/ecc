@@ -10,8 +10,8 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.replay.storage import within
 from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 HEADER = struct.Struct("<8sIIIIQQ")
@@ -143,7 +143,7 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
                 continue
             if path.is_symlink():
                 raise ValueError("Geometry display candidate is a symlink")
-            source = within(root, path)
+            source = resolve_within(root, path, message="Replay artifact path escapes its root")
         except (OSError, ValueError, RuntimeError) as error:
             logger.warning("Skipping geometry display candidate %s: %s", path, error)
             continue

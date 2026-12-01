@@ -4,8 +4,6 @@ import os
 import subprocess
 
 from chipcompiler.data import StateEnum, Workspace, YosysStep
-from chipcompiler.replay.events import suspend_capture
-from chipcompiler.replay.log import open_step_log
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
 from chipcompiler.tools.yosys.metrics import build_step_metrics
@@ -52,6 +50,9 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     Returns:
         True if synthesis succeeded, False otherwise
     """
+    from chipcompiler.replay.events import suspend_capture
+    from chipcompiler.replay.log import open_step_log
+
     sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
     log_path = step.log.file or ""
 

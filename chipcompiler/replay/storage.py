@@ -5,6 +5,7 @@ import math
 import tempfile
 from pathlib import Path
 
+from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 
@@ -85,10 +86,7 @@ def update_pointer(
 
 
 def within(root: Path, path: Path) -> Path:
-    resolved = path.resolve(strict=True)
-    if not resolved.is_relative_to(root.resolve(strict=True)):
-        raise ValueError("Replay artifact path escapes its root")
-    return resolved
+    return resolve_within(root, path, message="Replay artifact path escapes its root")
 
 
 def current_artifact(path: Path, started_ns: int, *, workspace_dir=None) -> Path | None:

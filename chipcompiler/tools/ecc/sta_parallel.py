@@ -18,8 +18,6 @@ from chipcompiler.data import is_sta_step
 from chipcompiler.engine.memory import read_memory_status
 from chipcompiler.engine.step.execution import get_process_rss_mb
 from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
-from chipcompiler.replay.capture import anchor_native_capture
-from chipcompiler.replay.events import analysis_event
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_outputs
@@ -58,6 +56,9 @@ def _memory_headroom_mb():
 
 
 def run_timing_corner(module, context, **job):
+    from chipcompiler.replay.capture import anchor_native_capture
+    from chipcompiler.replay.events import analysis_event
+
     analysis_event("corner_started", "run sta", context)
     anchor_native_capture()
     module.run_timing(**job)
@@ -65,6 +66,8 @@ def run_timing_corner(module, context, **job):
 
 
 def _run_corner(db_config, snapshot, job, log_path):
+    from chipcompiler.replay.capture import anchor_native_capture
+
     _arm_parent_death_signal()
     redirect_stdio_to_file(str(log_path))
     anchor_native_capture()

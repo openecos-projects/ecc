@@ -4,7 +4,6 @@ import shutil
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
-from chipcompiler.replay.events import export_phase
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
@@ -18,6 +17,8 @@ def export_harden_views(
     items: list[dict],
     sta_config: str,
 ) -> None:
+    from chipcompiler.replay.events import export_phase
+
     if step.output.lib is None:
         raise ValueError("Harden Liberty output is not configured")
     if not workspace.pdk.mapping_file:

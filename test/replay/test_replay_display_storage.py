@@ -1,6 +1,6 @@
 import json
 
-from chipcompiler.replay.analysis_compact import compact_analysis
+from chipcompiler.replay.analysis import compact_analysis
 from chipcompiler.replay.logic import collect_logical
 
 

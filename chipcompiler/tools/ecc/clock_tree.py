@@ -11,7 +11,6 @@ from chipcompiler.data import StepEnum
 from chipcompiler.data.flow.options import clock_tree_requested
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.replay.events import suspend_capture
 from chipcompiler.utility.threads import thread_budget
 
 # Steps whose clock network ecc-tools can capture into the geometry snapshot.
@@ -198,6 +197,8 @@ def _run_ista_clock_graph(
 
 def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | None:
     """Extract TYPICAL parasitics and export iSTA timing for the filler stage."""
+    from chipcompiler.replay.events import suspend_capture
+
     if clock_tree_stage_for_step(workspace, step.name) != "filler":
         return None
 

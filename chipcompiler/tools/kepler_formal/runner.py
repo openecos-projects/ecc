@@ -4,7 +4,6 @@ import subprocess
 from pathlib import Path
 
 from chipcompiler.data import KeplerFormalStep, StateEnum, Workspace
-from chipcompiler.replay.log import open_step_log
 from chipcompiler.tools.kepler_formal.subflow import KeplerFormalSubFlow
 from chipcompiler.tools.kepler_formal.utility import get_kepler_formal_runtime
 from chipcompiler.tools.lec_result import write_step_result
@@ -130,6 +129,8 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
 
 
 def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> bool:
+    from chipcompiler.replay.log import open_step_log
+
     sub_flow = KeplerFormalSubFlow(workspace=workspace, workspace_step=step)
     log_path = step.log.file or ""
 

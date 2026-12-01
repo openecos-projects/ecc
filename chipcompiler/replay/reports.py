@@ -5,9 +5,9 @@ from pathlib import Path
 
 from chipcompiler.replay.storage import current_artifact, read_json
 from chipcompiler.tools.ecc.metrics import (
-    _SPEF_CAPACITANCE_UNIT_TO_FF,
-    _spef_entry_value,
-    _spef_unit_scale,
+    SPEF_CAPACITANCE_UNIT_TO_FF,
+    spef_entry_value,
+    spef_unit_scale,
 )
 
 
@@ -24,9 +24,9 @@ def rcx(path: Path):
             if directive == "*NAME_MAP":
                 section = "names"
             elif directive == "*C_UNIT":
-                cap_scale = _spef_unit_scale(tokens, _SPEF_CAPACITANCE_UNIT_TO_FF)
+                cap_scale = spef_unit_scale(tokens, SPEF_CAPACITANCE_UNIT_TO_FF)
             elif directive == "*D_NET":
-                total = _spef_entry_value(tokens)
+                total = spef_entry_value(tokens)
                 if total is None or cap_scale is None:
                     raise ValueError("Missing valid SPEF capacitance units or net value")
                 name = names.get(tokens[1], tokens[1])
