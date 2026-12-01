@@ -40,7 +40,12 @@ from chipcompiler.data.step import (
     next_step_index,
     recorded_step_directory,
 )
-from chipcompiler.data.step.failure import FailureKind, StepFailure, step_failure
+from chipcompiler.data.step.failure import (
+    FailureKind,
+    StepFailure,
+    checklist_gate_failure,
+    step_failure,
+)
 from chipcompiler.data.step.notices import StepNotice, log_notices
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine import EngineDB
@@ -708,6 +713,11 @@ class EngineFlow:
                 "failed_items": [f"prerequisite:{blocked_by}"],
                 "source": "home/flow.json",
             }
+            prerequisite = next(
+                (step for step in self.workspace.flow.steps() if step.get("name") == blocked_by),
+                {"name": blocked_by},
+            )
+            flow_step["failure"] = checklist_gate_failure(prerequisite)
             self.save()
         self.workspace.logger.warning(
             "[FLOW] %s(%s) is blocked by checklist gate from %s",
@@ -838,7 +848,12 @@ class EngineFlow:
         ledger = self.workspace.flow
 
         with ledger_lock(ledger):
-            if self._apply_checklist_gate(workspace_step) is not None:
+            blocked_by = self._apply_checklist_gate(workspace_step)
+            if blocked_by is not None:
+                # Reported like a step that failed: the run names it and why.
+                notify_step_completed(
+                    self, observer, workspace_step, StateEnum.Invalid, blocked_by, None
+                )
                 return StateEnum.Invalid
             persisted = None if rerun else self.get_step(workspace_step.name, workspace_step.tool)
             persisted_state = persisted.get("state") if persisted is not None else None

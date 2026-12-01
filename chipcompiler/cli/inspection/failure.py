@@ -4,8 +4,8 @@ They project the failure record a failed step keeps in the ledger
 (``chipcompiler.data.step.failure``). Every output mode gets the flat fields:
 
 * ``failure_kind``: ``tool_error``, ``tool_crash``, ``outputs_missing``,
-  ``cancelled``, ``interrupted``, ``engine_error``, ``input_error`` or
-  ``missing_tool``;
+  ``cancelled``, ``interrupted``, ``engine_error``, ``input_error``,
+  ``missing_tool`` or ``gate_blocked``;
 * ``reason``: one line saying why;
 * ``reason_log``: where the reason is in the step log, ``<log>:<line>``,
   relative to the workspace;
