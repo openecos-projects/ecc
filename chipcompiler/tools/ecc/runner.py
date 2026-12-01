@@ -17,8 +17,7 @@ from chipcompiler.tools.ecc.clock_tree import (
 )
 from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
-from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
-from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
+from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts, pdk_gds_files
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
@@ -50,7 +49,7 @@ from chipcompiler.tools.ecc.signoff import (
 from chipcompiler.tools.ecc.signoff import (
     typical_signoff_item as typical_signoff_item,
 )
-from chipcompiler.tools.ecc.snapshot import publish_snapshot
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.tools.ecc.utility import is_eda_exist
@@ -201,7 +200,7 @@ def save_data(
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
-    if not publish_snapshot(workspace, step, ecc_module):
+    if not save_eccdb_snapshot(workspace, step, ecc_module):
         return False
     ecc_module.feature_sammry(json_path=step.feature.db or "")
     if feature_step:
@@ -614,6 +613,7 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
+            lib_gds_paths=pdk_gds_files(workspace.pdk),
         )
         if not merge_pdk_cell_layouts(workspace, step):
             return False
@@ -954,12 +954,8 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     reused = export_harden_views(workspace, step, ecc_module, items, sta_config)
     if not reused and not merge_pdk_cell_layouts(workspace, step):
         return False
-    if not publish_snapshot(workspace, step, ecc_module):
-        return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
-    save_harden_layout(workspace, step, ecc_module)
-    manifest = step.output.geometry_manifest
-    force_full = not (manifest and manifest.is_file())
+    force_full = not save_harden_layout(workspace, step, ecc_module)
     if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
         # Harden exports views without changing the physical database.
         capture_native(ecc_module, force_full=True)

@@ -31,6 +31,10 @@ _ALLOWLIST = {
     ("chipcompiler.tools.ecc.eccdb_module", "read_def"): "load LEF/DEF in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "load LEF/Verilog in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "load_data"): "load Binary v3 in a worker",
+    (
+        "chipcompiler.tools.geometry_display",
+        "_database_dbu",
+    ): "read Binary v3 display units inside a step worker",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.signoff", "run_sta_without_spef"): "post-synthesis STA in worker",
     (

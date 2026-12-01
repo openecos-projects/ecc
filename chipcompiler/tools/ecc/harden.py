@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc.eccdb_module import EccModule
+from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
@@ -101,19 +102,13 @@ def export_harden_views(
         if corner == "TYP" and rc == "TYPICAL":
             typical_model = model_path
 
-    with (
-        harden_export("abstract_lef", str(step.output.lef or "")),
-        export_phase("lef", str(step.output.lef or "")),
-    ):
-        if ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "") is False:
-            raise RuntimeError(f"Harden failed to export abstract LEF: {step.output.lef}")
-    with (
-        harden_export("gds_merge", str(step.output.gds or "")),
-        export_phase("gds", str(step.output.gds or "")),
-    ):
-        reused = reuse_filler_gds(workspace, step)
-        saved = reused or ecc_module.gds_save(
-            output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
+    with export_phase("lef", str(step.output.lef or "")):
+        ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
+    with export_phase("gds", str(step.output.gds or "")):
+        ecc_module.gds_save(
+            output_path=step.output.gds or "",
+            layer_map_path=workspace.pdk.mapping_file,
+            lib_gds_paths=pdk_gds_files(workspace.pdk),
         )
         if saved is False:
             if not Path(workspace.pdk.mapping_file).is_file():

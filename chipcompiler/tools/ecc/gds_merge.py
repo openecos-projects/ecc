@@ -149,13 +149,13 @@ def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
     logger: Logger | logging.Logger | None = None,
+    *,
+    top_name: str = "",
 ) -> GdsMergeResult:
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
-    The file is rewritten in place (atomically) only when at least one cell is merged.
-    Matched abstract cells have non-boundary shapes cleared before copying the PDK
-    layout so LEF pin/obstruction rectangles do not pollute mask layers; unmatched
-    cells remain untouched.
+    Clear LEF pin and obstruction shapes on matched masters while preserving
+    abstract boundaries. When top_name is supplied, retain only the used hierarchy.
     """
     import klayout.db as db
 
@@ -170,7 +170,13 @@ def merge_pdk_gds(
         for cell in layout.each_cell()
         if cell.name.startswith(MASTER_PREFIX)
     }
-    if not masters:
+    top = layout.cell(top_name) if top_name else None
+    top_index = (
+        top.cell_index()
+        if top is not None and top.is_top() and len(layout.top_cells()) > 1
+        else None
+    )
+    if not masters and top_index is None:
         return result
 
     pending = dict(masters)
@@ -197,11 +203,13 @@ def merge_pdk_gds(
             ", ".join(result.missing[:10]) + (" ..." if len(result.missing) > 10 else ""),
         )
 
-    if not result.merged:
+    if not result.merged and top_index is None:
         return result
 
     options = db.SaveLayoutOptions()
     options.set_format_from_filename(str(gds_path))
+    if top_index is not None:
+        options.select_cell(top_index)
     suffix = "".join(gds_path.suffixes) or ".gds"
     fd, tmp_name = tempfile.mkstemp(dir=gds_path.parent, prefix=f".{gds_path.name}.", suffix=suffix)
     os.close(fd)
@@ -212,7 +220,8 @@ def merge_pdk_gds(
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
-    log.info("GDS merge: filled %d cell(s) from PDK GDS in %s", len(result.merged), gds_path)
+    if result.merged:
+        log.info("GDS merge: filled %d cell(s) from PDK GDS in %s", len(result.merged), gds_path)
     return result
 
 
@@ -397,7 +406,12 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         )
         return True
     try:
-        result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
+        merge_pdk_gds(
+            gds_path,
+            libraries,
+            workspace.logger,
+            top_name=workspace.design.top_module or workspace.design.name,
+        )
     except Exception as exc:
         if harden:
             from chipcompiler.diagnostics.origin import tool_error

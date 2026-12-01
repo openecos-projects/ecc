@@ -9,7 +9,7 @@ from chipcompiler.data.flow.options import geometry_snapshot_codec
 from .clock_tree import clock_tree_stage_for_step
 
 
-def publish_snapshot(workspace, step, module) -> bool:
+def save_eccdb_snapshot(workspace, step, module) -> bool:
     output = step.output
     if output.db is None:
         raise ValueError(f"EccDB snapshot output is not configured for {step.name}")

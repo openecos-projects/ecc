@@ -9,7 +9,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from chipcompiler.utility.compressed_io import move_file_atomic
+from chipcompiler.tools.geometry_display import display_manifest
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
@@ -61,13 +61,9 @@ def publish_ir_snapshot(
 
 def refresh_ir_snapshot(step) -> None:
     """Rebind legacy IR when another reporter updated the shared geometry manifest."""
-    manifest = step.output.geometry_manifest
-    if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
-        publish_ir_snapshot(
-            step.data.steps["emir"],
-            manifest,
-            fallback_dir=getattr(getattr(step, "report", None), "dir", None),
-        )
+    manifest = display_manifest(step)
+    if manifest is not None:
+        publish_ir_snapshot(step.data.steps["emir"], manifest)
 
 
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:

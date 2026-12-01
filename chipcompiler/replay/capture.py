@@ -12,6 +12,7 @@ from chipcompiler.data.types import StepEnum, inserted_step_kind
 from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
 from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
 from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+from chipcompiler.tools.geometry_display import step_geometry
 
 SUPPORTED = frozenset(rtl2gds_step_names()) | {StepEnum.LEC}
 ENV_KEYS = (
@@ -41,7 +42,7 @@ def capture_placement_result(workspace, step, ecc_module) -> None:
         scratch.mkdir()
         saved = replace(
             step,
-            input=StepInput(def_=step.output.def_, verilog=step.output.verilog),
+            input=StepInput(def_=step.output.def_, verilog=step.output.verilog, db=step.output.db),
             data=replace(step.data, dir=scratch),
             feature=replace(step.feature, dir=scratch, db=scratch / "placement.db.json"),
             analysis=replace(step.analysis, qor_metrics=scratch / "metrics.json"),
@@ -96,7 +97,9 @@ def capture_native(
     path = Path(directory)
     try:
         shared = not force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
-        objects = {} if shared else json.loads(ecc_module.ecc.replay_geometry())
+        objects = (
+            {} if shared else json.loads(getattr(ecc_module, "ecc", ecc_module).replay_geometry())
+        )
         atomic_json(
             path / ("native-final.json" if final else "native-input.json"),
             {
@@ -127,7 +130,10 @@ def capture_step_database(workspace, step, *, final: bool = False) -> None:
     from chipcompiler.tools.ecc import runner
 
     source = (
-        replace(step, input=StepInput(def_=step.output.def_, verilog=step.output.verilog))
+        replace(
+            step,
+            input=StepInput(def_=step.output.def_, verilog=step.output.verilog, db=step.output.db),
+        )
         if final
         else step
     )
@@ -190,10 +196,7 @@ def capture_step(
     attempt = attempt_id
     capture_started_fs_ns = None
     step_kind = inserted_step_kind(step.name) or step.name
-    shared_geometry_expected = (
-        step_kind in UNCHANGED_LAYOUT
-        and getattr(getattr(step, "output", None), "geometry_manifest", None) is not None
-    )
+    shared_geometry_expected = step_kind in UNCHANGED_LAYOUT and step_geometry(step) is not None
     enabled = False
     log_capture = None
     try:
@@ -280,12 +283,17 @@ def capture_step(
                         from chipcompiler.replay.diagnostics import require_evidence
 
                         require_evidence(step.name, root / "attempts" / attempt, results)
-                        input_def = getattr(getattr(step, "input", None), "def_", None)
+                        inputs = getattr(step, "input", None)
                         if (
                             shared_geometry_expected
                             and "shared_geometry" not in results
-                            and input_def
-                            and Path(input_def).is_file()
+                            and any(
+                                path and Path(path).is_file()
+                                for path in (
+                                    getattr(inputs, "db", None),
+                                    getattr(inputs, "def_", None),
+                                )
+                            )
                         ):
                             os.environ.pop("ECC_REPLAY_SHARED_GEOMETRY", None)
                             capture_step_database(workspace, step)

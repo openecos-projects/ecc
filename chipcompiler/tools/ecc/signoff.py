@@ -1,6 +1,7 @@
 """Timing and power analysis stages."""
 
 import os
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -394,14 +395,9 @@ def run_sta(
     workspace: Workspace,
     step: EccStep,
     ecc_module: EccModule | None = None,
-    *,
-    signoff_items: list[dict] | None = None,
-    run_timing: Callable[..., None] | None = None,
 ) -> bool:
-    """
-    run sta
-    """
-    module = runner.get_eda_instance(workspace, step, ecc_module)
+    """Run signoff STA over the configured corners."""
+    module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if module is None:
         return False
     from .sta_parallel import run_timing_corner
@@ -409,7 +405,14 @@ def run_sta(
     return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
 
 
-def run_prepared_sta(workspace, step, ecc_module, execute_corner, *, signoff_items=None) -> bool:
+def run_prepared_sta(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: EccModule,
+    execute_corner: Callable[..., None],
+    *,
+    signoff_items: list[dict] | None = None,
+) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
@@ -429,7 +432,6 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner, *, signoff_ite
         workspace.logger.error("STA SDC does not exist: %s", workspace.pdk.sdc)
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
         return False
-
 
     for signoff_item in signoff_items:
         corner_name = signoff_item["corner"]
