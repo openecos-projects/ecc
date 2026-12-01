@@ -2,10 +2,11 @@
 """Persist each ledger step's parallel stage, design input, and data needs."""
 
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, cast
 
 from chipcompiler.data.flow.document import (
     FLOW_TOPOLOGY_FIELD,
+    FlowDocument,
     FlowStepTopology,
     FlowTopology,
 )
@@ -77,18 +78,24 @@ def build_flow_topology(records: Sequence[Mapping[str, object]]) -> FlowTopology
     }
 
 
-def stamp_flow_topology(document: dict[str, object]) -> None:
+def stamp_flow_topology(document: FlowDocument | dict[str, object]) -> None:
     """Update ``document["topology"]`` from ``document["steps"]`` in place.
 
     Removes any stale ``topology`` when the ledger steps cannot form a valid
     topology (for example, malformed or unregistered synthetic records).
     """
-    raw_steps = document.get("steps")
-    if not isinstance(raw_steps, list) or not all(isinstance(step, dict) for step in raw_steps):
-        document.pop(FLOW_TOPOLOGY_FIELD, None)
+    target = cast("dict[str, object]", document)
+    raw_steps = target.get("steps")
+    if not isinstance(raw_steps, list):
+        target.pop(FLOW_TOPOLOGY_FIELD, None)
         return
-    records: list[Mapping[str, object]] = [step for step in raw_steps if isinstance(step, dict)]
+    records: list[Mapping[str, object]] = []
+    for item in cast("list[object]", raw_steps):
+        if not isinstance(item, dict):
+            target.pop(FLOW_TOPOLOGY_FIELD, None)
+            return
+        records.append(cast("Mapping[str, object]", item))
     try:
-        document[FLOW_TOPOLOGY_FIELD] = build_flow_topology(records)
+        target[FLOW_TOPOLOGY_FIELD] = build_flow_topology(records)
     except (ValueError, FlowInputStepError):
-        document.pop(FLOW_TOPOLOGY_FIELD, None)
+        target.pop(FLOW_TOPOLOGY_FIELD, None)

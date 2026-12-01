@@ -21,7 +21,7 @@ def test_filler_rcx_sta_power_topology_captures_dependencies_and_parallel_stage(
     ledger = build_dynamic_flow_data(
         {"start_step": "filler", "end_step": "power_analysis", "skip_steps": []}
     )
-    topology = build_flow_topology(ledger["steps"])
+    topology = build_flow_topology(ledger.get("steps", []))
 
     assert topology == {
         "schema_version": FLOW_TOPOLOGY_SCHEMA_VERSION,
@@ -78,7 +78,7 @@ def test_explicit_input_step_updates_design_source_and_parallel_wave():
             "skip_steps": ["antenna_check", "post_route_lec"],
         }
     )
-    steps = ledger["steps"]
+    steps = ledger.get("steps", [])
     by_name = {step["name"]: step for step in steps}
     by_name["drc"]["input_step"] = "lvs"
     by_name["sta"]["input_step"] = "drc"
@@ -100,7 +100,7 @@ def test_inserted_lec_topology_checks_anchor_without_breaking_pnr_chain():
     ledger = build_dynamic_flow_data(
         {"start_step": "synthesis", "end_step": "pre_floorplan", "insert_steps": ["lec@synthesis"]}
     )
-    topology = build_flow_topology(ledger["steps"])
+    topology = build_flow_topology(ledger.get("steps", []))
 
     assert topology == {
         "schema_version": FLOW_TOPOLOGY_SCHEMA_VERSION,
@@ -132,7 +132,7 @@ def test_skipped_step_does_not_supply_design_source_or_needs():
             "skip_steps": ["lvs", "drc", "antenna_check", "post_route_lec"],
         }
     )
-    steps = ledger["steps"]
+    steps = ledger.get("steps", [])
     steps[1]["state"] = "Skipped"  # rcx
 
     topology = build_flow_topology(steps)
@@ -152,19 +152,19 @@ def test_save_ledger_persists_topology_and_rolls_back_on_write_failure(tmp_path,
 
     assert save_ledger(flow) is True
     on_disk = json.loads(flow_path.read_text(encoding="utf-8"))
-    expected = build_flow_topology(initial["steps"])
+    expected = build_flow_topology(initial.get("steps", []))
     assert on_disk["topology"] == expected
-    assert flow.data["topology"] == expected
+    assert flow.data.get("topology") == expected
 
     # Mutate steps and fail json_write: memory must restore the previous topology.
     extended = build_dynamic_flow_data(
         {"start_step": "filler", "end_step": "sta", "skip_steps": []}
     )
-    flow.data["steps"] = extended["steps"]
+    flow.data["steps"] = extended.get("steps", [])
     monkeypatch.setattr("chipcompiler.utility.json_write", lambda _path, _data: False)
 
     assert save_ledger(flow) is False
-    assert flow.data["topology"] == expected
+    assert flow.data.get("topology") == expected
 
 
 def test_stamp_flow_topology_drops_stale_topology_for_invalid_or_duplicate_steps():
@@ -173,12 +173,13 @@ def test_stamp_flow_topology_drops_stale_topology_for_invalid_or_duplicate_steps
     assert "topology" in valid
 
     duplicate = deepcopy(valid)
-    duplicate["steps"].append(deepcopy(duplicate["steps"][0]))
+    dup_steps = duplicate.get("steps", [])
+    dup_steps.append(deepcopy(dup_steps[0]))
     stamp_flow_topology(duplicate)
     assert "topology" not in duplicate
 
     dangling_input = deepcopy(valid)
-    dangling_input["steps"][0]["input_step"] = "nonexistent"
+    dangling_input.get("steps", [])[0]["input_step"] = "nonexistent"
     stamp_flow_topology(dangling_input)
     assert "topology" not in dangling_input
 
