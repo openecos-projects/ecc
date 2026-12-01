@@ -99,6 +99,20 @@ def build_log_records(
     return records
 
 
+#: ``ecc log STEP --errors`` keeps this many of the last matching lines by default.
+DEFAULT_ERROR_LINES = 50
+
+
+def error_lines(records: list[dict], limit: int | None) -> list[dict]:
+    """The error and warning records of a log, the last *limit* of them."""
+    matches = [
+        record
+        for record in records
+        if record["kind"] in (LineKind.ERROR.value, LineKind.WARNING.value)
+    ]
+    return matches[-(limit or DEFAULT_ERROR_LINES) :]
+
+
 # --- Pretty rendering ---
 
 _KIND_LABEL = {
@@ -149,6 +163,43 @@ def render_log_pretty(
 
     inspect_label = f"  {style('inspect:', DIM, enabled=color)}" if color else "  inspect:"
     target.write(f"{inspect_label} {inspect_cmd}\n")
+
+
+def render_log_matches_pretty(records: list[dict], file=None, *, color: bool = True) -> None:
+    """``ecc log STEP --errors``: the matching lines with their line numbers."""
+    target = file or sys.stdout
+    first = records[0]
+    target.write(
+        f"{style('[log]', BOLD, enabled=color)} step={first['step']} errors and warnings\n"
+    )
+    width = max(len(str(record["line_no"])) for record in records)
+    source = None
+    for record in records:
+        if record["source"] != source:
+            source = record["source"]
+            target.write(f"  {style('source:', DIM, enabled=color)} {source}\n")
+        kind = LineKind(record["kind"])
+        label = _KIND_LABEL[kind]
+        if color and kind in _KIND_COLOR:
+            label = f"{_KIND_COLOR[kind]}{label}{RESET}"
+        target.write(f"  {str(record['line_no']).rjust(width)} {label} {record['line']}\n")
+    target.write(f"  {style('inspect:', DIM, enabled=color)} {first['inspect_cmd']}\n")
+
+
+def render_events_pretty(records: list[dict], file=None, *, color: bool = True) -> None:
+    """``ecc log --events``: one line per event."""
+    target = file or sys.stdout
+    target.write(f"{style('[events]', BOLD, enabled=color)} {records[0]['source']}\n")
+    colors = {"warning": YELLOW, "error": RED}
+    for record in records:
+        level = str(record.get("level", ""))
+        label = f"{level:<7}"
+        if color and level in colors:
+            label = f"{colors[level]}{label}{RESET}"
+        clock = str(record.get("time", ""))[11:19]
+        target.write(
+            f"  {clock} {label} {record.get('event', ''):<16} {record.get('message', '')}\n"
+        )
 
 
 def _render_plain_record(rec, target):

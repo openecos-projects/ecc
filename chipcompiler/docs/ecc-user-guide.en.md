@@ -829,10 +829,29 @@ rc=22
 ## 7. log — view logs
 
 ```bash
-ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
+ecc log [STEP] [--project DIR] [--workspace NAME] [--plain|--json]
+ecc log STEP --errors [--limit N]
+ecc log [STEP] --events [--run-id ID] [--type TYPES] [--level LEVEL] [--limit N]
 ```
 
 Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights the error and warning lines, recognized as in §5.4).
+
+`ecc log STEP --errors` keeps only the error, crash and warning lines of the step log, each with its line number, and by default the last 50 of them (`--limit N` for another number); without such lines it reports `log_status: no_errors`. The lines are the ones recognized in §5.4, so it fits a quick look, or an agent that should not read a log of thousands of lines. `ecc log STEP` without `--errors` still shows the whole log.
+
+`ecc log --events` shows the run event log (§5.4) of the latest run of the workspace, or of `--run-id ID`. With STEP it keeps that step's events; `--type` keeps the given event types (comma-separated, e.g. `step.finished,step.notice`), `--level` the events at or above `info`, `warning` or `error`, and `--limit N` the last N. `--json` gives each event as written, `data` included; `--plain` and TEXT give its flat fields. A workspace without an event log reports `log_status: no_events`, an unknown `--run-id` the error `run_not_found`.
+
+```console
+$ ecc log synthesis --errors
+[log] step=synthesis errors and warnings
+  source: 01_synthesis_yosys/log/synthesis.log
+  78 error ERROR: Module `gdc' not found!
+  79 error ERROR: TCL interpreter returned an error: Yosys command produced an error
+  inspect: ecc log synthesis --workspace default
+
+$ ecc log --events --level warning
+[events] log/f942f8be-4226-47c0-a45d-c641affd122f.events.jsonl
+  11:18:55 warning step.notice      placement (dreamplace): place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; ...
+```
 
 The run log (`log/<design>.<time>`) has one line per event, `<time> <LEVEL> <message>`: the workspace and its parameters when the workspace is loaded, then for each step run alone `== <tool> - begin step - <step> ==`, `[STEP] … worker started`, `[RESULT] … state=… runtime=… mem=…` and `== … end step … ==` (steps that run in parallel only have the `[STEP]`/`[RESULT]` lines), and one table of the step states when the run ends. `DEBUG` lines are notes for troubleshooting that are normal, such as a step without metrics. Warnings and errors are also written to stderr as `WARNING: <message>`. The structured record of a run is its event log (§5.4). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
 

@@ -180,6 +180,15 @@ class LogInput:
     project: ProjectOptions
     step: str | None = None
     workspace: str | None = None
+    #: Only the error, crash and warning lines of the step log.
+    errors: bool = False
+    #: The run event log instead of a tool log, filtered by the fields below.
+    events: bool = False
+    run_id: str | None = None
+    types: tuple[str, ...] = ()
+    level: str | None = None
+    #: Keep the last N lines or events.
+    limit: int | None = None
 
 
 @dataclass(frozen=True)

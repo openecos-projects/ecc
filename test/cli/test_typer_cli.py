@@ -225,13 +225,6 @@ def test_removed_config_resolved_option_returns_unknown_option(capsys):
     assert "No such option" in capsys.readouterr().err
 
 
-def test_removed_log_errors_option_returns_unknown_option(capsys):
-    rc = cli_main.run(["log", "synthesis", "--errors"])
-
-    assert rc != 0
-    assert "No such option" in capsys.readouterr().err
-
-
 def test_removed_signoff_report_command_returns_unknown_command(capsys):
     rc = cli_main.run(["signoff", "report"])
 

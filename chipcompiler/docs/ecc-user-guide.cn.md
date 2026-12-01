@@ -895,10 +895,29 @@ rc=22
 ## 7. log — 查看日志
 
 ```bash
-ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
+ecc log [STEP] [--project DIR] [--workspace NAME] [--plain|--json]
+ecc log STEP --errors [--limit N]
+ecc log [STEP] --events [--run-id ID] [--type TYPES] [--level LEVEL] [--limit N]
 ```
 
 不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮错误行与警告行，识别方式见 §5.4）。
+
+`ecc log STEP --errors` 只保留该步骤日志里的错误、崩溃和警告行，每行带行号，默认只给最后 50 行（`--limit N` 改数量）；没有这类行时报 `log_status: no_errors`。识别规则同 §5.4，适合快速查看，也适合不该通读几千行日志的 Agent。不加 `--errors` 的 `ecc log STEP` 仍显示完整日志。
+
+`ecc log --events` 显示 workspace 最近一次运行（或 `--run-id ID` 指定的运行）的事件流（§5.4）。带 STEP 时只保留该步骤的事件；`--type` 保留指定的事件类型（逗号分隔，如 `step.finished,step.notice`），`--level` 保留不低于 `info`、`warning` 或 `error` 的事件，`--limit N` 保留最后 N 条。`--json` 按原样给出每个事件（含 `data`）；`--plain` 和 TEXT 给出其平铺字段。没有事件流的 workspace 报 `log_status: no_events`，未知的 `--run-id` 报错误 `run_not_found`。
+
+```console
+$ ecc log synthesis --errors
+[log] step=synthesis errors and warnings
+  source: 01_synthesis_yosys/log/synthesis.log
+  78 error ERROR: Module `gdc' not found!
+  79 error ERROR: TCL interpreter returned an error: Yosys command produced an error
+  inspect: ecc log synthesis --workspace default
+
+$ ecc log --events --level warning
+[events] log/f942f8be-4226-47c0-a45d-c641affd122f.events.jsonl
+  11:18:55 warning step.notice      placement (dreamplace): place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; ...
+```
 
 运行日志（`log/<design>.<时间>`）每件事一行，格式为 `<时间> <级别> <内容>`：载入 workspace 时记录 workspace 与参数；之后每个单独运行的步骤依次有 `== <tool> - begin step - <step> ==`、`[STEP] … worker started`、`[RESULT] … state=… runtime=… mem=…` 和 `== … end step … ==`（并行运行的步骤只有 `[STEP]`/`[RESULT]` 两行）；运行结束时记录一张各步骤状态表。`DEBUG` 行是排查用的说明，表示的是正常情况，例如某一步没有指标。警告和错误同时以 `WARNING: <内容>` 写到 stderr。一次运行的结构化记录是它的事件流（§5.4）。STEP 接受步骤名（`synthesis`）或别名（`synth`）；步骤尚未运行（日志不存在）时报 `log status: missing`，名字拼错报 `unknown_step`。
 

@@ -24,6 +24,8 @@ from chipcompiler.cli.core.options import (
     ProjectOption,
     WorkspaceOption,
 )
+from chipcompiler.cli.inspection.event_view import LEVELS
+from chipcompiler.cli.inspection.log_view import DEFAULT_ERROR_LINES
 
 
 def register_project_commands(app: typer.Typer) -> None:
@@ -248,13 +250,57 @@ def log_cmd(
     step: Annotated[str | None, typer.Argument()] = None,
     project: ProjectOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
     workspace: WorkspaceOption = None,
+    errors: Annotated[
+        bool,
+        typer.Option(
+            "--errors",
+            help="Only the error, crash and warning lines of STEP's log, with their line "
+            f"numbers (the last {DEFAULT_ERROR_LINES} unless --limit)",
+        ),
+    ] = False,
+    events: Annotated[
+        bool,
+        typer.Option("--events", help="The run event log; with STEP, that step's events only"),
+    ] = False,
+    run_id: Annotated[
+        str | None, typer.Option("--run-id", help="--events of this run (default: the latest)")
+    ] = None,
+    event_type: Annotated[
+        str | None,
+        typer.Option(
+            "--type", help="--events of these types, comma-separated (e.g. step.finished)"
+        ),
+    ] = None,
+    level: Annotated[
+        str | None,
+        typer.Option("--level", help="--events at or above this level: info, warning, error"),
+    ] = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", min=1, help="Keep the last N lines or events")
+    ] = None,
 ) -> None:
+    """Show available logs, a step log, its error lines, or the run event log."""
+    if errors and events:
+        raise typer.BadParameter("--errors and --events cannot be used together")
+    if errors and step is None:
+        raise typer.BadParameter("--errors reads one step log: name the step")
+    if not events and (run_id or event_type or level):
+        raise typer.BadParameter("--run-id, --type and --level select --events")
+    if level is not None and level not in LEVELS:
+        raise typer.BadParameter(f"--level must be one of: {', '.join(LEVELS)}")
     command_input = LogInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         step=step,
         workspace=workspace,
+        errors=errors,
+        events=events,
+        run_id=run_id,
+        types=tuple(part.strip() for part in (event_type or "").split(",") if part.strip()),
+        level=level,
+        limit=limit,
     )
     execute_command("log", command_input, inspect_handlers.log)
 
