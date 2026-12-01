@@ -966,6 +966,11 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         ),
         encoding="utf-8",
     )
+    assert step.feature.db is not None
+    step.feature.db.write_text(
+        json.dumps({"Design Layout": {"design_dbu": 1000}}),
+        encoding="utf-8",
+    )
     assert step.analysis.dir is not None
     legacy_metrics = step.analysis.dir / "CTS_metrics.json"
     legacy_metrics.write_text("{}", encoding="utf-8")
@@ -973,7 +978,11 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
 
-    assert metrics.data["max_clock_wirelength"] == 97514
+    # iCTS writes the clock wirelengths in database units (1000 per um here).
+    assert (metrics.data["total_clock_wirelength"], metrics.data["max_clock_wirelength"]) == (
+        261.677,
+        97.514,
+    )
     assert metrics.data["max_level_of_clock_tree"] == 2
     assert step.analysis.qor_metrics is not None
     records = {
@@ -992,7 +1001,10 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         node = feature
         for part in selector.strip("/").split("/"):
             node = node[part]
-    assert records["cts_clock_wirelength_max"]["value"] == 97514
+    assert (records["clock_wirelength"]["value"], records["cts_clock_wirelength_max"]["value"]) == (
+        261.677,
+        97.514,
+    )
     assert records["cts_clock_tree_max_level"]["value"] == 2
     assert records["cts_worst_optimized_skew_ns"] == {
         "id": "cts_worst_optimized_skew_ns",
@@ -1064,6 +1076,42 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         "path": "feature/cts.step.json",
         "selector": "/cts/clock_path_min_buffer",
     }
+
+
+def test_ecc_metrics_omit_cts_clock_wirelength_without_design_dbu(tmp_path):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+    )
+    step = build_step(
+        workspace=workspace,
+        step_name=StepEnum.CTS.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    build_step_space(step)
+    assert step.feature.step is not None
+    step.feature.step.write_text(
+        json.dumps(
+            {
+                "cts": {
+                    "buffer_num": 3,
+                    "max_clock_wirelength": 97514,
+                    "total_clock_wirelength": 261677,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    metrics = build_metrics_cts(workspace, step)
+    assert metrics is not None
+
+    # Without the database unit the wirelengths cannot be given in um.
+    assert {
+        key: metrics.data.get(key)
+        for key in ("buffer_num", "total_clock_wirelength", "max_clock_wirelength")
+    } == {"buffer_num": 3, "total_clock_wirelength": None, "max_clock_wirelength": None}
 
 
 def test_ecc_metrics_persists_structured_cts_timing_without_log(tmp_path):
@@ -1587,7 +1635,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
                 "setup": {"wns": -0.2, "tns": -1.2, "nvp": 3, "frequency_mhz": 750},
                 "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
             },
-            "design_statistics": {},
+            "design_statistics": {"tran": 2, "cap": 1, "fanout": 0},
         },
         step.feature.dir / "MIN_m40" / "Cbest" / "qor_summary.json": {
             "path_groups": [
@@ -1606,7 +1654,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
                 "setup": {"wns": 0.3, "tns": 0.0, "nvp": 0, "frequency_mhz": 900},
                 "hold": {"wns": -0.05, "tns": -0.1, "nvp": 1},
             },
-            "design_statistics": {},
+            "design_statistics": {"tran": 1, "cap": 0, "fanout": 0},
         },
     }
     for report_path, payload in reports.items():
@@ -1699,6 +1747,9 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     assert metrics.data["sta_missing_corner_count"] == 0
     assert metrics.data["setup_violation_count"] == 3
     assert metrics.data["hold_violation_count"] == 1
+    assert metrics.data["sta_max_transition_violation_count"] == 3
+    assert metrics.data["sta_max_capacitance_violation_count"] == 1
+    assert metrics.data["sta_max_fanout_violation_count"] == 0
     assert metrics.data["sta_worst_setup_corner"] == "MAX_125/RCworst"
     assert metrics.data["sta_worst_hold_corner"] == "MIN_m40/Cbest"
     assert step.analysis.metrics is not None
@@ -1811,6 +1862,7 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "failed",
         "qor.sta.hold_closed": "failed",
+        "qor.sta.drv_clean": "failed",
     }
     assert step.analysis.sta_timing_issues is not None
     issues = json.loads(step.analysis.sta_timing_issues.read_text(encoding="utf-8"))
@@ -1898,6 +1950,7 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "unavailable",
         "qor.sta.hold_closed": "unavailable",
+        "qor.sta.drv_clean": "unavailable",
     }
 
 
@@ -1956,7 +2009,7 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
                 {
                     "path_groups": [],
                     "summary": {"setup": setup, "hold": hold},
-                    "design_statistics": {},
+                    "design_statistics": {"tran": 0, "cap": 0, "fanout": 0},
                 }
             ),
             encoding="utf-8",
@@ -2017,6 +2070,7 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "pass",
         "qor.sta.hold_closed": "pass",
+        "qor.sta.drv_clean": "pass",
     }
     assert metrics.data["sta_worst_setup_corner"] == "MAX_125/RCworst"
 
@@ -2584,3 +2638,49 @@ def test_timing_model_infers_the_design_from_the_harden_output_name(tmp_path):
     module.write_timing_model(timing_output, output_dir=timing_work_dir)
 
     assert timing_output.read_text(encoding="utf-8") == module.ecc.generated_timing_lib_contents
+
+
+class _ThreadEcc:
+    def __init__(self):
+        self.calls = []
+
+    def init_drc(self, **kwargs):
+        self.calls.append(("drc", kwargs))
+
+    def init_lvs(self, **kwargs):
+        self.calls.append(("lvs", kwargs))
+
+
+class TestDrcAndLvsThreadCount:
+    def _module_with_recorder(self):
+        module = ECCToolsModule()
+        module.ecc = _ThreadEcc()
+        return module
+
+    def test_budget_and_explicit_thread_number_across_drc_and_lvs(self, monkeypatch):
+        monkeypatch.setenv("ECC_THREADS", "6")
+        module = self._module_with_recorder()
+
+        module.init_drc(Path("/ws/data/drc"))
+        module.init_lvs(Path("/ws/data/lvs"))
+        module.init_drc(Path("/ws/data/drc"), thread_number=2)
+        module.init_lvs(Path("/ws/data/lvs"), thread_number=3)
+
+        assert [call[1]["thread_number"] for call in module.ecc.calls] == [6, 6, 2, 3]
+
+    def test_legacy_therad_number_keyword_warns_and_rejects_duplicate(self):
+        module = self._module_with_recorder()
+        with pytest.warns(DeprecationWarning, match="thread_number"):
+            module.init_drc(Path("/ws/data/drc"), therad_number=9)
+        assert module.ecc.calls[-1][1]["thread_number"] == 9
+
+        with pytest.raises(TypeError, match="therad_number"):
+            module.init_drc(Path("/ws/data/drc"), thread_number=4, therad_number=9)
+
+    @pytest.mark.parametrize("bad", [0, -1, True])
+    def test_non_positive_or_bool_thread_number_raises(self, bad):
+        module = self._module_with_recorder()
+        with pytest.raises(ValueError, match="positive integer"):
+            module.init_drc(Path("/ws/data/drc"), thread_number=bad)
+        with pytest.raises(ValueError, match="positive integer"):
+            module.init_lvs(Path("/ws/data/lvs"), thread_number=bad)

@@ -564,7 +564,11 @@ def test_build_flow_for_dynamic_workspace_initializes_step_metadata_files(
     assert all(step["state"] == "Unstart" for step in step_subflow["steps"])
     assert step_checklist["schema_version"] == 3
     assert step_checklist["kind"] == "signoff_checklist"
-    assert step_checklist["checklist"] == []
+    # Before CTS runs, the design it hands on does not exist yet.
+    assert [(item["id"], item["state"]) for item in step_checklist["checklist"]] == [
+        ("artifact.cts.def", "failed"),
+        ("artifact.cts.verilog", "failed"),
+    ]
     assert home_checklist["schema_version"] == 3
     assert home_checklist["kind"] == "signoff_checklist"
     flow_items = {item["id"]: item for item in home_checklist["checklist"]}
@@ -1017,6 +1021,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
     workspace.flow.data = current_flow_document(
         [{"name": "placement", "tool": "dreamplace", "state": "Unstart"}]
     )
+    expected_io_placer = json_read(workspace.config[StepEnum.FLOORPLAN.value])["io_placer"]
     edits = {
         "cts.max_fanout": 91,
         "route.bottom_layer": "MET3",
@@ -1077,11 +1082,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
         "macro_placement_halo": 3.0,
         "macro_routing_halo": 3.0,
     }
-    assert floorplan["io_placer"] == {
-        "mode": "auto",
-        "file_path": "",
-        "io_layer_list": ["MET3", "MET4"],
-    }
+    assert floorplan["io_placer"] == expected_io_placer
 
 
 def test_refresh_workspace_config_restores_missing_floorplan_fields(
@@ -1095,6 +1096,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
     )
     config_path = workspace.config[StepEnum.FLOORPLAN.value]
     floorplan = json_read(config_path)
+    expected_io_placer = floorplan["io_placer"].copy()
     floorplan["macro_placer"].pop("file_path")
     floorplan["io_placer"].pop("mode")
     floorplan["io_placer"].pop("file_path")
@@ -1108,11 +1110,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
         "macro_placement_halo": 3.0,
         "macro_routing_halo": 3.0,
     }
-    assert refreshed["io_placer"] == {
-        "mode": "auto",
-        "file_path": "",
-        "io_layer_list": ["MET3", "MET4"],
-    }
+    assert refreshed["io_placer"] == expected_io_placer
 
 
 def test_refresh_workspace_config_updates_generated_sdc_frequency(
@@ -1730,3 +1728,74 @@ def test_create_workspace_keeps_a_routing_override_carried_by_the_pdk_root(
     )
     assert workspace is not None
     assert json_read(workspace.config["routing"])["RT"]["-bottom_routing_layer"] == "MET3"
+
+
+def test_dreamplace_num_threads_defaults_to_the_thread_budget(
+    tmp_path, monkeypatch, minimal_ics55_pdk_factory, default_ics55_parameters
+):
+    import os
+
+    monkeypatch.delenv("ECC_THREADS", raising=False)
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    rtl_path = tmp_path / "gcd.v"
+    rtl_path.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
+    parameters = {k: v for k, v in default_ics55_parameters.items() if k != "num_threads"}
+
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
+    workspace = create_workspace(
+        directory=str(tmp_path / "ws_many_cpus"),
+        origin_def="",
+        origin_verilog=str(rtl_path),
+        pdk="ics55",
+        parameters=parameters,
+        pdk_root=str(pdk_root),
+    )
+    assert workspace is not None
+    assert json_read(workspace.config["dreamplace"])["num_threads"] == 8
+
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2})
+    small_ws = create_workspace(
+        directory=str(tmp_path / "ws_few_cpus"),
+        origin_def="",
+        origin_verilog=str(rtl_path),
+        pdk="ics55",
+        parameters=parameters,
+        pdk_root=str(pdk_root),
+    )
+    assert small_ws is not None
+    assert json_read(small_ws.config["dreamplace"])["num_threads"] == 3
+
+    # Refreshing after an explicit ECC_THREADS=24 run must restore the template cap, not latch 24.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
+    monkeypatch.setenv("ECC_THREADS", "24")
+    refresh_workspace_config(workspace)
+    assert json_read(workspace.config["dreamplace"])["num_threads"] == 24
+    monkeypatch.delenv("ECC_THREADS")
+    refresh_workspace_config(workspace)
+    assert json_read(workspace.config["dreamplace"])["num_threads"] == 8
+
+
+def test_explicit_dreamplace_num_threads_beats_the_thread_budget(
+    tmp_path, monkeypatch, minimal_ics55_pdk_factory, default_ics55_parameters
+):
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    rtl_path = tmp_path / "gcd.v"
+    rtl_path.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
+
+    def make(name, extra):
+        workspace = create_workspace(
+            directory=str(tmp_path / name),
+            origin_def="",
+            origin_verilog=str(rtl_path),
+            pdk="ics55",
+            parameters={**default_ics55_parameters, **extra},
+            pdk_root=str(pdk_root),
+        )
+        assert workspace is not None
+        return json_read(workspace.config["dreamplace"])["num_threads"]
+
+    monkeypatch.setenv("ECC_THREADS", "7")
+    assert make("budget_down", {}) == 7
+    monkeypatch.setenv("ECC_THREADS", "12")
+    assert make("budget_up", {}) == 12
+    assert make("explicit", {"dreamplace": {"num_threads": 3}}) == 3

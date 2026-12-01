@@ -42,19 +42,19 @@ Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb) with the o
 > This tutorial targets v0.1.0-alpha.12. Earlier releases do not provide every command used here (`ecc doctor`, `ecc doc`, the `signoff`/`report` groups, and all `run` workspace/range selectors). Check with `ecc --version`; for source-tree development, follow [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli).
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 Install Yosys (OSS CAD Suite with the slang frontend built in) and the ICS55 PDK as well (recommended; the flow in this tutorial works out of the box):
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
@@ -583,14 +583,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-All required checklist items PASS (mapped netlist, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
+All required checklist items PASS (mapped netlist, the DEF and netlist each design-building step hands on, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
 
 ### 5.6 Open a step GDS in KLayout (optional): ecc gdsview
 

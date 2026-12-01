@@ -25,7 +25,7 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
     config_path = _require_config_path(ctx)
     if ctx.project_state == "manifest":
         raw = json.dumps(value) if field.list_value else str(value)
-        error = _apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
+        error = apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
     else:
         _set_value(config_path, field, value)
         error = None
@@ -143,12 +143,12 @@ def project_unset(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([_io_error(config_path, exc)])
     if changed is None:
         if ctx.project_state == "manifest":
-            error = _apply_manifest_change(ctx, unsets=(field.key,))
+            error = apply_manifest_change(ctx, unsets=(field.key,))
             if error is not None:
                 return error
         return CommandResult.ok([_record(field.key, None, "no_value")])
     if ctx.project_state == "manifest":
-        error = _apply_manifest_change(ctx, unsets=(field.key,))
+        error = apply_manifest_change(ctx, unsets=(field.key,))
         if error is not None:
             return error
     else:
@@ -238,7 +238,7 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
         updated = [value for value in current if value not in values]
         status = "removed"
     if ctx.project_state == "manifest":
-        error = _apply_manifest_change(ctx, sets=(f"{field.key}={json.dumps(updated)}",))
+        error = apply_manifest_change(ctx, sets=(f"{field.key}={json.dumps(updated)}",))
     else:
         _set_value(config_path, field, updated)
         error = None
@@ -247,7 +247,7 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
     return CommandResult.ok([_record(field.key, updated, status)])
 
 
-def _apply_manifest_change(
+def apply_manifest_change(
     ctx: CommandContext,
     *,
     sets: tuple[str, ...] = (),

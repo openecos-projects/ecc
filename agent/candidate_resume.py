@@ -37,15 +37,15 @@ from .workspace_api import (
     _parent_workspace_root,
     _prepare_candidate_rerun,
     _reapply_candidate_input,
-    _required_file_sha256,
     _run_candidate_steps,
     _workspace_state_sha256,
     candidate_operation_workspace_id,
+    required_file_sha256,
 )
 
 
 def candidate_resume(api, request: CandidateResumeRequest) -> dict:
-    _validate_candidate_resume_request(request)
+    validate_candidate_resume_request(request)
     session = api.ecc_api._get_session(request.workspace_id)
     api.ecc_api._validate_workspace_revision(session, request.expected_workspace_revision)
     api._reject_active_source_operation(request.workspace_id)
@@ -159,7 +159,7 @@ def _candidate_resume_failure_result(
     return result
 
 
-def _validate_candidate_resume_request(request: CandidateResumeRequest) -> None:
+def validate_candidate_resume_request(request: CandidateResumeRequest) -> None:
     if request.expected_workspace_revision is not None and (
         type(request.expected_workspace_revision) is not int
         or request.expected_workspace_revision < 1
@@ -221,9 +221,7 @@ def _load_candidate_resume(ecc_api, workspace, candidate_id: str):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeApiError("command_failed", "candidate resume manifest is invalid") from exc
-    _validate_candidate_resume_manifest(
-        workspace_root, candidate_root, candidate_root_ref, manifest
-    )
+    validate_candidate_resume_manifest(workspace_root, candidate_root, candidate_root_ref, manifest)
     parent = _candidate_parent_binding(workspace_root, manifest.get("parent_candidate_root_ref"))
     _validate_candidate_resume_parent(manifest, parent)
     candidate_workspace = ecc_api._load_workspace(str(candidate_root))
@@ -232,8 +230,11 @@ def _load_candidate_resume(ecc_api, workspace, candidate_id: str):
     return candidate_workspace, manifest, parent
 
 
-def _validate_candidate_resume_manifest(
-    workspace_root: Path, candidate_root: Path, candidate_root_ref: str, manifest: object
+def validate_candidate_resume_manifest(
+    workspace_root: Path,
+    candidate_root: Path,
+    candidate_root_ref: str,
+    manifest: object,
 ) -> None:
     expected = {
         "schema": _CANDIDATE_WORKSPACE_SCHEMA,
@@ -243,7 +244,7 @@ def _validate_candidate_resume_manifest(
         "terminal_state": "failed",
         "end_step": StepEnum.HARDEN.value,
         "execution_scope": "full_flow",
-        "candidate_flow_sha256": _required_file_sha256(
+        "candidate_flow_sha256": required_file_sha256(
             candidate_root / "home" / "flow.json", "resume flow"
         ),
         "candidate_state_sha256": _workspace_state_sha256(candidate_root),
@@ -285,7 +286,7 @@ def _validate_candidate_resume_artifacts(candidate_root: Path, artifacts: object
             not isinstance(ref, str)
             or Path(ref).is_absolute()
             or not path_is_within(path.resolve(), candidate_root)
-            or artifact.get("sha256") != _required_file_sha256(path, "resume artifact")
+            or artifact.get("sha256") != required_file_sha256(path, "resume artifact")
         ):
             raise RuntimeApiError("command_failed", "candidate resume artifact binding is invalid")
 

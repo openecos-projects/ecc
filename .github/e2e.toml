@@ -12,4 +12,6 @@ smoke = [
   "Fstage-scpu",
   "picorv32a",
   "gcd_icg",
+  "mpw",
+  "mpc",
 ]

@@ -11,6 +11,7 @@ from chipcompiler.tools.ecc.clock_tree import (
     _select_typical_spef,
     capture_filler_clock_tree,
 )
+from chipcompiler.utility.threads import thread_budget
 
 
 def _sta_config(tmp_path: Path, *, typ_temperature: int = 25) -> tuple[Path, Path]:
@@ -53,7 +54,33 @@ def test_select_typ_liberty_does_not_take_the_first_corner(tmp_path):
 def test_select_typ_liberty_rejects_temperature_mismatch(tmp_path):
     config, _liberty = _sta_config(tmp_path, typ_temperature=0)
 
-    with pytest.raises(ClockTreeCaptureError, match="exactly one TYP Liberty at 25°C"):
+    with pytest.raises(ClockTreeCaptureError, match="TYP/TYPICAL Liberty at 25°C"):
+        _select_typ_liberty(config)
+
+
+@pytest.mark.parametrize("rc_corner", ["TYPICAL", "Cworst"])
+def test_select_typ_liberty_prefers_the_matching_rc_group(tmp_path, rc_corner):
+    config, fallback = _sta_config(tmp_path)
+    specific = tmp_path / "specific.lib"
+    specific.write_text("library(specific) {}\n")
+    payload = json.loads(config.read_text())
+    payload["liberty"].append(
+        {"corner": "TYP", "temperature": 25, "rc_corner": rc_corner, "path": [str(specific)]}
+    )
+    config.write_text(json.dumps(payload))
+
+    expected = specific if rc_corner == "TYPICAL" else fallback
+    assert _select_typ_liberty(config) == ([str(expected)], "TYP", 25.0)
+
+
+def test_select_typ_liberty_rejects_ambiguous_rc_groups(tmp_path):
+    config, _liberty = _sta_config(tmp_path)
+    payload = json.loads(config.read_text())
+    group = payload["liberty"][1] | {"rc_corner": "TYPICAL"}
+    payload["liberty"] += [group, group]
+    config.write_text(json.dumps(payload))
+
+    with pytest.raises(ClockTreeCaptureError, match="Ambiguous STA Liberty groups for TYP/TYPICAL"):
         _select_typ_liberty(config)
 
 
@@ -66,8 +93,19 @@ def test_select_typical_spef_requires_exact_corner_and_temperature(tmp_path):
     assert _select_typical_spef(tmp_path, 25.0) == expected
 
 
-def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(tmp_path):
-    sta_config, _liberty = _sta_config(tmp_path)
+@pytest.mark.parametrize("rc_specific", [False, True])
+def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
+    tmp_path, rc_specific
+):
+    sta_config, liberty = _sta_config(tmp_path)
+    if rc_specific:
+        liberty = tmp_path / "typical.lib"
+        liberty.write_text("library(typical) {}\n")
+        payload = json.loads(sta_config.read_text())
+        payload["liberty"].append(
+            {"corner": "TYP", "temperature": 25, "rc_corner": "TYPICAL", "path": [str(liberty)]}
+        )
+        sta_config.write_text(json.dumps(payload))
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     configs_dir = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
@@ -140,7 +178,8 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(tm
             self.calls.append(("init_rcx", config))
             payload = json.loads(Path(config).read_text(encoding="utf-8"))
             assert payload == rcx_payload | {
-                "output": str(tmp_path / "filler_ecc/data/clock_tree/rcx")
+                "thread_num": thread_budget(default=64),
+                "output": str(tmp_path / "filler_ecc/data/clock_tree/rcx"),
             }
             _write_spef(Path(payload["output"]) / "spef_writer" / "gcd_TYPICAL_25C.spef")
             return True
@@ -174,7 +213,11 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(tm
         "sta_clock_graph",
         "destroy_sta",
     ]
+    assert module.native.calls[0] == ("lib_init", {"lib_paths": [str(liberty)]})
     assert module.native.calls[3][1]["config_dict"]["-timing_corner"] == "TYP"
+    assert module.native.calls[3][1]["config_dict"]["-thread_number"] == str(
+        thread_budget(default=64)
+    )
     assert graph is not None
     assert graph["stage"] == "filler"
     assert graph["analysis_source"] == "ista_typical"
@@ -182,3 +225,78 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(tm
     assert graph["liberty_corner"] == "TYP"
     assert graph["temperature_c"] == 25.0
     assert "SPEF=gcd_TYPICAL_25C.spef" in graph["diagnostics"][-1]
+
+
+def test_capture_filler_clock_tree_honors_ecc_threads(tmp_path, monkeypatch):
+    sta_config, _liberty = _sta_config(tmp_path)
+    rcx_config = tmp_path / "rcx_ecc.json"
+    rcx_config.write_text(json.dumps({"thread_num": 64}), encoding="utf-8")
+    sdc = tmp_path / "gcd.sdc"
+    sdc.write_text("create_clock -period 10 clk\n", encoding="utf-8")
+    monkeypatch.setenv("ECC_THREADS", "5")
+    workspace = Workspace(
+        directory=tmp_path,
+        pdk=PDK(name="fixture", sdc=sdc),
+        parameters=Parameters(
+            path=tmp_path / "home" / "params.toml",
+            data={"geometry": {"clock_tree": True}},
+        ),
+        config={StepEnum.STA.value: sta_config, StepEnum.RCX.value: rcx_config},
+    )
+    step = SimpleNamespace(
+        name=StepEnum.FILLER.value,
+        directory=tmp_path / "filler_ecc",
+        data=SimpleNamespace(steps={}),
+    )
+
+    class FakeNative:
+        def __init__(self):
+            self.calls = []
+
+        def lib_init(self, **_kwargs):
+            return True
+
+        def sdc_init(self, _path):
+            return True
+
+        def spef_init(self, _path):
+            return True
+
+        def init_sta(self, **kwargs):
+            self.calls.append(kwargs)
+            return True
+
+        def run_sta(self):
+            return True
+
+        def sta_clock_graph(self):
+            return {"clocks": [], "diagnostics": []}
+
+        def destroy_sta(self):
+            return True
+
+    class FakeModule:
+        def __init__(self):
+            self.rcx_thread_num = None
+            self.native = FakeNative()
+
+        def get_ecc(self):
+            return self.native
+
+        def init_rcx(self, config):
+            payload = json.loads(Path(config).read_text(encoding="utf-8"))
+            self.rcx_thread_num = payload["thread_num"]
+            _write_spef(Path(payload["output"]) / "spef_writer" / "gcd_TYPICAL_25C.spef")
+            return True
+
+        def run_rcx(self):
+            return True
+
+        def destroy_rcx(self):
+            return True
+
+    module = FakeModule()
+    capture_filler_clock_tree(workspace, step, module)
+
+    assert module.rcx_thread_num == 5
+    assert module.native.calls[0]["config_dict"]["-thread_number"] == "5"

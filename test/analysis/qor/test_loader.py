@@ -7,116 +7,24 @@ from typing import Any
 import pytest
 
 from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
-from test.flow_fixture import step_fields
-
-
-def _write(path, payload):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(payload, f)
-
-
-def _metric(metric_id, value, project_role="final", **overrides):
-    record = {
-        "id": metric_id,
-        "display_name": metric_id,
-        "value": value,
-        "unit": "",
-        "category": "timing",
-        "direction": "lower_is_better",
-        "scope": "project",
-        "corner": None,
-        "project_role": project_role,
-        "step_role": "primary",
-        "rating": {"gate": False, "score": True, "trend": True},
-        "source": {"kind": "analysis", "path": "x"},
-    }
-    record.update(overrides)
-    return record
-
-
-def _payload(metrics):
-    return {
-        "schema_version": 3,
-        "kind": "qor_metrics",
-        "integrity": {"status": "pass", "invalid_metric_source_ids": [], "invalid_detail_ids": []},
-        "metrics": metrics,
-    }
-
-
-def _write_step_payload(root, directory, metrics):
-    _write(
-        os.path.join(root, directory, "analysis", "qor_metrics.json"),
-        _payload(metrics),
-    )
-
-
-_STEP_TOOLS = {"synthesis": "yosys", "placement": "dreamplace"}
-
-
-_STEP_DIRECTORIES = {
-    "synthesis": "synthesis_yosys",
-    "post_floorplan": "post_floorplan_ecc",
-    "placement": "placement_dreamplace",
-    "cts": "cts_ecc",
-    "routing": "routing_ecc",
-    "drc": "drc_ecc",
-    "lvs": "lvs_ecc",
-    "rcx": "rcx_ecc",
-    "sta": "sta_ecc",
-    "power_analysis": "power_analysis_ecc",
-    "harden": "harden_ecc",
-}
-
-
-def _make_workspace(tmp_path, steps):
-    root = str(tmp_path / "ws")
-    _write(
-        os.path.join(root, "home", "flow.json"),
-        {
-            "schema_version": 3,
-            "steps": [
-                {
-                    "name": name,
-                    "tool": _STEP_TOOLS.get(name, "ecc"),
-                    "state": state,
-                    **step_fields(name, _STEP_TOOLS.get(name, "ecc")),
-                }
-                for name, state in steps.items()
-            ],
-        },
-    )
-    from chipcompiler.data.workspace.config import save_workspace_config
-
-    assert save_workspace_config(root, {"design": "gcd", "frequency_max": 50.0})
-    # Every successful step emits a minimal valid payload unless a test
-    # overwrites it; the loader treats a missing payload as a parse failure.
-    for step_value, state in steps.items():
-        if state == SUCCESS:
-            _write_step_payload(root, _STEP_DIRECTORIES[step_value], [_metric("probe_metric", 1.0)])
-
-    class _Flow:
-        data = {}
-
-    return SimpleNamespace(
-        directory=root, name="gcd", design=SimpleNamespace(name="gcd"), flow=_Flow()
-    )
-
-
-SUCCESS = "Success"
-
-_FULL_FLOW = {
-    "synthesis": SUCCESS,
-    "post_floorplan": SUCCESS,
-    "placement": SUCCESS,
-    "cts": SUCCESS,
-    "routing": SUCCESS,
-    "drc": SUCCESS,
-    "lvs": SUCCESS,
-    "rcx": SUCCESS,
-    "sta": SUCCESS,
-    "harden": SUCCESS,
-}
+from test.analysis.qor.helpers import (
+    FULL_FLOW as _FULL_FLOW,
+)
+from test.analysis.qor.helpers import (
+    SUCCESS,
+)
+from test.analysis.qor.helpers import (
+    loader_metric as _metric,
+)
+from test.analysis.qor.helpers import (
+    make_loader_workspace as _make_workspace,
+)
+from test.analysis.qor.helpers import (
+    write_json as _write,
+)
+from test.analysis.qor.helpers import (
+    write_step_payload as _write_step_payload,
+)
 
 
 class TestMetricSelection:
@@ -150,6 +58,96 @@ class TestMetricSelection:
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("place_hpwl") == 111.0
         assert inputs.metrics["place_hpwl"].step == "routing"
+
+    def test_conflicting_duplicate_record_is_unknown_and_warned(self, tmp_path):
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "drc_ecc",
+            [_metric("drc_count", 0.0), _metric("drc_count", 999.0)],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("drc_count") is None
+        assert any("drc_count" in w and "conflicting" in w for w in inputs.config_warnings)
+
+    def test_identical_duplicate_record_is_harmless(self, tmp_path):
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "drc_ecc",
+            [_metric("drc_count", 0.0), _metric("drc_count", 0.0)],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("drc_count") == 0.0
+        assert inputs.config_warnings == []
+
+    def test_better_role_record_overrides_conflicting_duplicates(self, tmp_path):
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "placement_dreamplace",
+            [
+                _metric("place_hpwl", 1.0, project_role="trend"),
+                _metric("place_hpwl", 2.0, project_role="trend"),
+            ],
+        )
+        _write_step_payload(
+            workspace.directory,
+            "routing_ecc",
+            [_metric("place_hpwl", 200.0, project_role="final")],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("place_hpwl") == 200.0
+        assert inputs.config_warnings == []
+
+    def test_same_step_cross_role_conflict_is_unknown(self, tmp_path):
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "drc_ecc",
+            [
+                _metric("drc_count", 0.0, project_role="gate"),
+                _metric("drc_count", 2.0, project_role="trend"),
+            ],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("drc_count") is None
+        assert any("conflicting" in w for w in inputs.config_warnings)
+
+    @pytest.mark.parametrize("pair", [(0, False), (False, 0)])
+    def test_bool_vs_int_duplicate_is_conflicted_in_both_readers(self, tmp_path, pair):
+        from chipcompiler.tools.ecc.qor_metrics import QorMetrics
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "drc_ecc",
+            [_metric("drc_count", pair[0]), _metric("drc_count", pair[1])],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("drc_count") is None
+        assert any("conflicting" in w for w in inputs.config_warnings)
+
+        qor_path = Path(workspace.directory) / "drc_ecc" / "analysis" / "qor_metrics.json"
+        value, error = QorMetrics(qor_path).number("drc_count")
+        assert value is None
+        assert error == "qor_metrics.json contains conflicting duplicate metric id drc_count"
+
+    def test_int_and_equal_float_duplicate_accepted_in_both_readers(self, tmp_path):
+        from chipcompiler.tools.ecc.qor_metrics import QorMetrics
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write_step_payload(
+            workspace.directory,
+            "drc_ecc",
+            [_metric("drc_count", 0), _metric("drc_count", 0.0)],
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.value("drc_count") == 0.0
+        assert inputs.config_warnings == []
+
+        qor_path = Path(workspace.directory) / "drc_ecc" / "analysis" / "qor_metrics.json"
+        assert QorMetrics(qor_path).number("drc_count") == (0.0, None)
 
     def test_stale_payload_of_unstarted_step_is_ignored(self, tmp_path):
         steps = dict(_FULL_FLOW)
@@ -211,6 +209,28 @@ class TestParameterResolution:
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.power_budget_uw is None
         assert inputs.config_warnings
+
+    def test_infinite_budget_warns_and_undeclares(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=50.0, qor_power_budget_w=float("inf"))
+        save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.power_budget_uw is None
+        assert inputs.config_warnings
+
+    def test_nonfinite_frequency_max_warns(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=float("inf"))
+        save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.tclk_ns is None
+        assert any("frequency_max" in w for w in inputs.config_warnings)
 
 
 class TestCornerLoading:
@@ -408,6 +428,30 @@ class TestCornerLoading:
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert len(inputs.corners) == 1
         assert inputs.sta_setup_only is True
+
+    def test_corner_with_float_violation_count_is_not_loaded(self, tmp_path):
+        # An unparseable corner must be absent (never silently coerced) so the
+        # gates see fewer loaded corners than expected and report UNKNOWN.
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        _write(
+            os.path.join(
+                workspace.directory,
+                "sta_ecc",
+                "feature",
+                "MAX_125_t125",
+                "Cworst",
+                "qor_summary.json",
+            ),
+            {
+                "path_groups": [],
+                "summary": {
+                    "setup": {"wns": -0.5, "tns": 0.0, "nvp": 3.5, "frequency_mhz": 296.0},
+                    "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
+                },
+            },
+        )
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.corners == []
 
 
 class TestDesignResolution:
