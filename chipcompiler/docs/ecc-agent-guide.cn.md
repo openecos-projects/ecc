@@ -42,7 +42,7 @@ ecc run --workspace NAME --only STEP --force --json
 | `missing_tool` | 步骤所需工具没有安装 | 运行 `ecc doctor --json`，把缺什么告诉用户。不要重试。 |
 | `gate_blocked` | 前面某一步的检查单拦住了这一步 | 运行 `ecc report checklist --workspace NAME`，按前一步被阻塞的检查项修正。 |
 | `cancelled`、`interrupted` | 停下来的是运行，不是设计有问题 | `resume_cmd` 会原样重跑该步骤。 |
-| `tool_error`、`tool_crash`、`outputs_missing` | 工具失败，原因未被识别 | 读证据（第 4 节）。`worker.killed` 表示内存不足：腾出内存，或调小 `[flow] max_parallel_steps`。否则把原因、证据以及你打算改的参数告诉用户。 |
+| `tool_error`、`tool_crash`、`outputs_missing` | 工具失败，原因未被识别 | 读证据（第 4 节）。`resource.out_of_memory` 表示内存不足：腾出内存，或调小 `[flow] max_parallel_steps`。否则把原因、证据以及你打算改的参数告诉用户。 |
 | `engine_error` | ECC 自身无法运行或记录该步骤 | 连同原因一起报告；这不是设计问题。 |
 
 能省下运行次数的规则：

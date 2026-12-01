@@ -10,12 +10,14 @@ observed kind and has no code. The codes:
 * ``synthesis.rtl_error``: the RTL does not parse or elaborate (Yosys reports
   ``<file>:<line>: ERROR: ...``);
 * ``timing.port_not_found``: the timing constraints name a port the design
-  does not have, such as a misspelled clock;
+  does not have, such as a misspelled clock (the synthesis clock check, or
+  the STA warning before a timing tool fails);
 * ``step.input_missing``: no earlier step produces an input of the step and
   the project does not declare it;
 * ``tool.not_found``: the step's tool is not installed or not found;
-* ``worker.killed``: the step was killed with SIGKILL, most often by the
-  system's out-of-memory killer.
+* ``resource.out_of_memory``: the step ran out of memory: its tool reported
+  it (``std::bad_alloc``, ``MemoryError``, ...) or the step was killed with
+  SIGKILL, most often by the system's out-of-memory killer.
 
 The rules read only the step log and ECC's failure message, so they apply to
 whichever step the failure happened in.
@@ -108,19 +110,23 @@ def _rtl_error(evidence: _Evidence) -> Cause | None:
     )
 
 
-_PORT_NOT_FOUND = re.compile(r"^\[(?:WARNING|ERROR) STA-\d+\] port '([^']+)' not found")
+_PORT_NOT_FOUND = re.compile(
+    # OpenSTA reading the constraints, or the synthesis check of the clock targets.
+    r"^\[(?:WARNING|ERROR) STA-\d+\] port '([^']+)' not found"
+    r"|clock target '([^']+)' of the timing constraints is not a port"
+)
 
 
 def _port_not_found(evidence: _Evidence) -> Cause | None:
-    match = next(filter(None, map(_PORT_NOT_FOUND.match, evidence.warnings())), None)
-    if match is None:
-        match = next(filter(None, map(_PORT_NOT_FOUND.match, evidence.errors())), None)
+    lines = [*evidence.errors(), *evidence.warnings()]
+    match = next(filter(None, map(_PORT_NOT_FOUND.search, lines)), None)
     if match is None:
         return None
     return Cause(
         "timing.port_not_found",
         FailureKind.INPUT_ERROR,
-        f"The timing constraints name port `{match.group(1)}`, which the design does not "
+        f"The timing constraints name port `{match.group(1) or match.group(2)}`, which the "
+        "design does not "
         "have. Check the ports that create_clock and the other commands of the timing "
         "file (design.sdc) name; without a timing file, design.clock_port names the clock; "
         f"{_APPLY_FIX}.",
@@ -154,14 +160,26 @@ def _tool_not_found(evidence: _Evidence) -> Cause | None:
     )
 
 
-def _worker_killed(evidence: _Evidence) -> Cause | None:
-    if not evidence.message.endswith("worker exited with code -9."):
+_OUT_OF_MEMORY = re.compile(
+    r"std::bad_alloc|\bMemoryError\b|Cannot allocate memory|out of memory", re.IGNORECASE
+)
+
+
+def _out_of_memory(evidence: _Evidence) -> Cause | None:
+    killed = evidence.message.endswith("worker exited with code -9.")
+    reported = any(map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors()]))
+    if not killed and not reported:
         return None
+    how = (
+        "was killed (SIGKILL), most often by the system's out-of-memory killer"
+        if killed
+        else "ran out of memory"
+    )
     return Cause(
-        "worker.killed",
+        "resource.out_of_memory",
         FailureKind.TOOL_CRASH,
-        "The step was killed (SIGKILL), most often by the system's out-of-memory killer. "
-        "Free memory, or run fewer steps at once ([flow] max_parallel_steps in ecc.toml).",
+        f"The step {how}. Free memory, or run fewer steps at once "
+        "([flow] max_parallel_steps in ecc.toml).",
     )
 
 
@@ -172,5 +190,5 @@ _RULES: tuple[Callable[[_Evidence], Cause | None], ...] = (
     _port_not_found,
     _input_missing,
     _tool_not_found,
-    _worker_killed,
+    _out_of_memory,
 )

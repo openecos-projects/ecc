@@ -95,11 +95,40 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             ["[INFO   ] iteration 900"],
             "placement(dreamplace) worker exited with code -9.",
             Cause(
-                "worker.killed",
+                "resource.out_of_memory",
                 FailureKind.TOOL_CRASH,
                 "The step was killed (SIGKILL), most often by the system's out-of-memory "
                 "killer. Free memory, or run fewer steps at once ([flow] max_parallel_steps "
                 "in ecc.toml).",
+            ),
+        ),
+        (
+            [
+                "building the routing graph",
+                "terminate called after throwing an instance of 'std::bad_alloc'",
+            ],
+            "routing(ecc) worker exited with code -6.",
+            Cause(
+                "resource.out_of_memory",
+                FailureKind.TOOL_CRASH,
+                "The step ran out of memory. Free memory, or run fewer steps at once "
+                "([flow] max_parallel_steps in ecc.toml).",
+            ),
+        ),
+        (
+            # The synthesis check of the clock targets (a real log of a misspelled clock).
+            [
+                "ERROR: clock target 'clock_x' of the timing constraints is not a port of top "
+                "module 'gcd'; closest ports: clk"
+            ],
+            "synthesis(yosys) worker reported failure: step synthesis reported failure",
+            Cause(
+                "timing.port_not_found",
+                FailureKind.INPUT_ERROR,
+                "The timing constraints name port `clock_x`, which the design does not have. "
+                "Check the ports that create_clock and the other commands of the timing file "
+                "(design.sdc) name; without a timing file, design.clock_port names the clock; "
+                f"{APPLY_FIX}.",
             ),
         ),
     ],
