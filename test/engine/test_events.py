@@ -207,7 +207,21 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
         analysis=SimpleNamespace(qor_metrics=directory / "analysis" / "qor_metrics.json"),
         log=SimpleNamespace(file=log),
     )
-    ledger = [{"name": "placement", "tool": "dreamplace", "state": "Success", "runtime": "0:1:1"}]
+    notice = {
+        "code": "place.target_density_ignored",
+        "message": "place.target_density 0.4 is below the design utilization 0.511, so "
+        "DreamPlace placed at 0.511 instead; set place.target_density to at least 0.511 "
+        "to choose the density.",
+    }
+    ledger = [
+        {
+            "name": "placement",
+            "tool": "dreamplace",
+            "state": "Success",
+            "runtime": "0:1:1",
+            "notices": [notice],
+        }
+    ]
     workspace = SimpleNamespace(
         directory=str(tmp_path), flow=SimpleNamespace(data={"steps": ledger})
     )

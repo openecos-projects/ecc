@@ -357,6 +357,7 @@ def _execute_workspace_run(
                 )
             return run_failed("flow_failed", str(exc))
     from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
+    from chipcompiler.cli.inspection.notices import run_notice_records
 
     json_output = bool(getattr(command_input.output, "json", False))
     record = {
@@ -372,8 +373,9 @@ def _execute_workspace_run(
 
         record["preflight"] = preflight
         record["output_paths"] = output_paths(engine_flow, list(result.executed))
+    notices = run_notice_records(engine_flow, (*result.executed, result.failed))
     if result.ok:
-        return CommandResult.ok([record] + warnings)
+        return CommandResult.ok([record] + warnings + notices)
     record["failed_step"] = result.failed
     record.update(
         run_failure_fields(
@@ -384,4 +386,4 @@ def _execute_workspace_run(
             json_output=json_output,
         )
     )
-    return CommandResult.err([record] + warnings)
+    return CommandResult.err([record] + warnings + notices)

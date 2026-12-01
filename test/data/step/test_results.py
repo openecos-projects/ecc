@@ -7,6 +7,7 @@ from chipcompiler.data import StateEnum, Workspace
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.flow.ledger import save_ledger, set_flow_state
 from chipcompiler.data.step.failure import StepFailure
+from chipcompiler.data.step.notices import StepNotice
 from chipcompiler.data.step.results import STATE_FILE
 from chipcompiler.data.workspace import Flow
 from chipcompiler.engine.flow.completion import reset_unfinished_terminal_state
@@ -94,6 +95,21 @@ def test_a_failure_record_lasts_until_the_step_runs_again(tmp_path):
     assert set_flow_state(flow.workspace.flow, "routing", "ecc", StateEnum.Ongoing)
     assert "failure" not in _state_file(tmp_path, "01_routing_ecc")
     assert "failure" not in flow.workspace.flow.steps()[0]
+
+
+def test_notices_last_until_the_step_runs_again(tmp_path):
+    flow = _flow(tmp_path, ("placement", "Ongoing"))
+    notices: list[StepNotice] = [{"code": "place.target_density_ignored", "message": "ignored"}]
+
+    assert set_flow_state(
+        flow.workspace.flow, "placement", "ecc", StateEnum.Success, notices=notices
+    )
+    assert _state_file(tmp_path, "01_placement_ecc")["notices"] == notices
+
+    reset_unfinished_terminal_state(flow, SimpleNamespace(name="placement", tool="ecc"), "x")
+    flow.workspace.flow.steps()[0]["state"] = "Unstart"
+    assert set_flow_state(flow.workspace.flow, "placement", "ecc", StateEnum.Ongoing)
+    assert "notices" not in _state_file(tmp_path, "01_placement_ecc")
 
 
 def test_a_ledger_edited_by_another_writer_keeps_its_results(tmp_path):

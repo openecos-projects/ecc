@@ -41,6 +41,7 @@ from chipcompiler.data.step import (
     recorded_step_directory,
 )
 from chipcompiler.data.step.failure import FailureKind, StepFailure, step_failure
+from chipcompiler.data.step.notices import StepNotice, log_notices
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.flow.completion import (
@@ -261,6 +262,7 @@ class EngineFlow:
         *,
         clear_runtime_operation: bool = False,
         failure: StepFailure | None = None,
+        notices: list[StepNotice] | None = None,
     ) -> bool:
         from chipcompiler.data.flow.ledger import set_flow_state
 
@@ -273,6 +275,7 @@ class EngineFlow:
             peak_memory,
             clear_runtime_operation=clear_runtime_operation,
             failure=failure,
+            notices=notices,
             persist=self.save,
         )
 
@@ -936,6 +939,8 @@ class EngineFlow:
             runtime = f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}"
             resources = None
 
+        # What the tool decided on its own, read before taking the ledger lock.
+        notices = log_notices(workspace_step.log.file)
         state = StateEnum.Imcomplete
         terminal_persisted = False
         checklist_current = False
@@ -978,6 +983,7 @@ class EngineFlow:
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
                         failure=self._step_failure(workspace_step, error_kind, step_error),
+                        notices=notices,
                     ):
                         raise RuntimeError(f"failed to persist terminal state for {step_tag}")
                     terminal_persisted = True
@@ -1016,6 +1022,7 @@ class EngineFlow:
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
                         failure=self._step_failure(workspace_step, error_kind, step_error),
+                        notices=notices,
                     ):
                         raise RuntimeError(
                             f"failed to persist terminal state for {step_tag}"

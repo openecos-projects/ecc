@@ -14,6 +14,7 @@ from pathlib import Path
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandResult, OutputMode
 from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
+from chipcompiler.cli.inspection.notices import run_notice_records
 
 
 def _declared_selection(flow_config) -> dict:
@@ -503,6 +504,7 @@ def _execute_existing_run(
                 engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
                 flow_ok = True
                 failed_step = None
+                ran_steps: tuple[str, ...] = ()
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
                 )
@@ -601,6 +603,7 @@ def _execute_existing_run(
                             )
                     flow_ok = run_result.ok
                     failed_step = run_result.failed
+                    ran_steps = run_result.executed
                     if outcome is not None:
                         outcome.record_execution(
                             succeeded=flow_ok, failed_step_error=run_result.failed_step_error
@@ -650,7 +653,8 @@ def _execute_existing_run(
             record["no_op"] = True
         if result.appended:
             record["appended_steps"] = list(result.appended)
-        records = warnings + [record]
+        notices = run_notice_records(engine_flow, (*ran_steps, failed_step))
+        records = warnings + [record] + notices
         if not flow_ok:
             return CommandResult.err(records)
         return CommandResult.ok(records)

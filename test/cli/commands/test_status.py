@@ -151,6 +151,31 @@ class TestStatus:
         assert {key: json_step.get(key) for key in why} == why
         assert json_step["failure"] == failure
 
+    def test_status_lists_the_notices_of_a_step(
+        self, tmp_path, capsys, create_cli_project, create_flow_json, plain_records
+    ):
+        notice = {"code": "place.target_density_ignored", "message": "placed at 0.511"}
+        project_dir = create_cli_project()
+        create_flow_json(
+            os.path.join(project_dir, "default"),
+            [{"name": "placement", "tool": "dreamplace", "state": "Success", "notices": [notice]}],
+        )
+
+        assert cli_main.run(["status", "--plain", "--project", project_dir]) == 0
+        (step,) = [r for r in plain_records(capsys.readouterr().out) if "step" in r]
+        assert cli_main.run(["status", "--json", "--project", project_dir]) == 0
+        (json_step,) = json.loads(capsys.readouterr().out)[1:]
+        assert cli_main.run(["status", "--project", project_dir]) == 0
+        text = capsys.readouterr().out
+
+        assert step["notices"] == '["place.target_density_ignored"]'
+        assert "notice_details" not in step
+        assert (json_step["notices"], json_step["notice_details"]) == (
+            ["place.target_density_ignored"],
+            [notice],
+        )
+        assert "notice: place.target_density_ignored" in text
+
     def test_status_normalizes_step_names(
         self, tmp_path, capsys, create_cli_project, create_flow_json
     ):

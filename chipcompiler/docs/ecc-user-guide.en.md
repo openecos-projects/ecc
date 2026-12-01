@@ -730,6 +730,14 @@ A design input fixed in the project (`ecc project set …`, an edited RTL or tim
 
 What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc run --workspace NAME --resume` runs the step again as it was, and that is the `next_actions` of `ecc diagnose run`. After `missing_tool`, `next_actions` is `ecc doctor`. For any other kind, rerunning unchanged fails again: read the reason and hint (and `ecc log STEP`, the only `next_actions` then), fix the cause, then run the `resume_cmd` that the failed run printed (after `ecc workspace refresh` for a design input).
 
+**Settings a tool ignored.** A step can succeed while its tool overrides a setting on its own; ECC recognizes such decisions in the step log and keeps them in the step's ledger record (`notices`, each `{"code", "message"}`). `ecc run` reports the notices of the steps it ran as warning records, `kind=warning warning=<code> step=<step> reason=<message>` (TEXT: `warning: <step>: <message>`); `ecc status` gives each step's notice codes as `notices` (`--json` adds `notice_details`). The one recognized so far:
+
+```console
+$ ecc run --from synthesis --to placement --set placement:place.target_density=0.4 --plain
+...
+kind=warning warning=place.target_density_ignored step=placement reason="place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; set place.target_density to at least 0.511 to choose the density."
+```
+
 **Run event log.** A run registered with a run id (every `ecc run` of a project with a `project.json`; `--run-id` names it, otherwise ECC picks one) appends its events to `log/<run_id>.events.jsonl` in the workspace as they happen, one JSON object per line. The run record names the file in `run_id` and `events`. Each event has `schema_version`, `seq`, `time`, `run_id`, `event`, `level` (`info` / `warning` / `error`) and `message` (one line to show a person), plus `step`/`tool` on step events and `data` when there is any:
 
 | `event` | `data` |

@@ -33,8 +33,8 @@ reads. The events:
   defaults: ``data.parameters``, each ``{"param", "value", "default",
   "source"}``;
 * ``step.notice``: a decision the step's tool made on its own, such as
-  ignoring a setting (``chipcompiler.data.step.notices``): ``data.code``;
-  ``level`` is ``warning``;
+  ignoring a setting, as the step's ledger record keeps it
+  (``chipcompiler.data.step.notices``): ``data.code``; ``level`` is ``warning``;
 * ``run.finished``: ``data.status`` (``succeeded``, ``failed``,
   ``cancelled`` or ``interrupted``), ``executed_steps``, ``failed_steps`` and
   ``error`` when the run stopped on an exception.
@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
-from chipcompiler.engine.step.outcome import changed_parameters, step_metrics, tool_notices
+from chipcompiler.engine.step.outcome import changed_parameters, step_metrics
 from chipcompiler.utility.tool_log import progress_fields, strip_ansi
 
 logger = logging.getLogger(__name__)
@@ -220,13 +220,14 @@ class RunEventLog:
                 step=step,
                 data={"parameters": parameters},
             )
-        for notice in tool_notices(getattr(getattr(step, "log", None), "file", None)):
+        notices = self._ledger_step(step).get("notices")
+        for notice in notices if isinstance(notices, list) else []:
             self._emit(
                 "step.notice",
-                f"{_tag(step)}: {notice.message}",
+                f"{_tag(step)}: {notice.get('message')}",
                 level="warning",
                 step=step,
-                data={"code": notice.code},
+                data={"code": notice.get("code")},
             )
 
     def _report_progress(self) -> None:
