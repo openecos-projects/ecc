@@ -10,8 +10,8 @@ from chipcompiler.engine.snapshot.store import (
 )
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
-    _load_committed_workspace,
     command_retry_matches,
+    read_committed_workspace,
     request_revision,
     workspace_command_fingerprint,
     write_workspace_command,
@@ -119,8 +119,8 @@ def _reset_workspace_flow(
         request_revision(expected_workspace_revision, pinned=revision_pinned),
     )
     if command_id and command_retry_matches(target, command_id, fingerprint):
-        return _load_committed_workspace(target)
-    workspace = _load_committed_workspace(target)
+        return read_committed_workspace(target)
+    workspace = read_committed_workspace(target)
     snapshot = read_engineering_snapshot(workspace)
     if snapshot["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -147,7 +147,7 @@ def _reset_workspace_flow(
         updated["workspaceId"],
         updated["workspaceRevision"],
     )
-    return _load_committed_workspace(target)
+    return read_committed_workspace(target)
 
 
 def _reset_step_subflow(workspace_step: Any) -> None:

@@ -33,6 +33,14 @@ def path_texts(paths: list) -> list[str]:
     return [path_text(path) for path in paths if path is not None]
 
 
+def resolve_within(root: Path, path: Path, *, message: str = "Path escapes its root") -> Path:
+    """Resolve an existing path and require it to be inside the existing root."""
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(root.resolve(strict=True)):
+        raise ValueError(message)
+    return resolved
+
+
 def path_is_within(path: Path, directory: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(Path(directory).resolve())

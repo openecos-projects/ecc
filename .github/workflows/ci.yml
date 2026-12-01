@@ -248,7 +248,10 @@ jobs:
 
       - name: Prune test fixture symlinks before log upload
         if: failure()
-        run: find pytest-tmp -type l -delete
+        run: |
+          if [ -d pytest-tmp ]; then
+            find pytest-tmp -type l -delete
+          fi
 
       - name: Upload integration flow logs on failure
         if: failure()
@@ -294,9 +297,13 @@ jobs:
           from chipcompiler.tools.ecc.module import ECCToolsModule
           from dreamplace.Params import Params  # noqa: F401
           from dreamplace.Placer import PlacementEngine  # noqa: F401
+          from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 
           assert ECCToolsModule().get_ecc() is not None
-          print("ecc-tools wrapper and ecc-dreamplace imports passed")
+          routing = XplaceGPUGR(Params(), None)
+          routing._import_xplace_modules(resolved_backend="cpu_pr_maze")
+          routing._resolve_flute_lut_paths()
+          print("ecc-tools, DreamPlace and Xplace native runtime imports passed")
           PY
 
       - name: Build PyInstaller bundle
@@ -410,6 +417,7 @@ jobs:
       SIZER_SHA256: ${{ needs.list-versions.outputs.sizer_sha256 }}
     outputs:
       run-id: ${{ steps.download.outputs.run-id }}
+      sha256: ${{ steps.download.outputs.sha256 }}
     steps:
       - name: Download ecc-sizer CI artifact
         id: download
@@ -453,6 +461,8 @@ jobs:
             exit 1
           fi
           tar -czf ecc-sizer.tar.gz -C "$sizer_root" .
+          archive_sha256="$(sha256sum ecc-sizer.tar.gz)"
+          echo "sha256=${archive_sha256%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Sizer
         uses: actions/upload-artifact@v7
@@ -561,7 +571,7 @@ jobs:
       - name: Setup Sizer
         shell: bash
         run: |
-          printf '%s  %s\n' '${{ needs.list-versions.outputs.sizer_sha256 }}' \
+          printf '%s  %s\n' '${{ needs.sizer.outputs.sha256 }}' \
             "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ecc-sizer"
           tar -xzf "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" -C "$RUNNER_TEMP/ecc-sizer"
@@ -792,6 +802,8 @@ jobs:
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
+        with:
+          build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
         run: uv run --no-sync ruff format --check chipcompiler test agent

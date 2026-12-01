@@ -1,5 +1,6 @@
 """Optional snapshots leave physical results intact, including in worker-built steps."""
 
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -8,6 +9,7 @@ import pytest
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
+from chipcompiler.replay.capture import capture_step
 from chipcompiler.tools import eda
 from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
@@ -27,7 +29,7 @@ def native_snapshot():
 
     def save_geometry(output_dir, **_kwargs):
         directory = Path(output_dir)
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
         (directory / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
         return True
 
@@ -104,3 +106,37 @@ def test_disabled_layout_image_does_not_load_renderer(tmp_path, monkeypatch):
     monkeypatch.setattr(eda, "load_tool", load_tool)
     assert eda.save_layout_image(workspace, step)
     load_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("record", [False, True])
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_routing_replay_is_independent_of_automatic_snapshot(
+    tmp_path, native_snapshot, record, snapshot
+):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(
+            data={"geometry": {"snapshot": snapshot}, "replay": {"enabled": record}}
+        ),
+    )
+    step = build_step(workspace, StepEnum.ROUTING.value, None, None)
+    build_step_space(step)
+    native_snapshot.ecc = Mock()
+    native_snapshot.ecc.replay_geometry.return_value = json.dumps(
+        {"inst:u": {"kind": "instance", "bbox": [0, 0, 1, 1]}}
+    )
+    with capture_step(workspace, step) as outcome:
+        outcome["ok"] = runner.save_data(workspace, step, native_snapshot)
+    assert outcome["ok"]
+    assert native_snapshot.geometry_snapshot_save.called is snapshot
+    assert native_snapshot.ecc.replay_geometry.called is record
+    assert step.output.dir is not None
+    root = step.output.dir / "geometry/replay"
+    assert root.exists() is record
+    if record:
+        pointer = json.loads((root / "manifest.json").read_text())
+        assert pointer["status"] == "complete"
+        manifest = json.loads((root / pointer["manifest"]).read_text())
+        assert manifest["frames"]
+        assert ("shared_geometry" in manifest) is snapshot

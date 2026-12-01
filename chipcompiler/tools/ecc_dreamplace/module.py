@@ -206,7 +206,10 @@ class DreamplaceModule:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
 
         formatter = logging.Formatter("[%(levelname)-7s] %(message)s")
-        file_handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
+        from chipcompiler.replay.log import rewriting_log
+
+        with rewriting_log(log_file):
+            file_handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
         file_handler.setFormatter(formatter)
         stdout_handler = logging.StreamHandler(sys.stdout)
         stdout_handler.setFormatter(formatter)
@@ -233,6 +236,22 @@ class DreamplaceModule:
 
         with self._configure_root_logging(mode=mode):
             params = self._build_params(Params, mode=mode)
+
+            capture = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+            if capture:
+                try:
+                    from dreamplace.replay_capture import initialize
+
+                    initialize(params)
+                except Exception as error:
+                    replay_logger = logging.getLogger(__name__)
+                    replay_logger.warning("Cannot initialize DreamPlace Replay: %s", error)
+                    from chipcompiler.replay.storage import atomic_json
+
+                    try:
+                        atomic_json(Path(capture) / "error.json", {"error": str(error)})
+                    except OSError:
+                        replay_logger.warning("Cannot write Replay failure marker", exc_info=True)
 
             engine = PlacementEngine(params)
             place_io_engine = getattr(params, "place_io_engine", "ieda")

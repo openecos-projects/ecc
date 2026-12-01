@@ -50,6 +50,9 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     Returns:
         True if synthesis succeeded, False otherwise
     """
+    from chipcompiler.replay.events import suspend_capture
+    from chipcompiler.replay.log import open_step_log
+
     sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
     log_path = step.log.file or ""
 
@@ -58,7 +61,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
         error_msg = "Error: yosys is not available (bundled runtime or PATH)."
         try:
-            with open(log_path, "w") as log_file:
+            with open_step_log(log_path) as log_file:
                 log_file.write(error_msg + "\n")
         except Exception:
             pass
@@ -82,7 +85,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
 
         cmd = yosys_cmd + ["yosys_synthesis.tcl"]
 
-        with open(log_path, "w") as log_file:
+        with open_step_log(log_path) as log_file:
             version_ok, _yosys_version, version_error = check_yosys_version(
                 yosys_cmd=yosys_cmd,
                 yosys_env=yosys_env,
@@ -103,6 +106,13 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
                 return False
 
+            from chipcompiler.replay.capture import anchor_native_capture
+
+            offset = anchor_native_capture()
+            if offset is None:
+                yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
+            else:
+                yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
             result = subprocess.run(
                 cmd,
                 cwd=cwd_dir,
@@ -124,11 +134,8 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
 
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
 
-            _run_ecc_synthesis_sta(
-                workspace=workspace,
-                step=step,
-                ecc_module=ecc_module,
-            )
+            with suspend_capture():
+                _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
 
             build_step_metrics(workspace=workspace, step=step)
 

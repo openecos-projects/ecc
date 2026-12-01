@@ -23,7 +23,7 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.utility.log import redirect_stdio_to_file
-from chipcompiler.utility.path import MissingPathError, PathArg, require_path
+from chipcompiler.utility.path import MissingPathError, require_path
 from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
 
@@ -55,15 +55,29 @@ def _memory_headroom_mb():
     return max(0, status.available_mb - max(1024, status.total_mb * 0.1))
 
 
+def run_timing_corner(module, context, **job):
+    from chipcompiler.replay.capture import anchor_native_capture
+    from chipcompiler.replay.events import analysis_event
+
+    analysis_event("corner_started", "run sta", context)
+    anchor_native_capture()
+    module.run_timing(**job)
+    analysis_event("corner_completed", "run sta", context)
+
+
 def _run_corner(db_config, snapshot, job, log_path):
+    from chipcompiler.replay.capture import anchor_native_capture
+
     _arm_parent_death_signal()
     redirect_stdio_to_file(str(log_path))
+    anchor_native_capture()
     module = ECCToolsModule()
     try:
         module.init_config(db_config, job["work_dir"], job["feature_dir"])
         if not module.load_data(snapshot):
             raise RuntimeError("STA worker failed to load candidate database snapshot")
-        module.run_timing(**job)
+        context = job.pop("replay_context")
+        run_timing_corner(module, context, **job)
     finally:
         module.close()
 
@@ -154,7 +168,7 @@ def _run_processes(jobs, workers, check_cancelled):
             process.close()
 
 
-class _ParallelTiming(ECCToolsModule):
+class _ParallelTiming:
     def __init__(self, module, workspace, step, workers, count, root):
         self.module = module
         self.workspace = workspace
@@ -164,41 +178,9 @@ class _ParallelTiming(ECCToolsModule):
         self.root = root
         self.jobs = []
 
-    def __getattr__(self, name):
-        return getattr(self.module, name)
-
-    def run_timing(
-        self,
-        config: PathArg = "",
-        work_dir: PathArg = "",
-        report_dir: PathArg = "",
-        feature_dir: PathArg = "",
-        lib_paths: list[Path] | list[str] | None = None,
-        sdc_path: PathArg = "",
-        spef_path: PathArg = "",
-        output_modes: tuple[str, ...] = ("report", "structured"),
-        max_paths_per_analysis: int = 20,
-        max_paths: int = 1000,
-        corner: str = "",
-        min_lib_paths: list[str] | None = None,
-    ) -> None:
-        # The last call is the barrier: generic run_sta cannot mark success early.
-        self.jobs.append(
-            {
-                "config": config,
-                "work_dir": work_dir,
-                "report_dir": report_dir,
-                "feature_dir": feature_dir,
-                "lib_paths": lib_paths if lib_paths is not None else [],
-                "min_lib_paths": min_lib_paths if min_lib_paths is not None else [],
-                "sdc_path": sdc_path,
-                "spef_path": spef_path,
-                "output_modes": output_modes,
-                "max_paths_per_analysis": max_paths_per_analysis,
-                "max_paths": max_paths,
-                "corner": corner,
-            }
-        )
+    def run_timing(self, replay_context, **job):
+        # The last call is the barrier: run_sta cannot mark success early.
+        self.jobs.append({**job, "replay_context": replay_context})
         if len(self.jobs) != self.count:
             return
         snapshot = self.root / "snapshot"
@@ -259,7 +241,7 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
                 proxy = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)
                 )
-                succeeded = runner.run_sta(workspace, step, proxy)
+                succeeded = runner.run_prepared_sta(workspace, step, module, proxy.run_timing)
                 return succeeded
         except MissingPathError:
             return False

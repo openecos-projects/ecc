@@ -346,7 +346,7 @@ def test_existing_workspace_allows_from_inserted_lec_step(
     assert rc == 0
     assert seen == ["lec@synthesis"]
     records = plain_records(capsys.readouterr().out)
-    assert records[-1]["executed_steps"] == "[lec@synthesis]"
+    assert records[-1]["executed_steps"] == '["lec@synthesis"]'
 
 
 def test_rejected_from_with_extend_to_does_not_mutate_workspace(

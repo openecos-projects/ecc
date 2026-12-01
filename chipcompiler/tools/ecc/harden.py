@@ -17,6 +17,8 @@ def export_harden_views(
     items: list[dict],
     sta_config: str,
 ) -> None:
+    from chipcompiler.replay.events import export_phase
+
     if step.output.lib is None:
         raise ValueError("Harden Liberty output is not configured")
     if not workspace.pdk.mapping_file:
@@ -45,17 +47,18 @@ def export_harden_views(
         min_model_path = model_path.with_name(f"{model_path.stem}_min.lib")
         sdc = step_tcl_path(workspace, step, corner=corner, rc=rc)
         assert sdc is not None
-        ecc_module.write_timing_model(
-            output_lib_path=model_path,
-            output_min_lib_path=min_model_path,
-            config=sta_config,
-            output_dir=work_dir,
-            lib_paths=item["liberty_files"],
-            min_lib_paths=item.get("min_liberty_files", []),
-            sdc_path=sdc,
-            spef_path=item["spef_file"],
-            design_name=workspace.design.top_module or workspace.design.name,
-        )
+        with export_phase("lib", str(model_path)):
+            ecc_module.write_timing_model(
+                output_lib_path=model_path,
+                output_min_lib_path=min_model_path,
+                config=sta_config,
+                output_dir=work_dir,
+                lib_paths=item["liberty_files"],
+                min_lib_paths=item.get("min_liberty_files", []),
+                sdc_path=sdc,
+                spef_path=item["spef_file"],
+                design_name=workspace.design.top_module or workspace.design.name,
+            )
         for path in (model_path, min_model_path):
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError(f"Harden did not produce a timing model: {path}")
@@ -76,10 +79,12 @@ def export_harden_views(
         if corner == "TYP" and rc == "TYPICAL":
             typical_model = model_path
 
-    ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
-    ecc_module.gds_save(
-        output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
-    )
+    with export_phase("lef", str(step.output.lef or "")):
+        ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
+    with export_phase("gds", str(step.output.gds or "")):
+        ecc_module.gds_save(
+            output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
+        )
     assert typical_model is not None
     shutil.copyfile(typical_model, default_lib)
     if not json_write(model_root / "manifest.json", {"schema_version": 2, "models": models}):

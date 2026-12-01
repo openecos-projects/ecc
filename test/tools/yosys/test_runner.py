@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,8 +37,13 @@ def _build_workspace_and_step(
 
 
 def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
     workspace, step, output_file, golden_file, _ = _build_workspace_and_step(tmp_path)
     runtime_env = {"PATH": "/opt/yosys/bin", "CUSTOM_ENV": "1"}
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     updates = []
     run_calls = []
     check_calls = []
@@ -91,7 +97,8 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner,
         "_run_ecc_synthesis_sta",
-        lambda **kwargs: sta_calls.append(kwargs) or True,
+        lambda **kwargs: sta_calls.append((kwargs, os.environ.get("ECC_REPLAY_CAPTURE_DIR")))
+        or True,
     )
 
     result = runner.run_step(workspace=workspace, step=step)
@@ -105,7 +112,8 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     assert run_calls[0]["cmd"] == ["yosys", "yosys_synthesis.tcl"]
     assert run_calls[0]["cwd"] == str(step.script.dir)
     assert run_calls[0]["env"] == runtime_env
-    assert sta_calls == [{"workspace": workspace, "step": step, "ecc_module": None}]
+    assert int(run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]) > 0
+    assert sta_calls == [({"workspace": workspace, "step": step, "ecc_module": None}, None)]
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
 

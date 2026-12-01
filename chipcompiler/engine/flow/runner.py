@@ -742,7 +742,9 @@ class EngineFlow:
         flow once after the wave instead.
         """
         workers = 1
-        if len(steps) > 1:
+        from chipcompiler.engine.step import process as step_subprocess
+
+        if len(steps) > 1 and step_subprocess.is_enabled(self.workspace):
             workers = self._checker_parallelism(steps)
             self.workspace.logger.info(
                 "[FLOW] analysis wave size=%d workers=%d available_memory_mb=%.1f",
@@ -870,6 +872,15 @@ class EngineFlow:
             previous_step = deepcopy(flow_step) if flow_step is not None else None
         notify_flow_observer(observer, "on_step_started", workspace_step)
 
+        from chipcompiler.replay.completion import finalize as finalize_replay
+        from chipcompiler.replay.completion import prepare as prepare_replay
+
+        replay_attempt = None
+        try:
+            replay_attempt = prepare_replay(self.workspace, workspace_step)
+        except Exception:
+            logger.warning("Cannot prepare Replay for %s", step_tag, exc_info=True)
+
         try:
             execution = execute_tool_step(
                 self.workspace,
@@ -879,6 +890,7 @@ class EngineFlow:
                 started_at=start_time,
                 worker_module=self.step_worker_module,
                 layout_image=self._should_save_layout_image(),
+                replay_attempt=replay_attempt,
             )
             step_error = execution.error
             elapsed = execution.elapsed_seconds
@@ -894,6 +906,7 @@ class EngineFlow:
 
         state = StateEnum.Imcomplete
         terminal_persisted = False
+        checklist_current = False
         completed = False
         interrupted_stages: list[dict] = []
         placement_only = self._is_placement_only_step(workspace_step)
@@ -901,7 +914,9 @@ class EngineFlow:
         # completion (the snapshot commit) and rolls the state back when that
         # commit fails: a sibling step of a parallel wave never publishes a
         # snapshot holding a state that is then rolled back.
-        with ledger_lock(ledger):
+        from chipcompiler.replay.retention import cleanup_after_completion
+
+        with cleanup_after_completion(workspace_step, replay_attempt), ledger_lock(ledger):
             try:
                 try:
                     if resources is not None:
@@ -972,10 +987,19 @@ class EngineFlow:
                     terminal_persisted = True
                 finally:
                     if terminal_persisted:
-                        _refresh_signoff_checklist(self.workspace, workspace_step)
+                        checklist_current = _refresh_signoff_checklist(
+                            self.workspace, workspace_step
+                        )
                         _sync_step_checklist(self, workspace_step)
                         completed = True
             finally:
+                finalize_replay(
+                    self.workspace,
+                    workspace_step,
+                    replay_attempt,
+                    state.value,
+                    checklist_current=checklist_current,
+                )
                 try:
                     self.clear_db_engine_after_step(workspace_step, state)
                 except (Exception, SystemExit):
