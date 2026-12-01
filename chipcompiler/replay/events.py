@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import atomic_json
+from chipcompiler.replay.storage import atomic_json
 
 _sequence = itertools.count()
 logger = logging.getLogger(__name__)

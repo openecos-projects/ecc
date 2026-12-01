@@ -75,7 +75,7 @@ def _run_sizer_pass(
     label: str,
 ) -> bool:
     """Run one Sizer pass and require it to produce fresh staging outputs."""
-    from chipcompiler.tools.replay import anchor_native_capture
+    from chipcompiler.replay.capture import anchor_native_capture
 
     anchor_native_capture()
     result = subprocess.run(
@@ -214,7 +214,7 @@ def run_step(
     sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Ongoing)
 
     prepare_timing_context(workspace, step)
-    from chipcompiler.tools.replay import capture_step_database
+    from chipcompiler.replay.capture import capture_step_database
 
     capture_step_database(workspace, step)
     if not _run_sizer_pass(
@@ -247,7 +247,7 @@ def run_step(
         finally:
             _delete_staging_outputs(step)
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Success)
-        from chipcompiler.tools.replay import capture_step_database
+        from chipcompiler.replay.capture import capture_step_database
 
         capture_step_database(workspace, step, final=True)
         return True

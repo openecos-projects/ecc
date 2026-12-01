@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from chipcompiler.tools.replay_events import suspend_capture
+from chipcompiler.replay.events import suspend_capture
 
 
 def test_helper_capture_suspension_restores_opt_in_after_nested_failure(monkeypatch):

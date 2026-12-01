@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from chipcompiler.tools.replay_log import LogCapture
+from chipcompiler.replay.log import LogCapture
 
 
 def test_append_capture_excludes_old_run_and_has_monotonic_offsets(tmp_path):
@@ -45,7 +45,7 @@ def test_truncated_source_is_not_mixed_with_prior_bytes(tmp_path):
 
 
 def test_known_tool_truncate_captures_new_bytes_even_if_new_log_is_longer(tmp_path):
-    from chipcompiler.tools.replay_log import active_log, open_step_log
+    from chipcompiler.replay.log import active_log, open_step_log
 
     source = tmp_path / "step.log"
     source.write_text("old run")
@@ -78,8 +78,8 @@ def test_missing_and_external_logs_are_optional(tmp_path):
 
 
 def test_capture_cap_and_integrity_include_frozen_logs(tmp_path, monkeypatch):
-    from chipcompiler.tools import replay_log
-    from chipcompiler.tools.replay_integrity import inventory
+    from chipcompiler.replay import log as replay_log
+    from chipcompiler.replay.integrity import inventory
 
     monkeypatch.setattr(replay_log, "MAX_BYTES", 6)
     source = tmp_path / "step.log"
@@ -96,7 +96,7 @@ def test_capture_cap_and_integrity_include_frozen_logs(tmp_path, monkeypatch):
 
 
 def test_disabled_replay_never_starts_log_observer(tmp_path, monkeypatch):
-    from chipcompiler.tools.replay import capture_step
+    from chipcompiler.replay.capture import capture_step
 
     def unexpected(*args):
         raise AssertionError("Disabled Replay must not observe logs")
@@ -115,7 +115,7 @@ def test_disabled_replay_never_starts_log_observer(tmp_path, monkeypatch):
 
 
 def test_features_are_frozen_with_source_freshness(tmp_path):
-    from chipcompiler.tools.replay_results import collect_results
+    from chipcompiler.replay.results import collect_results
 
     feature = tmp_path / "feature"
     feature.mkdir()
@@ -133,7 +133,7 @@ def test_features_are_frozen_with_source_freshness(tmp_path):
 def test_complete_attempt_publishes_log_index_with_geometry(tmp_path):
     import os
 
-    from chipcompiler.tools.replay import capture_step
+    from chipcompiler.replay.capture import capture_step
 
     source = tmp_path / "log/place.log"
     source.parent.mkdir()
@@ -176,7 +176,7 @@ def test_complete_attempt_publishes_log_index_with_geometry(tmp_path):
 def test_log_thread_start_failure_closes_spool(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from chipcompiler.tools import replay_log
+    from chipcompiler.replay import log as replay_log
 
     source = tmp_path / "step.log"
     stream = Mock()
@@ -194,7 +194,7 @@ def test_log_thread_start_failure_closes_spool(tmp_path, monkeypatch):
 def test_log_reader_timeout_leaves_spool_with_reader(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from chipcompiler.tools.replay_integrity import inventory
+    from chipcompiler.replay.integrity import inventory
 
     capture = LogCapture(tmp_path / "step.log", tmp_path / "attempt", 0)
     thread = Mock()
@@ -215,7 +215,7 @@ def test_relative_log_rewrite_uses_workspace_and_unexpected_reader_errors_are_op
 ):
     from unittest.mock import Mock
 
-    from chipcompiler.tools.replay_log import active_log, rewriting_log
+    from chipcompiler.replay.log import active_log, rewriting_log
 
     working_dir = tmp_path / "work"
     working_dir.mkdir()

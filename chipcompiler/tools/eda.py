@@ -155,9 +155,10 @@ def run_step_with_capture(
     replay_attempt: str | None = None,
     replay_managed: bool = False,
 ) -> bool:
+    from chipcompiler.replay.capture import capture_step
+    from chipcompiler.replay.diagnostics import CHECKS
+
     from . import geometry_display
-    from .replay import capture_step
-    from .replay_diagnostics import CHECKS
 
     try:
         display_started_ns = geometry_display.begin(step)

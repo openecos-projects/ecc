@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.tools.replay_storage import (
+from chipcompiler.replay.storage import (
     atomic_json,
     read_json,
     sanitize_floats,
@@ -41,14 +41,14 @@ def publish(
     directory = root / "attempts" / attempt
     if (directory / "capture" / "error.json").exists():
         raise ValueError("native Replay capture failed; see tool log")
-    from chipcompiler.tools.replay_delta import (
+    from chipcompiler.replay.delta import (
         classify_clip,
         translated_pins,
         translation_offset,
         translations,
         write_frame_with_size,
     )
-    from chipcompiler.tools.replay_logic import collect_logical
+    from chipcompiler.replay.logic import collect_logical
 
     collect_logical(directory)
     capture_dir = directory / "capture"
@@ -153,7 +153,7 @@ def publish(
     objects, touched, frames, subflows = {}, set(), [], []
     baseline, deleted = {}, {}
     changes_by_kind = {}
-    from chipcompiler.tools.replay_identity import Identities
+    from chipcompiler.replay.identity import Identities
 
     identities = Identities()
     checkpoint_bytes, chain_bytes, chain_frames = 0, 0, 0
@@ -407,7 +407,7 @@ def publish(
         "unavailable": list(dict.fromkeys(unavailable)),
     }
     if defer_completion:
-        from chipcompiler.tools.replay_integrity import inventory
+        from chipcompiler.replay.integrity import inventory
 
         manifest["files"] = inventory(directory)
     atomic_json(directory / "manifest.json", manifest)

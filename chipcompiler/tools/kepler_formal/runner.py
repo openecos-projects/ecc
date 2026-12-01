@@ -4,10 +4,10 @@ import subprocess
 from pathlib import Path
 
 from chipcompiler.data import KeplerFormalStep, StateEnum, Workspace
+from chipcompiler.replay.log import open_step_log
 from chipcompiler.tools.kepler_formal.subflow import KeplerFormalSubFlow
 from chipcompiler.tools.kepler_formal.utility import get_kepler_formal_runtime
 from chipcompiler.tools.lec_result import write_step_result
-from chipcompiler.tools.replay_log import open_step_log
 from chipcompiler.utility.path import MissingPathError, require_path
 
 # kepler-formal LEC exits 0 whether the designs are equivalent or not; the
@@ -179,7 +179,7 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
             "--config",
             str(require_path(step.data.config, "kepler-formal config")),
         ]
-        from chipcompiler.tools.replay import ENV_KEYS, anchor_native_capture
+        from chipcompiler.replay.capture import ENV_KEYS, anchor_native_capture
 
         kepler_env = {k: v for k, v in kepler_env.items() if not k.startswith("ECC_REPLAY_")}
         anchor_native_capture()

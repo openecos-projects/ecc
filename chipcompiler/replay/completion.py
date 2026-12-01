@@ -4,7 +4,7 @@ import logging
 import uuid
 
 from chipcompiler.data.types import inserted_step_kind
-from chipcompiler.tools.replay_storage import (
+from chipcompiler.replay.storage import (
     atomic_json,
     read_json,
     read_pointer,
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def prepare(workspace, step) -> str | None:
     """Invalidate a rerun before DB initialization, even when capture is disabled."""
-    from chipcompiler.tools.replay import SUPPORTED, read_settings
+    from chipcompiler.replay.capture import SUPPORTED, read_settings
 
     root = replay_root(step)
     if root is None:
@@ -77,7 +77,7 @@ def finalize(
             )
             return
         manifest["flow_state"] = state
-        from chipcompiler.tools.replay_results import completion_checklist, current_metrics
+        from chipcompiler.replay.results import completion_checklist, current_metrics
 
         freshness_ns = manifest.get("capture_started_fs_ns", manifest["started_at_unix_ns"])
         manifest["result_checklist"] = completion_checklist(
@@ -93,14 +93,14 @@ def finalize(
             merged = {m["id"]: m for m in manifest.get("result_metrics", [])}
             merged.update((m["id"], m) for m in metrics)
             manifest["result_metrics"] = list(merged.values())
-        from chipcompiler.tools.replay_metrics import attach_comparisons
+        from chipcompiler.replay.metrics import attach_comparisons
 
         baseline_path = directory / "baseline.json"
         baseline = read_json(baseline_path) if baseline_path.exists() else None
         manifest["result_metrics"] = attach_comparisons(
             manifest.get("result_metrics", []), baseline
         )
-        from chipcompiler.tools.replay_integrity import fingerprint
+        from chipcompiler.replay.integrity import fingerprint
 
         manifest["results_frozen"] = True
         manifest["status"] = "diagnostic_only" if diagnostic else "complete"

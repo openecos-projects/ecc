@@ -206,7 +206,7 @@ class DreamplaceModule:
         os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
 
         formatter = logging.Formatter("[%(levelname)-7s] %(message)s")
-        from chipcompiler.tools.replay_log import rewriting_log
+        from chipcompiler.replay.log import rewriting_log
 
         with rewriting_log(log_file):
             file_handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
@@ -246,7 +246,7 @@ class DreamplaceModule:
                 except Exception as error:
                     replay_logger = logging.getLogger(__name__)
                     replay_logger.warning("Cannot initialize DreamPlace Replay: %s", error)
-                    from chipcompiler.tools.replay_storage import atomic_json
+                    from chipcompiler.replay.storage import atomic_json
 
                     try:
                         atomic_json(Path(capture) / "error.json", {"error": str(error)})

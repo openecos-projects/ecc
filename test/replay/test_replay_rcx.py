@@ -1,8 +1,8 @@
 import json
 from types import SimpleNamespace
 
-from chipcompiler.tools.replay_analysis import collect_analysis
-from chipcompiler.tools.replay_reports import rcx
+from chipcompiler.replay.analysis import collect_analysis
+from chipcompiler.replay.reports import rcx
 
 
 def test_rcx_keeps_reported_net_membership_and_capacitance_units(tmp_path):

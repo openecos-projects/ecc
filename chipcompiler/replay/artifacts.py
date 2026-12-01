@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from chipcompiler.tools.replay_integrity import fingerprint
-from chipcompiler.tools.replay_storage import within
+from chipcompiler.replay.integrity import fingerprint
+from chipcompiler.replay.storage import within
 
 GEOMETRY_FILES = {
     "meta",

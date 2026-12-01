@@ -330,7 +330,7 @@ def get_eda_instance(
         )
         prepare_timing_context(workspace, step, ecc_module)
 
-        from chipcompiler.tools.replay import capture_native
+        from chipcompiler.replay.capture import capture_native
 
         capture_native(ecc_module)
 
@@ -446,7 +446,7 @@ def save_data(
         return False
     ecc_module.def_save(def_path=step.output.def_ or "")
     ecc_module.verilog_save(output_verilog=step.output.verilog or "")
-    from chipcompiler.tools.replay import capture_native
+    from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
     if step.name in _GEOMETRY_SNAPSHOT_STEPS and step.output.geometry is not None:
@@ -610,7 +610,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             lib_paths=[*workspace.pdk.libs],
             sdc_path=step_tcl_path(workspace, step) or "",
         )
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         if not ecc_module.run_cts(
@@ -687,7 +687,7 @@ def run_routing(
         # Timing-driven routing is self-contained in iRT: RTInterface builds its
         # own timing engine from the shared db config (lib paths, SDC), so no
         # Python-side STA lifecycle is needed before run_routing.
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
@@ -716,7 +716,7 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
@@ -766,7 +766,7 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         wipe_stale_lvs_outputs(step)
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.init_lvs(output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, ""))
@@ -814,7 +814,7 @@ def run_filler(
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
@@ -881,7 +881,7 @@ def run_pre_floorplan(
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
 
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.init_fp(config=simple_floorplan_config)
@@ -920,7 +920,7 @@ def run_post_floorplan(
         )
         json_write(floorplan_config, floorplan)
 
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         ecc_module.init_fp(config=floorplan_config)
@@ -972,7 +972,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
                     step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
                 )
                 return False
-            from chipcompiler.tools.replay import anchor_native_capture
+            from chipcompiler.replay.capture import anchor_native_capture
 
             anchor_native_capture()
             if not ecc_module.run_rcx():
@@ -1120,7 +1120,7 @@ def run_power_analysis(
         return False
 
     try:
-        from chipcompiler.tools.replay_events import analysis_event
+        from chipcompiler.replay.events import analysis_event
 
         analysis_event("power_analysis_started", "run power analysis")
         if not ecc_module.run_pw():
@@ -1194,8 +1194,8 @@ def run_harden(
     if sta_config is None:
         workspace.logger.error("Harden STA configuration is not configured")
         return False
+    from chipcompiler.replay.capture import capture_native
     from chipcompiler.tools.ecc.harden_layout import save_harden_layout
-    from chipcompiler.tools.replay import capture_native
 
     export_harden_views(workspace, step, ecc_module, items, sta_config)
     if not merge_pdk_cell_layouts(workspace, step):

@@ -10,7 +10,7 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import within
+from chipcompiler.replay.storage import within
 from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.workspace_lock import workspace_lock
 

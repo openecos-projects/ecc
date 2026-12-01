@@ -33,10 +33,13 @@ _ALLOWLIST = {
         "save_checked_layout",
     ): "checker geometry export inside worker",
     (
-        "chipcompiler.tools.replay",
+        "chipcompiler.replay.capture",
         "capture_placement_result",
     ): "Replay placement capture inside worker",
-    ("chipcompiler.tools.replay", "capture_step_database"): "Replay database capture inside worker",
+    (
+        "chipcompiler.replay.capture",
+        "capture_step_database",
+    ): "Replay database capture inside worker",
     ("chipcompiler.tools.ecc.sta_parallel", "_run_corner"): "multiprocessing STA corner child",
     (
         "chipcompiler.tools.ecc.timing_constraints",

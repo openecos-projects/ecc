@@ -12,10 +12,10 @@ from collections import defaultdict
 from pathlib import Path
 
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.tools.replay_analysis_compact import compact_analysis
-from chipcompiler.tools.replay_harden import lef_views, liberty_views
-from chipcompiler.tools.replay_reports import deliverables, formal, rcx
-from chipcompiler.tools.replay_storage import atomic_json, read_json, sanitize_floats, within
+from chipcompiler.replay.analysis_compact import compact_analysis
+from chipcompiler.replay.harden import lef_views, liberty_views
+from chipcompiler.replay.reports import deliverables, formal, rcx
+from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
 

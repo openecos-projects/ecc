@@ -5,7 +5,7 @@ import logging
 import math
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import read_json, sanitize_floats
+from chipcompiler.replay.storage import read_json, sanitize_floats
 
 logger = logging.getLogger(__name__)
 

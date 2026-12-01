@@ -4,8 +4,8 @@ import os
 import subprocess
 
 from chipcompiler.data import StateEnum, Workspace, YosysStep
-from chipcompiler.tools.replay_events import suspend_capture
-from chipcompiler.tools.replay_log import open_step_log
+from chipcompiler.replay.events import suspend_capture
+from chipcompiler.replay.log import open_step_log
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
 from chipcompiler.tools.yosys.metrics import build_step_metrics
@@ -105,7 +105,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
                 return False
 
-            from chipcompiler.tools.replay import anchor_native_capture
+            from chipcompiler.replay.capture import anchor_native_capture
 
             offset = anchor_native_capture()
             if offset is None:

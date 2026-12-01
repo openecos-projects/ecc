@@ -104,6 +104,7 @@ HIDDENIMPORTS = [
     "chipcompiler.cli",
     "chipcompiler.data",
     "chipcompiler.engine",
+    "chipcompiler.replay",
     "chipcompiler.tools",
     "chipcompiler.tools.ecc",
     "chipcompiler.tools.ecc.builder",

@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import atomic_json, read_json
+from chipcompiler.replay.storage import atomic_json, read_json
 
 
 def _is_top(value: object) -> bool:

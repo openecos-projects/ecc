@@ -3,12 +3,12 @@
 import hashlib
 from pathlib import Path
 
+from chipcompiler.replay.storage import current_artifact, read_json
 from chipcompiler.tools.ecc.metrics import (
     _SPEF_CAPACITANCE_UNIT_TO_FF,
     _spef_entry_value,
     _spef_unit_scale,
 )
-from chipcompiler.tools.replay_storage import current_artifact, read_json
 
 
 def rcx(path: Path):

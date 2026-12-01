@@ -1,7 +1,7 @@
 import os
 
-from chipcompiler.tools.replay_retention import prune_completed
-from chipcompiler.tools.replay_storage import atomic_json
+from chipcompiler.replay.retention import prune_completed
+from chipcompiler.replay.storage import atomic_json
 
 
 def test_cleanup_retains_current_previous_and_external_links(tmp_path):
@@ -75,7 +75,7 @@ def test_symlinked_replay_root_is_never_pruned(tmp_path):
 def test_retired_cleanup_continues_after_a_busy_directory(tmp_path, monkeypatch):
     import errno
 
-    from chipcompiler.tools import replay_retention
+    from chipcompiler.replay import retention as replay_retention
 
     root = tmp_path / "replay"
     atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "current"})

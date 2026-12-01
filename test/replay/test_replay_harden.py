@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from chipcompiler.tools.replay_events import export_phase
-from chipcompiler.tools.replay_harden import lef_views, liberty_views
+from chipcompiler.replay.events import export_phase
+from chipcompiler.replay.harden import lef_views, liberty_views
 
 
 @pytest.mark.parametrize("compressed", [True, False])
@@ -94,7 +94,7 @@ def test_bad_lef_coordinates_do_not_hide_valid_harden_reports(tmp_path):
     import json
     from types import SimpleNamespace
 
-    from chipcompiler.tools.replay_analysis import collect_analysis
+    from chipcompiler.replay.analysis import collect_analysis
 
     output = tmp_path / "output"
     output.mkdir()

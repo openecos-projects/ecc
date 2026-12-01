@@ -872,8 +872,8 @@ class EngineFlow:
             previous_step = deepcopy(flow_step) if flow_step is not None else None
         notify_flow_observer(observer, "on_step_started", workspace_step)
 
-        from chipcompiler.tools.replay_completion import finalize as finalize_replay
-        from chipcompiler.tools.replay_completion import prepare as prepare_replay
+        from chipcompiler.replay.completion import finalize as finalize_replay
+        from chipcompiler.replay.completion import prepare as prepare_replay
 
         replay_attempt = None
         try:
@@ -914,7 +914,7 @@ class EngineFlow:
         # completion (the snapshot commit) and rolls the state back when that
         # commit fails: a sibling step of a parallel wave never publishes a
         # snapshot holding a state that is then rolled back.
-        from chipcompiler.tools.replay_retention import cleanup_after_completion
+        from chipcompiler.replay.retention import cleanup_after_completion
 
         with cleanup_after_completion(workspace_step, replay_attempt), ledger_lock(ledger):
             try:

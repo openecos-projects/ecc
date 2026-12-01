@@ -139,7 +139,7 @@ def test_harden_manifest_failure_is_not_success(model_export, monkeypatch):
 def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
     model_export, tmp_path, monkeypatch
 ):
-    from chipcompiler.tools.replay import capture_native, publish
+    from chipcompiler.replay.capture import capture_native, publish
 
     workspace, step, _items, native = model_export
     attempt = tmp_path / "attempts/harden"

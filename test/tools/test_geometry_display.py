@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from chipcompiler.data import EccOutput, EccStep, Workspace
+from chipcompiler.replay.artifacts import reference_geometry
 from chipcompiler.tools.geometry_display import HEADER, begin, invalidate, metadata, publish
-from chipcompiler.tools.replay_artifacts import reference_geometry
 
 
 def asset(path, *, key="power:total", kind="power", dbu=1000, records=False):
@@ -165,7 +165,7 @@ def test_copy_failure_keeps_old_manifest_and_removes_partial_publication(tmp_pat
 
 
 def test_replay_index_reuses_geometry_without_opening_large_text_report(tmp_path):
-    from chipcompiler.tools.replay_analysis import collect_analysis
+    from chipcompiler.replay.analysis import collect_analysis
 
     step = step_at(tmp_path)
     step.name = "power_analysis"
@@ -205,7 +205,7 @@ def test_begin_uses_filesystem_clock_and_invalidates_drc_binding(tmp_path, monke
 
 
 def test_helper_rcx_assets_are_not_published_or_replayed_as_filler_results(tmp_path):
-    from chipcompiler.tools.replay_analysis import collect_analysis
+    from chipcompiler.replay.analysis import collect_analysis
 
     step = step_at(tmp_path)
     source = tmp_path / "data/clock_tree/rcx/result.gdisplay"
@@ -229,9 +229,9 @@ def test_helper_rcx_assets_are_not_published_or_replayed_as_filler_results(tmp_p
 
 @pytest.mark.parametrize("fresh", [True, False])
 def test_failed_check_publishes_only_current_bound_geometry(tmp_path, monkeypatch, fresh):
+    from chipcompiler.replay.diagnostics import require_evidence
+    from chipcompiler.replay.results import collect_results
     from chipcompiler.tools import eda
-    from chipcompiler.tools.replay_diagnostics import require_evidence
-    from chipcompiler.tools.replay_results import collect_results
 
     workspace = Workspace(directory=tmp_path)
     manifest = Path(step_at(tmp_path).output.geometry_manifest)
@@ -263,7 +263,7 @@ def test_failed_check_publishes_only_current_bound_geometry(tmp_path, monkeypatc
 
 
 def test_display_index_handles_invalid_asset_whitespace_and_stale_manifest(tmp_path):
-    from chipcompiler.tools.replay_analysis import collect_analysis
+    from chipcompiler.replay.analysis import collect_analysis
 
     step = step_at(tmp_path)
     manifest = Path(step.output.geometry_manifest)

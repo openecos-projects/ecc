@@ -100,7 +100,7 @@ def test_run_accepts_only_the_defined_empty_macro_short_circuit(
     if mode is DreamplaceRunMode.PLACEMENT and expected:
         from types import SimpleNamespace
 
-        from chipcompiler.tools import replay_storage
+        from chipcompiler.replay import storage as replay_storage
 
         monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
         monkeypatch.setitem(

@@ -11,7 +11,7 @@ from chipcompiler.data import StepEnum
 from chipcompiler.data.flow.options import clock_tree_requested
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.tools.replay_events import suspend_capture
+from chipcompiler.replay.events import suspend_capture
 from chipcompiler.utility.threads import thread_budget
 
 # Steps whose clock network ecc-tools can capture into the geometry snapshot.

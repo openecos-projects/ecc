@@ -348,7 +348,7 @@ def run_step_worker(
     flow_factory,
     tool_runner,
 ) -> bool:
-    from chipcompiler.tools.replay import clear_capture_environment
+    from chipcompiler.replay.capture import clear_capture_environment
 
     clear_capture_environment()
     result["schema_version"] = RESULT_SCHEMA_VERSION

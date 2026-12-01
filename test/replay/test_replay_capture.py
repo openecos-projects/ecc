@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chipcompiler.tools.replay import atomic_json, capture_step, publish, read_settings
+from chipcompiler.replay.capture import atomic_json, capture_step, publish, read_settings
 
 
 def sample(directory, sequence, objects, *, scope=None, final=False):
@@ -128,8 +128,8 @@ def test_settings_reject_truthy_string(execution):
 
 
 def test_all_standard_flow_steps_are_supported_for_replay():
+    from chipcompiler.replay.capture import SUPPORTED
     from chipcompiler.rtl2gds.builder import rtl2gds_step_names
-    from chipcompiler.tools.replay import SUPPORTED
 
     assert set(rtl2gds_step_names()) <= SUPPORTED
 
@@ -166,7 +166,7 @@ def test_report_only_step_without_geometry_path_still_publishes(tmp_path):
         output=SimpleNamespace(dir=step_dir / "output"),
     )
     with capture_step(workspace, step) as outcome:
-        from chipcompiler.tools.replay import capture_subflow
+        from chipcompiler.replay.capture import capture_subflow
 
         capture_subflow("run yosys", "Success")
         outcome["ok"] = True
@@ -189,7 +189,7 @@ def test_partial_samples_preserve_master_and_orientation(tmp_path):
 
 
 def test_completion_artifacts_exclude_stale_metrics_and_maps(tmp_path):
-    from chipcompiler.tools.replay_results import collect_results
+    from chipcompiler.replay.results import collect_results
 
     feature = tmp_path / "feature"
     category = feature / "density_map"
@@ -228,7 +228,7 @@ def test_completion_artifacts_exclude_stale_metrics_and_maps(tmp_path):
 
 
 def test_runner_boundaries_include_stages_without_geometry(tmp_path, monkeypatch):
-    from chipcompiler.tools.replay import capture_subflow
+    from chipcompiler.replay.capture import capture_subflow
 
     capture = tmp_path / "attempts/a/capture"
     sample(capture, 0, {"inst:a": instance(0)})
@@ -236,7 +236,7 @@ def test_runner_boundaries_include_stages_without_geometry(tmp_path, monkeypatch
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "100")
     ticks = iter((125, 250, 300))
-    monkeypatch.setattr("chipcompiler.tools.replay.time.monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr("chipcompiler.replay.capture.time.monotonic_ns", lambda: next(ticks))
     capture_subflow("load data", "Success")
     capture_subflow("run placement", "Success")
     capture_subflow("analysis", "Success")
@@ -330,7 +330,7 @@ def test_route_replacement_preserves_power_and_pin_vias(tmp_path):
 def test_v2_compressed_frame_declares_encoding_and_round_trips(tmp_path):
     import gzip
 
-    from chipcompiler.tools.replay_delta import write_frame
+    from chipcompiler.replay.delta import write_frame
 
     payload = {"large": "captured" * 160000}
     path, encoding = write_frame(tmp_path, "frames/0.json", payload)
@@ -391,7 +391,7 @@ def test_sparse_pin_translation_needs_rigid_unrotated_motion(tmp_path, patch, ex
 def test_read_only_geometry_capture(execution, snapshot):
     from unittest.mock import Mock
 
-    from chipcompiler.tools.replay import capture_native
+    from chipcompiler.replay.capture import capture_native
 
     workspace, step = execution
     workspace.parameters.data["replay"] = {"enabled": True}
@@ -493,7 +493,7 @@ def test_delta_clears_deleted_entry_when_key_returns_as_a_shape(tmp_path):
 
 @pytest.mark.parametrize("start", [None, "invalid"])
 def test_capture_timing_hooks_tolerate_invalid_environment(tmp_path, monkeypatch, caplog, start):
-    from chipcompiler.tools.replay import anchor_native_capture, capture_subflow
+    from chipcompiler.replay.capture import anchor_native_capture, capture_subflow
 
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
     monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "50")
@@ -561,7 +561,7 @@ def test_corrupt_kepler_event_is_skipped_and_sample_metrics_are_finite(tmp_path)
 
 
 def test_result_capture_excludes_escaping_artifacts_and_oversized_maps(tmp_path):
-    from chipcompiler.tools.replay_results import MAX_RESULT_BYTES, collect_results
+    from chipcompiler.replay.results import MAX_RESULT_BYTES, collect_results
 
     workspace = tmp_path / "workspace"
     feature = workspace / "feature"
@@ -593,8 +593,8 @@ def test_result_capture_excludes_escaping_artifacts_and_oversized_maps(tmp_path)
 
 
 def test_publish_cannot_replace_pointer_created_during_sealing(tmp_path, monkeypatch):
-    from chipcompiler.tools import replay_publish
-    from chipcompiler.tools.replay_storage import read_pointer, update_pointer
+    from chipcompiler.replay import publish as replay_publish
+    from chipcompiler.replay.storage import read_pointer, update_pointer
 
     directory = tmp_path / "attempts/old"
     sample(directory / "capture", 0, {"inst:a": instance(0)}, final=True)

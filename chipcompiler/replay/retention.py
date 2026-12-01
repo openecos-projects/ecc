@@ -7,7 +7,7 @@ import shutil
 import uuid
 from contextlib import contextmanager
 
-from chipcompiler.tools.replay_storage import read_pointer, replay_root, within
+from chipcompiler.replay.storage import read_pointer, replay_root, within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 logger = logging.getLogger(__name__)

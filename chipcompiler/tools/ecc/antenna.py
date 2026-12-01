@@ -111,7 +111,7 @@ def run_antenna_check(
     sub_flow.update_step(EccSubFlowEnum.check_antenna.value, StateEnum.Ongoing)
     completed = False
     try:
-        from chipcompiler.tools.replay import anchor_native_capture
+        from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         if not ecc_module.init_mj(output_dir=data_dir):

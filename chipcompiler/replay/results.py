@@ -5,10 +5,10 @@ import shutil
 from pathlib import Path
 
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.tools.replay_analysis import collect_analysis
-from chipcompiler.tools.replay_artifacts import reference_geometry
-from chipcompiler.tools.replay_metrics import finite_metrics
-from chipcompiler.tools.replay_storage import current_artifact, read_json, sanitize_floats, within
+from chipcompiler.replay.analysis import collect_analysis
+from chipcompiler.replay.artifacts import reference_geometry
+from chipcompiler.replay.metrics import finite_metrics
+from chipcompiler.replay.storage import current_artifact, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
 MAX_RESULT_BYTES = 16 * 1024 * 1024

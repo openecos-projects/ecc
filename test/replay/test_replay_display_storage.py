@@ -1,7 +1,7 @@
 import json
 
-from chipcompiler.tools.replay_analysis_compact import compact_analysis
-from chipcompiler.tools.replay_logic import collect_logical
+from chipcompiler.replay.analysis_compact import compact_analysis
+from chipcompiler.replay.logic import collect_logical
 
 
 def test_power_reuses_one_instance_table_and_preserves_all_display_values():
@@ -59,7 +59,7 @@ def test_synthesis_publishes_only_the_logical_summary_used_by_replay(tmp_path):
 
 
 def test_yosys_top_ignores_unrecognized_attributes_and_accepts_true():
-    from chipcompiler.tools.replay_logic import summarize
+    from chipcompiler.replay.logic import summarize
 
     def module(top, cell_type, count):
         return {

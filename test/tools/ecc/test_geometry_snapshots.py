@@ -9,12 +9,12 @@ import pytest
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
+from chipcompiler.replay.capture import capture_step
 from chipcompiler.tools import eda
 from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
-from chipcompiler.tools.replay import capture_step
 from chipcompiler.utility import json_write
 
 

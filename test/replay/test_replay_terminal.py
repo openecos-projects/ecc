@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 from chipcompiler.data import EccStep, Workspace
-from chipcompiler.tools import replay
+from chipcompiler.replay import capture as replay
 from chipcompiler.tools.ecc import metrics, runner
 
 
@@ -70,7 +70,7 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
         "close committed",
     ]
     assert {path: path.read_text(encoding="utf-8") for path in originals} == originals
-    from chipcompiler.tools.replay_results import collect_results
+    from chipcompiler.replay.results import collect_results
 
     assert collect_results(step, capture.parent, 0)["result_metrics"] == [
         {"id": "instances", "value": 1}

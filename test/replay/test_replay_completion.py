@@ -3,11 +3,11 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from chipcompiler.tools.replay import capture_native, capture_step, capture_subflow
-from chipcompiler.tools.replay_artifacts import reference_geometry
-from chipcompiler.tools.replay_completion import finalize, prepare
-from chipcompiler.tools.replay_integrity import fingerprint
-from chipcompiler.tools.replay_metrics import attach_comparisons
+from chipcompiler.replay.artifacts import reference_geometry
+from chipcompiler.replay.capture import capture_native, capture_step, capture_subflow
+from chipcompiler.replay.completion import finalize, prepare
+from chipcompiler.replay.integrity import fingerprint
+from chipcompiler.replay.metrics import attach_comparisons
 
 
 def setup(tmp_path):
@@ -125,7 +125,7 @@ def test_only_explicit_compatible_baseline_is_compared():
 
 
 def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_path, monkeypatch):
-    from chipcompiler.tools.replay_storage import atomic_json
+    from chipcompiler.replay.storage import atomic_json
 
     workspace, step = setup(tmp_path)
     step.name, step.tool = "drc", "ecc"
@@ -181,7 +181,7 @@ def test_completion_ignores_bad_metrics_and_sanitizes_checklist(tmp_path):
 
 
 def test_worker_seals_inventory_before_parent_completes(tmp_path, monkeypatch):
-    from chipcompiler.tools import replay_integrity
+    from chipcompiler.replay import integrity as replay_integrity
 
     workspace, step = setup(tmp_path)
     attempt = prepare(workspace, step)

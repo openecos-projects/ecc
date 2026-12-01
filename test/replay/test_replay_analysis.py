@@ -3,7 +3,7 @@ import os
 from types import SimpleNamespace
 
 from chipcompiler.data import EccOutput, EccStep
-from chipcompiler.tools.replay_analysis import collect_analysis
+from chipcompiler.replay.analysis import collect_analysis
 
 
 def test_drc_results_freeze_native_positions_and_do_not_reuse_old_report(tmp_path):
@@ -84,7 +84,7 @@ def test_sizer_output_cleanup_preserves_live_replay(tmp_path, monkeypatch):
 
 
 def test_power_components_keep_watts_and_reported_totals(tmp_path):
-    from chipcompiler.tools.replay_analysis import power
+    from chipcompiler.replay.analysis import power
 
     path = tmp_path / "instance_power.tsv"
     path.write_text(
@@ -159,7 +159,7 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
 
 
 def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
-    from chipcompiler.tools.replay_diagnostics import require_evidence
+    from chipcompiler.replay.diagnostics import require_evidence
 
     alias = tmp_path / "alias"
     alias.symlink_to(tmp_path)
@@ -180,7 +180,7 @@ def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
 def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
     from types import SimpleNamespace
 
-    from chipcompiler.tools.replay_analysis import collect_analysis
+    from chipcompiler.replay.analysis import collect_analysis
 
     step = SimpleNamespace(name="sta", directory=tmp_path / "sta")
     report = step.directory / "feature/corner/timing_paths.json"
@@ -211,7 +211,7 @@ def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
 def test_harden_deliverables_isolate_escaping_paths(tmp_path):
     from types import SimpleNamespace
 
-    from chipcompiler.tools.replay_reports import deliverables
+    from chipcompiler.replay.reports import deliverables
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()

@@ -9,9 +9,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data.types import StepEnum, inserted_step_kind
+from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
+from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
 from chipcompiler.rtl2gds.builder import rtl2gds_step_names
-from chipcompiler.tools.replay_publish import UNCHANGED_LAYOUT, publish
-from chipcompiler.tools.replay_storage import atomic_json, read_pointer, replay_root, update_pointer
 
 SUPPORTED = frozenset(rtl2gds_step_names()) | {StepEnum.LEC}
 ENV_KEYS = (
@@ -198,7 +198,7 @@ def capture_step(
     log_capture = None
     try:
         try:
-            from chipcompiler.tools.replay_completion import prepare
+            from chipcompiler.replay.completion import prepare
 
             if not managed_by_parent:
                 attempt = prepare(workspace, step)
@@ -208,7 +208,7 @@ def capture_step(
                     raise ValueError("Replay attempt was superseded before capture")
                 capture = root / "attempts" / attempt / "capture"
                 capture.mkdir(parents=True)
-                from chipcompiler.tools.replay_metrics import capture_baseline
+                from chipcompiler.replay.metrics import capture_baseline
 
                 atomic_json(capture.parent / "baseline.json", capture_baseline(step))
                 # Reports and this marker share the filesystem clock. NFS mtime
@@ -227,7 +227,7 @@ def capture_step(
                 )
                 if shared_geometry_expected:
                     os.environ["ECC_REPLAY_SHARED_GEOMETRY"] = "1"
-                from chipcompiler.tools.replay_log import LogCapture
+                from chipcompiler.replay.log import LogCapture
 
                 log_capture = LogCapture.start(workspace, step, capture.parent, started)
         except Exception as error:
@@ -243,7 +243,7 @@ def capture_step(
                     )
                 except OSError:
                     logger.warning("Cannot record Replay setup failure", exc_info=True)
-        from chipcompiler.tools.replay_log import active_log
+        from chipcompiler.replay.log import active_log
 
         token = active_log.set(log_capture)
         try:
@@ -266,7 +266,7 @@ def capture_step(
                 and capture_started_fs_ns is not None
             ):
                 try:
-                    from chipcompiler.tools.replay_results import collect_results
+                    from chipcompiler.replay.results import collect_results
 
                     results = collect_results(
                         step,
@@ -277,7 +277,7 @@ def capture_step(
                     results.update(log_result)
                     results["capture_started_fs_ns"] = capture_started_fs_ns
                     if not outcome["ok"]:
-                        from chipcompiler.tools.replay_diagnostics import require_evidence
+                        from chipcompiler.replay.diagnostics import require_evidence
 
                         require_evidence(step.name, root / "attempts" / attempt, results)
                         input_def = getattr(getattr(step, "input", None), "def_", None)
@@ -300,7 +300,7 @@ def capture_step(
                         defer_completion=True,
                     )
                     if not managed_by_parent:
-                        from chipcompiler.tools.replay_completion import finalize
+                        from chipcompiler.replay.completion import finalize
 
                         finalize(
                             workspace, step, attempt, "Success" if outcome["ok"] else "Incomplete"
@@ -324,12 +324,12 @@ def capture_step(
                             exc_info=True,
                         )
                     finally:
-                        from chipcompiler.tools.replay_retention import discard_capture
+                        from chipcompiler.replay.retention import discard_capture
 
                         discard_capture(root, attempt)
         finally:
             if not managed_by_parent:
-                from chipcompiler.tools.replay_retention import cleanup_replay
+                from chipcompiler.replay.retention import cleanup_replay
 
                 cleanup_replay(step, attempt)
             clear_capture_environment()

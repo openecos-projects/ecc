@@ -638,7 +638,8 @@ def test_worker_leaves_disabled_or_failed_replay_preparation_with_parent(
 ):
     from unittest.mock import Mock
 
-    from chipcompiler.tools import eda, replay_completion
+    from chipcompiler.replay import completion
+    from chipcompiler.tools import eda
 
     workspace = _workspace(tmp_path)
     workspace.parameters.data["replay"] = {"enabled": enabled}
@@ -646,8 +647,8 @@ def test_worker_leaves_disabled_or_failed_replay_preparation_with_parent(
     payload["replay_attempt"] = None
     prepare = Mock(side_effect=AssertionError("worker must not prepare Replay"))
     finalize = Mock(side_effect=AssertionError("worker must not finalize Replay"))
-    monkeypatch.setattr(replay_completion, "prepare", prepare)
-    monkeypatch.setattr(replay_completion, "finalize", finalize)
+    monkeypatch.setattr(completion, "prepare", prepare)
+    monkeypatch.setattr(completion, "finalize", finalize)
     monkeypatch.setattr(eda, "_run_step", lambda *_: True)
 
     assert _run_worker(monkeypatch, workspace, payload, eda.run_step)

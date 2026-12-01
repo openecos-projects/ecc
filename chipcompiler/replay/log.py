@@ -15,7 +15,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 
-from chipcompiler.tools.replay_storage import atomic_json, within
+from chipcompiler.replay.storage import atomic_json, within
 
 logger = logging.getLogger(__name__)
 MAX_BYTES = 64 * 1024 * 1024

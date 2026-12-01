@@ -2,7 +2,7 @@
 
 import json
 
-from chipcompiler.tools.replay import atomic_json, publish
+from chipcompiler.replay.capture import atomic_json, publish
 
 
 def test_routing_state_replaces_process_layers_and_preserves_power(tmp_path):
