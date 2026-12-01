@@ -783,9 +783,9 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 | `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
 | `worker.killed` | `tool_crash` | 步骤进程被 SIGKILL 杀死（退出码 -9） | 多半是内存不足：腾出内存，或调小 `[flow] max_parallel_steps` |
 
-在项目里修正的设计输入（`ecc project set …`、改过的 RTL 或时序文件）只对修正之后新建的 workspace 生效：已有 workspace 继续使用它创建时的输入，所以要在新的 workspace 里重跑。
+在项目里修正的设计输入（`ecc project set …`、改过的 RTL 或时序文件）不会自动进入已有的 workspace：它一直使用创建时复制的输入，直到 `ecc workspace refresh NAME` 按 `ecc.toml` 重建它（§8.5），之后再运行即可。新建的 workspace 会直接使用修正后的输入。
 
-下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。`missing_tool` 时 `next_actions` 是 `ecc doctor`。其他类型原样重跑只会再失败一次：先看原因和提示（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`（设计输入的问题则在新 workspace 里重跑）。
+下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。`missing_tool` 时 `next_actions` 是 `ecc doctor`。其他类型原样重跑只会再失败一次：先看原因和提示（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`（设计输入的问题先执行 `ecc workspace refresh`）。
 
 **运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
 

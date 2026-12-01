@@ -6,9 +6,9 @@ from chipcompiler.data.step.causes import Cause, recognize_cause
 from chipcompiler.data.step.failure import FailureKind, step_failure
 from chipcompiler.utility.tool_log import leveled_lines
 
-NEW_WORKSPACE = (
-    "an existing workspace keeps the design inputs it was created with, "
-    "so run the fix in a new workspace (ecc run --workspace <new name>)"
+APPLY_FIX = (
+    "an existing workspace keeps the design inputs it was created with: apply the fix "
+    "with ecc workspace refresh <workspace>, then run it again"
 )
 YOSYS_TOP = [
     "Generating RTLIL representation for module `\\gcd'.",
@@ -43,7 +43,7 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 FailureKind.INPUT_ERROR,
                 "design.top is `gcd_wrong`, but the RTL defines no module of that name; "
                 "it defines gcd, GcdUnitCtrlRTL. Set it with ecc project set design.top "
-                f"<module>; {NEW_WORKSPACE}.",
+                f"<module>; {APPLY_FIX}.",
             ),
         ),
         (
@@ -53,7 +53,7 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "synthesis.rtl_error",
                 FailureKind.INPUT_ERROR,
                 "The RTL has an error at gcd.v:24: syntax error, unexpected TOK_WIRE, "
-                f"expecting ';'. Fix the source file; {NEW_WORKSPACE}.",
+                f"expecting ';'. Fix the source file; {APPLY_FIX}.",
             ),
         ),
         (
@@ -65,7 +65,7 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "The timing constraints name port `clock_x`, which the design does not have. "
                 "Check the ports that create_clock and the other commands of the timing file "
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
-                f"{NEW_WORKSPACE}.",
+                f"{APPLY_FIX}.",
             ),
         ),
         (

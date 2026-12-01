@@ -30,10 +30,10 @@ from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.utility.tool_log import LeveledLine, LineLevel
 
 #: Design inputs are copied into a workspace when it is created; a fix in the
-#: project reaches only workspaces created after it.
-_NEW_WORKSPACE = (
-    "an existing workspace keeps the design inputs it was created with, "
-    "so run the fix in a new workspace (ecc run --workspace <new name>)"
+#: project reaches an existing workspace when ``ecc workspace refresh`` rebuilds it.
+_APPLY_FIX = (
+    "an existing workspace keeps the design inputs it was created with: apply the fix "
+    "with ecc workspace refresh <workspace>, then run it again"
 )
 
 
@@ -88,7 +88,7 @@ def _top_not_found(evidence: _Evidence) -> Cause | None:
         "synthesis.top_not_found",
         FailureKind.INPUT_ERROR,
         f"design.top is `{top}`, but the RTL defines no module of that name{guess} "
-        f"Set it with ecc project set design.top <module>; {_NEW_WORKSPACE}.",
+        f"Set it with ecc project set design.top <module>; {_APPLY_FIX}.",
     )
 
 
@@ -104,7 +104,7 @@ def _rtl_error(evidence: _Evidence) -> Cause | None:
         "synthesis.rtl_error",
         FailureKind.INPUT_ERROR,
         f"The RTL has an error at {where}: {match.group('what').rstrip('.')}. "
-        f"Fix the source file; {_NEW_WORKSPACE}.",
+        f"Fix the source file; {_APPLY_FIX}.",
     )
 
 
@@ -123,7 +123,7 @@ def _port_not_found(evidence: _Evidence) -> Cause | None:
         f"The timing constraints name port `{match.group(1)}`, which the design does not "
         "have. Check the ports that create_clock and the other commands of the timing "
         "file (design.sdc) name; without a timing file, design.clock_port names the clock; "
-        f"{_NEW_WORKSPACE}.",
+        f"{_APPLY_FIX}.",
     )
 
 
