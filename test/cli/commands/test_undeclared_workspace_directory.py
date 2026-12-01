@@ -234,7 +234,7 @@ def test_run_keeps_an_explicit_preset_for_the_registered_directory(
 
     # Without a preset the saved range (synthesis only) is complete: nothing runs.
     assert cli_main.run(command) == 0
-    assert plain_records(capsys.readouterr().out)[-1]["no_op"] == "True"
+    assert plain_records(capsys.readouterr().out)[-1]["no_op"] == "true"
     assert seen["runs"] == 0
 
     # The same directory, unregistered again, with a preset that reaches further.

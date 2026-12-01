@@ -158,7 +158,7 @@ class TestExplicitEmptyStaysExplicit:
 
         assert cli_main.run(["check", "--project", str(project_dir), "--plain"]) == 0
         checked = manifest_stubs.records()[0]
-        assert (checked["no_clock"], checked["no_clock_source"]) == ("True", "inferred")
+        assert (checked["no_clock"], checked["no_clock_source"]) == ("true", "inferred")
 
         assert cli_main.run(["run", "--project", str(project_dir), "--plain"]) == 0
         created = flow_mocks.capture["create_kwargs"]
