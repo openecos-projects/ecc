@@ -164,10 +164,12 @@ def log(command_input: LogInput, ctx: CommandContext) -> CommandResult:
         get_flow_step_names,
         listing_step_order,
     )
-    from chipcompiler.cli.inspection.log_view import build_log_records
+    from chipcompiler.cli.inspection.log_view import build_log_records, error_lines
 
     requested_step_token = command_input.step
     project = ctx.project
+    if command_input.events:
+        return _log_events(command_input, ctx, run_dir)
 
     if requested_step_token is None:
         records = []
@@ -279,8 +281,77 @@ def log(command_input: LogInput, ctx: CommandContext) -> CommandResult:
                 }
             ]
         )
+    if command_input.errors:
+        all_records = error_lines(all_records, command_input.limit)
+        if not all_records:
+            return CommandResult.ok(
+                [
+                    {
+                        "step": requested_step_token,
+                        "log_status": "no_errors",
+                        "inspect_cmd": inspect_cmd,
+                    }
+                ]
+            )
+    elif command_input.limit:
+        all_records = all_records[-command_input.limit :]
 
     return CommandResult.ok(all_records)
+
+
+def _log_events(command_input: LogInput, ctx: CommandContext, run_dir: str) -> CommandResult:
+    from chipcompiler.cli.inspection.discovery import get_flow_step_names
+    from chipcompiler.cli.inspection.event_view import (
+        event_records,
+        events_file,
+        read_events,
+        select_events,
+    )
+
+    step = command_input.step
+    if step is not None and step not in get_flow_step_names(run_dir):
+        return CommandResult.err(
+            [
+                error_record(
+                    "unknown_step",
+                    step=step,
+                    inspect_cmd=disclosure_cmd("ecc status", ctx.project, ctx.run_id),
+                )
+            ]
+        )
+    path = events_file(run_dir, command_input.run_id)
+    if path is None and command_input.run_id:
+        return CommandResult.err(
+            [error_record("run_not_found", run_id=command_input.run_id, workspace=run_dir)]
+        )
+    if path is None:
+        return CommandResult.ok(
+            [
+                {
+                    "log_status": "no_events",
+                    "workspace": run_dir,
+                    "run": disclosure_cmd("ecc run", ctx.project, ctx.run_id),
+                }
+            ]
+        )
+    events = select_events(
+        read_events(path),
+        step=step,
+        types=command_input.types,
+        level=command_input.level,
+        limit=command_input.limit,
+    )
+    source = os.path.relpath(path, run_dir)
+    if not events:
+        return CommandResult.ok([{"log_status": "no_matching_events", "source": source}])
+    return CommandResult.ok(
+        event_records(
+            events,
+            workspace_dir=run_dir,
+            path=path,
+            json_output=ctx.output_mode is OutputMode.JSON,
+        )
+    )
 
 
 def config(command_input: ConfigInput, ctx: CommandContext) -> CommandResult:
