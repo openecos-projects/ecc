@@ -1136,6 +1136,21 @@ class TestFormatErrorContext:
 # ---------------------------------------------------------------------------
 
 
+def test_the_failure_block_ends_with_the_hint_of_a_recognized_cause():
+    failure = {
+        **SYNTHESIS_FAILURE,
+        "kind": "input_error",
+        "code": "synthesis.rtl_error",
+        "hint": "The RTL has an error at gcd.v:24.",
+    }
+
+    assert progress.format_failure(failure, color=False) == (
+        "  reason: Error: something failed (input_error)\n"
+        "    3 ERROR Error: something failed\n"
+        "  hint: The RTL has an error at gcd.v:24. (synthesis.rtl_error)\n"
+    )
+
+
 class TestFailureContextIntegration:
     @pytest.fixture(autouse=True)
     def _disable_snapshot_sink(self, monkeypatch):

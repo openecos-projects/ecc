@@ -4,10 +4,13 @@ They project the failure record a failed step keeps in the ledger
 (``chipcompiler.data.step.failure``). Every output mode gets the flat fields:
 
 * ``failure_kind``: ``tool_error``, ``tool_crash``, ``outputs_missing``,
-  ``cancelled``, ``interrupted`` or ``engine_error``;
+  ``cancelled``, ``interrupted``, ``engine_error``, ``input_error`` or
+  ``missing_tool``;
 * ``reason``: one line saying why;
 * ``reason_log``: where the reason is in the step log, ``<log>:<line>``,
-  relative to the workspace.
+  relative to the workspace;
+* ``failure_code`` and ``hint``: when ECC recognizes the cause, its stable
+  code and what to do about it.
 
 ``--json`` output adds ``failure``, the whole record with its evidence lines.
 """
@@ -21,6 +24,8 @@ from chipcompiler.cli.core.output import disclosure_cmd
 #: Failure kinds after which the step runs again unchanged with ``--resume``;
 #: the values of ``chipcompiler.data.step.failure.FailureKind``.
 RESUMABLE_FAILURES = frozenset({"cancelled", "interrupted"})
+#: The kind of a failure that ``ecc doctor`` explains.
+MISSING_TOOL = "missing_tool"
 
 
 def failure_fields(step_record: Mapping[str, Any] | None, *, json_output: bool) -> dict[str, Any]:
@@ -31,6 +36,8 @@ def failure_fields(step_record: Mapping[str, Any] | None, *, json_output: bool) 
     location = _reason_location(failure)
     if location:
         fields["reason_log"] = location
+    if failure.get("code"):
+        fields.update(failure_code=failure["code"], hint=failure.get("hint"))
     if json_output:
         fields["failure"] = dict(failure)
     return fields

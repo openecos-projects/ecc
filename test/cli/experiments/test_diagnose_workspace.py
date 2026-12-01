@@ -153,7 +153,12 @@ def test_diagnose_workspace_does_not_fail_on_advisory_step(tmp_path):
 
 @pytest.mark.parametrize(
     ("kind", "next_action"),
-    [("tool_error", "ecc log synthesis {selector}"), ("cancelled", "ecc run {selector} --resume")],
+    [
+        ("tool_error", "ecc log synthesis {selector}"),
+        ("input_error", "ecc log synthesis {selector}"),
+        ("missing_tool", "ecc doctor --project {project}"),
+        ("cancelled", "ecc run {selector} --resume"),
+    ],
 )
 def test_diagnose_workspace_reports_why_a_step_failed(tmp_path, kind, next_action):
     project = tmp_path / "project"
@@ -193,4 +198,4 @@ def test_diagnose_workspace_reports_why_a_step_failed(tmp_path, kind, next_actio
     ]
     # Resuming is offered only when nothing has to be fixed first.
     selector = f"--project {project} --workspace ws_0001"
-    assert result["next_actions"] == [next_action.format(selector=selector)]
+    assert result["next_actions"] == [next_action.format(selector=selector, project=project)]

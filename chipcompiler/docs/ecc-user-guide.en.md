@@ -674,9 +674,10 @@ When a step does not finish, ECC records why in the step's ledger record (`home/
 | Field | Meaning |
 |---|---|
 | `failed_step` | the first step that did not finish (`ecc run` only) |
-| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step |
+| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step; `input_error`: a design input or setting is wrong; `missing_tool`: the step's tool is not installed (these two only with a recognized cause, below) |
 | `reason` | one line saying why: the root error line of the step log, or what ECC observed when the log shows none |
 | `reason_log` | where `reason` is: `<step log>:<line>`, relative to the workspace |
+| `failure_code`, `hint` | when ECC recognizes the cause: its stable code, and what to do about it (table below) |
 | `log_cmd` | the command that shows the step log |
 | `resume_cmd` | the command that runs the flow again from the failed step (`ecc run` only) |
 
@@ -714,7 +715,20 @@ TEXT output shows the same as `failed step:`, `reason:` and `at:` lines. On a te
 
 `evidence` keeps the last three distinct error lines of the step log (`level` `error` or `crash`); `summary` is the first of them. For a crash it also keeps the two warnings before it that most likely explain it, such as `[WARNING STA-0366] port 'clock_x' not found.` before a Sizer SIGSEGV. A log without an error line contributes its last three lines instead (`level` `context`, or `warning`). Each line is at most 300 characters. Error and warning lines are recognized in the formats the integrated tools print — Yosys `ERROR:`/`Warning:`, OpenSTA-style `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`, the ECC-Tools `Error`/`Warn` tags, Python logging and tracebacks, `file:line: error`, crash signals — after removing terminal colors; a line that merely contains the word "error" (`"error": null`, `0 errors`) is not one. `ecc log STEP` highlights the same lines (§7).
 
-What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc run --workspace NAME --resume` runs the step again as it was, and that is the `next_actions` of `ecc diagnose run`. For any other kind, rerunning unchanged fails again: read the reason (and `ecc log STEP`, the only `next_actions` then), fix the cause, then run the `resume_cmd` that the failed run printed.
+Recognized causes. For these, the record also has `code` and `hint` (`failure_code`/`hint` in the run and status records; a `hint:` line in TEXT output), and the kind of the cause replaces the kind ECC observed — a Sizer crash caused by a misspelled clock port is an `input_error`:
+
+| `code` | kind | Recognized from | Hint |
+|---|---|---|---|
+| `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | the closest module name of the RTL, or the modules it defines |
+| `synthesis.rtl_error` | `input_error` | Yosys `<file>:<line>: ERROR: …` | the file and line Yosys reports (for a syntax error it can be the line after the mistake) |
+| `timing.port_not_found` | `input_error` | `[WARNING STA-nnnn] port 'X' not found.` in the log of the failed step | check the ports the timing file (`design.sdc`) names |
+| `step.input_missing` | `input_error` | `… cannot run: missing …` | declare the input in `[design]`, or start the range at a step that produces it |
+| `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
+| `worker.killed` | `tool_crash` | the step worker exited with SIGKILL (code -9) | most often out of memory: free memory, or lower `[flow] max_parallel_steps` |
+
+A design input fixed in the project (`ecc project set …`, an edited RTL or timing file) does not reach an existing workspace by itself: the workspace keeps the inputs it was created with until `ecc workspace refresh NAME` rebuilds it from `ecc.toml` (§8.5); then run it again. A new workspace takes the fixed inputs directly.
+
+What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc run --workspace NAME --resume` runs the step again as it was, and that is the `next_actions` of `ecc diagnose run`. After `missing_tool`, `next_actions` is `ecc doctor`. For any other kind, rerunning unchanged fails again: read the reason and hint (and `ecc log STEP`, the only `next_actions` then), fix the cause, then run the `resume_cmd` that the failed run printed (after `ecc workspace refresh` for a design input).
 
 **Run event log.** A run registered with a run id (every `ecc run` of a project with a `project.json`; `--run-id` names it, otherwise ECC picks one) appends its events to `log/<run_id>.events.jsonl` in the workspace as they happen, one JSON object per line. The run record names the file in `run_id` and `events`. Each event has `schema_version`, `seq`, `time`, `run_id`, `event`, `level` (`info` / `warning` / `error`) and `message` (one line to show a person), plus `step`/`tool` on step events and `data` when there is any:
 

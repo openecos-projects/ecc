@@ -15,16 +15,20 @@ def _failure(tmp_path, *lines: str, kind=FailureKind.TOOL_ERROR, message="worker
 def test_the_reason_is_the_first_of_the_last_errors(tmp_path):
     assert _failure(
         tmp_path,
-        "-- Running command `hierarchy -top gcd_wrong' --",
-        "ERROR: Module `gcd_wrong' not found!",
+        "-- Running command `abc -liberty cells.lib' --",
+        "ERROR: ABC: execution of command failed: return code 134.",
         "ERROR: TCL interpreter returned an error: Yosys command produced an error",
     ) == {
         "kind": "tool_error",
-        "summary": "ERROR: Module `gcd_wrong' not found!",
+        "summary": "ERROR: ABC: execution of command failed: return code 134.",
         "message": "worker failed",
         "log": LOG,
         "evidence": [
-            {"line": 2, "level": "error", "text": "ERROR: Module `gcd_wrong' not found!"},
+            {
+                "line": 2,
+                "level": "error",
+                "text": "ERROR: ABC: execution of command failed: return code 134.",
+            },
             {
                 "line": 3,
                 "level": "error",
@@ -55,7 +59,7 @@ def test_only_the_last_distinct_errors_are_kept(tmp_path):
 def test_a_crash_keeps_the_warnings_before_it(tmp_path):
     failure = _failure(
         tmp_path,
-        "[WARNING STA-0366] port 'clock_x' not found.",
+        "[WARNING STA-0450] virtual clock clk_v has no sources.",
         "[WARNING STA-1140] library a already exists.",
         "[WARNING STA-1140] library b already exists.",
         "Read 0 / 489 Instances",
@@ -68,7 +72,11 @@ def test_a_crash_keeps_the_warnings_before_it(tmp_path):
         "message": "worker failed",
         "log": LOG,
         "evidence": [
-            {"line": 1, "level": "warning", "text": "[WARNING STA-0366] port 'clock_x' not found."},
+            {
+                "line": 1,
+                "level": "warning",
+                "text": "[WARNING STA-0450] virtual clock clk_v has no sources.",
+            },
             {"line": 3, "level": "warning", "text": "[WARNING STA-1140] library b already exists."},
             {
                 "line": 5,
