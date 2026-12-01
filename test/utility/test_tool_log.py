@@ -6,6 +6,7 @@ from chipcompiler.utility.tool_log import (
     leveled_lines,
     line_level,
     message_id,
+    progress_fields,
 )
 
 
@@ -74,3 +75,13 @@ def test_the_exception_that_ends_a_traceback_is_an_error():
 )
 def test_message_id(line, identifier):
     assert message_id(line) == identifier
+
+
+def test_progress_fields_of_a_dreamplace_iteration():
+    line = (
+        "[INFO   ] iteration  600, (  12,  3,  0), Obj 3.9E+02, DensityWeight 5.1E-08, "
+        "HPWL 2.079357E+06, Overflow 1.2E-01, MaxDensity 3.0E+01"
+    )
+
+    assert progress_fields(line) == {"iteration": 600, "hpwl": 2079357.0, "overflow": 0.12}
+    assert progress_fields("[INFO   ] Using Torch CPU device") is None
