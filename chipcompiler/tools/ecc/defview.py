@@ -8,7 +8,7 @@ workspace can be opened in Chip Viewer through the regular flow machinery
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.runner import get_eda_instance
-from chipcompiler.tools.ecc.snapshot import publish_snapshot
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 
 
 def run_defview(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
@@ -23,4 +23,4 @@ def run_defview(workspace: Workspace, step: EccStep, ecc_module: EccModule | Non
 
     ecc_module.def_save(def_path=step.output.def_ or "")
 
-    return publish_snapshot(workspace, step, ecc_module)
+    return save_eccdb_snapshot(workspace, step, ecc_module)

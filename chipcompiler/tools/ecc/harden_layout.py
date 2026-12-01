@@ -1,29 +1,22 @@
 """Publish the optional final layout view independently of Harden deliverables."""
 
+from pathlib import Path
+
 from chipcompiler.data import EccStep, Workspace
-from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 
 
-def save_harden_layout(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule) -> None:
-    manifest = step.output.geometry_manifest
-    if manifest is None or step.output.geometry is None:
-        return
-    from .geometry_reuse import publish_reused_geometry
-
+def save_harden_layout(workspace: Workspace, step: EccStep, ecc_module: EccDbModule) -> bool:
     try:
-        if publish_reused_geometry(workspace, step):
-            return
-        # Do not present an earlier run's view if this export fails.
-        manifest.unlink(missing_ok=True)
-        if step.output.image is not None:
-            step.output.image.unlink(missing_ok=True)
-        saved = ecc_module.geometry_snapshot_save(
-            output_dir=step.output.geometry, thumbnail_path=step.output.image
-        )
-        if not saved or not manifest.is_file():
-            raise RuntimeError("geometry snapshot was not published")
-        deduplicate_step_geometry(step.output.geometry, workspace.directory)
+        if step.output.db:
+            database = Path(step.output.db)
+            database.unlink(missing_ok=True)
+            (database.parent / "thumbnail.png").unlink(missing_ok=True)
+        if not save_eccdb_snapshot(workspace, step, ecc_module):
+            raise RuntimeError("EccDB snapshot was not published")
+        return True
     except Exception as error:
         workspace._runtime_publication_degraded = True
         workspace.logger.warning("Harden layout view unavailable: %s", error)
+        return False

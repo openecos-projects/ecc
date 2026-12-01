@@ -178,6 +178,8 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         ),
         encoding="utf-8",
     )
+    assert step.feature.db is not None
+    step.feature.db.write_text(json.dumps({"Design Layout": {"design_dbu": 1000}}))
     assert step.analysis.dir is not None
     legacy_metrics = step.analysis.dir / "CTS_metrics.json"
     legacy_metrics.write_text("{}", encoding="utf-8")
@@ -185,7 +187,10 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
 
-    assert metrics.data["max_clock_wirelength"] == 97514
+    assert (metrics.data["total_clock_wirelength"], metrics.data["max_clock_wirelength"]) == (
+        261.677,
+        97.514,
+    )
     assert metrics.data["max_level_of_clock_tree"] == 2
     assert step.analysis.qor_metrics is not None
     records = {
@@ -204,7 +209,10 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         node = feature
         for part in selector.strip("/").split("/"):
             node = node[part]
-    assert records["cts_clock_wirelength_max"]["value"] == 97514
+    assert (records["clock_wirelength"]["value"], records["cts_clock_wirelength_max"]["value"]) == (
+        261.677,
+        97.514,
+    )
     assert records["cts_clock_tree_max_level"]["value"] == 2
     assert records["cts_worst_optimized_skew_ns"] == {
         "id": "cts_worst_optimized_skew_ns",
@@ -276,6 +284,42 @@ def test_ecc_metrics_extract_cts_extended_qor_metrics(tmp_path):
         "path": "feature/cts.step.json",
         "selector": "/cts/clock_path_min_buffer",
     }
+
+
+def test_ecc_metrics_omit_cts_clock_wirelength_without_design_dbu(tmp_path):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+    )
+    step = build_step(
+        workspace=workspace,
+        step_name=StepEnum.CTS.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    build_step_space(step)
+    assert step.feature.step is not None
+    step.feature.step.write_text(
+        json.dumps(
+            {
+                "cts": {
+                    "buffer_num": 3,
+                    "max_clock_wirelength": 97514,
+                    "total_clock_wirelength": 261677,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    metrics = build_metrics_cts(workspace, step)
+    assert metrics is not None
+
+    # Without the database unit the wirelengths cannot be given in um.
+    assert {
+        key: metrics.data.get(key)
+        for key in ("buffer_num", "total_clock_wirelength", "max_clock_wirelength")
+    } == {"buffer_num": 3, "total_clock_wirelength": None, "max_clock_wirelength": None}
 
 
 def test_ecc_metrics_persists_structured_cts_timing_without_log(tmp_path):

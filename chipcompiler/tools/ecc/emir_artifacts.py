@@ -7,7 +7,6 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from chipcompiler.utility.compressed_io import move_file_atomic
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 

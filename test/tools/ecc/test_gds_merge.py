@@ -154,27 +154,21 @@ def test_merge_pdk_cell_layouts_and_run_filler_fail_closed(tmp_path, monkeypatch
     assert ecc_runner.run_filler(workspace, step) is False
 
 
-def test_macro_preflight_matches_cells_not_filenames(tmp_path):
-    import gzip
+def test_native_gds_keeps_referenced_library_cells_under_the_design_top(tmp_path):
+    path = tmp_path / "native.gds"
+    layout = db.Layout()
+    top = layout.create_cell("top")
+    used = layout.create_cell("used")
+    layout.create_cell("unused")
+    top.insert(db.CellInstArray(used.cell_index(), db.Trans()))
+    layout.write(str(path))
 
-    from chipcompiler.tools.ecc.gds_merge import missing_macro_layouts
+    merge_pdk_gds(path, [], top_name="top")
 
-    lef = tmp_path / "blocks.lef.gz"
-    with gzip.open(lef, "wt") as stream:
-        stream.write(
-            "# MACRO COMMENT\n# CLASS BLOCK ;\n"
-            "MACRO inv\n CLASS CORE ;\nEND inv\n"
-            "MACRO pad\n CLASS PAD INPUT ;\nEND pad\n"
-            "MACRO mem\n CLASS BLOCK ;\nEND mem\n"
-            "MACRO Mem\n CLASS BLOCK BLACKBOX ;\nEND Mem\n"
-            "MACRO pll\n CLASS BLOCK ;\nEND pll\n"
-        )
-    lib = tmp_path / "Mem.gds"
-    _write_library(lib, ["mem"])
-    assert missing_macro_layouts([lef], [lib]) == ["Mem", "pll"]
-    more = tmp_path / "more.gds"
-    _write_library(more, ["pll", "Mem"])
-    assert missing_macro_layouts([lef], [lib, more]) == []
+    result = db.Layout()
+    result.read(str(path))
+    assert [cell.name for cell in result.top_cells()] == ["top"]
+    assert {cell.name for cell in result.each_cell()} == {"top", "used"}
 
 
 def test_merge_strips_abstract_lef_obs_and_pin_shapes_preserving_chipblk(tmp_path):

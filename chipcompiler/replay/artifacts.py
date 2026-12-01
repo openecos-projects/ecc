@@ -33,14 +33,17 @@ GEOMETRY_FILES = {
 }
 
 
-def reference_geometry(source: Path) -> dict:
+def reference_geometry(source: Path, *, display: Path | None = None) -> dict:
     """Bind the existing snapshot by content; reruns invalidate the recording."""
-    text = source.read_text(encoding="utf-8")
+    manifest = display if source.suffix == ".edb" else source
+    text = manifest.read_text(encoding="utf-8") if manifest is not None else ""
     fields = {
         key.strip(): value.strip()
         for key, value in (line.split("=", 1) for line in text.splitlines() if "=" in line)
     }
     files = {source.name: fingerprint(source)}
+    if display is not None:
+        files[display.name] = fingerprint(display)
     for key in sorted(
         (GEOMETRY_FILES & fields.keys()) | {key for key in fields if key.startswith("display.")}
     ):
