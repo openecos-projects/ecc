@@ -35,20 +35,20 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb):
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 To also install Yosys (OSS CAD Suite) and the ICS55 PDK:
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the
 ICS55 PDK) instead of the pinned stable release:
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite)
