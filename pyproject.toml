@@ -51,7 +51,6 @@ dev = [
   "mypy>=1",
   "prek>=0.2.20",
   "pyinstaller==6.17",
-  "pyinstaller>=6",
   "pytest>=7",
   "pytest-cov>=4",
   "ruff>=0.14.10",

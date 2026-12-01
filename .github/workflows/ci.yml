@@ -802,6 +802,8 @@ jobs:
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
+        with:
+          build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
         run: uv run --no-sync ruff format --check chipcompiler test agent

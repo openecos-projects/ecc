@@ -73,6 +73,17 @@ def test_wait_is_bounded(resolver, monkeypatch, runs):
         resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel", timeout=0)
 
 
+@pytest.mark.parametrize(("runs", "seconds"), [([], 5), ([run("in_progress", None)], 80)])
+def test_only_missing_runs_use_shorter_timeout(resolver, monkeypatch, runs, seconds):
+    sleeps = []
+    monkeypatch.setattr(resolver, "api", lambda _: {"workflow_runs": runs})
+    monkeypatch.setattr(resolver.time, "monotonic", lambda: sum(sleeps))
+    monkeypatch.setattr(resolver.time, "sleep", sleeps.append)
+    with pytest.raises(TimeoutError, match="Timed out"):
+        resolver.wait_for_wheel("owner/repo", "pinned", "tool-wheel", timeout=80, empty_timeout=5)
+    assert sum(sleeps) == seconds
+
+
 def test_api_errors_are_not_reported_as_missing_wheels(resolver, monkeypatch):
     def api(_):
         raise resolver.subprocess.CalledProcessError(1, ["gh", "api"])

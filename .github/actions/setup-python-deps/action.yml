@@ -7,6 +7,11 @@ inputs:
     required: false
     default: "false"
 
+  fallback-to-source:
+    description: Build native dependencies from source if a prebuilt wheel cannot be downloaded.
+    required: false
+    default: "false"
+
 runs:
   using: composite
   steps:
@@ -38,8 +43,42 @@ runs:
           metis-devel gmp-devel tcl-devel \
           unzip zip gh jq bzip2
 
+    - name: Download native tool wheels
+      id: wheels
+      continue-on-error: ${{ inputs.fallback-to-source == 'true' }}
+      if: ${{ inputs.build-all != 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+
+        mkdir -p dist/native-wheels
+
+        uv run --no-project --python 3.11 --managed-python .github/scripts/download-native-wheel.py \
+          "openecos-projects/ecc-dreamplace" \
+          "chipcompiler/thirdparty/ecc-dreamplace" \
+          "ecc-dreamplace-wheel" dist/native-wheels
+
+        uv run --no-project --python 3.11 --managed-python .github/scripts/download-native-wheel.py \
+          "openecos-projects/ecc-tools" \
+          "chipcompiler/thirdparty/ecc-tools" \
+          "ecc-tools-wheel" dist/native-wheels
+
+    - name: Select native dependency build mode
+      shell: bash
+      env:
+        DOWNLOAD_FAILED: ${{ steps.wheels.outcome == 'failure' }}
+        BUILD_ALL: ${{ inputs.build-all }}
+      run: |
+        if [[ "$DOWNLOAD_FAILED" == "true" ]]; then
+          echo "::warning::Native wheel download failed. Building native dependencies from source."
+          BUILD_ALL=true
+        fi
+        echo "BUILD_FROM_SOURCE=$BUILD_ALL" >> "$GITHUB_ENV"
+
     - name: Install pinned Boost 1.91 for source builds
-      if: ${{ inputs.build-all == 'true' }}
+      if: ${{ env.BUILD_FROM_SOURCE == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -49,40 +88,24 @@ runs:
         echo "ECC_BOOST_ROOT=${boost_prefix}" >> "$GITHUB_ENV"
 
     - name: Setup Rust
-      if: ${{ inputs.build-all == 'true' }}
+      if: ${{ env.BUILD_FROM_SOURCE == 'true' }}
       uses: dtolnay/rust-toolchain@stable
 
     - name: Setup sccache
-      if: ${{ inputs.build-all == 'true' }}
+      if: ${{ env.BUILD_FROM_SOURCE == 'true' }}
       uses: mozilla-actions/sccache-action@v0.0.9
 
     - name: Install native tool wheels
-      if: ${{ inputs.build-all != 'true' }}
+      if: ${{ env.BUILD_FROM_SOURCE != 'true' }}
       shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
       run: |
-        set -euo pipefail
-
-        mkdir -p dist/native-wheels
         uv venv --python 3.11 --managed-python
-
-        .venv/bin/python .github/scripts/download-native-wheel.py \
-          "openecos-projects/ecc-dreamplace" \
-          "chipcompiler/thirdparty/ecc-dreamplace" \
-          "ecc-dreamplace-wheel" dist/native-wheels
-
-        .venv/bin/python .github/scripts/download-native-wheel.py \
-          "openecos-projects/ecc-tools" \
-          "chipcompiler/thirdparty/ecc-tools" \
-          "ecc-tools-wheel" dist/native-wheels
-
         uv pip install --python .venv/bin/python --no-deps dist/native-wheels/*.whl
 
     - name: Install Python dependencies
       shell: bash
       run: |
-        if [ "${{ inputs.build-all }}" = "true" ]; then
+        if [ "$BUILD_FROM_SOURCE" = "true" ]; then
           export SCCACHE_GHA_ENABLED="true"
           export CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_PREFIX_PATH=${ECC_BOOST_ROOT}"
           # Xplace's native libraries and lookup tables are CMake install

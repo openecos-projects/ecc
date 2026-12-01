@@ -7,6 +7,9 @@ import time
 from pathlib import Path
 
 
+DEFAULT_EMPTY_TIMEOUT = 300
+
+
 def api(path):
     result = subprocess.run(
         ["gh", "api", path], check=True, capture_output=True, text=True, timeout=120
@@ -14,8 +17,8 @@ def api(path):
     return json.loads(result.stdout)
 
 
-def wait_for_wheel(repo, commit, artifact, timeout=2700):
-    deadline = time.monotonic() + timeout
+def wait_for_wheel(repo, commit, artifact, timeout=2700, empty_timeout=DEFAULT_EMPTY_TIMEOUT):
+    start = time.monotonic()
     while True:
         runs = api(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100")[
             "workflow_runs"
@@ -35,7 +38,8 @@ def wait_for_wheel(repo, commit, artifact, timeout=2700):
                 f"No successful CI with usable {artifact} for {repo} at {commit}; "
                 "build and validate this pinned submodule commit first."
             )
-        remaining = deadline - time.monotonic()
+        limit = timeout if runs else min(timeout, empty_timeout)
+        remaining = start + limit - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Timed out waiting for {repo} CI at {commit}")
         print(f"Waiting for {repo} CI at {commit} ({int(remaining)}s remaining)", flush=True)
@@ -48,11 +52,17 @@ def main():
     parser.add_argument("submodule")
     parser.add_argument("artifact")
     parser.add_argument("destination", type=Path)
+    parser.add_argument(
+        "--empty-timeout",
+        type=int,
+        default=DEFAULT_EMPTY_TIMEOUT,
+        help="Seconds to wait for a CI run to appear (default: %(default)s)",
+    )
     args = parser.parse_args()
     commit = subprocess.check_output(
         ["git", "rev-parse", f"HEAD:{args.submodule}"], text=True
     ).strip()
-    run_id = wait_for_wheel(args.repo, commit, args.artifact)
+    run_id = wait_for_wheel(args.repo, commit, args.artifact, empty_timeout=args.empty_timeout)
     args.destination.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {args.artifact} from {args.repo} run {run_id} ({commit})", flush=True)
     subprocess.run(

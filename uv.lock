@@ -507,7 +507,6 @@ dev = [
     { name = "mypy", specifier = ">=1" },
     { name = "prek", specifier = ">=0.2.20" },
     { name = "pyinstaller", specifier = "==6.17" },
-    { name = "pyinstaller", specifier = ">=6" },
     { name = "pytest", specifier = ">=7" },
     { name = "pytest-cov", specifier = ">=4" },
     { name = "ruff", specifier = ">=0.14.10" },
