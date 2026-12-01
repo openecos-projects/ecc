@@ -153,16 +153,15 @@ def _target_for(source: Path, base: Path, rtl_root: Path) -> Path:
     return contained_target(rtl_root / relative, rtl_root, source)
 
 
-def contained_target(target: Path, rtl_root: Path, source: Path) -> Path:
-    """The resolved *target*, refused when it is not below the project's ``rtl/``.
+def contained_target(target: Path, root: Path, source: Path) -> Path:
+    """Resolve *target*, refusing links outside its allowed project destination.
 
-    Resolving follows the symlinks already present under ``rtl/``, so a link
-    that points out of the project cannot redirect a copy.
+    RTL imports pass the project's ``rtl/``; timing inputs pass the project root.
     """
     target = target.resolve()
-    if target != rtl_root and rtl_root not in target.parents:
+    if target != root and root not in target.parents:
         raise RtlImportError(
-            "rtl_path_escape", "RTL target escapes project rtl directory", str(source)
+            "rtl_path_escape", "import target escapes its project destination", str(source)
         )
     return target
 

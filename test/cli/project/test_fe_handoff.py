@@ -229,6 +229,36 @@ def test_import_takes_the_timing_input_the_manifest_names(tmp_path):
     import_fe_handoff(str(project), str(manifest), force=True)
 
 
+@pytest.mark.parametrize("link_directory", [True, False], ids=["directory", "file"])
+def test_import_refuses_timing_destinations_outside_the_project(tmp_path, link_directory):
+    project = _project(tmp_path / "project")
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        constraints=_constraints(tmp_path / "fe", SDC_INPUT_TEMPLATE),
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    timing = outside / "core.sdc"
+    timing.write_text("keep this file\n")
+    if link_directory:
+        (project / "constraints").symlink_to(outside, target_is_directory=True)
+    else:
+        (project / "constraints").mkdir()
+        (project / "constraints/core.sdc").symlink_to(timing)
+    original_config = (project / "ecc.toml").read_bytes()
+    original_manifest = (project / "project.json").read_bytes()
+
+    with pytest.raises(RtlImportError) as raised:
+        import_fe_handoff(str(project), str(manifest), force=True)
+
+    assert raised.value.code == "rtl_path_escape"
+    assert timing.read_text() == "keep this file\n"
+    assert _files(project / "rtl") == []
+    assert (project / "ecc.toml").read_bytes() == original_config
+    assert (project / "project.json").read_bytes() == original_manifest
+
+
 def test_import_leaves_out_constraints_that_are_an_sdc_script(tmp_path):
     project = _project(tmp_path / "project", _TOML + f'sdc = "{SDC_INPUT_FILENAME}"\n')
     (project / SDC_INPUT_FILENAME).write_text(SDC_INPUT_TEMPLATE, encoding="utf-8")

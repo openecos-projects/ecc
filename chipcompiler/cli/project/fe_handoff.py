@@ -222,7 +222,8 @@ def _timing_input(root: Path, sdc: Path | None) -> tuple[list[tuple[Path, Path]]
             reason=f"{exc} The project's design.sdc is unchanged.",
         )
         return [], [warning]
-    return [(sdc, root / CONSTRAINTS_DIR / sdc.name)], []
+    destination = contained_target(root / CONSTRAINTS_DIR / sdc.name, root, sdc)
+    return [(sdc, destination)], []
 
 
 def _clock_warnings(root: Path, clock_port: str | None) -> list[dict]:
