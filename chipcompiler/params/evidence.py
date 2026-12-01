@@ -1,8 +1,9 @@
 """Per-step record of the parameters that fed a step, for tracing and review.
 
 ``params.json`` sits beside ``req.json``/``rsp.json`` in the step directory. It
-is evidence only: nothing reads it back, so the worker's inputs stay
-``req.json``-only and the format can evolve freely.
+is evidence only: no step reads it as input, so the worker's inputs stay
+``req.json``-only. The run event log reports its non-default entries
+(``chipcompiler.engine.step.outcome``).
 """
 
 import logging

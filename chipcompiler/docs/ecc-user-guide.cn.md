@@ -796,6 +796,10 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 | `stage.updated` | 步骤内开始或结束的子阶段：`name`、`state`、`runtime`、`peak memory (mb)` |
 | `step.skipped` | `status` |
 | `step.finished` | `status`、`runtime`、`peak_memory_mb`、`checklist_status`；未完成的步骤另有 `failure`（即上面的记录）；advisory 步骤未通过时 `level` 为 `warning` |
+| `step.progress` | 步骤运行期间每 30 秒一条：`elapsed_s`、`line`（步骤日志最后一行）；DreamPlace 布局另有 `iteration`、`hpwl`、`overflow` |
+| `step.metrics` | 步骤成功后：`metrics`，每项为 `{"id", "value", "unit"}`（来自该步骤的 `analysis/qor_metrics.json`）；消息里列出该步骤自己测得的指标 |
+| `step.parameters` | 步骤用到了非默认参数时：`parameters`，每项为 `{"param", "value", "default", "source"}`（来自该步骤的 `params.json`） |
+| `step.notice` | 步骤的工具自行做出的决定（`level` 为 `warning`）：`code`。`place.target_density_ignored`：`place.target_density` 低于设计利用率，DreamPlace 忽略了它，按利用率布局 |
 | `run.finished` | `status`（`succeeded` / `failed` / `cancelled` / `interrupted`）、`executed_steps`、`failed_steps`；运行因异常停止时另有 `error` |
 
 ```console

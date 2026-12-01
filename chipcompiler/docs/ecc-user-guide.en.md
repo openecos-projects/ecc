@@ -736,6 +736,10 @@ What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc ru
 | `stage.updated` | the stage that started or finished inside the step: `name`, `state`, `runtime`, `peak memory (mb)` |
 | `step.skipped` | `status` |
 | `step.finished` | `status`, `runtime`, `peak_memory_mb`, `checklist_status`, and `failure` (the record above) for a step that did not finish; `level` is `warning` for an advisory step that did not pass |
+| `step.progress` | every 30 seconds while a step runs: `elapsed_s`, `line` (the last line of the step log); for a DreamPlace placement also `iteration`, `hpwl`, `overflow` |
+| `step.metrics` | after a step that succeeded: `metrics`, each `{"id", "value", "unit"}` (the step's `analysis/qor_metrics.json`); the message names the metrics the step itself measured |
+| `step.parameters` | after a step that used parameters not at their defaults: `parameters`, each `{"param", "value", "default", "source"}` (from the step's `params.json`) |
+| `step.notice` | a decision the step's tool made on its own (`level` `warning`): `code`. `place.target_density_ignored`: DreamPlace ignored a `place.target_density` below the design utilization and placed at the utilization |
 | `run.finished` | `status` (`succeeded` / `failed` / `cancelled` / `interrupted`), `executed_steps`, `failed_steps`, and `error` when the run stopped on an exception |
 
 ```console

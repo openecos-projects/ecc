@@ -119,3 +119,22 @@ def message_id(text: str) -> str:
     if match is None:
         return text
     return match.group(1) or match.group(2)
+
+
+# DreamPlace global placement:
+# "iteration  600, (...), Obj ..., HPWL 2.07E+06, Overflow 9.8E-01, ..."
+_PLACEMENT_ITERATION = re.compile(
+    r"\biteration\s+(\d+),.*?\bHPWL ([-+.\dEe]+),\s*Overflow ([-+.\dEe]+)"
+)
+
+
+def progress_fields(line: str) -> dict[str, int | float] | None:
+    """How far a tool is, read from one of its progress lines; None for other lines."""
+    match = _PLACEMENT_ITERATION.search(strip_ansi(line))
+    if match is None:
+        return None
+    return {
+        "iteration": int(match.group(1)),
+        "hpwl": float(match.group(2)),
+        "overflow": float(match.group(3)),
+    }

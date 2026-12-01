@@ -21,9 +21,20 @@ reads. The events:
   the stage record (``name``, ``state``, ``runtime``, ``peak memory (mb)``);
 * ``step.skipped``: the step already succeeded or is marked Skipped;
   ``data.status``;
+* ``step.progress``: every 30 seconds while a step runs: ``data.elapsed_s``
+  and ``data.line`` (the last line of the step log); for a DreamPlace placement
+  also ``iteration``, ``hpwl`` and ``overflow``;
 * ``step.finished``: ``data.status``, ``runtime``, ``peak_memory_mb``,
   ``checklist_status`` and, for a step that did not finish, ``failure`` (the
   ledger's failure record, see ``chipcompiler.data.step.failure``);
+* ``step.metrics``: after a step that succeeded and has metrics:
+  ``data.metrics``, each ``{"id", "value", "unit"}``;
+* ``step.parameters``: after a step that used parameters not at their
+  defaults: ``data.parameters``, each ``{"param", "value", "default",
+  "source"}``;
+* ``step.notice``: a decision the step's tool made on its own, such as
+  ignoring a setting (``chipcompiler.data.step.notices``): ``data.code``;
+  ``level`` is ``warning``;
 * ``run.finished``: ``data.status`` (``succeeded``, ``failed``,
   ``cancelled`` or ``interrupted``), ``executed_steps``, ``failed_steps`` and
   ``error`` when the run stopped on an exception.
@@ -36,15 +47,48 @@ the run goes on and logs one warning.
 import json
 import logging
 import os
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
+from chipcompiler.engine.step.outcome import changed_parameters, step_metrics, tool_notices
+from chipcompiler.utility.tool_log import progress_fields, strip_ansi
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
+#: Seconds between two ``step.progress`` events of a running step.
+PROGRESS_INTERVAL = 30.0
+#: Metrics every physical step records; the message of ``step.metrics`` names
+#: only the others, which are what the step itself measured.
+_DESIGN_STATS = frozenset(
+    {
+        "clock_area",
+        "clock_count",
+        "core_area",
+        "core_utilization",
+        "die_area",
+        "die_height",
+        "die_utilization",
+        "die_width",
+        "instance_area",
+        "instance_count",
+        "io_pad_area",
+        "io_pad_count",
+        "io_pin_count",
+        "macro_area",
+        "macro_count",
+        "net_count",
+        "std_cell_area",
+        "std_cell_count",
+        "peak_memory_mb",
+        "runtime_seconds",
+    }
+)
+_MAX_NAMED_METRICS = 4
 
 
 def events_path(workspace_dir: str | os.PathLike, run_id: str) -> Path:
@@ -62,6 +106,11 @@ class RunEventLog:
         self._writable = True
         self._executed: list[str] = []
         self._failed: list[str] = []
+        # Callbacks and the progress thread both write events.
+        self._lock = threading.Lock()
+        self._running: dict[str, tuple[Any, float]] = {}
+        self._stop = threading.Event()
+        self._progress: threading.Thread | None = None
 
     def on_execution_started(self, intent: str, step_ids: tuple[str, ...]) -> None:
         from chipcompiler import __version__
@@ -73,8 +122,14 @@ class RunEventLog:
             f"run started, {len(steps)} step{'s' if len(steps) != 1 else ''}{span}",
             data={"intent": intent, "steps": steps, "ecc_version": __version__, "pid": os.getpid()},
         )
+        self._progress = threading.Thread(
+            target=self._report_progress, name="ecc-run-progress", daemon=True
+        )
+        self._progress.start()
 
     def on_step_started(self, step: Any) -> None:
+        with self._lock:
+            self._running[step.name] = (step, time.monotonic())
         self._emit(
             "step.started",
             f"{_tag(step)} started",
@@ -97,6 +152,12 @@ class RunEventLog:
         )
 
     def on_step_completed(self, step: Any, state: Any, _error: str | None = None) -> None:
+        with self._lock:
+            self._running.pop(step.name, None)
+        self._finish_step(step, state)
+        self._report_outcome(step, succeeded=is_finished_step_state(getattr(state, "value", state)))
+
+    def _finish_step(self, step: Any, state: Any) -> None:
         record = self._ledger_step(step)
         state_value = str(getattr(state, "value", state))
         status = state_value.lower()
@@ -134,7 +195,68 @@ class RunEventLog:
             data=data,
         )
 
+    def _report_outcome(self, step: Any, *, succeeded: bool) -> None:
+        """What the finished step recorded: metrics, changed parameters, tool decisions."""
+        directory = getattr(step, "directory", None)
+        metrics_file = getattr(getattr(step, "analysis", None), "qor_metrics", None)
+        metrics = step_metrics(metrics_file) if succeeded else []
+        if metrics:
+            named = [m for m in metrics if m["id"] not in _DESIGN_STATS][:_MAX_NAMED_METRICS]
+            summary = ", ".join(f"{m['id']} {m['value']}{_unit(m['unit'])}" for m in named)
+            self._emit(
+                "step.metrics",
+                f"{_tag(step)}: {summary or f'{len(metrics)} metrics'}",
+                step=step,
+                data={"metrics": metrics},
+            )
+        parameters = changed_parameters(directory) if directory else []
+        if parameters:
+            settings = ", ".join(
+                f"{p.get('param')}={p.get('value')} ({p.get('source')})" for p in parameters
+            )
+            self._emit(
+                "step.parameters",
+                f"{_tag(step)} used {settings}",
+                step=step,
+                data={"parameters": parameters},
+            )
+        for notice in tool_notices(getattr(getattr(step, "log", None), "file", None)):
+            self._emit(
+                "step.notice",
+                f"{_tag(step)}: {notice.message}",
+                level="warning",
+                step=step,
+                data={"code": notice.code},
+            )
+
+    def _report_progress(self) -> None:
+        """Every PROGRESS_INTERVAL seconds, where each running step is."""
+        while not self._stop.wait(PROGRESS_INTERVAL):
+            with self._lock:
+                running = list(self._running.values())
+            for step, started in running:
+                elapsed = int(time.monotonic() - started)
+                lines = _log_tail(getattr(getattr(step, "log", None), "file", None))
+                line = _clip(lines[-1]) if lines else ""
+                # The latest progress line of the tool, wherever it is in the tail.
+                fields = next(filter(None, map(progress_fields, reversed(lines))), {})
+                where = (
+                    f"iteration {fields['iteration']}, overflow {fields['overflow']:.3g}"
+                    if fields
+                    else line
+                )
+                message = f"{_tag(step)} running {_clock(elapsed)}"
+                self._emit(
+                    "step.progress",
+                    f"{message}: {where}" if where else message,
+                    step=step,
+                    data={"elapsed_s": elapsed, "line": line, **fields},
+                )
+
     def on_execution_finished(self, state: str, error: str | None) -> None:
+        self._stop.set()
+        if self._progress is not None:
+            self._progress.join()
         cancel = getattr(self._workspace, "_ecc_cancel_event", None)
         if state == StateEnum.Success.value:
             status = "succeeded"
@@ -174,6 +296,10 @@ class RunEventLog:
         step: Any = None,
         data: dict | None = None,
     ) -> None:
+        with self._lock:
+            self._write(event, message, level=level, step=step, data=data)
+
+    def _write(self, event: str, message: str, *, level: str, step: Any, data: dict | None) -> None:
         if not self._writable:
             return
         self._seq += 1
@@ -226,3 +352,34 @@ class RunEventLog:
 
 def _tag(step: Any) -> str:
     return f"{step.name} ({step.tool})"
+
+
+def _unit(unit: Any) -> str:
+    return "" if unit in (None, "", "count") else f" {unit}"
+
+
+def _clock(seconds: int) -> str:
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+
+
+#: Bytes read from the end of a step log for its last line.
+_TAIL_BYTES = 8192
+_MAX_LINE = 200
+
+
+def _log_tail(log_file: str | None) -> list[str]:
+    """The non-empty lines at the end of a step log."""
+    if not log_file:
+        return []
+    try:
+        with open(log_file, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - _TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line for line in (strip_ansi(text).strip() for text in tail.splitlines()) if line]
+
+
+def _clip(line: str) -> str:
+    return line if len(line) <= _MAX_LINE else line[: _MAX_LINE - 1] + "…"

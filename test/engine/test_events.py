@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 from chipcompiler import __version__
@@ -176,3 +177,100 @@ def test_an_unwritable_log_does_not_stop_the_run(tmp_path, caplog):
     assert [record.getMessage() for record in caplog.records] == [
         f"cannot write the run event log {events_path(tmp_path, RUN_ID)}"
     ]
+
+
+def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_path):
+    directory = tmp_path / "06_placement_dreamplace"
+    (directory / "analysis").mkdir(parents=True)
+    (directory / "analysis" / "qor_metrics.json").write_text(
+        json.dumps(
+            {
+                "metrics": [
+                    {"id": "instance_count", "value": 489, "unit": "count"},
+                    {"id": "place_hpwl", "value": 4120.5, "unit": "um"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    density = {"param": "place.target_density", "value": 0.4, "default": 0.6, "source": "project"}
+    (directory / "params.json").write_text(json.dumps({"parameters": [density]}), encoding="utf-8")
+    log = directory / "placement.log"
+    log.write_text(
+        "[WARNING] target_density 0.4 is smaller than utilization 0.511338, ignored\n",
+        encoding="utf-8",
+    )
+    placement = SimpleNamespace(
+        name="placement",
+        tool="dreamplace",
+        directory=directory,
+        analysis=SimpleNamespace(qor_metrics=directory / "analysis" / "qor_metrics.json"),
+        log=SimpleNamespace(file=log),
+    )
+    ledger = [{"name": "placement", "tool": "dreamplace", "state": "Success", "runtime": "0:1:1"}]
+    workspace = SimpleNamespace(
+        directory=str(tmp_path), flow=SimpleNamespace(data={"steps": ledger})
+    )
+
+    RunEventLog(workspace, RUN_ID).on_step_completed(placement, StateEnum.Success)
+
+    events = [(e["event"], e["level"], e["message"], e.get("data")) for e in _events(tmp_path)]
+    assert events[1:] == [
+        (
+            "step.metrics",
+            "info",
+            "placement (dreamplace): place_hpwl 4120.5 um",
+            {
+                "metrics": [
+                    {"id": "instance_count", "value": 489, "unit": "count"},
+                    {"id": "place_hpwl", "value": 4120.5, "unit": "um"},
+                ]
+            },
+        ),
+        (
+            "step.parameters",
+            "info",
+            "placement (dreamplace) used place.target_density=0.4 (project)",
+            {"parameters": [density]},
+        ),
+        (
+            "step.notice",
+            "warning",
+            "placement (dreamplace): place.target_density 0.4 is below the design utilization "
+            "0.511, so DreamPlace placed at 0.511 instead; set place.target_density to at "
+            "least 0.511 to choose the density.",
+            {"code": "place.target_density_ignored"},
+        ),
+    ]
+
+
+def test_a_running_step_reports_its_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr("chipcompiler.engine.events.PROGRESS_INTERVAL", 0.01)
+    log = tmp_path / "placement.log"
+    log.write_text(
+        "[INFO   ] Using Torch CPU device\n"
+        "[INFO   ] iteration  600, (  12,  3,  0), Obj 3.9E+02, HPWL 2.0E+06, Overflow 1.2E-01\n"
+        "[INFO   ] full step 10.878 ms\n",
+        encoding="utf-8",
+    )
+    placement = SimpleNamespace(name="placement", tool="dreamplace", log=SimpleNamespace(file=log))
+    workspace = SimpleNamespace(directory=str(tmp_path), flow=SimpleNamespace(data={"steps": []}))
+    events = RunEventLog(workspace, RUN_ID)
+
+    events.on_execution_started("run", ("placement",))
+    events.on_step_started(placement)
+    path = events_path(tmp_path, RUN_ID)
+    deadline = time.monotonic() + 10
+    while '"step.progress"' not in path.read_text(encoding="utf-8"):
+        assert time.monotonic() < deadline, "no progress event"
+        time.sleep(0.01)
+    events.on_execution_finished(StateEnum.Success.value, None)
+
+    progress = next(e for e in _events(tmp_path) if e["event"] == "step.progress")
+    assert progress["message"].startswith("placement (dreamplace) running 0:00:")
+    assert progress["message"].endswith(": iteration 600, overflow 0.12")
+    assert {key: progress["data"][key] for key in ("iteration", "hpwl", "overflow")} == {
+        "iteration": 600,
+        "hpwl": 2000000.0,
+        "overflow": 0.12,
+    }
