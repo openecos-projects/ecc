@@ -782,10 +782,10 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 |---|---|---|---|
 | `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | RTL 里最接近的模块名，或 RTL 定义了哪些模块 |
 | `synthesis.rtl_error` | `input_error` | Yosys `<文件>:<行>: ERROR: …` | Yosys 报告的文件和行（语法错误时可能是出错位置的下一行） |
-| `timing.port_not_found` | `input_error` | 失败步骤日志里的 `[WARNING STA-nnnn] port 'X' not found.` | 检查时序文件（`design.sdc`）里写的端口名 |
+| `timing.port_not_found` | `input_error` | 综合阶段的时钟检查 `ERROR: clock target 'X' of the timing constraints is not a port …`，或失败步骤日志里的 `[WARNING STA-nnnn] port 'X' not found.` | 检查时序文件（`design.sdc`）里写的端口名 |
 | `step.input_missing` | `input_error` | `… cannot run: missing …` | 在 `[design]` 里声明该输入，或让运行范围从能产出它的步骤开始 |
 | `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
-| `worker.killed` | `tool_crash` | 步骤进程被 SIGKILL 杀死（退出码 -9） | 多半是内存不足：腾出内存，或调小 `[flow] max_parallel_steps` |
+| `resource.out_of_memory` | `tool_crash` | 内存不足的报错（`std::bad_alloc`、`MemoryError`、`Cannot allocate memory`、`out of memory`），或步骤进程被 SIGKILL 杀死（退出码 -9，多半是系统的内存不足保护） | 腾出内存，或调小 `[flow] max_parallel_steps` |
 | `checklist.prerequisite_blocked` | `gate_blocked` | 检查单门禁拦下了该步骤 | 前面那一步被阻塞的检查项；`ecc report checklist` 查看原因 |
 
 在项目里修正的设计输入（`ecc project set …`、改过的 RTL 或时序文件）不会自动进入已有的 workspace：它一直使用创建时复制的输入，直到 `ecc workspace refresh NAME` 按 `ecc.toml` 重建它（§8.5），之后再运行即可。新建的 workspace 会直接使用修正后的输入。

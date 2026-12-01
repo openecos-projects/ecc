@@ -42,7 +42,7 @@ Act on `failure_kind`; when there is a `failure_code`, follow its `hint` first.
 | `missing_tool` | the step's tool is not installed | Run `ecc doctor --json` and tell the person what is missing. Do not retry. |
 | `gate_blocked` | the checklist of an earlier step blocks this one | Run `ecc report checklist --workspace NAME` and fix what the earlier step's blocked items say. |
 | `cancelled`, `interrupted` | the run was stopped, not the design | `resume_cmd` runs the step again as it was. |
-| `tool_error`, `tool_crash`, `outputs_missing` | the tool failed without a recognized cause | Read the evidence (section 4). `worker.killed` means out of memory: free memory or lower `[flow] max_parallel_steps`. Otherwise report the reason and evidence to the person, with the parameter you would change. |
+| `tool_error`, `tool_crash`, `outputs_missing` | the tool failed without a recognized cause | Read the evidence (section 4). `resource.out_of_memory`: free memory or lower `[flow] max_parallel_steps`. Otherwise report the reason and evidence to the person, with the parameter you would change. |
 | `engine_error` | ECC itself could not run or record the step | Report it with the reason; it is not a design problem. |
 
 Rules that save runs:
