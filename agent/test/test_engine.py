@@ -98,7 +98,11 @@ def test_agent_engine_blocks_the_step_after_a_blocked_prerequisite(tmp_path, mon
 
     assert flow.run_step(EccStep(name="filler", tool="ecc")) is StateEnum.Invalid
     assert calls == []
-    assert flow.get_step("filler", "ecc") == {
+    filler = dict(flow.get_step("filler", "ecc"))
+    failure = filler.pop("failure")
+    assert (failure["kind"], failure["code"]) == ("gate_blocked", "checklist.prerequisite_blocked")
+    assert "routing" in failure["summary"]
+    assert filler == {
         "name": "filler",
         "tool": "ecc",
         "category": "PNR",
