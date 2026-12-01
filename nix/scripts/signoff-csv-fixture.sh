@@ -33,12 +33,12 @@ write_json() {
 design=gcd
 
 mkdir -p "$workspace/home"
-cat > "$workspace/home/params.toml" <<'TOML'
+cat > "$workspace/home/params.toml" <<TOML
 schema_version = 2
 
 [design]
-name = "gcd"
-top = "gcd"
+name = "$design"
+top = "$design"
 
 [pdk]
 name = "sky130A"
