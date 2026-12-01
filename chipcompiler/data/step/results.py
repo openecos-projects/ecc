@@ -2,12 +2,12 @@
 
 Whenever the flow saves its ledger it records how each step's runs went (state, runtime,
 peak memory, checklist status and waiver, skip reason, resource observation, the failure
-record and the markers of a run in progress) in ``<step dir>/state.json``, then
-generates ``home/flow.json`` from the same records with a digest of those results. On
-load, a ledger that still matches its digest takes each step's results from the step
-directories, so an interrupted save resolves to what the step directories hold. A ledger
-whose results were edited by another writer (ECOS, recovery tools) no longer matches its
-digest and keeps its own results.
+record, the tool's notices and the markers of a run in progress) in ``<step
+dir>/state.json``, then generates ``home/flow.json`` from the same records with a digest
+of those results. On load, a ledger that still matches its digest takes each step's
+results from the step directories, so an interrupted save resolves to what the step
+directories hold. A ledger whose results were edited by another writer (ECOS, recovery
+tools) no longer matches its digest and keeps its own results.
 """
 
 import hashlib
@@ -34,6 +34,7 @@ RESULT_FIELDS: Final = (
     "skip_reason",
     "skipped_at",
     "failure",
+    "notices",
 )
 #: ``info`` entries that mark a run in progress.
 RUN_MARKERS: Final = ("execution", "runtime_operation")

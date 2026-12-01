@@ -392,7 +392,9 @@ class TestRunPreflight:
         )
         monkeypatch.setattr(
             "chipcompiler.data.load_workspace",
-            lambda _path: SimpleNamespace(name="workspace", pdk=pdk),
+            lambda _path: SimpleNamespace(
+                name="workspace", pdk=pdk, flow=SimpleNamespace(data={"steps": []})
+            ),
         )
 
         class Flow:

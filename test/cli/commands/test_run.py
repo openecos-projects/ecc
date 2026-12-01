@@ -630,6 +630,28 @@ class TestWorkspaceRun:
             ),
         }
 
+    def test_a_run_reports_the_notices_of_the_steps_it_ran(
+        self, workspace_mocks, capsys, plain_records
+    ):
+        workspace_mocks.result = StepRunResult(ok=True, executed=("placement",))
+        for step in workspace_mocks.flow_data["steps"]:
+            step["notices"] = [{"code": f"{step['name']}.notice", "message": "ignored"}]
+
+        rc = cli_main.run(
+            ["run", "--project", workspace_mocks.project, "--workspace", "workspace", "--plain"]
+        )
+
+        records = plain_records(capsys.readouterr().out)
+        assert rc == 0
+        assert [r for r in records if r.get("kind") == "warning"] == [
+            {
+                "kind": "warning",
+                "warning": "placement.notice",
+                "step": "placement",
+                "reason": "ignored",
+            }
+        ]
+
     def test_failed_run_json_carries_the_failure_record(self, workspace_mocks, capsys):
         workspace_mocks.result = StepRunResult(ok=False, executed=(), failed="placement")
         placement = next(

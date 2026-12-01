@@ -17,6 +17,7 @@ from pathlib import Path
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandResult, OutputMode
 from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
+from chipcompiler.cli.inspection.notices import run_notice_records
 
 
 def invalid_workspace_name(workspace_name: str) -> bool:
@@ -666,6 +667,9 @@ def execute_fresh_run(
                 else:
                     execution = execute(engine_flow, plan)
             event_fields = run_event_fields(run_dir, run_entry)
+            notices = run_notice_records(
+                engine_flow, (*execution.executed_steps, execution.failed_step)
+            )
 
             if not execution.succeeded:
                 failure_records = [
@@ -685,7 +689,7 @@ def execute_fresh_run(
                         ),
                     }
                 ]
-                return CommandResult.err(warning_records + failure_records)
+                return CommandResult.err(warning_records + failure_records + notices)
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 
@@ -730,7 +734,7 @@ def execute_fresh_run(
             **event_fields,
         }
     ]
-    return CommandResult.ok(warning_records + success_records)
+    return CommandResult.ok(warning_records + success_records + notices)
 
 
 def _repoint_generation_pointers(

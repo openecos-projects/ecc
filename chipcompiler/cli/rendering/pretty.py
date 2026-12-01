@@ -175,6 +175,8 @@ def render_run_summary(records, file=None, *, color=True):
     target.write(f"{render_header(tag, color=color)}\n")
     for warning in (rec for rec in records if rec.get("kind") == "warning"):
         message = warning.get("reason") or warning.get("warning") or ""
+        if warning.get("step"):
+            message = f"{warning['step']}: {message}"
         target.write(f"  {style('warning', YELLOW if color else None, enabled=color)}: {message}\n")
     target.write(f"  workspace id: {r.get('workspace_id', '')}\n")
     target.write(f"  status: {status_style(st, color=color)}\n")
@@ -228,6 +230,9 @@ def render_status(records, file=None, *, color=True):
                 label = style("stale from:", DIM, enabled=color) if color else "stale from:"
                 target.write(f"      {label} {', '.join(r['stale_from'])}\n")
             _render_failure(target, r, color, indent="      ")
+            for code in r.get("notices") or []:
+                label = style("notice:", YELLOW, enabled=color) if color else "notice:"
+                target.write(f"      {label} {code}\n")
             _render_step_disclosure(target, r, color)
 
     target.write("\n")

@@ -57,6 +57,7 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
         read_flow_json,
     )
     from chipcompiler.cli.inspection.failure import failure_fields
+    from chipcompiler.cli.inspection.notices import status_notice_fields
 
     flow_data = read_flow_json(run_dir)
     display_run = ctx.run_id or os.path.basename(run_dir)
@@ -123,7 +124,9 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
                 checklist_blocked=bool(projection.get("blocked")),
                 checklist_failed_items=projection.get("failed_items", []),
             )
-        record.update(failure_fields(step, json_output=ctx.output_mode is OutputMode.JSON))
+        json_output = ctx.output_mode is OutputMode.JSON
+        record.update(failure_fields(step, json_output=json_output))
+        record.update(status_notice_fields(step, json_output=json_output))
         records.append(record)
 
     return CommandResult.ok(records)

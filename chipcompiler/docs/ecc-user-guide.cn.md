@@ -787,6 +787,14 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 
 下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。`missing_tool` 时 `next_actions` 是 `ecc doctor`。其他类型原样重跑只会再失败一次：先看原因和提示（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`（设计输入的问题先执行 `ecc workspace refresh`）。
 
+**工具忽略了的设置。** 步骤可能成功了，但它的工具自行改掉了某个设置。ECC 从步骤日志里识别这类决定，记在该步骤的账本记录里（`notices`，每项为 `{"code", "message"}`）。`ecc run` 把本次运行过的步骤的这些提醒报告为警告记录：`kind=warning warning=<code> step=<step> reason=<说明>`（TEXT 为 `warning: <step>: <说明>`）；`ecc status` 在每个步骤上给出 `notices`（提醒代码列表，`--json` 另有 `notice_details`）。目前能识别的一种：
+
+```console
+$ ecc run --from synthesis --to placement --set placement:place.target_density=0.4 --plain
+...
+kind=warning warning=place.target_density_ignored step=placement reason="place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; set place.target_density to at least 0.511 to choose the density."
+```
+
 **运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
 
 | `event` | `data` |

@@ -7,6 +7,7 @@ from chipcompiler.data.types import StateEnum, flow_step_kind
 
 if TYPE_CHECKING:
     from chipcompiler.data.step.failure import StepFailure
+    from chipcompiler.data.step.notices import StepNotice
 
 _STEP_STATES: Final = frozenset(state.value for state in StateEnum)
 
@@ -43,6 +44,7 @@ FlowStepEntry = TypedDict(
         "checklist_status": NotRequired[ChecklistStatus],
         "resource_observation": NotRequired[dict],
         "failure": NotRequired["StepFailure"],
+        "notices": NotRequired["list[StepNotice]"],
     },
 )
 

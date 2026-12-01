@@ -150,7 +150,11 @@ def test_engine_flow_worker_failure_marks_incomplete_not_success(
     step_feature_path.write_text("{}", encoding="utf-8")
     log = tmp_path / "log" / "routing.log"
     log.parent.mkdir()
-    log.write_text("routing nets\n[ERROR DRT-0073] No access point for u1/A.\n", encoding="utf-8")
+    log.write_text(
+        "[WARNING] target_density 0.4 is smaller than utilization 0.5, ignored\n"
+        "[ERROR DRT-0073] No access point for u1/A.\n",
+        encoding="utf-8",
+    )
     workspace_step.log.file = log
     engine_flow: Any = EngineFlow(workspace)
     engine_flow.workspace_steps = [workspace_step]
@@ -189,3 +193,7 @@ def test_engine_flow_worker_failure_marks_incomplete_not_success(
             {"line": 2, "level": "error", "text": "[ERROR DRT-0073] No access point for u1/A."}
         ],
     }
+    # The step also keeps what its tool decided on its own.
+    assert [notice["code"] for notice in persisted["steps"][0]["notices"]] == [
+        "place.target_density_ignored"
+    ]
