@@ -220,9 +220,10 @@ Commands:
 ecc doc config              # 完整配置参考（渲染输出）
 ecc doc ug --lang cn        # 本指南的中文版
 ecc doc config --plain      # 原始 markdown，逐字节输出
+ecc doc agent --plain       # 面向驱动 ecc 的编程 Agent 的指南
 ```
 
-- 主题：`config`（配置参考）、`ug`（用户指南，即 user guide）、`tutorial`（教程）；`--lang` 选择 `en`（默认）或 `cn`。
+- 主题：`config`（配置参考）、`ug`（用户指南，即 user guide）、`tutorial`（教程）、`agent`（面向编程 Agent：输出模式、各失败类型的处理、日志查询、会丢弃成果的命令）；`--lang` 选择 `en`（默认）或 `cn`。
 - 终端下渲染输出带高亮并进入分页器翻阅（`$PAGER`，回退到 `less`/`more`；未设置 `LESS` 时默认 `LESS=FRX`，保证 `less` 下颜色生效）；管道场景全量直出、不带颜色。
 - 非法的主题/语言取值由参数校验拒绝（退出码 2）。
 - 管道输出保留 unicode 渲染版式；`--plain` 原样输出原始 markdown，适合脚本处理。

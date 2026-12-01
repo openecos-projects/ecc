@@ -14,6 +14,7 @@ class DocTopic(str, Enum):
     config = "config"
     ug = "ug"
     tutorial = "tutorial"
+    agent = "agent"
 
 
 class DocLanguage(str, Enum):
@@ -24,14 +25,17 @@ class DocLanguage(str, Enum):
 def register_doc_commands(app: typer.Typer) -> None:
     app.command(
         "doc",
-        help="Show a bundled guide (config = config reference, ug = user guide, tutorial)",
+        help="Show a bundled guide (config = config reference, ug = user guide, tutorial, "
+        "agent = guide for coding agents driving ecc)",
     )(doc_cmd)
 
 
 def doc_cmd(
     topic: Annotated[
         DocTopic,
-        typer.Argument(help="Guide to show: config reference, user guide (ug), or tutorial"),
+        typer.Argument(
+            help="Guide to show: config reference, user guide (ug), tutorial, or agent guide"
+        ),
     ],
     *,
     lang: Annotated[DocLanguage, typer.Option("--lang", help="Guide language")] = DocLanguage.en,

@@ -9,6 +9,7 @@ GUIDE_STEMS = {
     "config": "ecc-config-ref",
     "ug": "ecc-user-guide",
     "tutorial": "ecc-tutorial",
+    "agent": "ecc-agent-guide",
 }
 
 
