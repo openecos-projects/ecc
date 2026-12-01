@@ -592,7 +592,27 @@ class EngineFlow:
         to a range narrower than the persisted ledger pass False.
         """
 
-        selection = self.workspace_steps if steps is None else list(steps)
+        try:
+            return self._run_selection(
+                self.workspace_steps if steps is None else list(steps),
+                rerun=rerun,
+                observer=observer,
+                require_full_ledger=require_full_ledger and steps is None,
+                prepare_step=prepare_step,
+            )
+        finally:
+            # One table of the step states closes the run in the workspace log.
+            log_flow(workspace=self.workspace)
+
+    def _run_selection(
+        self,
+        selection: list[WorkspaceStep],
+        *,
+        rerun: bool,
+        observer,
+        require_full_ledger: bool,
+        prepare_step: Callable[[WorkspaceStep], None] | None,
+    ) -> bool:
         index = 0
         while index < len(selection):
             end = self._analysis_wave_end(selection, index)
@@ -609,7 +629,7 @@ class EngineFlow:
             index = end
 
         total_steps = len(self.workspace.flow.data.get("steps", []))
-        if steps is None and require_full_ledger and len(self.workspace_steps) < total_steps:
+        if require_full_ledger and len(self.workspace_steps) < total_steps:
             self.workspace.logger.error(
                 "Flow incomplete: %d of %d steps were created; remaining steps could not be set up",
                 len(self.workspace_steps),
@@ -744,8 +764,8 @@ class EngineFlow:
 
         Each step is paired with its state, or with None when it never started.
         A wave of several steps runs up to ``_checker_parallelism`` of them at
-        once; their begin/end log sections would interleave, so they log the
-        flow once after the wave instead.
+        once; their begin/end log sections would interleave, so only a step
+        run alone has them.
         """
         workers = 1
         if len(steps) > 1:
@@ -772,7 +792,6 @@ class EngineFlow:
                 else self.run_step(step, rerun=rerun, observer=step_observer)
             )
             if sequential:
-                log_flow(workspace=self.workspace)
                 self.workspace.logger.log_section(f"{step.tool} - end step - {step.name}")
             return state
 
@@ -783,8 +802,6 @@ class EngineFlow:
             stops_flow=_stops_flow,
             interrupt=None if wave_observer is None else wave_observer.interrupt,
         )
-        if not sequential:
-            log_flow(workspace=self.workspace)
         return outcomes
 
     def run_step(

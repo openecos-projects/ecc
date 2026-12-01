@@ -163,7 +163,8 @@ def save_step_qor_facts(
             peak_memory_mb=peak_memory_mb,
             timing_constraints=timing_constraints,
         ):
-            flow.workspace.logger.warning(
+            # LEC steps have no step features; nothing is lost.
+            flow.workspace.logger.debug(
                 "[QOR] %s has no step feature path; run facts were not saved",
                 step_tag,
             )
@@ -180,7 +181,8 @@ def save_step_qor_facts(
         if not placement_only and (
             build_step_metrics(workspace=flow.workspace, step=workspace_step) is None
         ):
-            flow.workspace.logger.warning(
+            # The step's tool has no metrics for it (pre_floorplan, ...).
+            flow.workspace.logger.debug(
                 "[QOR] %s run facts saved; analysis refresh unavailable",
                 step_tag,
             )

@@ -363,14 +363,23 @@ class RunProgressRenderer:
         self._stream.write(block)
         self._stream.flush()
 
+    def stage(self, text):
+        """A finished stage inside the running step (``--verbose``)."""
+        self.clear()
+        self._stream.write(style(f"  · {text}", DIM, self._color) + "\n")
+        self._stream.flush()
+
+
+def _ledger_record(workspace, step_name) -> dict:
+    data = getattr(getattr(workspace, "flow", None), "data", {})
+    steps = data.get("steps", []) if isinstance(data, dict) else []
+    return next(
+        (step for step in steps if isinstance(step, dict) and step.get("name") == step_name), {}
+    )
+
 
 def _flow_step_runtime(workspace, step_name):
-    flow = getattr(workspace, "flow", None)
-    data = getattr(flow, "data", {})
-    for step in data.get("steps", []) if isinstance(data, dict) else []:
-        if isinstance(step, dict) and step.get("name") == step_name:
-            return _padded_runtime(str(step.get("runtime") or ""))
-    return ""
+    return _padded_runtime(str(_ledger_record(workspace, step_name).get("runtime") or ""))
 
 
 def _padded_runtime(runtime):
@@ -391,6 +400,7 @@ def _render_step_completion(
     run_id,
     color,
     *,
+    verbose=False,
     runtime=None,
     log_path=None,
 ):
@@ -423,16 +433,46 @@ def _render_step_completion(
         skipped=skipped,
     )
     if not finished:
-        _maybe_render_failure_context(
-            renderer,
-            log_path,
-            rel_log,
-            step_token,
-            project,
-            run_id,
-            color,
-        )
+        failure = _ledger_record(workspace, step.name).get("failure")
+        if isinstance(failure, dict):
+            renderer.render_failure_context(format_failure(failure, color=color))
+        if verbose:
+            _maybe_render_failure_context(
+                renderer,
+                log_path,
+                rel_log,
+                step_token,
+                project,
+                run_id,
+                color,
+            )
     return finished
+
+
+_EVIDENCE_KIND = {
+    "error": LineKind.ERROR,
+    "crash": LineKind.ERROR,
+    "warning": LineKind.WARNING,
+    "context": LineKind.PLAIN,
+}
+
+
+def format_failure(failure, *, color=True):
+    """Why a step failed, from its ledger failure record: the reason and the log lines."""
+    kind = failure.get("kind", "")
+    reason = style("reason:", RED, color)
+    lines = [f"  {reason} {failure.get('summary', '')} ({kind})"]
+    evidence = [entry for entry in failure.get("evidence") or [] if isinstance(entry, dict)]
+    width = max((len(str(entry.get("line", ""))) for entry in evidence), default=0)
+    for entry in evidence:
+        line_kind = _EVIDENCE_KIND.get(str(entry.get("level")), LineKind.PLAIN)
+        label = _KIND_LABEL_COMPACT[line_kind]
+        if color and line_kind in _KIND_COLOR:
+            label = f"{_KIND_COLOR[line_kind]}{label}{RESET}"
+        lines.append(
+            f"    {str(entry.get('line', '')).rjust(width)} {label} {entry.get('text', '')}"
+        )
+    return "\n".join(lines) + "\n"
 
 
 class RunProgressEventSink:
@@ -456,6 +496,7 @@ class RunProgressEventSink:
         color=False,
         isolated=False,
         delegate=None,
+        verbose=False,
     ):
         self._renderer = renderer
         self._workspace = workspace
@@ -463,6 +504,7 @@ class RunProgressEventSink:
         self._run_id = run_id
         self._color = color
         self._isolated = isolated
+        self._verbose = verbose
         self._delegate = delegate
         self._stop_event = None
         self._monitor = None
@@ -510,10 +552,9 @@ class RunProgressEventSink:
             self._project,
             self._run_id,
             self._color,
+            verbose=self._verbose,
         )
-        if self._running:
-            key = next(reversed(self._running))
-            self._start_monitor(key, f"running {self._running[key][0]}...")
+        self._resume_monitor()
 
     def on_execution_finished(self, state, error):
         self._stop_monitor()
@@ -526,6 +567,13 @@ class RunProgressEventSink:
 
     def on_subflow_stage(self, step, subflow_step):
         self._delegate_call("on_subflow_stage", step, subflow_step)
+        state = str(subflow_step.get("state", ""))
+        if not self._verbose or state == StateEnum.Ongoing.value:
+            return
+        self._stop_monitor()
+        runtime = _padded_runtime(str(subflow_step.get("runtime") or ""))
+        self._renderer.stage(f"{subflow_step.get('name', '')} {state.lower()} {runtime}".rstrip())
+        self._resume_monitor()
 
     def on_step_diagnostic(self, step, diagnostic):
         self._delegate_call("on_step_diagnostic", step, diagnostic)
@@ -543,6 +591,12 @@ class RunProgressEventSink:
     def close(self):
         self._stop_monitor()
         self._renderer.clear()
+
+    def _resume_monitor(self):
+        """Follow the log of the most recently started step that still runs."""
+        if self._running:
+            key = next(reversed(self._running))
+            self._start_monitor(key, f"running {self._running[key][0]}...")
 
     def _start_monitor(self, key, status):
         step_token, log_path = self._running[key]
@@ -588,6 +642,7 @@ def run_progress_event_sink(engine_flow, ctx, project, stderr):
             color=supports_color(stderr, ctx.output_mode),
             isolated=progress_stream is not stderr,
             delegate=event_sink_for_workspace(engine_flow.workspace),
+            verbose=ctx.verbose,
         )
         yield sink
     finally:
