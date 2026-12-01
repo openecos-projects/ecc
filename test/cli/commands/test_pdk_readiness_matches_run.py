@@ -1,0 +1,101 @@
+"""The commands that judge a PDK agree with the `ecc run` that would use it."""
+
+from pathlib import Path
+
+import pytest
+
+from chipcompiler.cli import main as cli_main
+from chipcompiler.cli.inspection import env_probe
+from chipcompiler.cli.project import run_preflight
+from chipcompiler.cli.project.config import load_project_config
+from chipcompiler.cli.project.run_preflight import pdk_issues as real_pdk_issues
+from chipcompiler.cli.project.run_preflight import (
+    pdk_issues_for_config as real_pdk_issues_for_config,
+)
+
+NO_LAYER_MAP = (
+    "pdk-layermap: Set pdk.overrides.mapping_file to the PDK GDS layer map "
+    "(for example techfile/icsprout55.layermap)."
+)
+
+
+@pytest.fixture
+def pdk_root(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
+    """A PDK with every file a flow reads except the GDS layer map of filler and harden."""
+    monkeypatch.setattr(run_preflight, "pdk_issues_for_config", real_pdk_issues_for_config)
+    monkeypatch.setattr(run_preflight, "pdk_issues", real_pdk_issues)
+    return minimal_ics55_pdk_factory(tmp_path / "pdk")
+
+
+@pytest.fixture
+def project_dir(pdk_root, create_cli_project):
+    return create_cli_project(pdk_root=pdk_root)
+
+
+def _records(args, capsys, plain_records):
+    capsys.readouterr()
+    rc = cli_main.run([*args, "--plain"])
+    return rc, plain_records(capsys.readouterr().out)
+
+
+def _probe_pdk(project_dir):
+    result = env_probe.probe_pdk(load_project_config(f"{project_dir}/ecc.toml"))
+    return result.status, result.remediation
+
+
+def test_run_refuses_a_pdk_without_the_layer_map(project_dir, capsys, plain_records):
+    rc, records = _records(["run", "--project", project_dir], capsys, plain_records)
+
+    assert (rc, records[0]["error"], records[0]["reason"]) == (1, "env_not_ready", NO_LAYER_MAP)
+    assert not Path(project_dir, "default").exists()
+
+
+def test_check_refuses_the_pdk_that_run_refuses(project_dir, capsys, plain_records):
+    rc, records = _records(["check", "--project", project_dir], capsys, plain_records)
+
+    assert rc == 1
+    assert [(r["check"], r["status"], r["reason"]) for r in records] == [
+        ("config", "fail", NO_LAYER_MAP)
+    ]
+
+
+def test_pdk_verify_refuses_the_pdk_that_run_refuses(project_dir, capsys, plain_records):
+    rc, records = _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)
+
+    assert rc == 1
+    assert (records[1]["pdk"], records[1]["status"], records[1]["reason"]) == (
+        "verify",
+        "incomplete",
+        NO_LAYER_MAP,
+    )
+
+
+def test_pdk_set_root_names_what_run_would_miss(project_dir, pdk_root, capsys, plain_records):
+    rc, records = _records(
+        ["pdk", "set-root", str(pdk_root), "--project", project_dir], capsys, plain_records
+    )
+
+    assert rc == 0  # advisory: set-root still succeeds
+    assert (records[1]["status"], records[1]["reason"]) == ("incomplete", NO_LAYER_MAP)
+
+
+def test_doctor_refuses_the_pdk_that_run_refuses(project_dir):
+    assert _probe_pdk(project_dir) == (env_probe.FAIL, NO_LAYER_MAP)
+
+
+def test_the_layer_map_makes_the_pdk_ready(project_dir, pdk_root, capsys, plain_records):
+    layer_map = pdk_root / "techfile" / "icsprout55.layermap"
+    layer_map.parent.mkdir()
+    layer_map.write_text("")
+
+    assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0
+    assert _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)[0] == 0
+    assert _probe_pdk(project_dir) == (env_probe.PASS, "")
+
+
+def test_a_flow_that_writes_no_gds_needs_no_layer_map(project_dir, capsys, plain_records):
+    assert cli_main.run(["project", "set", "flow.preset", "syn_sta", "--project", project_dir]) == 0
+
+    assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0
+    assert _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)[0] == 0
+    assert _probe_pdk(project_dir) == (env_probe.PASS, "")
