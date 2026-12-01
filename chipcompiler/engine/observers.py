@@ -8,7 +8,7 @@ Everything the engine does with the optional observer a caller passes to
 * ``ExecutionObserver`` wraps the caller's event sink and records which steps
   ran and which failed;
 * ``_EngineeringCommitSink`` is the default sink (run-id marker, snapshot
-  commit, cancellation);
+  commit, cancellation, the run event log);
 * ``WaveObserver`` is what the sibling steps of a parallel analysis wave
   share: their callbacks run under the ledger lock, and an interrupt stops
   the running steps.
@@ -23,6 +23,7 @@ from typing import Any
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.ledger import ledger_lock
+from chipcompiler.engine.events import RunEventLog
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +163,24 @@ class _EngineeringCommitSink:
 
         self.workspace = workspace
         self.snapshot = ensure_engineering_snapshot(workspace)
+        self.events: RunEventLog | None = None
 
-    def on_step_completed(self, _step: Any, state: Any, _error: str | None = None) -> None:
+    def on_execution_started(self, intent: str, step_ids: tuple[str, ...]) -> None:
+        run_id = getattr(self.workspace, "_ecc_run_id", None)
+        if isinstance(run_id, str) and run_id:
+            self.events = RunEventLog(self.workspace, run_id)
+        self._record("on_execution_started", intent, step_ids)
+
+    def on_step_started(self, step: Any) -> None:
+        self._record("on_step_started", step)
+
+    def on_subflow_stage(self, step: Any, stage: dict) -> None:
+        self._record("on_subflow_stage", step, stage)
+
+    def on_step_skipped(self, step: Any) -> None:
+        self._record("on_step_skipped", step)
+
+    def on_step_completed(self, step: Any, state: Any, error: str | None = None) -> None:
         from chipcompiler.engine.snapshot.store import commit_engineering_snapshot
 
         # The snapshot projects the ledger: build and publish it from one
@@ -174,6 +191,19 @@ class _EngineeringCommitSink:
                 workspace_id=self.snapshot["workspaceId"],
                 cause=f"flow_step.{getattr(state, 'value', str(state)).lower()}",
             )
+        self._record("on_step_completed", step, state, error)
+
+    def on_execution_finished(self, state: str, error: str | None) -> None:
+        self._record("on_execution_finished", state, error)
+
+    def _record(self, callback: str, *args: Any) -> None:
+        """Pass a callback to the event log; the log never fails the run."""
+        if self.events is None:
+            return
+        try:
+            getattr(self.events, callback)(*args)
+        except Exception:
+            logger.exception("run event log callback failed: %s", callback)
 
     @property
     def execution(self) -> dict[str, Any] | None:

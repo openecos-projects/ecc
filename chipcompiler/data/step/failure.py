@@ -1,0 +1,149 @@
+"""The failure record a step that did not finish leaves in the ledger.
+
+When a step ends Incomplete, its ledger record (``home/flow.json`` and the
+step's ``state.json``) carries ``failure``: what kind of failure it was, one
+line saying why, and the step-log lines that show it. Every consumer reads the
+same record: ``ecc run`` / ``ecc status`` output, ECOS Studio and agents.
+
+``kind`` is a stable code:
+
+* ``tool_error``: the tool reported a failure;
+* ``tool_crash``: the tool was killed by a signal (SIGSEGV, SIGABRT, ...);
+* ``outputs_missing``: the tool finished but did not write the step outputs;
+* ``cancelled``: the run was cancelled while the step ran;
+* ``interrupted``: the ECC process running the step stopped before the step
+  finished (killed, machine restarted); recorded when the run is reaped;
+* ``engine_error``: ECC itself could not run or record the step.
+"""
+
+import enum
+import os
+from pathlib import Path
+from typing import NotRequired, TypedDict
+
+from chipcompiler.utility.tool_log import (
+    LeveledLine,
+    LineLevel,
+    leveled_lines,
+    line_level,
+    message_id,
+    strip_ansi,
+)
+
+#: Error lines kept as evidence, the last distinct ones in the log.
+MAX_ERROR_LINES = 3
+#: Warnings kept before a crash; a crash is often explained by an earlier warning.
+MAX_CRASH_CLUES = 2
+#: Log lines shown when the log has no error line.
+MAX_TAIL_LINES = 3
+MAX_TEXT_LENGTH = 300
+
+
+class FailureKind(enum.StrEnum):
+    TOOL_ERROR = "tool_error"
+    TOOL_CRASH = "tool_crash"
+    OUTPUTS_MISSING = "outputs_missing"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+    ENGINE_ERROR = "engine_error"
+
+
+class FailureEvidence(TypedDict):
+    line: int
+    #: ``error``, ``crash`` or ``warning``; ``context`` for an ordinary line among the
+    #: last lines of a log that has no error line.
+    level: str
+    text: str
+
+
+class StepFailure(TypedDict):
+    kind: str
+    #: One line saying why the step failed: the log's root error, else ``message``.
+    summary: str
+    #: What ECC observed (worker exit code, missing outputs, ...).
+    message: str
+    #: The step log, relative to the workspace.
+    log: NotRequired[str]
+    evidence: NotRequired[list[FailureEvidence]]
+
+
+def step_failure(
+    kind: FailureKind,
+    message: str,
+    *,
+    log_file: str | os.PathLike | None,
+    workspace_dir: str | os.PathLike,
+) -> StepFailure:
+    """The failure record of a step, with the evidence its log holds."""
+    failure: StepFailure = {"kind": kind.value, "summary": message, "message": message}
+    lines = _read_lines(log_file) if kind is not FailureKind.CANCELLED else None
+    if lines is None or log_file is None:
+        return failure
+    failure["log"] = _relative(Path(log_file), Path(workspace_dir))
+    leveled = list(leveled_lines(lines))
+    errors = _last_distinct(
+        [line for line in leveled if line.level is not LineLevel.WARNING],
+        MAX_ERROR_LINES,
+        key=lambda line: line.text,
+    )
+    if not errors:
+        tail = [(line_no, text) for line_no, text in enumerate(lines, start=1) if text.strip()]
+        if tail:
+            failure["evidence"] = [
+                _evidence(line_no, _tail_level(text), text)
+                for line_no, text in tail[-MAX_TAIL_LINES:]
+            ]
+        return failure
+    failure["summary"] = _clip(errors[0].text)
+    crash = next((line for line in errors if line.level is LineLevel.CRASH), None)
+    if crash is not None:
+        if kind in (FailureKind.TOOL_ERROR, FailureKind.OUTPUTS_MISSING):
+            failure["kind"] = FailureKind.TOOL_CRASH.value
+        warnings = [
+            line
+            for line in leveled
+            if line.level is LineLevel.WARNING and line.line_no < crash.line_no
+        ]
+        clues = _last_distinct(warnings, MAX_CRASH_CLUES, key=lambda line: message_id(line.text))
+        errors = sorted([*clues, *errors])
+    failure["evidence"] = [_evidence(line.line_no, line.level.value, line.text) for line in errors]
+    return failure
+
+
+def _tail_level(text: str) -> str:
+    level = line_level(text)
+    return level.value if level is not None else "context"
+
+
+def _last_distinct(lines: list[LeveledLine], limit: int, *, key) -> list[LeveledLine]:
+    """The last *limit* lines with distinct keys, in log order."""
+    kept: dict[str, LeveledLine] = {}
+    for line in reversed(lines):
+        if len(kept) == limit:
+            break
+        kept.setdefault(key(line), line)
+    return sorted(kept.values())
+
+
+def _evidence(line_no: int, level: str, text: str) -> FailureEvidence:
+    return {"line": line_no, "level": level, "text": _clip(strip_ansi(text).strip())}
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= MAX_TEXT_LENGTH else text[: MAX_TEXT_LENGTH - 1] + "…"
+
+
+def _read_lines(log_file: str | os.PathLike | None) -> list[str] | None:
+    if not log_file:
+        return None
+    try:
+        return Path(log_file).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+
+
+def _relative(path: Path, workspace_dir: Path) -> str:
+    try:
+        return path.resolve().relative_to(workspace_dir.resolve()).as_posix()
+    except ValueError:
+        return str(path)

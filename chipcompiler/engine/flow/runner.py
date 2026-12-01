@@ -39,6 +39,7 @@ from chipcompiler.data.step import (
     next_step_index,
     recorded_step_directory,
 )
+from chipcompiler.data.step.failure import FailureKind, StepFailure, step_failure
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,
@@ -257,6 +258,7 @@ class EngineFlow:
         peak_memory: float | None = None,
         *,
         clear_runtime_operation: bool = False,
+        failure: StepFailure | None = None,
     ) -> bool:
         from chipcompiler.data.flow.ledger import set_flow_state
 
@@ -268,6 +270,7 @@ class EngineFlow:
             runtime,
             peak_memory,
             clear_runtime_operation=clear_runtime_operation,
+            failure=failure,
             persist=self.save,
         )
 
@@ -473,7 +476,17 @@ class EngineFlow:
                     synthesis_gate_verilog = eda_step.output.verilog
                     synthesis_rtl = rtl_of(self.workspace, eda_step)
             else:
-                self.set_state(name=step["name"], tool=step["tool"], state=StateEnum.Imcomplete)
+                self.set_state(
+                    name=step["name"],
+                    tool=step["tool"],
+                    state=StateEnum.Imcomplete,
+                    failure=step_failure(
+                        FailureKind.ENGINE_ERROR,
+                        f"ECC could not create the step workspace for {step['name']}",
+                        log_file=None,
+                        workspace_dir=self.workspace.directory,
+                    ),
+                )
                 logger.error(
                     "Failed to create step workspace for %s (tool=%s); "
                     "step marked Incomplete, remaining steps will not be created",
@@ -874,12 +887,14 @@ class EngineFlow:
                 layout_image=self._should_save_layout_image(),
             )
             step_error = execution.error
+            error_kind = execution.error_kind or FailureKind.TOOL_ERROR
             elapsed = execution.elapsed_seconds
             peak_memory_mb = execution.peak_memory_mb
             runtime = execution.runtime
             resources = getattr(execution, "resource_observation", None)
         except (Exception, SystemExit) as exc:
             step_error = record_tool_failure(self.workspace.logger, step_tag, exc)
+            error_kind = FailureKind.ENGINE_ERROR
             elapsed = time.time() - start_time
             peak_memory_mb = 0.0
             runtime = f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}"
@@ -909,6 +924,7 @@ class EngineFlow:
                         )
                         if state == StateEnum.Imcomplete:
                             step_error = f"{step_tag} did not produce the required outputs."
+                            error_kind = FailureKind.OUTPUTS_MISSING
 
                     if state == StateEnum.Imcomplete:
                         interrupted_stages += _finalize_interrupted_subflow(
@@ -922,6 +938,7 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
+                        failure=self._step_failure(workspace_step, error_kind, step_error),
                     ):
                         raise RuntimeError(f"failed to persist terminal state for {step_tag}")
                     terminal_persisted = True
@@ -946,7 +963,8 @@ class EngineFlow:
                         _refresh_qor_report(self.workspace, step_tag)
                 except (Exception, SystemExit) as exc:
                     failure_message = record_tool_failure(self.workspace.logger, step_tag, exc)
-                    step_error = step_error or failure_message
+                    if step_error is None:
+                        step_error, error_kind = failure_message, FailureKind.ENGINE_ERROR
                     state = StateEnum.Imcomplete
                     interrupted_stages += _finalize_interrupted_subflow(
                         workspace_step, runtime, peak_memory_mb
@@ -958,6 +976,7 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
+                        failure=self._step_failure(workspace_step, error_kind, step_error),
                     ):
                         raise RuntimeError(
                             f"failed to persist terminal state for {step_tag}"
@@ -992,6 +1011,16 @@ class EngineFlow:
             peak_memory_mb,
         )
         return state
+
+    def _step_failure(
+        self, workspace_step: WorkspaceStep, kind: FailureKind, error: str | None
+    ) -> StepFailure | None:
+        """The ledger's failure record for a step that ended with *error*."""
+        if error is None:
+            return None
+        return step_failure(
+            kind, error, log_file=workspace_step.log.file, workspace_dir=self.workspace.directory
+        )
 
     def init_db_engine_for_step(self, workspace_step: WorkspaceStep) -> bool:
         """Initialize the native DB engine from an explicitly selected step."""

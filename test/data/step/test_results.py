@@ -1,12 +1,15 @@
 """Each step's run results live in its step directory; flow.json indexes them."""
 
 import json
+from types import SimpleNamespace
 
 from chipcompiler.data import StateEnum, Workspace
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.flow.ledger import save_ledger, set_flow_state
+from chipcompiler.data.step.failure import StepFailure
 from chipcompiler.data.step.results import STATE_FILE
 from chipcompiler.data.workspace import Flow
+from chipcompiler.engine.flow.completion import reset_unfinished_terminal_state
 from chipcompiler.engine.flow.runner import EngineFlow
 from test.flow_fixture import step_fields
 
@@ -73,6 +76,24 @@ def test_an_interrupted_save_resolves_to_the_step_directories(tmp_path):
     (route,) = load_flow_document(flow.workspace.flow.path).get("steps", [])
 
     assert (route["state"], route.get("runtime")) == ("Success", "0:0:9")
+
+
+def test_a_failure_record_lasts_until_the_step_runs_again(tmp_path):
+    flow = _flow(tmp_path, ("routing", "Ongoing"))
+    failure: StepFailure = {"kind": "tool_crash", "summary": "SIGSEGV", "message": "worker exited"}
+
+    assert set_flow_state(
+        flow.workspace.flow, "routing", "ecc", StateEnum.Imcomplete, failure=failure
+    )
+    assert _state_file(tmp_path, "01_routing_ecc")["failure"] == failure
+    (route,) = load_flow_document(flow.workspace.flow.path).get("steps", [])
+    assert route.get("failure") == failure
+
+    # What the engine does before it runs the step again.
+    reset_unfinished_terminal_state(flow, SimpleNamespace(name="routing", tool="ecc"), "routing")
+    assert set_flow_state(flow.workspace.flow, "routing", "ecc", StateEnum.Ongoing)
+    assert "failure" not in _state_file(tmp_path, "01_routing_ecc")
+    assert "failure" not in flow.workspace.flow.steps()[0]
 
 
 def test_a_ledger_edited_by_another_writer_keeps_its_results(tmp_path):

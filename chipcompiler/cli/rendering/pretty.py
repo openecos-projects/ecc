@@ -179,6 +179,10 @@ def render_run_summary(records, file=None, *, color=True):
     target.write(f"  workspace id: {r.get('workspace_id', '')}\n")
     target.write(f"  status: {status_style(st, color=color)}\n")
     target.write(f"  workspace: {r.get('workspace', '')}\n")
+    if r.get("failed_step"):
+        kind = f" ({r['failure_kind']})" if r.get("failure_kind") else ""
+        target.write(f"  failed step: {r['failed_step']}{kind}\n")
+    _render_failure(target, r, color, indent="  ")
     _render_disclosure_fields(target, r, color)
     target.write("\n")
 
@@ -223,6 +227,7 @@ def render_status(records, file=None, *, color=True):
             if r.get("stale_from"):
                 label = style("stale from:", DIM, enabled=color) if color else "stale from:"
                 target.write(f"      {label} {', '.join(r['stale_from'])}\n")
+            _render_failure(target, r, color, indent="      ")
             _render_step_disclosure(target, r, color)
 
     target.write("\n")
@@ -324,6 +329,14 @@ def _render_disclosure_fields(target, record, color, *, skip=()):
             continue
         label = display_key(key)
         target.write(render_field(label, value, color=color, dim_label=True) + "\n")
+
+
+def _render_failure(target, record, color, *, indent):
+    """Why a step failed: the reason and where the step log shows it."""
+    for key, label in (("reason", "reason:"), ("reason_log", "at:")):
+        if record.get(key):
+            shown = style(label, RED if key == "reason" else DIM, enabled=color) if color else label
+            target.write(f"{indent}{shown} {record[key]}\n")
 
 
 def _render_step_disclosure(target, record, color, indent="      "):

@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.types import CommandResult
+from chipcompiler.cli.core.types import CommandResult, OutputMode
+from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
 
 
 def invalid_workspace_name(workspace_name: str) -> bool:
@@ -654,18 +655,19 @@ def execute_fresh_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as run_entry:
                 plan = ExecutionPlan(intent="run")
                 if should_enable_run_progress(ctx, sys.stderr):
                     with (
                         preserve_cli_stdio(),
                         run_progress_event_sink(engine_flow, ctx, project, sys.stderr) as sink,
                     ):
-                        flow_ok = execute(engine_flow, plan, event_sink=sink).succeeded
+                        execution = execute(engine_flow, plan, event_sink=sink)
                 else:
-                    flow_ok = execute(engine_flow, plan).succeeded
+                    execution = execute(engine_flow, plan)
+            event_fields = run_event_fields(run_dir, run_entry)
 
-            if not flow_ok:
+            if not execution.succeeded:
                 failure_records = [
                     {
                         "workspace_id": run_name,
@@ -673,6 +675,14 @@ def execute_fresh_run(
                         "workspace": run_dir,
                         "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
                         "log": disclosure_cmd("ecc log", project, ctx.run_id),
+                        **event_fields,
+                        **run_failure_fields(
+                            engine_flow.workspace.flow.data,
+                            execution.failed_step,
+                            project=project,
+                            workspace=ctx.run_id,
+                            json_output=ctx.output_mode is OutputMode.JSON,
+                        ),
                     }
                 ]
                 return CommandResult.err(warning_records + failure_records)
@@ -717,6 +727,7 @@ def execute_fresh_run(
             "workspace": run_dir,
             "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
             "log_cmd": disclosure_cmd("ecc log", project, ctx.run_id),
+            **event_fields,
         }
     ]
     return CommandResult.ok(warning_records + success_records)

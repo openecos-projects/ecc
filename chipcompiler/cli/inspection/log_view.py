@@ -4,6 +4,7 @@ import sys
 
 from chipcompiler.cli.rendering.pretty import BLUE, BOLD, CYAN, DIM, RED, RESET, YELLOW, style
 from chipcompiler.cli.rendering.render import _plain_value
+from chipcompiler.utility.tool_log import EXCEPTION_RE, TRACEBACK_HEADER, LineLevel, line_level
 
 
 # TODO: Move tool-specific log parsing/rendering workarounds into ecc-tools and
@@ -17,21 +18,13 @@ class LineKind(enum.Enum):
     PLAIN = "plain"
 
 
-_TRACEBACK_HEADER = "Traceback (most recent call last):"
-
-_ERROR_RE = re.compile(r"error", re.IGNORECASE)
-_WARNING_RE = re.compile(r"warn(?:ing)?", re.IGNORECASE)
 _INFO_RE = re.compile(r"^(?:INFO(?:\s*:|\s*\]|:root:)|\[INFO\s*\])")
 _SECTION_RE = re.compile(r"^[-=]{3,}$")
-_EXCEPTION_RE = re.compile(
-    r"^[A-Za-z_][\w.]*:\s"
-    r"|^[A-Za-z_]\w*(?:Error|Exception|Warning|Interrupt|Exit|Iteration)$"
-    r"|^(?:KeyboardInterrupt|SystemExit|StopIteration|GeneratorExit)$"
-)
 
 
 def classify_line(line: str, *, in_traceback: bool = False) -> LineKind:
-    if line.strip() == _TRACEBACK_HEADER:
+    """Kind of one log line; errors and warnings as ``chipcompiler.utility.tool_log`` sees them."""
+    if line.strip() == TRACEBACK_HEADER:
         return LineKind.TRACEBACK
     if in_traceback:
         stripped = line.strip()
@@ -39,18 +32,16 @@ def classify_line(line: str, *, in_traceback: bool = False) -> LineKind:
             return LineKind.PLAIN
         if line.startswith("  ") or line.startswith("\t"):
             return LineKind.TRACEBACK
-        if _EXCEPTION_RE.match(stripped):
+        if EXCEPTION_RE.match(stripped):
             return LineKind.ERROR
-        if _ERROR_RE.search(stripped):
-            return LineKind.ERROR
-        return LineKind.PLAIN
-    if _SECTION_RE.match(line.strip()):
+    elif _SECTION_RE.match(line.strip()):
         return LineKind.SECTION
-    if _INFO_RE.match(line):
+    elif _INFO_RE.match(line):
         return LineKind.INFO
-    if _WARNING_RE.search(line):
+    level = line_level(line)
+    if level is LineLevel.WARNING:
         return LineKind.WARNING
-    if _ERROR_RE.search(line):
+    if level is not None:
         return LineKind.ERROR
     return LineKind.PLAIN
 
@@ -77,17 +68,10 @@ def annotate_log_lines(lines: list[str]) -> list[LogLine]:
     in_traceback = False
     for i, text in enumerate(lines):
         kind = classify_line(text, in_traceback=in_traceback)
-        if kind == LineKind.TRACEBACK and text.strip() == _TRACEBACK_HEADER:
+        if kind == LineKind.TRACEBACK and text.strip() == TRACEBACK_HEADER:
             in_traceback = True
-        elif (
-            in_traceback
-            and kind == LineKind.ERROR
-            or in_traceback
-            and kind == LineKind.PLAIN
-            and not text.startswith("  ")
-            and not text.startswith("\t")
-            and text.strip()
-        ):
+        elif in_traceback and kind != LineKind.TRACEBACK and text.strip():
+            # The exception line, or any other unindented line, ends it.
             in_traceback = False
         result.append(LogLine(line_no=i + 1, kind=kind, text=text))
     return result

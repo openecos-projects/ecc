@@ -3,6 +3,7 @@ import os
 from dataclasses import dataclass
 
 from chipcompiler.data import Workspace, WorkspaceStep
+from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.utility.log import Logger, flush_cstdio
 
@@ -18,6 +19,8 @@ class StepExecutionResult:
     peak_memory_mb: float
     runtime: str
     resource_observation: dict | None = None
+    #: What kind of failure ``error`` is; a tool error when not given.
+    error_kind: FailureKind | None = None
 
 
 def get_process_rss_mb(pid: int) -> float:

@@ -28,6 +28,7 @@ from chipcompiler.cli.inspection.evidence_summary import (
     qor_score,
     step_status,
 )
+from chipcompiler.cli.inspection.failure import RESUMABLE_FAILURES, failure_fields
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
@@ -151,6 +152,7 @@ def diagnose_workspace(
     qor = qor_value if isinstance(qor_value, dict) else {}
     steps = flow.get("steps", [])
     failed_steps = []
+    failures = []
     for step in steps:
         if not isinstance(step, dict):
             continue
@@ -159,7 +161,10 @@ def diagnose_workspace(
             continue
         if state == "incomplete" and step.get("name") in ADVISORY_FLOW_STEPS:
             continue
-        failed_steps.append(step.get("name", step.get("id", "unknown")))
+        name = step.get("name", step.get("id", "unknown"))
+        failed_steps.append(name)
+        if fields := failure_fields(step, json_output=False):
+            failures.append({"step": name, **fields})
     flow_state = flow_status(flow)
     items = checklist_items(checklist)
     blocked_items = [item.get("id", "unknown") for item in items if item_blocked(item)]
@@ -179,14 +184,17 @@ def diagnose_workspace(
         if missing or not qor or flow_state != "success" or checks_state != "passed"
         else "passed"
     )
+    selector = f"--project {project} --workspace {workspace_name}"
     actions = []
+    # Read why the first step failed before resuming, unless it was only
+    # cancelled or interrupted: then it runs again as it was.
+    kinds = {failure["step"]: failure["failure_kind"] for failure in failures}
+    if failed_steps and kinds.get(failed_steps[0]) not in RESUMABLE_FAILURES:
+        actions.append(f"ecc log {failed_steps[0]} {selector}")
+    if blocked_items:
+        actions.append(f"ecc report checklist {selector}")
     if failed_steps or blocked_items:
-        actions.extend(
-            [
-                f"ecc report checklist --project {project} --workspace {workspace_name}",
-                f"ecc run --project {project} --workspace {workspace_name} --resume",
-            ]
-        )
+        actions.append(f"ecc run {selector} --resume")
     return {
         "status": status,
         "project": str(project),
@@ -194,6 +202,7 @@ def diagnose_workspace(
         "flow": {
             "status": flow_state,
             "failed_steps": failed_steps,
+            "failures": failures,
         },
         "checklist": {
             "status": checks_state,

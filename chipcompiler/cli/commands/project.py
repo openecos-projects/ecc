@@ -167,6 +167,7 @@ def run_cmd(
     runtime_id: Annotated[str, typer.Option("--runtime-id")] = "",
     log_file: Annotated[str, typer.Option("--log-file")] = "",
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Run the configured RTL-to-GDS flow.
 
@@ -182,10 +183,15 @@ def run_cmd(
     overwritten. Each step reads the previous step's `output/`; the first
     step reads the design's origin verilog/DEF.
 
+    A failed run reports the failed step, `failure_kind`, a one-line `reason`
+    and `reason_log` (the step-log line it comes from); `--json` adds the
+    whole failure record. A run with a run id writes its event log to
+    `log/<run_id>.events.jsonl` in the workspace (field `events`).
+
     See 'ecc doc config' for the full reference.
     """
     command_input = RunInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         overwrite=overwrite,
         param_set=tuple(param_set or ()),

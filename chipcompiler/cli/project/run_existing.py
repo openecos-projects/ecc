@@ -12,7 +12,8 @@ import shlex
 from pathlib import Path
 
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.types import CommandResult
+from chipcompiler.cli.core.types import CommandResult, OutputMode
+from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
 
 
 def _declared_selection(flow_config) -> dict:
@@ -436,10 +437,11 @@ def _execute_existing_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as run_entry:
                 engine_flow = EngineFlow(workspace=workspace)
                 engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
                 flow_ok = True
+                failed_step = None
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
                 )
@@ -535,6 +537,7 @@ def _execute_existing_run(
                                 through=through,
                             )
                     flow_ok = run_result.ok
+                    failed_step = run_result.failed
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 
@@ -560,7 +563,18 @@ def _execute_existing_run(
             "workspace": run_dir,
             "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
             "log_cmd": disclosure_cmd("ecc log", project, ctx.run_id),
+            **run_event_fields(run_dir, run_entry),
         }
+        if not flow_ok:
+            record.update(
+                run_failure_fields(
+                    engine_flow.workspace.flow.data,
+                    failed_step,
+                    project=project,
+                    workspace=ctx.run_id,
+                    json_output=ctx.output_mode is OutputMode.JSON,
+                )
+            )
         if result.outcome == "no_op" and not (
             command_input.only is not None or command_input.from_step is not None
         ):

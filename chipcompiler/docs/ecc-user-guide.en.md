@@ -462,6 +462,7 @@ ecc run [OPTIONS]
   --overwrite        overwrite an existing run (only deletes genuine ECC run directories, with safety checks)
   --set KEY=VALUE    parameter override, repeatable (e.g. --set placement:place.target_density=0.65), recorded in the run provenance
   --plain            key=value output for scripting
+  --json             the records as a JSON array; a failed run carries its whole failure record (§5.4)
 ```
 
 Automation options (used by ECOS Studio and CI drivers; optional for interactive use): `--expected-revision N` fails with `revision_conflict` (exit 21) when the workspace revision moved, `--command-id TEXT` stamps the mutation for idempotency/audit (a command repeated with the same id and the same arguments returns the first result without applying the change again; a different request under that id is `idempotency_conflict`; `--expected-revision` is part of the request only when it is given), `--no-wait` never blocks on a busy workspace (other mutation errors instead of waiting), `--run-id`/`--runtime-id` name the registered run process, and `--log-file PATH` redirects the whole run's stdout/stderr into a restricted-mode run log owned before preflight. The same revision/wait flags recur on other mutating commands (`param apply`, `macro import`, `workspace …`); `signoff export` accepts `--expected-revision` and `--no-wait`, but not `--command-id`. Runs registered this way are controlled with `ecc process` (§6.5).
@@ -661,6 +662,62 @@ $ ecc run --workspace a/b     # a relative path is invalid; use a simple name or
 | `env_not_ready` | the preflight of a fresh/`--overwrite` target finds a required tool missing | fix per the `ecc doctor` output |
 | `config_error` other than `step_input_missing` | `ecc.toml`/manifest parameter validation failed | use `ecc check` to see the offending fields |
 
+### 5.4 When a step fails, and the run event log
+
+When a step does not finish, ECC records why in the step's ledger record (`home/flow.json` and the step's `state.json`). `ecc run`, `ecc status` and `ecc diagnose run` all report it from there:
+
+| Field | Meaning |
+|---|---|
+| `failed_step` | the first step that did not finish (`ecc run` only) |
+| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step |
+| `reason` | one line saying why: the root error line of the step log, or what ECC observed when the log shows none |
+| `reason_log` | where `reason` is: `<step log>:<line>`, relative to the workspace |
+| `log_cmd` | the command that shows the step log |
+
+```console
+$ ecc run --plain        # design.top misspelled in ecc.toml
+workspace_id=default status=failed ... failed_step=synthesis failure_kind=tool_error reason="ERROR: Module `gcd_wrong' not found!" reason_log=01_synthesis_yosys/log/synthesis.log:78 log_cmd="ecc log synthesis --workspace default" resume_cmd="ecc run --workspace default --resume"
+```
+
+TEXT output shows the same as `failed step:`, `reason:` and `at:` lines. `--json` (on `run` and `status`) adds `failure`, the whole record:
+
+```json
+"failure": {
+  "kind": "tool_error",
+  "summary": "ERROR: Module `gcd_wrong' not found!",
+  "message": "synthesis(yosys) worker reported failure: step synthesis reported failure",
+  "log": "01_synthesis_yosys/log/synthesis.log",
+  "evidence": [
+    {"line": 78, "level": "error", "text": "ERROR: Module `gcd_wrong' not found!"},
+    {"line": 79, "level": "error", "text": "ERROR: TCL interpreter returned an error: Yosys command produced an error"}
+  ]
+}
+```
+
+`evidence` keeps the last three distinct error lines of the step log (`level` `error` or `crash`); `summary` is the first of them. For a crash it also keeps the two warnings before it that most likely explain it, such as `[WARNING STA-0366] port 'clock_x' not found.` before a Sizer SIGSEGV. A log without an error line contributes its last three lines instead (`level` `context`, or `warning`). Each line is at most 300 characters. Error and warning lines are recognized in the formats the integrated tools print — Yosys `ERROR:`/`Warning:`, OpenSTA-style `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`, the ECC-Tools `Error`/`Warn` tags, Python logging and tracebacks, `file:line: error`, crash signals — after removing terminal colors; a line that merely contains the word "error" (`"error": null`, `0 errors`) is not one. `ecc log STEP` highlights the same lines (§7).
+
+What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc run --workspace NAME --resume` runs the step again as it was. For any other kind, read the reason (and `ecc log STEP`), fix the cause, then resume; `ecc diagnose run` lists its `next_actions` in that order.
+
+**Run event log.** A run registered with a run id (every `ecc run` of a project with a `project.json`; `--run-id` names it, otherwise ECC picks one) appends its events to `log/<run_id>.events.jsonl` in the workspace as they happen, one JSON object per line. The run record names the file in `run_id` and `events`. Each event has `schema_version`, `seq`, `time`, `run_id`, `event`, `level` (`info` / `warning` / `error`) and `message` (one line to show a person), plus `step`/`tool` on step events and `data` when there is any:
+
+| `event` | `data` |
+|---|---|
+| `run.started` | `intent`, `steps`, `ecc_version`, `pid` |
+| `step.started` | `log`: the step log, relative to the workspace |
+| `stage.updated` | the stage that started or finished inside the step: `name`, `state`, `runtime`, `peak memory (mb)` |
+| `step.skipped` | `status` |
+| `step.finished` | `status`, `runtime`, `peak_memory_mb`, `checklist_status`, and `failure` (the record above) for a step that did not finish; `level` is `warning` for an advisory step that did not pass |
+| `run.finished` | `status` (`succeeded` / `failed` / `cancelled` / `interrupted`), `executed_steps`, `failed_steps`, and `error` when the run stopped on an exception |
+
+```console
+$ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
+{"event":"step.started","level":"info","message":"synthesis (yosys) started"}
+{"event":"step.finished","level":"error","message":"synthesis (yosys) failed (tool_error): ERROR: Module `gcd_wrong' not found!"}
+{"event":"run.finished","level":"error","message":"run failed at synthesis"}
+```
+
+The file can be followed while the run goes (`tail -f`). Writing it never fails a run: when it cannot be written, the run goes on and logs one warning.
+
 ## 6. status — show run and step status
 
 ```bash
@@ -670,7 +727,9 @@ ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 `status` is the lightweight progress check; for the full per-step evidence
 report use `ecc report step` (§12.4). `--workspace` is the name of an existing
 managed workspace and may be combined with `--project`. `--json` emits the
-step records as a JSON record array.
+step records as a JSON record array. A step that did not finish carries
+`failure_kind`, `reason` and `reason_log` (TEXT shows `reason:` and `at:` under
+the step); `--json` adds the whole `failure` record (§5.4).
 
 ```console
 $ ecc status
@@ -737,7 +796,7 @@ rc=22
 ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
 ```
 
-Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights ERROR/WARNING lines). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
+Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights the error and warning lines, recognized as in §5.4). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
 
 ```console
 $ ecc log

@@ -518,6 +518,7 @@ ecc run [OPTIONS]
   --overwrite        覆盖已存在的 workspace（仅删除真正的 ECC workspace 目录，含安全校验）
   --set KEY=VALUE    参数覆盖，可重复（如 --set placement:place.target_density=0.65），会记录到 run 的 provenance
   --plain           面向脚本的 key=value 输出
+  --json             以 JSON 数组输出记录；失败的运行附带完整的失败记录（§5.4）
 ```
 
 自动化选项（供 ECOS Studio 与 CI 驱动使用，交互式使用可忽略）：`--expected-revision N`
@@ -722,6 +723,62 @@ $ ecc run --workspace a/b     # 相对路径非法；应使用单段名称或完
 | `env_not_ready` | 新建/`--overwrite` 目标预检发现必需工具缺失 | 按 `ecc doctor` 输出补齐 |
 | `step_input_missing` 之外的 `config_error` | `ecc.toml`/清单参数校验失败 | `ecc check` 查看具体字段 |
 
+### 5.4 步骤失败时，以及运行事件流
+
+步骤没有完成时，ECC 把原因记在该步骤的账本记录里（`home/flow.json` 和步骤目录下的 `state.json`）。`ecc run`、`ecc status`、`ecc diagnose run` 都从这里读取并报告：
+
+| 字段 | 含义 |
+|---|---|
+| `failed_step` | 第一个没有完成的步骤（仅 `ecc run`） |
+| `failure_kind` | `tool_error`：工具报告失败；`tool_crash`：工具被信号杀死（SIGSEGV、SIGABRT 等）；`outputs_missing`：工具结束了但没有写出步骤产物；`cancelled`：步骤运行中整个运行被取消；`interrupted`：步骤结束前 ECC 进程已停止（在回收该运行时记录，§6.5）；`engine_error`：ECC 自身无法运行或记录该步骤 |
+| `reason` | 一句话原因：步骤日志里的根因错误行；日志里没有错误行时，是 ECC 观察到的情况 |
+| `reason_log` | `reason` 所在位置：`<步骤日志>:<行号>`，相对 workspace |
+| `log_cmd` | 查看该步骤日志的命令 |
+
+```console
+$ ecc run --plain        # ecc.toml 里 design.top 写错
+workspace_id=default status=failed ... failed_step=synthesis failure_kind=tool_error reason="ERROR: Module `gcd_wrong' not found!" reason_log=01_synthesis_yosys/log/synthesis.log:78 log_cmd="ecc log synthesis --workspace default" resume_cmd="ecc run --workspace default --resume"
+```
+
+TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。`--json`（`run` 与 `status`）另外附带完整的 `failure` 记录：
+
+```json
+"failure": {
+  "kind": "tool_error",
+  "summary": "ERROR: Module `gcd_wrong' not found!",
+  "message": "synthesis(yosys) worker reported failure: step synthesis reported failure",
+  "log": "01_synthesis_yosys/log/synthesis.log",
+  "evidence": [
+    {"line": 78, "level": "error", "text": "ERROR: Module `gcd_wrong' not found!"},
+    {"line": 79, "level": "error", "text": "ERROR: TCL interpreter returned an error: Yosys command produced an error"}
+  ]
+}
+```
+
+`evidence` 保留步骤日志里最后三条互不相同的错误行（`level` 为 `error` 或 `crash`），`summary` 取其中第一条。崩溃时还保留崩溃之前最可能解释它的两条警告，例如 Sizer SIGSEGV 之前的 `[WARNING STA-0366] port 'clock_x' not found.`。日志里没有错误行时，改为给出最后三行（`level` 为 `context` 或 `warning`）。每行最长 300 个字符。错误行与警告行按各集成工具实际打印的格式识别（先去掉终端颜色码）：Yosys 的 `ERROR:`/`Warning:`、OpenSTA 风格的 `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`、ECC-Tools 的 `Error`/`Warn` 标记、Python logging 与 traceback、`file:line: error`、崩溃信号；只是含有 "error" 字样的行（`"error": null`、`0 errors`）不算。`ecc log STEP` 高亮的也是这些行（§7）。
+
+下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤。其他类型先看原因（以及 `ecc log STEP`），修正问题后再续跑；`ecc diagnose run` 的 `next_actions` 按这个顺序列出。
+
+**运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
+
+| `event` | `data` |
+|---|---|
+| `run.started` | `intent`、`steps`、`ecc_version`、`pid` |
+| `step.started` | `log`：步骤日志，相对 workspace |
+| `stage.updated` | 步骤内开始或结束的子阶段：`name`、`state`、`runtime`、`peak memory (mb)` |
+| `step.skipped` | `status` |
+| `step.finished` | `status`、`runtime`、`peak_memory_mb`、`checklist_status`；未完成的步骤另有 `failure`（即上面的记录）；advisory 步骤未通过时 `level` 为 `warning` |
+| `run.finished` | `status`（`succeeded` / `failed` / `cancelled` / `interrupted`）、`executed_steps`、`failed_steps`；运行因异常停止时另有 `error` |
+
+```console
+$ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
+{"event":"step.started","level":"info","message":"synthesis (yosys) started"}
+{"event":"step.finished","level":"error","message":"synthesis (yosys) failed (tool_error): ERROR: Module `gcd_wrong' not found!"}
+{"event":"run.finished","level":"error","message":"run failed at synthesis"}
+```
+
+运行过程中可以跟读该文件（`tail -f`）。写事件流永远不会让运行失败：写不了时运行照常继续，只记一条警告。
+
 ## 6. status — 查看 run 与步骤状态
 
 ```bash
@@ -730,7 +787,9 @@ ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 
 `status` 是轻量进度速查；完整的分步证据报告用 `ecc report step`（§12.4）。
 `--workspace` 是已存在的受管 workspace 名称，可与 `--project` 组合。`--json`
-以 JSON 记录数组输出各步骤记录。
+以 JSON 记录数组输出各步骤记录。未完成的步骤带有 `failure_kind`、`reason`、
+`reason_log`（TEXT 在该步骤下显示 `reason:` 与 `at:`）；`--json` 另附完整的
+`failure` 记录（§5.4）。
 
 ```console
 $ ecc status
@@ -804,7 +863,7 @@ rc=22
 ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
 ```
 
-不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮 ERROR/WARNING 行）。STEP 接受步骤名（`synthesis`）或别名（`synth`）；步骤尚未运行（日志不存在）时报 `log status: missing`，名字拼错报 `unknown_step`。
+不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮错误行与警告行，识别方式见 §5.4）。STEP 接受步骤名（`synthesis`）或别名（`synth`）；步骤尚未运行（日志不存在）时报 `log status: missing`，名字拼错报 `unknown_step`。
 
 ```console
 $ ecc log

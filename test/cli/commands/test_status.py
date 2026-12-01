@@ -116,6 +116,37 @@ class TestStatus:
         assert "checklist_status" not in step_records[1]
         assert "checklist_blocked" not in step_records[1]
 
+    def test_status_says_why_a_step_failed(
+        self, tmp_path, capsys, create_cli_project, create_flow_json, plain_records
+    ):
+        failure = {
+            "kind": "tool_error",
+            "summary": "ERROR: Module `top' not found!",
+            "message": "synthesis(yosys) worker reported failure",
+            "log": "01_synthesis_yosys/log/synthesis.log",
+            "evidence": [{"line": 78, "level": "error", "text": "ERROR: Module `top' not found!"}],
+        }
+        project_dir = create_cli_project()
+        create_flow_json(
+            os.path.join(project_dir, "default"),
+            [{"name": "synthesis", "tool": "yosys", "state": "Incomplete", "failure": failure}],
+        )
+
+        assert cli_main.run(["status", "--plain", "--project", project_dir]) == 0
+        (step,) = [r for r in plain_records(capsys.readouterr().out) if "step" in r]
+        assert cli_main.run(["status", "--json", "--project", project_dir]) == 0
+        (json_step,) = json.loads(capsys.readouterr().out)[1:]
+
+        why = {
+            "failure_kind": "tool_error",
+            "reason": "ERROR: Module `top' not found!",
+            "reason_log": "01_synthesis_yosys/log/synthesis.log:78",
+        }
+        assert {key: step.get(key) for key in why} == why
+        assert "failure" not in step
+        assert {key: json_step.get(key) for key in why} == why
+        assert json_step["failure"] == failure
+
     def test_status_normalizes_step_names(
         self, tmp_path, capsys, create_cli_project, create_flow_json
     ):
