@@ -104,10 +104,10 @@ write_json "$workspace/drc_ecc/analysis/qor_summary.json" <<'JSON'
 }
 JSON
 
-write_json "$workspace/sta_ecc/analysis/qor_metrics.json" <<'JSON'
+write_json "$workspace/sta_ecc/analysis/qor_metrics.json" <<JSON
 {
   "schema_version": 3,
-  "design": "gcd",
+  "design": "$design",
   "metrics": [
     {"id": "sta_setup_wns", "value": 1.2, "unit": "", "source": {"kind": "analysis", "path": ""}},
     {"id": "sta_setup_tns", "value": 0.0, "unit": "", "source": {"kind": "analysis", "path": ""}},
