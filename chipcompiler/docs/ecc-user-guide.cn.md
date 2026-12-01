@@ -1499,7 +1499,7 @@ ecc run --workspace default                 # 跳过 DreamPlace，post_floorplan
 
 ## 10. pdk — PDK 路径配置
 
-PDK 本体由安装脚本（`--with-toolchain`，见教程）或手动 clone 获取。已就绪的 PDK 用 `ecc pdk set-root` 接入（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；目录必须已存在）。内容不完整（如还没 `make unzip`）不阻断设置，会给出提示：
+PDK 本体由安装脚本（`--with-toolchain`，见教程）或手动 clone 获取。已就绪的 PDK 用 `ecc pdk set-root` 接入（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；目录必须已存在）。有 `project.json` 的项目里，`set-root` 与 `unset` 做的就是 `ecc project set pdk.root` / `ecc project unset pdk.root` 的同一修改，项目记录会随 `ecc.toml` 一起更新。内容不完整（如还没 `make unzip`）不阻断设置，会给出提示：
 
 全部 `pdk` 子命令都支持 `--project DIR` 和 `--plain`。
 
