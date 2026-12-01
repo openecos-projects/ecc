@@ -1902,6 +1902,8 @@ The report contains the composite/profile, five-dimension breakdown, feasibility
 
 Reads `home/checklist.json` (the schema-v3 signoff checklist maintained by flow steps / `ecc signoff inspect`) and renders a status report: the overview (passed/blocked/attention/unavailable), **BLOCKED item details** (with failure reasons and evidence paths), ATTENTION items, and the full table. When the checklist does not exist it returns `checklist_unavailable`. By default written to `<workspace>/signoff/checklist_report.txt`.
 
+Every design-building step (synthesis through filler, and harden) checks the files it hands on: synthesis its mapped netlist (`artifact.synthesis.netlist`), the place-and-route steps their output DEF and netlist (`artifact.<step>.def`, `artifact.<step>.verilog`), and harden its GDS/LEF/LIB. A missing or empty file blocks that step's checklist, so a step that failed or was cancelled names the output it did not produce.
+
 ```bash
 ecc signoff inspect --project gcd    # refresh the checklist first (if not present yet)
 ecc report checklist --project gcd

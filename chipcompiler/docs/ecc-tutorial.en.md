@@ -583,14 +583,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-All required checklist items PASS (mapped netlist, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
+All required checklist items PASS (mapped netlist, the DEF and netlist each design-building step hands on, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
 
 ### 5.6 Open a step GDS in KLayout (optional): ecc gdsview
 

@@ -6,6 +6,7 @@ to assemble a signoff package.
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_policy
@@ -25,6 +26,7 @@ from chipcompiler.data import (
     inserted_step_kind,
 )
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
 from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
     antenna_diagnostics,
@@ -316,9 +318,38 @@ def _manual_macro_placement_items(workspace: Workspace, step: WorkspaceStep) -> 
     ]
 
 
+def _builds_design(step_name: str) -> bool:
+    """Whether *step_name* is a flow step that builds the design for the next step.
+
+    Design-building steps (category PNR) declare the design data they need;
+    utility steps outside the flow chain declare none. LEC compares netlists
+    and hands no design on.
+    """
+    kind = inserted_step_kind(step_name) or step_name
+    policy = FLOW_STEP_POLICIES.get(kind)
+    return (
+        kind != StepEnum.LEC.value
+        and policy is not None
+        and policy.category is FlowStepCategory.PNR
+        and bool(policy.requires)
+    )
+
+
+def _design_output_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
+    """The declared DEF and netlist that a design-building step hands to the next step."""
+    outputs = (
+        ("def", "Output DEF", step.output.def_),
+        ("verilog", "Output netlist", step.output.verilog),
+    )
+    return _artifact_items(workspace, step, [output for output in outputs if output[2]])
+
+
 def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     if step.name == StepEnum.MACRO_PLACEMENT.value:
-        return _manual_macro_placement_items(workspace, step)
+        return [
+            *_manual_macro_placement_items(workspace, step),
+            *_design_output_items(workspace, step),
+        ]
     if step.name == StepEnum.HARDEN.value:
         artifacts = (
             ("gds", "Harden GDS", getattr(step.output, "gds", None)),
@@ -560,9 +591,19 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             getattr(step_input, "golden_verilog", None),
             getattr(step_input, "gate_verilog", None),
         )
+    elif _builds_design(step.name):
+        return _design_output_items(workspace, step)
     else:
         return []
+    return _artifact_items(workspace, step, artifacts)
 
+
+def _artifact_items(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    artifacts: Iterable[tuple[str, str, Path | str | None]],
+) -> list[dict]:
+    """One blocking item per declared output file: present and non-empty."""
     items = []
     for key, title, path in artifacts:
         state, summary = _file_state(path)

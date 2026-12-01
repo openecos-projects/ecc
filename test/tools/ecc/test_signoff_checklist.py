@@ -8,6 +8,7 @@ from chipcompiler.data import (
     ChecklistState,
     EccAnalysis,
     EccFeature,
+    EccOutput,
     EccReport,
     EccStep,
     OriginDesign,
@@ -1289,6 +1290,67 @@ def test_macro_placement_checklist_blocks_until_manual_locations_are_ready(tmp_p
 
     assert refresh_step_checklist(workspace, step) is True
     assert step.checklist.checklist[0]["state"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    [
+        StepEnum.PRE_FLOORPLAN.value,
+        StepEnum.MACRO_PLACEMENT.value,
+        StepEnum.PLACEMENT.value,
+        StepEnum.CTS.value,
+        StepEnum.ROUTING.value,
+        StepEnum.FILLER.value,
+        SkippableStepEnum.DIFF_OPT.value,
+    ],
+)
+def test_design_building_step_checks_the_design_it_hands_on(tmp_path, step_name):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    (tmp_path / "home").mkdir()
+    output_dir = tmp_path / step_name / "output"
+    output_dir.mkdir(parents=True)
+    step = EccStep(
+        name=step_name,
+        directory=tmp_path / step_name,
+        output=EccOutput(
+            dir=output_dir,
+            def_=output_dir / f"gcd_{step_name}.def.gz",
+            verilog=output_dir / f"gcd_{step_name}.v.gz",
+            gds=output_dir / f"gcd_{step_name}.gds",
+        ),
+        checklist=ChecklistState(path=tmp_path / step_name / "checklist.json"),
+    )
+
+    # Nothing written yet, as after a failed or cancelled run.
+    assert refresh_step_checklist(workspace, step) is False
+    assert [(item["id"], item["state"]) for item in step.checklist.checklist] == [
+        (f"artifact.{step_name}.def", "failed"),
+        (f"artifact.{step_name}.verilog", "failed"),
+    ]
+
+    assert step.output.def_ is not None and step.output.verilog is not None
+    step.output.def_.write_bytes(b"DEF")
+    step.output.verilog.write_bytes(b"module gcd; endmodule")
+
+    # The declared GDS is not required: only filler writes one, and LVS checks it.
+    assert refresh_step_checklist(workspace, step) is True
+    assert [item["state"] for item in step.checklist.checklist] == ["pass", "pass"]
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    [
+        StepEnum.LVS.value,
+        StepEnum.DRC.value,
+        StepEnum.STA.value,
+        StepEnum.DEFVIEW.value,
+        "lec@cts",
+    ],
+)
+def test_checker_and_utility_steps_get_no_design_output_items(tmp_path, step_name):
+    from chipcompiler.tools.ecc.signoff_checklist import _builds_design
+
+    assert _builds_design(step_name) is False
 
 
 def test_macro_placement_checklist_has_no_gate_item_without_manual_placement(tmp_path):
