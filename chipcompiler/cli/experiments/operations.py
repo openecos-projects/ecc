@@ -28,7 +28,11 @@ from chipcompiler.cli.inspection.evidence_summary import (
     qor_score,
     step_status,
 )
-from chipcompiler.cli.inspection.failure import RESUMABLE_FAILURES, failure_fields
+from chipcompiler.cli.inspection.failure import (
+    MISSING_TOOL,
+    RESUMABLE_FAILURES,
+    failure_fields,
+)
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
@@ -191,7 +195,9 @@ def diagnose_workspace(
     # offered: run in order, the actions would only repeat the failure.
     kinds = {failure["step"]: failure["failure_kind"] for failure in failures}
     resumable = bool(failed_steps) and kinds.get(failed_steps[0]) in RESUMABLE_FAILURES
-    if failed_steps and not resumable:
+    if failed_steps and kinds.get(failed_steps[0]) == MISSING_TOOL:
+        actions.append(f"ecc doctor --project {project}")
+    elif failed_steps and not resumable:
         actions.append(f"ecc log {failed_steps[0]} {selector}")
     if blocked_items:
         actions.append(f"ecc report checklist {selector}")

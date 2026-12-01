@@ -472,6 +472,8 @@ def format_failure(failure, *, color=True):
         lines.append(
             f"    {str(entry.get('line', '')).rjust(width)} {label} {entry.get('text', '')}"
         )
+    if failure.get("hint"):
+        lines.append(f"  {style('hint:', CYAN, color)} {failure['hint']} ({failure.get('code')})")
     return "\n".join(lines) + "\n"
 
 

@@ -120,11 +120,13 @@ class TestStatus:
         self, tmp_path, capsys, create_cli_project, create_flow_json, plain_records
     ):
         failure = {
-            "kind": "tool_error",
+            "kind": "input_error",
             "summary": "ERROR: Module `top' not found!",
             "message": "synthesis(yosys) worker reported failure",
             "log": "01_synthesis_yosys/log/synthesis.log",
             "evidence": [{"line": 78, "level": "error", "text": "ERROR: Module `top' not found!"}],
+            "code": "synthesis.top_not_found",
+            "hint": "design.top is `top`, but the RTL defines no module of that name.",
         }
         project_dir = create_cli_project()
         create_flow_json(
@@ -138,9 +140,11 @@ class TestStatus:
         (json_step,) = json.loads(capsys.readouterr().out)[1:]
 
         why = {
-            "failure_kind": "tool_error",
+            "failure_kind": "input_error",
             "reason": "ERROR: Module `top' not found!",
             "reason_log": "01_synthesis_yosys/log/synthesis.log:78",
+            "failure_code": "synthesis.top_not_found",
+            "hint": "design.top is `top`, but the RTL defines no module of that name.",
         }
         assert {key: step.get(key) for key in why} == why
         assert "failure" not in step

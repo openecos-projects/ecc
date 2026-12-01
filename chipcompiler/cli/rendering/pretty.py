@@ -333,7 +333,7 @@ def _render_disclosure_fields(target, record, color, *, skip=()):
 
 def _render_failure(target, record, color, *, indent):
     """Why a step failed: the reason and where the step log shows it."""
-    for key, label in (("reason", "reason:"), ("reason_log", "at:")):
+    for key, label in (("reason", "reason:"), ("reason_log", "at:"), ("hint", "hint:")):
         if record.get(key):
             shown = style(label, RED if key == "reason" else DIM, enabled=color) if color else label
             target.write(f"{indent}{shown} {record[key]}\n")

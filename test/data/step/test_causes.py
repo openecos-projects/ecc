@@ -1,0 +1,149 @@
+"""Recognized failure causes, on step-log excerpts of real failures."""
+
+import pytest
+
+from chipcompiler.data.step.causes import Cause, recognize_cause
+from chipcompiler.data.step.failure import FailureKind, step_failure
+from chipcompiler.utility.tool_log import leveled_lines
+
+NEW_WORKSPACE = (
+    "an existing workspace keeps the design inputs it was created with, "
+    "so run the fix in a new workspace (ecc run --workspace <new name>)"
+)
+YOSYS_TOP = [
+    "Generating RTLIL representation for module `\\gcd'.",
+    "Generating RTLIL representation for module `\\GcdUnitCtrlRTL'.",
+    "8.1. Executing HIERARCHY pass (managing design hierarchy).",
+    "ERROR: Module `gcd_wrong' not found!",
+    "ERROR: TCL interpreter returned an error: Yosys command produced an error",
+]
+YOSYS_SYNTAX = [
+    "Parsing SystemVerilog input from `/w/origin/gcd.v' to AST representation.",
+    "/w/origin/gcd.v:24: ERROR: syntax error, unexpected TOK_WIRE, expecting ';'",
+]
+SIZER_CRASH = [
+    "[WARNING STA-0366] port 'clock_x' not found.",
+    "[WARNING STA-1140] /pdk/lib.lib line 17, library x already exists.",
+    "Sizer failed for step preplace: signal=SIGSEGV(11), staging present=False",
+]
+
+
+def _cause(lines, message="synthesis(yosys) worker reported failure"):
+    return recognize_cause(message, lines, list(leveled_lines(lines)))
+
+
+@pytest.mark.parametrize(
+    ("lines", "message", "cause"),
+    [
+        (
+            YOSYS_TOP,
+            "worker reported failure",
+            Cause(
+                "synthesis.top_not_found",
+                FailureKind.INPUT_ERROR,
+                "design.top is `gcd_wrong`, but the RTL defines no module of that name; "
+                "it defines gcd, GcdUnitCtrlRTL. Set it with ecc project set design.top "
+                f"<module>; {NEW_WORKSPACE}.",
+            ),
+        ),
+        (
+            YOSYS_SYNTAX,
+            "worker reported failure",
+            Cause(
+                "synthesis.rtl_error",
+                FailureKind.INPUT_ERROR,
+                "The RTL has an error at gcd.v:24: syntax error, unexpected TOK_WIRE, "
+                f"expecting ';'. Fix the source file; {NEW_WORKSPACE}.",
+            ),
+        ),
+        (
+            SIZER_CRASH,
+            "preplace(sizer) worker reported failure: step preplace reported failure",
+            Cause(
+                "timing.port_not_found",
+                FailureKind.INPUT_ERROR,
+                "The timing constraints name port `clock_x`, which the design does not have. "
+                "Check the ports that create_clock and the other commands of the timing file "
+                "(design.sdc) name; without a timing file, design.clock_port names the clock; "
+                f"{NEW_WORKSPACE}.",
+            ),
+        ),
+        (
+            [],
+            "cts(ecc) worker reported failure: RuntimeError: cts cannot run: missing def "
+            "(no upstream step provides it and the project does not declare it)",
+            Cause(
+                "step.input_missing",
+                FailureKind.INPUT_ERROR,
+                "No earlier step of the flow produces def, and the project does not declare "
+                "it. Declare it in [design] of ecc.toml, or run a range that starts at a step "
+                "that produces it.",
+            ),
+        ),
+        (
+            [],
+            "lec@synthesis(kepler_formal) worker reported failure: RuntimeError: kepler-formal "
+            "executable not found in system PATH",
+            Cause(
+                "tool.not_found",
+                FailureKind.MISSING_TOOL,
+                "The step's tool is not installed or not found. ecc doctor shows what is "
+                "missing and how to point ECC at it.",
+            ),
+        ),
+        (
+            ["[INFO   ] iteration 900"],
+            "placement(dreamplace) worker exited with code -9.",
+            Cause(
+                "worker.killed",
+                FailureKind.TOOL_CRASH,
+                "The step was killed (SIGKILL), most often by the system's out-of-memory "
+                "killer. Free memory, or run fewer steps at once ([flow] max_parallel_steps "
+                "in ecc.toml).",
+            ),
+        ),
+    ],
+)
+def test_recognized_causes(lines, message, cause):
+    assert _cause(lines, message) == cause
+
+
+def test_a_misspelled_top_gets_the_closest_module():
+    lines = [*YOSYS_TOP[:3], "ERROR: Module `gdc' not found!"]
+
+    cause = _cause(lines)
+
+    assert cause is not None
+    assert "defines no module of that name; did you mean `gcd`? Set it" in cause.hint
+
+
+def test_an_unrecognized_failure_has_no_cause():
+    assert _cause(["[ERROR DRT-0073] No access point for u1/A."]) is None
+
+
+def test_the_record_takes_the_kind_code_and_hint_of_the_cause(tmp_path):
+    log = tmp_path / "05_preplace_sizer" / "log" / "preplace.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("\n".join(SIZER_CRASH) + "\n", encoding="utf-8")
+
+    failure = step_failure(
+        FailureKind.TOOL_ERROR, "worker reported failure", log_file=log, workspace_dir=tmp_path
+    )
+
+    assert (failure["kind"], failure.get("code"), failure["summary"]) == (
+        "input_error",
+        "timing.port_not_found",
+        "Sizer failed for step preplace: signal=SIGSEGV(11), staging present=False",
+    )
+    assert failure.get("hint", "").startswith("The timing constraints name port `clock_x`")
+
+
+def test_a_cause_is_recognized_without_a_log(tmp_path):
+    failure = step_failure(
+        FailureKind.TOOL_ERROR,
+        "sta(ecc) worker reported failure: RuntimeError: Yosys executable not found",
+        log_file=None,
+        workspace_dir=tmp_path,
+    )
+
+    assert (failure["kind"], failure.get("code")) == ("missing_tool", "tool.not_found")

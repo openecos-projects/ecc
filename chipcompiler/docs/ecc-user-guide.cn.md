@@ -731,9 +731,10 @@ $ ecc run --workspace a/b     # 相对路径非法；应使用单段名称或完
 | 字段 | 含义 |
 |---|---|
 | `failed_step` | 第一个没有完成的步骤（仅 `ecc run`） |
-| `failure_kind` | `tool_error`：工具报告失败；`tool_crash`：工具被信号杀死（SIGSEGV、SIGABRT 等）；`outputs_missing`：工具结束了但没有写出步骤产物；`cancelled`：步骤运行中整个运行被取消；`interrupted`：步骤结束前 ECC 进程已停止（在回收该运行时记录，§6.5）；`engine_error`：ECC 自身无法运行或记录该步骤 |
+| `failure_kind` | `tool_error`：工具报告失败；`tool_crash`：工具被信号杀死（SIGSEGV、SIGABRT 等）；`outputs_missing`：工具结束了但没有写出步骤产物；`cancelled`：步骤运行中整个运行被取消；`interrupted`：步骤结束前 ECC 进程已停止（在回收该运行时记录，§6.5）；`engine_error`：ECC 自身无法运行或记录该步骤；`input_error`：设计输入或设置写错；`missing_tool`：步骤所需工具没有安装（这两种只在识别出原因时出现，见下文） |
 | `reason` | 一句话原因：步骤日志里的根因错误行；日志里没有错误行时，是 ECC 观察到的情况 |
 | `reason_log` | `reason` 所在位置：`<步骤日志>:<行号>`，相对 workspace |
+| `failure_code`、`hint` | ECC 识别出原因时：原因的固定错误码，以及怎么处理（见下表） |
 | `log_cmd` | 查看该步骤日志的命令 |
 | `resume_cmd` | 从失败步骤起重新运行的命令（仅 `ecc run`） |
 
@@ -771,7 +772,20 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 
 `evidence` 保留步骤日志里最后三条互不相同的错误行（`level` 为 `error` 或 `crash`），`summary` 取其中第一条。崩溃时还保留崩溃之前最可能解释它的两条警告，例如 Sizer SIGSEGV 之前的 `[WARNING STA-0366] port 'clock_x' not found.`。日志里没有错误行时，改为给出最后三行（`level` 为 `context` 或 `warning`）。每行最长 300 个字符。错误行与警告行按各集成工具实际打印的格式识别（先去掉终端颜色码）：Yosys 的 `ERROR:`/`Warning:`、OpenSTA 风格的 `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`、ECC-Tools 的 `Error`/`Warn` 标记、Python logging 与 traceback、`file:line: error`、崩溃信号；只是含有 "error" 字样的行（`"error": null`、`0 errors`）不算。`ecc log STEP` 高亮的也是这些行（§7）。
 
-下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。其他类型原样重跑只会再失败一次：先看原因（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`。
+识别出的原因。对下面这些情况，记录里还有 `code` 和 `hint`（运行与 status 记录里是 `failure_code`/`hint`，TEXT 输出里是一行 `hint:`），失败类型也换成原因的类型——例如时钟端口写错导致的 Sizer 崩溃记为 `input_error`：
+
+| `code` | 类型 | 识别依据 | 提示内容 |
+|---|---|---|---|
+| `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | RTL 里最接近的模块名，或 RTL 定义了哪些模块 |
+| `synthesis.rtl_error` | `input_error` | Yosys `<文件>:<行>: ERROR: …` | Yosys 报告的文件和行（语法错误时可能是出错位置的下一行） |
+| `timing.port_not_found` | `input_error` | 失败步骤日志里的 `[WARNING STA-nnnn] port 'X' not found.` | 检查时序文件（`design.sdc`）里写的端口名 |
+| `step.input_missing` | `input_error` | `… cannot run: missing …` | 在 `[design]` 里声明该输入，或让运行范围从能产出它的步骤开始 |
+| `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
+| `worker.killed` | `tool_crash` | 步骤进程被 SIGKILL 杀死（退出码 -9） | 多半是内存不足：腾出内存，或调小 `[flow] max_parallel_steps` |
+
+在项目里修正的设计输入（`ecc project set …`、改过的 RTL 或时序文件）只对修正之后新建的 workspace 生效：已有 workspace 继续使用它创建时的输入，所以要在新的 workspace 里重跑。
+
+下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。`missing_tool` 时 `next_actions` 是 `ecc doctor`。其他类型原样重跑只会再失败一次：先看原因和提示（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`（设计输入的问题则在新 workspace 里重跑）。
 
 **运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
 
