@@ -414,9 +414,10 @@ class TestRunPreflight:
                 return None
 
         monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
-        reconcile_probe = SimpleNamespace(outcome="resume")
-        reconcile_result = SimpleNamespace(
-            ok=True, outcome="resume", persisted=True, target=["placement"], appended=()
+        from chipcompiler.engine.reconcile import ReconcileResult
+
+        reconcile_probe = ReconcileResult(
+            outcome="resume", persisted=("placement",), target=("placement",)
         )
         monkeypatch.setattr(
             "chipcompiler.engine.reconcile.classify_workspace",
@@ -424,7 +425,7 @@ class TestRunPreflight:
         )
         monkeypatch.setattr(
             "chipcompiler.engine.reconcile.reconcile_workspace_locked",
-            lambda *args, **kwargs: reconcile_result,
+            lambda *args, **kwargs: reconcile_probe,
         )
         monkeypatch.setattr(
             "chipcompiler.engine.rerun.selected_step_names",

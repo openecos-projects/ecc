@@ -462,17 +462,10 @@ def classify_workspace(
 
 def proposed_step_names(probe: ReconcileResult) -> list[str]:
     """Step names the ledger would hold after applying *probe*, in order."""
-    persisted = getattr(probe, "persisted", ())
-    if not isinstance(persisted, (list, tuple)) or not persisted:
+    if not probe.persisted:
         return []
-    target = getattr(probe, "target", ())
-    present = set(persisted)
-    suffix = [
-        name
-        for name in (target if isinstance(target, (list, tuple)) else ())
-        if name not in present
-    ]
-    return [*persisted, *suffix]
+    present = set(probe.persisted)
+    return [*probe.persisted, *(name for name in probe.target if name not in present)]
 
 
 def reconcile_workspace_locked(
