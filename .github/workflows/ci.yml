@@ -417,6 +417,7 @@ jobs:
       SIZER_SHA256: ${{ needs.list-versions.outputs.sizer_sha256 }}
     outputs:
       run-id: ${{ steps.download.outputs.run-id }}
+      sha256: ${{ steps.download.outputs.sha256 }}
     steps:
       - name: Download ecc-sizer CI artifact
         id: download
@@ -460,6 +461,8 @@ jobs:
             exit 1
           fi
           tar -czf ecc-sizer.tar.gz -C "$sizer_root" .
+          archive_sha256="$(sha256sum ecc-sizer.tar.gz)"
+          echo "sha256=${archive_sha256%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Sizer
         uses: actions/upload-artifact@v7
@@ -568,7 +571,7 @@ jobs:
       - name: Setup Sizer
         shell: bash
         run: |
-          printf '%s  %s\n' '${{ needs.list-versions.outputs.sizer_sha256 }}' \
+          printf '%s  %s\n' '${{ needs.sizer.outputs.sha256 }}' \
             "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ecc-sizer"
           tar -xzf "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" -C "$RUNNER_TEMP/ecc-sizer"
