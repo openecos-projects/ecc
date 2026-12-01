@@ -11,8 +11,8 @@ from chipcompiler.engine import create_workspace_from_spec, update_workspace_fro
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot
 from chipcompiler.engine.step.process import execution_mode, is_enabled
 from chipcompiler.engine.workspace.derive import derive_workspace
+from chipcompiler.engine.workspace.execution import update_workspace_execution
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
-from chipcompiler.engine.workspace_execution import update_workspace_execution
 
 
 @pytest.fixture
@@ -109,7 +109,7 @@ def test_execution_update_rolls_back_when_snapshot_publication_fails(
         raise OSError("snapshot write failed")
 
     monkeypatch.setattr(
-        "chipcompiler.engine.workspace_execution.refresh_engineering_snapshot", fail
+        "chipcompiler.engine.workspace.execution.refresh_engineering_snapshot", fail
     )
     with pytest.raises(OSError, match="snapshot write failed"):
         update_workspace_execution(

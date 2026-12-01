@@ -7,11 +7,11 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.data.workspace.execution import declared_step_subprocess
 from chipcompiler.engine.snapshot.store import EngineeringSnapshotError, open_workspace_snapshot
 from chipcompiler.engine.step.process import execution_mode
+from chipcompiler.engine.workspace.execution import update_workspace_execution
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     _load_committed_workspace,
 )
-from chipcompiler.engine.workspace_execution import update_workspace_execution
 
 
 def workspace_execution(args, ctx: CommandContext) -> CommandResult:
