@@ -1057,4 +1057,30 @@ jobs:
         uses: DeterminateSystems/magic-nix-cache-action@v15
 
       - name: Build all flake checks
-        run: nix flake check -L
+        # Avoid overlapping memory-heavy native builds on a hosted runner.
+        run: |
+          free -h
+          df -h / /nix
+          nix flake check -L --max-jobs 1 --cores 2
+
+  merge-gate:
+    name: Merge Gate
+    # Aggregate check for branch protection and the merge queue: the
+    # required-check list never rots as jobs or designs change. "skipped"
+    # fails the gate, except for nix-build which is PR-skipped by design.
+    needs: [check-version, test, build-pyinstaller, e2e-packaged-flow, nix-build]
+    if: always() && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate gating job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            .["check-version"].result == "success" and
+            .["test"].result == "success" and
+            .["build-pyinstaller"].result == "success" and
+            .["e2e-packaged-flow"].result == "success" and
+            (.["nix-build"].result == "success" or .["nix-build"].result == "skipped")
+          ' <<< "$RESULTS"
