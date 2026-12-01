@@ -288,24 +288,31 @@ def _has_new_floorplan_schema(config: dict) -> bool:
 
 
 def _refresh_sta_config(workspace: Workspace) -> None:
+    from chipcompiler.data.workspace.sta_liberty import validate_liberty_groups
     from chipcompiler.utility import json_read_strict, json_write
 
     sta_path = workspace.config[f"{StepEnum.STA.value}"]
     sta = json_read_strict(sta_path)
     if not isinstance(sta, dict):
         raise TypeError(f"STA config must be a JSON object: {sta_path}")
+    validate_liberty_groups(sta.get("liberty", []))
     for liberty in sta.get("liberty", []):
         # /IP/... is the legacy PDK-relative spelling in STA templates.
         # Preserve other absolute paths, including external macro libraries.
-        liberty["path"] = [
-            str(
-                (workspace.pdk.root or Path(""))
-                / (path.lstrip("/") if path.startswith("/IP/") else path)
-            )
-            for path in liberty.get("path", [])
-        ]
+        for path_key in ("path", "min_path"):
+            if path_key in liberty:
+                liberty[path_key] = [
+                    str(
+                        (workspace.pdk.root or Path(""))
+                        / (path.lstrip("/") if path.startswith("/IP/") else path)
+                    )
+                    for path in liberty[path_key]
+                ]
     errors = invalid_io_liberty_errors(
-        path for liberty in sta.get("liberty", []) for path in liberty["path"]
+        path
+        for liberty in sta.get("liberty", [])
+        for path_key in ("path", "min_path")
+        for path in liberty.get(path_key, [])
     )
     if errors:
         raise ValueError("STA liberty validation failed:\n  " + "\n  ".join(errors))
@@ -314,6 +321,7 @@ def _refresh_sta_config(workspace: Workspace) -> None:
 
 
 def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None = None) -> None:
+    from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
     from chipcompiler.utility import json_read, json_write
 
     config_path = workspace.config.get(StepEnum.FLOORPLAN.value)
@@ -371,6 +379,7 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
+    refresh_pdn_defaults(floorplan, workspace.parameters.data, workspace.pdk)
     json_write(config_path, floorplan)
 
     from chipcompiler.params.targets import derive_parameter_configs
@@ -427,8 +436,9 @@ def init_workspace_config(workspace: Workspace) -> None:
 def refresh_workspace_config(workspace: Workspace) -> None:
     """Reload the workspace configuration and refresh configs derived from parameters/PDK."""
     from chipcompiler.params.targets import derive_parameter_configs
-    from chipcompiler.tools.ecc_dreamplace.parameter_overrides import apply_parameter_overrides
     from chipcompiler.utility import json_read, json_write
+
+    from .parameters import refresh_dreamplace_config
 
     _reload_workspace_parameters(workspace)
 
@@ -482,24 +492,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     derive_parameter_configs(workspace.config, workspace.parameters.data)
     _refresh_emir_config(workspace)
 
-    # rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
-    # rcx["pdk"] = "ics55" if workspace.pdk.name == "ics55" else ""
-    # rcx["mapping_file"] = workspace.pdk.mapping_file
-    # corners = deepcopy(workspace.pdk.corners)
-    # rcx["corners"] = corners
-    # json_write(workspace.config[f"{StepEnum.RCX.value}"], rcx)
-
-    dreamplace = json_read(workspace.config["dreamplace"])
-    if not dreamplace:
-        raise FileNotFoundError(
-            f"DreamPlace config missing or corrupt: {workspace.config['dreamplace']}"
-        )
-    dreamplace["lef_input"] = [
-        str(path) for path in [workspace.pdk.tech, *workspace.pdk.lefs] if path
-    ]
-    dreamplace["base_design_name"] = workspace.design.name
-    dreamplace = apply_parameter_overrides(dreamplace, workspace.parameters.data)
-    json_write(workspace.config["dreamplace"], dreamplace)
+    refresh_dreamplace_config(workspace)
 
     from .config_manifest import record_derived_config
     from .config_overrides import apply_config_overrides
@@ -515,8 +508,10 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     # explicit sta.liberty parameters carry the same PDK-relative defaults,
     # and re-applying them above must not resurrect unexpanded paths.
     _refresh_sta_config(workspace)
+    from .rcx_config import refresh_rcx_config
     from .timing_constraints import generate_timing_scripts
 
+    refresh_rcx_config(workspace)
     generate_timing_scripts(workspace)
     db = json_read(workspace.config["db"])
     db["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
@@ -657,6 +652,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         # Overrides replay raw PDK-relative sta.liberty defaults; re-expand
         # them so a mid-run step build cannot resurrect unexpanded paths.
         _refresh_sta_config(workspace)
+        from .rcx_config import refresh_rcx_config
+
+        refresh_rcx_config(workspace)
 
     if step.name == StepEnum.ROUTING.value and isinstance(step.data, EccData):
         router = json_read(workspace.config[f"{StepEnum.ROUTING.value}"])
@@ -671,6 +669,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         json_write(workspace.config[f"{StepEnum.ROUTING.value}"], router)
 
     if step.name == StepEnum.RCX.value:
+        from .rcx_config import refresh_rcx_config
+
+        refresh_rcx_config(workspace)
         rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         if not rcx:
             raise FileNotFoundError(

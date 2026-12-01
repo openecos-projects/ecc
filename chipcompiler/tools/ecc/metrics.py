@@ -17,8 +17,22 @@ from chipcompiler.data import (
     Workspace,
     WorkspaceStep,
 )
-from chipcompiler.data.step import StepDirectories, recorded_step_directory
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.workspace.sta_liberty import select_liberty_group
+from chipcompiler.tools.ecc.antenna import antenna_check_metrics
 from chipcompiler.tools.ecc.qor_detail_facts import database_fact_summary, lvs_detail_summary
+from chipcompiler.tools.ecc.qor_gates import (
+    STA_DRV_METRIC_IDS,
+)
+from chipcompiler.tools.ecc.qor_gates import (
+    build_step_quality_gates as _quality_gates,
+)
+from chipcompiler.tools.ecc.qor_gates import (
+    is_feature_source as _is_feature_source,
+)
+from chipcompiler.tools.ecc.qor_gates import (
+    qor_number as _qor_number,
+)
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
     STA_POWER_SUMMARY_FILENAME,
@@ -386,6 +400,27 @@ QOR_METRIC_MAP = {
         "dimension": "clock_robustness_dfm",
         "polarity": "lower_is_better",
     },
+    "antenna_violation_count": {
+        "name": "antenna_violation_count",
+        "display_name": "Antenna Violation Count",
+        "unit": "count",
+        "dimension": "clock_robustness_dfm",
+        "polarity": "lower_is_better",
+    },
+    "antenna_signal_net_count": {
+        "name": "antenna_signal_net_count",
+        "display_name": "Antenna Nets Analysed",
+        "unit": "count",
+        "dimension": "clock_robustness_dfm",
+        "polarity": "trend_only",
+    },
+    "antenna_gate_pin_count": {
+        "name": "antenna_gate_pin_count",
+        "display_name": "Antenna Gate Pins With Area",
+        "unit": "count",
+        "dimension": "clock_robustness_dfm",
+        "polarity": "trend_only",
+    },
     "route_dr_total_violation_count": {
         "name": "route_dr_total_violation_count",
         "display_name": "Route DR Violations",
@@ -561,6 +596,27 @@ QOR_METRIC_MAP = {
         "dimension": "timing",
         "polarity": "lower_is_better",
     },
+    "sta_max_transition_violation_count": {
+        "name": "sta_max_transition_violation_count",
+        "display_name": "STA Max Transition Violation Count",
+        "unit": "count",
+        "dimension": "timing",
+        "polarity": "lower_is_better",
+    },
+    "sta_max_capacitance_violation_count": {
+        "name": "sta_max_capacitance_violation_count",
+        "display_name": "STA Max Capacitance Violation Count",
+        "unit": "count",
+        "dimension": "timing",
+        "polarity": "lower_is_better",
+    },
+    "sta_max_fanout_violation_count": {
+        "name": "sta_max_fanout_violation_count",
+        "display_name": "STA Max Fanout Violation Count",
+        "unit": "count",
+        "dimension": "timing",
+        "polarity": "lower_is_better",
+    },
     "harden_gds_exists": {
         "name": "harden_gds_exists",
         "display_name": "Harden GDS Exists",
@@ -687,6 +743,11 @@ QOR_EXPECTED_METRICS_BY_STEP = {
     StepEnum.LVS.value: [
         "lvs_count",
     ],
+    StepEnum.ANTENNA_CHECK.value: [
+        "antenna_violation_count",
+        "antenna_signal_net_count",
+        "antenna_gate_pin_count",
+    ],
     StepEnum.RCX.value: [
         "rcx_spef_file_count",
         "rcx_expected_corner_count",
@@ -709,6 +770,7 @@ QOR_EXPECTED_METRICS_BY_STEP = {
         "sta_missing_corner_count",
         "sta_setup_violation_count",
         "sta_hold_violation_count",
+        *STA_DRV_METRIC_IDS,
     ],
     StepEnum.POWER_ANALYSIS.value: [
         "power_analysis_internal_uw",
@@ -723,33 +785,6 @@ QOR_EXPECTED_METRICS_BY_STEP = {
         "harden_artifact_missing_count",
     ],
 }
-
-
-def _qor_number(value):
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str):
-        text = value.strip()
-        if text == "":
-            return None
-        percent = text.endswith("%")
-        if percent:
-            text = text[:-1].strip()
-        text = text.replace(",", "")
-        try:
-            number = float(text)
-        except ValueError:
-            return None
-        if percent:
-            number = number / 100.0
-    else:
-        return None
-
-    if not isfinite(number):
-        return None
-    return int(number) if number.is_integer() else number
 
 
 def _scaled_qor_number(value, scale: float = 1.0):
@@ -1531,6 +1566,7 @@ STA_QOR_CORNER_FIELDS = {
     "sta_corner_count": "sta_corner_scope",
     "sta_expected_corner_count": "sta_corner_scope",
     "sta_missing_corner_count": "sta_corner_scope",
+    **dict.fromkeys(STA_DRV_METRIC_IDS, "sta_corner_scope"),
 }
 STA_TIMING_NEAR_FAIL_SLACK_NS = 0.05
 _PROCESS_CORNER_PATTERN = re.compile(r"(?:^|[_./-])(tt|ss|ff|sf|fs)(?=[_./-]|$)", re.IGNORECASE)
@@ -1613,14 +1649,10 @@ def _sta_signoff_metrics(
     hold_violation_count,
     frequency,
     frequency_corner: str,
+    drv_counts: dict | None = None,
 ) -> dict:
     sta_data = json_read(workspace.config.get(StepEnum.STA.value, ""))
     sta_data = sta_data if isinstance(sta_data, dict) else {}
-    liberty_by_role = {
-        liberty.get("corner"): liberty
-        for liberty in sta_data.get("liberty", [])
-        if isinstance(liberty, dict) and isinstance(liberty.get("corner"), str)
-    }
     expected_paths_by_corner = dict(qor_paths)
     summaries_by_corner = {summary.corner: summary for summary in summaries}
     corners = []
@@ -1628,23 +1660,25 @@ def _sta_signoff_metrics(
         if not isinstance(signoff_group, dict):
             continue
         for configured_role, rc_corners in signoff_group.items():
-            liberty = liberty_by_role.get(configured_role)
-            if liberty is None:
-                continue
             if isinstance(rc_corners, str):
                 rc_corners = [rc_corners]
             if not isinstance(rc_corners, list):
                 continue
-            temperature_c = _qor_number(liberty.get("temperature"))
-            liberty_paths = liberty.get("path", [])
-            if isinstance(liberty_paths, str):
-                liberty_paths = [liberty_paths]
-            liberty_paths = liberty_paths if isinstance(liberty_paths, list) else []
-            process_corner = _liberty_process_corner(liberty_paths)
-            voltage_v = _liberty_voltage(liberty_paths)
             for rc_corner in rc_corners:
                 if not isinstance(rc_corner, str) or not rc_corner:
                     continue
+                liberty = select_liberty_group(
+                    sta_data.get("liberty", []), configured_role, rc_corner
+                )
+                if liberty is None:
+                    continue
+                temperature_c = _qor_number(liberty.get("temperature"))
+                liberty_paths = liberty.get("path", [])
+                if isinstance(liberty_paths, str):
+                    liberty_paths = [liberty_paths]
+                liberty_paths = liberty_paths if isinstance(liberty_paths, list) else []
+                process_corner = _liberty_process_corner(liberty_paths)
+                voltage_v = _liberty_voltage(liberty_paths)
                 sta_corner = (
                     f"{configured_role}_{temperature_token(liberty.get('temperature'))}/{rc_corner}"
                 )
@@ -1697,6 +1731,14 @@ def _sta_signoff_metrics(
     setup_status = _sta_group_status(coverage_status, setup_wns, setup_tns, setup_violation_count)
     hold_status = _sta_group_status(coverage_status, hold_wns, hold_tns, hold_violation_count)
     frequency_status = _sta_frequency_status(coverage_status, frequency)
+    drv_counts = drv_counts or {}
+    drv_values = [drv_counts.get(metric_id) for metric_id in STA_DRV_METRIC_IDS]
+    if any(value is None for value in drv_values):
+        drv_status = "unavailable" if coverage_status == "unavailable" else "incomplete"
+    elif any(value is not None and value > 0 for value in drv_values):
+        drv_status = "blocked"
+    else:
+        drv_status = "pass" if coverage_status == "pass" else "incomplete"
     return {
         "schema_version": 1,
         "coverage": {
@@ -1730,6 +1772,14 @@ def _sta_signoff_metrics(
             "minimum_mhz": frequency,
             "corner": frequency_corner or None,
         },
+        "drv": {
+            "status": drv_status,
+            "max_transition_violation_count": drv_counts.get("sta_max_transition_violation_count"),
+            "max_capacitance_violation_count": drv_counts.get(
+                "sta_max_capacitance_violation_count"
+            ),
+            "max_fanout_violation_count": drv_counts.get("sta_max_fanout_violation_count"),
+        },
     }
 
 
@@ -1757,20 +1807,6 @@ def _relative_step_path(step: WorkspaceStep, path) -> str | None:
         return candidate.relative_to(step.directory).as_posix()
     except (TypeError, ValueError):
         return None
-
-
-def _is_feature_source(source) -> bool:
-    if not isinstance(source, dict) or source.get("kind") != "feature":
-        return False
-    path = source.get("path")
-    selector = source.get("selector")
-    return (
-        isinstance(path, str)
-        and path.startswith("feature/")
-        and ".." not in Path(path).parts
-        and isinstance(selector, str)
-        and (selector == "" or selector.startswith("/"))
-    )
 
 
 def _normalise_feature_paths(step: WorkspaceStep, value):
@@ -1828,6 +1864,10 @@ def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, s
         scope = "final_lvs"
         project_role = "gate" if metric_id == "lvs_count" else "final"
         step_role = "primary"
+    elif step.name == StepEnum.ANTENNA_CHECK.value:
+        scope = "final_antenna"
+        project_role = "gate" if metric_id == "antenna_violation_count" else "final"
+        step_role = "primary"
     elif step.name == StepEnum.RCX.value:
         scope = "signoff_rcx"
         project_role = "gate" if metric_id == "rcx_missing_corner_count" else "final"
@@ -1845,6 +1885,7 @@ def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, s
                 "sta_setup_violation_count",
                 "sta_hold_violation_count",
                 "sta_missing_corner_count",
+                *STA_DRV_METRIC_IDS,
             }
             else "final"
         )
@@ -1911,6 +1952,8 @@ def _metric_analysis_group_and_rating(
             "sta_hold_violation_count",
         }:
             return "sta_hold_closure", {"gate": True, "score": True, "trend": True}
+        if metric_id in STA_DRV_METRIC_IDS:
+            return "sta_drv_closure", {"gate": True, "score": False, "trend": True}
         if metric_id == "sta_frequency_mhz":
             return "sta_frequency_margin", {"gate": False, "score": True, "trend": True}
     return group, rating
@@ -1977,6 +2020,11 @@ _STA_AGGREGATE_FEATURE_SELECTORS = {
     "sta_missing_corner_count": "/sta/signoff_metrics/coverage/missing_count",
     "sta_setup_violation_count": "/sta/signoff_metrics/setup/violation_count",
     "sta_hold_violation_count": "/sta/signoff_metrics/hold/violation_count",
+    "sta_max_transition_violation_count": "/sta/signoff_metrics/drv/max_transition_violation_count",
+    "sta_max_capacitance_violation_count": (
+        "/sta/signoff_metrics/drv/max_capacitance_violation_count"
+    ),
+    "sta_max_fanout_violation_count": "/sta/signoff_metrics/drv/max_fanout_violation_count",
 }
 
 _RUN_FEATURE_METRICS = (
@@ -2183,6 +2231,13 @@ def _metric_feature_source(
     elif metric_id == "lvs_count":
         feature_path = getattr(step.feature, "step", None)
         selector = "/violations"
+    elif metric_id.startswith("antenna_"):
+        feature_path = getattr(step.feature, "step", None)
+        selector = {
+            "antenna_violation_count": "/antenna_check/violation_count",
+            "antenna_signal_net_count": "/antenna_check/signal_net_count",
+            "antenna_gate_pin_count": "/antenna_check/pins_with_gate_area",
+        }.get(metric_id, "")
     elif metric_id.startswith("rcx_") or metric_id.startswith("harden_"):
         feature_path = getattr(step.feature, "step", None)
         selector = {
@@ -2444,6 +2499,7 @@ def _is_blocking_qor_record(record: dict) -> bool:
     if metric_name in {
         "drc_count",
         "lvs_count",
+        "antenna_violation_count",
         "route_dr_total_violation_count",
         "route_la_total_overflow",
         "rcx_spef_parse_failure_count",
@@ -2905,388 +2961,6 @@ def _signoff_readiness(step: WorkspaceStep) -> dict | None:
     }
 
 
-def _quality_gate(
-    gate_id: str,
-    title: str,
-    state: str,
-    metrics: list[dict],
-    evidence: list[dict],
-) -> dict:
-    return {
-        "id": gate_id,
-        "title": title,
-        "state": state,
-        "blocking": True,
-        "metrics": metrics,
-        "evidence": evidence,
-    }
-
-
-def _quality_gate_metric(
-    metric_id: str,
-    actual,
-    operator: str,
-    expected,
-    source: dict | None = None,
-) -> dict:
-    metric = {
-        "id": metric_id,
-        "actual": actual,
-        "operator": operator,
-        "expected": expected,
-    }
-    if _is_quality_gate_feature_source(source):
-        metric["source"] = source
-    return metric
-
-
-def _is_quality_gate_feature_source(source) -> bool:
-    if _is_feature_source(source):
-        return True
-    if not isinstance(source, dict) or source.get("kind") != "feature":
-        return False
-    path = source.get("path")
-    selector = source.get("selector")
-    if not isinstance(path, str) or not isinstance(selector, str):
-        return False
-    path_parts = Path(path).parts
-    return (
-        not Path(path).is_absolute()
-        and ".." not in path_parts
-        and len(path_parts) >= 3
-        and path_parts[1] == "feature"
-        and (selector == "" or selector.startswith("/"))
-    )
-
-
-def _quality_gate_evidence(*sources: dict | None) -> list[dict]:
-    evidence = []
-    seen = set()
-    for source in sources:
-        if not isinstance(source, dict) or not _is_quality_gate_feature_source(source):
-            continue
-        key = (source.get("kind"), source.get("path"), source.get("selector"))
-        if key in seen:
-            continue
-        seen.add(key)
-        evidence.append(source)
-    return evidence
-
-
-def _gate_state(*, available: bool, passed: bool) -> str:
-    if not available:
-        return "unavailable"
-    return "pass" if passed else "failed"
-
-
-_MPC_AREA_SOURCE_STEPS = {
-    StepEnum.POST_FLOORPLAN.value,
-    StepEnum.PLACEMENT.value,
-    StepEnum.CTS.value,
-    StepEnum.LEGALIZATION.value,
-    StepEnum.ROUTING.value,
-}
-
-
-def _mpc_area_bound(value) -> float | None:
-    number = _qor_number(value)
-    return number if number is not None and number > 0 else None
-
-
-def _mpc_area_constraints(workspace: Workspace | None) -> tuple[float | None, float | None] | None:
-    parameters = getattr(getattr(workspace, "parameters", None), "data", {})
-    if not isinstance(parameters, dict):
-        return None
-    mpc = parameters.get("mpc")
-    core_template = mpc.get("core_template") if isinstance(mpc, dict) else None
-    if not isinstance(core_template, dict):
-        return None
-    return (
-        _mpc_area_bound(core_template.get("minimum_area")),
-        _mpc_area_bound(core_template.get("maximum_area")),
-    )
-
-
-def _last_successful_mpc_area_source(workspace: Workspace) -> tuple[float | None, dict | None]:
-    """Return the latest successful physical DB at or before routing.
-
-    Signoff steps intentionally never provide MPC die-area evidence: their data
-    is signoff output rather than the physical implementation checkpoint.
-    """
-    flow_data = getattr(getattr(workspace, "flow", None), "data", {})
-    flow_steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
-    candidates = [
-        item
-        for item in flow_steps
-        if isinstance(item, dict)
-        and item.get("name") in _MPC_AREA_SOURCE_STEPS
-        and item.get("state") == StateEnum.Success.value
-    ]
-    if not candidates:
-        return None, None
-
-    flow_step = candidates[-1]
-    step_name = str(flow_step.get("name"))
-    feature_path = (
-        Path(workspace.directory)
-        / recorded_step_directory(flow_step)
-        / "feature"
-        / f"{step_name}.db.json"
-    )
-    relative_path = _relative_workspace_path(workspace, feature_path)
-    source = {
-        "kind": "feature",
-        "path": relative_path,
-        "selector": "/Design Layout/die_area",
-    }
-    data = json_read(feature_path)
-    layout = data.get("Design Layout") if isinstance(data, dict) else None
-    area = _qor_number(layout.get("die_area")) if isinstance(layout, dict) else None
-    return area, source
-
-
-def _relative_workspace_path(workspace: Workspace, path: Path) -> str:
-    workspace_directory = workspace.directory
-    try:
-        return path.relative_to(workspace_directory).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _mpc_area_gates(workspace: Workspace | None) -> list[dict]:
-    constraints = _mpc_area_constraints(workspace)
-    if constraints is None:
-        return []
-
-    minimum_area, maximum_area = constraints
-    actual_area, source = (
-        _last_successful_mpc_area_source(workspace) if workspace is not None else (None, None)
-    )
-    constraints_valid = (
-        minimum_area is not None and maximum_area is not None and minimum_area <= maximum_area
-    )
-    available = constraints_valid and actual_area is not None
-    minimum_area_passed = False
-    maximum_area_passed = False
-    if available:
-        assert actual_area is not None
-        assert minimum_area is not None
-        assert maximum_area is not None
-        minimum_area_passed = actual_area >= minimum_area
-        maximum_area_passed = actual_area <= maximum_area
-    return [
-        _quality_gate(
-            "qor.mpc.minimum_area",
-            "MPC minimum die area",
-            _gate_state(
-                available=available,
-                passed=minimum_area_passed,
-            ),
-            [
-                _quality_gate_metric(
-                    "minimum_area",
-                    actual_area,
-                    ">=",
-                    minimum_area,
-                    source,
-                )
-            ],
-            _quality_gate_evidence(source),
-        ),
-        _quality_gate(
-            "qor.mpc.maximum_area",
-            "MPC maximum die area",
-            _gate_state(
-                available=available,
-                passed=maximum_area_passed,
-            ),
-            [
-                _quality_gate_metric(
-                    "maximum_area",
-                    actual_area,
-                    "<=",
-                    maximum_area,
-                    source,
-                )
-            ],
-            _quality_gate_evidence(source),
-        ),
-    ]
-
-
-def _quality_gates(
-    step: WorkspaceStep,
-    records: list[dict],
-    workspace: Workspace | None = None,
-) -> list[dict]:
-    records_by_id = {
-        record.get("id"): record
-        for record in records
-        if isinstance(record, dict) and isinstance(record.get("id"), str)
-    }
-
-    def metric(metric_id: str):
-        record = records_by_id.get(metric_id, {})
-        return _qor_number(record.get("value")), record.get("source")
-
-    if step.name == StepEnum.DRC.value:
-        count, source = metric("drc_count")
-        return [
-            _quality_gate(
-                "qor.drc.clean",
-                "Final DRC clean",
-                _gate_state(available=count is not None, passed=count == 0),
-                [_quality_gate_metric("drc_count", count, "==", 0, source)],
-                _quality_gate_evidence(source),
-            )
-        ]
-
-    if step.name == StepEnum.LVS.value:
-        count, source = metric("lvs_count")
-        return [
-            _quality_gate(
-                "qor.lvs.clean",
-                "Final LVS clean",
-                _gate_state(available=count is not None, passed=count == 0),
-                [_quality_gate_metric("lvs_count", count, "==", 0, source)],
-                _quality_gate_evidence(source),
-            )
-        ]
-
-    feature = json_read(getattr(step.feature, "step", "") or "")
-    feature = feature if isinstance(feature, dict) else {}
-
-    if step.name == StepEnum.RCX.value:
-        signoff = feature.get("rcx", {}).get("signoff_metrics", {})
-        coverage = signoff.get("coverage", {}) if isinstance(signoff, dict) else {}
-        expected, expected_source = metric("rcx_expected_corner_count")
-        available, available_source = metric("rcx_spef_file_count")
-        missing, missing_source = metric("rcx_missing_corner_count")
-        parse_failures, parse_source = metric("rcx_spef_parse_failure_count")
-        coverage_available = (
-            isinstance(coverage, dict)
-            and expected is not None
-            and available is not None
-            and missing is not None
-            and expected > 0
-        )
-        coverage_passed = (
-            coverage_available
-            and coverage.get("status") == "pass"
-            and available == expected
-            and missing == 0
-        )
-        parse_available = coverage_available and parse_failures is not None
-        parse_passed = parse_available and parse_failures == 0
-        return [
-            _quality_gate(
-                "qor.rcx.corner_coverage",
-                "RCX corner coverage",
-                _gate_state(available=coverage_available, passed=coverage_passed),
-                [
-                    _quality_gate_metric(
-                        "rcx_expected_corner_count", expected, ">", 0, expected_source
-                    ),
-                    _quality_gate_metric(
-                        "rcx_spef_file_count", available, "==", expected, available_source
-                    ),
-                    _quality_gate_metric(
-                        "rcx_missing_corner_count", missing, "==", 0, missing_source
-                    ),
-                ],
-                _quality_gate_evidence(expected_source, available_source, missing_source),
-            ),
-            _quality_gate(
-                "qor.rcx.spef_parse_health",
-                "RCX SPEF integrity",
-                _gate_state(available=parse_available, passed=parse_passed),
-                [
-                    _quality_gate_metric(
-                        "rcx_spef_parse_failure_count", parse_failures, "==", 0, parse_source
-                    )
-                ],
-                _quality_gate_evidence(parse_source),
-            ),
-        ]
-
-    if step.name == StepEnum.STA.value:
-        signoff = feature.get("sta", {}).get("signoff_metrics", {})
-        coverage = signoff.get("coverage", {}) if isinstance(signoff, dict) else {}
-        setup = signoff.get("setup", {}) if isinstance(signoff, dict) else {}
-        hold = signoff.get("hold", {}) if isinstance(signoff, dict) else {}
-        coverage_status = coverage.get("status") if isinstance(coverage, dict) else None
-        coverage_available = coverage_status == "pass"
-        setup_wns, setup_wns_source = metric("sta_setup_wns")
-        setup_tns, setup_tns_source = metric("sta_setup_tns")
-        setup_nvp, setup_nvp_source = metric("sta_setup_violation_count")
-        hold_wns, hold_wns_source = metric("sta_hold_wns")
-        hold_tns, hold_tns_source = metric("sta_hold_tns")
-        hold_nvp, hold_nvp_source = metric("sta_hold_violation_count")
-        setup_available = (
-            coverage_available
-            and all(value is not None for value in (setup_wns, setup_tns, setup_nvp))
-            and isinstance(setup, dict)
-        )
-        hold_available = (
-            coverage_available
-            and all(value is not None for value in (hold_wns, hold_tns, hold_nvp))
-            and isinstance(hold, dict)
-        )
-        setup_passed = (
-            setup_available
-            and isinstance(setup, dict)
-            and setup.get("status") == "pass"
-            and setup_wns is not None
-            and setup_wns >= 0
-            and setup_tns is not None
-            and setup_tns >= 0
-            and setup_nvp == 0
-        )
-        hold_passed = (
-            hold_available
-            and isinstance(hold, dict)
-            and hold.get("status") == "pass"
-            and hold_wns is not None
-            and hold_wns >= 0
-            and hold_tns is not None
-            and hold_tns >= 0
-            and hold_nvp == 0
-        )
-        return [
-            _quality_gate(
-                "qor.sta.setup_closed",
-                "STA setup closure",
-                _gate_state(available=setup_available, passed=setup_passed),
-                [
-                    _quality_gate_metric("sta_setup_wns", setup_wns, ">=", 0, setup_wns_source),
-                    _quality_gate_metric("sta_setup_tns", setup_tns, ">=", 0, setup_tns_source),
-                    _quality_gate_metric(
-                        "sta_setup_violation_count", setup_nvp, "==", 0, setup_nvp_source
-                    ),
-                ],
-                _quality_gate_evidence(setup_wns_source, setup_tns_source, setup_nvp_source),
-            ),
-            _quality_gate(
-                "qor.sta.hold_closed",
-                "STA hold closure",
-                _gate_state(available=hold_available, passed=hold_passed),
-                [
-                    _quality_gate_metric("sta_hold_wns", hold_wns, ">=", 0, hold_wns_source),
-                    _quality_gate_metric("sta_hold_tns", hold_tns, ">=", 0, hold_tns_source),
-                    _quality_gate_metric(
-                        "sta_hold_violation_count", hold_nvp, "==", 0, hold_nvp_source
-                    ),
-                ],
-                _quality_gate_evidence(hold_wns_source, hold_tns_source, hold_nvp_source),
-            ),
-        ]
-
-    if step.name == StepEnum.HARDEN.value:
-        return _mpc_area_gates(workspace)
-
-    return []
-
-
 def build_qor_summary_payload(
     workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics
 ) -> dict:
@@ -3313,9 +2987,10 @@ def build_qor_summary_payload(
         else "incomplete"
     )
     gates = _quality_gates(step, records, workspace)
-    if any(gate["state"] == "failed" for gate in gates):
+    blocking_gates = [gate for gate in gates if gate.get("blocking", True)]
+    if any(gate["state"] == "failed" for gate in blocking_gates):
         quality_status = "blocked"
-    elif any(gate["state"] == "unavailable" for gate in gates):
+    elif any(gate["state"] == "unavailable" for gate in blocking_gates):
         quality_status = "incomplete"
     else:
         quality_status = "pass"
@@ -3559,6 +3234,8 @@ def build_step_metrics(
             metrics = build_metrics_drc(workspace, step)
         case StepEnum.LVS.value:
             metrics = build_metrics_lvs(workspace, step)
+        case StepEnum.ANTENNA_CHECK.value:
+            metrics = build_metrics_antenna(workspace, step)
         case StepEnum.FILLER.value:
             metrics = build_metrics_filler(workspace, step)
         case StepEnum.RCX.value:
@@ -3738,6 +3415,14 @@ def build_metrics_lvs(workspace: Workspace, step: EccStep) -> StepMetrics | None
         if isinstance(violations, list):
             metrics["lvs_count"] = len(violations)
 
+    return _finish_step_metrics(workspace, step, step_metrics, metrics)
+
+
+def build_metrics_antenna(workspace: Workspace, step: EccStep) -> StepMetrics | None:
+    """Build antenna metrics from the iMJ step JSON (violations plus coverage counters)."""
+    step_metrics = StepMetrics()
+    step_metrics.path = step.analysis.metrics or ""
+    metrics = antenna_check_metrics(getattr(step.feature, "step", "") or "")
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
 
@@ -3929,6 +3614,19 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
     _add_number_metric(metrics, "Frequency [MHz]", frequency)
     metrics["setup_violation_count"] = setup_violation_count
     metrics["hold_violation_count"] = hold_violation_count
+    # Only emit DRV totals when every configured corner succeeded and reported a count:
+    # missing corner or counter evidence must stay UNKNOWN, never appear clean.
+    drv_counts: dict[str, int] = {}
+    if summaries and len(summaries) == len(qor_paths):
+        for metric_id, counts in (
+            (STA_DRV_METRIC_IDS[0], [s.max_transition_violations for s in summaries]),
+            (STA_DRV_METRIC_IDS[1], [s.max_capacitance_violations for s in summaries]),
+            (STA_DRV_METRIC_IDS[2], [s.max_fanout_violations for s in summaries]),
+        ):
+            if all(count is not None for count in counts):
+                total = sum(count for count in counts if count is not None)
+                drv_counts[metric_id] = total
+                metrics[metric_id] = total
     metrics["sta_corner_count"] = len(summaries)
     metrics["sta_expected_corner_count"] = len(qor_paths)
     metrics["sta_missing_corner_count"] = len(qor_paths) - len(summaries)
@@ -3963,6 +3661,7 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
         hold_violation_count=hold_violation_count,
         frequency=frequency,
         frequency_corner=frequency_corner,
+        drv_counts=drv_counts,
     )
     corner_contexts = {
         corner["sta_corner"]: {
@@ -3982,6 +3681,7 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
             "missing_corner_count": metrics["sta_missing_corner_count"],
             "setup_violation_count": setup_violation_count,
             "hold_violation_count": hold_violation_count,
+            **drv_counts,
             "loaded_corners": sorted(loaded_corners),
             "missing_corners": [
                 corner for corner in expected_corners if corner not in loaded_corners
@@ -4052,6 +3752,14 @@ def build_metrics_legalization(workspace: Workspace, step: EccStep) -> StepMetri
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
 
+def _design_dbu(step: EccStep) -> float | None:
+    """Database units per um recorded in the design summary of *step*."""
+    data = json_read(getattr(step.feature, "db", "") or "")
+    layout = data.get("Design Layout") if isinstance(data, dict) else None
+    dbu = _qor_number(layout.get("design_dbu")) if isinstance(layout, dict) else None
+    return float(dbu) if dbu is not None and dbu > 0 else None
+
+
 def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None:
     """
     Build and return CTS metrics dictionary.
@@ -4070,16 +3778,19 @@ def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None
     if isinstance(data, dict):
         cts = data.get(StepEnum.CTS.value, {})
         cts = cts if isinstance(cts, dict) else {}
-        for metric, source_key in (
-            ("buffer_num", "buffer_num"),
-            ("buffer_area", "buffer_area"),
-            ("clock_path_max_buffer", "clock_path_max_buffer"),
-            ("clock_path_min_buffer", "clock_path_min_buffer"),
-            ("total_clock_wirelength", "total_clock_wirelength"),
-            ("max_clock_wirelength", "max_clock_wirelength"),
-            ("max_level_of_clock_tree", "max_level_of_clock_tree"),
+        for metric in (
+            "buffer_num",
+            "buffer_area",
+            "clock_path_max_buffer",
+            "clock_path_min_buffer",
+            "max_level_of_clock_tree",
         ):
-            _add_number_metric(metrics, metric, cts.get(source_key))
+            _add_number_metric(metrics, metric, cts.get(metric))
+        # iCTS writes the clock wirelengths in database units; the metrics are in um.
+        dbu = _design_dbu(step)
+        if dbu is not None:
+            for metric in ("total_clock_wirelength", "max_clock_wirelength"):
+                _add_number_metric(metrics, metric, cts.get(metric), scale=1 / dbu)
         timing_quality = cts.get("timing_quality")
         timing_quality = timing_quality if isinstance(timing_quality, dict) else {}
         if timing_quality.get("availability") == "available":

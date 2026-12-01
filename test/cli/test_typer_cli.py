@@ -375,7 +375,7 @@ def test_param_callback_passes_typed_input(monkeypatch, tmp_path, capsys, plain_
 def test_execute_command_uses_renderer_registry(monkeypatch, tmp_path, capsys):
     from dataclasses import dataclass
 
-    import click
+    import typer
 
     from chipcompiler.cli.core.types import OutputMode
 
@@ -407,15 +407,14 @@ def test_execute_command_uses_renderer_registry(monkeypatch, tmp_path, capsys):
     assert rc == 0
     capsys.readouterr()
 
-    try:
+    with pytest.raises(typer.Exit) as exited:
         execute_command(
             "status",
             DummyInput(output=OutputOptions(), project=ProjectOptions()),
             fake_handler,
             render_key="custom",
         )
-    except click.exceptions.Exit as exc:
-        assert exc.exit_code == 0
+    assert exited.value.exit_code == 0
 
     assert capsys.readouterr().out.strip() == "registry:text:ok"
 

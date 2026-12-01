@@ -12,19 +12,19 @@
 Install the `ecc` CLI (Linux x86_64, glibc 2.34+):
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 Install Yosys (OSS CAD Suite with the slang frontend) and the ICS55 PDK as well:
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
@@ -318,7 +318,7 @@ primary clock is `clk` at 100 MHz. `project.json` is maintained by ECC.
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-Validates required `ecc.toml` fields (design/pdk/flow), the PDK name and contents (tech LEF/LEF/liberty), and every declared RTL source file (missing sources fail the check). With `--workspace NAME` the check runs against the effective configuration resolved for that declared workspace (manifest fallback and entry-layer range applied) instead of the bare project. Without `--workspace`, a project that has no active workspace yet is checked as the bare project, a single active workspace is selected automatically, and several active workspaces require `--workspace` (`workspace_required`):
+Validates required `ecc.toml` fields (design/pdk/flow), the PDK name and contents (tech LEF/LEF/liberty, plus the resources the flow target's steps need, such as the GDS layer map for `filler` and `harden` — the same PDK checks `ecc run` applies), and every declared RTL source file (missing sources fail the check). With `--workspace NAME` the check runs against the effective configuration resolved for that declared workspace (manifest fallback and entry-layer range applied) instead of the bare project. Without `--workspace`, a project that has no active workspace yet is checked as the bare project, a single active workspace is selected automatically, and several active workspaces require `--workspace` (`workspace_required`):
 
 ```console
 $ ecc check        # PDK not ready
@@ -1440,6 +1440,26 @@ Legacy semantic parameters:
 
 Priority: CLI `--set` > `ecc.toml` `[params.*]` > template defaults. `pdk.*` path parameters write to `[pdk.overrides]`: `pdk.tech`, `pdk.lefs`, `pdk.libs`, and `pdk.mapping_file` resolve relative to `pdk.root`, while `pdk.sdc` and `pdk.spef` resolve relative to the project directory; all are file-validated.
 
+### IO-to-core power connections
+
+For a pad-based top, enable the dedicated connection from IO power pins to the
+core mesh through the normal parameter interface:
+
+```bash
+ecc param set floorplan.pdn_generator.io_core_connect \
+  '{"enable":true,"fail_on_unresolved":true}' --project /path/to/project
+```
+
+This JSON object is forwarded to both floorplan stages. Omitted `nets` use the
+core POWER/GROUND pair; omitted `pin_layers` use the configured stripe layers.
+Select `core_power_net` and `core_ground_net` explicitly for multiple supply
+domains. Do not add independent IO supplies to the core connection list.
+The feature is disabled by default. With `fail_on_unresolved`, iFP reports a
+connection failure instead of leaving unresolved ports unnoticed. Check the
+physical LVS report too: correct IO filler geometry and continuous rings are
+still required. For an existing workspace, also pass `--workspace NAME` and
+rerun the affected floorplan and downstream steps.
+
 ## 9.5. macro — manual macro placement
 
 ```bash
@@ -1509,8 +1529,11 @@ Instance names must exist in the design and every hard macro must be listed — 
 The PDK itself comes from the install script (`--with-toolchain`; see the
 tutorial) or a manual clone. Wire a ready checkout into the project with
 `ecc pdk set-root` — `[pdk] root` in `ecc.toml` (the path is expanded to
-absolute form; the directory must already exist). Incomplete contents (e.g.
-`make unzip` not run yet) do not block the setting — a hint is emitted instead:
+absolute form; the directory must already exist). In a project with a
+`project.json`, `set-root` and `unset` make the same edit as `ecc project set
+pdk.root` / `ecc project unset pdk.root`, so the project record follows
+`ecc.toml`. Incomplete contents (e.g. `make unzip` not run yet) do not block the
+setting — a hint is emitted instead:
 
 All `pdk` subcommands accept `--project DIR` and `--plain`.
 
@@ -1523,8 +1546,9 @@ ecc pdk unset                            # clear root; falls back to env vars / 
 ecc pdk set-root /bad/path               # -> [error] invalid_pdk_path (not a directory)
 ```
 
-`pdk verify` re-runs the resolved-PDK contents check read-only (the same probe `pdk show`
-reports) but enforces the outcome: a contents check that does not pass exits 1
+`pdk verify` re-runs the resolved-PDK contents check read-only (the same probe `pdk show`,
+`pdk set-root`, `ecc doctor`, and `ecc check` report; inside a project it also covers the
+resources the project flow target needs, as `ecc run` does) but enforces the outcome: a contents check that does not pass exits 1
 (`pdk_contents_unavailable` when the resolved root is unavailable) — this is the form the
 packaged smoke test uses. `show` and `verify` both accept `--json`.
 
@@ -1880,6 +1904,8 @@ The report contains the composite/profile, five-dimension breakdown, feasibility
 ### 12.3 checklist — signoff checklist report
 
 Reads `home/checklist.json` (the schema-v3 signoff checklist maintained by flow steps / `ecc signoff inspect`) and renders a status report: the overview (passed/blocked/attention/unavailable), **BLOCKED item details** (with failure reasons and evidence paths), ATTENTION items, and the full table. When the checklist does not exist it returns `checklist_unavailable`. By default written to `<workspace>/signoff/checklist_report.txt`.
+
+Every design-building step (synthesis through filler, and harden) checks the files it hands on: synthesis its mapped netlist (`artifact.synthesis.netlist`), the place-and-route steps their output DEF and netlist (`artifact.<step>.def`, `artifact.<step>.verilog`), and harden its GDS/LEF/LIB. A missing or empty file blocks that step's checklist, so a step that failed or was cancelled names the output it did not produce.
 
 ```bash
 ecc signoff inspect --project gcd    # refresh the checklist first (if not present yet)

@@ -73,7 +73,11 @@ def test_sizer_step_config_writes_env_and_cmd_files(tmp_path, monkeypatch):
 
     with open(str(step.checklist.path), encoding="utf-8") as file:
         checklist = json.load(file)
-    assert checklist["checklist"] == []
+    # Before Sizer runs, the design it hands on does not exist yet.
+    assert [(item["id"], item["state"]) for item in checklist["checklist"]] == [
+        ("artifact.timing_optimization.def", "failed"),
+        ("artifact.timing_optimization.verilog", "failed"),
+    ]
 
 
 def test_sizer_config_emits_configured_placement_wire_rc(tmp_path, monkeypatch):

@@ -221,6 +221,15 @@ def test_cpu_affinity_limits_corner_concurrency(tmp_path, monkeypatch):
     assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 1
 
 
+def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
+    config_path = tmp_path / "sta.json"
+    config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
+    workspace: Any = SimpleNamespace(config={"sta": config_path})
+    monkeypatch.setattr(sta.sys, "platform", "linux")
+    monkeypatch.setenv("ECC_THREADS", "2")
+    assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 2
+
+
 @pytest.mark.parametrize("workers", [1, 2, 3, 4, 13])
 def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers):
     config_path = tmp_path / "sta.json"
@@ -255,6 +264,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
             feature_dir=tmp_path / "feature" / str(index),
             corner=str(index),
             lib_paths=["lib"],
+            min_lib_paths=[f"macro_{index}_min.lib"],
             spef_path="spef",
             sdc_path=tmp_path / "sdc" / f"{index}.sdc",
             config="sta.json",
@@ -272,7 +282,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
         assert len(jobs) == 13
         assert len({job[2]["work_dir"] for job in jobs}) == 13
         for original, (_, _, job, _) in zip(originals, jobs, strict=True):
-            keys = ("corner", "lib_paths", "spef_path", "sdc_path")
+            keys = ("corner", "lib_paths", "min_lib_paths", "spef_path", "sdc_path")
             assert {key: job[key] for key in keys} == {key: original[key] for key in keys}
             assert job["sdc_path"].read_text() == f"# corner {job['corner']}\n"
             assert not original["report_dir"].exists()

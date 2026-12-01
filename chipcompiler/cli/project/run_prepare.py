@@ -379,6 +379,7 @@ def execute_fresh_run(
     pdk_root = resolve_pdk_root(cfg)
 
     if cfg.params_overrides or cli_overrides:
+        from chipcompiler.cli.project.params import project_parameter_pdk
         from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
         from chipcompiler.params import (
             build_backend_overrides,
@@ -391,7 +392,7 @@ def execute_fresh_run(
         resolved, _ = resolve_parameters(
             toml_overrides=cfg.params_overrides,
             cli_overrides=cli_overrides,
-            pdk=cfg.pdk_name or None,
+            pdk=project_parameter_pdk(cfg),
         )
         update_parameters(build_backend_overrides(resolved), parameters)
         _mark_explicit_frequency(resolved, parameters)
@@ -653,18 +654,22 @@ def execute_fresh_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as outcome:
                 plan = ExecutionPlan(intent="run")
                 if should_enable_run_progress(ctx, sys.stderr):
                     with (
                         preserve_cli_stdio(),
                         run_progress_event_sink(engine_flow, ctx, project, sys.stderr) as sink,
                     ):
-                        flow_ok = execute(engine_flow, plan, event_sink=sink).succeeded
+                        result = execute(engine_flow, plan, event_sink=sink)
                 else:
-                    flow_ok = execute(engine_flow, plan).succeeded
+                    result = execute(engine_flow, plan)
+                if outcome is not None:
+                    outcome.record_execution(
+                        succeeded=result.succeeded, failed_step_error=result.failed_step_error
+                    )
 
-            if not flow_ok:
+            if not result.succeeded:
                 failure_records = [
                     {
                         "workspace_id": run_name,
