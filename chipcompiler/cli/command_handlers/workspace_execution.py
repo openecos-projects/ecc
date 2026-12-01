@@ -1,16 +1,15 @@
 """Inspect and configure workspace-local execution policy."""
 
-from pathlib import Path
-
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.data.workspace.execution import declared_step_subprocess
-from chipcompiler.engine.snapshot.store import EngineeringSnapshotError, open_workspace_snapshot
-from chipcompiler.engine.step.process import execution_mode
-from chipcompiler.engine.workspace.execution import update_workspace_execution
-from chipcompiler.engine.workspace.lifecycle import (
+from chipcompiler.engine import (
+    EngineeringSnapshotError,
     WorkspaceLifecycleError,
-    _load_committed_workspace,
+    execution_mode,
+    open_workspace_snapshot,
+    read_committed_workspace,
+    update_workspace_execution,
 )
 
 
@@ -21,7 +20,7 @@ def workspace_execution(args, ctx: CommandContext) -> CommandResult:
         )
     try:
         if args.step_subprocess is None:
-            workspace = _load_committed_workspace(Path(ctx.run_dir))
+            workspace = read_committed_workspace(ctx.run_dir)
         else:
             workspace = update_workspace_execution(
                 ctx.run_dir,

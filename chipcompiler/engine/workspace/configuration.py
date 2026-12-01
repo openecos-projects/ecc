@@ -47,8 +47,8 @@ from ..macro_location_handoff import (
 from ..parameter_steps import earliest_flow_step, edit_scope, require_flow_step, step_catalog
 from .lifecycle import (
     WorkspaceLifecycleError,
-    _load_committed_workspace,
     command_retry_matches,
+    read_committed_workspace,
     request_revision,
     workspace_command_fingerprint,
     write_workspace_command,
@@ -138,9 +138,9 @@ def _apply_workspace_parameters(
         request_revision(expected_workspace_revision, pinned=revision_pinned),
     )
     if command_id and command_retry_matches(target, command_id, fingerprint):
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
 
-    workspace = _load_committed_workspace(target)
+    workspace = read_committed_workspace(target)
     snapshot = ensure_engineering_snapshot(workspace)
     if snapshot["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -262,7 +262,7 @@ def _apply_workspace_parameters(
             updated["workspaceId"],
             updated["workspaceRevision"],
         )
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
     if commit_step_output:
         invalidated = invalidate_after(EngineFlow(workspace), first_step)
         if invalidated:
@@ -293,7 +293,7 @@ def _apply_workspace_parameters(
         updated["workspaceId"],
         updated["workspaceRevision"],
     )
-    return _load_committed_workspace(target)
+    return read_committed_workspace(target)
 
 
 def _value_errors(workspace: Any, value: object, schema: Any) -> list[str]:
@@ -331,9 +331,9 @@ def _update_workspace_configuration(
         "configuration", config, workspace_bindings, expected_workspace_revision
     )
     if command_id and command_retry_matches(target, command_id, fingerprint):
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
 
-    workspace = _load_committed_workspace(target)
+    workspace = read_committed_workspace(target)
     current = ensure_engineering_snapshot(workspace)
     if current["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -395,7 +395,7 @@ def _update_workspace_configuration(
             updated["workspaceId"],
             updated["workspaceRevision"],
         )
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
     flow = EngineFlow(workspace)
     steps = workspace.flow.steps()
     if steps:
@@ -412,7 +412,7 @@ def _update_workspace_configuration(
         updated["workspaceId"],
         updated["workspaceRevision"],
     )
-    return _load_committed_workspace(target)
+    return read_committed_workspace(target)
 
 
 def read_workspace_configuration(workspace: Any, *, strict: bool = False) -> dict[str, Any]:
@@ -517,7 +517,7 @@ def read_step_configuration_from_directory(
     target_directory: str | Path,
     step_id: str,
 ) -> dict[str, Any]:
-    workspace = _load_committed_workspace(Path(target_directory).expanduser().resolve())
+    workspace = read_committed_workspace(Path(target_directory).expanduser().resolve())
     return read_step_configuration(workspace, step_id)
 
 
@@ -562,9 +562,9 @@ def _update_workspace_step_configuration(
         expected_workspace_revision,
     )
     if command_id and command_retry_matches(target, command_id, fingerprint):
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
 
-    workspace = _load_committed_workspace(target)
+    workspace = read_committed_workspace(target)
     snapshot = ensure_engineering_snapshot(workspace)
     if snapshot["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -628,7 +628,7 @@ def _update_workspace_step_configuration(
             updated["workspaceId"],
             updated["workspaceRevision"],
         )
-        return _load_committed_workspace(target)
+        return read_committed_workspace(target)
     # A workspace-wide value edited from this step's view may feed earlier steps.
     affected = [
         step,
@@ -652,7 +652,7 @@ def _update_workspace_step_configuration(
         updated["workspaceId"],
         updated["workspaceRevision"],
     )
-    return _load_committed_workspace(target)
+    return read_committed_workspace(target)
 
 
 def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any]:

@@ -43,7 +43,7 @@ class WorkspaceUpdateResult:
 def describe_workspace_binding_requirement(
     workspace_directory: str | Path,
 ) -> dict[str, Any]:
-    workspace = _load_committed_workspace(Path(workspace_directory).expanduser().resolve())
+    workspace = read_committed_workspace(Path(workspace_directory).expanduser().resolve())
     return {
         "familyId": workspace.pdk.name,
         "version": workspace.pdk.version or "unversioned",
@@ -56,7 +56,7 @@ def assess_execution_readiness(
     bindings: object | None,
 ) -> dict[str, Any]:
     try:
-        workspace = _load_committed_workspace(Path(workspace_directory).expanduser().resolve())
+        workspace = read_committed_workspace(Path(workspace_directory).expanduser().resolve())
     except (OSError, ValueError, WorkspaceLifecycleError):
         return {"ready": False, "code": "workspace_invalid"}
     binding_map = _string_keyed_dict(bindings)
@@ -135,7 +135,7 @@ def _create_workspace_from_spec(
     fingerprint = workspace_command_fingerprint("create", spec, bindings)
     if target.exists():
         if command_id and command_retry_matches(target, command_id, fingerprint):
-            return _load_committed_workspace(target)
+            return read_committed_workspace(target)
         raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
     validation = validate_workspace_spec(spec, bindings)
     issues = validation["issues"]
@@ -348,8 +348,8 @@ def _update_workspace_from_spec(
     if command_id and command_retry_matches(target, command_id, fingerprint):
         # An idempotent retry re-reads the committed generation; the backup
         # retained by the original run is neither recreated nor re-reported.
-        return WorkspaceUpdateResult(workspace=_load_committed_workspace(target))
-    current = _load_committed_workspace(target)
+        return WorkspaceUpdateResult(workspace=read_committed_workspace(target))
+    current = read_committed_workspace(target)
     snapshot_path = target / "home" / "engineering-snapshot.json"
     try:
         snapshot = read_engineering_snapshot(current)
@@ -429,7 +429,7 @@ def _update_workspace_from_spec(
         relocate_staged_workspace_metadata(staging, target)
         exchange_directories(target, staging)
         try:
-            workspace = _load_committed_workspace(target)
+            workspace = read_committed_workspace(target)
         except Exception:
             exchange_directories(target, staging)
             raise
@@ -564,7 +564,8 @@ def _string_keyed_dict(value: object) -> dict[str, Any]:
     return {str(key): item for key, item in value.items()}
 
 
-def _load_committed_workspace(path: Path):
+def read_committed_workspace(path: str | Path):
+    """Open a committed workspace read-only for inspection."""
     # Lifecycle inspection must not attach a file logger to the source tree.
     # After a directory exchange that open file would move under staging and
     # prevent its removal on NFS.

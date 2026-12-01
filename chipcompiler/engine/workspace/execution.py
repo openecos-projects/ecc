@@ -14,8 +14,8 @@ from chipcompiler.engine.snapshot.store import (
 )
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
-    _load_committed_workspace,
     command_retry_matches,
+    read_committed_workspace,
     workspace_command_fingerprint,
     write_workspace_command,
 )
@@ -42,8 +42,8 @@ def update_workspace_execution(
     with workspace_lock(target, blocking=blocking):
         recover_workspace_file_transaction(target)
         if command_id and command_retry_matches(target, command_id, fingerprint):
-            return _load_committed_workspace(target)
-        workspace = _load_committed_workspace(target)
+            return read_committed_workspace(target)
+        workspace = read_committed_workspace(target)
         current = open_workspace_snapshot(workspace)
         if expected_revision is not None and current["workspaceRevision"] != expected_revision:
             raise WorkspaceLifecycleError(

@@ -7,11 +7,15 @@ import pytest
 
 from chipcompiler.data.workspace import Workspace
 from chipcompiler.data.workspace.execution import declared_step_subprocess, save_step_subprocess
-from chipcompiler.engine import create_workspace_from_spec, update_workspace_from_spec
+from chipcompiler.engine import (
+    create_workspace_from_spec,
+    read_committed_workspace,
+    update_workspace_execution,
+    update_workspace_from_spec,
+)
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot
 from chipcompiler.engine.step.process import execution_mode, is_enabled
 from chipcompiler.engine.workspace.derive import derive_workspace
-from chipcompiler.engine.workspace.execution import update_workspace_execution
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 
 
@@ -80,6 +84,7 @@ def test_execution_setting_is_ledger_owned_and_update_preserves_results(executio
         2,
         True,
     )
+    assert read_committed_workspace(workspace.directory).flow.data == expected
     assert snapshot["flow"] == expected
     retry = update_workspace_execution(
         workspace.directory, step_subprocess=True, expected_revision=1, command_id="execution-1"
