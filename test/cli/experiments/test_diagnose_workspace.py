@@ -106,10 +106,7 @@ def test_diagnose_workspace_reports_non_advisory_failed_step(tmp_path):
 
     assert result["status"] == "failed"
     assert result["flow"] == {"status": "failed", "failed_steps": ["synthesis"], "failures": []}
-    assert result["next_actions"] == [
-        f"ecc log synthesis --project {project} --workspace ws_0001",
-        f"ecc run --project {project} --workspace ws_0001 --resume",
-    ]
+    assert result["next_actions"] == [f"ecc log synthesis --project {project} --workspace ws_0001"]
     assert result["qor"] == {"available": True, "score": 12.5}
 
 
@@ -154,8 +151,11 @@ def test_diagnose_workspace_does_not_fail_on_advisory_step(tmp_path):
     assert result["flow"] == {"status": "partial", "failed_steps": [], "failures": []}
 
 
-@pytest.mark.parametrize(("kind", "reads_the_log"), [("tool_error", True), ("cancelled", False)])
-def test_diagnose_workspace_reports_why_a_step_failed(tmp_path, kind, reads_the_log):
+@pytest.mark.parametrize(
+    ("kind", "next_action"),
+    [("tool_error", "ecc log synthesis {selector}"), ("cancelled", "ecc run {selector} --resume")],
+)
+def test_diagnose_workspace_reports_why_a_step_failed(tmp_path, kind, next_action):
     project = tmp_path / "project"
     workspace = project / "ws_0001"
     failure = {
@@ -191,8 +191,6 @@ def test_diagnose_workspace_reports_why_a_step_failed(tmp_path, kind, reads_the_
             "reason_log": "01_synthesis_yosys/log/synthesis.log:78",
         }
     ]
+    # Resuming is offered only when nothing has to be fixed first.
     selector = f"--project {project} --workspace ws_0001"
-    assert result["next_actions"] == [
-        *([f"ecc log synthesis {selector}"] if reads_the_log else []),
-        f"ecc run {selector} --resume",
-    ]
+    assert result["next_actions"] == [next_action.format(selector=selector)]

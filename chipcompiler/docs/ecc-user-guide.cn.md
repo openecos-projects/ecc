@@ -757,7 +757,7 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。`--
 
 `evidence` 保留步骤日志里最后三条互不相同的错误行（`level` 为 `error` 或 `crash`），`summary` 取其中第一条。崩溃时还保留崩溃之前最可能解释它的两条警告，例如 Sizer SIGSEGV 之前的 `[WARNING STA-0366] port 'clock_x' not found.`。日志里没有错误行时，改为给出最后三行（`level` 为 `context` 或 `warning`）。每行最长 300 个字符。错误行与警告行按各集成工具实际打印的格式识别（先去掉终端颜色码）：Yosys 的 `ERROR:`/`Warning:`、OpenSTA 风格的 `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`、ECC-Tools 的 `Error`/`Warn` 标记、Python logging 与 traceback、`file:line: error`、崩溃信号；只是含有 "error" 字样的行（`"error": null`、`0 errors`）不算。`ecc log STEP` 高亮的也是这些行（§7）。
 
-下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤。其他类型先看原因（以及 `ecc log STEP`），修正问题后再续跑；`ecc diagnose run` 的 `next_actions` 按这个顺序列出。
+下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。其他类型原样重跑只会再失败一次：先看原因（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`。
 
 **运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
 

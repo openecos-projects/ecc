@@ -186,14 +186,16 @@ def diagnose_workspace(
     )
     selector = f"--project {project} --workspace {workspace_name}"
     actions = []
-    # Read why the first step failed before resuming, unless it was only
-    # cancelled or interrupted: then it runs again as it was.
+    # A cancelled or interrupted step runs again as it was. Any other failure
+    # has a cause to fix first, which no command does, so resuming is not
+    # offered: run in order, the actions would only repeat the failure.
     kinds = {failure["step"]: failure["failure_kind"] for failure in failures}
-    if failed_steps and kinds.get(failed_steps[0]) not in RESUMABLE_FAILURES:
+    resumable = bool(failed_steps) and kinds.get(failed_steps[0]) in RESUMABLE_FAILURES
+    if failed_steps and not resumable:
         actions.append(f"ecc log {failed_steps[0]} {selector}")
     if blocked_items:
         actions.append(f"ecc report checklist {selector}")
-    if failed_steps or blocked_items:
+    if resumable or (blocked_items and not failed_steps):
         actions.append(f"ecc run {selector} --resume")
     return {
         "status": status,
