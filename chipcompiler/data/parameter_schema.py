@@ -5,13 +5,15 @@ specific PDK path validation remains in ``chipcompiler.cli.project.params``.
 """
 
 import json
+import math
 from copy import deepcopy
 from dataclasses import dataclass
 
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
+from chipcompiler.data.config_params.floorplan import pdn_defaults
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
-from chipcompiler.data.config_params.sdc import SCHEMAS as SDC_SCHEMAS
+from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
 
 _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
@@ -121,10 +123,10 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         "route",
         "bottom_layer",
         "str",
-        "MET2",
+        "",
         "placement,routing",
         "Bottom routing layer",
-        choices=("MET1", "MET2", "MET3", "MET4", "MET5"),
+        None,
         example="MET2",
         config_target=ConfigTarget("routing", ("RT", "-bottom_routing_layer")),
         extra_config_targets=(
@@ -141,10 +143,10 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         "route",
         "top_layer",
         "str",
-        "MET5",
+        "",
         "placement,routing",
         "Top routing layer",
-        choices=("MET2", "MET3", "MET4", "MET5", "MET6"),
+        None,
         example="MET5",
         config_target=ConfigTarget("routing", ("RT", "-top_routing_layer")),
         extra_config_targets=(ConfigTarget("dreamplace", ("gpugr_top_routing_layer",)),),
@@ -175,6 +177,18 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="false",
     ),
     ParamSchema(
+        param="geometry.snapshot",
+        group="geometry",
+        name="snapshot",
+        type="bool",
+        default=True,
+        applies="all",
+        description="Save automatic geometry snapshots and layout thumbnails after physical steps",
+        maps_to={"geometry": "snapshot"},
+        example="false",
+        output_only=True,
+    ),
+    ParamSchema(
         param="geometry.clock_tree",
         group="geometry",
         name="clock_tree",
@@ -191,7 +205,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
     ),
 )
 
-PARAM_REGISTRY = _SEMANTIC_PARAM_REGISTRY + CONFIG_PARAM_SCHEMAS + MACRO_SCHEMAS + SDC_SCHEMAS
+PARAM_REGISTRY = _SEMANTIC_PARAM_REGISTRY + CONFIG_PARAM_SCHEMAS + MACRO_SCHEMAS
 _REGISTRY_INDEX = {schema.param: schema for schema in PARAM_REGISTRY}
 _REQUIRED_FIELDS = ("param", "group", "name", "type", "default", "applies", "description")
 
@@ -336,10 +350,23 @@ def validate_value(value: object, schema: ParamSchema, pdk: str | None = None) -
                 f"value {value} out of range [{schema.range[0]}, {schema.range[1]}] "
                 f"for {schema.param}"
             )
+    if not errors and _has_non_finite_number(value):
+        # NaN compares false with both bounds, and a parameter without a range
+        # has no bound to fail: neither NaN nor an infinity is a usable value.
+        problem = (
+            "contains a non-finite number" if isinstance(value, list) else "is not a finite number"
+        )
+        errors.append(f"value {value} {problem} for {schema.param}")
     choices = schema.choices_for(pdk)
     if choices is not None and str(value) not in choices:
         errors.append(f"value '{value}' not in allowed choices {choices} for {schema.param}")
     return errors
+
+
+def _has_non_finite_number(value: object) -> bool:
+    """True for a NaN or infinite float, also as an element of a list value."""
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return any(isinstance(item, float) and not math.isfinite(item) for item in items)
 
 
 @dataclass
@@ -363,25 +390,33 @@ class ResolvedParam:
 
 
 def resolve_parameters(
-    toml_overrides=None, cli_overrides=None, manifest_overrides=None, pdk: str | None = None
+    toml_overrides=None, cli_overrides=None, manifest_overrides=None, pdk: PDK | str | None = None
 ):
     layers = (
         (cli_overrides or {}, "cli"),
         (toml_overrides or {}, "ecc.toml"),
         (manifest_overrides or {}, "project.json"),
     )
+    pdk_name = pdk.name if isinstance(pdk, PDK) else pdk
     resolved, errors = [], []
     for schema in PARAM_REGISTRY:
-        default = schema.default_for(pdk)
-        found = _resolve_key(schema.param, schema, layers, pdk, errors)
+        default = schema.default_for(pdk_name)
+        found = _resolve_key(schema.param, schema, layers, pdk_name, errors)
         value, source = found if found is not None else (default, "default")
         resolved.append(ResolvedParam(schema.param, value, default, source, schema))
         # A step-scoped parameter also resolves each step value a layer sets.
         for step in schema.steps if is_step_scoped(schema) else ():
-            found = _resolve_key(step_key(step, schema.param), schema, layers, pdk, errors)
+            found = _resolve_key(step_key(step, schema.param), schema, layers, pdk_name, errors)
             if found is not None:
                 value, source = found
                 resolved.append(ResolvedParam(schema.param, value, default, source, schema, step))
+    by_param = {item.param: item for item in resolved if item.step is None}
+    io_mode = by_param["floorplan.io_placer.mode"].value
+    for name, default in pdn_defaults(pdk, io_mode).items():
+        item = by_param[f"floorplan.pdn_generator.{name}"]
+        item.default = default
+        if not item.is_explicit:
+            item.value = deepcopy(default)
     return resolved, errors
 
 

@@ -75,7 +75,11 @@ def skip_steps_shadow_warning(entry, cfg) -> dict | None:
         return None
     from chipcompiler.rtl2gds.builder import resolve_skip_steps
 
-    toml_effective = resolve_skip_steps({"skip_steps": list(cfg.flow_skip_steps or [])})
+    try:
+        toml_effective = resolve_skip_steps({"skip_steps": cfg.flow_skip_steps})
+    except ValueError:
+        # An invalid list shadows nothing; config validation reports it.
+        return None
     manifest_effective = resolve_skip_steps({"skip_steps": list(manifest_value)})
     if toml_effective == manifest_effective:
         return None
@@ -213,6 +217,10 @@ def _manifest_only_config(ctx, assembled, entry):
     cfg.manifest_driven = True
     cfg.manifest_origin_def = _source_origin_def(assembled, ctx.project_dir)
 
+    from .timing_inputs import resolve_timing_input_metadata
+
+    resolve_timing_input_metadata(cfg)
+
     flow_config = None if entry is None else entry_flow_config(entry)
     return (cfg, flow_config)
 
@@ -289,12 +297,14 @@ def _fill_missing_from_base(cfg, assembled: dict, project_dir: str) -> None:
     # origin_def exists only in the manifest layer (no ecc.toml key), so it
     # always comes from the base — resolved against the project root.
     cfg.manifest_origin_def = _source_origin_def(assembled, project_dir)
-    from chipcompiler.cli.project.config import resolve_clock_list_metadata
+    from .timing_inputs import resolve_timing_input_metadata
 
-    resolve_clock_list_metadata(cfg)
+    resolve_timing_input_metadata(cfg)
 
 
-def validate_effective(ctx, cfg, *, fresh: bool, flow_config, cli_overrides=None) -> list[str]:
+def validate_effective(
+    ctx, cfg, *, fresh: bool, flow_config, cli_overrides=None, validate_timing_input: bool = True
+) -> list[str]:
     """Validate the effective config for a manifest-backed project.
 
     Relaxations vs legacy projects: [flow] is optional when a target can be
@@ -302,11 +312,14 @@ def validate_effective(ctx, cfg, *, fresh: bool, flow_config, cli_overrides=None
     creation); a multi-entry rtl list is allowed (materialized at
     creation) with every source validated. A fresh run without any
     derivable flow target is an error — before any mutation.
+
+    Existing runs disable project timing-input validation because they use
+    frozen workspace inputs. Inspection and fresh creation still validate it.
     """
     from chipcompiler.cli.project import flow_selection
     from chipcompiler.cli.project.config import validate_project_config
 
-    errors = validate_project_config(cfg)
+    errors = validate_project_config(cfg, validate_timing_input=validate_timing_input)
     # validate_project_config checks the ecc.toml policy on the preset; the
     # run's own flow config (a range or a project.json policy) is checked here.
     if isinstance(flow_config, dict):
@@ -351,7 +364,7 @@ def _manifest_frequency_errors(
 
     The frequency is the one registry-validated value the manifest still
     supplies; an ecc.toml ``[design]``/``[params]`` value, a ``--set`` value
-    or an ``sdc.clock_list`` clock takes over the key and is validated there.
+    or a validated timing-input file takes over the key and is validated there.
     """
     from chipcompiler.params import lookup_schema, validate_value
 
@@ -360,11 +373,7 @@ def _manifest_frequency_errors(
         key in cfg._explicit_keys
         or key in (cfg.params_overrides or {})
         or key in (cli_overrides or {})
-        or (
-            "sdc.clock_list" in (cfg.params_overrides or {})
-            and not cfg.design_sdc
-            and not cfg._timing_input_error
-        )
+        or (cfg.design_sdc and not cfg._timing_input_error)
     )
     schema = lookup_schema(key)
     if overridden or schema is None or not cfg.design_frequency_mhz:
@@ -522,6 +531,7 @@ def cli_divergence_warning(cfg, cli_overrides: dict) -> dict | None:
     """
     if not cli_overrides:
         return None
+    from chipcompiler.cli.project.params import project_parameter_pdk
     from chipcompiler.params import build_backend_overrides, resolve_parameters
 
     explicit = getattr(cfg, "_explicit_keys", frozenset())
@@ -536,13 +546,12 @@ def cli_divergence_warning(cfg, cli_overrides: dict) -> dict | None:
 
     diverging, compared = _diverging_lower_keys(cli_overrides, resolve_lower)
 
+    pdk = project_parameter_pdk(cfg)
     lower: dict = {}
     if params_overrides:
-        resolved_toml, _ = resolve_parameters(
-            toml_overrides=params_overrides, pdk=cfg.pdk_name or None
-        )
+        resolved_toml, _ = resolve_parameters(toml_overrides=params_overrides, pdk=pdk)
         lower.update(_flatten(build_backend_overrides(resolved_toml)))
-    resolved_cli, _ = resolve_parameters(cli_overrides=cli_overrides, pdk=cfg.pdk_name or None)
+    resolved_cli, _ = resolve_parameters(cli_overrides=cli_overrides, pdk=pdk)
     for key, value in _flatten(build_backend_overrides(resolved_cli)):
         if key not in compared and key in lower and lower[key] != value:
             diverging.append(key)

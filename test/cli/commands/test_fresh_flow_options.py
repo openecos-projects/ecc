@@ -11,42 +11,7 @@ import pytest
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.data import load_workspace
-from chipcompiler.engine import EngineFlow
-
-
-class LedgerOnlyFlow(EngineFlow):
-    """The real flow ledger, without step workspaces or tool execution."""
-
-    def create_step_workspaces(self, **_kwargs):
-        self.workspace_steps = list(self.workspace.flow.data.get("steps", []))
-
-    def run_steps(self, **_kwargs):
-        return True
-
-
-@pytest.fixture
-def fresh_project(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
-    """A project whose fresh runs build a real workspace and a real ledger."""
-    monkeypatch.setattr("chipcompiler.engine.EngineFlow", LedgerOnlyFlow)
-    monkeypatch.setattr(
-        "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [
-            ("synthesis", "yosys", "Unstart"),
-            ("pre_floorplan", "ecc", "Unstart"),
-            ("placement", "dreamplace", "Unstart"),
-        ],
-    )
-    monkeypatch.setattr(
-        "chipcompiler.cli.project.config._validate_pdk_contents",
-        lambda name, root, overrides=None: None,
-    )
-    project = tmp_path / "project"
-    assert cli_main.run(["init", str(project), "--design-name", "gcd"]) == 0
-    pdk = minimal_ics55_pdk_factory(tmp_path / "pdk")
-    (project / "rtl/gcd.v").write_text("module gcd(input clk); endmodule\n")
-    config = project / "ecc.toml"
-    config.write_text(config.read_text().replace('root = ""', f'root = "{pdk}"'))
-    return project
+from chipcompiler.data.flow.options import geometry_snapshot_requested
 
 
 @pytest.mark.parametrize(
@@ -62,7 +27,7 @@ def test_fresh_workspace_ledger_carries_the_options_projection(fresh_project, co
     # Read the file as the command left it: nothing has loaded the workspace yet.
     flow_json = fresh_project / "fresh" / "home" / "flow.json"
     persisted = flow_json.read_bytes()
-    assert json.loads(persisted)["options"] == {"geometry": {"clock_tree": False}}
+    assert json.loads(persisted)["options"] == {"geometry": {"snapshot": True, "clock_tree": False}}
 
     assert load_workspace(fresh_project / "fresh") is not None
     assert flow_json.read_bytes() == persisted
@@ -72,3 +37,25 @@ def test_fresh_run_requests_one_persisted_projection(create_cli_project, flow_mo
     assert cli_main.run(["run", "--project", create_cli_project()]) == 0
 
     assert flow_mocks.capture["options_projections"] == [{"persist": True}]
+
+
+@pytest.mark.parametrize("scope", ["project", "run"])
+def test_snapshot_override_reaches_loaded_workspace(fresh_project, scope):
+    command = ["run", "--workspace", "fast", "--project", str(fresh_project)]
+    if scope == "project":
+        assert (
+            cli_main.run(
+                ["param", "set", "geometry.snapshot", "false", "--project", str(fresh_project)]
+            )
+            == 0
+        )
+    else:
+        command.extend(["--set", "geometry.snapshot=false"])
+    assert cli_main.run(command) == 0
+
+    workspace = load_workspace(fresh_project / "fast")
+    assert workspace is not None
+    assert geometry_snapshot_requested(workspace) is False
+    assert json.loads((fresh_project / "fast/home/flow.json").read_text())["options"] == {
+        "geometry": {"snapshot": False, "clock_tree": False}
+    }

@@ -5,7 +5,7 @@ import os
 import tomllib
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
-from chipcompiler.cli.core.records import error_record
+from chipcompiler.cli.core.records import error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.project.config_fields import lookup_project_field, parse_project_field_values
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
@@ -25,13 +25,15 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
     config_path = _require_config_path(ctx)
     if ctx.project_state == "manifest":
         raw = json.dumps(value) if field.list_value else str(value)
-        error = _apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
+        error = apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
     else:
         _set_value(config_path, field, value)
         error = None
     if error is not None:
         raise CommandError.from_result(error)
-    return CommandResult.ok([_record(field.key, value, "set")])
+    return CommandResult.ok(
+        [*_shadowed_clock_warnings(config_path, (field.key,)), _record(field.key, value, "set")]
+    )
 
 
 def project_apply(args, ctx: CommandContext) -> CommandResult:
@@ -50,7 +52,41 @@ def project_apply(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([error_record("project_busy")], exit_code=20)
     except ProjectApplicationError as exc:
         return CommandResult.err([error_record(exc.code, key=exc.key, reason=str(exc))])
-    return CommandResult.ok([{"project": "apply", "status": "applied", "changed": changed}])
+    set_keys = tuple(item.partition("=")[0].strip() for item in args.sets or ())
+    config_path = os.path.join(ctx.project_dir, CONFIG_FILENAME)
+    return CommandResult.ok(
+        [
+            *_shadowed_clock_warnings(config_path, set_keys),
+            {"project": "apply", "status": "applied", "changed": changed},
+        ]
+    )
+
+
+_CLOCK_KEYS = ("design.clock_port", "design.frequency_mhz")
+
+
+def _shadowed_clock_warnings(config_path: str, keys: tuple[str, ...]) -> list[dict]:
+    """Warn when the external primary-clock declaration overrides a design key."""
+    shadowed = [key for key in _CLOCK_KEYS if key in keys]
+    if not shadowed:
+        return []
+    from chipcompiler.cli.project.config import load_project_config
+
+    try:
+        cfg = load_project_config(config_path)
+    except (OSError, ValueError):
+        return []
+    if not cfg.design_sdc or cfg._timing_input_error is not None:
+        return []
+    return [
+        warning_record(
+            "timing_inputs_override_design",
+            keys=shadowed,
+            reason="design.sdc supplies the primary clock target "
+            "and frequency, and [design] clock_port/frequency_mhz are not used",
+            timing_input=cfg.design_sdc,
+        )
+    ]
 
 
 def project_baseline(args, ctx: CommandContext) -> CommandResult:
@@ -107,12 +143,12 @@ def project_unset(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([_io_error(config_path, exc)])
     if changed is None:
         if ctx.project_state == "manifest":
-            error = _apply_manifest_change(ctx, unsets=(field.key,))
+            error = apply_manifest_change(ctx, unsets=(field.key,))
             if error is not None:
                 return error
         return CommandResult.ok([_record(field.key, None, "no_value")])
     if ctx.project_state == "manifest":
-        error = _apply_manifest_change(ctx, unsets=(field.key,))
+        error = apply_manifest_change(ctx, unsets=(field.key,))
         if error is not None:
             return error
     else:
@@ -202,7 +238,7 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
         updated = [value for value in current if value not in values]
         status = "removed"
     if ctx.project_state == "manifest":
-        error = _apply_manifest_change(ctx, sets=(f"{field.key}={json.dumps(updated)}",))
+        error = apply_manifest_change(ctx, sets=(f"{field.key}={json.dumps(updated)}",))
     else:
         _set_value(config_path, field, updated)
         error = None
@@ -211,7 +247,7 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
     return CommandResult.ok([_record(field.key, updated, status)])
 
 
-def _apply_manifest_change(
+def apply_manifest_change(
     ctx: CommandContext,
     *,
     sets: tuple[str, ...] = (),

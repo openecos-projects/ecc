@@ -2,8 +2,16 @@ import json
 from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
+from chipcompiler.data.pdk import PDK
+from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.sta_qor import configured_sta_artifact_directories
+
+_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
+
+
+def _default_sta_config():
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v1"))
 
 
 def _write(path, payload):
@@ -67,10 +75,9 @@ def test_harden_signoff_source_reads_the_step_directory_table(tmp_path):
 
 
 def test_configured_sta_directories_follow_default_five_signoff_corners(tmp_path):
-    template = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs/sta_ecc.json"
     config_path = tmp_path / "config" / "sta_ecc.json"
     config_path.parent.mkdir()
-    config_path.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
+    config_path.write_text(json.dumps(_default_sta_config()), encoding="utf-8")
     workspace = Workspace(directory=tmp_path, config={StepEnum.STA.value: config_path})
 
     directories = configured_sta_artifact_directories(
@@ -85,3 +92,52 @@ def test_configured_sta_directories_follow_default_five_signoff_corners(tmp_path
         "MIN_m40/Cbest",
         "MIN_m40/RCbest",
     ]
+
+
+def test_qor_metrics_conflicting_duplicate_is_unknown_for_that_metric_only(tmp_path):
+    path = tmp_path / "analysis" / "qor_metrics.json"
+    _write(
+        path,
+        {
+            "schema_version": 3,
+            "metrics": [
+                {"id": "drc_count", "value": 0},
+                {"id": "drc_count", "value": 999},
+                {"id": "lvs_count", "value": 0},
+            ],
+        },
+    )
+    metrics = QorMetrics(path)
+
+    value, error = metrics.number("drc_count")
+    assert value is None
+    assert error == "qor_metrics.json contains conflicting duplicate metric id drc_count"
+    assert metrics.number("lvs_count") == (0.0, None)
+
+
+def test_qor_metrics_identical_duplicate_is_accepted(tmp_path):
+    path = tmp_path / "analysis" / "qor_metrics.json"
+    _write(
+        path,
+        {
+            "schema_version": 3,
+            "metrics": [{"id": "drc_count", "value": 0}, {"id": "drc_count", "value": 0}],
+        },
+    )
+
+    assert QorMetrics(path).number("drc_count") == (0.0, None)
+
+
+def test_qor_metrics_bool_vs_int_counts_as_conflict(tmp_path):
+    path = tmp_path / "analysis" / "qor_metrics.json"
+    _write(
+        path,
+        {
+            "schema_version": 3,
+            "metrics": [{"id": "drc_count", "value": 0}, {"id": "drc_count", "value": False}],
+        },
+    )
+
+    value, error = QorMetrics(path).number("drc_count")
+    assert value is None
+    assert error == "qor_metrics.json contains conflicting duplicate metric id drc_count"

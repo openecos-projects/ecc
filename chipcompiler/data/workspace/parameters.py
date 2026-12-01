@@ -1,13 +1,16 @@
 """Workspace-local parameter persistence shared by Engine and CLI."""
 
 from copy import deepcopy
+from pathlib import Path
 
 from chipcompiler.data.config_params.common import WORKSPACE_WIDE, ConfigTarget
+from chipcompiler.data.config_params.floorplan import pdn_defaults
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.data.parameter_schema import (
     ResolvedParam,
     build_backend_overrides,
     build_config_overrides,
+    lookup_schema,
 )
 from chipcompiler.data.step_config_reads import step_config_reads
 from chipcompiler.data.step_parameters import (
@@ -19,6 +22,7 @@ from chipcompiler.data.step_parameters import (
     unset_step_value,
 )
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
+from chipcompiler.data.workspace.sdc_inputs import validate_frequency_edit
 from chipcompiler.utility import json_read
 
 WORKSPACE_PARAM_OVERRIDES_KEY = "workspace_param_overrides"
@@ -75,6 +79,17 @@ def _flow_steps(workspace) -> list[tuple[str, str | None]]:
     ]
 
 
+def workspace_param_default(workspace, schema) -> object:
+    """The default in this workspace's PDK and IO-placement mode."""
+    pdk = str(workspace.parameters.data.get("pdk") or "") or None
+    if schema.param in ("floorplan.pdn_generator.stripe", "floorplan.pdn_generator.connect_layers"):
+        mode_schema = lookup_schema("floorplan.io_placer.mode")
+        assert mode_schema is not None
+        mode = workspace_param_value(workspace, mode_schema)
+        return pdn_defaults(workspace.pdk, mode)[schema.name]
+    return schema.default_for(pdk)
+
+
 def workspace_param_value(
     workspace, schema, *, step: str | None = None, strict: bool = False
 ) -> object:
@@ -90,8 +105,7 @@ def workspace_param_value(
         stored = step_value(workspace.parameters.data, step, schema.param, _MISSING)
         if stored is not _MISSING:
             return stored
-    pdk = str(workspace.parameters.data.get("pdk") or "") or None
-    default = schema.default_for(pdk)
+    default = workspace_param_default(workspace, schema)
     if schema.maps_to is not None:
         return _parameter_target_value(workspace.parameters.data, schema.maps_to, default)
     if schema.config_target is not None:
@@ -150,6 +164,7 @@ def update_workspace_param_value(
     for a missing or inapplicable step.
     """
     scope = _checked_scope(workspace, schema, step)
+    validate_frequency_edit(workspace.parameters.data, schema.param, value)
     records = _override_records(workspace.parameters.data)
     record = _find_record(records, schema.param, scope)
     if record is None:
@@ -178,6 +193,7 @@ def unset_workspace_param(
     record = _find_record(records, schema.param, scope)
     if record is None:
         return None
+    validate_frequency_edit(workspace.parameters.data, schema.param, record["baseline"])
     records.remove(record)
     _set_override_records(workspace.parameters.data, records)
     if scope is not None and not record.get("stored", True):
@@ -224,10 +240,6 @@ def _apply_workspace_value(workspace, schema, value: object, step: str | None = 
     config_overrides = build_config_overrides([resolved])
     if config_overrides:
         update_parameters({CONFIG_OVERRIDES_KEY: config_overrides}, workspace.parameters.data)
-    if schema.output_only:
-        from chipcompiler.data.flow.options import sync_flow_options_projection
-
-        sync_flow_options_projection(workspace)
 
 
 def _override_records(parameters: dict) -> list[dict]:
@@ -266,3 +278,41 @@ def _nested_value(data: object, path: tuple[str, ...]) -> object:
             return _MISSING
         current = current[key]
     return deepcopy(current)
+
+
+def _default_dreamplace_threads(pdk) -> int | None:
+    """Return the immutable PDK/template DreamPlace ``num_threads`` cap, if valid."""
+    from .tool_configs import tool_config
+
+    root_dir = Path(__file__).resolve().parent.parent.parent
+    template = tool_config(
+        root_dir / "tools" / "ecc_dreamplace" / "configs",
+        "dreamplace_ecc.json",
+        pdk,
+    )
+    value = template.get("num_threads")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def refresh_dreamplace_config(workspace) -> None:
+    """Write the baseline DreamPlace config with the shared CPU thread budget."""
+    from chipcompiler.tools.ecc_dreamplace.parameter_overrides import apply_parameter_overrides
+    from chipcompiler.utility import json_write
+    from chipcompiler.utility.threads import thread_budget
+
+    dreamplace = json_read(workspace.config["dreamplace"])
+    if not dreamplace:
+        raise FileNotFoundError(
+            f"DreamPlace config missing or corrupt: {workspace.config['dreamplace']}"
+        )
+    dreamplace["lef_input"] = [
+        str(path) for path in [workspace.pdk.tech, *workspace.pdk.lefs] if path
+    ]
+    dreamplace["base_design_name"] = workspace.design.name
+    # Keep the template cap unless ECC_THREADS explicitly raises it or the host has fewer CPUs;
+    # explicit DreamPlace parameter overrides still win below.
+    dreamplace["num_threads"] = thread_budget(default=_default_dreamplace_threads(workspace.pdk))
+    dreamplace = apply_parameter_overrides(dreamplace, workspace.parameters.data)
+    json_write(workspace.config["dreamplace"], dreamplace)

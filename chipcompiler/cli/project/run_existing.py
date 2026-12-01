@@ -83,6 +83,24 @@ def _diverging_workspace_param_fixes(
     return fixes
 
 
+def rejected_run_overrides(run_name: str, run_dir: str) -> CommandResult:
+    """``ecc run --set`` on an existing workspace: overrides belong to a fresh one."""
+    from chipcompiler.cli.core.records import error_record
+
+    return CommandResult.err(
+        [
+            error_record(
+                "set_requires_fresh_run",
+                workspace_id=run_name,
+                workspace=run_dir,
+                reason=(
+                    "--set applies only to fresh workspaces; use --overwrite or a new --workspace"
+                ),
+            )
+        ]
+    )
+
+
 def run_existing_workspace(
     command_input,
     ctx,
@@ -103,21 +121,7 @@ def run_existing_workspace(
     """
 
     if cli_overrides:
-        from chipcompiler.cli.core.records import error_record
-
-        return CommandResult.err(
-            [
-                error_record(
-                    "set_requires_fresh_run",
-                    workspace_id=run_name,
-                    workspace=run_dir,
-                    reason=(
-                        "--set applies only to fresh workspaces; use --overwrite "
-                        "or a new --workspace"
-                    ),
-                )
-            ]
-        )
+        return rejected_run_overrides(run_name, run_dir)
     if command_input.from_step is not None or command_input.only is not None:
         from chipcompiler.cli.project.run_workspace import execute_workspace_run
 
@@ -162,12 +166,15 @@ def _resume_existing_workspace(
                 "the workspace reuses its persisted home/params.toml",
             ),
         ]
-    from chipcompiler.cli.project.pdk_root_fallback import pdk_root_env_fallback_warning
+    from chipcompiler.cli.core.records import error_record
+    from chipcompiler.cli.project.pdk_root_persistence import missing_pdk_root_reason
     from chipcompiler.cli.project.spec_drift import workspace_spec_drift_warning
 
-    pdk_root_warning = pdk_root_env_fallback_warning(run_dir)
-    if pdk_root_warning is not None:
-        warning_records = [*warning_records, pdk_root_warning]
+    pdk_root_reason = missing_pdk_root_reason(run_dir)
+    if pdk_root_reason is not None:
+        return CommandResult.err(
+            [error_record("pdk_root_not_persisted", workspace=run_dir, reason=pdk_root_reason)]
+        )
     spec_drift = workspace_spec_drift_warning(run_dir)
     if spec_drift is not None:
         warning_records = [*warning_records, spec_drift]
@@ -191,14 +198,13 @@ def _resume_existing_workspace(
                 if key not in target_section and f"flow.{key}" in cfg._explicit_keys:
                     target_section[key] = value
 
-    from chipcompiler.cli.project.run_process import run_log_stdio
+    from chipcompiler.cli.project.run_process import locked_run_session
     from chipcompiler.project.runtime_processes import RuntimeProcessError
 
     try:
-        # §13.1 step 2: an explicit --log-file owns stdout/stderr before the
-        # pure-read preflight below; a log-open failure exits without running
-        # the flow.
-        with run_log_stdio(command_input, run_dir) as run_log:
+        # §13.1 step 2: lock the Workspace across run-ID validation, optional
+        # --log-file capture, preflight, and execution.
+        with locked_run_session(command_input, run_dir) as run_log:
             return _execute_existing_run(
                 command_input,
                 ctx,
@@ -429,7 +435,7 @@ def _execute_existing_run(
                 )
             else:
                 process_context = nullcontext()
-            with process_context:
+            with process_context as outcome:
                 engine_flow = EngineFlow(workspace=workspace)
                 engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
                 flow_ok = True
@@ -473,6 +479,8 @@ def _execute_existing_run(
                     )
                     failure = preflight_failure(preflight)
                     if failure is not None:
+                        if outcome is not None:
+                            outcome.error = {"code": failure["error"], "message": failure["reason"]}
                         return CommandResult.err(
                             warnings
                             + [
@@ -528,6 +536,12 @@ def _execute_existing_run(
                                 through=through,
                             )
                     flow_ok = run_result.ok
+                    if outcome is not None:
+                        outcome.record_execution(
+                            succeeded=flow_ok, failed_step_error=run_result.failed_step_error
+                        )
+                elif outcome is not None:
+                    outcome.record_execution(succeeded=flow_ok)
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 

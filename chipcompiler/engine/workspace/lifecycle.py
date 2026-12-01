@@ -292,6 +292,7 @@ def update_workspace_from_spec(
     *,
     blocking: bool = True,
     retain_backup: bool = False,
+    revision_pinned: bool = True,
 ):
     target = Path(target_directory).expanduser().resolve()
     if not target.is_dir():
@@ -306,6 +307,7 @@ def update_workspace_from_spec(
             bindings,
             command_id,
             retain_backup=retain_backup,
+            revision_pinned=revision_pinned,
         )
 
 
@@ -317,11 +319,16 @@ def _update_workspace_from_spec(
     command_id: str = "",
     *,
     retain_backup: bool = False,
+    revision_pinned: bool = True,
 ) -> WorkspaceUpdateResult:
     from chipcompiler.engine.snapshot.store import (
         EngineeringSnapshotError,
         ensure_engineering_snapshot,
         read_engineering_snapshot,
+    )
+    from chipcompiler.engine.workspace.paths import (
+        finalize_staged_workspace_configs,
+        relocate_staged_workspace_metadata,
     )
 
     target = Path(target_directory).expanduser().resolve()
@@ -329,7 +336,10 @@ def _update_workspace_from_spec(
     # workspace lock held by the caller guarantees any leftover is orphaned.
     _sweep_staging_siblings(target)
     fingerprint = workspace_command_fingerprint(
-        "update", spec, bindings, expected_workspace_revision
+        "update",
+        spec,
+        bindings,
+        request_revision(expected_workspace_revision, pinned=revision_pinned),
     )
     if command_id and command_retry_matches(target, command_id, fingerprint):
         # An idempotent retry re-reads the committed generation; the backup
@@ -376,6 +386,7 @@ def _update_workspace_from_spec(
             bindings,
             carried_parameters=carried,
         )
+        finalize_staged_workspace_configs(staged, target)
         _preserve_workspace_config_extensions(target, staging)
         create_engineering_snapshot(
             staged,
@@ -393,13 +404,16 @@ def _update_workspace_from_spec(
             metadata={
                 "operation": "update",
                 "expectedRevision": expected_workspace_revision,
+                # Recovery rebuilds the fingerprint from this record: it has to
+                # know when the revision is not part of the request.
+                **({} if revision_pinned else {"revisionPinned": False}),
                 "request": {
                     "workspaceSpec": deepcopy(spec),
                     "workspaceBindings": deepcopy(bindings),
                 },
             },
         )
-        _rewrite_workspace_paths(staging, target)
+        relocate_staged_workspace_metadata(staging, target)
         exchange_directories(target, staging)
         try:
             workspace = _load_committed_workspace(target)
@@ -570,6 +584,17 @@ def _remove_refresh_staging(staging: Path) -> None:
         Path(f"{staging}.lock").unlink(missing_ok=True)
 
 
+def request_revision(expected_revision: int, *, pinned: bool) -> int | None:
+    """The revision that belongs to the identity of a command.
+
+    A caller that names the revision it expects makes it part of the request.
+    A caller that names none is given the current revision for the check only:
+    that number changes when the command succeeds, so it must not tell a retry
+    of the same command apart from its first execution.
+    """
+    return expected_revision if pinned else None
+
+
 def workspace_command_fingerprint(
     kind: str,
     spec: object,
@@ -642,31 +667,6 @@ def _copy_workspace_commands(source: Path, destination: Path) -> None:
     source_path = source / "home" / "workspace-commands.json"
     if source_path.is_file():
         shutil.copy2(source_path, destination / "home" / "workspace-commands.json")
-
-
-def _rewrite_workspace_paths(source_root: Path, target_root: Path) -> None:
-    from chipcompiler.utility import json_write
-
-    source = str(source_root)
-    target = str(target_root)
-    for path in source_root.rglob("*.json"):
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        rewritten = _replace_string_prefix(value, source, target)
-        if rewritten != value and not json_write(path, rewritten):
-            raise OSError(f"Failed to rewrite staged Workspace path: {path}")
-
-
-def _replace_string_prefix(value: Any, source: str, target: str) -> Any:
-    if isinstance(value, str):
-        return target + value[len(source) :] if value.startswith(source) else value
-    if isinstance(value, list):
-        return [_replace_string_prefix(item, source, target) for item in value]
-    if isinstance(value, dict):
-        return {key: _replace_string_prefix(item, source, target) for key, item in value.items()}
-    return value
 
 
 def exchange_directories(left: Path, right: Path) -> None:

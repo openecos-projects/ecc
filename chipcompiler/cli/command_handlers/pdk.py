@@ -27,7 +27,7 @@ def _write_root_or_error(config_path: str, value: str, project: str | None) -> C
 
     try:
         _write_pdk_root(config_path, value)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return CommandResult.err(
             [
                 error_record(
@@ -41,20 +41,51 @@ def _write_root_or_error(config_path: str, value: str, project: str | None) -> C
     return None
 
 
+def _write_project_root(ctx: CommandContext, config_path: str, value: str) -> CommandResult | None:
+    """Set or clear `[pdk] root`; an empty *value* clears it.
+
+    In a manifest project this is the edit `ecc project set/unset pdk.root`
+    makes, so `project.json` follows `ecc.toml` and the two never diverge.
+    """
+    if ctx.project_state != "manifest":
+        return _write_root_or_error(config_path, value, ctx.project)
+    from chipcompiler.cli.command_handlers.project_config import apply_manifest_change
+
+    if value:
+        return apply_manifest_change(ctx, sets=(f"pdk.root={value}",))
+    return apply_manifest_change(ctx, unsets=("pdk.root",))
+
+
 def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     """Return (resolved_root, source) where source names the winning resolver."""
     if cfg is not None and cfg.pdk_root:
         from chipcompiler.cli.project.config import _resolve_path
 
         return _resolve_path(cfg.project_dir or project_dir, cfg.pdk_root), "ecc.toml"
-    for var in ("CHIPCOMPILER_ICS55_PDK_ROOT", "ICS55_PDK_ROOT"):
-        value = os.environ.get(var, "").strip()
-        if value and os.path.isdir(os.path.abspath(value)):
-            return os.path.abspath(value), var
-    repo_root = os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    )
-    return os.path.join(os.path.dirname(repo_root), "pdk", "icsprout55-pdk"), "repo-default"
+    from chipcompiler.cli.project.config import _pdk_root_from_env
+
+    root = _pdk_root_from_env()
+    if root:
+        return root, "ECC_PDK_ROOT"
+    return "", "unbound"
+
+
+def _contents_problem(cfg, root: str) -> str | None:
+    """Name on one line what the PDK at *root* lacks for the project; None when ready.
+
+    Beyond the files every flow needs, the steps of the project's flow target
+    decide what else the PDK must provide, as they do for `ecc run`.
+    """
+    from chipcompiler.cli.project import run_preflight
+    from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
+
+    if cfg is None:
+        problem = _validate_pdk_contents("", root)
+    else:
+        problem = _validate_pdk_contents(
+            cfg.pdk_name, root, resolve_pdk_overrides(cfg)
+        ) or run_preflight.pdk_problem_for_project(cfg)
+    return problem.replace("\n", " ") if problem else None
 
 
 def set_root(command_input, ctx: CommandContext) -> CommandResult:
@@ -72,10 +103,7 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
                 error_record(
                     "invalid_pdk_path",
                     path=path,
-                    reason=(
-                        "not a directory (clone icsprout55-pdk first, "
-                        "then run make unzip inside it)"
-                    ),
+                    reason=("not a PDK directory"),
                 )
             ]
         )
@@ -90,7 +118,7 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
                 )
             ]
         )
-    error = _write_root_or_error(config_path, path, ctx.project)
+    error = _write_project_root(ctx, config_path, path)
     if error is not None:
         return error
 
@@ -109,17 +137,16 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
 
     cfg = load_project_config(config_path)
     if cfg is not None:
-        from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
-
-        problem = _validate_pdk_contents(cfg.pdk_name, path, resolve_pdk_overrides(cfg))
+        problem = _contents_problem(cfg, path)
         if problem:
             records.append(
                 {
                     "pdk": "contents",
                     "status": "incomplete",
-                    "reason": problem.replace("\n", " "),
+                    "reason": problem,
                     "hint": (
-                        "run `make unzip` inside the PDK checkout, then verify with `ecc doctor`"
+                        "populate the PDK root (e.g. `make unzip`), or override the missing "
+                        "path(s) under [pdk.overrides] in ecc.toml"
                     ),
                 }
             )
@@ -143,18 +170,21 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
         )
     cfg = ctx.config if ctx.config is not None else load_run_config(ctx.project_dir)
     root, source = _resolve_root_source(cfg, ctx.project_dir)
-    if source == "repo-default" and not os.path.isdir(root):
+    if not root:
         return CommandResult.err(
             [
                 error_record(
                     "pdk_root_unavailable",
-                    reason="no PDK root is configured and the repository default is unavailable",
+                    reason=(
+                        "no PDK root is configured; set [pdk] root in ecc.toml "
+                        "or export ECC_PDK_ROOT"
+                    ),
                     set_root="ecc pdk set-root <path>",
                 )
             ]
         )
 
-    pdk_name = cfg.pdk_name if cfg is not None and cfg.pdk_name else "ics55"
+    pdk_name = cfg.pdk_name if cfg is not None and cfg.pdk_name else ""
     records: list[dict[str, object]] = [
         {
             "pdk": "show",
@@ -166,16 +196,12 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
         }
     ]
     if os.path.isdir(root):
-        from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
-
-        problem = _validate_pdk_contents(
-            pdk_name, root, resolve_pdk_overrides(cfg) if cfg else None
-        )
+        problem = _contents_problem(cfg, root)
         records.append(
             {
                 "pdk": "contents",
                 "status": "pass" if problem is None else "incomplete",
-                "reason": problem.replace("\n", " ") if problem else None,
+                "reason": problem,
             }
         )
     else:
@@ -212,7 +238,7 @@ def unset(command_input, ctx: CommandContext) -> CommandResult:
     config_path = find_config_path(ctx.project_dir)
     if config_path is None:
         return CommandResult.err([error_record("missing_config")])
-    error = _write_root_or_error(config_path, "", ctx.project)
+    error = _write_project_root(ctx, config_path, "")
     if error is not None:
         return error
     return CommandResult.ok(
@@ -220,7 +246,7 @@ def unset(command_input, ctx: CommandContext) -> CommandResult:
             {
                 "pdk": "unset",
                 "status": "unset",
-                "source": "env CHIPCOMPILER_ICS55_PDK_ROOT / ICS55_PDK_ROOT / repo default",
+                "source": "explicit PDK environment selection",
             }
         ]
     )

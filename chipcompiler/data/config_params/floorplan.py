@@ -1,4 +1,21 @@
+from pathlib import Path
+
+from chipcompiler.data.pdk import PDK, get_pdk
+
 from .common import config_param
+
+
+def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[str, object]]]:
+    """Read the versioned core/chip mesh, preserving PDK-carried overrides."""
+    from chipcompiler.data.workspace.tool_configs import tool_config
+
+    profile = pdk if isinstance(pdk, PDK) else get_pdk(pdk or "", validate=False)
+    configs = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
+    config = tool_config(
+        configs, "floorplan_ecc.json", profile, mode="io_cell" if io_mode == "io_cell" else ""
+    )
+    return {name: config["pdn_generator"][name] for name in ("stripe", "connect_layers")}
+
 
 SCHEMAS = (
     config_param(
@@ -32,7 +49,7 @@ SCHEMAS = (
         "floorplan.die_builder.site_name",
         "floorplan",
         ("die_builder", "site_name"),
-        "core7",
+        "",
         applies="pre_floorplan",
         description="PDK site name for standard-cell placement rows.",
     ),
@@ -46,10 +63,48 @@ SCHEMAS = (
         range=(1, 256),
     ),
     config_param(
+        "floorplan.io_placer.mode",
+        "floorplan",
+        ("io_placer", "mode"),
+        "auto",
+        applies="pre_floorplan",
+        description=(
+            "IO placement mode: auto/file places IO pins; io_cell automatically places pad cells."
+        ),
+        choices=("auto", "file", "io_cell"),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.definition_file_path",
+        "floorplan",
+        ("io_placer", "io_cell", "definition_file_path"),
+        "",
+        applies="pre_floorplan",
+        description=(
+            "IO cell definition JSON required in io_cell mode. Use an absolute path; "
+            "native iFP resolves relative paths against the generated floorplan config directory."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.power.target_group_spacing",
+        "floorplan",
+        ("io_placer", "io_cell", "power", "target_group_spacing"),
+        1000.0,
+        applies="pre_floorplan",
+        description="Target spacing between IO power groups in micrometers; must be positive.",
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.auto_resize.enable",
+        "floorplan",
+        ("io_placer", "io_cell", "auto_resize", "enable"),
+        default=True,
+        applies="pre_floorplan",
+        description="Allow iFP to enlarge the die when the IO cell ring does not fit.",
+    ),
+    config_param(
         "floorplan.io_placer.io_layer_list",
         "floorplan",
         ("io_placer", "io_layer_list"),
-        ["MET3", "MET4"],
+        [],
         applies="pre_floorplan",
         description="Metal layers allowed for IO pin placement.",
     ),
@@ -72,6 +127,38 @@ SCHEMAS = (
         description="Routing halo around macros in micrometers where routing is prohibited.",
     ),
     config_param(
+        "floorplan.pdn_generator.core_power_net",
+        "floorplan",
+        ("pdn_generator", "core_power_net"),
+        "",
+        applies="pre_floorplan",
+        description=(
+            "Core POWER net for rails and stripes; required when multiple power domains exist."
+        ),
+    ),
+    config_param(
+        "floorplan.pdn_generator.core_ground_net",
+        "floorplan",
+        ("pdn_generator", "core_ground_net"),
+        "",
+        applies="pre_floorplan",
+        description=(
+            "Core GROUND net for rails and stripes; required when multiple ground domains exist."
+        ),
+    ),
+    config_param(
+        "floorplan.pdn_generator.io_core_connect",
+        "floorplan",
+        ("pdn_generator", "io_core_connect"),
+        {"enable": False},
+        applies="pre_floorplan",
+        description=(
+            "IO-to-core power connection options. Set enable and fail_on_unresolved to true "
+            "for pad-based designs; omitted nets/layers follow the core supplies and stripes."
+        ),
+        type="json",
+    ),
+    config_param(
         "floorplan.pdn_generator.global_connect",
         "floorplan",
         ("pdn_generator", "global_connect"),
@@ -80,14 +167,17 @@ SCHEMAS = (
             {"net_name": "VSS", "instance_pin_name": "VSS", "is_power": False},
         ],
         applies="pre_floorplan",
-        description="Global power and ground net-to-instance-pin connection declarations.",
+        description=(
+            "Global power and ground net-to-instance-pin connection declarations. "
+            "ICS55 v2 adds VNW/VPW well-tie connections via its PDK override."
+        ),
         type="json",
     ),
     config_param(
         "floorplan.pdn_generator.rail",
         "floorplan",
         ("pdn_generator", "rail"),
-        [{"routing_layer_name": "MET1", "width_micron": 0.16}],
+        [],
         applies="pre_floorplan",
         description="Standard-cell row power-rail layers and widths in micrometers.",
         type="json",
@@ -96,41 +186,31 @@ SCHEMAS = (
         "floorplan.pdn_generator.stripe",
         "floorplan",
         ("pdn_generator", "stripe"),
-        [
-            {
-                "routing_layer_name": "MET4",
-                "width_micron": 1.0,
-                "pitch_micron": 16.0,
-                "offset_micron": 0.5,
-            },
-            {
-                "routing_layer_name": "MET5",
-                "width_micron": 1.0,
-                "pitch_micron": 16.0,
-                "offset_micron": 0.5,
-            },
-        ],
+        [],
         applies="pre_floorplan",
-        description="Power-stripe layers, widths, pitches, and offsets in micrometers.",
+        description=(
+            "Power-stripe layers, widths, pitches, and offsets in micrometers. "
+            "ICS55 io_cell mode adds T4M2/RDL by default; an explicit list replaces the default."
+        ),
         type="json",
     ),
     config_param(
         "floorplan.pdn_generator.connect_layers",
         "floorplan",
         ("pdn_generator", "connect_layers"),
-        [
-            {"bottom_routing_layer_name": "MET1", "top_routing_layer_name": "MET4"},
-            {"bottom_routing_layer_name": "MET4", "top_routing_layer_name": "MET5"},
-        ],
+        [],
         applies="pre_floorplan",
-        description="Adjacent routing-layer pairs connected by power-distribution vias.",
+        description=(
+            "Routing-layer pairs connected by power-distribution vias. "
+            "ICS55 io_cell mode extends MET5 through T4M2 to RDL by default."
+        ),
         type="json",
     ),
     config_param(
         "floorplan.phy_placer.well_tap.cell_name",
         "floorplan",
         ("phy_placer", "well_tap", "cell_name"),
-        "FILLTAPH7R",
+        "",
         applies="pre_floorplan",
         description="PDK well-tap cell inserted into standard-cell rows.",
     ),
@@ -146,7 +226,7 @@ SCHEMAS = (
         "floorplan.phy_placer.side_endcap.left_cell_name",
         "floorplan",
         ("phy_placer", "side_endcap", "left_cell_name"),
-        "FILLTAPH7R",
+        "",
         applies="pre_floorplan",
         description="Endcap cell placed at the left edge of each standard-cell row.",
     ),
@@ -154,7 +234,7 @@ SCHEMAS = (
         "floorplan.phy_placer.side_endcap.right_cell_name",
         "floorplan",
         ("phy_placer", "side_endcap", "right_cell_name"),
-        "FILLTAPH7R",
+        "",
         applies="pre_floorplan",
         description="Endcap cell placed at the right edge of each standard-cell row.",
     ),
@@ -162,7 +242,7 @@ SCHEMAS = (
         "floorplan.phy_placer.edge_endcap.top_cell_name_list",
         "floorplan",
         ("phy_placer", "edge_endcap", "top_cell_name_list"),
-        ["FILLCAP4H7R", "FILLCAP8H7R", "FILLCAP16H7R", "FILLCAP32H7R", "FILLER2H7R", "FILLER1H7R"],
+        [],
         applies="pre_floorplan",
         description="Candidate endcap cells for the die top edge, selected by width.",
     ),
@@ -170,7 +250,7 @@ SCHEMAS = (
         "floorplan.phy_placer.edge_endcap.bottom_cell_name_list",
         "floorplan",
         ("phy_placer", "edge_endcap", "bottom_cell_name_list"),
-        ["FILLCAP4H7R", "FILLCAP8H7R", "FILLCAP16H7R", "FILLCAP32H7R", "FILLER2H7R", "FILLER1H7R"],
+        [],
         applies="pre_floorplan",
         description="Candidate endcap cells for the die bottom edge, selected by width.",
     ),
@@ -178,7 +258,7 @@ SCHEMAS = (
         "floorplan.phy_placer.boundary_tap.top_cell_name_list",
         "floorplan",
         ("phy_placer", "boundary_tap", "top_cell_name_list"),
-        ["FILLCAP4H7R", "FILLCAP8H7R", "FILLCAP16H7R", "FILLCAP32H7R", "FILLER2H7R", "FILLER1H7R"],
+        [],
         applies="pre_floorplan",
         description="Candidate tap cells for the die top boundary, selected by width.",
     ),
@@ -186,7 +266,7 @@ SCHEMAS = (
         "floorplan.phy_placer.boundary_tap.bottom_cell_name_list",
         "floorplan",
         ("phy_placer", "boundary_tap", "bottom_cell_name_list"),
-        ["FILLCAP4H7R", "FILLCAP8H7R", "FILLCAP16H7R", "FILLCAP32H7R", "FILLER2H7R", "FILLER1H7R"],
+        [],
         applies="pre_floorplan",
         description="Candidate tap cells for the die bottom boundary, selected by width.",
     ),

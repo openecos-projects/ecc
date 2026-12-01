@@ -216,6 +216,25 @@ For one-off overrides use `ecc run --set KEY=VALUE`: it applies only when the wo
 
 For full command output examples, see [ECC CLI User Guide §9](ecc-user-guide.en.md) (`ecc doc ug`).
 
+#### Automatic geometry snapshots
+
+`geometry.snapshot` defaults to `true`. To skip automatic Chip Viewer snapshots
+and layout thumbnails for an existing workspace:
+
+```bash
+ecc param set geometry.snapshot false --project /path/to/project --workspace default
+ecc run --project /path/to/project --workspace default --resume
+```
+
+For a new workspace, use `ecc run --workspace fast --set geometry.snapshot=false`,
+or omit `--workspace` from `ecc param set` to save the project default. Set it to
+`true` to enable capture again. The option does not invalidate successful steps
+or delete existing snapshots; it affects steps that run afterwards. DEF, netlist,
+GDS, reports and analysis remain enabled. Clock-tree visualization capture is
+also skipped while snapshots are disabled, even if `geometry.clock_tree=true`.
+Explicit `ecc defview` still exports geometry. DreamPlace's own iteration plots
+are controlled separately by its per-step plotting parameters.
+
 ### 1.6 Per-step DreamPlace parameters
 
 Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**: macro_placement, placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
@@ -255,57 +274,67 @@ The file must cover every hard macro in the design — `post_floorplan` fails wi
 
 ### 1.6 Auto-generated SDC
 
-When `[design].sdc` is absent, workspace creation generates the complete corner constraint sets in `origin/pre_CTS/` and `origin/post_CTS/`, without a standalone `origin/<design>.sdc`. The default timing entry points to the pre-CTS TYP/TYPICAL Tcl. CTS and earlier steps select pre-CTS constraints; later steps select post-CTS constraints, with final STA using each configured corner. A user-provided full SDC or Tcl is copied without changing its bytes or generating automatic design constraints. ECC creates `<filename>.ecc.tcl` wrappers in both phase directories: each sources the copied input, then applies `remove_propagated_clock [all_clocks]` through CTS, or `set_propagated_clock [all_clocks]` after CTS. ECC recognizes its generated corner constraints by the first-line `# ECC-generated SDC file` marker and refreshes them when parameters change.
+Workspace creation reads the five-field input file selected by `[design].sdc` and generates the corner constraint sets in `origin/pre_CTS/` and `origin/post_CTS/`. The default timing entry points to the pre-CTS TYP/TYPICAL Tcl. CTS and earlier steps select pre-CTS constraints; later steps select post-CTS constraints, with final STA using each configured corner. Complete SDC/Tcl files are no longer accepted: convert their design-specific constraints to the five fields below first. ECC recognizes generated corner scripts by the first-line `# ECC-generated SDC file` marker.
 
-The generated Tcl defines primary clocks from `params.sdc.clock_list`, together with the scenario's IO constraints, OCV derates, setup/hold uncertainty, transition limits, and fanout constraints. After loading the design, Python emits only the IO rules selected by the actual iDB's IO-cell presence; no companion `timing_io.tcl` or Tcl branch selects the IO mode. Initial files contain an explicit preparation error until the design is loaded; timing preparation replaces them with complete constraints before execution. Clockless designs do not acquire an invented clock. For the same corner, pre-CTS and post-CTS rules are identical except that post-CTS adds `set_propagated_clock [all_clocks]`.
+The generated Tcl includes the input file's `primary_clocks` commands, together with the scenario's IO constraints, OCV derates, setup/hold uncertainty, transition limits, and fanout constraints. After loading the design, Python emits only the IO rules selected by the actual iDB's IO-cell presence; no companion `timing_io.tcl` or Tcl branch selects the IO mode. Initial files contain an explicit preparation error until the design is loaded; timing preparation replaces them with complete constraints before execution. For the same corner, pre-CTS and post-CTS rules are identical except that post-CTS adds `set_propagated_clock [all_clocks]`.
 
 ### 1.7 Five user-written timing inputs
 
-New `ecc init` projects include `[params.sdc]` with an active `clk`/100 MHz row and commented examples for the four optional fields. Write each input between triple **single** quotes to preserve Tcl backslashes, line continuations and `$variables`; do not wrap it in `set clock_list {...}` or another Tcl variable assignment. Substitute real design objects and interface requirements for all example names and values.
+`ecc init gcd` creates `timing_constraints_template.tcl` in the project root with an active `create_clock` for `clk`/100 MHz and commented examples for the four optional fields. Both `ecc.toml` and `project.json` reference this file. Despite its `.tcl` suffix, this input is **five TOML strings**, not an executable Tcl script; do not `source` it. Only the generated pre/post-CTS scripts are executable Tcl.
+
+Edit `timing_constraints_template.tcl` directly, or select another five-field file with:
+
+```bash
+ecc project set design.sdc /path/to/gcd.tcl --project /path/to/project
+```
+
+Keep all five keys at the file root, with no `[params.sdc]` header. Write each input between triple **single** quotes to preserve Tcl backslashes, line continuations and `$variables`; leave unused optional fields empty. Substitute real design objects and interface requirements for all examples.
 
 ```toml
-[params.sdc]
-# 1. Primary clocks: one port/pin and corner:MHz pairs per line.
-# Required in new projects: uncomment/edit at least one row; cover every PVT corner.
-# The first row's TYP frequency supplies single-primary-clock flow metadata.
-clock_list = '''
-clk MAX:100 WCL:100 MIN:100 ML:100 TYP:100
-clk_aux MAX:25 WCL:25 MIN:25 ML:25 TYP:25
+# 1. Primary clocks: period in ns; 10 ns = 100 MHz (all corners).
+# One create_clock per line; the first supplies the flow's main clock.
+primary_clocks = '''
+create_clock -name CLK_clk -period 10 [get_ports clk]
+# create_clock -name CLK_clk_aux -period 40 [get_ports clk_aux]
 '''
 
 # 2. Generated clocks: uncomment only after checking the real source/target.
-generated_clock_txt = '''
+generated_clocks = '''
 # create_generated_clock -name CLK_div2 -divide_by 2 \
 #     -source [get_ports clk] [get_pins u_div/clk_reg/Q]
 '''
 
 # 3. Group only truly asynchronous domains, including their derived clocks.
 # Without IO cells, also include each port's VCLK interface clock.
-clk_group_txt = '''
+clock_groups = '''
 # set_clock_groups -asynchronous \
 #     -group {CLK_clk VCLK_clk} -group {CLK_clk_aux VCLK_clk_aux}
 '''
 
 # 4. User IO rules run after automatic IO rules; these ns values are examples.
-io_constraint_txt = '''
+io_constraints = '''
 # set_input_delay 0.1 -max -clock CLK_clk [get_ports data_in*]
 # set_output_delay 0.0625 -max -clock CLK_clk [get_ports data_out*]
 '''
 
 # 5. Exceptions require a design/protocol justification.
-timing_exception_txt = '''
+timing_exceptions = '''
 # set_false_path -from [get_ports reset_n]
 # set_multicycle_path -setup 3 -end -to [get_ports data_out*]
 # set_multicycle_path -hold 2 -end -to [get_ports data_out*]
 '''
 ```
 
-- Both `origin/pre_CTS/<corner>_<temperature>_<RC>.tcl` and `origin/post_CTS/...` receive these inputs. Clock MHz supports decimals and is selected by each file's PVT corner; only post-CTS adds propagated clocks.
-- Primary targets resolve as ports first, then pins. Names are `CLK_<port>`; a hierarchical pin replaces `/`, `.`, `[` with `_` and removes `]`, e.g. `u_pll/Q` becomes `CLK_u_pll_Q`. The full hierarchy is retained.
-- Execution order: primary clocks (plus port-based virtual clocks when there are no IO cells), generated clocks, groups, automatic IO, user IO, user exceptions, golden limits, and post-CTS propagation. The four Tcl bodies execute verbatim and can use `$corner` and `$rc_para`. Whether IO commands replace or add delays depends on their options.
-- New project templates omit `design.clock_port` / `frequency_mhz`: fill `clock_list` instead. Its first row and TYP frequency supply single-primary-clock flow metadata; generated constraints still use every row's scenario frequency. Empty/comment-only lists fail before a new run rather than using the init manifest's clock defaults. Legacy projects with explicit clock metadata and complete `design.sdc` inputs remain supported; a complete file still overrides all five inputs. This does not add multi-clock optimization to every native tool.
+- Both `origin/pre_CTS/<corner>_<temperature>_<RC>.tcl` and `origin/post_CTS/...` receive these inputs. The primary commands and periods are the same for all corners; corner-specific golden rules remain. Only post-CTS adds propagated clocks.
+- Use literal `create_clock -name NAME -period NS [get_ports PORT]`, or `get_pins PIN` for an internal clock. Decimal periods, quoted/braced names, `\\` line continuations, `-quiet` queries, and an optional `-waveform {RISE FALL}` are supported. Keep one declaration per logical line with one literal source and a unique clock name. Primary commands cannot use variables, expressions, wildcards, virtual sources, `-add`, or Tcl control flow; unsupported input is rejected rather than guessed.
+- Clock names and explicit port/pin selection are preserved. Without IO cells, ECC creates `V<clock-name>` interface clocks only for port clocks, with matching periods and waveforms; avoid primary names that collide with them. For `CLK_clk`, the interface clock is `VCLK_clk`.
+- Execution order: primary clocks, port-based virtual clocks when there are no IO cells, generated clocks, groups, automatic IO, user IO, user exceptions, golden limits, and post-CTS propagation. All five command bodies are preserved. The four optional bodies can use `$corner` and `$rc_para`; whether IO commands replace or add delays depends on their options.
+- Fill `primary_clocks` rather than `design.clock_port` / `frequency_mhz`. The first declaration supplies the target and `1000 / period_ns` MHz for single-primary-clock flow metadata. Empty/comment-only primary inputs fail before a new run. This does not add multi-clock optimization to every native tool.
+- For these workspaces, `ecc param set design.frequency_mhz VALUE --workspace NAME` and batch edits reject values that differ from the first primary clock. Edit its `-period` in the project's timing input file and create a new workspace to change the frequency; legacy clock-list workspaces still support frequency overrides.
 - ECC can calculate declared primary-clock periods directly. With generated-clock Tcl, constraints use `get_attribute` and `foreach_in_collection` to obtain each clock's actual period. **The currently tested iSTA lacks these commands: generated-clock mode is not native end-to-end validated.** Do not substitute a primary period for derived periods. Other commands in user Tcl also require support in the consuming tool.
-- Edited project TOML is read when creating a new workspace. Existing workspaces use their own `home/params.toml`; change one with `ecc param set sdc.io_constraint_txt 'set_input_delay 0.1 -max -clock CLK_clk [get_ports data_in*]' --project "$PROJECT_DIR" --workspace "$WORKSPACE"`. This refreshes its configuration. A plain `--resume` does not re-import these fields from project TOML.
+- Creation copies the input file unchanged into `origin/` and stores the parsed values in the workspace's `home/params.toml`. Edit the project input file and create a new workspace to use new constraints; `--resume` does not re-import them. The copied input is data, not a timing-tool entry point.
+- To migrate old `[params.sdc]` settings, convert `clock_list` rows to `create_clock` commands and rename the four remaining keys to the names above. Remove that table from `ecc.toml` and set `design.sdc` to the standalone file. `ecc param set sdc.*` is no longer an input interface. Obsolete project parameters are rejected by creation, `ecc check`, and `--resume`; this does not change the workspace's frozen timing inputs.
+- Existing workspaces created with a complete SDC/Tcl retain that frozen file. Their phase wrappers source it unchanged, then remove propagated clocks before/at CTS or enable them after CTS. This compatibility does not allow complete SDC inputs for new projects/workspaces.
 
 ## 2. Shared configuration: db_ecc.json
 
@@ -318,7 +347,7 @@ Shared by all ecc tool steps. At step startup it is used to load LEF/DEF/netlist
 | `INPUT.def_path` | `sta_ecc/output/gcd_sta.def.gz` | rewritten per step | Input DEF (previous step's layout) |
 | `INPUT.verilog_path` | `sta_ecc/output/gcd_sta.v.gz` | rewritten per step | Input gate-level netlist |
 | `INPUT.lib_path` | H7CR/H7CL/H7CH SS | PDK | Shared timing libraries; Yosys synthesis excludes H7CH |
-| `INPUT.sdc_path` | `origin/pre_CTS/TYP_25_TYPICAL.tcl` | workspace | Default timing entry (generated Tcl or user-provided full constraints) |
+| `INPUT.sdc_path` | `origin/pre_CTS/TYP_25_TYPICAL.tcl` | workspace | Default generated timing entry; each step selects its phase/scenario |
 | `INPUT.spef` | `""` | PDK/workspace | Pre-set parasitics file (usually empty before RCX) |
 | `OUTPUT.output_dir_path` | `harden_ecc/output` | rewritten per step | Output directory for this step's artifacts |
 | `LayerSettings.routing_layer_1st` | `MET2` | parameter `route.bottom_layer` | First usable routing layer (affects database layer settings) |
@@ -397,13 +426,49 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `die_util.utilization` | parameter `floorplan.core_util` → 0.4 | Core utilization (cell area / core area) |
 | `die_size.width/height_micron` | 100.1 / 246.6 | Die size when `mode=die_size` (ignored in `die_util` mode) |
 
-### io_placer (IO pin placement)
+### io_placer (IO pin or IO cell placement)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path` |
+| `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path`; `io_cell` automatically places IO pad cells |
 | `file_path` | `""` | IO-pin location file used when `mode=file` |
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
+| `io_cell.definition_file_path` | `""` | Required in `io_cell` mode: JSON defining corner, signal, power and filler cells |
+| `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
+| `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
+
+Configure a project's automatic IO-cell placement through the CLI:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set "floorplan.io_placer.io_cell.definition_file_path=/absolute/path/io_cell_definition.json" \
+  --set floorplan.io_placer.io_cell.power.target_group_spacing=1000 \
+  --set floorplan.io_placer.io_cell.auto_resize.enable=true
+```
+
+These parameters are shared by `pre_floorplan` and `post_floorplan`. For an
+existing workspace, add `--workspace <name>` and rerun from `pre_floorplan`.
+Use an absolute definition path: iFP resolves relative paths against the
+generated floorplan config directory, not the project directory; ECC does not
+copy this file. Load the matching IO LEFs/Liberty files (§3), configure
+`floorplan.pdn_generator.global_connect` for the definition's power nets/pins,
+and reserve sufficient core margins for the IO ring. The definition is supplied
+by the user/PDK; ECC does not infer IO cell types or add signal pads to the RTL.
+
+With separate core and IO supplies (e.g. VDD/VSS and VDDIO/VSSIO), also identify
+which declared nets feed the core rails and stripes:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.pdn_generator.core_power_net=VDD \
+  --set floorplan.pdn_generator.core_ground_net=VSS
+```
+
+Use the actual core net names from your `global_connect` configuration. Both
+parameters default to empty strings, retaining native inference for a single
+power/ground pair; native iFP requires explicit selection for multiple domains.
+Add `--workspace NAME` when changing an existing workspace.
 
 ### phy_placer (physical cell insertion)
 
@@ -417,6 +482,19 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `boundary_tap.rule_micron` | 30.0 | Rule distance for boundary tap insertion (µm) |
 
 ### pdn_generator (power distribution network)
+
+For CX55 (`pdk.name = "ics55"`), `floorplan.io_placer.mode = "io_cell"`
+selects the chip-level PDN defaults used by MPW and assembled MPC tops. In
+addition to the MET4/MET5 mesh below, it adds T4M2 (width 6, pitch 16, offset
+0.5 µm) and RDL (width 35, pitch 90, offset 50 µm), with MET5–T4M2 and
+T4M2–RDL connections. IO-pin/MPC-core and other PDK defaults are unchanged.
+
+Explicit `floorplan.pdn_generator.stripe` or `connect_layers` lists replace
+their respective defaults; ECC does not append to user lists. `ecc param show`
+reports the mode-dependent defaults. The same policy is applied at workspace
+creation, refresh, and both floorplan stages; switching back to `auto`/`file`
+restores the core defaults unless overridden. No sub-macro LEF or internal
+power mesh is changed, and native connectivity checks remain enabled.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -1021,15 +1099,17 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 | `liberty[].corner` | `MAX` / `WCL` / `TYP` / `MIN` / `ML` | Timing corner type (slow / worst-cold / typical / fast / fast-hot library groups) |
 | `liberty[].temperature` | 125 / -40 / 25 / -40 / 125 | Standard-cell group temperature (°C), used to select the SPEF; does not override IO library characterization temperatures |
 | `liberty[].path` | H7CR + H7CL + H7CH | Liberty files for this corner (PDK-relative paths auto-expanded) |
+| `liberty[].rc_corner` | `Cbest` (optional) | Select this complete library group for the PVT/RC pair ahead of the PVT-only default; groups for one PVT must have the same temperature |
+| `liberty[].min_path` | `[]` (optional) | Early/min macro models paired with late/max models in `path`; do not repeat ordinary standard-cell libraries |
 | `signoff[0]` | TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest] | Default "liberty corner × RC corner" combinations for signoff — 5 analysis corners in total |
 
 Final STA defaults to the combinations above for TYP (TT, 1.2 V, 25°C) and MIN
 (FF, 1.32 V, -40°C). The `liberty` catalog retains MAX/WCL/ML for explicit
 `sta.signoff` overrides; retaining these groups does not enable their analysis
 or change the libraries used by synthesis, CTS, Sizer, or other earlier stages.
-Harden and power_analysis use the TYP/TYPICAL signoff item for Liberty, SPEF, and
-SDC; `signoff` list order does not change that selection. If a `sta.signoff`
-override omits TYP/TYPICAL, these steps fail instead of silently using another corner.
+power_analysis uses the TYP/TYPICAL signoff item for Liberty, SPEF, and SDC.
+Harden exports all selected combinations and retains TYP/TYPICAL as the default
+model entry. Both steps require TYP/TYPICAL; list order does not change that selection.
 
 ics55 corner naming: `Cworst/Cbest` = worst/best capacitance; `RCworst/RCbest` = worst/best for both R and C; `TYPICAL` = typical.
 
@@ -1044,6 +1124,35 @@ temperature; for example, MIN uses -40°C standard-cell libraries alongside the
 0°C IO library. Standard-cell libraries, SPEF temperatures and the configured
 signoff corners are unaffected. A `sta.liberty` setting replaces the entire default
 list, so the standard-cell libraries must be listed as well.
+
+An assembled top also needs its macro libraries in `sta.liberty`; listing them
+in `pdk.overrides.libs` does not populate final STA. Harden characterizes each
+selected PVT/RC scenario using its actual libraries, timing constraints and SPEF,
+then writes `output/timing_models/<PVT>_<temperature>/<RC>/<top>.lib` (max) and `<top>_min.lib`.
+`timing_models/manifest.json` records the models and their input provenance.
+The existing `output/<design>_harden.lib` remains the TYP/TYPICAL model.
+
+The manifest records both `path` and `min_path`. Native STA selects delay
+families by analysis type, retaining setup/recovery from max and hold/removal
+from min. Cells without an explicit min override keep their ordinary library
+for both analyses. A max-only macro model does not establish hold coverage.
+This interface covers final STA and Harden, not optimization snapshots, which
+do not yet support paired models. Complete handoff is not proof of equivalence
+to flattened timing; review the source constraints and extracted path coverage.
+
+For RC-specific macro models, add complete groups with `rc_corner`, for example:
+
+```json
+{"corner":"MIN", "temperature":-40, "rc_corner":"Cbest",
+ "path":["/pdk/ff_std.lib", "/pdk/ff_io.lib", "/core/timing_models/MIN_m40/Cbest/core.lib"],
+ "min_path":["/core/timing_models/MIN_m40/Cbest/core_min.lib"]}
+```
+
+Set the full list with `ecc param set sta.liberty '<JSON-list>'`; select
+`--workspace` when updating an existing workspace. An exact PVT/RC group replaces
+the PVT-only group for that scenario, so include all standard-cell, IO and macro
+libraries. Without an exact match, the PVT-only default is used. Duplicate
+groups are rejected, not resolved by list order. Never relabel a TYP model as MIN.
 
 For each corner, ecc-tools splits the reports by path type (`sta_ecc/report/<lib_corner>_<temp>/<RCcorner>/`):
 
@@ -1069,8 +1178,9 @@ present, the signoff package includes the report once at
 
 ### 13.5 emir (iEMIR)
 
-`emir_ecc.json` contains one public field, `technology_file_path`. When the
-template value is empty, workspace refresh fills it with the workspace-local
+`emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`, and
+`supply_ground_pins`. When the
+technology path is empty, workspace refresh fills it with the workspace-local
 `config/ics55_synthetic.tech` copy created from the packaged resource. Explicit
 paths are preserved. Preflight for an `emir` selection requires the configured
 path to exist. Change it with:
@@ -1078,11 +1188,33 @@ path to exist. Change it with:
 ```bash
 ecc param list --step emir
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
+# For a flow entered after floorplanning, supply its matching PLOC explicitly.
+ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
+# Only after confirming these pin pairs against the design's power plan:
+ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace NAME
 ```
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
 PDN location file (`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`), and
-the per-instance power from `power_analysis`. Sub-phases are load data → run
+the per-instance power from `power_analysis`. An empty `ploc_file_path` keeps
+this upstream lookup. A nonempty value overrides it, allowing an imported
+floorplan's PLOC to be used in a separate continuation workspace. Use an
+absolute path outside EMIR's output directory; ECC passes it unchanged and
+does not copy or regenerate it. The PLOC must match the input power grid.
+Changing project parameters alone does not update an existing workspace:
+select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
+The bundled synthetic technology is flow-test data, not foundry signoff data.
+
+`supply_ground_pins` defaults to `{}`. It supplies return-ground **pin names**
+only where Liberty leaves them unspecified; it neither overrides a known
+Liberty association nor changes voltages, power, or DEF connectivity. Nonzero
+per-supply current without a known return is rejected. iPW's native V2 TSV
+preserves each supply's voltage and power; ECC forwards it without conversion.
+iEMIR writes `emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` to show which
+rails have analyzed power and ground contacts. A successful run with omitted
+PLOC domains is not a full-chip power signoff.
+
+Sub-phases are load data → run
 EMIR → save data. Native reports under
 `emir_ecc/data/emir/emir_reporter/` are copied into `emir_ecc/report/`.
 `emir` is an advisory flow step: an incomplete analysis is recorded, but does

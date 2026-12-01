@@ -24,6 +24,7 @@ from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.path import MissingPathError, PathArg, require_path
+from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
 
 def sta_workers(workspace, step) -> int:
@@ -42,10 +43,10 @@ def sta_workers(workspace, step) -> int:
     )
     if sys.platform != "linux":
         return 1
-    cpu_count = os.cpu_count() or 1
-    if hasattr(os, "sched_getaffinity"):
-        with suppress(OSError):
-            cpu_count = min(cpu_count, len(os.sched_getaffinity(0)) or 1)
+    env_budget = env_thread_budget()
+    if env_budget is not None:
+        return min(value, max(1, corner_count), env_budget)
+    cpu_count = min(max(1, os.cpu_count() or 1), thread_budget())
     return min(value, max(1, corner_count), cpu_count)
 
 
@@ -179,6 +180,7 @@ class _ParallelTiming(ECCToolsModule):
         max_paths_per_analysis: int = 20,
         max_paths: int = 1000,
         corner: str = "",
+        min_lib_paths: list[str] | None = None,
     ) -> None:
         # The last call is the barrier: generic run_sta cannot mark success early.
         self.jobs.append(
@@ -188,6 +190,7 @@ class _ParallelTiming(ECCToolsModule):
                 "report_dir": report_dir,
                 "feature_dir": feature_dir,
                 "lib_paths": lib_paths if lib_paths is not None else [],
+                "min_lib_paths": min_lib_paths if min_lib_paths is not None else [],
                 "sdc_path": sdc_path,
                 "spef_path": spef_path,
                 "output_modes": output_modes,

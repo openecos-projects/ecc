@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import (
     PDK,
     EccData,
@@ -23,6 +24,7 @@ from chipcompiler.data import (
     Workspace,
 )
 from chipcompiler.data.types import AnalysisData
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
@@ -89,6 +91,10 @@ class FakeSynthesisStaModule:
 
     def run_timing(self, **kwargs):
         self.calls.append(("run_timing", kwargs))
+
+    def feature_sammry(self, json_path):
+        json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
+        return True
 
 
 def _fake_logger() -> Any:
@@ -167,7 +173,7 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     original_config = json.loads(
         (
             Path(__file__).resolve().parents[3]
-            / "chipcompiler/tools/ecc/configs/floorplan_ecc.json"
+            / "chipcompiler/tools/ecc/configs/defaults/floorplan_ecc.json"
         ).read_text()
     )
     original_config["macro_placer"].update(
@@ -693,18 +699,21 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     for path in (netlist, techlef, lef, liberty, sdc):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
+    sdc.write_text(SDC_INPUT_TEMPLATE)
 
     logger: Any = FakeLogger()
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(tech=techlef, lefs=[lef], libs=[liberty], sdc=sdc),
+        pdk=PDK(name="ics55", version="v1", tech=techlef, lefs=[lef], libs=[liberty]),
         config={
             "db": tmp_path / "config" / "db.json",
             StepEnum.STA.value: tmp_path / "config" / "sta_ecc.json",
         },
         logger=logger,
     )
+    workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
+    generate_timing_scripts(workspace)
     step = EccStep(
         output=EccOutput(verilog=netlist),
         name=StepEnum.SYNTHESIS.value,
@@ -740,7 +749,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "report_dir": step.report.dir / "post_synthesis",
                 "feature_dir": step.feature.dir / "post_synthesis",
                 "lib_paths": [liberty],
-                "sdc_path": workspace.directory / "origin/pre_CTS" / f"{sdc.name}.ecc.tcl",
+                "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
                 "max_paths": 1000,
                 "corner": "post_synthesis",
             },
@@ -820,6 +829,9 @@ def test_run_rcx_propagates_init_failure(tmp_path, monkeypatch):
 
     assert ecc_runner.run_rcx(workspace, step, module) is False
 
+    assert [call for call in module.calls if call[0] == "init_rcx"] == [
+        ("init_rcx", {"config": ""})
+    ]
     call_names = [call[0] for call in module.calls]
     assert "init_rcx" in call_names
     assert "run_rcx" not in call_names
@@ -926,23 +938,31 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     config_dir.mkdir()
     max_lib = tmp_path / "pdk" / "max.lib"
     min_lib = tmp_path / "pdk" / "min.lib"
+    early_macro_lib = tmp_path / "pdk" / "macro_early.lib"
     sdc = tmp_path / "pdk" / "gcd.sdc"
     spef_root = tmp_path / "rcx_ecc" / "output"
     for path in (
         max_lib,
         min_lib,
+        early_macro_lib,
         sdc,
         spef_root / "gcd_RCworst_125C.spef",
         spef_root / "gcd_Cbest_m40C.spef",
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
+    sdc.write_text("create_clock -name CORE -period 7.5 [get_ports clk]\n")
     sta_config = config_dir / "sta_ecc.json"
     sta_config.write_text(
         json.dumps(
             {
                 "liberty": [
-                    {"corner": "MAX", "temperature": 125, "path": [str(max_lib)]},
+                    {
+                        "corner": "MAX",
+                        "temperature": 125,
+                        "path": [str(max_lib)],
+                        "min_path": [str(early_macro_lib)],
+                    },
                     {"corner": "MIN", "temperature": -40, "path": [str(min_lib)]},
                 ],
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
@@ -962,7 +982,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(libs=[max_lib, min_lib], sdc=sdc),
+        pdk=PDK(name="ics55", version="v1", libs=[max_lib, min_lib], sdc=sdc),
         parameters=Parameters(data={"sta_max_paths": 500, "clock": "clk", "frequency_max": 100}),
         config={StepEnum.STA.value: incorrect_sta_config, StepEnum.RCX.value: rcx_config},
         logger=logger,
@@ -1011,11 +1031,10 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MAX_125" / "RCworst",
             "feature_dir": step.feature.dir / "MAX_125" / "RCworst",
             "lib_paths": [str(max_lib)],
-            "sdc_path": (
-                workspace.directory / "origin/post_CTS/MAX_125_RCworst.tcl"
-                if generated_sdc
-                else workspace.directory / "origin/post_CTS" / f"{sdc.name}.ecc.tcl"
-            ),
+            "min_lib_paths": [str(early_macro_lib)],
+            "sdc_path": workspace.directory
+            / "origin/post_CTS"
+            / ("MAX_125_RCworst.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_RCworst_125C.spef"),
             "output_modes": ("report", "structured"),
             "max_paths": 500,
@@ -1027,11 +1046,10 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             "report_dir": step.report.dir / "MIN_m40" / "Cbest",
             "feature_dir": step.feature.dir / "MIN_m40" / "Cbest",
             "lib_paths": [str(min_lib)],
-            "sdc_path": (
-                workspace.directory / "origin/post_CTS/MIN_m40_Cbest.tcl"
-                if generated_sdc
-                else workspace.directory / "origin/post_CTS" / f"{sdc.name}.ecc.tcl"
-            ),
+            "min_lib_paths": [],
+            "sdc_path": workspace.directory
+            / "origin/post_CTS"
+            / ("MIN_m40_Cbest.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_Cbest_m40C.spef"),
             "output_modes": ("report", "structured"),
             "max_paths": 500,

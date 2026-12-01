@@ -549,7 +549,10 @@ structured `config_overrides` in `home/params.toml`;
 configuration refresh. PDK path schemas live in `config_params/pdk.py` and
 write `[pdk.overrides]`; keep `pdk.root` on `ecc pdk set-root`. Never add
 workspace input, output, temporary, generated-artifact, or STA multi-corner
-liberty paths as CLI parameters.
+liberty paths as CLI parameters. The reviewed `emir.ploc_file_path` exception
+accepts an external floorplan's supply-location input for a continuation
+workspace; it does not redirect generated PLOC output. Empty retains the
+canonical upstream post-floorplan lookup.
 
 `test/data/test_config_coverage.py` compares each JSON template field with
 exactly one direct schema, legacy mapping, or protected-path entry. Update
@@ -702,6 +705,7 @@ For command-line automation and scripting, run CLI via Nix:
 
 ```bash
 nix run . -- init gcd
+nix run . -- project set design.rtl /path/to/gcd.v --project gcd
 nix run . -- check --project gcd
 nix run . -- run --project gcd
 nix run . -- status --project gcd
@@ -712,6 +716,7 @@ Or run through the active uv environment:
 
 ```bash
 uv run ecc init gcd
+uv run ecc project set design.rtl /path/to/gcd.v --project gcd
 uv run ecc check --project gcd
 uv run ecc run --project gcd
 ```
@@ -734,7 +739,7 @@ uv run ecc doctor --project gcd --plain
 `ecc pdk set-root <path>` wires an already-ready ics55 PDK into the
 project (writes `[pdk] root` in `ecc.toml` as an absolute path; incomplete
 contents are advisory). `ecc pdk show` reports the effective root, which
-resolver won (ecc.toml / `CHIPCOMPILER_ICS55_PDK_ROOT` / `ICS55_PDK_ROOT` /
+resolver won (ecc.toml / `ECC_PDK_ROOT` /
 repo default), and a contents check; `ecc pdk unset` clears the override:
 
 ```bash
@@ -791,18 +796,35 @@ and the filler physical database. Set `emir.technology_file_path` to the absolut
 path of a real `process.tech`, using `ecc param set` or `[emir]` in `ecc.toml`.
 The value is replayed into `config/emir_ecc.json` when creating or refreshing the
 workspace; editing only that generated JSON is not persistent. The default is
-an empty placeholder and will stop the step. Supply sources come from iFP's
+an empty template value; workspace refresh supplies the packaged synthetic
+technology copy for flow testing, not foundry signoff. Supply sources come from iFP's
 `post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
 without enabling `add_ploc_from_top_def`. These are ideal sources at PDN stripe
-intersections, not a package/pad model. Native outputs go to `emir_ecc/data/emir/`;
+intersections, not a package/pad model. For a continuation workspace that
+imports a floorplanned design without the upstream PDN step, set
+`emir.ploc_file_path` to that design's existing PLOC using `ecc param set`
+(`--workspace NAME` for an existing workspace). This optional external-input
+path takes precedence over upstream lookup; empty preserves normal flow
+behavior. It is passed unchanged, not copied, and must be an absolute path
+outside EMIR's output directory. Native outputs go to `emir_ecc/data/emir/`;
 after a successful save, every file under `data/emir/emir_reporter/` is published
 to `emir_ecc/report/`, where the GUI discovers step reports. Publication failure
 is logged without changing the save result.
 
-CI explicitly selects `test/fixtures/emir/ics55_synthetic.tech`. Its resistance
-and EM limits are invented test data, **not foundry data**. A successful CI run
-with this fixture verifies execution and data handoff only; its IR/EM numbers
-must not be used for signoff. Normal projects do not select it automatically.
+For exploratory analysis only, `ecc param set emir.allow_unmapped_pg_pins true
+--project <project> --workspace <name>` allows individual PG pins without graph
+contacts. The default remains strict. Currents are omitted only on the missing
+contact's net, never reassigned. Review `report/supply_coverage.tsv` and
+`report/supply_coverage.rpt` for the missing power/return contacts and current
+totals. IR/EM report headers identify this mode; execution success is not
+full-chip signoff. Logical DEF connection, voltage and solver checks still apply.
+
+Every workspace gets `config/ics55_synthetic.tech`, copied from the packaged
+`chipcompiler/tools/ecc/configs/defaults/`, and EMIR falls back to it whenever
+`technology_file_path` is empty. Its resistance and EM limits are invented test
+data, **not foundry data**: a successful run on it verifies execution and data
+handoff only, and its IR/EM numbers must not be used for signoff. Point
+`emir.technology_file_path` at real foundry data before trusting any number.
 
 Any step of the rtl2gds chain can be excluded from a workspace at creation
 time, not only the three optional steps — placement-parasitic optimization
@@ -973,15 +995,13 @@ The project config is the CLI input surface:
 [design]
 name = "gcd"
 top = "gcd"
-rtl = ["rtl/gcd.v"]
+rtl = ["/path/to/gcd.v"]
+sdc = "timing_constraints_template.tcl" # five-field template generated by ecc init
 # Optional input declarations for non-RTL entry ranges:
 # netlist = "inputs/gcd.v"
 # golden_netlist = "inputs/gcd-golden.v"
 # def = "inputs/gcd.def"
-# sdc = "constraints/gcd.sdc"
 # spef = "inputs/gcd.spef"
-clock_port = "clk"
-frequency_mhz = 100.0
 
 [pdk]
 name = "ics55"
@@ -1017,7 +1037,7 @@ Runtime handling:
 If Yosys is not found, install the managed toolchain with the ECC installer
 `--with-toolchain` flag (see the [README](../README.md#installation)). The
 installer wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and
-`CHIPCOMPILER_ICS55_PDK_ROOT`. To point at an existing OSS CAD Suite instead:
+`ECC_PDK_ROOT`. To point at an existing OSS CAD Suite instead:
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
@@ -1124,35 +1144,18 @@ For the ICS55 GCD tool integration test:
 ```bash
 nix develop
 export PATH=/path/to/ecc-sizer/build/src:$PATH
-export CHIPCOMPILER_ICS55_PDK_ROOT=/path/to/ics55-pdk
+export ECC_PDK_ROOT=/path/to/ics55-pdk
 .venv/bin/python -m pytest test/integration/test_rtl2gds_flow.py::test_ics55_gcd -q -s
 ```
 
 ### PDK
 
-Resolution priority for `get_pdk("ics55")` in `chipcompiler/data/pdk.py`:
+See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, ICS55
+`VERSION` release selection, and point-tool `configs/defaults` +
+`configs/pdk/<variant>` overrides.
 
-1. Explicit `pdk_root` argument.
-2. `CHIPCOMPILER_ICS55_PDK_ROOT` environment variable.
-3. Legacy `ICS55_PDK_ROOT` environment variable.
-4. Default: `../pdk/icsprout55-pdk` next to the ecc checkout (the ecos-studio
-   workspace location).
-
-The runtime path is carried by the manifest project's PDK bindings
-(`pdk_root` in `base_design`) and, for CLI projects, by `ecc pdk set-root`.
-Workspace creation persists the resolved root in `home/params.toml` as `pdk_root`
-(under `[pdk] root`), so a workspace resolves identically on every machine.
-Loading an existing workspace whose persisted root is empty/missing still
-falls back to the environment variables, but `ecc run` then emits a
-`pdk_root_env_fallback` warning naming the variable it resolved from — the
-warning only fires when the workspace names the ics55 PDK (or no PDK at all),
-since those environment variables only apply to ics55. Run
-`ecc run --overwrite` to pin the root into the workspace.
-
-Example:
-
-```bash
-CHIPCOMPILER_ICS55_PDK_ROOT=/path/to/pdk uv run ecc
+```sh
+ECC_PDK_ROOT=/path/to/pdk ecc init /path/to/project
 ```
 
 ## Common Workflows

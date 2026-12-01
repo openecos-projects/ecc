@@ -279,20 +279,23 @@ def test_workspace_spec_update_is_atomic_revisioned_and_idempotent(
     assert read_engineering_snapshot(repeated.workspace) == after
 
 
+@pytest.mark.parametrize("filename", ["cts_ecc.json", "db_ecc.json"])
 def test_workspace_spec_update_preserves_unknown_config_extensions(
-    tmp_path, minimal_ics55_pdk_factory
+    tmp_path, minimal_ics55_pdk_factory, filename
 ):
+    from chipcompiler.data.workspace.config_manifest import modified_derived_configs
     from chipcompiler.engine import create_workspace_from_spec, update_workspace_from_spec
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot
+    from chipcompiler.utility import json_write
 
     payload, bindings = _shared_fixture("valid.json")
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     target = tmp_path / "workspace"
     created = create_workspace_from_spec(target, payload["workspaceSpec"], bindings)
-    cts_path = target / "config" / "cts_ecc.json"
-    cts = json.loads(cts_path.read_text(encoding="utf-8"))
-    cts["custom_extension"] = {"enabled": True, "label": "preserve-me"}
-    cts_path.write_text(json.dumps(cts), encoding="utf-8")
+    config_path = target / "config" / filename
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["custom_extension"] = {"enabled": True, "label": "preserve-me"}
+    assert json_write(config_path, config)
 
     update_spec = deepcopy(payload["workspaceSpec"])
     update_spec["design"]["clockPort"] = "clock"
@@ -304,8 +307,11 @@ def test_workspace_spec_update_preserves_unknown_config_extensions(
         "preserve-extension-1",
     )
 
-    updated_cts = json.loads(cts_path.read_text(encoding="utf-8"))
-    assert updated_cts["custom_extension"] == {"enabled": True, "label": "preserve-me"}
+    updated = json.loads(config_path.read_text(encoding="utf-8"))
+    assert updated.pop("custom_extension") == config["custom_extension"]
+    assert modified_derived_configs(target) == [filename]
+    assert json_write(config_path, updated)
+    assert modified_derived_configs(target) == []
 
 
 def test_workspace_spec_update_fails_when_current_config_cannot_be_read(
@@ -397,6 +403,11 @@ def test_workspace_spec_update_keeps_generated_filelist_relocatable(
     assert not persisted.is_absolute()
     assert (target / persisted).is_file()
     assert reopened.design.input_filelist == target / persisted
+
+    synthesis = next(target.glob("*_synthesis_yosys"))
+    script = (synthesis / "data" / "global_var.tcl").read_text(encoding="utf-8")
+    assert str(synthesis / "output") + "/" in script
+    assert f".{target.name}.staging-" not in script
 
 
 def test_workspace_spec_update_retain_backup_preserves_replaced_generation(
@@ -788,6 +799,11 @@ def test_workspace_spec_update_carries_parameters_when_the_flow_changes(
 def test_workspace_spec_update_reresolves_declared_sta_paths_against_the_new_pdk(
     tmp_path, minimal_ics55_pdk_factory
 ):
+    def add_liberty_resource(root):
+        path = root / "liberty" / "cell.lib"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("library(cell) {}\n")
+
     from chipcompiler.data import load_workspace
     from chipcompiler.engine import create_workspace_from_spec, update_workspace_from_spec
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
@@ -795,6 +811,7 @@ def test_workspace_spec_update_reresolves_declared_sta_paths_against_the_new_pdk
     payload, bindings = _shared_fixture("valid.json")
     old_pdk = minimal_ics55_pdk_factory(tmp_path / "old-pdk")
     bindings["pdk"]["root"] = str(old_pdk)
+    add_liberty_resource(old_pdk)
     target = tmp_path / "workspace"
     create_workspace_from_spec(target, payload["workspaceSpec"], bindings)
     declared_liberty = [{"corner": "MAX", "temperature": 25, "path": ["liberty/cell.lib"]}]
@@ -803,6 +820,7 @@ def test_workspace_spec_update_reresolves_declared_sta_paths_against_the_new_pdk
     assert sta["liberty"][0]["path"] == [str(old_pdk / "liberty/cell.lib")]
 
     new_pdk = minimal_ics55_pdk_factory(tmp_path / "new-pdk")
+    add_liberty_resource(new_pdk)
     update_workspace_from_spec(
         target,
         read_engineering_snapshot_from_directory(target)["workspaceRevision"],
@@ -818,6 +836,11 @@ def test_workspace_spec_update_reresolves_declared_sta_paths_against_the_new_pdk
 def test_workspace_spec_update_rebinds_an_unset_liberty_baseline_to_the_new_pdk(
     tmp_path, minimal_ics55_pdk_factory
 ):
+    def add_liberty_resource(root):
+        path = root / "liberty" / "cell.lib"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("library(cell) {}\n")
+
     from chipcompiler.data import load_workspace
     from chipcompiler.engine import (
         apply_workspace_parameters,
@@ -827,7 +850,9 @@ def test_workspace_spec_update_rebinds_an_unset_liberty_baseline_to_the_new_pdk(
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
 
     payload, bindings = _shared_fixture("valid.json")
-    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "old-pdk"))
+    old_pdk = minimal_ics55_pdk_factory(tmp_path / "old-pdk")
+    add_liberty_resource(old_pdk)
+    bindings["pdk"]["root"] = str(old_pdk)
     target = tmp_path / "workspace"
     create_workspace_from_spec(target, payload["workspaceSpec"], bindings)
     declared = [{"corner": "MAX", "temperature": 25, "path": ["liberty/cell.lib"]}]
@@ -837,6 +862,7 @@ def test_workspace_spec_update_rebinds_an_unset_liberty_baseline_to_the_new_pdk(
     apply_workspace_parameters(target, revision, {}, ("sta.liberty",))
 
     new_pdk = minimal_ics55_pdk_factory(tmp_path / "new-pdk")
+    add_liberty_resource(new_pdk)
     update_workspace_from_spec(
         target,
         read_engineering_snapshot_from_directory(target)["workspaceRevision"],
@@ -847,3 +873,47 @@ def test_workspace_spec_update_rebinds_an_unset_liberty_baseline_to_the_new_pdk(
 
     sta = json.loads(load_workspace(target).config["sta"].read_text(encoding="utf-8"))
     assert all(str(new_pdk) in path for entry in sta["liberty"] for path in entry["path"])
+
+
+def test_workspace_spec_update_retry_without_a_named_revision_is_replayed(
+    tmp_path, minimal_ics55_pdk_factory
+):
+    """A caller that names no revision passes the current one for the check only."""
+    from chipcompiler.engine import (
+        WorkspaceLifecycleError,
+        create_workspace_from_spec,
+        update_workspace_from_spec,
+    )
+    from chipcompiler.engine.snapshot.store import read_engineering_snapshot
+
+    payload, bindings = _shared_fixture("valid.json")
+    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    target = tmp_path / "workspace"
+    create_workspace_from_spec(target, payload["workspaceSpec"], bindings, "create-1")
+    updated_spec = deepcopy(payload["workspaceSpec"])
+    updated_spec["design"]["clockPort"] = "clock"
+
+    updated = update_workspace_from_spec(
+        target, 1, updated_spec, bindings, "update-1", revision_pinned=False
+    )
+    after = read_engineering_snapshot(updated.workspace)
+    assert after["workspaceRevision"] == 2
+    # The retry arrives with the revision that is current now.
+    repeated = update_workspace_from_spec(
+        target, 2, updated_spec, bindings, "update-1", revision_pinned=False
+    )
+    assert read_engineering_snapshot(repeated.workspace) == after
+
+    # Another request under the same id is a conflict, and the revision is
+    # still checked for a new command.
+    with pytest.raises(WorkspaceLifecycleError) as reused:
+        update_workspace_from_spec(
+            target, 2, payload["workspaceSpec"], bindings, "update-1", revision_pinned=False
+        )
+    assert reused.value.code == "idempotency_conflict"
+    with pytest.raises(WorkspaceLifecycleError) as stale:
+        update_workspace_from_spec(
+            target, 1, payload["workspaceSpec"], bindings, "update-2", revision_pinned=False
+        )
+    assert stale.value.code == "revision_conflict"
+    assert read_engineering_snapshot(repeated.workspace) == after

@@ -42,19 +42,19 @@ Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb) with the o
 > This tutorial targets v0.1.0-alpha.12. Earlier releases do not provide every command used here (`ecc doctor`, `ecc doc`, the `signoff`/`report` groups, and all `run` workspace/range selectors). Check with `ecc --version`; for source-tree development, follow [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli).
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 Install Yosys (OSS CAD Suite with the slang frontend built in) and the ICS55 PDK as well (recommended; the flow in this tutorial works out of the box):
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
@@ -65,7 +65,7 @@ The wrapper installs to `~/.local/bin`. If that directory is not on your `PATH`,
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The `--with-toolchain` wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and `CHIPCOMPILER_ICS55_PDK_ROOT`, so Yosys and the ICS55 PDK are configured by the wrapper; when the toolchain is missing later, re-run the installer with `--with-toolchain`. Check the environment with `ecc doctor` (see §2.4).
+The `--with-toolchain` wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and `ECC_PDK_ROOT`, so Yosys and the ICS55 PDK are configured by the wrapper; when the toolchain is missing later, re-run the installer with `--with-toolchain`. Check the environment with `ecc doctor` (see §2.4).
 
 ### 2.2 Running from source (optional)
 
@@ -93,7 +93,7 @@ mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/b
 # ② PDK: icsprout55-pdk; liberty/GDS need `make unzip` (~1 GB, from the PDK's own Releases)
 git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
 make -C ~/.local/icsprout55-pdk unzip
-export CHIPCOMPILER_ICS55_PDK_ROOT=~/.local/icsprout55-pdk   # recommended: add to ~/.bashrc
+export ECC_PDK_ROOT=~/.local/icsprout55-pdk   # recommended: add to ~/.bashrc
 
 # ③ Yosys: OSS CAD Suite (needs yosys ≥ v0.67 for the built-in slang frontend)
 #    Download the linux-x64 package from https://github.com/YosysHQ/oss-cad-suite-build/releases, then:
@@ -176,9 +176,9 @@ This generates the project skeleton:
 
 ```
 gcd/
-├── ecc.toml       # project config (edit as needed in the next step)
-├── rtl/           # put Verilog sources or a filelist here
-└── constraints/   # reserved for constraints (none needed in this tutorial, see §3.3)
+├── ecc.toml                         # project config
+├── project.json                     # project identity and workspace registry
+└── timing_constraints_template.tcl  # five-field timing input template, see §3.3
 
 # the workspace is created by the first `ecc run`: `gcd/default/` by default and
 # registered in `project.json`. Create another managed workspace with
@@ -191,14 +191,17 @@ This tutorial uses the bundled gcd example — a 16/16-bit subtractive GCD unit 
 
 ```bash
 # Download the gcd example shipped in the repository (or use any .v file of your own)
-curl -fL -o rtl/gcd.v \
+curl -fL -o gcd.v \
   https://raw.githubusercontent.com/openecos-projects/ecc/main/docs/examples/gcd/gcd.v
 
 # With a local clone, copying the file works too:
-# cp /path/to/ecc/docs/examples/gcd/gcd.v rtl/
+# cp /path/to/ecc/docs/examples/gcd/gcd.v .
+
+# init leaves the RTL list empty; bind the downloaded file:
+ecc project set design.rtl gcd.v
 ```
 
-For multi-file designs, switch to a filelist (`rtl = ["rtl/filelist.f"]`); see [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) and the [filelist grammar](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md).
+Sources may also stay outside the project: `ecc project set design.rtl /path/to/filelist.f` selects an external filelist without copying it into the project root. Workspace creation snapshots its inputs into `origin/`. See [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) and the [filelist grammar](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md).
 
 ### 3.3 Understanding ecc.toml
 
@@ -206,26 +209,24 @@ For multi-file designs, switch to a filelist (`rtl = ["rtl/filelist.f"]`); see [
 [design]
 name = "gcd"
 top = "gcd"              # top module name
-rtl = ["rtl/gcd.v"]      # a single Verilog file, or a filelist for multi-source designs
+rtl = ["gcd.v"]          # set in §3.2; init defaults to []
+sdc = "timing_constraints_template.tcl" # edit this file to change clocks
 # Optional entry inputs for a non-RTL range:
 # netlist = "inputs/gcd.v"
 # golden_netlist = "inputs/gcd-golden.v"
 # def = "inputs/gcd.def"
-# sdc = "constraints/gcd.sdc"
 # spef = "inputs/gcd.spef"
-clock_port = "clk"       # clock port name
-frequency_mhz = 100.0    # target frequency (MHz)
 
 [pdk]
 name = "ics55"           # ics55 is currently the only supported PDK
-root = ""                # empty = fall back to the CHIPCOMPILER_ICS55_PDK_ROOT env var
+root = ""                # empty = fall back to the ECC_PDK_ROOT env var
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
 preset = "rtl2gds"       # the complete RTL-to-Harden flow used in this tutorial
 ```
 
-For the gcd example, the defaults produced by `init` happen to be exactly right (the top module is literally `gcd`, the clock port is `clk`) — **you don't need to change a single character**. For your own design, check the four fields `top`, `rtl`, `clock_port`, and `frequency_mhz`.
+For the gcd example, set the RTL path as shown above; the default top `gcd` and timing template's `clk`/100 MHz clock already match. For your own design, set `top` and `rtl` in `ecc.toml` and edit the template's `primary_clocks` commands.
 
 You can edit `ecc.toml` in an editor, or set the same declarations from the command line with the `ecc project` group (writes `ecc.toml`, comments preserved; see [User Guide §8.5](ecc-user-guide.en.md#85-project--workspace--edit-project-declarations-and-refresh-workspaces) (`ecc doc ug`)):
 
@@ -234,15 +235,15 @@ ecc project set design.top my_chip            # set one declaration
 ecc project set design.rtl rtl/cpu.v rtl/uart.v   # replace the whole RTL list
 ecc project add design.rtl rtl/sram.v         # append one more RTL source
 ecc project remove design.rtl rtl/sram.v      # drop an RTL source
-ecc project set design.clock_port clk_i       # rename the clock port
+ecc project set design.sdc /path/to/timing_inputs.tcl  # select another five-field input
 ecc project set flow.preset syn_sta           # switch preset
 ecc project show                              # list what ecc.toml declares
 ```
 
 Two things worth knowing:
 
-- **No hand-written SDC needed**: the flow generates `origin/gcd.sdc` from `clock_port` and `frequency_mhz`, with zero input/output delay, separate setup/hold uncertainty, transition and maximum-fanout constraints, and the PDK output load when configured. A user-supplied `design.sdc` is copied unchanged instead;
-- **PDK resolution order**: `pdk.root` in `ecc.toml` > env var `CHIPCOMPILER_ICS55_PDK_ROOT` > `ICS55_PDK_ROOT`. `ecc pdk show` also reports a repository-default path for convenience, but `ecc check` and `ecc run` require one of the three explicit sources. If you used the one-shot installer, the env var is already set, so leaving `root` empty is fine.
+- **Timing inputs**: `ecc init` writes five TOML string fields into `timing_constraints_template.tcl`, with an active `clk`/100 MHz default. Edit that file, not the project TOML. ECC snapshots it and generates executable Tcl under `origin/pre_CTS/` and `origin/post_CTS/`; complete SDC files must be converted first. See [the timing input format](ecc-config-ref.en.md#17-five-user-written-timing-inputs);
+- **PDK resolution order**: `pdk.root` in `ecc.toml` > env var `ECC_PDK_ROOT`. `ecc pdk show` also reports a repository-default path for convenience, but `ecc check` and `ecc run` require one of the three explicit sources. If you used the one-shot installer, the env var is already set, so leaving `root` empty is fine.
 
 ### 3.4 Validate
 
@@ -255,7 +256,7 @@ $ ecc check
   inspect: ecc status
   run: ecc run
   rtl: pass
-    path: rtl/gcd.v
+    path: gcd.v
   inspect: ecc check
 rc=0
 ```
@@ -404,7 +405,7 @@ Each managed workspace is isolated under `gcd/<workspace-name>/`; `project.json`
 ```
 default/
 ├── home/               # flow.json (step states) + params.toml + checklist.json
-├── origin/             # frozen inputs: gcd.v + the auto-generated gcd.sdc
+├── origin/             # frozen RTL + timing inputs; pre_CTS/ and post_CTS/ scripts
 ├── config/             # configs actually in effect per step (view: ecc config <step>)
 ├── synthesis_yosys/    # each step dir is organized into log/ script/ output/ report/ ...
 ├── lec@synthesis_kepler_formal/   # inserted RTL-vs-netlist SEC check
@@ -582,14 +583,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-All required checklist items PASS (mapped netlist, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
+All required checklist items PASS (mapped netlist, the DEF and netlist each design-building step hands on, DRC clean, LVS clean, **LEC equivalence proven**, SPEF integrity, setup/hold closure, Harden GDS/LEF/LIB, ...). The ATTENTION items are warn-policy entries: the advisory `antenna_check` and `emir` steps, which always ask for a report review, and any optional package file that is missing. They never block export.
 
 ### 5.6 Open a step GDS in KLayout (optional): ecc gdsview
 
@@ -897,7 +898,7 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 | `[error] derived_configs_modified` | `workspace refresh` found a managed JSON config or `macro_location.tcl` changed since the last derivation | preserve the change through `ecc param`/`ecc macro`/`ecc.toml`, or rerun refresh with `--force` to discard it |
 | run summary carries `warning: ecc.toml values override different project.json base values` (`config_layer_diverged`) | `ecc.toml` effectively disagrees with the baseline the first run recorded in `project.json`: `pdk.root` resolves to a different PDK than the first run used (e.g. the env var was repointed), or `flow.preset` differs from the workspace's declared range (e.g. a workspace created with `--preset synthesis_lec` under an `rtl2gds` ecc.toml) | does not affect the run result — safe to ignore; aligning the two sides makes it go away (`ecc pdk set-root`, or fix `flow.preset`) |
 | `[error] signoff_incomplete` (at export) | required deliverables missing (e.g. a failed step) | `ecc signoff inspect` for blocked items; debug with `ecc status`/`ecc log`, then rerun |
-| `ecc check` reports `pdk.root is required` | no PDK found | `ecc pdk set-root <path>` or set `CHIPCOMPILER_ICS55_PDK_ROOT` |
+| `ecc check` reports `pdk.root is required` | no PDK found | `ecc pdk set-root <path>` or set `ECC_PDK_ROOT` |
 | PDK liberty missing | PDK cloned without data files | `make -C ~/.local/icsprout55-pdk unzip` (add `USE_PROXY=true GH_PROXY=...` if needed) |
 | Downloads time out | restricted network | retry the installer; or install manually per §2.3 (the PDK's `make unzip` supports `USE_PROXY=true GH_PROXY=...`) |
 | doctor shows `sizer: fail` | required Sizer component not installed | `ecc doctor` exits non-zero. The complete `rtl2gds` chain contains Timing optimization, so install Sizer before running it. Build ecc-sizer per the remediation hint |

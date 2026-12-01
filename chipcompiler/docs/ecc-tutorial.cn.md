@@ -42,19 +42,19 @@ graph LR
 > 本教程面向 v0.1.0-alpha.12。更早版本不具备本文用到的全部命令（`ecc doctor`、`ecc doc`、`signoff`/`report` 命令组和完整的 `run` workspace/范围选择器）。先用 `ecc --version` 确认版本；从当前源码树开发时，按 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli) 配置。
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 同时安装 Yosys（OSS CAD Suite，内置 slang 前端）与 ICS55 PDK（推荐，本教程流程直接可用）：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
@@ -65,7 +65,7 @@ wrapper 默认安装到 `~/.local/bin`。该目录不在 `PATH` 中时加入（�
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`--with-toolchain` 安装的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `CHIPCOMPILER_ICS55_PDK_ROOT`，Yosys 与 ICS55 PDK 由 wrapper 自动配置；之后缺工具链时重新运行安装脚本加 `--with-toolchain` 即可补齐。环境体检用 `ecc doctor`（见 §2.4）。
+`--with-toolchain` 安装的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`，Yosys 与 ICS55 PDK 由 wrapper 自动配置；之后缺工具链时重新运行安装脚本加 `--with-toolchain` 即可补齐。环境体检用 `ecc doctor`（见 §2.4）。
 
 ### 2.2 从源码运行（可选）
 
@@ -93,7 +93,7 @@ mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/b
 # ② PDK：icsprout55-pdk，liberty/GDS 需 make unzip（约 1 GB，来自 PDK 官方 Releases）
 git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
 make -C ~/.local/icsprout55-pdk unzip
-export CHIPCOMPILER_ICS55_PDK_ROOT=~/.local/icsprout55-pdk   # 建议写入 ~/.bashrc
+export ECC_PDK_ROOT=~/.local/icsprout55-pdk   # 建议写入 ~/.bashrc
 
 # ③ Yosys：OSS CAD Suite（需 yosys ≥ v0.67，内置 slang 前端）
 #    从 https://github.com/YosysHQ/oss-cad-suite-build/releases 下载 linux-x64 包后：
@@ -176,9 +176,9 @@ $ cd gcd
 
 ```
 gcd/
-├── ecc.toml       # 项目配置（下一步按需修改）
-├── rtl/           # 放 Verilog 源码或 filelist
-└── constraints/   # 约束预留目录（本教程无需手写约束，见 §3.3）
+├── ecc.toml                         # 项目配置
+├── project.json                     # 项目标识和 workspace 登记
+└── timing_constraints_template.tcl  # 五组时序输入模板，见 §3.3
 
 # workspace 由首个 ecc run 创建：缺省为 gcd/default/，并写入 project.json 登记；
 # 可用 ecc run --workspace <名称> 创建其他受管 workspace。旧布局 runs/<id>/ 不再迁移，请新建项目与 workspace。
@@ -190,14 +190,17 @@ gcd/
 
 ```bash
 # 下载仓库自带的 gcd 示例（或任意你自己的 .v 文件）
-curl -fL -o rtl/gcd.v \
+curl -fL -o gcd.v \
   https://raw.githubusercontent.com/openecos-projects/ecc/main/docs/examples/gcd/gcd.v
 
 # 已 clone 仓库时直接拷贝也可以：
-# cp /path/to/ecc/docs/examples/gcd/gcd.v rtl/
+# cp /path/to/ecc/docs/examples/gcd/gcd.v .
+
+# init 的 RTL 列表为空，需要指定下载后的文件：
+ecc project set design.rtl gcd.v
 ```
 
-多文件设计请改用 filelist（`rtl = ["rtl/filelist.f"]`），语法见 [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) 与 [filelist 语法](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md)。
+源文件也可以留在项目外：`ecc project set design.rtl /path/to/filelist.f` 直接引用外部 filelist，不会复制到项目根目录；创建 workspace 时才把输入保存到其 `origin/`。语法见 [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) 与 [filelist 语法](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md)。
 
 ### 3.3 认识 ecc.toml
 
@@ -205,26 +208,24 @@ curl -fL -o rtl/gcd.v \
 [design]
 name = "gcd"
 top = "gcd"              # 顶层模块名
-rtl = ["rtl/gcd.v"]      # 单个 Verilog 文件，或多源时指向 filelist
+rtl = ["gcd.v"]          # 在 §3.2 中设置；init 默认是 []
+sdc = "timing_constraints_template.tcl" # 修改该文件设置时钟
 # 非 RTL 范围可按需声明入口输入：
 # netlist = "inputs/gcd.v"
 # golden_netlist = "inputs/gcd-golden.v"
 # def = "inputs/gcd.def"
-# sdc = "constraints/gcd.sdc"
 # spef = "inputs/gcd.spef"
-clock_port = "clk"       # 时钟端口名
-frequency_mhz = 100.0    # 目标频率（MHz）
 
 [pdk]
 name = "ics55"           # 目前支持 ics55
-root = ""                # 留空则用 CHIPCOMPILER_ICS55_PDK_ROOT 环境变量
+root = ""                # 留空则用 ECC_PDK_ROOT 环境变量
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
 preset = "rtl2gds"       # 本教程使用的完整 RTL-to-Harden 流程
 ```
 
-对 gcd 示例来说，`init` 生成的默认值恰好全部正确（顶层就叫 `gcd`，时钟端口 `clk`），**一个字都不用改**。换你自己的设计时，需要核对 `top`、`rtl`、`clock_port`、`frequency_mhz` 四项。
+对 gcd 示例，按上一步设置 RTL 路径即可；默认顶层 `gcd` 和时序模板中的 `clk`/100 MHz 已匹配。换成自己的设计时，修改 `ecc.toml` 中的 `top`、`rtl`，并填写时序模板中的 `primary_clocks` 命令。
 
 除了用编辑器改 `ecc.toml`，也可以用 `ecc project` 命令组直接改声明（写入 `ecc.toml`，保留注释；详见[用户指南 §8.5](ecc-user-guide.cn.md#85-project--workspace--编辑项目资源与刷新-workspace)（终端：`ecc doc ug --lang cn`））：
 
@@ -233,15 +234,15 @@ ecc project set design.top my_chip            # 设置一条声明
 ecc project set design.rtl rtl/cpu.v rtl/uart.v   # 整体替换 RTL 列表
 ecc project add design.rtl rtl/sram.v         # 追加一个 RTL 源
 ecc project remove design.rtl rtl/sram.v      # 删除一个 RTL 源
-ecc project set design.clock_port clk_i       # 改时钟端口名
+ecc project set design.sdc /path/to/timing_inputs.tcl  # 指定其他五组时序输入文件
 ecc project set flow.preset syn_sta           # 切换 preset
 ecc project show                              # 查看 ecc.toml 里声明的字段
 ```
 
 两个要点：
 
-- **无需手写 SDC**：flow 会根据 `clock_port` 与 `frequency_mhz` 自动生成 `origin/gcd.sdc`，其中输入/输出 delay 为 0，并包含独立的 setup/hold uncertainty、transition、最大扇出约束，以及 PDK 配置的输出负载；如提供 `design.sdc` 则原样复制，不重新生成；
-- **PDK 解析优先级**：`ecc.toml` 的 `pdk.root` > 环境变量 `CHIPCOMPILER_ICS55_PDK_ROOT` > `ICS55_PDK_ROOT`。`ecc pdk show` 为方便查看还会显示仓库默认路径，但 `ecc check` 与 `ecc run` 必须使用前三种显式来源之一。用了一键安装脚本则环境变量已就绪，`root` 留空即可。
+- **时序输入**：`ecc init` 在 `timing_constraints_template.tcl` 中生成五个 TOML 字符串，默认 `clk`/100 MHz。直接修改这个文件，不在项目 TOML 中填约束。ECC 保存输入副本，再生成 `origin/pre_CTS/` 和 `origin/post_CTS/` 下的可执行 Tcl；完整 SDC 必须先转换。详见[五组时序输入格式](ecc-config-ref.cn.md#17-用户填写的五组时序输入)；
+- **PDK 解析优先级**：`ecc.toml` 的 `pdk.root` > 环境变量 `ECC_PDK_ROOT`。`ecc pdk show` 为方便查看还会显示仓库默认路径，但 `ecc check` 与 `ecc run` 必须使用前三种显式来源之一。用了一键安装脚本则环境变量已就绪，`root` 留空即可。
 
 ### 3.4 校验
 
@@ -254,7 +255,7 @@ $ ecc check
   inspect: ecc status
   run: ecc run
   rtl: pass
-    path: rtl/gcd.v
+    path: gcd.v
   inspect: ecc check
 rc=0
 ```
@@ -403,7 +404,7 @@ $ ecc run --preset rtl2gds
 ```
 default/
 ├── home/               # flow.json（步骤状态）+ params.toml + checklist.json
-├── origin/             # 冻结的输入：gcd.v + 自动生成的 gcd.sdc
+├── origin/             # 冻结的 RTL + 时序输入，以及 pre_CTS/、post_CTS/ 脚本
 ├── config/             # 各步骤实际生效的配置（ecc config <step> 查看）
 ├── synthesis_yosys/    # 每步子目录内含 log/ script/ output/ report/ 等分类
 ├── lec@synthesis_kepler_formal/   # 插入的 RTL vs 网表 SEC 检查
@@ -581,14 +582,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-所有必需清单项均 PASS（映射网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
+所有必需清单项均 PASS（映射网表、各设计步骤交给下一步的 DEF 与网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
 
 ### 5.6 在 KLayout 中打开 step 的 GDS（可选）：ecc gdsview
 
@@ -891,7 +892,7 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 | `[error] derived_configs_modified` | `workspace refresh` 发现受管 JSON 或 `macro_location.tcl` 在上次派生后被改过 | 通过 `ecc param`/`ecc macro`/`ecc.toml` 保留修改，或加 `--force` 明确丢弃 |
 | run 汇总带 `warning: ecc.toml values override different project.json base values`（`config_layer_diverged`） | `ecc.toml` 与首次运行记录到 `project.json` 的基线实际不一致：`pdk.root` 解析到了与首次运行不同的 PDK（如环境变量改指向），或 `flow.preset` 与 workspace 声明的范围不一致（如用 `--preset synthesis_lec` 建的 workspace 配 `rtl2gds` 的 ecc.toml） | 不影响执行结果，可忽略；对齐两边即消失（`ecc pdk set-root` 或修正 `flow.preset`） |
 | `[error] signoff_incomplete`（export 时） | 必需交付物缺失（如某步失败） | `ecc signoff inspect` 看 blocked 项；`ecc status`/`ecc log` 排查失败步骤后重跑 |
-| `ecc check` 报 `pdk.root is required` | 未找到 PDK | `ecc pdk set-root <路径>` 或设 `CHIPCOMPILER_ICS55_PDK_ROOT` |
+| `ecc check` 报 `pdk.root is required` | 未找到 PDK | `ecc pdk set-root <路径>` 或设 `ECC_PDK_ROOT` |
 | PDK liberty 缺失 | 只 clone 了 PDK 没下数据 | `make -C ~/.local/icsprout55-pdk unzip`（可加 `USE_PROXY=true GH_PROXY=...`） |
 | 下载超时 | 网络受限 | 重试安装脚本；或按 §2.3 手动安装（PDK 的 `make unzip` 支持 `USE_PROXY=true GH_PROXY=...`） |
 | doctor 显示 `sizer: fail` | 必需的 Sizer 组件未安装 | `ecc doctor` 返回非零。完整 `rtl2gds` 链含 Timing optimization 步骤，运行前应安装 Sizer。按 remediation 提示源码构建 |

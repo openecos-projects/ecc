@@ -32,8 +32,8 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
             _issue(
                 "pdk",
                 f"pdk.name={cfg.pdk_name}",
-                "Set pdk.root in ecc.toml, or export CHIPCOMPILER_ICS55_PDK_ROOT / "
-                "ICS55_PDK_ROOT pointing at the icsprout55-pdk checkout.",
+                "Set pdk.root in ecc.toml, or export ECC_PDK_ROOT pointing at the "
+                "icsprout55-pdk checkout.",
             )
         ]
     try:
@@ -43,6 +43,24 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
     # SDC is generated during workspace creation, so only the PDK contents
     # and target-specific mapping requirement can be checked here.
     return pdk_issues(pdk, step_names, check_sdc=False)
+
+
+def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
+    """Name what the PDK lacks for a fresh run of the project's flow; None when ready.
+
+    Commands that judge a PDK without running it answer with the checks
+    `ecc run` applies before it creates a workspace.
+    """
+    from chipcompiler.cli.project.flow_selection import project_flow_plan
+
+    try:
+        plan = project_flow_plan(cfg, flow_config)
+    except ValueError:
+        # Config validation reports an invalid step policy.
+        plan = None
+    issues = pdk_issues_for_config(cfg, plan.enabled_steps if plan else ())
+    failure = preflight_failure({"issues": issues})
+    return failure["reason"] if failure else None
 
 
 def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:

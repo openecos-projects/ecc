@@ -332,6 +332,7 @@ def _reconcile_workspace_state(
         RuntimeProcessError,
         identity_is_live,
         validate_runtime_entry,
+        write_run_result,
     )
     from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -366,6 +367,8 @@ def _reconcile_workspace_state(
             run_id=process["run_id"] if process is not None else None,
             allow_markerless=process is None,
         )
+        if process is not None:
+            write_run_result(workspace, workspace_id, process, "interrupted")
         _remove_runtime_entry(project, workspace_id, raw_entry, blocking=blocking)
         repairs.append(f"runtime:{workspace_id}")
         if recovered:
@@ -472,6 +475,7 @@ def _require_refresh_command_proof(
 ) -> None:
     from chipcompiler.engine.workspace.lifecycle import (
         WorkspaceLifecycleError,
+        request_revision,
         workspace_command_fingerprint,
     )
 
@@ -512,11 +516,14 @@ def _require_refresh_command_proof(
             or set(request) != {"workspaceSpec", "workspaceBindings"}
         ):
             continue
+        # A request that named no revision is fingerprinted without one; a
+        # ledger written before that distinction existed is always pinned.
+        pinned = metadata.get("revisionPinned", True) is not False
         expected = workspace_command_fingerprint(
             "update",
             request["workspaceSpec"],
             request["workspaceBindings"],
-            source_revision,
+            request_revision(source_revision, pinned=pinned),
         )
         if record.get("fingerprint") == expected:
             matches.append(record)

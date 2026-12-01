@@ -35,20 +35,20 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb):
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 To also install Yosys (OSS CAD Suite) and the ICS55 PDK:
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the
 ICS55 PDK) instead of the pinned stable release:
 
 ```sh
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite)
@@ -122,20 +122,22 @@ Create a project and add your RTL:
 
 ```bash
 ecc init gcd
-cp /path/to/gcd.v gcd/rtl/gcd.v  # example design: docs/examples/gcd/gcd.v
+ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/examples/gcd/gcd.v
 ```
 
-`ecc init` generates `gcd/ecc.toml`. Edit it as needed. `pdk.root` is required
-unless `CHIPCOMPILER_ICS55_PDK_ROOT` is already set (the installer
+`ecc init` generates `gcd/ecc.toml` and a five-field timing template at
+`gcd/timing_constraints_template.tcl` (default clock: `clk`, 100 MHz). Edit the
+template for your design; complete SDC files must first be converted to this input format.
+`pdk.root` is required
+unless `ECC_PDK_ROOT` is already set (the installer
 `--with-toolchain` wrapper does this):
 
 ```toml
 [design]
 name = "gcd"
 top = "gcd"
-rtl = ["rtl/gcd.v"]
-clock_port = "clk"
-frequency_mhz = 100.0
+rtl = ["/path/to/gcd.v"]
+sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"

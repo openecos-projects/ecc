@@ -1,10 +1,13 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 from chipcompiler.cli import main as cli_main
+from chipcompiler.data.config_params.floorplan import pdn_defaults
 from chipcompiler.data.parameter import Parameters
-from chipcompiler.data.workspace import Flow
+from chipcompiler.data.pdk import PDK
+from chipcompiler.data.workspace import Flow, _load_default_floorplan_config
 
 
 class _Flow:
@@ -22,6 +25,7 @@ def _workspace(workspace_dir):
     dreamplace_config.write_text('{"target_density": 0.2}')
     return SimpleNamespace(
         directory=workspace_dir,
+        pdk=PDK(name="ics55", version="v1"),
         parameters=Parameters(
             path=parameters_path,
             data={
@@ -96,6 +100,46 @@ def _write_manifest(project_dir: str) -> None:
             }
         )
     )
+
+
+def test_workspace_lists_mode_dependent_pdn_defaults(
+    create_cli_project, monkeypatch, capsys, plain_records
+):
+    project_dir = create_cli_project()
+    _write_manifest(project_dir)
+    workspace = _workspace(Path(project_dir) / "baseline")
+    floorplan = _load_default_floorplan_config(workspace.pdk)
+    floorplan["io_placer"]["mode"] = "io_cell"
+    floorplan["pdn_generator"].update(pdn_defaults("ics55", "io_cell"))
+    floorplan["pdn_generator"]["stripe"] = []
+    config_path = Path(workspace.directory) / "floorplan_ecc.json"
+    config_path.write_text(json.dumps(floorplan))
+    workspace.config["floorplan"] = config_path
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _: workspace)
+
+    assert (
+        cli_main.run(
+            [
+                "param",
+                "list",
+                "--all",
+                "--workspace",
+                "baseline",
+                "--project",
+                project_dir,
+                "--plain",
+            ]
+        )
+        == 0
+    )
+
+    records = {item["id"]: item for item in plain_records(capsys.readouterr().out)}
+    for name, default in pdn_defaults("ics55", "io_cell").items():
+        record = records[f"floorplan.pdn_generator.{name}"]
+        assert {key: json.loads(record[key]) for key in ("value_literal", "default_literal")} == {
+            "value_literal": [] if name == "stripe" else default,
+            "default_literal": default,
+        }
 
 
 def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, monkeypatch):
@@ -393,3 +437,49 @@ def test_workspace_param_list_hydrates_persisted_flow_ledger(
     records = plain_records(capsys.readouterr().out)
     assert [record["id"] for record in records] == synthesis_parameter_ids
     assert records[0]["step_id"] == "synthesis"
+
+
+def test_snapshot_toggle_persists_without_invalidating_successful_steps(
+    create_cli_project, monkeypatch
+):
+    from chipcompiler.data.flow.options import sync_flow_options_projection
+    from chipcompiler.data.parameter import load_parameter
+
+    project_dir = create_cli_project()
+    _write_manifest(project_dir)
+    workspace = _workspace(Path(project_dir) / "baseline")
+    workspace.parameters.data["geometry"] = {"clock_tree": True}
+    workspace.flow.data["options"] = {"custom": "retained", "geometry": {"custom": "retained"}}
+    steps = deepcopy(workspace.flow.data["steps"])
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _: workspace)
+    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _: None)
+    monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
+
+    for arguments, enabled in [
+        (["set", "geometry.snapshot", "false"], False),
+        (["unset", "geometry.snapshot"], True),
+    ]:
+        assert (
+            cli_main.run(
+                [
+                    "param",
+                    *arguments,
+                    "--project",
+                    project_dir,
+                    "--workspace",
+                    "baseline",
+                    "--plain",
+                ]
+            )
+            == 0
+        )
+        assert workspace.parameters.path is not None
+        workspace.parameters = load_parameter(workspace.parameters.path)
+        sync_flow_options_projection(workspace)
+        assert workspace.flow.data["steps"] == steps
+        expected = {
+            "custom": "retained",
+            "geometry": {"custom": "retained", "snapshot": enabled, "clock_tree": enabled},
+        }
+        assert workspace.flow.data["options"] == expected
+        assert json.loads(workspace.flow.path.read_text())["options"] == expected

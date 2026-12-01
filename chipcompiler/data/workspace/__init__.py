@@ -234,11 +234,11 @@ def _reload_workspace_parameters(workspace: Workspace) -> None:
     workspace.parameters = reload_parameter(parameter_path, workspace.parameters)
 
 
-def _load_default_floorplan_config() -> dict:
-    from chipcompiler.utility import json_read
+def _load_default_floorplan_config(pdk) -> dict:
+    from .tool_configs import tool_config
 
     root_dir = Path(__file__).resolve().parent.parent.parent
-    return json_read(root_dir / "tools" / "ecc" / "configs" / "floorplan_ecc.json")
+    return tool_config(root_dir / "tools" / "ecc" / "configs", "floorplan_ecc.json", pdk)
 
 
 def _refresh_emir_config(workspace: Workspace) -> None:
@@ -288,24 +288,31 @@ def _has_new_floorplan_schema(config: dict) -> bool:
 
 
 def _refresh_sta_config(workspace: Workspace) -> None:
+    from chipcompiler.data.workspace.sta_liberty import validate_liberty_groups
     from chipcompiler.utility import json_read_strict, json_write
 
     sta_path = workspace.config[f"{StepEnum.STA.value}"]
     sta = json_read_strict(sta_path)
     if not isinstance(sta, dict):
         raise TypeError(f"STA config must be a JSON object: {sta_path}")
+    validate_liberty_groups(sta.get("liberty", []))
     for liberty in sta.get("liberty", []):
         # /IP/... is the legacy PDK-relative spelling in STA templates.
         # Preserve other absolute paths, including external macro libraries.
-        liberty["path"] = [
-            str(
-                (workspace.pdk.root or Path(""))
-                / (path.lstrip("/") if path.startswith("/IP/") else path)
-            )
-            for path in liberty.get("path", [])
-        ]
+        for path_key in ("path", "min_path"):
+            if path_key in liberty:
+                liberty[path_key] = [
+                    str(
+                        (workspace.pdk.root or Path(""))
+                        / (path.lstrip("/") if path.startswith("/IP/") else path)
+                    )
+                    for path in liberty[path_key]
+                ]
     errors = invalid_io_liberty_errors(
-        path for liberty in sta.get("liberty", []) for path in liberty["path"]
+        path
+        for liberty in sta.get("liberty", [])
+        for path_key in ("path", "min_path")
+        for path in liberty.get(path_key, [])
     )
     if errors:
         raise ValueError("STA liberty validation failed:\n  " + "\n  ".join(errors))
@@ -314,13 +321,14 @@ def _refresh_sta_config(workspace: Workspace) -> None:
 
 
 def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None = None) -> None:
+    from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
     from chipcompiler.utility import json_read, json_write
 
     config_path = workspace.config.get(StepEnum.FLOORPLAN.value)
     if not config_path:
         return
 
-    default_floorplan = _load_default_floorplan_config()
+    default_floorplan = _load_default_floorplan_config(workspace.pdk)
     floorplan = json_read(config_path) if Path(config_path).exists() else {}
     if not _has_new_floorplan_schema(floorplan):
         floorplan = default_floorplan
@@ -371,6 +379,7 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
+    refresh_pdn_defaults(floorplan, workspace.parameters.data, workspace.pdk)
     json_write(config_path, floorplan)
 
     from chipcompiler.params.targets import derive_parameter_configs
@@ -399,18 +408,6 @@ def _ensure_writable(path: str | Path):
                 os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
 
 
-def _copy_missing_files(src_dir: str | Path, dst_dir: str | Path):
-    import os
-    import shutil
-
-    os.makedirs(dst_dir, exist_ok=True)
-    for name in os.listdir(src_dir):
-        src = os.path.join(src_dir, name)
-        dst = os.path.join(dst_dir, name)
-        if os.path.isfile(src) and not os.path.exists(dst):
-            shutil.copy2(src, dst)
-
-
 def _rcx_temperature_key(temperature) -> str:
     try:
         numeric = float(temperature)
@@ -425,20 +422,13 @@ def _rcx_temperature_token(temperature) -> str:
 
 def init_workspace_config(workspace: Workspace) -> None:
     """Create workspace-level configs, then refresh parameter/PDK-derived fields."""
-    import shutil
-
     if not workspace.config:
         workspace.config = build_workspace_config_paths(workspace)
 
-    config_dir = workspace.config["dir"]
-    root_dir = Path(__file__).resolve().parent.parent.parent
-    ecc_config_dir = root_dir / "tools" / "ecc" / "configs"
-    dreamplace_config = root_dir / "tools" / "ecc_dreamplace" / "configs" / "dreamplace_ecc.json"
+    from .tool_configs import write_missing_tool_configs
 
-    _copy_missing_files(ecc_config_dir, config_dir)
-    if not workspace.config["dreamplace"].exists():
-        shutil.copy2(dreamplace_config, workspace.config["dreamplace"])
-    _ensure_writable(config_dir)
+    write_missing_tool_configs(workspace)
+    _ensure_writable(workspace.config["dir"])
 
     refresh_workspace_config(workspace)
 
@@ -446,8 +436,9 @@ def init_workspace_config(workspace: Workspace) -> None:
 def refresh_workspace_config(workspace: Workspace) -> None:
     """Reload the workspace configuration and refresh configs derived from parameters/PDK."""
     from chipcompiler.params.targets import derive_parameter_configs
-    from chipcompiler.tools.ecc_dreamplace.parameter_overrides import apply_parameter_overrides
     from chipcompiler.utility import json_read, json_write
+
+    from .parameters import refresh_dreamplace_config
 
     _reload_workspace_parameters(workspace)
 
@@ -477,7 +468,10 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     min_filler_width = filler.get("-min_filler_width")
     if min_filler_width is None:
         raise ValueError(f"filler config requires -min_filler_width: {filler_path}")
-    json_write(filler_path, {"-min_filler_width": min_filler_width})
+    # Validate only: the merged config also carries the PDK's filler-master
+    # selection under MJ, which must survive refresh.
+    if not filler_path.is_file():
+        raise FileNotFoundError(f"Filler config missing: {filler_path}")
 
     cts = json_read(workspace.config[f"{StepEnum.CTS.value}"])
     if not cts:
@@ -498,24 +492,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     derive_parameter_configs(workspace.config, workspace.parameters.data)
     _refresh_emir_config(workspace)
 
-    # rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
-    # rcx["pdk"] = "ics55" if workspace.pdk.name == "ics55" else ""
-    # rcx["mapping_file"] = workspace.pdk.mapping_file
-    # corners = deepcopy(workspace.pdk.corners)
-    # rcx["corners"] = corners
-    # json_write(workspace.config[f"{StepEnum.RCX.value}"], rcx)
-
-    dreamplace = json_read(workspace.config["dreamplace"])
-    if not dreamplace:
-        raise FileNotFoundError(
-            f"DreamPlace config missing or corrupt: {workspace.config['dreamplace']}"
-        )
-    dreamplace["lef_input"] = [
-        str(path) for path in [workspace.pdk.tech, *workspace.pdk.lefs] if path
-    ]
-    dreamplace["base_design_name"] = workspace.design.name
-    dreamplace = apply_parameter_overrides(dreamplace, workspace.parameters.data)
-    json_write(workspace.config["dreamplace"], dreamplace)
+    refresh_dreamplace_config(workspace)
 
     from .config_manifest import record_derived_config
     from .config_overrides import apply_config_overrides
@@ -531,8 +508,10 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     # explicit sta.liberty parameters carry the same PDK-relative defaults,
     # and re-applying them above must not resurrect unexpanded paths.
     _refresh_sta_config(workspace)
+    from .rcx_config import refresh_rcx_config
     from .timing_constraints import generate_timing_scripts
 
+    refresh_rcx_config(workspace)
     generate_timing_scripts(workspace)
     db = json_read(workspace.config["db"])
     db["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
@@ -673,6 +652,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         # Overrides replay raw PDK-relative sta.liberty defaults; re-expand
         # them so a mid-run step build cannot resurrect unexpanded paths.
         _refresh_sta_config(workspace)
+        from .rcx_config import refresh_rcx_config
+
+        refresh_rcx_config(workspace)
 
     if step.name == StepEnum.ROUTING.value and isinstance(step.data, EccData):
         router = json_read(workspace.config[f"{StepEnum.ROUTING.value}"])
@@ -687,6 +669,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         json_write(workspace.config[f"{StepEnum.ROUTING.value}"], router)
 
     if step.name == StepEnum.RCX.value:
+        from .rcx_config import refresh_rcx_config
+
+        refresh_rcx_config(workspace)
         rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         if not rcx:
             raise FileNotFoundError(
@@ -757,7 +742,7 @@ def create_workspace(
         origin_verilog: Original verilog file path (RTL or synthesized netlist)
         pdk: PDK information (LEF, Liberty, SDC, etc.)
         parameters: Design parameters (clock, frequency, etc.)
-        sdc: Optional timing constraints file copied into workspace/origin/
+        sdc: Optional five-field timing-input file copied into workspace/origin/
         spef: Optional extracted parasitics copied into workspace/origin/
         golden_verilog: Optional comparison netlist copied for an LEC entry step
         input_filelist: Optional filelist for synthesis (SystemVerilog sources)

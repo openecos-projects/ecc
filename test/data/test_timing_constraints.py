@@ -2,11 +2,14 @@
 
 import json
 import shutil
+import tomllib
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
+import tomli_w
 
+from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import create_workspace, load_workspace, refresh_workspace_config
 from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.workspace.timing_constraints import scenario_tcl_path, timing_scenarios
@@ -14,8 +17,11 @@ from chipcompiler.data.workspace.timing_constraints import scenario_tcl_path, ti
 
 @pytest.fixture
 def sta_template():
-    path = Path(__file__).resolve().parents[2] / "chipcompiler/tools/ecc/configs/sta_ecc.json"
-    return json.loads(path.read_text())
+    from chipcompiler.data.pdk import PDK
+    from chipcompiler.data.workspace.tool_configs import tool_config
+
+    configs_dir = Path(__file__).resolve().parents[2] / "chipcompiler/tools/ecc/configs"
+    return tool_config(configs_dir, "sta_ecc.json", PDK(name="ics55", version="v1"))
 
 
 @pytest.mark.parametrize("read_only", [False, True])
@@ -62,11 +68,13 @@ def test_workspace_initialization_generates_both_sets_and_refreshes_parameters(
 
 
 @pytest.mark.parametrize("suffix", [".sdc", ".tcl"])
-def test_workspace_with_custom_full_constraints_generates_only_phase_wrappers(
+def test_workspace_with_external_inputs_generates_both_phase_sets(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters, gcd_rtl_file, suffix
 ):
     custom = tmp_path / f"constraints{suffix}"
-    content = b"# custom \xff\ncreate_clock -period 5 [get_ports clk]\n"
+    values = tomllib.loads(SDC_INPUT_TEMPLATE)
+    values["primary_clocks"] = "create_clock -name CLK_clk -period 5 [get_ports clk]\n"
+    content = tomli_w.dumps(values).encode()
     custom.write_bytes(content)
     workspace = create_workspace(
         directory=tmp_path / "run",
@@ -79,18 +87,26 @@ def test_workspace_with_custom_full_constraints_generates_only_phase_wrappers(
     )
     assert workspace is not None
     assert workspace.pdk.sdc is not None
-    assert workspace.pdk.sdc.read_bytes() == content
-    assert {path for path in (workspace.directory / "origin").rglob("*") if path.is_file()} == {
+    snapshot = workspace.directory / "origin" / custom.name
+    assert snapshot.read_bytes() == content
+    scripts = {
+        scenario_tcl_path(workspace.directory, scenario, post_cts=post_cts)
+        for scenario in timing_scenarios(workspace)
+        for post_cts in (False, True)
+    }
+    assert {
+        path for path in (workspace.directory / "origin").rglob("*") if path.is_file()
+    } == scripts | {
         workspace.design.origin_verilog,
-        workspace.pdk.sdc,
-        workspace.directory / "origin/pre_CTS" / f"{custom.name}.ecc.tcl",
-        workspace.directory / "origin/post_CTS" / f"{custom.name}.ecc.tcl",
+        snapshot,
     }
     loaded = load_workspace(workspace.directory)
     assert loaded.pdk.sdc == workspace.pdk.sdc
     refresh_workspace_config(loaded)
     assert loaded.pdk.sdc is not None
-    assert loaded.pdk.sdc.read_bytes() == content
+    assert all(values["primary_clocks"] in path.read_text() for path in scripts)
+    assert loaded.parameters.data["frequency_max"] == 200.0
+    assert snapshot.read_bytes() == content
 
 
 def test_refresh_legacy_workspace_rebinds_timing_without_rewriting_base_sdc(
@@ -124,7 +140,9 @@ def test_copied_workspace_uses_its_own_timing_input(
     custom = None
     if custom_suffix is not None:
         custom = tmp_path / f"constraints{custom_suffix}"
-        custom.write_text("create_clock -period 5 [get_ports clk]\n")
+        values = tomllib.loads(SDC_INPUT_TEMPLATE)
+        values["primary_clocks"] = "create_clock -name CLK_clk -period 5 [get_ports clk]\n"
+        custom.write_text(tomli_w.dumps(values))
     workspace = create_workspace(
         directory=tmp_path / "source",
         origin_def="",
@@ -148,12 +166,11 @@ def test_copied_workspace_uses_its_own_timing_input(
     assert save_parameter(loaded.parameters)
     refresh_workspace_config(loaded)
     assert workspace.pdk.sdc.read_bytes() == original
-    if custom_suffix is not None:
+    if custom is not None:
         assert loaded.pdk.sdc is not None
-        for phase in ("pre_CTS", "post_CTS"):
-            wrapper = loaded.directory / "origin" / phase / f"{loaded.pdk.sdc.name}.ecc.tcl"
-            assert str(loaded.pdk.sdc) in wrapper.read_text()
-            assert str(workspace.directory) not in wrapper.read_text()
+        assert loaded.parameters.data["sdc"] == workspace.parameters.data["sdc"]
+        assert "create_clock -name CLK_clk -period 5 [get_ports clk]" in loaded.pdk.sdc.read_text()
+        assert (destination / "origin" / custom.name).read_bytes() == custom.read_bytes()
 
 
 @pytest.mark.parametrize("override_keys", [("liberty",), ("signoff",), ("liberty", "signoff")])
@@ -166,13 +183,15 @@ def test_selected_sta_corners_preserve_default_and_configured_constraint_sets(
     override_keys,
 ):
     template = sta_template
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk").resolve()
+    (pdk_root / "liberty").mkdir()
+    (pdk_root / "liberty/custom.lib").write_text("library(fixture) {}")
     max_library = next(item for item in template["liberty"] if item["corner"] == "MAX")
     choices = {
-        "liberty": [{**max_library, "path": ["liberty/custom.lib"]}],
+        "liberty": [{**max_library, "path": [str(pdk_root / "liberty/custom.lib")]}],
         "signoff": [{"MAX": ["Cworst"]}],
     }
     overrides = {key: choices[key] for key in override_keys}
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
     workspace = create_workspace(
         directory=tmp_path / "run",
         origin_def="",
@@ -185,25 +204,27 @@ def test_selected_sta_corners_preserve_default_and_configured_constraint_sets(
         },
     )
     assert workspace is not None
-    temperatures = {item["corner"]: str(item["temperature"]) for item in template["liberty"]}
+    expected_sta = deepcopy(template)
+    for library in expected_sta["liberty"]:
+        library["path"] = [
+            str(pdk_root / path.lstrip("/")) if path.startswith("/IP/") else path
+            for path in library["path"]
+        ]
+    expected_sta.update(overrides)
+    # Scripts belong to the persisted workspace config alone: overriding
+    # signoff replaces the scenario set instead of adding to the defaults.
+    temperatures = {item["corner"]: str(item["temperature"]) for item in expected_sta["liberty"]}
     expected_scripts = {
         workspace.directory
         / "origin"
         / phase
         / f"{corner}_{temperatures[corner].replace('-', 'm').replace('.', 'p')}_{rc}.tcl"
         for phase in ("pre_CTS", "post_CTS")
-        for group in template["signoff"]
+        for group in expected_sta["signoff"]
         for corner, rc_corners in group.items()
+        if corner in temperatures
         for rc in rc_corners
     }
-    if "signoff" in overrides:
-        expected_scripts.update(
-            workspace.directory / "origin" / phase / f"MAX_{temperatures['MAX']}_Cworst.tcl"
-            for phase in ("pre_CTS", "post_CTS")
-        )
-    expected_sta = deepcopy(template | overrides)
-    for library in expected_sta["liberty"]:
-        library["path"] = [str(pdk_root / path.lstrip("/")) for path in library["path"]]
     assert set((workspace.directory / "origin").rglob("*.tcl")) == expected_scripts
     assert json.loads(workspace.config["sta"].read_text()) == expected_sta
 
