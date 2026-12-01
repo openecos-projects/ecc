@@ -12,19 +12,19 @@
 安装 `ecc` CLI（Linux x86_64，glibc 2.34+）：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 同时安装 Yosys（OSS CAD Suite，含 slang 前端）与 ICS55 PDK：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
@@ -375,7 +375,7 @@ max_parallel_steps = 4
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
+校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
 
 ```console
 $ ecc check        # PDK 未就绪时
@@ -1337,7 +1337,7 @@ $ ecc param list
   place
     place.target_density           0.4
     place.stop_overflow          0.1
-    place.cell_padding_x           200
+    place.cell_padding_sites           1
     place.routability_opt_flag          1
   route
     route.bottom_layer             MET2
@@ -1408,7 +1408,7 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 | `cts.max_fanout` | int | 32 | [1, 200] | cts |
 | `place.target_density` | float | 0.4 | [0.1, 1.0] | placement |
 | `place.stop_overflow` | float | 0.1 | [0.0, 1.0] | placement |
-| `place.cell_padding_x` | int | 200 | [0, 10000] | placement |
+| `place.cell_padding_sites` | int（site 数） | 1 | [0, 64] | placement |
 | `place.routability_opt_flag` | int | 1 | {0, 1} | placement |
 | `route.bottom_layer` | str | MET2 | MET1–MET5 | routing |
 | `route.top_layer` | str | MET5 | MET2–MET6 | routing |
@@ -1499,7 +1499,7 @@ ecc run --workspace default                 # 跳过 DreamPlace，post_floorplan
 
 ## 10. pdk — PDK 路径配置
 
-PDK 本体由安装脚本（`--with-toolchain`，见教程）或手动 clone 获取。已就绪的 PDK 用 `ecc pdk set-root` 接入（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；目录必须已存在）。内容不完整（如还没 `make unzip`）不阻断设置，会给出提示：
+PDK 本体由安装脚本（`--with-toolchain`，见教程）或手动 clone 获取。已就绪的 PDK 用 `ecc pdk set-root` 接入（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；目录必须已存在）。有 `project.json` 的项目里，`set-root` 与 `unset` 做的就是 `ecc project set pdk.root` / `ecc project unset pdk.root` 的同一修改，项目记录会随 `ecc.toml` 一起更新。内容不完整（如还没 `make unzip`）不阻断设置，会给出提示：
 
 全部 `pdk` 子命令都支持 `--project DIR` 和 `--plain`。
 
@@ -1512,7 +1512,8 @@ ecc pdk unset                            # 清空 root，回落环境变量 / �
 ecc pdk set-root /bad/path               # → [error] invalid_pdk_path（目录不存在）
 ```
 
-`pdk verify` 只读重跑解析 PDK 的内容校验（即 `pdk show` 报告的同一探测），但会强制
+`pdk verify` 只读重跑解析 PDK 的内容校验（即 `pdk show`、`pdk set-root`、`ecc doctor`、`ecc check`
+报告的同一探测；在项目内还会像 `ecc run` 一样检查项目流程目标所需的资源），但会强制
 结果：内容校验未通过时退出码为 1（解析 root 不可用时报 `pdk_contents_unavailable`）
 ——打包 smoke 测试用的就是这一形式。`show` 与 `verify` 都支持 `--json`。
 
@@ -1854,6 +1855,8 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 ### 12.3 checklist — 签核清单报告
 
 读取 `home/checklist.json`（schema v3 签核清单，由 flow 步骤/`ecc signoff inspect` 维护）渲染状态报告：总览（passed/blocked/attention/unavailable）、**BLOCKED 项明细**（含失败原因与 evidence 路径）、ATTENTION 项、全量表。清单不存在时返回 `checklist_unavailable`。默认写 `<workspace>/signoff/checklist_report.txt`。
+
+每个设计步骤（从综合到 filler，以及 harden）都会检查它交给下一步的文件：综合检查映射网表（`artifact.synthesis.netlist`），布局布线各步骤检查输出的 DEF 与网表（`artifact.<step>.def`、`artifact.<step>.verilog`），harden 检查 GDS/LEF/LIB。文件缺失或为空会拦下该步骤的清单，因此失败或被取消的步骤会指出它没有产出的文件。
 
 ```bash
 ecc signoff inspect --project gcd    # 先刷新 checklist（若还没有）

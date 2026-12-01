@@ -10,8 +10,13 @@ from chipcompiler.data.flow.document import ChecklistStatus
 logger = logging.getLogger(__name__)
 
 
-def summarize_step_checklist(workspace_step) -> ChecklistStatus | None:
-    """Return a compact checklist gate projection for flow.json."""
+def summarize_step_checklist(workspace_step, *, succeeded: bool) -> ChecklistStatus | None:
+    """Return a compact checklist gate projection for flow.json.
+
+    Only a step that *succeeded* can pass its checklist: the ready checklist of
+    a step that failed or was cancelled is ``unknown``. A blocked item still
+    makes it ``blocked``.
+    """
     path = getattr(getattr(workspace_step, "checklist", None), "path", None)
     if not path:
         return None
@@ -31,7 +36,7 @@ def summarize_step_checklist(workspace_step) -> ChecklistStatus | None:
     raw_status = data.get("status")
     status_value: Literal["passed", "blocked", "attention", "unknown"]
     if raw_status == "ready":
-        status_value = "passed"
+        status_value = "passed" if succeeded else "unknown"
     elif raw_status == "blocked":
         status_value = "blocked"
     elif raw_status == "attention":
@@ -72,10 +77,11 @@ def _checklist_source(path: Path) -> str:
 
 def sync_step_checklist(flow, workspace_step) -> ChecklistStatus | None:
     """Persist checklist projection before publishing step completion."""
-    projection = summarize_step_checklist(workspace_step)
+    current = flow.get_step(workspace_step.name, workspace_step.tool)
+    succeeded = current is not None and current.get("state") == StateEnum.Success.value
+    projection = summarize_step_checklist(workspace_step, succeeded=succeeded)
     if projection is None:
         return None
-    current = flow.get_step(workspace_step.name, workspace_step.tool)
     if current is None:
         return projection
     current.pop("checklist", None)

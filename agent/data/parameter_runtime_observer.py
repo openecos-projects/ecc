@@ -18,7 +18,7 @@ DREAMPLACE_KNOBS = frozenset(
     {
         "place.target_density",
         "place.target_overflow",
-        "place.cell_padding_x",
+        "place.cell_padding_sites",
         "place.routability_opt",
         "place.density_weight",
     }
@@ -51,7 +51,7 @@ def run_with_parameter_observation(workspace, step, materialization, invoke):
     patch = materialization["patch"][0]
     if patch["knob_id"] in DREAMPLACE_KNOBS:
         with _capture_dreamplace(patch) as recorder:
-            return _invoke_and_record(
+            return invoke_and_record(
                 workspace,
                 invoke,
                 lambda succeeded: _build_dreamplace_report(
@@ -62,6 +62,10 @@ def run_with_parameter_observation(workspace, step, materialization, invoke):
                     engine_succeeded=succeeded,
                 ),
             )
+    from .routing_parameter_observer import ROUTING_KNOBS, run_with_routing_observation
+
+    if patch["knob_id"] in ROUTING_KNOBS:
+        return run_with_routing_observation(workspace, step, patch, invoke)
     from .floorplan_parameter_observer import (
         FLOORPLAN_KNOBS,
         build_floorplan_report,
@@ -72,7 +76,7 @@ def run_with_parameter_observation(workspace, step, materialization, invoke):
     if patch["knob_id"] not in FLOORPLAN_KNOBS:
         return invoke()
     with capture_floorplan(patch) as boundary:
-        return _invoke_and_record(
+        return invoke_and_record(
             workspace,
             invoke,
             lambda succeeded: build_floorplan_report(
@@ -84,7 +88,7 @@ def run_with_parameter_observation(workspace, step, materialization, invoke):
         )
 
 
-def _invoke_and_record(workspace, invoke, build_report):
+def invoke_and_record(workspace, invoke, build_report):
     try:
         result = invoke()
     except BaseException:
@@ -115,7 +119,7 @@ def _capture_dreamplace(patch: dict[str, Any]) -> Iterator[DreamplaceRecorder]:
     with _OBSERVATION_LOCK, ExitStack() as stack:
         _patch_method(stack, PlacementEngine, "run", partial(_observe_placement_run, recorder))
         _patch_method(stack, PlacementEngine, "place", partial(_observe_placement_call, recorder))
-        if patch["knob_id"] == "place.cell_padding_x":
+        if patch["knob_id"] == "place.cell_padding_sites":
             _patch_method(
                 stack, MacroPlaceDB, "_apply_cell_padding", partial(_observe_cell_padding, recorder)
             )
@@ -167,7 +171,7 @@ def _observe_placement_call(recorder, original, engine, *args, **kwargs):
     area = _scalar_value(getattr(placedb, "total_movable_node_area", None))
     space = _scalar_value(getattr(placedb, "total_space_area", None))
     if area is not None and space is not None and space > 0:
-        recorder.probe["utilization_floor"] = min(area / space + 0.05, 1.0)
+        recorder.probe["utilization_floor"] = min(area / space, 1.0)
     result = original(engine, *args, **kwargs)
     recorder.probe["placement_completed"] = True
     metrics = getattr(engine, "metrics", None)
@@ -283,7 +287,7 @@ def _build_dreamplace_report(patch, engine, ppa, probe, *, engine_succeeded):
                 actual, status, reason = threshold, "effective", None
             else:
                 status, reason = "inactive", "Final overflow did not fall below the threshold."
-    elif knob_id == "place.cell_padding_x":
+    elif knob_id == "place.cell_padding_sites":
         padding = probe.get("cell_padding", {})
         observation = {
             "padding_sites": padding.get("padding_sites"),

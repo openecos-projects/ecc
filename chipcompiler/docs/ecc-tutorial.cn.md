@@ -42,19 +42,19 @@ graph LR
 > 本教程面向 v0.1.0-alpha.12。更早版本不具备本文用到的全部命令（`ecc doctor`、`ecc doc`、`signoff`/`report` 命令组和完整的 `run` workspace/范围选择器）。先用 `ecc --version` 确认版本；从当前源码树开发时，按 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli) 配置。
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
 同时安装 Yosys（OSS CAD Suite，内置 slang 前端）与 ICS55 PDK（推荐，本教程流程直接可用）：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
 ```
 
 如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
 
 ```bash
-curl -fsSL http://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
 在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
@@ -582,14 +582,14 @@ $ ecc report checklist
   path: default/signoff/checklist_report.txt
   bytes: 3334
   checklist status: attention
-  items: 36
+  items: 58
   blocked: 0
   attention: 3
-  summary counts: {'passed': 33, 'blocked': 0, 'attention': 3, 'unavailable': 0}
+  summary counts: {'passed': 55, 'blocked': 0, 'attention': 3, 'unavailable': 0}
   status: written
 ```
 
-所有必需清单项均 PASS（映射网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
+所有必需清单项均 PASS（映射网表、各设计步骤交给下一步的 DEF 与网表、DRC clean、LVS clean、**LEC 等价性 proven**、SPEF 完整性、setup/hold 收敛、Harden GDS/LEF/LIB……）。ATTENTION 项均为 warn 策略项：总是要求审阅报告的 advisory 步骤 `antenna_check` 与 `emir`，以及缺失的可选签核包文件。它们不会阻断导出。
 
 ### 5.6 在 KLayout 中打开 step 的 GDS（可选）：ecc gdsview
 
@@ -795,7 +795,7 @@ ecc report snapshot --workspace default -o comparisons/before.json   # 冻结对
 | 时序（P） | `design.frequency_mhz`（100.0）目标频率；时钟树 `cts.max_fanout`（32）、`cts.skew_bound`（0.08 ns）、`cts.max_buf_tran`（0.5 ns）、`cts.routing_layer`（[4,5]）；`route.top_layer`（MET5，更高层金属 RC 更低）；`route.RT.-enable_timing`（"0"，时序驱动布线开关） | 提频 → 综合与时序压力增大，面积功耗通常变差；时钟树约束更紧 → buffer 更多、插入延迟与功耗上升 |
 | 面积（A） | `floorplan.core_util`（0.4）核利用率；`floorplan.aspect_ratio`（1.0）与 `floorplan.core_margin`（[2,2] µm）；`place.target_density`（0.4）布局密度 | 利用率/密度更高 → die 更小，但布线拥挤、时序与 DRC 风险上升 |
 | 功耗（W） | 无独立旋钮，主要由目标频率与时钟结构间接决定：`design.frequency_mhz`、`cts.*` buffer 策略 | 想让 QoR 给功耗打分，需先申报预算：在 `<workspace>/home/params.toml` 的 `[params]` 表写 `qor_power_budget_w = 0.5`（单位瓦，见 [QoR 参考手册 §8](ecc-qor-ref.cn.md)） |
-| 可布线性 | `place.cell_padding_x`（200，db 单位）、`place.routability_opt_flag`（1）、`route.top_layer`（可用层越高资源越多） | padding 越大 → 布线越容易、面积越大 |
+| 可布线性 | `place.cell_padding_sites`（1，site 宽度倍数）、`place.routability_opt_flag`（1）、`route.top_layer`（可用层越高资源越多） | padding 越大 → 布线越容易、面积越大 |
 
 参数值超出允许范围会直接被 `invalid_value` 拒绝且什么都不写，所以可以放心尝试。
 
@@ -854,7 +854,7 @@ ecc param unset placement:place.target_density --workspace exp-area      # 不�
 
 - `timing` 维度低 / setup 违例 → 目标频率是否过紧（`design.frequency_mhz`）、CTS skew（`cts.skew_bound`）、时序驱动布线（`route.RT.-enable_timing`）；
 - `area` 维度低 → `floorplan.core_util`、`place.target_density`；
-- DRC / 拥塞问题 → 降低密度、增大 `place.cell_padding_x`，或把 `route.top_layer` 提到 MET6 增加布线层资源；
+- DRC / 拥塞问题 → 降低密度、增大 `place.cell_padding_sites`，或把 `route.top_layer` 提到 MET6 增加布线层资源；
 - 想看单步细节：`ecc report step placement --section analysis`（该步全部指标）、`ecc report step drc --section analysis`（DRC 计数与质量门禁）。
 
 评分权重档案（`balanced` / `timing_critical` / `low_power` / `area_optimized`）、公式与 JSON 契约见 [QoR 参考手册](ecc-qor-ref.cn.md)。

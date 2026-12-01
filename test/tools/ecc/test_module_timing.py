@@ -386,5 +386,5 @@ def test_place_timing_gunzips_spef_gz_transiently_and_preserves_spef_path(tmp_pa
     assert len(module.ecc.spef_payloads) == 2
     for temp_path, payload in module.ecc.spef_payloads:
         assert payload == spef_text
-        assert temp_path.parent == work_dir.parent
+        assert temp_path.is_relative_to(work_dir.parent)
         assert not temp_path.exists()

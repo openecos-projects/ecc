@@ -53,7 +53,7 @@ def import_rtl(command_input: RtlImportInput, ctx: CommandContext) -> CommandRes
 
 
 def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
-    from chipcompiler.cli.project import effective_config
+    from chipcompiler.cli.project import effective_config, run_preflight
 
     project = ctx.project
 
@@ -94,6 +94,10 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
     errors = effective_config.validate_effective(
         ctx, cfg, fresh=False, flow_config=entry_flow_config
     )
+    if not errors:
+        # Hold the PDK to what `ecc run` requires of it for this flow target.
+        pdk_problem = run_preflight.pdk_problem_for_project(cfg, entry_flow_config)
+        errors = [pdk_problem] if pdk_problem else []
 
     if errors:
         return CommandResult.err(

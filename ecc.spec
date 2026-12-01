@@ -196,12 +196,7 @@ def collect_dreamplace_thirdparty_files():
 def collect_xplace_runtime():
     candidates = (
         Path(sysconfig.get_path("platlib")) / "thirdparty" / "xplace",
-        ECC_DIR
-        / "chipcompiler"
-        / "thirdparty"
-        / "ecc-dreamplace"
-        / "thirdparty"
-        / "xplace",
+        ECC_DIR / "chipcompiler" / "thirdparty" / "ecc-dreamplace" / "thirdparty" / "xplace",
     )
     for root in candidates:
         if not root.is_dir():
@@ -367,6 +362,12 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
+    # Candidate receipts hash the observer's source bytes, also inside frozen workers.
+    module_collection_mode={
+        "agent.data.routing_parameter_observer": "pyz+py",
+        "agent.data.floorplan_parameter_observer": "pyz+py",
+        "agent.data.parameter_runtime_observer": "pyz+py",
+    },
     hookspath=[str(HOOKS_DIR)],
     excludes=EXCLUDES,
     noarchive=False,

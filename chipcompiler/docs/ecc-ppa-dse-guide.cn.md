@@ -385,7 +385,7 @@ workspace param 修改输出的 `from_step/invalidated_steps` 及持久化 flow 
 | `place.target_density` | float，当前范围 0.1–0.95 | 布局紧凑程度与拥塞 | placement |
 | `place.stop_overflow` | float，0–1 | 布局收敛阈值 | placement |
 | `place.routability_opt_flag` | int，0/1 | 拥塞驱动布局 | placement |
-| `place.cell_padding_x` | int，数据库单位 dbu | pin access/拥塞折中 | placement |
+| `place.cell_padding_sites` | int，placement site 宽度倍数 | pin access/拥塞折中 | placement |
 | `place.random_seed`、`place.deterministic_flag` | 需按 schema 查看类型与条件 | 复现控制，必要时 seed 复验 | placement |
 | `cts.skew_bound` | 当前 schema 为 str，物理量 ns | CTS skew/面积/功耗折中 | CTS |
 | `cts.max_fanout` | int，当前范围 1–200 | 时钟树结构 | CTS；还可能影响自动 SDC，需要看 invalidation |
@@ -857,7 +857,7 @@ synthesis → lec@synthesis（由 [flow] insert_steps 插入时）→ pre_floorp
 | --- | --- | --- | --- |
 | pre_floorplan / post_floorplan | `floorplan.core_util`、`floorplan.aspect_ratio`；必要时 core_margin / 已支持 die_size | die 外形、面积、有效 core utilization、可用放置空间；宏/通道/PDN 证据 | 可复用固定综合；floorplan 及之后重跑 |
 | macro_placement | 已公开的 `macro.placements` / macro 命令；合法方向与坐标 | 宏合法性、通道、pin 可达性及后续可布性 | 只能复用宏摆放之前未变更的前缀 |
-| placement | `place.target_density`、`place.cell_padding_x`、`place.routability_opt_flag`（以 `placement:place.*` 设置） | HPWL、GRWL、EGR overflow、RUDY；收敛、产物与相关 checklist | 可复用同一候选有效的 post_floorplan；placement 及之后重跑 |
+| placement | `place.target_density`、`place.cell_padding_sites`、`place.routability_opt_flag`（以 `placement:place.*` 设置） | HPWL、GRWL、EGR overflow、RUDY；收敛、产物与相关 checklist | 可复用同一候选有效的 post_floorplan；placement 及之后重跑 |
 | cts / legalization | `cts.skew_bound`；有明确证据再加入 max_fanout、buffer_type、routing_layer | skew、clock wirelength、buffer count/area、时钟树深度、合法化结果 | 可复用有效 placement，但以 param 实际失效范围为准 |
 | timing_optimization | `timing_opt.hold_margin` | 当前 hold pass 的真实输出、插入代价；后续 setup/hold 风险 | 复用未失效的前缀；完整 RCX/STA 最后验证 |
 

@@ -122,7 +122,7 @@ Source: `_LEGACY_PARAM_REGISTRY` in [chipcompiler/data/parameter_schema.py](http
 | `cts.max_fanout` | int [1, 200] | 32 | auto-generated SDC `set_max_fanout` + cts `max_fanout` | Design and clock-tree maximum fanout constraint |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | Global placement target density |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | Global placement overflow convergence target |
-| `place.cell_padding_x` | int [0, 10000] (dbu) | 200 | dreamplace `cell_padding_x` | Cell padding in X (routing congestion relief) |
+| `place.cell_padding_sites` | int [0, 64] (sites) | 1 | dreamplace `cell_padding_sites` | Cell padding in X (routing congestion relief) |
 | `place.routability_opt_flag` | {0, 1} | 1 | dreamplace `routability_opt_flag` | Enable routability (congestion-driven) optimization during placement |
 | `route.bottom_layer` | MET1–MET5 | MET2 | route `RT.-bottom_routing_layer` + db `LayerSettings.routing_layer_1st` | Lowest routing layer |
 | `route.top_layer` | MET2–MET6 | MET5 | route `RT.-top_routing_layer` | Highest routing layer |
@@ -910,7 +910,7 @@ precedence. Other DreamPlace-specific options are exposed as step-scoped
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `cell_padding_x` | 200 dbu `*place.cell_padding_x` | Cell padding in X (database units) |
+| `cell_padding_sites` | 1 site `*place.cell_padding_sites` | Cell padding in X (placement site widths) |
 | `bndry_padding_x/y` | 0 | Boundary padding |
 
 ### Macros
@@ -1274,8 +1274,7 @@ Legalization takes its own `legalization.*` parameters, which set the same Dream
 
 | Parameter | Type / range | Default | Written to (config field) |
 |---|---|---|---|
-| `legalization.cell_padding_x` | int [0, 10000] (dbu) | 200 (sg13g2: 0) | dreamplace `cell_padding_x` |
-| `legalization.cell_padding_sites` | int [0, 64] | 0 | dreamplace `cell_padding_sites` |
+| `legalization.cell_padding_sites` | int [0, 64] (sites) | 1 (sg13g2: 0) | dreamplace `cell_padding_sites` |
 | `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_y` |
@@ -1283,7 +1282,7 @@ Legalization takes its own `legalization.*` parameters, which set the same Dream
 | `legalization.deterministic_flag` | {0, 1} | 1 | dreamplace `deterministic_flag` |
 
 ```bash
-ecc param set legalization:legalization.cell_padding_x 0
+ecc param set legalization:legalization.cell_padding_sites 0
 ecc run --set legalization:legalization.num_threads=4
 ```
 
@@ -1291,7 +1290,7 @@ These values do not reach timing_optimization's inner legalization.
 
 ### 15.5 timing optimization
 
-Sizer has an ECC-owned configuration for its FF/MIN hold-only pass. Its internal DreamPlace legalization resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline (§1.6, with `cell_padding_x` defaulted to `0`) and has no settable DreamPlace parameters, and its routing-layer limits use `route.bottom_layer` / `route.top_layer` from §15.6. Sizer inputs, outputs, and generated scripts remain workflow-managed.
+Sizer has an ECC-owned configuration for its FF/MIN hold-only pass. Its internal DreamPlace legalization resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline (§1.6, with `cell_padding_sites` defaulted to `0`) and has no settable DreamPlace parameters, and its routing-layer limits use `route.bottom_layer` / `route.top_layer` from §15.6. Sizer inputs, outputs, and generated scripts remain workflow-managed.
 
 ```bash
 ecc param list --step timing_optimization

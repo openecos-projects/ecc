@@ -117,12 +117,13 @@ CANDIDATE_KNOBS = (
         1.0,
     ),
     CandidateKnob(
-        "place.cell_padding_x",
+        "place.cell_padding_sites",
         StepEnum.PLACEMENT.value,
         "dreamplace",
-        ("cell_padding_x",),
+        ("cell_padding_sites",),
         "uint",
         0,
+        64,
     ),
     CandidateKnob(
         "place.routability_opt",
@@ -291,13 +292,13 @@ CANDIDATE_KNOBS = (
     # Stored as legalization step values (``legalization.*`` parameters);
     # detailed placement stays forced off to protect the repaired hold timing.
     CandidateKnob(
-        "legalization.cell_padding_x",
+        "legalization.cell_padding_sites",
         StepEnum.LEGALIZATION.value,
         "dreamplace",
-        ("cell_padding_x",),
+        ("cell_padding_sites",),
         "uint",
         0,
-        10000,
+        64,
     ),
     CandidateKnob(
         "legalization.bndry_padding_x",

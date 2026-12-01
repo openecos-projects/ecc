@@ -449,7 +449,7 @@ and the persisted flow determine execution.
 | `place.target_density` | float; current range 0.1–0.95 | Placement compactness/congestion | placement |
 | `place.stop_overflow` | float; 0–1 | Placement stopping threshold | placement |
 | `place.routability_opt_flag` | int; 0/1 | Congestion-driven placement | placement |
-| `place.cell_padding_x` | int; database units (dbu) | Pin access/congestion tradeoff | placement |
+| `place.cell_padding_sites` | int; placement site widths | Pin access/congestion tradeoff | placement |
 | `place.random_seed`, `place.deterministic_flag` | Check schema types and conditions | Reproduction; seed validation when needed | placement |
 | `cts.skew_bound` | Current schema: str; physical quantity: ns | CTS skew/area/power tradeoff | CTS |
 | `cts.max_fanout` | int; current range 1–200 | Clock-tree structure | CTS; may also affect generated SDC, so inspect invalidation |
@@ -981,7 +981,7 @@ If hold is a real bottleneck, then explore the existing Sizer's
 | --- | --- | --- | --- |
 | pre_floorplan / post_floorplan | `floorplan.core_util`, `floorplan.aspect_ratio`; core_margin/supported die_size when needed | Outline, area, actual core utilization, available capacity, macro/channel/PDN evidence | Reuse fixed synthesis; rerun floorplan and later stages |
 | macro_placement | Public `macro.placements` / macro commands; legal coordinates/orientations | Macro legality, channels, pin access, later routability | Reuse only the unchanged prefix before macro placement |
-| placement | `place.target_density`, `place.cell_padding_x`, `place.routability_opt_flag` (set as `placement:place.*`) | HPWL, GRWL, EGR overflow, RUDY; convergence, artifacts, applicable checklist | Reuse the candidate's valid post_floorplan; rerun placement and later stages |
+| placement | `place.target_density`, `place.cell_padding_sites`, `place.routability_opt_flag` (set as `placement:place.*`) | HPWL, GRWL, EGR overflow, RUDY; convergence, artifacts, applicable checklist | Reuse the candidate's valid post_floorplan; rerun placement and later stages |
 | cts / legalization | `cts.skew_bound`; add max_fanout/buffer_type/routing_layer with evidence | Skew, clock wirelength, buffer count/area, tree depth, legalization | Reuse valid placement subject to actual param invalidation |
 | timing_optimization | `timing_opt.hold_margin` | Real hold-pass output, insertion cost, later setup/hold risks | Reuse the valid prefix; validate full RCX/STA last |
 

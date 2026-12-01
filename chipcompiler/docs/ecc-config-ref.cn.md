@@ -121,7 +121,7 @@ graph LR
 | `cts.max_fanout` | int [1, 200] | 32 | 自动生成 SDC 的 `set_max_fanout` + cts `max_fanout` | 设计与时钟树最大扇出约束 |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | 全局布局目标密度 |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | 全局布局溢出收敛目标 |
-| `place.cell_padding_x` | int [0, 10000]（dbu） | 200 | dreamplace `cell_padding_x` | 单元 X 方向 padding（绕线拥塞缓解） |
+| `place.cell_padding_sites` | int [0, 64]（site 数） | 1 | dreamplace `cell_padding_sites` | 单元 X 方向 padding（绕线拥塞缓解） |
 | `place.routability_opt_flag` | {0, 1} | 1 | dreamplace `routability_opt_flag` | 布局阶段开启绕线拥塞驱动优化 |
 | `route.bottom_layer` | MET1–MET5 | MET2 | route `RT.-bottom_routing_layer` + db `LayerSettings.routing_layer_1st` | 绕线最低层 |
 | `route.top_layer` | MET2–MET6 | MET5 | route `RT.-top_routing_layer` | 绕线最高层 |
@@ -840,7 +840,7 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `cell_padding_x` | 200 dbu `*place.cell_padding_x` | 单元 X 向 padding（数据库单位） |
+| `cell_padding_sites` | 1 site `*place.cell_padding_sites` | 单元 X 向 padding（placement site 宽度的倍数） |
 | `bndry_padding_x/y` | 0 | 边界 padding |
 
 ### 宏单元
@@ -1183,8 +1183,7 @@ legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place
 
 | 参数 | 类型 / 范围 | 默认值 | 写入（配置字段） |
 |---|---|---|---|
-| `legalization.cell_padding_x` | int [0, 10000]（dbu） | 200（sg13g2：0） | dreamplace `cell_padding_x` |
-| `legalization.cell_padding_sites` | int [0, 64] | 0 | dreamplace `cell_padding_sites` |
+| `legalization.cell_padding_sites` | int [0, 64]（site 数） | 1（sg13g2：0） | dreamplace `cell_padding_sites` |
 | `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_y` |
@@ -1192,7 +1191,7 @@ legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place
 | `legalization.deterministic_flag` | {0, 1} | 1 | dreamplace `deterministic_flag` |
 
 ```bash
-ecc param set legalization:legalization.cell_padding_x 0
+ecc param set legalization:legalization.cell_padding_sites 0
 ecc run --set legalization:legalization.num_threads=4
 ```
 
@@ -1200,7 +1199,7 @@ ecc run --set legalization:legalization.num_threads=4
 
 ### 15.5 timing optimization
 
-Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`（`cell_padding_x` 默认置为 `0`），没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
+Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`（`cell_padding_sites` 默认置为 `0`），没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
 
 ```bash
 ecc param list --step timing_optimization

@@ -6,9 +6,10 @@ to assemble a signoff package.
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
-from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS
+from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_policy
 from chipcompiler.analysis.qor.summary_contract import summary_gates
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
@@ -25,6 +26,12 @@ from chipcompiler.data import (
     inserted_step_kind,
 )
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
+from chipcompiler.tools.ecc.antenna import (
+    antenna_coverage,
+    antenna_diagnostics,
+    read_antenna_check,
+)
 from chipcompiler.tools.ecc.lec_gates import (
     inserted_lec_results as _inserted_lec_results,
 )
@@ -209,7 +216,7 @@ def _quality_gate_items_from_summary(
                     step=step_name,
                     category="quality_gate",
                     owner="qor",
-                    policy="block",
+                    policy=step_gate_policy(gate_id, "unavailable"),
                     state="unavailable",
                     title=gate_id,
                     summary="Current QoR gate is unavailable; rerun analysis for this step.",
@@ -229,7 +236,7 @@ def _quality_gate_items_from_summary(
                 step=step_name,
                 category="quality_gate",
                 owner="qor",
-                policy="block",
+                policy=step_gate_policy(gate_id, state, blocking=bool(gate.get("blocking", True))),
                 state=state,
                 title=str(gate.get("title") or gate_id),
                 summary=_gate_summary(gate),
@@ -256,6 +263,26 @@ def _quality_gate_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]
         step.name,
         step_directory,
         Path(summary_path) if summary_path else step_directory / "analysis" / "qor_summary.json",
+    )
+
+
+def _antenna_coverage_item(workspace: Workspace, step: WorkspaceStep) -> dict:
+    """Zero-coverage or dropped-geometry antenna checks warn, never pass silently."""
+    step_json = getattr(step.feature, "step", None)
+    block = read_antenna_check(step_json)
+    verified, message = antenna_coverage(block)
+    has_diags = bool(antenna_diagnostics(block))
+    return _item(
+        item_id="quality.antenna.coverage",
+        step=step.name,
+        category="quality",
+        owner="checklist",
+        policy="warn",
+        state="pass" if verified and not has_diags else "warning",
+        title="Antenna check coverage",
+        summary=message,
+        source={"kind": "feature", "path": _path_text(workspace, step_json)},
+        evidence=[{"kind": "feature", "path": _path_text(workspace, step_json)}],
     )
 
 
@@ -291,9 +318,38 @@ def _manual_macro_placement_items(workspace: Workspace, step: WorkspaceStep) -> 
     ]
 
 
+def _builds_design(step_name: str) -> bool:
+    """Whether *step_name* is a flow step that builds the design for the next step.
+
+    Design-building steps (category PNR) declare the design data they need;
+    utility steps outside the flow chain declare none. LEC compares netlists
+    and hands no design on.
+    """
+    kind = inserted_step_kind(step_name) or step_name
+    policy = FLOW_STEP_POLICIES.get(kind)
+    return (
+        kind != StepEnum.LEC.value
+        and policy is not None
+        and policy.category is FlowStepCategory.PNR
+        and bool(policy.requires)
+    )
+
+
+def _design_output_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
+    """The declared DEF and netlist that a design-building step hands to the next step."""
+    outputs = (
+        ("def", "Output DEF", step.output.def_),
+        ("verilog", "Output netlist", step.output.verilog),
+    )
+    return _artifact_items(workspace, step, [output for output in outputs if output[2]])
+
+
 def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     if step.name == StepEnum.MACRO_PLACEMENT.value:
-        return _manual_macro_placement_items(workspace, step)
+        return [
+            *_manual_macro_placement_items(workspace, step),
+            *_design_output_items(workspace, step),
+        ]
     if step.name == StepEnum.HARDEN.value:
         artifacts = (
             ("gds", "Harden GDS", getattr(step.output, "gds", None)),
@@ -400,7 +456,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
                 ),
                 source={"kind": "report", "path": _path_text(workspace, report)},
                 evidence=[{"kind": "report", "path": _path_text(workspace, report)}],
-            )
+            ),
+            _antenna_coverage_item(workspace, step),
         ]
     elif step.name == StepEnum.STA.value:
         report_dir = step.report.dir
@@ -534,9 +591,19 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             getattr(step_input, "golden_verilog", None),
             getattr(step_input, "gate_verilog", None),
         )
+    elif _builds_design(step.name):
+        return _design_output_items(workspace, step)
     else:
         return []
+    return _artifact_items(workspace, step, artifacts)
 
+
+def _artifact_items(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    artifacts: Iterable[tuple[str, str, Path | str | None]],
+) -> list[dict]:
+    """One blocking item per declared output file: present and non-empty."""
     items = []
     for key, title, path in artifacts:
         state, summary = _file_state(path)

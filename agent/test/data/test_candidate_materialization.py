@@ -26,7 +26,7 @@ def test_registry_covers_the_declared_public_physical_knobs():
         "cts.max_fanout",
         "place.target_density",
         "place.target_overflow",
-        "place.cell_padding_x",
+        "place.cell_padding_sites",
         "place.routability_opt",
         "place.density_weight",
         "route.bottom_layer",
@@ -34,7 +34,7 @@ def test_registry_covers_the_declared_public_physical_knobs():
         "route.thread_number",
         "route.enable_timing",
         "cts.skew_bound",
-        "legalization.cell_padding_x",
+        "legalization.cell_padding_sites",
         "legalization.bndry_padding_x",
         "legalization.bndry_padding_y",
         "legalization.num_threads",
@@ -55,6 +55,25 @@ def test_registry_covers_the_declared_public_physical_knobs():
         "cts.use_netlist",
         "cts.net_list",
     }
+
+
+@pytest.mark.parametrize(
+    ("knob", "key", "requested", "native_value"),
+    [
+        ("route.thread_number", "-thread_number", 2, "2"),
+        ("route.enable_timing", "-enable_timing", True, "1"),
+    ],
+)
+def test_materialize_routing_uses_native_string_values(
+    tmp_path, knob, key, requested, native_value
+):
+    workspace = cw.workspace(tmp_path)
+    patch = [{"knob_id": knob, "value": requested}]
+
+    receipt = materialize_candidate_config(workspace, "routing", patch, "routing-candidate")
+
+    assert cw.read_json(workspace.config["routing"])["RT"][key] == native_value
+    assert receipt["patch"] == patch
 
 
 def test_materialize_cts_overlay_preserves_base_config_and_writes_receipt(tmp_path):
@@ -130,7 +149,7 @@ def test_dreamplace_knob_materializes_as_a_target_step_value(tmp_path):
 @pytest.mark.parametrize(
     "knob_id,value,parameter,stored",
     [
-        ("legalization.cell_padding_x", 400, "legalization.cell_padding_x", 400),
+        ("legalization.cell_padding_sites", 2, "legalization.cell_padding_sites", 2),
         ("legalization.bndry_padding_y", 4, "legalization.bndry_padding_y", 4),
         ("legalization.deterministic", False, "legalization.deterministic_flag", 0),
     ],
@@ -148,7 +167,7 @@ def test_legalization_knob_materializes_as_a_legalization_step_value(
         candidate_id="legalization-candidate",
     )
 
-    # Written in dbu as given: unlike place.cell_padding_x, not scaled by site width.
+    # Step values are stored in the requested units.
     assert receipt["patch"] == [{"knob_id": knob_id, "value": value}]
     assert cw.read_params(tmp_path / "home" / "params.toml")["step_params"] == {
         "legalization": {parameter: stored}
@@ -238,20 +257,20 @@ def test_materialize_rejects_baseline_value_without_writing_artifacts(tmp_path):
     assert not (tmp_path / "analysis" / "candidate_config_snapshots.v1").exists()
 
 
-def test_materialize_converts_padding_sites_to_written_dbu(tmp_path):
+def test_materialize_preserves_padding_site_count(tmp_path):
     workspace = cw.workspace(tmp_path)
 
     receipt = materialize_candidate_config(
         workspace,
         "placement",
-        [{"knob_id": "place.cell_padding_x", "value": 2}],
+        [{"knob_id": "place.cell_padding_sites", "value": 2}],
         candidate_id="padding-candidate",
     )
 
     assert cw.read_params(tmp_path / "home" / "params.toml")["step_params"] == {
-        "placement": {"place.cell_padding_x": 400}
+        "placement": {"place.cell_padding_sites": 2}
     }
-    assert receipt["patch"] == [{"knob_id": "place.cell_padding_x", "value": 400}]
+    assert receipt["patch"] == [{"knob_id": "place.cell_padding_sites", "value": 2}]
 
 
 @pytest.mark.parametrize(
@@ -259,7 +278,7 @@ def test_materialize_converts_padding_sites_to_written_dbu(tmp_path):
     [
         ("cts", [{"knob_id": "legalization.bndry_padding_x", "value": 20000}]),
         ("legalization", [{"knob_id": "legalization.detailed_place_flag", "value": True}]),
-        ("legalization", [{"knob_id": "legalization.cell_padding_x", "value": 10001}]),
+        ("legalization", [{"knob_id": "legalization.cell_padding_sites", "value": 65}]),
         ("cts", [{"knob_id": "cts.max_fanout", "value": True}]),
         ("cts", [{"knob_id": "cts.buffer_type", "value": ["NOT_A_PDK_BUFFER"]}]),
         ("filler", [{"knob_id": "filler.min_filler_width", "value": 2}]),
@@ -321,7 +340,7 @@ def test_export_capabilities_returns_stable_schema_and_backend_truth_without_wri
         "available": True,
     }
     assert {knob["knob_id"] for knob in legalization["knobs"]} == {
-        "legalization.cell_padding_x",
+        "legalization.cell_padding_sites",
         "legalization.bndry_padding_x",
         "legalization.bndry_padding_y",
         "legalization.num_threads",

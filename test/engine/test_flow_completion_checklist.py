@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
+
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.engine.flow.completion import summarize_step_checklist
 from chipcompiler.engine.flow.runner import EngineFlow
@@ -28,7 +30,7 @@ def test_summarize_step_checklist_maps_ready_to_passed(tmp_path):
         )
     )
 
-    result: Any = summarize_step_checklist(_step(path))
+    result: Any = summarize_step_checklist(_step(path), succeeded=True)
 
     assert result["status"] == "passed"
     assert result["blocked"] is False
@@ -51,7 +53,7 @@ def test_summarize_step_checklist_preserves_blocked_items(tmp_path):
         )
     )
 
-    result: Any = summarize_step_checklist(_step(path))
+    result: Any = summarize_step_checklist(_step(path), succeeded=False)
 
     assert result == {
         "status": "blocked",
@@ -74,15 +76,32 @@ def test_summarize_step_checklist_marks_no_requirements_explicitly(tmp_path):
         )
     )
 
-    result: Any = summarize_step_checklist(_step(path))
+    result: Any = summarize_step_checklist(_step(path), succeeded=True)
 
     assert result["status"] == "passed"
     assert result["requirements_status"] == "none"
     assert result["failed_items"] == []
 
 
+def test_summarize_step_checklist_of_a_step_that_did_not_succeed_is_unknown(tmp_path):
+    path = tmp_path / "checklist.json"
+    path.write_text(
+        json.dumps(
+            {
+                "status": "ready",
+                "requirements_status": "present",
+                "checklist": [{"id": "drc.clean", "blocked": False}],
+            }
+        )
+    )
+
+    result: Any = summarize_step_checklist(_step(path), succeeded=False)
+
+    assert (result["status"], result["blocked"]) == ("unknown", False)
+
+
 def test_summarize_step_checklist_is_unknown_for_legacy_missing_file(tmp_path):
-    result: Any = summarize_step_checklist(_step(tmp_path / "missing.json"))
+    result: Any = summarize_step_checklist(_step(tmp_path / "missing.json"), succeeded=True)
 
     assert result["status"] == "unknown"
     assert result["blocked"] is False
@@ -124,6 +143,23 @@ def test_sync_step_checklist_persists_projection(tmp_path):
     assert step_data["checklist_status"]["blocked"] is True
     assert step_data["checklist_status"]["failed_items"] == ["drc"]
     assert flow.saved is True
+
+
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [("Success", "passed"), ("Incomplete", "unknown"), ("Invalid", "unknown")],
+)
+def test_sync_step_checklist_passes_only_a_succeeded_step(tmp_path, state, status):
+    from chipcompiler.engine.flow.completion import sync_step_checklist
+
+    path = tmp_path / "checklist.json"
+    path.write_text(json.dumps({"status": "ready", "checklist": [{"id": "drc.clean"}]}))
+    flow_step: dict[str, Any] = {"name": "drc", "tool": "ecc", "state": state}
+    flow = SimpleNamespace(get_step=lambda name, tool: flow_step, save=lambda: True)
+
+    sync_step_checklist(flow, _step(path))
+
+    assert flow_step["checklist_status"]["status"] == status
 
 
 def test_flow_items_ignore_steps_outside_the_ledger_range():
