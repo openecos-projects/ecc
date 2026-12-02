@@ -10,6 +10,7 @@ import json
 import pytest
 
 from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data.flow.topology import build_flow_topology
 from chipcompiler.data.step.results import results_digest
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.rtl2gds import build_flow_range
@@ -67,10 +68,11 @@ def test_flow_document_round_trip_preserves_unknown_fields(tmp_path):
     assert flow.load() is True
     assert flow.workspace.flow.data == document
     assert flow.save()
-    # Saving stamps the digest of the step results the ledger was generated from.
+    # Saving stamps the step-results digest and flow topology alongside unknown fields.
     assert json.loads(flow_path.read_text(encoding="utf-8")) == {
         **document,
         "step_results_digest": results_digest(document["steps"]),
+        "topology": build_flow_topology(document["steps"]),
     }
 
 
