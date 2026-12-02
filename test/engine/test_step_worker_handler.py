@@ -5,6 +5,7 @@ import os
 import sys
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -52,7 +53,6 @@ def _workspace(tmp_path):
 
 
 class _FakeFlow:
-    engine_db = _ns(initialization_error=None, engine=None)
     check_result = True
     placement_only = False
     _step: Any = None
@@ -60,6 +60,7 @@ class _FakeFlow:
     def __init__(self, workspace):
         self.workspace = workspace
         self.initialized_for = None
+        self.engine_db = _ns(initialization_error=None, engine=None, close=Mock())
 
     def init_db_engine_for_step(self, step):
         self.initialized_for = step
@@ -167,6 +168,7 @@ def test_worker_main_success_writes_result(monkeypatch, tmp_path):
     ]
     assert events == ["ran"]
     assert flow.initialized_for is step
+    flow.engine_db.close.assert_called_once()
 
 
 def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):
@@ -208,6 +210,30 @@ def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):
     assert "read-only" in result["error"]
     assert workspace.flow.read_only is True
     assert ledger_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("step_name", ["sta", "rcx"])
+def test_worker_leaves_database_initialization_to_sta(monkeypatch, tmp_path, step_name):
+    step = _workspace_step(tmp_path, name=step_name)
+    flow = _FakeFlow(_workspace(tmp_path))
+    engine = object()
+    initialize = flow.init_db_engine_for_step
+
+    def init(step):
+        flow.engine_db.engine = engine
+        return initialize(step)
+
+    flow.engine_db.engine = None
+    monkeypatch.setattr(flow, "init_db_engine_for_step", init)
+    monkeypatch.setattr(step_subprocess, "missing_design_data", lambda *_a, **_kw: ())
+    expects_engine = step_name != "sta"
+    run = Mock(return_value=True)
+
+    exit_code, _result = _run_main(monkeypatch, tmp_path, step, flow, run)
+
+    assert exit_code == 0
+    assert run.call_args.kwargs["ecc_module"] is (engine if expects_engine else None)
+    assert flow.initialized_for is (step if expects_engine else None)
 
 
 def test_worker_main_records_step_failure(monkeypatch, tmp_path):

@@ -45,12 +45,16 @@ class EccDbModule:
 
     def __init__(self, database=None):
         self.eccdb_database: Any = database
+        self.loaded_binary_path: Path | None = None
+        self._loaded_file_identity: tuple[int, int, int, int] | None = None
+        self._loaded_revision: int | None = None
         self.lefs = []
         self.exclude_cell_names = set()
         self.cts_timing = {}
 
     def close(self):
         self.eccdb_database = None
+        self.loaded_binary_path = None
 
     def init_config(self, db_config, output_dir, feature_dir):
         self.update_step_paths(output_dir, feature_dir)
@@ -70,18 +74,40 @@ class EccDbModule:
 
     def read_def(self, path):
         self.eccdb_database = database_type().open_lef_def(self.lefs, path)
+        self.loaded_binary_path = None
         return True
 
     def read_verilog(self, verilog, top_module):
         self.eccdb_database = database_type().open_lef_verilog(self.lefs, verilog, top_module)
+        self.loaded_binary_path = None
         return True
 
     def is_db_data_exists(self, path):
-        return bool(path and Path(path).suffix == ".edb" and Path(path).is_file())
+        return bool(path and Path(path).is_file())
 
     def load_data(self, path):
-        self.eccdb_database = database_type().open_binary(path)
+        bundle = Path(path).resolve()
+        st = bundle.stat()
+        self.eccdb_database = database_type().open_binary(bundle)
+        self._loaded_file_identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        self._loaded_revision = getattr(self.eccdb_database, "revision", None)
+        self.loaded_binary_path = bundle
         return True
+
+    def loaded_from_bundle(self, path: Path) -> bool:
+        if self._loaded_revision is None or self.loaded_binary_path is None:
+            return False
+        try:
+            bundle = path.resolve()
+            if bundle != self.loaded_binary_path:
+                return False
+            st = bundle.stat()
+        except OSError:
+            return False
+        return (
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == self._loaded_file_identity
+            and getattr(self.eccdb_database, "revision", None) == self._loaded_revision
+        )
 
     def save_data(self, path, *, codec="zlib"):
         self.eccdb_database.write_binary(path, codec=codec)

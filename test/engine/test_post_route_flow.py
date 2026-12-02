@@ -71,6 +71,7 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
             input_def=input_def,
             input_verilog=input_verilog,
             input_db=input_db,
+            **({"golden_verilog": kwargs.get("golden_verilog")} if eda == "kepler_formal" else {}),
         )
         if step == StepEnum.RCX.value:
             result.output.spef = [tmp_path / "gcd.spef"]
@@ -130,6 +131,11 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
             filler.output.verilog,
             expected_golden,
         )
+        from chipcompiler.data.handshake.request import step_inputs
+
+        request_inputs = step_inputs(lec)
+        assert lec.input.db == request_inputs.design.db == filler.output.db
+        assert request_inputs.golden_verilog == expected_golden
 
 
 def test_loading_existing_workspace_preserves_persisted_post_route_order(tmp_path):
@@ -207,6 +213,7 @@ def test_an_inserted_lec_checks_its_steps_netlist_and_stays_out_of_the_chain(
             input_def=input_def,
             input_verilog=input_verilog,
             input_db=input_db,
+            **({"golden_verilog": kwargs.get("golden_verilog")} if eda == "kepler_formal" else {}),
         )
 
     monkeypatch.setattr(tools, "create_step", create_step)

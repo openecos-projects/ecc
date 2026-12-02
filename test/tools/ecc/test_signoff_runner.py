@@ -48,6 +48,9 @@ class FakeSynthesisStaModule:
     def run_timing(self, **kwargs):
         self.calls.append(("run_timing", kwargs))
 
+    def close(self):
+        self.calls.append(("close", None))
+
     def feature_sammry(self, json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
         return True
@@ -299,6 +302,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
 
     assert ecc_runner.run_sta(workspace, step) is True
+    assert module.calls[-1] == ("close", None)
 
     calls = [payload for name, payload in module.calls if name == "run_timing"]
     assert step.feature.dir is not None
@@ -391,6 +395,7 @@ def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypat
         ecc_runner.run_sta(workspace, step)
 
     assert module.run_timing.call_args_list == []
+    module.close.assert_called_once_with()
 
 
 def test_run_sta_returns_false_when_sdc_is_missing(tmp_path, monkeypatch):

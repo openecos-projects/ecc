@@ -36,6 +36,7 @@ def create_step(
     step_directory: Path | None = None,
     initialize_config: bool = False,
     check_dependency: bool = True,
+    golden_verilog: Path | str | None = None,
 ) -> WorkspaceStep | None:
     """
     Create and return an EDA tool instance based on the given step and eda tool name.
@@ -76,6 +77,7 @@ def create_step(
         output_gds=output_gds,
         step_directory=step_directory,
         input_gds=input_gds,
+        **({"golden_verilog": golden_verilog} if golden_verilog is not None else {}),
     )
 
     # build step sub workspace
