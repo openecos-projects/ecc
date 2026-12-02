@@ -18,6 +18,7 @@ from chipcompiler.data import (
     CheckOwner,
     CheckPolicy,
     CheckState,
+    EccOutput,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
@@ -32,6 +33,7 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_diagnostics,
     read_antenna_check,
 )
+from chipcompiler.tools.ecc.gds_merge import gds_merge_metadata_path
 from chipcompiler.tools.ecc.lec_gates import (
     inserted_lec_results as _inserted_lec_results,
 )
@@ -351,11 +353,33 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             *_design_output_items(workspace, step),
         ]
     if step.name == StepEnum.HARDEN.value:
+        output = step.output if isinstance(step.output, EccOutput) else EccOutput()
+        gds = output.gds
         artifacts = (
-            ("gds", "Harden GDS", getattr(step.output, "gds", None)),
-            ("lef", "Harden LEF", getattr(step.output, "lef", None)),
-            ("lib", "Harden LIB", getattr(step.output, "lib", None)),
+            ("gds", "Harden GDS", gds),
+            ("lef", "Harden LEF", output.lef),
+            ("lib", "Harden LIB", output.lib),
         )
+        items = _artifact_items(workspace, step, artifacts)
+        if gds and Path(gds).is_file():
+            metadata = gds_merge_metadata_path(Path(gds))
+            document = json_read(metadata) if metadata.is_file() else None
+            advisory = document.get("advisory") if isinstance(document, dict) else None
+            if isinstance(advisory, str) and advisory:
+                items.append(
+                    _item(
+                        item_id="quality.harden.gds_merge",
+                        step=step.name,
+                        category="quality",
+                        owner="checklist",
+                        policy="warn",
+                        state="warning",
+                        title="Harden GDS cell layouts",
+                        summary=advisory,
+                        evidence=[{"kind": "output", "path": _path_text(workspace, gds)}],
+                    )
+                )
+        return items
     elif step.name == StepEnum.LVS.value:
         artifacts = (
             ("def", "LVS DEF", getattr(step.output, "def_", None)),
