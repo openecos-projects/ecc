@@ -1,10 +1,33 @@
 import gzip
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
+
+
+@pytest.mark.parametrize("change", ["revision", "replacement", "mtime"])
+def test_loaded_bundle_is_reusable_until_source_or_revision_changes(tmp_path, change):
+    bundle = tmp_path / "design.edb"
+    database_type().create_empty().write_binary(bundle, codec="none")
+    module = EccDbModule()
+    assert module.load_data(bundle)
+
+    assert module.loaded_from_bundle(bundle)
+    if change == "revision":
+        module.eccdb_database.netlist.create_net("new_net")
+    else:
+        mtime = bundle.stat().st_mtime_ns
+        if change == "replacement":
+            replacement = tmp_path / "replacement.edb"
+            replacement.write_bytes(bundle.read_bytes())
+            os.utime(replacement, ns=(mtime, mtime))
+            replacement.replace(bundle)
+        else:
+            os.utime(bundle, ns=(mtime, mtime + 1))
+    assert not module.loaded_from_bundle(bundle)
 
 
 def test_gds_save_requires_layer_map(tmp_path):

@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 from chipcompiler.data import (
-    LEC_STEP_TOOLS,
     EccOutput,
     StepEnum,
     Workspace,
@@ -425,23 +424,26 @@ def run_step_worker(
     workspace._runtime_publication_degraded = False
     step = _build_requested_step(workspace, request)
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
+    flow = None
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
             raise missing_upstream(request, missing)
         flow = flow_factory(workspace)
         workspace._runtime_flow_observer = _ResultFileObserver(result, flush)
 
-        flow.init_db_engine_for_step(step)
-        if flow.engine_db is None:
-            raise RuntimeError("ECC engine was not initialized")
-        initialization_error = getattr(flow.engine_db, "initialization_error", None)
-        if initialization_error is not None:
-            raise initialization_error
+        engine = None
+        if not is_sta_step(step):
+            flow.init_db_engine_for_step(step)
+            if flow.engine_db is None:
+                raise RuntimeError("ECC engine was not initialized")
+            initialization_error = getattr(flow.engine_db, "initialization_error", None)
+            if initialization_error is not None:
+                raise initialization_error
+            engine = flow.engine_db.engine
 
         from chipcompiler.utility.log import capture_stdio_to_file
 
         with capture_stdio_to_file(step.log.file):
-            engine = flow.engine_db.engine
             replay_attempt = payload.get("replay_attempt")
             if replay_attempt is not None and (
                 not isinstance(replay_attempt, str)
@@ -475,6 +477,10 @@ def run_step_worker(
             )
         write_response(request.directory, response)
         raise
+    finally:
+        if flow is not None and flow.engine_db is not None:
+            flow.engine_db.close()
+    assert flow is not None
     # The tool has finalized its config: record the parameters that fed the step.
     write_step_parameter_evidence(workspace, step, request.directory)
     # rsp.json describes the step's design data; the layout thumbnail below is
@@ -512,7 +518,8 @@ def _build_requested_step(workspace: Workspace, request: StepRequest) -> Workspa
         eda=request.tool,
         input_def=inputs.design.def_,
         input_verilog=inputs.design.verilog,
-        input_db=inputs.golden_verilog if request.tool in LEC_STEP_TOOLS else inputs.design.db,
+        input_db=inputs.design.db,
+        golden_verilog=inputs.golden_verilog,
         input_gds=inputs.design.gds,
         step_directory=request.directory,
         initialize_config=False,

@@ -6,6 +6,7 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
 )
+from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.metrics import (
     save_rcx_spef_feature_facts,
@@ -31,6 +32,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
     if ecc_module is not None:
+        reuse_inputs = can_reuse_input_bundle(step, ecc_module)
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         # A rerun keeps the step directory, so drop previously extracted SPEFs
@@ -72,6 +74,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
+            reuse_inputs=reuse_inputs,
         ):
             workspace.logger.error("Failed to save RCX data")
             return False
