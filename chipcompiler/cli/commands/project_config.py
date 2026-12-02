@@ -37,7 +37,7 @@ def apply_cmd(
     unsets: Annotated[list[str] | None, typer.Option("--unset")] = None,
     add_rtl: Annotated[list[str] | None, typer.Option("--add-rtl")] = None,
     remove_rtl: Annotated[list[str] | None, typer.Option("--remove-rtl")] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     plain: PlainOption = False,
 ) -> None:
     _finish(
@@ -79,7 +79,7 @@ def baseline_cmd(
 def reconcile_cmd(
     *,
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     plain: PlainOption = False,
 ) -> None:
     _finish(

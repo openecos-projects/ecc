@@ -116,9 +116,11 @@ def import_cmd(
     ],
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: Annotated[
+        int | None, typer.Option("--expected-revision", min=1, hidden=True)
+    ] = None,
+    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     commit_step_output: Annotated[
         bool,
         typer.Option(

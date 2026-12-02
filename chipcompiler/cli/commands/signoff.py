@@ -76,8 +76,10 @@ def export_cmd(
         bool,
         typer.Option("--include-debug", help="Include debug artifacts in the package"),
     ] = False,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: Annotated[
+        int | None, typer.Option("--expected-revision", min=1, hidden=True)
+    ] = None,
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     additional_files: Annotated[str | None, typer.Option("--additional-files")] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,

@@ -68,7 +68,7 @@ def reconcile_cmd(
     workspace: WorkspaceOption = None,
     project: ProjectOption = None,
     run_id: Annotated[str | None, typer.Option("--run-id")] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     plain: PlainOption = False,
 ) -> None:
     execute_command(
