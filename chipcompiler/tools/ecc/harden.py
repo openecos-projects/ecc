@@ -5,7 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc.eccdb_module import EccModule
-from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
+from chipcompiler.tools.ecc.gds_merge import export_step_gds
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
@@ -105,21 +105,7 @@ def export_harden_views(
     with export_phase("lef", str(step.output.lef or "")):
         ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
     with export_phase("gds", str(step.output.gds or "")):
-        ecc_module.gds_save(
-            output_path=step.output.gds or "",
-            layer_map_path=workspace.pdk.mapping_file,
-            lib_gds_paths=pdk_gds_files(workspace.pdk),
-        )
-        if saved is False:
-            if not Path(workspace.pdk.mapping_file).is_file():
-                raise tool_error(
-                    "harden.export_failed",
-                    "gds_merge",
-                    "harden",
-                    "Harden failed to export GDS: PDK layer map is missing",
-                    {"path": str(workspace.pdk.mapping_file), "reason": "missing_pdk_layermap"},
-                )
-            raise RuntimeError(f"Harden failed to export GDS: {step.output.gds}")
+        export_step_gds(workspace, step, ecc_module)
     assert typical_model is not None
     with harden_export("timing_lib", str(default_lib)):
         link_or_copy_atomic(typical_model, default_lib)

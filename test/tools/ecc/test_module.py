@@ -40,6 +40,17 @@ def test_gds_save_requires_layer_map(tmp_path):
     native.write_gds.assert_not_called()
 
 
+def test_gds_save_passes_libraries_to_native_writer(tmp_path: Path) -> None:
+    native = Mock()
+    module = EccDbModule(native)
+    output = tmp_path / "design.gds"
+    mapping = tmp_path / "layers.map"
+    libraries = [tmp_path / "library.gds"]
+
+    assert module.gds_save(output, mapping, lib_gds_paths=libraries) is True
+    native.write_gds.assert_called_once_with(output, mapping, libraries)
+
+
 def test_def_save_creates_parent_for_gzip_output(tmp_path):
     native = Mock()
     native.write_def.side_effect = lambda path: Path(path).write_bytes(b"DESIGN top ;")

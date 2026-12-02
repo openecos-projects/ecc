@@ -4,6 +4,7 @@ import gzip
 import os
 import shutil
 import warnings
+from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from pathlib import Path
@@ -139,7 +140,13 @@ class EccDbModule:
         self.eccdb_database.write_verilog(output_verilog, exclude_cell_names=excluded)
         return True
 
-    def gds_save(self, output_path, layer_map_path, *, lib_gds_paths=()):
+    def gds_save(
+        self,
+        output_path: PathArg,
+        layer_map_path: PathArg,
+        *,
+        lib_gds_paths: Sequence[PathArg] = (),
+    ) -> bool:
         if not layer_map_path:
             raise ValueError(
                 "PDK layer mapping file is required for GDS export; set pdk.mapping_file"

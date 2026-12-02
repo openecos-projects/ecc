@@ -1,0 +1,102 @@
+from unittest.mock import Mock
+
+import pytest
+
+from chipcompiler.data import PDK, EccData, EccOutput, EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+
+
+@pytest.mark.parametrize("has_library", [True, False])
+def test_run_filler_uses_mj_lifecycle_and_exports_gds(tmp_path, monkeypatch, has_library):
+    class FakeFillerModule:
+        def __init__(self):
+            self.calls = []
+
+        def init_mj(self, output_dir):
+            self.calls.append(("init_mj", output_dir))
+
+        def run_filler(self, config):
+            self.calls.append(("run_filler", config))
+
+        def destroy_mj(self):
+            self.calls.append(("destroy_mj",))
+
+        def gds_save(self, **kwargs):
+            self.calls.append(("gds_save", kwargs))
+            kwargs["output_path"].touch()
+            return True
+
+    filler_config = tmp_path / "config" / "filler_ecc.json"
+    filler_data_dir = tmp_path / "filler_ecc" / "data" / "mj"
+    library = tmp_path / "pdk.gds"
+    library.touch()
+    libraries = [library] if has_library else []
+    mapping_file = tmp_path / "layer.map"
+    workspace = Workspace(
+        directory=tmp_path,
+        pdk=PDK(gds=libraries, mapping_file=mapping_file),
+        config={StepEnum.FILLER.value: filler_config},
+    )
+    gds = tmp_path / "filler.gds"
+    step = EccStep(
+        name=StepEnum.FILLER.value,
+        data=EccData(steps={StepEnum.FILLER.value: filler_data_dir}),
+        output=EccOutput(gds=gds),
+    )
+    module = FakeFillerModule()
+
+    def save_data(**_kwargs):
+        module.calls.append(("save_data",))
+        return True
+
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", Mock())
+    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
+    monkeypatch.setattr(ecc_runner, "save_data", save_data)
+    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
+    warning = Mock()
+    monkeypatch.setattr(workspace.logger, "warning", warning)
+
+    assert ecc_runner.run_filler(workspace, step) is True
+    assert module.calls == [
+        ("init_mj", filler_data_dir),
+        ("run_filler", filler_config),
+        ("destroy_mj",),
+        (
+            "gds_save",
+            {
+                "output_path": gds,
+                "layer_map_path": mapping_file,
+                "lib_gds_paths": libraries,
+            },
+        ),
+        ("save_data",),
+    ]
+    if has_library:
+        warning.assert_not_called()
+    else:
+        warning.assert_called_once_with(
+            "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds
+        )
+
+
+def test_run_filler_stops_when_gds_export_fails(tmp_path, monkeypatch):
+    workspace = Workspace(directory=tmp_path, pdk=PDK(mapping_file=tmp_path / "layer.map"))
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=tmp_path / "filler.gds"))
+    module = Mock()
+    module.gds_save.side_effect = RuntimeError("native export failed")
+    sub_flow = Mock()
+    save = Mock()
+    analysis = Mock()
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_: sub_flow)
+    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_: module)
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+
+    with pytest.raises(RuntimeError, match="native export failed"):
+        ecc_runner.run_filler(workspace, step)
+    sub_flow.update_step.assert_called_with(
+        step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Imcomplete
+    )
+    save.assert_not_called()
+    analysis.assert_not_called()
