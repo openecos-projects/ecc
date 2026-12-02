@@ -43,15 +43,17 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     technology_file = config["technology_file_path"]
     if not technology_file:
         workspace.logger.error(
-            "EMIR technology_file_path is a placeholder; configure it in %s before running",
-            workspace.config[StepEnum.EMIR.value],
+            "EMIR technology file is unset. Run `ecc param set emir.technology_file_path <path>` "
+            "or set the file in ECOS Studio under Edit -> Config -> EMIR."
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         return False
     if technology_is_synthetic(technology_file):
         workspace.logger.warning(
-            "EMIR runs on the packaged placeholder technology file %s; its IR/EM numbers "
-            "verify execution and data handoff only and are not signoff data",
+            "EMIR is using synthetic test data (ics55_synthetic.tech) at %s; its IR/EM "
+            "numbers verify execution and data handoff only and cannot support foundry "
+            "signoff. Configure a real technology file with "
+            "`ecc param set emir.technology_file_path <path>`.",
             technology_file,
         )
 
