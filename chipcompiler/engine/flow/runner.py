@@ -423,13 +423,14 @@ class EngineFlow:
 
             from chipcompiler.tools import create_step
 
+            golden_verilog: Path | str | None = None
             if step["tool"] in LEC_STEP_TOOLS:
                 step_info = step.get("info", {}) or {}
                 explicit_golden = step_info.get("golden_verilog") or None
                 if explicit_golden:
-                    input_db = explicit_golden
+                    golden_verilog = explicit_golden
                 elif input_source is None and self.workspace.design.golden_verilog is not None:
-                    input_db = self.workspace.design.golden_verilog
+                    golden_verilog = self.workspace.design.golden_verilog
                 elif (
                     input_source is not None
                     and input_source.name == StepEnum.SYNTHESIS.value
@@ -437,14 +438,14 @@ class EngineFlow:
                 ):
                     # lec@synthesis: the synthesized netlist against the RTL
                     # Synthesis read (kepler-formal SEC).
-                    input_db = synthesis_rtl
+                    golden_verilog = synthesis_rtl
                 elif (
                     step["name"] == SkippableStepEnum.POST_ROUTE_LEC.value
                     or inserted_step_kind(step["name"]) is not None
                 ):
                     # The implemented netlist (filler's, or the inserted
                     # LEC's step's) against the synthesis one.
-                    input_db = (
+                    golden_verilog = (
                         self.workspace.design.golden_verilog
                         or synthesis_gate_verilog
                         or self.workspace.design.origin_verilog
@@ -458,6 +459,7 @@ class EngineFlow:
                 input_def=input_def,
                 input_verilog=input_verilog,
                 input_db=input_db,
+                golden_verilog=golden_verilog,
                 step_directory=Path(self.workspace.directory) / recorded_step_directory(step),
                 initialize_config=initialize_config,
                 check_dependency=executable_steps is None or step["name"] in executable_steps,
@@ -1040,8 +1042,7 @@ class EngineFlow:
             return True
 
         if workspace_step.tool in LEC_STEP_TOOLS:
-            # LEC is a netlist comparison step with no ECC DB input; the
-            # batch path (init_db_engine) skips it the same way.
+            # LEC compares netlists and opens a layout only when publishing its view.
             return True
         if self._uses_openroad_placement_db(workspace_step):
             return True

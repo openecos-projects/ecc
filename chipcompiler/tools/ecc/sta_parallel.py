@@ -8,28 +8,41 @@ import json
 import multiprocessing
 import os
 import shutil
-import struct
 import sys
 import time
-from binascii import crc32
+from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import is_sta_step
+from chipcompiler.data import Workspace, is_sta_step
 from chipcompiler.engine.memory import read_memory_status
 from chipcompiler.engine.step.execution import get_process_rss_mb
 from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
 from chipcompiler.tools.ecc import runner, signoff
+from chipcompiler.tools.ecc.artifact_reuse import (
+    copy_design_file,
+    existing_input_bundle,
+    reusable_db_summary,
+)
+from chipcompiler.tools.ecc.binary_v3_toc import BUNDLE_DOMAIN, BinaryV3Toc, inspect_binary_v3
+from chipcompiler.tools.ecc.layout_parameters import persist_layout_parameters
 from chipcompiler.tools.ecc.sta_artifacts import (
     copy_sta_artifact,
     discard_sta_outputs,
     publish_sta_artifacts,
 )
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
+from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
+from chipcompiler.utility import json_read
 from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.path import MissingPathError, require_path
 from chipcompiler.utility.threads import env_thread_budget, thread_budget
+
+# SymbolTable, LibMastersPod, DesignGlobalPod, DesignInstancesPod,
+# DesignNetlistCsrPod and TechRulesOpaque. ChunkBuilder writes schema major 1 for all.
+_STA_CHUNKS = (0x1, 0x5, 0x6, 0x8, 0x9, 0x1001)
 
 
 def sta_workers(workspace, step) -> int:
@@ -70,41 +83,20 @@ def run_timing_corner(module, context, **job):
     analysis_event("corner_completed", "run sta", context)
 
 
-_BINARY_V3_HEADER = struct.Struct("<8sHHHHQQQQQII")
-_BINARY_V3_CHUNK = struct.Struct("<IHHBBHIQQQ")
-# Symbols, masters, design global/instances/netlist, and technology rules.
-_STA_BUNDLE_CHUNKS = {0x1, 0x5, 0x6, 0x8, 0x9, 0x1001}
-
-
-def _validate_sta_bundle(path: Path) -> None:
-    with path.open("rb") as stream:
-        data = stream.read(_BINARY_V3_HEADER.size)
-        if len(data) != _BINARY_V3_HEADER.size:
-            raise ValueError(f"Truncated STA Binary v3 header: {path}")
-        magic, major, _, domain, _, _, _, _, _, toc, count, checksum = _BINARY_V3_HEADER.unpack(
-            data
-        )
-        if magic != b"ECCDB\x03\x00\x00" or major != 3 or crc32(data[:-4]) != checksum:
-            raise ValueError(f"Invalid STA Binary v3 header: {path}")
-        if domain != 4:
-            raise ValueError(f"STA requires a self-contained Binary v3 bundle: {path}")
-        size = os.fstat(stream.fileno()).st_size
-        if toc < _BINARY_V3_HEADER.size or toc % 8 or size - toc != count * _BINARY_V3_CHUNK.size:
-            raise ValueError(f"Invalid STA Binary v3 chunk table: {path}")
-        stream.seek(toc)
-        chunks = set()
-        previous_end = _BINARY_V3_HEADER.size
-        for _ in range(count):
-            kind, schema, _, _, _, _, _, offset, stored, _ = _BINARY_V3_CHUNK.unpack(
-                stream.read(_BINARY_V3_CHUNK.size)
+def _validate_sta_bundle(path: Path) -> BinaryV3Toc:
+    try:
+        toc = inspect_binary_v3(path)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Invalid STA Binary v3 bundle {path}: {error}") from error
+    if toc.domain != BUNDLE_DOMAIN:
+        raise ValueError(f"STA requires a self-contained Binary v3 bundle: {path}")
+    for kind in _STA_CHUNKS:
+        entry = toc.chunks.get(kind)
+        if entry is None or entry.schema != 1 or entry.stored_bytes == 0:
+            raise ValueError(
+                f"Invalid STA Binary v3 bundle {path}: missing or invalid chunk {kind:#x}"
             )
-            if offset % 8 or offset < previous_end or offset + stored > toc:
-                raise ValueError(f"Invalid STA Binary v3 chunk bounds: {path}")
-            previous_end = offset + stored
-            if schema == 1 and stored:
-                chunks.add(kind)
-        if missing := _STA_BUNDLE_CHUNKS - chunks:
-            raise ValueError(f"STA Binary v3 missing required chunks {sorted(missing)}: {path}")
+    return toc
 
 
 def _run_eccdb_corner(path: Path, job) -> None:
@@ -181,12 +173,13 @@ def _check_cancelled(workspace):
         raise RuntimeError("STA cancelled")
 
 
-def _run_processes(jobs, workers, check_cancelled):
+def _run_processes(jobs, workers, check_cancelled, *, target=None, initial_memory_mb: float = 0.0):
+    target = _run_corner if target is None else target
     context = multiprocessing.get_context("spawn")
     active = []
     pending = iter(jobs)
     exhausted = False
-    estimated_memory = max(1024, get_process_rss_mb(os.getpid()) * 2)
+    estimated_memory = max(1024, get_process_rss_mb(os.getpid()) * 2, initial_memory_mb)
     try:
         while active or not exhausted:
             check_cancelled()
@@ -207,7 +200,7 @@ def _run_processes(jobs, workers, check_cancelled):
                 if args is None:
                     exhausted = True
                     break
-                process = context.Process(target=_run_corner, args=args)
+                process = context.Process(target=target, args=args)
                 process.start()
                 active.append((process, args[-1]))
             for process, log_path in active[:]:
@@ -218,7 +211,7 @@ def _run_processes(jobs, workers, check_cancelled):
                 exitcode = process.exitcode
                 process.close()
                 if exitcode != 0:
-                    raise RuntimeError(f"STA corner worker exited with {exitcode}; log: {log_path}")
+                    raise RuntimeError(f"STA worker exited with {exitcode}; log: {log_path}")
             if active:
                 time.sleep(0.05)
         check_cancelled()
@@ -234,9 +227,75 @@ def _run_processes(jobs, workers, check_cancelled):
             process.close()
 
 
+def _export_timing_summary(bundle: Path, destination: Path, log_path: Path) -> None:
+    from .eccdb_module import EccDbModule
+
+    _arm_parent_death_signal()
+    redirect_stdio_to_file(str(log_path))
+    module = EccDbModule()
+    module.load_data(bundle)
+    if not module.feature_sammry(json_path=destination):
+        raise RuntimeError(f"Cannot export current EccDB IO-cell count for {bundle}")
+
+
+def _bundle_timing_summary(workspace, step, bundle: Path, destination: Path) -> None:
+    summary = reusable_db_summary(step, bundle)
+    if summary is not None:
+        copy_design_file(summary, destination)
+        return
+    # The native summary materializes the database even on a partial read view.
+    log = require_path(step.log.dir, "STA log directory") / "sta-timing-context.log"
+    _run_processes(
+        [(bundle, destination, log)],
+        1,
+        lambda: _check_cancelled(workspace),
+        target=_export_timing_summary,
+    )
+
+
+def _publish_layout(directory, parameters, step, path, reuse_inputs, feature_step, log_path):
+    from chipcompiler.replay.capture import capture_native
+
+    from .eccdb_module import EccDbModule, database_type
+
+    _arm_parent_death_signal()
+    redirect_stdio_to_file(str(log_path))
+    workspace = Workspace(directory=directory, parameters=parameters)
+    module = EccDbModule(database_type().open_binary(path))
+    if reuse_inputs and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") != "1":
+        capture_native(module)
+    if not runner.write_data(
+        workspace, step, module, reuse_inputs=reuse_inputs, feature_step=feature_step
+    ):
+        raise RuntimeError(f"Failed to publish STA layout for {path}")
+
+
+def publish_sta_layout(workspace, step, path, *, reuse_inputs: bool, feature_step: bool):
+    # Only the snapshot settings are needed in the child. Cancellation stays in the parent.
+    log_path = require_path(step.log.dir, "STA log directory") / "sta-layout.log"
+    job = (
+        workspace.directory,
+        workspace.parameters,
+        step,
+        path,
+        reuse_inputs,
+        feature_step,
+        log_path,
+    )
+    _run_processes([job], 1, lambda: _check_cancelled(workspace), target=_publish_layout)
+
+
 class _ParallelTiming:
-    def __init__(self, module, workspace, step, workers, count, root):
-        self.module = module
+    def __init__(
+        self,
+        prepare_snapshot: Callable[[], tuple[Path, BinaryV3Toc]],
+        workspace,
+        step,
+        workers,
+        count,
+        root,
+    ):
+        self.prepare_snapshot = prepare_snapshot
         self.workspace = workspace
         self.step = step
         self.workers = workers
@@ -249,9 +308,7 @@ class _ParallelTiming:
         self.jobs.append({**job, "replay_context": replay_context})
         if len(self.jobs) != self.count:
             return
-        snapshot = self.root / "design.edb"
-        self.module.save_data(snapshot, codec="none")
-        _validate_sta_bundle(snapshot)
+        snapshot, toc = self.prepare_snapshot()
         tasks = []
         budget = env_thread_budget()
         for index, original in enumerate(self.jobs):
@@ -270,7 +327,13 @@ class _ParallelTiming:
                 require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
             )
             tasks.append((snapshot, job, log_path))
-        _run_processes(tasks, self.workers, lambda: _check_cancelled(self.workspace))
+        raw_mb = sum(toc.chunks[kind].raw_bytes for kind in _STA_CHUNKS) / 1024**2
+        _run_processes(
+            tasks,
+            self.workers,
+            lambda: _check_cancelled(self.workspace),
+            initial_memory_mb=raw_mb * 4.0,
+        )
         for original, (_, job, _) in zip(self.jobs, tasks, strict=True):
             for key in ("report_dir", "feature_dir"):
                 for artifact in job[key].iterdir():
@@ -301,21 +364,71 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
     succeeded = False
     module = ecc_module
     try:
-        if module is None:
+        input_bundle = existing_input_bundle(step) if ecc_module is None else None
+        input_toc = _validate_sta_bundle(input_bundle) if input_bundle is not None else None
+        if input_bundle is None and module is None:
             module = runner.create_db_engine(workspace, step)
-        if module is None:
-            return False
+            if module is None:
+                return False
+
         from chipcompiler.replay.capture import capture_native
 
-        capture_native(module)
+        if module is not None or os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
+            capture_native(module)
         try:
+            if input_bundle is None:
+                prepare_timing_context(workspace, step, module)
+            else:
+                prepare_timing_context(
+                    workspace,
+                    step,
+                    export_summary=partial(_bundle_timing_summary, workspace, step, input_bundle),
+                )
             data_dir = require_path(step.data.dir, "STA data directory")
             with TemporaryDirectory(prefix="agent-sta-", dir=data_dir) as directory:
+                root = Path(directory)
+                snapshot = input_bundle if input_bundle is not None else root / "design.edb"
+
+                def prepare_snapshot() -> tuple[Path, BinaryV3Toc]:
+                    nonlocal module
+                    if input_toc is not None:
+                        return snapshot, input_toc
+                    assert module is not None
+                    if module.save_data(snapshot, codec="none") is False:
+                        raise ValueError(f"Cannot save STA Binary v3 bundle: {snapshot}")
+                    if ecc_module is None:
+                        module.close()
+                        module = None
+                    return snapshot, _validate_sta_bundle(snapshot)
+
+                def save_outputs() -> bool:
+                    if ecc_module is not None:
+                        return runner.save_data(
+                            workspace=workspace,
+                            step=step,
+                            ecc_module=ecc_module,
+                            feature_step=False,
+                        )
+                    publish_sta_layout(
+                        workspace,
+                        step,
+                        snapshot,
+                        reuse_inputs=input_bundle is not None,
+                        feature_step=False,
+                    )
+                    persist_layout_parameters(workspace, step, json_read(step.feature.db or ""))
+                    return True
+
                 timing = _ParallelTiming(
-                    module, workspace, step, workers, len(items), Path(directory)
+                    prepare_snapshot, workspace, step, workers, len(items), root
                 )
                 succeeded = signoff.run_prepared_sta(
-                    workspace, step, module, timing.run_timing, signoff_items=items
+                    workspace,
+                    step,
+                    ecc_module,
+                    timing.run_timing,
+                    signoff_items=items,
+                    save_outputs=save_outputs,
                 )
                 return succeeded
         except MissingPathError:

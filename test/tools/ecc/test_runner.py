@@ -90,7 +90,8 @@ def test_run_analysis_switch(parameters, expected_calls, tmp_path, monkeypatch):
     assert checklist.return_value.check.call_count == expected_calls
 
 
-def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp_path):
+@pytest.mark.parametrize("post_ok", [True, False])
+def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp_path, post_ok):
     calls = []
     saved_steps = []
     analyzed_steps = []
@@ -107,6 +108,7 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
 
         def run_fp(self):
             calls.append(("run_fp",))
+            return post_ok
 
         def destroy_fp(self):
             calls.append(("destroy_fp",))
@@ -136,7 +138,8 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     )
     module = FakeFloorplanModule()
 
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    subflow = FakeSubFlow()
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_: subflow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
     monkeypatch.setattr(
         ecc_runner,
@@ -165,9 +168,13 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     assert json.loads(simple_floorplan_config.read_text()) == expected
     assert json.loads(floorplan_config.read_text()) == original_config
 
-    assert ecc_runner.run_post_floorplan(
-        workspace=workspace,
-        step=EccStep(name=StepEnum.POST_FLOORPLAN.value),
+    subflow.updates.clear()
+    assert (
+        ecc_runner.run_post_floorplan(
+            workspace=workspace,
+            step=EccStep(name=StepEnum.POST_FLOORPLAN.value),
+        )
+        is post_ok
     )
     assert calls[4:] == [
         ("init_fp", str(floorplan_config)),
@@ -176,8 +183,26 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     ]
     expected["macro_placer"]["file_path"] = str(macro_location)
     assert json.loads(floorplan_config.read_text()) == expected
-    assert saved_steps == [StepEnum.PRE_FLOORPLAN.value, StepEnum.POST_FLOORPLAN.value]
-    assert analyzed_steps == [StepEnum.POST_FLOORPLAN.value]
+    expected_updates = [dict(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)]
+    expected_updates.extend(
+        dict(step_name=stage.value, state=StateEnum.Success if post_ok else StateEnum.Imcomplete)
+        for stage in (
+            EccSubFlowEnum.create_tracks,
+            EccSubFlowEnum.place_io_pins,
+            EccSubFlowEnum.tap_cell,
+            EccSubFlowEnum.PDN,
+        )
+    )
+    if post_ok:
+        expected_updates.append(
+            dict(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+        )
+        assert saved_steps == [StepEnum.PRE_FLOORPLAN.value, StepEnum.POST_FLOORPLAN.value]
+        assert analyzed_steps == [StepEnum.POST_FLOORPLAN.value]
+    else:
+        assert saved_steps == [StepEnum.PRE_FLOORPLAN.value]
+        assert not analyzed_steps
+    assert subflow.updates == expected_updates
 
 
 class FakeCtsModule:
@@ -593,3 +618,45 @@ def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path, monk
         )
         is False
     )
+
+
+@pytest.mark.parametrize(
+    ("step_name", "native_method", "destroy", "substep"),
+    [
+        ("routing", "run_routing", None, EccSubFlowEnum.run_routing),
+        ("drc", "run_drc", "destroy_drc", EccSubFlowEnum.run_DRC),
+        ("lvs", "run_lvs", "destroy_lvs", EccSubFlowEnum.run_LVS),
+        ("filler", "run_filler", "destroy_mj", EccSubFlowEnum.run_filler),
+        ("pre_floorplan", "run_simple_fp", "destroy_fp", EccSubFlowEnum.init_floorplan),
+        ("post_floorplan", "run_fp", "destroy_fp", EccSubFlowEnum.create_tracks),
+    ],
+)
+@pytest.mark.parametrize("raises", [False, True])
+def test_failed_native_run_marks_substep_incomplete(
+    tmp_path, monkeypatch, step_name, native_method, destroy, substep, raises
+):
+    floorplan_config = tmp_path / "floorplan.json"
+    floorplan_config.write_text(json.dumps({"macro_placer": {}}))
+    workspace = Workspace(directory=tmp_path, config={"floorplan": floorplan_config})
+    verilog = tmp_path / "input.v"
+    verilog.touch()
+    step = build_step(workspace, step_name, None, verilog)
+    build_step_space(step)
+    module = Mock()
+    getattr(module, native_method).return_value = False
+    save_data = Mock()
+    monkeypatch.setattr(ecc_runner, "save_data", save_data)
+
+    if raises:
+        error = RuntimeError("native failure")
+        getattr(module, native_method).side_effect = error
+        with pytest.raises(RuntimeError) as failure:
+            ecc_runner.run_step(workspace, step, module)
+        assert failure.value is error
+    else:
+        assert ecc_runner.run_step(workspace, step, module) is False
+    if destroy is not None:
+        getattr(module, destroy).assert_called_once_with()
+    states = {item["name"]: item["state"] for item in step.subflow.steps}
+    assert states[substep.value] == StateEnum.Imcomplete
+    save_data.assert_not_called()

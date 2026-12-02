@@ -156,7 +156,7 @@ def test_the_synthesis_lec_config_checks_the_rtl_against_the_netlist_with_sec(
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=rtl,
+        golden_verilog=rtl,
     )
     builder.build_step_space(step)
 
@@ -218,7 +218,7 @@ def test_the_synthesis_lec_reads_the_sec_verdict(
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=GCD_RTL,
+        golden_verilog=GCD_RTL,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -258,7 +258,7 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
         step_name=StepEnum.LEC.value,
         input_def=None,
         input_verilog=gate_gz,
-        input_db=golden,
+        golden_verilog=golden,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -414,7 +414,7 @@ def test_the_synthesis_lec_fails_when_the_files_its_rtl_reads_cannot_be_identifi
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=rtl,
+        golden_verilog=rtl,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -478,7 +478,7 @@ def test_prepare_compare_netlists_uses_liberty_supplies_and_lef_physical_classes
         step_name=StepEnum.LEC.value,
         input_def=None,
         input_verilog=gate,
-        input_db=golden,
+        golden_verilog=golden,
     )
     builder.build_step_space(step)
 
@@ -552,7 +552,9 @@ def test_engine_flow_wires_kepler_lec_and_skips_pre_step_advance(tmp_path, monke
             return _kepler_step(
                 name=step,
                 tool=eda,
-                input=SimpleNamespace(gate_verilog=input_verilog, golden_verilog=input_db),
+                input=SimpleNamespace(
+                    gate_verilog=input_verilog, golden_verilog=kwargs.get("golden_verilog")
+                ),
                 output=OutputPaths(
                     json=tmp_path / "lec_kepler_formal" / "output" / "gcd_lec_result.json"
                 ),
@@ -627,7 +629,9 @@ def test_engine_flow_wires_kepler_post_route_lec_against_synthesis_gate(tmp_path
             return _kepler_step(
                 name=step,
                 tool=eda,
-                input=SimpleNamespace(gate_verilog=input_verilog, golden_verilog=input_db),
+                input=SimpleNamespace(
+                    gate_verilog=input_verilog, golden_verilog=kwargs.get("golden_verilog")
+                ),
                 output=OutputPaths(json=tmp_path / step / "output" / f"gcd_{step}_result.json"),
             )
         if eda == "yosys":

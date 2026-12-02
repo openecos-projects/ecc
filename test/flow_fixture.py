@@ -5,9 +5,19 @@ preserving each fixture's unindexed directory names.
 """
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Any, TypedDict, cast
 
+from chipcompiler.data import WorkspaceStep
 from chipcompiler.data.flow.document import FlowDocument, FlowStepEntry
+from chipcompiler.data.handshake import (
+    DesignFiles,
+    StepRequest,
+    load_response,
+    write_request,
+    write_response,
+)
+from chipcompiler.data.handshake.request import step_inputs
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import default_flow_step_category
 
@@ -55,11 +65,9 @@ def publish_response(workspace_directory, step_directory: str):
     provides names one file. Returns the link a downstream request accepts.
     """
     from chipcompiler.data.handshake import (
-        DesignFiles,
         ResponseStatus,
         StepResponse,
         UpstreamResponse,
-        write_response,
     )
     from chipcompiler.data.step import unindexed_step_directory
     from chipcompiler.data.types import AnalysisData, DesignState, ToolName, flow_step_policy
@@ -89,3 +97,28 @@ def publish_response(workspace_directory, step_directory: str):
         ),
     )
     return UpstreamResponse(step_directory, attempt_id)
+
+
+def bind_design_producer(step: WorkspaceStep, design: DesignFiles) -> StepRequest:
+    """Write the consumer request and the successful producer response it names."""
+    assert step.directory is not None and design.db is not None
+    workspace = step.directory.parent
+    producer = design.db.parent.parent
+    source = publish_response(workspace, producer.name)
+    response = load_response(producer)
+    assert response is not None
+    write_response(producer, replace(response, design=design))
+    request = StepRequest(
+        workspace_directory=workspace,
+        step=step.name,
+        tool=step.tool,
+        step_directory=step.directory.name,
+        attempt_id=f"attempt-{step.name}",
+        inputs=step_inputs(step),
+        design_source=source,
+        upstream={},
+        final_step=False,
+        layout_image=False,
+    )
+    write_request(request)
+    return request

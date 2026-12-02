@@ -35,6 +35,15 @@ _ALLOWLIST = {
         "chipcompiler.tools.geometry_display",
         "_database_dbu",
     ): "read Binary v3 display units inside a step worker",
+    (
+        "chipcompiler.tools.ecc.snapshot",
+        "save_eccdb_snapshot",
+    ): "validate a staged Binary v3 copy inside a step worker",
+    (
+        "chipcompiler.tools.ecc.sta_parallel",
+        "_export_timing_summary",
+    ): "isolated STA timing-context worker",
+    ("chipcompiler.tools.ecc.sta_parallel", "_publish_layout"): "isolated STA layout publication",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.signoff", "run_sta_without_spef"): "post-synthesis STA in worker",
     (

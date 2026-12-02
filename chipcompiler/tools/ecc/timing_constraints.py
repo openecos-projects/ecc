@@ -1,5 +1,6 @@
 """Select pre/post-CTS inputs and supply the actual design's IO-cell context."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
@@ -71,7 +72,11 @@ def _reads_clock_tree(step: WorkspaceStep) -> bool:
 
 
 def prepare_timing_context(
-    workspace: Workspace, step: WorkspaceStep, ecc_module: EccModule | None = None
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module: EccModule | None = None,
+    *,
+    export_summary: Callable[[Path], None] | None = None,
 ) -> None:
     """Resolve the generated IO rules from fresh EccDB data before timing runs."""
     if workspace.pdk.sdc is None or not is_generated_sdc(workspace.pdk.sdc):
@@ -80,18 +85,21 @@ def prepare_timing_context(
         raise ValueError(f"Missing data directory for {step.name} timing context")
     context_path = step.data.dir / "timing_context.json"
     context_path.parent.mkdir(parents=True, exist_ok=True)
-    owns_module = ecc_module is None
-    if ecc_module is None:
-        from .runner import create_db_engine
+    if export_summary is not None:
+        export_summary(context_path)
+    else:
+        owns_module = ecc_module is None
+        if ecc_module is None:
+            from .runner import create_db_engine
 
-        ecc_module = create_db_engine(workspace, step)
-    if ecc_module is None:
-        raise RuntimeError(f"Cannot load {step.name}'s input to classify timing IO cells")
-    try:
-        if not ecc_module.feature_sammry(json_path=context_path):
-            raise RuntimeError(f"Cannot export current EccDB IO-cell count for {step.name}")
-        has_io_cells = json_read(context_path)["Instances"]["iopads"]["num"] > 0
-        generate_timing_scripts(workspace, has_io_cells=has_io_cells)
-    finally:
-        if owns_module:
-            ecc_module.close()
+            ecc_module = create_db_engine(workspace, step)
+        if ecc_module is None:
+            raise RuntimeError(f"Cannot load {step.name}'s input to classify timing IO cells")
+        try:
+            if not ecc_module.feature_sammry(json_path=context_path):
+                raise RuntimeError(f"Cannot export current EccDB IO-cell count for {step.name}")
+        finally:
+            if owns_module:
+                ecc_module.close()
+    has_io_cells = json_read(context_path)["Instances"]["iopads"]["num"] > 0
+    generate_timing_scripts(workspace, has_io_cells=has_io_cells)

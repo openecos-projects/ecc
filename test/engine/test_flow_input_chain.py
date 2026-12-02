@@ -272,7 +272,9 @@ def _run_worker(monkeypatch, workspace, payload, run_step):
 
     def initialize_db(flow, step):
         assert not any(k.startswith("ECC_REPLAY_") for k in os.environ)
-        flow.engine_db = SimpleNamespace(engine=object(), initialization_error=None)
+        flow.engine_db = SimpleNamespace(
+            engine=object(), initialization_error=None, close=lambda: None
+        )
 
     monkeypatch.setattr(EngineFlow, "init_db_engine_for_step", initialize_db)
     monkeypatch.setattr(EngineFlow, "check_step_result", lambda self, workspace_step: True)
@@ -299,6 +301,7 @@ def test_worker_uses_persisted_explicit_input_step(tmp_path, monkeypatch):
     executed = {}
 
     def run_step(workspace, step, ecc_module=None):
+        assert ecc_module is not None
         executed.update(name=step.name, input_def=step.input.def_)
         return True
 

@@ -62,7 +62,7 @@ def test_populate_drc_pack_replaces_previous_violations(tmp_path, clean):
     (tmp_path / "violation_map.json").write_text(json.dumps([] if clean else rows))
     step = EccStep(name=StepEnum.DRC.value, data=EccData(steps={StepEnum.DRC.value: tmp_path}))
 
-    assert populate_drc_pack(step, EccDbModule(database))
+    assert populate_drc_pack(step, EccDbModule(database)) == ([] if clean else rows)
 
     actual = database.packs.drc_violations()
     for row in actual:

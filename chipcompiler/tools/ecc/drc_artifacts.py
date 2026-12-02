@@ -44,16 +44,17 @@ def _read_violations(step: EccStep) -> list[dict] | None:
     return violations
 
 
-def populate_drc_pack(step: EccStep, ecc_module) -> bool:
+def populate_drc_pack(step: EccStep, ecc_module) -> list[dict] | None:
     database = ecc_module.eccdb_database
     if database is None:
-        return False
+        return None
     violations = _read_violations(step)
     if violations is None:
-        return False
+        return None
 
     rect = import_module("ecc_tools_bin.ecc_py").eccdb.Rect
-    # The bundle uses the dense net table order, including slots for special nets.
+    # find_net_id returns a packed entity ID. DRC needs the dense table order,
+    # including slots for special nets.
     net_indices = (
         {net["name"]: index for index, net in enumerate(database.netlist.nets())}
         if any(violation.get("net") for violation in violations)
@@ -77,14 +78,15 @@ def populate_drc_pack(step: EccStep, ecc_module) -> bool:
     packs.clear_drc_violations()
     for row in rows:
         packs.add_drc_violation(**row)
-    return True
+    return violations
 
 
-def save_drc_feature(step: EccStep) -> bool:
+def save_drc_feature(step: EccStep, violations: list[dict] | None = None) -> bool:
     feature_path = step.feature.step
     if feature_path is None:
         return False
-    violations = _read_violations(step)
+    if violations is None:
+        violations = _read_violations(step)
     if violations is None:
         return False
 

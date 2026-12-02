@@ -80,6 +80,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    golden_verilog: Path | str | None = None,
 ) -> KeplerFormalStep:
     directory = step_directory or Path(workspace.directory) / new_step_directory(
         step_name, "kepler_formal"
@@ -88,9 +89,10 @@ def build_step(
     data_dir = directory / "data"
     report_dir = directory / "report"
     gate_verilog = optional_path(input_verilog)
-    golden_verilog = optional_path(input_db) or derive_golden_path(gate_verilog)
-
     checked_layout = step_name == SkippableStepEnum.POST_ROUTE_LEC and bool(input_def)
+    physical_db = optional_path(input_db)
+    if not checked_layout or physical_db is None or physical_db.suffix != ".edb":
+        physical_db = None
 
     return KeplerFormalStep(
         name=step_name,
@@ -100,8 +102,8 @@ def build_step(
         input=KeplerFormalInput(
             def_=optional_path(input_def),
             gate_verilog=gate_verilog,
-            golden_verilog=golden_verilog,
-            db=optional_path(input_db),
+            golden_verilog=optional_path(golden_verilog) or derive_golden_path(gate_verilog),
+            db=physical_db,
         ),
         output=OutputPaths(
             dir=output_dir,

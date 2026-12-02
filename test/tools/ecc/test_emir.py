@@ -181,7 +181,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
         call.destroy_emir(),
     ]
     save_data.assert_called_once_with(
-        workspace=workspace, step=step, ecc_module=module, feature_step=False
+        workspace=workspace, step=step, ecc_module=module, feature_step=False, reuse_inputs=False
     )
     persisted = json_read(step.subflow.path)
     assert [(item["name"], item["state"]) for item in persisted["steps"]] == [

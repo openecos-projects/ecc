@@ -101,7 +101,9 @@ def _database_dbu(step, database: Path, started_ns: int) -> int:
     if type(dbu) is not int or dbu <= 0:
         from chipcompiler.tools.ecc.eccdb_module import database_type
 
-        dbu = database_type().open_binary(database).report_summary()["Design Layout"]["design_dbu"]
+        dbu = (
+            database_type().open_binary(database, load_mask="global_only").info()["dbu_per_micron"]
+        )
     if type(dbu) is not int or dbu <= 0:
         raise ValueError(f"Invalid design_dbu in {database}")
     return dbu
@@ -183,7 +185,7 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
         except (OSError, ValueError, RuntimeError) as error:
             logger.warning("Skipping geometry display candidate %s: %s", path, error)
             continue
-        info = metadata(source, validate_index=True)
+        info = metadata(source)
         if not belongs_to_step(step.name, info["kind"]):
             continue
         key = info["key"]
@@ -202,7 +204,7 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
         if dbu is not None and dbu != int(fields["dbu_per_micron"]):
             raise ValueError(f"Geometry display unit mismatch: {key}")
         keys[key] = source
-        sources.append(source)
+        sources.append((source, info))
     if not sources:
         return False
     # A unique directory avoids overwriting mapped bytes in another open viewer.
@@ -213,17 +215,20 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
     return True
 
 
-def _publish_files(manifest: Path, sources: list[Path], before: bytes | None, base: str) -> None:
+def _publish_files(
+    manifest: Path, sources: list[tuple[Path, dict]], before: bytes | None, base: str
+) -> None:
     relative = Path("display") / uuid.uuid4().hex
     destination = manifest.parent / relative
     destination.mkdir(parents=True)
     temporary = manifest.with_name(f".{manifest.name}.{uuid.uuid4().hex}.tmp")
     try:
         entries = []
-        for index, source in enumerate(sources):
+        for index, (source, info) in enumerate(sources):
             filename = f"{index:04}.gdisplay"
             shutil.copyfile(source, destination / filename)
-            metadata(destination / filename, validate_index=True)
+            if metadata(destination / filename, validate_index=True) != info:
+                raise ValueError(f"Geometry display metadata changed while staging: {source}")
             entries.append(f"display.{index:04}={(relative / filename).as_posix()}\n")
         text = "".join(
             line for line in base.splitlines(keepends=True) if not line.startswith("display.")

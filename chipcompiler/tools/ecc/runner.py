@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -8,6 +9,11 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
     WorkspaceStep,
+)
+from chipcompiler.tools.ecc.artifact_reuse import (
+    can_reuse_input_bundle,
+    existing_input_path,
+    save_design_files,
 )
 from chipcompiler.tools.ecc.checklist import EccChecklist
 from chipcompiler.tools.ecc.clock_tree import (
@@ -19,6 +25,7 @@ from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_fea
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts, pdk_gds_files
 from chipcompiler.tools.ecc.harden import export_harden_views
+from chipcompiler.tools.ecc.layout_parameters import persist_layout_parameters
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
 )
@@ -60,22 +67,6 @@ class EccDesignReadError(RuntimeError):
     """Raised when ECC cannot construct a database from a design input."""
 
 
-def _existing_input_path(path: Path | None) -> str | None:
-    if not path:
-        return None
-
-    path_text = os.fspath(path)
-    gzip_path = path_text if path_text.endswith(".gz") else f"{path_text}.gz"
-    plain_path = path_text[:-3] if path_text.endswith(".gz") else path_text
-
-    if os.path.exists(gzip_path):
-        return gzip_path
-    if os.path.exists(plain_path):
-        return plain_path
-
-    return None
-
-
 def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | None:
     """Load an ECC engine from the step input."""
 
@@ -98,8 +89,8 @@ def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | N
 
     if step.name == StepEnum.SYNTHESIS.value or not is_eda_exist():
         return None
-    def_path = _existing_input_path(step.input.def_)
-    verilog_path = _existing_input_path(step.input.verilog)
+    def_path = existing_input_path(step.input.def_)
+    verilog_path = existing_input_path(step.input.verilog)
     binary = step.input.db
     if not (def_path or verilog_path or (binary and Path(binary).is_file())):
         return None
@@ -145,6 +136,7 @@ def get_eda_instance(
     ecc_module is ecc module from db engine,
     eda instacnce may initialize data from this module if ecc_module has been set
     """
+    owned = ecc_module is None
     if ecc_module is None:
         try:
             ecc_module = create_db_engine(workspace=workspace, step=step)
@@ -156,15 +148,20 @@ def get_eda_instance(
 
     # release sta for some memory leakage issue
     if ecc_module is not None:
-        ecc_module.update_step_paths(
-            output_dir=step.data.dir or "",
-            feature_dir=step.feature.dir or "",
-        )
-        prepare_timing_context(workspace, step, ecc_module)
+        try:
+            ecc_module.update_step_paths(
+                output_dir=step.data.dir or "",
+                feature_dir=step.feature.dir or "",
+            )
+            prepare_timing_context(workspace, step, ecc_module)
 
-        from chipcompiler.replay.capture import capture_native
+            from chipcompiler.replay.capture import capture_native
 
-        capture_native(ecc_module)
+            capture_native(ecc_module)
+        except BaseException:
+            if owned:
+                ecc_module.close()
+            raise
 
     return ecc_module
 
@@ -175,74 +172,35 @@ def save_data(
     ecc_module: EccModule,
     *,
     feature_step: bool = True,
+    reuse_inputs: bool = False,
 ) -> bool:
-    """
-    module is ecc module from db engine,
-    eda instacnce may initialize data from this module if module has been set
-    """
-    if ecc_module is None:
+    if not write_data(
+        workspace, step, ecc_module, reuse_inputs=reuse_inputs, feature_step=feature_step
+    ):
         return False
-    ecc_module.def_save(def_path=step.output.def_ or "")
-    ecc_module.verilog_save(output_verilog=step.output.verilog or "")
+
+    persist_layout_parameters(workspace, step, json_read(step.feature.db or ""))
+    return True
+
+
+def write_data(
+    workspace: Workspace,
+    step: EccStep,
+    module: EccModule,
+    *,
+    reuse_inputs: bool,
+    feature_step: bool,
+) -> bool:
     from chipcompiler.replay.capture import capture_native
 
-    capture_native(ecc_module, final=True)
-    if not save_eccdb_snapshot(workspace, step, ecc_module):
+    save_design_files(step, module, reuse_inputs=reuse_inputs)
+    capture_native(module, final=True)
+    if not save_eccdb_snapshot(workspace, step, module, reuse_inputs=reuse_inputs):
         return False
-    ecc_module.feature_sammry(json_path=step.feature.db or "")
+    module.feature_sammry(json_path=step.feature.db or "")
     if feature_step:
-        ecc_module.feature_step(step=step.name, json_path=step.feature.step or "")
-
-    ecc_module.report_summary(path=step.report.db or "")
-
-    # update parameters
-    db_json = json_read(step.feature.db or "")
-    if len(db_json) > 0:
-        from chipcompiler.data.parameter import save_parameter, update_parameters
-
-        die_bounding_width = db_json.get("Design Layout", {}).get("die_bounding_width", 0)
-        die_bounding_height = db_json.get("Design Layout", {}).get("die_bounding_height", 0)
-        die_area = db_json.get("Design Layout", {}).get("die_area", 0)
-
-        core_bounding_width = db_json.get("Design Layout", {}).get("core_bounding_width", 0)
-        core_bounding_height = db_json.get("Design Layout", {}).get("core_bounding_height", 0)
-        core_area = db_json.get("Design Layout", {}).get("core_area", 0)
-
-        margin = workspace.parameters.data.get("core", {}).get("margin", [0, 0])
-
-        # Preserve the requested aspect ratio: site-aligned geometry is an
-        # output, not a new input for the next floorplan stage.
-        update_param = {
-            "core": {
-                "size": [core_bounding_width, core_bounding_height],
-                "area": core_area,
-                "bounding_box": (
-                    f"({margin[0]} , {margin[1]}) "
-                    f"({core_bounding_width + margin[0]} , {core_bounding_height + margin[1]})"
-                ),
-            },
-        }
-        # In die_util mode the realized die dimensions are outputs of the
-        # geometry solver, not inputs: re-pinning "[params.die] size" would
-        # make every later config refresh force die_size and invalidate the
-        # utilization the floorplan just consumed. Only die_size workspaces
-        # keep the explicit-size pin.
-        floorplan_mode = None
-        try:
-            floorplan_config = json_read(workspace.config[StepEnum.FLOORPLAN.value])
-            floorplan_mode = (floorplan_config.get("die_builder") or {}).get("mode")
-        except (OSError, ValueError, KeyError):
-            floorplan_mode = None
-        if floorplan_mode != "die_util":
-            update_param = {
-                "die": {"size": [die_bounding_width, die_bounding_height], "area": die_area},
-                **update_param,
-            }
-
-        update_parameters(parameters_src=update_param, parameters_target=workspace.parameters.data)
-        if not save_parameter(workspace.parameters):
-            workspace.logger.error("Failed to persist updated parameters after %s", step.name)
-
+        module.feature_step(step=step.name, json_path=step.feature.step or "")
+    module.report_summary(path=step.report.db or "")
     return True
 
 
@@ -280,13 +238,7 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
         case StepEnum.RCX.value:
             state = run_rcx(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.STA.value:
-            from .sta_parallel import run_parallel_sta, sta_workers
-
-            workers = sta_workers(workspace, step)
-            if workers > 1:
-                state = run_parallel_sta(workspace, step, ecc_module, workers)
-            else:
-                state = run_sta(workspace=workspace, step=step, ecc_module=ecc_module)
+            state = run_sta(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.POWER_ANALYSIS.value:
             state = run_power_analysis(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.EMIR.value:
@@ -366,195 +318,212 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     return result
 
 
-def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run routing
-    """
-    result = False
+@contextmanager
+def _record_native_failure(subflow: EccSubFlow, *stages: EccSubFlowEnum):
+    try:
+        yield
+    except Exception:
+        for stage in stages:
+            subflow.update_step(step_name=stage.value, state=StateEnum.Imcomplete)
+        raise
 
+
+def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
-        # Timing-driven routing is self-contained in iRT: RTInterface builds its
-        # own timing engine from the shared db config (lib paths, SDC), so no
-        # Python-side STA lifecycle is needed before run_routing.
-        from chipcompiler.replay.capture import anchor_native_capture
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        anchor_native_capture()
-        ecc_module.run_routing(
+    # Timing-driven routing is self-contained in iRT: RTInterface builds its
+    # own timing engine from the shared db config (lib paths, SDC), so no
+    # Python-side STA lifecycle is needed before run_routing.
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_routing):
+        ok = ecc_module.run_routing(
             config=workspace.config.get(StepEnum.ROUTING.value, ""),
             step_json=step.feature.step,
         )
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.run_routing.value, StateEnum.Imcomplete)
+        return False
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
+    sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
 
-        result = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
+    result = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
+    if not result:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-        if not result:
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
 
 
 def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run chip drc
-    """
-    result = False
-
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
 
-        from chipcompiler.replay.capture import anchor_native_capture
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        anchor_native_capture()
-        data_dir = (step.data.steps or {}).get(StepEnum.DRC.value)
-        if not data_dir:
-            workspace.logger.error("DRC data directory is not configured")
-            return False
-        (Path(data_dir) / "violation_map.json").unlink(missing_ok=True)
-        if step.feature.step is not None:
-            Path(step.feature.step).unlink(missing_ok=True)
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    data_dir = (step.data.steps or {}).get(StepEnum.DRC.value)
+    if not data_dir:
+        workspace.logger.error("DRC data directory is not configured")
+        return False
+    (Path(data_dir) / "violation_map.json").unlink(missing_ok=True)
+    if step.feature.step is not None:
+        Path(step.feature.step).unlink(missing_ok=True)
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_DRC):
         ecc_module.init_drc(output_dir=data_dir)
-        ecc_module.run_drc()
-        ecc_module.destroy_drc()
-        if not populate_drc_pack(step, ecc_module):
-            workspace.logger.error("Failed to embed DRC violations in the snapshot")
-            return False
+        try:
+            ok = ecc_module.run_drc()
+        finally:
+            ecc_module.destroy_drc()
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.run_DRC.value, StateEnum.Imcomplete)
+        return False
+    violations = populate_drc_pack(step, ecc_module)
+    if violations is None:
+        workspace.logger.error("Failed to embed DRC violations in the snapshot")
+        return False
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Success)
+    sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Success)
 
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        )
-        if not result:
-            return False
-        if not save_drc_feature(step):
-            workspace.logger.error("Failed to save DRC feature: %s", step.feature.step)
-            return False
+    result = save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+        reuse_inputs=reuse_inputs,
+    )
+    if not result:
+        return False
+    if not save_drc_feature(step, violations=violations):
+        workspace.logger.error("Failed to save DRC feature: %s", step.feature.step)
+        return False
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
 
 
 def run_lvs(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run chip lvs
-    """
-    result = False
-
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        verilog_path = _existing_input_path(step.input.verilog)
-        if verilog_path is None:
-            workspace.logger.error("LVS netlist input does not exist: %s", step.input.verilog)
-            return False
-        if not ecc_module.read_lvs_verilog(verilog_path, workspace.design.top_module):
-            workspace.logger.error("Failed to load LVS netlist: %s", verilog_path)
-            return False
+    if ecc_module is None:
+        return False
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    verilog_path = existing_input_path(step.input.verilog)
+    if verilog_path is None:
+        workspace.logger.error("LVS netlist input does not exist: %s", step.input.verilog)
+        return False
+    if not ecc_module.read_lvs_verilog(verilog_path, workspace.design.top_module):
+        workspace.logger.error("Failed to load LVS netlist: %s", verilog_path)
+        return False
 
-        wipe_stale_lvs_outputs(step)
-        from chipcompiler.replay.capture import anchor_native_capture
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        anchor_native_capture()
+    wipe_stale_lvs_outputs(step)
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_LVS):
         ecc_module.init_lvs(output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, ""))
-        ecc_module.run_lvs()
-        ecc_module.destroy_lvs()
+        try:
+            ok = ecc_module.run_lvs()
+        finally:
+            ecc_module.destroy_lvs()
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.run_LVS.value, StateEnum.Imcomplete)
+        return False
 
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        )
-        if not result:
-            return False
+    result = save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+        reuse_inputs=reuse_inputs,
+    )
+    if not result:
+        return False
 
-        if not copy_lvs_outputs(workspace=workspace, step=step):
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Imcomplete)
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
-            )
-            workspace.logger.error("LVS produced no report (ilvs.json): %s", step.feature.step)
-            return False
+    if not copy_lvs_outputs(workspace=workspace, step=step):
+        sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Imcomplete)
+        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete)
+        workspace.logger.error("LVS produced no report (ilvs.json): %s", step.feature.step)
+        return False
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+    sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Success)
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
 
 
 def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run placement filler
-    """
-    result = False
-
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_filler):
         ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
-        from chipcompiler.replay.capture import anchor_native_capture
+        try:
+            anchor_native_capture()
+            ok = ecc_module.run_filler(config=workspace.config.get(StepEnum.FILLER.value, ""))
+        finally:
+            ecc_module.destroy_mj()
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.run_filler.value, StateEnum.Imcomplete)
+        return False
 
-        anchor_native_capture()
-        ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
-        ecc_module.destroy_mj()
+    sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
+    ecc_module.gds_save(
+        output_path=step.output.gds or "",
+        layer_map_path=workspace.pdk.mapping_file or "",
+        lib_gds_paths=pdk_gds_files(workspace.pdk),
+    )
+    if not merge_pdk_cell_layouts(workspace, step):
+        return False
+    if clock_tree_stage_for_step(workspace, step.name) == "filler":
+        try:
+            capture_filler_clock_tree(workspace, step, ecc_module)
+        except ClockTreeCaptureError as exc:
+            ecc_module.clear_clock_tree()
+            workspace.logger.warning("Filler clock tree was not captured: %s", exc)
+    result = save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+    )
+    if not result:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-        ecc_module.gds_save(
-            output_path=step.output.gds or "",
-            layer_map_path=workspace.pdk.mapping_file or "",
-            lib_gds_paths=pdk_gds_files(workspace.pdk),
-        )
-        if not merge_pdk_cell_layouts(workspace, step):
-            return False
-        if clock_tree_stage_for_step(workspace, step.name) == "filler":
-            try:
-                capture_filler_clock_tree(workspace, step, ecc_module)
-            except ClockTreeCaptureError as exc:
-                ecc_module.clear_clock_tree()
-                workspace.logger.warning("Filler clock tree was not captured: %s", exc)
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-        )
-
-        if not result:
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
 
 
@@ -562,49 +531,51 @@ def run_pre_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run the simple floorplan without loading macro locations."""
-    result = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
-        clock_name = workspace.parameters.data.get("clock", "")
-        if clock_name:
-            ecc_module.set_net(net_name=clock_name, net_type="CLOCK")
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.set_clock_net.value, state=StateEnum.Success
-            )
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
-        floorplan_path = Path(floorplan_config)
-        simple_floorplan_config = os.fspath(
-            floorplan_path.with_stem(f"{floorplan_path.stem}_simple")
-        )
-        simple_floorplan = json_read(floorplan_config)
-        simple_floorplan["macro_placer"].pop("mode", None)
-        simple_floorplan["macro_placer"]["file_path"] = ""
-        json_write(simple_floorplan_config, simple_floorplan)
+    clock_name = workspace.parameters.data.get("clock", "")
+    if clock_name:
+        ecc_module.set_net(net_name=clock_name, net_type="CLOCK")
+        sub_flow.update_step(step_name=EccSubFlowEnum.set_clock_net.value, state=StateEnum.Success)
 
-        from chipcompiler.replay.capture import anchor_native_capture
+    floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
+    floorplan_path = Path(floorplan_config)
+    simple_floorplan_config = os.fspath(floorplan_path.with_stem(f"{floorplan_path.stem}_simple"))
+    simple_floorplan = json_read(floorplan_config)
+    simple_floorplan["macro_placer"].pop("mode", None)
+    simple_floorplan["macro_placer"]["file_path"] = ""
+    json_write(simple_floorplan_config, simple_floorplan)
 
-        anchor_native_capture()
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    with _record_native_failure(sub_flow, EccSubFlowEnum.init_floorplan):
         ecc_module.init_fp(config=simple_floorplan_config)
-        ecc_module.run_simple_fp()
-        ecc_module.destroy_fp()
-        sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
+        try:
+            ok = ecc_module.run_simple_fp()
+        finally:
+            ecc_module.destroy_fp()
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.init_floorplan.value, StateEnum.Imcomplete)
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
 
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        )
-        if not result:
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
+    result = save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+    )
+    if not result:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
     return result
 
 
@@ -612,49 +583,56 @@ def run_post_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run complete floorplanning with the macro-location file."""
-    result = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
-        floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
-        floorplan = json_read(floorplan_config)
-        floorplan["macro_placer"].pop("mode", None)
-        floorplan["macro_placer"]["file_path"] = os.fspath(
-            workspace.config.get("macro_location", "")
-        )
-        json_write(floorplan_config, floorplan)
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        from chipcompiler.replay.capture import anchor_native_capture
+    floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
+    floorplan = json_read(floorplan_config)
+    floorplan["macro_placer"].pop("mode", None)
+    floorplan["macro_placer"]["file_path"] = os.fspath(workspace.config.get("macro_location", ""))
+    json_write(floorplan_config, floorplan)
 
-        anchor_native_capture()
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    stages = (
+        EccSubFlowEnum.create_tracks,
+        EccSubFlowEnum.place_io_pins,
+        EccSubFlowEnum.tap_cell,
+        EccSubFlowEnum.PDN,
+    )
+    anchor_native_capture()
+    with _record_native_failure(sub_flow, *stages):
         ecc_module.init_fp(config=floorplan_config)
-        ecc_module.run_fp()
-        sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.place_io_pins.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.tap_cell.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
+        try:
+            ok = ecc_module.run_fp()
+        finally:
+            ecc_module.destroy_fp()
+    state = StateEnum.Imcomplete if ok is False else StateEnum.Success
+    for stage in stages:
+        sub_flow.update_step(step_name=stage.value, state=state)
+    if ok is False:
+        return False
 
-        ecc_module.destroy_fp()
+    if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
+        ecc_module.capture_clock_tree_topology("post_floorplan")
 
-        if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
-            ecc_module.capture_clock_tree_topology("post_floorplan")
+    result = save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+    )
+    if not result:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        )
-        if not result:
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
 
 
@@ -663,6 +641,7 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
         return False
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
     sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
 
     items = collect_sta_signoff_items(workspace, step)
@@ -680,7 +659,7 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     if not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
-    force_full = not save_harden_layout(workspace, step, ecc_module)
+    force_full = not save_harden_layout(workspace, step, ecc_module, reuse_inputs=reuse_inputs)
     if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
         # Harden exports views without changing the physical database.
         capture_native(ecc_module, force_full=True)

@@ -7,13 +7,15 @@ from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 
 
-def save_harden_layout(workspace: Workspace, step: EccStep, ecc_module: EccDbModule) -> bool:
+def save_harden_layout(
+    workspace: Workspace, step: EccStep, ecc_module: EccDbModule, *, reuse_inputs: bool = False
+) -> bool:
     try:
         if step.output.db:
             database = Path(step.output.db)
             database.unlink(missing_ok=True)
             (database.parent / "thumbnail.png").unlink(missing_ok=True)
-        if not save_eccdb_snapshot(workspace, step, ecc_module):
+        if not save_eccdb_snapshot(workspace, step, ecc_module, reuse_inputs=reuse_inputs):
             raise RuntimeError("EccDB snapshot was not published")
         return True
     except Exception as error:

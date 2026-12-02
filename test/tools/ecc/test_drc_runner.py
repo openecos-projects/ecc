@@ -75,7 +75,10 @@ def test_run_drc_releases_native_resources_before_saving_outputs(tmp_path, monke
     monkeypatch.setattr(
         ecc_runner,
         "save_drc_feature",
-        lambda _step: module.calls.append(("save_drc_feature", {})) or True,
+        lambda _step, *, violations: module.calls.append(
+            ("save_drc_feature", {"violations": violations})
+        )
+        or True,
     )
     monkeypatch.setattr(
         ecc_runner,
@@ -85,6 +88,7 @@ def test_run_drc_releases_native_resources_before_saving_outputs(tmp_path, monke
 
     assert ecc_runner.run_drc(workspace, step, module) is True
     assert not feature_path.exists()
+    assert ("save_drc_feature", {"violations": []}) in module.calls
     assert [call[0] for call in module.calls] == [
         "update_step_paths",
         "init_drc",
@@ -121,7 +125,9 @@ def test_drc_pack_validates_violations_and_links_special_nets(tmp_path, fields, 
     violation = {"type": "spacing", "shape": [0, 0, 2, 2, "M1"], **fields}
     (tmp_path / "violation_map.json").write_text(json.dumps([violation]))
 
-    assert populate_drc_pack(step, EccDbModule(database)) is (expected_indices is not None)
+    assert populate_drc_pack(step, EccDbModule(database)) == (
+        None if expected_indices is None else [violation]
+    )
     if expected_indices is None:
         assert not database.packs.mock_calls
     else:

@@ -16,6 +16,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
+from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.tools.ecc.metrics import (
     save_step_metrics,
@@ -233,6 +234,7 @@ def run_power_analysis(
 
     if ecc_module is None:
         return False
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
 
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
     signoff_items = collect_sta_signoff_items(workspace, step)
@@ -382,7 +384,11 @@ def run_power_analysis(
     )
 
     if not runner.save_data(
-        workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+        reuse_inputs=reuse_inputs,
     ):
         return False
 
@@ -397,21 +403,37 @@ def run_sta(
     ecc_module: EccModule | None = None,
 ) -> bool:
     """Run signoff STA over the configured corners."""
+    from .sta_parallel import run_parallel_sta, run_timing_corner, sta_workers
+
+    workers = sta_workers(workspace, step)
+    if workers > 1:
+        return run_parallel_sta(workspace, step, ecc_module, workers)
     module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if module is None:
         return False
-    from .sta_parallel import run_timing_corner
 
-    return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
+    try:
+        return run_prepared_sta(
+            workspace,
+            step,
+            module,
+            partial(run_timing_corner, module),
+            reuse_inputs=can_reuse_input_bundle(step, module),
+        )
+    finally:
+        if ecc_module is None:
+            module.close()
 
 
 def run_prepared_sta(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: EccModule,
+    ecc_module: EccModule | None,
     execute_corner: Callable[..., None],
     *,
     signoff_items: list[dict] | None = None,
+    reuse_inputs: bool = False,
+    save_outputs: Callable[[], bool] | None = None,
 ) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
@@ -521,13 +543,18 @@ def run_prepared_sta(
 
     sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Success)
 
-    result = runner.save_data(
-        workspace=workspace,
-        step=step,
-        ecc_module=ecc_module,
-        feature_step=False,
-    )
-
+    if save_outputs is not None:
+        result = save_outputs()
+    elif ecc_module is not None:
+        result = runner.save_data(
+            workspace=workspace,
+            step=step,
+            ecc_module=ecc_module,
+            feature_step=False,
+            reuse_inputs=reuse_inputs,
+        )
+    else:
+        return False
     if not result:
         return False
     sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)

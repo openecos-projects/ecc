@@ -2,6 +2,7 @@ import json
 import multiprocessing
 import os
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -12,9 +13,13 @@ from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.data import Workspace
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import sta_parallel as sta
+from chipcompiler.tools.ecc.binary_v3_toc import BUNDLE_DOMAIN, BinaryV3Toc, ChunkTocEntry
+from chipcompiler.tools.ecc.builder import build_step
+from chipcompiler.tools.ecc.eccdb_module import database_type
 
 _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
 
@@ -49,7 +54,6 @@ def test_worker_arms_parent_death_signal_and_closes_startup_race(stale_parent):
             assert receiver.recv() == signal.SIGKILL
     finally:
         if process.is_alive():
-            assert process.pid is not None
             assert process.pid is not None
             os.kill(process.pid, signal.SIGKILL)
             process.join()
@@ -237,13 +241,16 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers):
     config = _sta_config(max_parallel_corners=workers)
     config_path.write_text(json.dumps(config))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
-    step: Any = SimpleNamespace(name="sta", tool="ecc")
+    step = build_step(Workspace(directory=tmp_path), "sta", None, None)
     monkeypatch.setattr(sta.sys, "platform", "linux")
     monkeypatch.setattr(sta.os, "cpu_count", lambda: 32)
     monkeypatch.setattr(sta.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     monkeypatch.setattr(sta.runner, "is_eda_exist", lambda: True)
     calls = []
-    monkeypatch.setattr(sta.runner, "run_sta", lambda **_: calls.append(1) or True)
+    monkeypatch.setattr(sta.runner, "get_eda_instance", lambda **_: Mock())
+    monkeypatch.setattr(
+        sta.signoff, "run_prepared_sta", lambda *_args, **_kwargs: calls.append(1) or True
+    )
     monkeypatch.setattr(sta, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
     assert sta.runner.run_step(workspace, step) is True
     corner_count = sum(len(rcs) for group in config["signoff"] for rcs in group.values())
@@ -259,12 +266,13 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
     root = tmp_path / "temporary"
     root.mkdir()
 
-    def save_data(path, *, codec):
-        assert codec == "none"
-        _write_v3_bundle(path)
-
-    module = SimpleNamespace(save_data=save_data)
-    proxy = sta._ParallelTiming(module, workspace, step, 2, 13, tmp_path / "temporary")
+    snapshot = root / "design.edb"
+    # A small compressed chunk can require several GiB of worker memory.
+    toc = BinaryV3Toc(
+        BUNDLE_DOMAIN,
+        {kind: ChunkTocEntry(1, 2, 0, 64, 256 * 1024**2, 0) for kind in sta._STA_CHUNKS},
+    )
+    proxy = sta._ParallelTiming(lambda: (snapshot, toc), workspace, step, 2, 13, root)
     originals: list[dict[str, Any]] = [
         dict(
             work_dir=tmp_path / "shared",
@@ -284,10 +292,12 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
         job["sdc_path"].write_text(f"# corner {job['corner']}\n")
     calls = []
 
-    def run(jobs, workers, check):
+    def run(jobs, workers, check, *, initial_memory_mb):
         calls.append(jobs)
+        assert initial_memory_mb == 6144
         assert workers == 2
         assert len(jobs) == 13
+        assert {job[0] for job in jobs} == {snapshot}
         assert len({job[1]["work_dir"] for job in jobs}) == 13
         for original, (_, job, _) in zip(originals, jobs, strict=True):
             keys = ("corner", "lib_paths", "min_lib_paths", "spef_path", "sdc_path")
@@ -315,9 +325,12 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
     assert len(calls) == 1
 
 
-def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypatch):
+def test_invalid_input_bundle_clears_stale_corner_and_aggregate(tmp_path, monkeypatch):
     workspace = _workspace(tmp_path)
+    bundle = tmp_path / "invalid.edb"
+    bundle.write_bytes(b"invalid magic".ljust(64))
     step: Any = SimpleNamespace(
+        input=SimpleNamespace(db=bundle),
         report=SimpleNamespace(dir=tmp_path / "report"),
         feature=SimpleNamespace(dir=tmp_path / "feature"),
         analysis=SimpleNamespace(dir=tmp_path / "analysis"),
@@ -332,11 +345,11 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     step.analysis.dir.mkdir()
     (step.analysis.dir / "qor_metrics.json").write_text("old")
     monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
-    module = Mock()
-    monkeypatch.setattr(sta.runner, "create_db_engine", lambda *_: module)
-    monkeypatch.setattr(sta.signoff, "run_prepared_sta", lambda *_, **__: False)
-    assert sta.run_parallel_sta(workspace, step, None, 2) is False
-    module.close.assert_called_once_with()
+    create = Mock()
+    monkeypatch.setattr(sta.runner, "create_db_engine", create)
+    with pytest.raises(ValueError, match="Invalid STA Binary v3 bundle"):
+        sta.run_parallel_sta(workspace, step, None, 2)
+    create.assert_not_called()
     assert not list(tmp_path.rglob("*.json"))
     assert not list(tmp_path.glob("agent-sta-*"))
 
@@ -351,8 +364,13 @@ def _short_worker(_snapshot, _job, log_path):
     time.sleep(0.1)
 
 
-@pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
-def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected):
+@pytest.mark.parametrize(
+    "headroom, initial_memory_mb, expected",
+    [(0, 0, 1), (2048, 0, 2), (2048, 6144, 1), (100000, 0, 3)],
+)
+def test_memory_headroom_limits_dispatch(
+    tmp_path, monkeypatch, headroom, initial_memory_mb, expected
+):
     monkeypatch.setattr(sta, "_run_corner", _short_worker)
     monkeypatch.setattr(sta, "_memory_headroom_mb", lambda: headroom)
     monkeypatch.setattr(sta, "get_process_rss_mb", lambda _: 0)
@@ -363,7 +381,7 @@ def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expect
         maximum = max(maximum, len(multiprocessing.active_children()))
 
     tasks = [(None, None, tmp_path / f"{index}.log") for index in range(5)]
-    sta._run_processes(tasks, 3, check)
+    sta._run_processes(tasks, 3, check, initial_memory_mb=initial_memory_mb)
     assert maximum == expected
     assert len(list(tmp_path.glob("*.log"))) == 5
 
@@ -474,56 +492,32 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
     ]
 
 
-def _write_v3_bundle(path, *, chunks=None, magic=b"ECCDB\x03\x00\x00"):
-    if chunks is None:
-        chunks = sorted(sta._STA_BUNDLE_CHUNKS)
-    payload = bytearray()
-    entries = bytearray()
-    for kind in chunks:
-        offset = sta._BINARY_V3_HEADER.size + len(payload)
-        payload.extend(b"\x01" * 8)
-        entries.extend(sta._BINARY_V3_CHUNK.pack(kind, 1, 0, 0, 0, 0, 0, offset, 8, 8))
-    toc = sta._BINARY_V3_HEADER.size + len(payload)
-    header = sta._BINARY_V3_HEADER.pack(magic, 3, 0, 4, 0, 0, 0, 0, 0, toc, len(chunks), 0)
-    checksum = sta.crc32(header[:-4]).to_bytes(4, "little")
-    path.write_bytes(header[:-4] + checksum + payload + entries)
+def test_sta_rejects_standalone_technology_archive(tmp_path):
+    path = tmp_path / "technology.edb"
+    database_type().create_empty().write_binary(path, domain="tech")
+    with pytest.raises(ValueError, match="requires a self-contained Binary v3 bundle"):
+        sta._validate_sta_bundle(path)
 
 
-def test_v3_snapshot_passes_bundle_to_workers(tmp_path, monkeypatch):
-    def save_data(path, *, codec):
-        assert codec == "none"
-        _write_v3_bundle(path)
-
-    module = SimpleNamespace(save_data=save_data)
-    step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
-    timing = sta._ParallelTiming(module, _workspace(tmp_path), step, 2, 1, tmp_path)
-    snapshots = []
-    monkeypatch.setattr(
-        sta, "_run_processes", lambda jobs, *_: snapshots.extend(job[0] for job in jobs)
-    )
-    timing.run_timing({}, report_dir=tmp_path / "report", feature_dir=tmp_path / "feature")
-    assert snapshots == [tmp_path / "design.edb"]
-
-
-@pytest.mark.parametrize(
-    ("changes", "error"),
-    [
-        ({"magic": b"legacy!!"}, "Invalid STA Binary v3 header"),
-        ({"chunks": [1, 5, 6, 8, 0x1001]}, "missing required chunks"),
-    ],
-)
-def test_v3_snapshot_rejects_invalid_header_or_missing_netlist(tmp_path, changes, error):
+@pytest.mark.parametrize("kind", [0x5, 0x1001])
+def test_sta_rejects_missing_or_wrong_schema_in_required_chunks(tmp_path, kind):
     path = tmp_path / "design.edb"
-    _write_v3_bundle(path, **changes)
-    with pytest.raises(ValueError, match=error):
+    database_type().create_empty().write_binary(path)
+    data = bytearray(path.read_bytes())
+    toc_offset, count = struct.unpack_from("<QI", data, 48)
+    for offset in range(toc_offset, toc_offset + count * 40, 40):
+        if struct.unpack_from("<I", data, offset)[0] == kind:
+            struct.pack_into("<H", data, offset + 4, 0)
+            break
+    else:
+        pytest.fail(f"Native bundle did not contain chunk {kind:#x}")
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match=f"missing or invalid chunk {kind:#x}"):
         sta._validate_sta_bundle(path)
 
 
 def test_v3_corner_opens_netlist_only_and_publishes(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-
     path = tmp_path / "design.edb"
-    _write_v3_bundle(path)
     worker_db = Mock()
     opener = Mock(return_value=worker_db)
     monkeypatch.setattr(

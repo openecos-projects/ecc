@@ -343,9 +343,9 @@ def test_invalidate_holds_display_lock_and_cleans_up_failed_replace(tmp_path, mo
     assert not held
 
 
-@pytest.mark.parametrize("summary_source", ["feature", "binary"])
+@pytest.mark.parametrize("summary_source", ["feature", "binary", "stale"])
 def test_eccdb_sidecar_binds_current_assets_to_the_binary(tmp_path, monkeypatch, summary_source):
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
 
     from chipcompiler.replay.results import collect_results
     from chipcompiler.tools.ecc import eccdb_module
@@ -363,7 +363,10 @@ def test_eccdb_sidecar_binds_current_assets_to_the_binary(tmp_path, monkeypatch,
     if summary_source == "feature":
         feature.write_text(json.dumps(summary))
     else:
-        opener.return_value.report_summary.return_value = summary
+        opener.return_value.info.return_value = {"dbu_per_micron": 1000}
+        if summary_source == "stale":
+            feature.write_text(json.dumps({"Design Layout": {"design_dbu": 2000}}))
+            os.utime(feature, ns=(1, 1))
 
     old = tmp_path / "data/stale.gdisplay"
     asset(old, key="previous")
@@ -386,7 +389,11 @@ def test_eccdb_sidecar_binds_current_assets_to_the_binary(tmp_path, monkeypatch,
     assert header == "dbu_per_micron=1000"
     relative = entry.split("=", 1)[1]
     assert metadata(manifest.parent / relative) == expected
-    assert opener.call_count == (2 if summary_source == "binary" else 0)
+    if summary_source != "feature":
+        assert opener.call_args_list == [call(database, load_mask="global_only")] * 2
+        opener.return_value.report_summary.assert_not_called()
+    else:
+        opener.assert_not_called()
 
     results = collect_results(step, tmp_path / "attempt", 2, tmp_path)
     assert results["shared_geometry"]["manifest"] == database.name

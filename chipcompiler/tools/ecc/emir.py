@@ -6,6 +6,7 @@ from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
+from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.emir_artifacts import (
     discard_ir_snapshot,
@@ -45,6 +46,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
     if ecc_module is None:
         sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Imcomplete)
         return False
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
     sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
 
     spef_path = _typical_spef_path(workspace, step, runner)
@@ -83,7 +85,11 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
 
     sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Success)
     if not runner.save_data(
-        workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+        reuse_inputs=reuse_inputs,
     ):
         sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Imcomplete)
         return False
