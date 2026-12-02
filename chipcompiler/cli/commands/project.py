@@ -72,6 +72,7 @@ def rtl_import_cmd(
 def init_cmd(
     *,
     name: Annotated[str, typer.Argument()],
+    example: Annotated[str | None, typer.Option("--example", help="Bundled example: gcd")] = None,
     project_name: Annotated[str | None, typer.Option("--project-name")] = None,
     design_name: Annotated[str | None, typer.Option("--design-name")] = None,
     mpc_resource_id: Annotated[str | None, typer.Option("--mpc-resource-id")] = None,
@@ -86,6 +87,7 @@ def init_cmd(
         output=output_options(plain=plain),
         project_name=project_name,
         design_name=design_name,
+        example=example,
         mpc_resource_id=mpc_resource_id,
         mpc_display_name=mpc_display_name,
         mpc_version=mpc_version,
@@ -167,9 +169,11 @@ def run_cmd(
             help="Set parameter override (repeatable, e.g. --set place.target_density=0.65)",
         ),
     ] = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: Annotated[
+        int | None, typer.Option("--expected-revision", min=1, hidden=True)
+    ] = None,
+    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
+    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
     run_id: Annotated[str, typer.Option("--run-id")] = "",
     runtime_id: Annotated[str, typer.Option("--runtime-id")] = "",
     log_file: Annotated[str, typer.Option("--log-file")] = "",

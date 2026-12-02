@@ -341,6 +341,19 @@ def _render_step_disclosure(target, record, color, indent="      "):
 # ---------------------------------------------------------------------------
 
 
+def render_workspace_list_text(records, file=None):
+    target = file or sys.stdout
+    if not records:
+        print("No workspaces declared.", file=target)
+        return
+    for record in records:
+        default = " [default]" if record["default"] else ""
+        print(
+            f"{record['workspace_id']} ({record['status']}){default}  {record['path']}",
+            file=target,
+        )
+
+
 def render_param_list_text(records, file=None):
     target = file or sys.stdout
     groups: dict[str, list] = {}

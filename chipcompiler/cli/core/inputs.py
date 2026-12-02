@@ -62,6 +62,7 @@ class InitInput:
     mpc_version: str | None = None
     mpc_root: str | None = None
     mpc_design_index: int | None = None
+    example: str | None = None
 
 
 @dataclass(frozen=True)
@@ -398,6 +399,12 @@ class ProjectDoctorInput:
     output: OutputOptions
     project: ProjectOptions
     fix: bool = False
+
+
+@dataclass(frozen=True)
+class WorkspaceListInput:
+    output: OutputOptions
+    project: ProjectOptions
 
 
 @dataclass(frozen=True)

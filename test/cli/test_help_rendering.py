@@ -3,6 +3,9 @@ import typer
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.app import app
+from chipcompiler.cli.core.types import CommandResult
+
+_INTERNAL_OPTIONS = ("--expected-revision", "--command-id", "--no-wait")
 
 
 def _walk(command, path):
@@ -25,6 +28,25 @@ def test_help_renders_for_every_command(path, capsys):
     assert captured.out
     assert not captured.err
     assert "\x1b[" not in captured.out
+    assert all(option not in captured.out for option in _INTERNAL_OPTIONS)
+
+
+def test_run_accepts_hidden_electron_options(monkeypatch, capsys):
+    received = []
+
+    def capture(command_input, _ctx):
+        received.append(
+            (command_input.expected_revision, command_input.command_id, command_input.no_wait)
+        )
+        return CommandResult.ok([])
+
+    monkeypatch.setattr("chipcompiler.cli.command_handlers.project.run", capture)
+
+    assert (
+        cli_main.run(["run", "--expected-revision", "7", "--command-id", "run-7", "--no-wait"]) == 0
+    )
+    assert received == [(7, "run-7", True)]
+    assert not capsys.readouterr().err
 
 
 def test_help_keeps_styles_when_color_is_forced(monkeypatch, capsys):
