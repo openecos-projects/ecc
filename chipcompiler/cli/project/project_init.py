@@ -8,6 +8,7 @@ import shutil
 import stat
 import tempfile
 from copy import deepcopy
+from importlib.resources import files
 from pathlib import Path
 
 from chipcompiler.cli.core.inputs import InitInput
@@ -20,6 +21,8 @@ _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
 _MAX_MPC_SPEC_BYTES = 16 * 1024 * 1024
+_DEFAULT_CLOCK_PORT = "clk"
+_DEFAULT_FREQUENCY_MHZ = 100.0
 _RENAMEAT2_UNSUPPORTED_ERRNOS = frozenset(
     error
     for error in (
@@ -43,6 +46,7 @@ def create_project(command_input: InitInput) -> Path:
     if not command_input.name or not command_input.name.strip():
         raise ProjectInitError("invalid_project", "Project path is required", command_input.name)
     target = Path(command_input.name).expanduser().absolute()
+    example = _load_example(command_input.example, target)
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
 
@@ -61,7 +65,7 @@ def create_project(command_input: InitInput) -> Path:
     try:
         if existing is not None:
             os.chmod(staging, stat.S_IMODE(existing.st_mode))
-        _populate(staging, target, project_name, design_name, mpc)
+        _populate(staging, target, project_name, design_name, mpc, example)
         try:
             if existing is None:
                 _renameat2(staging, target, _RENAME_NOREPLACE)
@@ -164,24 +168,46 @@ def _verify_same_empty_directory(target: Path, expected: os.stat_result) -> None
         os.close(descriptor)
 
 
+def _load_example(name: str | None, target: Path) -> str | None:
+    if name is None:
+        return None
+    if name != "gcd":
+        raise ProjectInitError(
+            "unknown_example", f"Unknown example {name!r}. Supported examples: gcd.", target
+        )
+    try:
+        return files("chipcompiler").joinpath("docs/examples/gcd/gcd.v").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ProjectInitError(
+            "example_unavailable", "Bundled gcd example (gcd.v) is unavailable", target
+        ) from exc
+
+
 def _populate(
     staging: Path,
     target: Path,
     project_name: str,
     design_name: str,
     mpc: dict | None,
+    example: str | None,
 ) -> None:
     _write_file(staging / SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE)
-    config = _default_toml(design_name)
+    top, rtl = design_name, []
+    if example is not None:
+        top, rtl = "gcd", ["rtl/gcd.v"]
+        (staging / "rtl").mkdir()
+        _write_file(staging / rtl[0], example)
+        _fsync_directory(staging / "rtl")
+    config = _default_toml(design_name, top, rtl)
     _write_file(staging / CONFIG_FILENAME, config)
     base_design = {
         "pdk": "ics55",
-        "top_module": design_name,
-        "clock": "clk",
-        "rtl_list": [],
+        "top_module": top,
+        "clock": _DEFAULT_CLOCK_PORT,
+        "rtl_list": rtl,
         "origin_verilog": "",
         "sdc": SDC_INPUT_FILENAME,
-        "frequency_mhz": 100.0,
+        "frequency_mhz": _DEFAULT_FREQUENCY_MHZ,
     }
     document = build_project_document(
         str(target.resolve()),
@@ -197,7 +223,7 @@ def _populate(
     _fsync_directory(staging)
 
 
-def _default_toml(design_name: str) -> str:
+def _default_toml(design_name: str, top: str, rtl: list[str]) -> str:
     from chipcompiler.data import DEFAULT_LEC_ENGINE, DEFAULT_SKIP_STEPS
 
     from .toml_edit import format_toml_value
@@ -207,11 +233,16 @@ def _default_toml(design_name: str) -> str:
     # The name is free text (it defaults to the directory name): write it as a
     # TOML string, so that the file parses and holds the name as given.
     name = format_toml_value(design_name)
+    clock = (
+        f'\nclock_port = "{_DEFAULT_CLOCK_PORT}"\nfrequency_mhz = {_DEFAULT_FREQUENCY_MHZ}'
+        if rtl
+        else ""
+    )
     return f'''[design]
 name = {name}
-top = {name}
+top = {format_toml_value(top)}
 # Set your RTL sources or filelist, e.g. rtl = ["/path/to/filelist.f"].
-rtl = []
+rtl = {format_toml_value(rtl)}{clock}
 sdc = "{SDC_INPUT_FILENAME}"
 
 [pdk]
