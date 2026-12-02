@@ -79,6 +79,11 @@ flow 步骤开始失效，而不只是从其声明的步骤开始：`route.botto
 agent 追溯步骤输入的证据，不会被回读。每个显式
 参数创建时所属的层记录在 `home/params.toml` 的 `[params._param_sources]` 下。
 
+`ecc config --workspace <id>` 同时展示项目输入和 workspace 的当前参数值。
+步骤参数使用 `<step>:<param>` 键，与 `ecc param show` 一致。创建时的 `--set`
+记录若与当前值不同，会标记为 `cli (create-time)`，不会覆盖当前值。
+此查询只读，不会向 `project.json` 写入参数补丁。
+
 ## CLI 与 GUI 差异
 
 | 关注点 | CLI（`ecc`） | GUI（ECOS Studio） |
