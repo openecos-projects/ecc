@@ -13,12 +13,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.data.pdk import PDK
+from chipcompiler.utility import json_write
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
 _LEF_SUFFIXES = ("_ecos", "_ant")
+_ABSTRACT_GDS_ADVISORY = (
+    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) — not foundry tapeout GDS"
+)
 
 
 @dataclass
@@ -117,23 +121,45 @@ def merge_pdk_gds(
     return result
 
 
+def gds_merge_metadata_path(gds_path: Path) -> Path:
+    return gds_path.with_suffix(".merge.json")
+
+
 def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     """Fill the abstract cells of the step's GDS with the PDK std-cell/IO/macro layouts.
 
     Returns False only when a GDS exists and the merge itself failed.
     """
     gds_path = Path(step.output.gds) if step.output.gds else None
-    if gds_path is None or not gds_path.is_file():
+    if gds_path is None:
+        return True
+    metadata = gds_merge_metadata_path(gds_path) if step.name == StepEnum.HARDEN.value else None
+    if metadata is not None:
+        metadata.unlink(missing_ok=True)
+    if not gds_path.is_file():
         return True
     libraries = pdk_gds_files(workspace.pdk)
-    if not libraries:
+    if not libraries and metadata is None:
         workspace.logger.warning(
             "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
         )
         return True
     try:
-        merge_pdk_gds(gds_path, libraries, workspace.logger)
+        result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
         workspace.logger.error("Failed to merge PDK GDS into %s: %s", gds_path, exc)
         return False
+    if metadata is not None:
+        advisory = _ABSTRACT_GDS_ADVISORY
+        if result and result.merged:
+            advisory = (
+                f"GDS has {len(result.missing)} unmerged abstract cell master(s)"
+                " — not foundry tapeout GDS"
+                if result.missing
+                else ""
+            )
+        if advisory:
+            workspace.logger.warning("%s: %s", gds_path, advisory)
+            if not json_write(metadata, {"advisory": advisory}):
+                workspace.logger.warning("Could not record the GDS advisory in %s", metadata)
     return True

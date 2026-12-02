@@ -7,9 +7,10 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import PDK, OriginDesign, StepEnum, Workspace
-from chipcompiler.tools.ecc import harden, runner
+from chipcompiler.tools.ecc import gds_merge, harden, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 
 
 @pytest.fixture
@@ -115,6 +116,49 @@ def test_failed_model_rerun_does_not_publish_old_catalog(model_export):
         runner.run_harden(workspace, step)
     assert not default_lib.exists()
     assert not (default_lib.parent / "timing_models/manifest.json").exists()
+
+
+@pytest.mark.parametrize("missing", [None, ("INV",), ("PAD", "INV")])
+def test_abstract_gds_is_advisory_and_successful_merge_clears_it(
+    model_export, tmp_path, monkeypatch, missing
+):
+    workspace, step, _items, native = model_export
+    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
+        b"abstract layout"
+    )
+    library = tmp_path / "cells.gds"
+    library.touch()
+    if missing is not None:
+        workspace.pdk.gds = [library]
+    merge = Mock(
+        return_value=gds_merge.GdsMergeResult(
+            merged=["NAND"] if missing == ("INV",) else [], missing=list(missing or ())
+        )
+    )
+    monkeypatch.setattr(gds_merge, "merge_pdk_gds", merge)
+    warnings = []
+    monkeypatch.setattr(workspace.logger, "warning", lambda msg, *args: warnings.append(msg % args))
+
+    assert runner.run_harden(workspace, step)
+
+    metadata = gds_merge.gds_merge_metadata_path(step.output.gds)
+    advisory = json.loads(metadata.read_text())["advisory"]
+    assert any(advisory in message for message in warnings)
+    assert "not foundry tapeout GDS" in advisory
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["artifact.harden.gds"]["state"] == "pass"
+    item = items["quality.harden.gds_merge"]
+    assert (item["state"], item["blocked"], item["summary"]) == ("warning", False, advisory)
+
+    workspace.pdk.gds = [library]
+    merge.return_value = gds_merge.GdsMergeResult(merged=["INV", "PAD", "NAND"])
+    warnings.clear()
+    assert runner.run_harden(workspace, step)
+    assert all("not foundry tapeout GDS" not in message for message in warnings)
+    assert not metadata.exists()
+    assert all(
+        item["id"] != "quality.harden.gds_merge" for item in _step_artifact_items(workspace, step)
+    )
 
 
 def test_narrowed_rerun_removes_unselected_models(model_export):
