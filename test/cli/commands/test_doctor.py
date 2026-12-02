@@ -5,6 +5,7 @@ import pytest
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.inspection import env_probe
 from chipcompiler.cli.inspection.env_probe import FAIL, PASS, ProbeResult
+from chipcompiler.cli.inspection.env_probe import probe_environment as real_probe_environment
 
 
 def _patch_probes(monkeypatch, results_by_component, *, slang_called=None):
@@ -237,20 +238,59 @@ class TestDoctorCommand:
 
     def test_doctor_without_project_skips_pdk(self, tmp_path, capsys, monkeypatch, plain_records):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
+        monkeypatch.delenv("CHIPCOMPILER_ICS55_PDK_ROOT", raising=False)
         monkeypatch.setattr(
             "chipcompiler.cli.inspection.env_probe.ALL_COMPONENTS",
             ("pdk",),
         )
-        _patch_probes(
-            monkeypatch,
-            {"pdk": ProbeResult("pdk", "skip", detail="no ecc.toml")},
-        )
+        monkeypatch.setattr(env_probe, "probe_environment", real_probe_environment)
 
         rc = cli_main.run(["doctor", "--plain"])
 
         records = plain_records(capsys.readouterr().out)
         assert rc == 0
         assert records[1]["status"] == "skip"
+        assert "--project" in records[1]["detail"]
+        assert "ECC_PDK_ROOT" in records[1]["detail"]
+        assert "CHIPCOMPILER_ICS55_PDK_ROOT" in records[1]["detail"]
+
+    @pytest.mark.parametrize("root_var", ["ECC_PDK_ROOT", "CHIPCOMPILER_ICS55_PDK_ROOT"])
+    def test_probe_pdk_without_project_validates_env_root(
+        self, tmp_path, monkeypatch, minimal_ics55_pdk_factory, root_var
+    ):
+        pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+        monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
+        monkeypatch.setenv("CHIPCOMPILER_ICS55_PDK_ROOT", str(tmp_path / "missing"))
+        monkeypatch.setenv(root_var, str(pdk_root))
+
+        assert env_probe.probe_pdk(None) == ProbeResult(
+            "pdk",
+            PASS,
+            detail=str(pdk_root),
+            installed_at=env_probe.installed_at_for_path(pdk_root),
+        )
+
+    def test_probe_pdk_without_project_explains_missing_liberty(self, tmp_path, monkeypatch):
+        pdk_root = tmp_path / "pdk"
+        pdk_root.mkdir()
+        monkeypatch.setenv("ECC_PDK_ROOT", str(pdk_root))
+
+        result = env_probe.probe_pdk(None)
+
+        assert (result.component, result.status, result.detail) == ("pdk", FAIL, str(pdk_root))
+        assert "PDK has no liberty files" in result.remediation
+        assert "make unzip" in result.remediation
+
+    def test_probe_pdk_without_project_rejects_missing_env_directory(self, tmp_path, monkeypatch):
+        pdk_root = tmp_path / "missing"
+        monkeypatch.setenv("ECC_PDK_ROOT", str(pdk_root))
+
+        result = env_probe.probe_pdk(None)
+
+        assert (result.component, result.status, result.detail) == ("pdk", FAIL, str(pdk_root))
+        assert "PDK root directory not found" in result.remediation
+        assert "ECC_PDK_ROOT" in result.remediation
 
     def test_doctor_real_pdk_failure_names_problem(
         self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
@@ -260,12 +300,7 @@ class TestDoctorCommand:
             "chipcompiler.cli.inspection.env_probe.ALL_COMPONENTS",
             ("pdk",),
         )
-        real_probe_pdk = env_probe.probe_pdk
-
-        def only_pdk(components, *, cfg=None, include_slang=True):
-            return [real_probe_pdk(cfg)]
-
-        monkeypatch.setattr("chipcompiler.cli.inspection.env_probe.probe_environment", only_pdk)
+        monkeypatch.setattr(env_probe, "probe_environment", real_probe_environment)
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",
             lambda name, root, overrides=None: "PDK has no liberty files",

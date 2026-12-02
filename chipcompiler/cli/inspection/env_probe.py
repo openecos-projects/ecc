@@ -238,36 +238,57 @@ def probe_kepler_formal() -> ProbeResult:
 
 
 def probe_pdk(cfg) -> ProbeResult:
-    if cfg is None:
-        return ProbeResult(
-            "pdk",
-            SKIP,
-            detail="no ecc.toml found; run inside a project or pass --project",
-        )
     from chipcompiler.cli.project.config import (
         _validate_pdk_contents,
         resolve_pdk_overrides,
         resolve_pdk_root,
     )
 
-    root = resolve_pdk_root(cfg)
-    if not root:
-        return ProbeResult(
-            "pdk",
-            FAIL,
-            detail=f"pdk.name={cfg.pdk_name}",
-            remediation=(
-                "Set pdk.root in ecc.toml, or export ECC_PDK_ROOT pointing at the installed PDK."
-            ),
+    if cfg is None:
+        root = (
+            os.environ.get("ECC_PDK_ROOT", "").strip()
+            or os.environ.get("CHIPCOMPILER_ICS55_PDK_ROOT", "").strip()
         )
-    from chipcompiler.cli.project import run_preflight
+        if not root:
+            return ProbeResult(
+                "pdk",
+                SKIP,
+                detail=(
+                    "no ecc.toml found; run inside a project, pass --project, or export "
+                    "ECC_PDK_ROOT or CHIPCOMPILER_ICS55_PDK_ROOT"
+                ),
+            )
+        root = os.path.abspath(os.path.expanduser(root))
+    else:
+        root = resolve_pdk_root(cfg)
+        if not root:
+            return ProbeResult(
+                "pdk",
+                FAIL,
+                detail=f"pdk.name={cfg.pdk_name}",
+                remediation=(
+                    "Set pdk.root in ecc.toml, or export ECC_PDK_ROOT "
+                    "pointing at the installed PDK."
+                ),
+            )
 
     with contextlib.redirect_stdout(sys.stderr):
         problem = _validate_pdk_contents(
-            cfg.pdk_name, root, resolve_pdk_overrides(cfg)
-        ) or run_preflight.pdk_problem_for_project(cfg)
+            cfg.pdk_name if cfg is not None else "ics55",
+            root,
+            resolve_pdk_overrides(cfg) if cfg is not None else None,
+        )
+        if problem is None and cfg is not None:
+            from chipcompiler.cli.project import run_preflight
+
+            problem = run_preflight.pdk_problem_for_project(cfg)
+
     if problem is None:
         return ProbeResult("pdk", PASS, detail=root, installed_at=installed_at_for_path(root))
+    if cfg is None:
+        problem += "\nPoint ECC_PDK_ROOT or CHIPCOMPILER_ICS55_PDK_ROOT at an installed ICS55 PDK."
+        if "PDK has no liberty files" in problem:
+            problem += " Run `make unzip` in the PDK directory to extract the Liberty files."
     return ProbeResult(
         "pdk",
         FAIL,

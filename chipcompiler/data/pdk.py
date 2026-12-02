@@ -474,8 +474,10 @@ def _PDK_ICS55_V1(resolved_root: Path) -> PDK:
         abc_load=200.0,  # 200 fF = 0.2 pF, matching sdc_load below.
         sdc_load=0.2,
         dont_use=[
-            "DFFSRQX*",
+            # Include scan variants and ESDFFQ cells missing from the H7CH cold Liberty view.
+            "*DFFSRQX*",
             "DFFSRX*",
+            "ESDFFQX*",
             "*AO222*",
             "*2BB2*",
             "*AOI222*",

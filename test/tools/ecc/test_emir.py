@@ -194,13 +194,16 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ]
 
 
-def test_emir_placeholder_does_not_run_native_analysis(emir_case):
+def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkeypatch):
     workspace, step, module, save_data = emir_case
     template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
     assert json_write(workspace.config[StepEnum.EMIR.value], json_read(template))
+    monkeypatch.setattr(workspace.logger.logger, "propagate", True)
 
     assert runner.run_step(workspace, step, module) is False
 
+    assert "ecc param set emir.technology_file_path <path>" in caplog.text
+    assert "Edit -> Config -> EMIR" in caplog.text
     assert module.method_calls == []
     save_data.assert_not_called()
     assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
@@ -208,6 +211,28 @@ def test_emir_placeholder_does_not_run_native_analysis(emir_case):
         ("run EMIR", "Incomplete"),
         ("save data", "Unstart"),
     ]
+
+
+def test_emir_synthetic_technology_warns_and_runs(emir_case, caplog, monkeypatch):
+    workspace, step, module, _ = emir_case
+    technology_path = Path(__file__).resolve().parents[2] / "fixtures/emir/ics55_synthetic.tech"
+    config_path = workspace.config[StepEnum.EMIR.value]
+    config = json_read(config_path)
+    config["technology_file_path"] = str(technology_path)
+    assert json_write(config_path, config)
+    monkeypatch.setattr(workspace.logger.logger, "propagate", True)
+    write_native_emir_reports(step, "ir.rpt")
+
+    assert runner.run_step(workspace, step, module) is True
+
+    module.run_emir.assert_called_once_with()
+    assert any(
+        record.levelname == "WARNING"
+        and "synthetic test data (ics55_synthetic.tech)" in record.message
+        and "cannot support foundry signoff" in record.message
+        and "ecc param set emir.technology_file_path <path>" in record.message
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize("failed_method", ["init_emir", "run_emir"])

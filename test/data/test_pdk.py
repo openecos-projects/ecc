@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,16 @@ def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
 
     with pytest.raises(ValueError, match="PDK tech LEF is missing"):
         get_pdk("ics55", pdk_root=str(invalid_root))
+
+
+@pytest.mark.parametrize("cell", ["SDFFSRQX2H7H", "ESDFFQX1H7H"])
+def test_ics55_v1_excludes_flip_flops_missing_from_a_liberty_corner(tmp_path, cell):
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    pdk = PDK_ICS55(pdk_root=tmp_path)
+
+    assert pdk.version == "v1"
+    assert any(fnmatchcase(cell, pattern) for pattern in pdk.dont_use)
 
 
 def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_factory):
