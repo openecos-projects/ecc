@@ -59,9 +59,14 @@ def test_project_root_uses_current_directory_without_guessing_workspace(
     assert ctx.manifest_error.startswith("workspace_required:")
 
 
-def test_workspace_root_selects_registered_id_not_directory_name(location_project, monkeypatch):
+@pytest.mark.parametrize("subdirectory", [".", "log"])
+def test_workspace_selects_registered_id_not_directory_name(
+    location_project, monkeypatch, subdirectory
+):
     project, current, _other = location_project
-    monkeypatch.chdir(current)
+    cwd = current / subdirectory
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
 
     command_input = apply_location_defaults(_input())
     ctx = build_context(_input())
@@ -156,12 +161,12 @@ def test_arbitrary_project_subdirectory_is_not_assumed_to_be_workspace(
     location_project, monkeypatch
 ):
     project, _current, _other = location_project
-    current = project / "not_a_workspace"
-    current.mkdir()
+    current = project / "rtl"
     monkeypatch.chdir(current)
 
-    assert apply_location_defaults(_input()) == _input()
-    assert build_context(_input()).project_dir == str(current)
+    assert apply_location_defaults(_input()) == _input(project=str(project))
+    ctx = build_context(_input())
+    assert (ctx.project_dir, ctx.run_id) == (str(project), None)
 
 
 def test_missing_flow_still_selects_declared_workspace(location_project, monkeypatch):
@@ -182,14 +187,15 @@ def test_bad_parent_manifest_is_not_silently_bypassed(location_project, monkeypa
     assert json.loads(capsys.readouterr().out)[0]["error"] == "manifest_invalid"
 
 
-def test_legacy_workspace_uses_exact_current_path(tmp_path, create_cli_project, monkeypatch):
+def test_legacy_workspace_uses_ancestor_marker(create_cli_project, monkeypatch):
     from pathlib import Path
 
     project = Path(create_cli_project())
     current = project / "runs" / "trial"
     (current / "home").mkdir(parents=True)
     (current / "home" / "flow.json").write_text('{"schema_version": 3, "steps": []}')
-    monkeypatch.chdir(current)
+    (current / "log").mkdir()
+    monkeypatch.chdir(current / "log")
 
     ctx = build_context(_input())
 

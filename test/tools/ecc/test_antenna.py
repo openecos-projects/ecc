@@ -15,8 +15,10 @@ from chipcompiler.data import (
 )
 from chipcompiler.tools.ecc import builder, runner
 from chipcompiler.tools.ecc.antenna import (
+    NO_ANTENNA_RULES,
     antenna_check_metrics,
     antenna_coverage,
+    has_lef_antenna_rules,
     read_antenna_check,
     repair_antennas,
 )
@@ -81,6 +83,70 @@ def test_antenna_dispatch_publishes_report_and_continues_with_violations(antenna
         ("check antenna", "Success"),
         ("save data", "Success"),
     ]
+
+
+def test_antenna_run_records_zero_rule_advisory(antenna_case, tmp_path, monkeypatch):
+    workspace, step, module, _native_report, _save_data = antenna_case
+    workspace.pdk.tech = tmp_path / "tech.lef"
+    workspace.pdk.tech.write_text("# ANTENNAAREARATIO 1 ;\nLAYER MET1\nEND MET1\n")
+    cells = tmp_path / "cells.lef"
+    cells.write_text("MACRO INV\n  PIN A\n    ANTENNAMODEL OXIDE1 ;\n  END A\nEND INV\n")
+    workspace.pdk.lefs = [cells]
+    original = module.check_antenna.side_effect
+
+    def apparently_clean(*, step_json):
+        original(step_json=step_json)
+        step_json.write_text(
+            '{"antenna_check": {"signal_net_count": 1, "pins_with_gate_area": 1,'
+            ' "violation_count": 0}}\n'
+        )
+        return True
+
+    module.check_antenna.side_effect = apparently_clean
+    warnings = []
+    monkeypatch.setattr(workspace.logger, "warning", lambda msg, *args: warnings.append(msg % args))
+
+    assert runner.run_step(workspace, step, module) is True
+
+    assert NO_ANTENNA_RULES in warnings
+    assert read_antenna_check(step.feature.step) == {
+        "signal_net_count": 1,
+        "pins_with_gate_area": 1,
+        "violation_count": 0,
+        "lef_rule_count": 0,
+        "advisory": NO_ANTENNA_RULES,
+    }
+    coverage = next(
+        item
+        for item in _step_artifact_items(workspace, step)
+        if item["id"] == "quality.antenna.coverage"
+    )
+    assert (coverage["state"], coverage["blocked"], coverage["summary"]) == (
+        "warning",
+        False,
+        NO_ANTENNA_RULES,
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "ANTENNAAREARATIO",
+        "ANTENNADIFFAREA",
+        "ANTENNASIDEAREAFACTOR",
+        "ANTENNACUMAREARATIO",
+        "ANTENNAPARTIALMETALAREA",
+        "antennagatearea",
+    ],
+)
+def test_has_lef_antenna_rules_inspects_cell_lefs(tmp_path, rule):
+    tech = tmp_path / "tech.lef"
+    tech.write_text("# WIDTH 1 ; ANTENNAAREARATIO 2 ;\n")
+    cells = tmp_path / "cells.lef"
+    cells.write_text(f"  DIRECTION INPUT ; {rule} 2 ;\n")
+
+    assert not has_lef_antenna_rules([tech])
+    assert has_lef_antenna_rules([tech, cells])
 
 
 def test_antenna_run_warns_when_nothing_was_analysed(antenna_case, monkeypatch):

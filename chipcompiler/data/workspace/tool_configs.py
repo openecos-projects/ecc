@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.utility import JsonReadError, json_read_strict
+from chipcompiler.utility.threads import effective_default_threads
 
 if TYPE_CHECKING:
     from chipcompiler.data.pdk import PDK
@@ -29,6 +30,12 @@ if TYPE_CHECKING:
 #: Directory inside a PDK root holding that PDK's own point-tool overrides,
 #: laid out as `<PDK_ROOT_CONFIG_DIR>/<tool package name>/<config name>.json`.
 PDK_ROOT_CONFIG_DIR = "ecc-configs"
+
+_THREAD_DEFAULT_PATHS = {
+    "floorplan_ecc.json": ("ifp", "thread_number"),
+    "rcx_ecc.json": ("thread_num",),
+    "routing_ecc.json": ("RT", "-thread_number"),
+}
 
 
 def _object_from(path: Path, label: str) -> dict:
@@ -58,6 +65,15 @@ def override_paths(tool_configs_dir: Path, name: str, pdk: "PDK", mode: str = ""
 def tool_config(tool_configs_dir: Path, name: str, pdk: "PDK", *, mode: str = "") -> dict:
     """Return `defaults/<name>` deep-merged with every override that exists."""
     config = _object_from(tool_configs_dir / "defaults" / name, "default config")
+    thread_path = _THREAD_DEFAULT_PATHS.get(name)
+    if thread_path:
+        section = config
+        for key in thread_path[:-1]:
+            section = section[key]
+        key = thread_path[-1]
+        default = section[key]
+        capped = effective_default_threads(int(default))
+        section[key] = str(capped) if isinstance(default, str) else capped
     for override_path in override_paths(tool_configs_dir, name, pdk, mode):
         if override_path.is_file():
             config = update_parameters(_object_from(override_path, "PDK override config"), config)
