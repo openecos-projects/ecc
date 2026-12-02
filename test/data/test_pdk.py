@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -102,8 +103,9 @@ def test_pdk_ics55_version_absent_resolves_to_v1(tmp_path, minimal_ics55_pdk_fac
         abc_load=200.0,
         sdc_load=0.2,
         dont_use=[
-            "DFFSRQX*",
+            "*DFFSRQX*",
             "DFFSRX*",
+            "ESDFFQX*",
             "*AO222*",
             "*2BB2*",
             "*AOI222*",
@@ -129,6 +131,16 @@ def test_pdk_ics55_version_absent_resolves_to_v1(tmp_path, minimal_ics55_pdk_fac
     )
 
     assert pdk == expected
+
+
+@pytest.mark.parametrize("cell", ["SDFFSRQX2H7H", "ESDFFQX1H7H"])
+def test_ics55_v1_excludes_flip_flops_missing_from_a_liberty_corner(
+    tmp_path, minimal_ics55_pdk_factory, cell
+):
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    pdk = get_pdk("ics55", pdk_root=pdk_root)
+
+    assert any(fnmatchcase(cell, pattern) for pattern in pdk.dont_use)
 
 
 def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_factory):
