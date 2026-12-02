@@ -6,10 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import PDK, OriginDesign, StepEnum, Workspace
+from chipcompiler.data import PDK, OriginDesign, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import harden, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
 @pytest.fixture
@@ -40,7 +41,8 @@ def model_export(tmp_path, monkeypatch):
             "spef_file": "cbest.spef",
         },
     ]
-    native = Mock(spec=EccDbModule)
+    # An attribute-list spec keeps the mock out of the native capability check.
+    native = Mock(spec=dir(EccDbModule))
     native.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
     native.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
 
@@ -106,6 +108,44 @@ def test_harden_extracts_each_scenario_and_keeps_typical_entry(model_export):
     assert manifest == {"schema_version": 2, "models": expected}
     assert default_lib.read_bytes() == (root / "TYP_25/TYPICAL/core.lib").read_bytes()
     assert default_lib.read_bytes() != (root / "MIN_m40/Cbest/core.lib").read_bytes()
+
+
+def test_harden_exports_gds_with_pdk_libraries(model_export):
+    workspace, step, _items, native = model_export
+    library = workspace.directory / "pdk.gds"
+    library.touch()
+    workspace.pdk.gds = [library]
+
+    def export_gds(output_path, **_kwargs):
+        output_path.touch()
+        return True
+
+    native.gds_save.side_effect = export_gds
+
+    assert runner.run_harden(workspace, step)
+    native.gds_save.assert_called_once_with(
+        output_path=step.output.gds,
+        layer_map_path=workspace.pdk.mapping_file,
+        lib_gds_paths=[library],
+    )
+
+
+def test_harden_gds_export_failure_blocks_publication(model_export, monkeypatch):
+    workspace, step, _items, native = model_export
+    native.gds_save.side_effect = RuntimeError("native export failed")
+    sub_flow = Mock()
+    monkeypatch.setattr(runner, "EccSubFlow", lambda *_args, **_kwargs: sub_flow)
+
+    with pytest.raises(RuntimeError, match="native export failed"):
+        runner.run_harden(workspace, step)
+
+    sub_flow.update_step.assert_called_with(
+        step_name=EccSubFlowEnum.run_harden.value, state=StateEnum.Imcomplete
+    )
+    default_lib = Path(step.output.lib)
+    assert not default_lib.exists()
+    assert not (default_lib.parent / "timing_models/manifest.json").exists()
+    native.save_data.assert_not_called()
 
 
 def test_failed_model_rerun_does_not_publish_old_catalog(model_export):

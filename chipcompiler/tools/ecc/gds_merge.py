@@ -1,9 +1,9 @@
-"""Merge PDK cell layouts into the GDS written by ecc-tools.
+"""Export step GDS with PDK layouts and post-process abstract or legacy GDS.
 
-The native GDS writer emits one abstract ``Master_<cell>`` cell per LEF master
-(boundary plus pin/obstruction metal), so the device layers (active, n-well,
-poly, contacts, ...) of standard cells, IO cells and macros are missing. This
-module fills those cells from the PDK's own GDS libraries with KLayout.
+The native EccDB ``GdsDesignExporter`` merges the PDK structures transitively
+referenced by the design and emits a single top cell. It uses reusable
+``Master_<cell>`` abstracts for masters absent from the PDK libraries.
+``merge_pdk_gds`` provides KLayout post-processing for abstract or legacy GDS.
 """
 
 import logging
@@ -11,14 +11,17 @@ import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.data.pdk import PDK
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
 _LEF_SUFFIXES = ("_ecos", "_ant")
+_NO_PDK_GDS_WARNING = "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells"
 
 
 @dataclass
@@ -52,6 +55,32 @@ def pdk_gds_files(pdk: PDK) -> list[Path]:
     return derive_gds_from_lefs(pdk.lefs)
 
 
+def _native_gds_merges_transitively(ecc_module: EccModule) -> bool:
+    if isinstance(ecc_module, EccDbModule):
+        eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
+        return bool(getattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", False))
+    return True
+
+
+def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> None:
+    """Export GDS through EccDB with the configured or derived PDK libraries."""
+    output_path = step.output.gds or ""
+    libraries = pdk_gds_files(workspace.pdk)
+    if output_path and not libraries:
+        workspace.logger.warning(_NO_PDK_GDS_WARNING, output_path)
+    ecc_module.gds_save(
+        output_path=output_path,
+        layer_map_path=workspace.pdk.mapping_file or "",
+        lib_gds_paths=libraries,
+    )
+    if (
+        libraries
+        and not _native_gds_merges_transitively(ecc_module)
+        and not merge_pdk_cell_layouts(workspace, step)
+    ):
+        raise RuntimeError(f"Failed to merge PDK GDS into {output_path}")
+
+
 def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
@@ -62,7 +91,7 @@ def merge_pdk_gds(
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
     Preserve the abstract boundary and retain only the design hierarchy when
-    EccDB's exporter has included unused PDK library definitions.
+    legacy GDS includes unused PDK library definitions.
     """
     import klayout.db as db
 
@@ -137,9 +166,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         return True
     libraries = pdk_gds_files(workspace.pdk)
     if not libraries:
-        workspace.logger.warning(
-            "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
-        )
+        workspace.logger.warning(_NO_PDK_GDS_WARNING, gds_path)
         return True
     try:
         merge_pdk_gds(

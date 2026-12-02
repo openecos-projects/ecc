@@ -23,7 +23,7 @@ from chipcompiler.tools.ecc.clock_tree import (
 )
 from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
-from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts, pdk_gds_files
+from chipcompiler.tools.ecc.gds_merge import export_step_gds
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.layout_parameters import persist_layout_parameters
 from chipcompiler.tools.ecc.lvs_artifacts import (
@@ -499,15 +499,9 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         sub_flow.update_step(EccSubFlowEnum.run_filler.value, StateEnum.Imcomplete)
         return False
 
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_filler):
+        export_step_gds(workspace, step, ecc_module)
     sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
-
-    ecc_module.gds_save(
-        output_path=step.output.gds or "",
-        layer_map_path=workspace.pdk.mapping_file or "",
-        lib_gds_paths=pdk_gds_files(workspace.pdk),
-    )
-    if not merge_pdk_cell_layouts(workspace, step):
-        return False
     if clock_tree_stage_for_step(workspace, step.name) == "filler":
         try:
             capture_filler_clock_tree(workspace, step, ecc_module)
@@ -655,9 +649,8 @@ def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
     from chipcompiler.replay.capture import capture_native
     from chipcompiler.tools.ecc.harden_layout import save_harden_layout
 
-    export_harden_views(workspace, step, ecc_module, items, sta_config)
-    if not merge_pdk_cell_layouts(workspace, step):
-        return False
+    with _record_native_failure(sub_flow, EccSubFlowEnum.run_harden):
+        export_harden_views(workspace, step, ecc_module, items, sta_config)
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
     force_full = not save_harden_layout(workspace, step, ecc_module, reuse_inputs=reuse_inputs)
     if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":

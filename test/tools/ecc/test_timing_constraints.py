@@ -346,7 +346,10 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     analyze.assert_called_once()
     native_module.save_data.assert_called_once()
     assert database.is_file() == (snapshot == "saved")
-    assert warning.called == (snapshot != "saved")
+    warning.assert_any_call(
+        "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", step.output.gds
+    )
+    assert warning.call_count == 1 + (snapshot != "saved")
     native_module.write_abstract_lef.assert_called_once()
     native_module.gds_save.assert_called_once()
     final_sample = capture / "native-final.json"

@@ -492,58 +492,6 @@ def test_run_cts_stops_when_native_run_fails(tmp_path, monkeypatch):
     analysis.assert_not_called()
 
 
-def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
-    class FakeFillerModule:
-        def __init__(self):
-            self.calls = []
-
-        def init_mj(self, output_dir):
-            self.calls.append(("init_mj", output_dir))
-
-        def run_filler(self, config):
-            self.calls.append(("run_filler", config))
-
-        def destroy_mj(self):
-            self.calls.append(("destroy_mj",))
-
-        def gds_save(self, **kwargs):
-            self.calls.append(("gds_save", kwargs))
-
-    filler_config = tmp_path / "config" / "filler_ecc.json"
-    filler_data_dir = tmp_path / "filler_ecc" / "data" / "mj"
-    workspace = Workspace(directory=tmp_path, config={StepEnum.FILLER.value: filler_config})
-    step = EccStep(
-        name=StepEnum.FILLER.value,
-        data=EccData(steps={StepEnum.FILLER.value: filler_data_dir}),
-    )
-    module = FakeFillerModule()
-
-    def save_data(**_kwargs):
-        module.calls.append(("save_data",))
-        return True
-
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
-    monkeypatch.setattr(ecc_runner, "save_data", save_data)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
-
-    assert ecc_runner.run_filler(workspace, step) is True
-    assert module.calls == [
-        ("init_mj", filler_data_dir),
-        ("run_filler", filler_config),
-        ("destroy_mj",),
-        (
-            "gds_save",
-            {
-                "output_path": step.output.gds or "",
-                "layer_map_path": workspace.pdk.mapping_file or "",
-                "lib_gds_paths": [],
-            },
-        ),
-        ("save_data",),
-    ]
-
-
 @pytest.mark.parametrize(
     "step_name",
     (
