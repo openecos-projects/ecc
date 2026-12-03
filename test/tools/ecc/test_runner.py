@@ -30,6 +30,7 @@ from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
+from chipcompiler.tools.ecc.metrics import build_metrics_cts
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from test.tools.ecc.sta_requests import sta_step_with_request
 
@@ -259,33 +260,6 @@ class FakeRcxModule:
         self.calls.append(("destroy_rcx",))
 
 
-class FakeCtsModule:
-    def __init__(self, timing_quality, *, run_ok=True):
-        self.calls = []
-        self.timing_quality = timing_quality
-        self.run_ok = run_ok
-
-    def run_cts(self, **kwargs):
-        self.calls.append(("run_cts", kwargs))
-        return self.run_ok
-
-    def update_step_paths(self, **kwargs):
-        self.calls.append(("update_step_paths", kwargs))
-
-    def update_sta_data_config(self, **kwargs):
-        self.calls.append(("update_sta_data_config", kwargs))
-
-    def report_cts(self, **kwargs):
-        self.calls.append(("report_cts", kwargs))
-
-    def feature_cts_map(self, **kwargs):
-        self.calls.append(("feature_cts_map", kwargs))
-
-    def feature_cts_timing(self):
-        self.calls.append(("feature_cts_timing", {}))
-        return self.timing_quality
-
-
 class SnapshotSaveEccModule:
     def __init__(self, *, write_snapshot: bool):
         self.write_snapshot = write_snapshot
@@ -293,7 +267,7 @@ class SnapshotSaveEccModule:
         self.geometry_includes_drc = None
         self.geometry_thumbnail = None
         self.clock_tree_stage = None
-        self.clock_tree_graph = None
+        self.geometry_clock_tree_graph = None
 
     def def_save(self, **_kwargs):
         return True
@@ -317,7 +291,7 @@ class SnapshotSaveEccModule:
         self.geometry_includes_drc = include_drc
         self.geometry_thumbnail = thumbnail_path
         self.clock_tree_stage = clock_tree_stage
-        self.clock_tree_graph = clock_tree_graph
+        self.geometry_clock_tree_graph = clock_tree_graph
         if not self.write_snapshot:
             return False
         Path(output_dir).mkdir(parents=True, exist_ok=True)
@@ -333,6 +307,34 @@ class SnapshotSaveEccModule:
 
 def _snapshot_module(**kwargs: Any) -> Any:
     return SnapshotSaveEccModule(**kwargs)
+
+
+class FakeCtsModule(SnapshotSaveEccModule):
+    def __init__(self, timing_quality, *, run_ok=True):
+        super().__init__(write_snapshot=True)
+        self.calls = []
+        self.timing_quality = timing_quality
+        self.run_ok = run_ok
+
+    def run_cts(self, **kwargs):
+        self.calls.append(("run_cts", kwargs))
+        return self.run_ok
+
+    def update_step_paths(self, **kwargs):
+        self.calls.append(("update_step_paths", kwargs))
+
+    def update_sta_data_config(self, **kwargs):
+        self.calls.append(("update_sta_data_config", kwargs))
+
+    def report_cts(self, **kwargs):
+        self.calls.append(("report_cts", kwargs))
+
+    def feature_cts_map(self, **kwargs):
+        self.calls.append(("feature_cts_map", kwargs))
+
+    def feature_cts_timing(self):
+        self.calls.append(("feature_cts_timing", {}))
+        return self.timing_quality
 
 
 def test_create_db_engine_accepts_path_inputs_for_first_ecc_step(tmp_path, monkeypatch):
@@ -572,7 +574,7 @@ def cts_workspace(tmp_path):
 def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monkeypatch):
     workspace, step = cts_workspace
     assert step.feature.step is not None
-    step.feature.step.write_text(json.dumps({"cts": {"buffer_num": 3}}))
+    native_summary = {"buffer_num": 3, "max_level_of_clock_tree": 2, "buffer_area": 5.0}
     timing_quality = {
         "schema_version": 1,
         "analysis_stage": "cts_fast_sta_post_optimization",
@@ -596,17 +598,28 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
         "target_unmet_count": 0,
     }
     module: Any = FakeCtsModule(timing_quality)
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
+
+    def feature_step(step, json_path):
+        module.calls.append(("feature_step", {}))
+        json_path.write_text(json.dumps({step: native_summary}), encoding="utf-8")
+        return True
+
+    module.feature_step = feature_step
+    analysis = Mock()
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
 
     assert ecc_runner.run_cts(workspace, step, module) is True
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
-    assert feature["cts"] == {
-        "buffer_num": 3,
-        "timing_quality": timing_quality,
+    assert feature == {"cts": {**native_summary, "timing_quality": timing_quality}}
+    metrics = build_metrics_cts(workspace, step)
+    assert metrics is not None
+    expected_metrics = {
+        "cts_worst_optimized_skew_ns": 0.04,
+        "cts_worst_max_insertion_latency_ns": 0.28,
+        "cts_skew_target_unmet_count": 0,
     }
+    assert {key: metrics.data[key] for key in expected_metrics} == expected_metrics
     assert [call[0] for call in module.calls] == [
         "update_step_paths",
         "update_sta_data_config",
@@ -614,7 +627,56 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
         "report_cts",
         "feature_cts_map",
         "feature_cts_timing",
+        "feature_step",
     ]
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Success.value
+    analysis.assert_called_once()
+
+
+@pytest.mark.parametrize("feature_result", [False, None])
+def test_save_data_checks_feature_step_result(cts_workspace, feature_result):
+    workspace, step = cts_workspace
+    module: Any = SnapshotSaveEccModule(write_snapshot=True)
+    module.feature_step = Mock(return_value=feature_result)
+
+    assert ecc_runner.save_data(workspace, step, module) is (feature_result is None)
+
+    module.feature_step.assert_called_once_with(step=step.name, json_path=step.feature.step)
+    errors = [message % args for message, args in workspace.logger.errors]
+    assert errors == (["Failed to write step feature for cts"] if feature_result is False else [])
+
+
+@pytest.mark.parametrize("feature_ok", [False, True], ids=["native-feature", "timing-facts"])
+def test_run_cts_stops_on_save_failure(cts_workspace, monkeypatch, feature_ok):
+    workspace, step = cts_workspace
+    timing_quality = {"availability": "available"}
+    module: Any = FakeCtsModule(timing_quality)
+    module.feature_step = Mock(return_value=feature_ok)
+    module.report_summary = Mock(return_value=True)
+
+    def fail_timing_save(*_args):
+        module.report_summary.assert_called_once_with(path=step.report.db)
+        return False
+
+    save_timing = Mock(side_effect=fail_timing_save)
+    analysis = Mock()
+    monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", save_timing)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+
+    assert ecc_runner.run_cts(workspace, step, module) is False
+
+    if feature_ok:
+        save_timing.assert_called_once_with(step, timing_quality)
+        error = "Failed to persist CTS timing feature facts"
+    else:
+        save_timing.assert_not_called()
+        error = "Failed to write step feature for cts"
+    module.feature_step.assert_called_once_with(step=step.name, json_path=step.feature.step)
+    analysis.assert_not_called()
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Unstart.value
+    assert [message % args for message, args in workspace.logger.errors] == [error]
 
 
 @pytest.mark.parametrize("status_getter", [None, "not callable", lambda: "not a dict"])
@@ -1498,7 +1560,7 @@ def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path):
         is True
     )
     assert module.clock_tree_stage == "cts"
-    assert module.clock_tree_graph is graph
+    assert module.geometry_clock_tree_graph is graph
 
 
 def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):

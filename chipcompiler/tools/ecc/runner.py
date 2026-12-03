@@ -472,8 +472,12 @@ def save_data(
     # View JSON serialization is intentionally skipped. The GUI reads the
     # geometry snapshot generated above instead.
     ecc_module.feature_sammry(json_path=step.feature.db or "")
-    if feature_step:
-        ecc_module.feature_step(step=step.name, json_path=step.feature.step or "")
+    if (
+        feature_step
+        and ecc_module.feature_step(step=step.name, json_path=step.feature.step or "") is False
+    ):
+        workspace.logger.error("Failed to write step feature for %s", step.name)
+        return False
 
     ecc_module.report_summary(path=step.report.db or "")
 
@@ -678,16 +682,18 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
 
-        if not save_cts_timing_feature_facts(step, ecc_module.feature_cts_timing()):
-            workspace.logger.error("Failed to persist CTS timing feature facts")
-            return False
-
+        timing_quality = ecc_module.feature_cts_timing()
         reslut = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             clock_tree_graph=clock_tree_graph,
         )
+        if not reslut:
+            return False
+        if not save_cts_timing_feature_facts(step, timing_quality):
+            workspace.logger.error("Failed to persist CTS timing feature facts")
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
