@@ -88,7 +88,7 @@ def test_finished_resume_records_success_and_consumes_run_id(fresh_project, caps
     resume = ["run", "--workspace", "finished", "--resume", "--run-id", run_id, *project]
     capsys.readouterr()
     assert cli_main.run(resume) == 0
-    assert "no_op=True" in capsys.readouterr().out
+    assert "no_op=true" in capsys.readouterr().out
     receipt = workspace / "log" / f"{run_id}.run.json"
     original = receipt.read_bytes()
     assert json.loads(original)["state"] == "succeeded"

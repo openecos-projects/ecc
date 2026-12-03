@@ -17,8 +17,9 @@ from chipcompiler.data import (
     SubflowState,
     Workspace,
 )
+from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
-from chipcompiler.data.types import StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.tools.lec_result import build_lec_step_space, derive_golden_path, optional_path
 from chipcompiler.utility.path import require_path
 
@@ -95,12 +96,20 @@ def build_step(
         version="0.1",
         directory=directory,
         input=KeplerFormalInput(
+            def_=optional_path(input_def),
             gate_verilog=gate_verilog,
             golden_verilog=golden_verilog,
             db=optional_path(input_db),
         ),
         output=OutputPaths(
             dir=output_dir,
+            image=(
+                output_dir / f"{workspace.design.name}_{step_name}.png"
+                if step_name == SkippableStepEnum.POST_ROUTE_LEC
+                and input_def
+                and geometry_snapshot_requested(workspace)
+                else None
+            ),
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
         ),
         data=KeplerFormalData(dir=data_dir, config=data_dir / "lec_config.yaml"),

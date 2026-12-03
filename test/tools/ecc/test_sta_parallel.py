@@ -294,14 +294,14 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
 
     monkeypatch.setattr(sta, "_run_processes", run)
     for job in originals[:-1]:
-        proxy.run_timing(**job)
+        proxy.run_timing({}, **job)
     assert not calls
     if fail:
         with pytest.raises(RuntimeError, match="corner failed"):
-            proxy.run_timing(**originals[-1])
+            proxy.run_timing({}, **originals[-1])
         assert not (tmp_path / "report").exists()
     else:
-        proxy.run_timing(**originals[-1])
+        proxy.run_timing({}, **originals[-1])
         for job in originals:
             assert (job["feature_dir"] / "result.json").read_text() == job["corner"]
     assert len(calls) == 1
@@ -325,7 +325,7 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     (step.analysis.dir / "qor_metrics.json").write_text("old")
     monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
     monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
-    monkeypatch.setattr(sta.runner, "run_sta", lambda *_: False)
+    monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
     assert not list(tmp_path.rglob("*.json"))
     assert not list(tmp_path.glob("agent-sta-*"))
@@ -437,3 +437,34 @@ def test_memory_counts_simultaneous_descendant_rss_once(tmp_path, monkeypatch):
     peak = [0]
     sta.track_sta_process_memory(1, SimpleNamespace(wait=lambda _: True), peak)
     assert peak == [60]
+
+
+def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "100")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
+    ticks = iter([110, 120, 130, 500])
+    monkeypatch.setattr(time, "monotonic_ns", lambda: next(ticks))
+    monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda *_: None)
+
+    def init(*_):
+        assert os.environ["ECC_REPLAY_OFFSET_NS"] == "10"
+
+    def timing(**_):
+        assert os.environ["ECC_REPLAY_OFFSET_NS"] == "30"
+
+    module = SimpleNamespace(
+        init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
+    )
+    monkeypatch.setattr(sta, "ECCToolsModule", lambda: module)
+    context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}
+    sta._run_corner({}, None, {"work_dir": "", "feature_dir": "", "replay_context": context}, "")
+    events = sorted(
+        (json.loads(p.read_text()) for p in tmp_path.glob("*.json")),
+        key=lambda event: event["elapsed_ns"],
+    )
+    assert [(e["phase"], e["elapsed_ns"], e["metrics"]) for e in events] == [
+        ("corner_started", 20, context),
+        ("corner_completed", 400, context),
+    ]

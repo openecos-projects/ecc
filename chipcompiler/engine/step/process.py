@@ -47,6 +47,24 @@ logger = logging.getLogger(__name__)
 PAYLOAD_SCHEMA_VERSION = 2
 RESULT_SCHEMA_VERSION = 1
 _RESULT_NAME = "step-worker.v1.json"
+_ENABLED_ENV = "ECC_STEP_SUBPROCESS"
+
+
+def execution_mode(workspace: Workspace | None = None) -> tuple[bool, str]:
+    """Resolve analysis parallelism; individual steps always run in workers."""
+    from chipcompiler.data.workspace.execution import declared_step_subprocess
+
+    if _ENABLED_ENV in os.environ:
+        return os.environ[_ENABLED_ENV] != "0", _ENABLED_ENV
+    declared = declared_step_subprocess(workspace.flow.data) if workspace is not None else None
+    if declared is not None:
+        return declared, "home/flow.json"
+    return True, "default"
+
+
+def is_enabled(workspace: Workspace | None = None) -> bool:
+    """Return whether independent analysis steps may run concurrently."""
+    return execution_mode(workspace)[0]
 
 
 def execute_step_subprocess(
@@ -57,6 +75,7 @@ def execute_step_subprocess(
     started_at: float | None = None,
     worker_module: str = STEP_WORKER_MODULE,
     layout_image: bool = True,
+    replay_attempt: str | None = None,
 ) -> StepExecutionResult:
     start_time = time.time() if started_at is None else started_at
     step_tag = f"{workspace_step.name}({workspace_step.tool})"
@@ -82,6 +101,9 @@ def execute_step_subprocess(
         "schema_version": PAYLOAD_SCHEMA_VERSION,
         "step_directory": str(request.directory),
         "attempt_id": attempt_id,
+        # Presence reserves Replay lifecycle ownership for the flow, even
+        # when Replay was disabled or parent preparation failed.
+        "replay_attempt": replay_attempt,
     }
 
     try:
@@ -326,6 +348,9 @@ def run_step_worker(
     flow_factory,
     tool_runner,
 ) -> bool:
+    from chipcompiler.replay.capture import clear_capture_environment
+
+    clear_capture_environment()
     result["schema_version"] = RESULT_SCHEMA_VERSION
     import chipcompiler.data as data_api
 
@@ -361,7 +386,27 @@ def run_step_worker(
 
         with capture_stdio_to_file(step.log.file):
             engine = flow.engine_db.engine
-            ok = tool_runner(workspace=workspace, step=step, ecc_module=engine) is True
+            replay_attempt = payload.get("replay_attempt")
+            if replay_attempt is not None and (
+                not isinstance(replay_attempt, str)
+                or len(replay_attempt) != 32
+                or any(c not in "0123456789abcdef" for c in replay_attempt)
+            ):
+                raise ValueError("Invalid Replay attempt token")
+            replay = (
+                {"replay_attempt": replay_attempt, "replay_managed": True}
+                if "replay_attempt" in payload
+                else {}
+            )
+            ok = (
+                tool_runner(
+                    workspace=workspace,
+                    step=step,
+                    ecc_module=engine,
+                    **replay,
+                )
+                is True
+            )
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
     except (Exception, SystemExit):
         # Downstream steps must see this attempt failed, not a missing answer.

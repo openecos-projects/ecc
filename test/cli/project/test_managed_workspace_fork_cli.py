@@ -173,6 +173,31 @@ def test_cli_fork_rejects_unknown_continuation_without_registering(completed_sou
     assert load_project_manifest(project) == before
 
 
+def test_cli_derive_accepts_workspace_execution_override(completed_source):
+    project, source, _steps = completed_source
+    before = (source / "home" / "flow.json").read_bytes()
+    assert (
+        cli_main.run(
+            [
+                "workspace",
+                "derive",
+                "source",
+                "serial",
+                "--project",
+                str(project),
+                "--no-step-subprocess",
+                "--command-id",
+                "derive-serial",
+            ]
+        )
+        == 0
+    )
+    snapshot = read_engineering_snapshot_from_directory(project / "serial")
+    assert snapshot["flow"]["options"]["execution"] == {"step_subprocess": False}
+    assert snapshot["workspaceSpec"]["flow"]["stepSubprocess"] is False
+    assert (source / "home" / "flow.json").read_bytes() == before
+
+
 @pytest.mark.parametrize(
     ("start", "end", "expected"),
     [
@@ -210,6 +235,14 @@ def test_cli_fork_bounds_flow_and_freezes_entry_inputs(completed_source, start, 
     assert workspace.design.origin_verilog.parent == target / "origin"
     assert workspace.design.origin_verilog.read_bytes() == source_entry.input.verilog.read_bytes()
     assert workspace.design.origin_def.read_bytes() == source_entry.input.def_.read_bytes()
+    from chipcompiler.data.workspace.sdc import is_generated_sdc
+
+    assert workspace.pdk.sdc is not None and workspace.pdk.sdc.is_file()
+    assert is_generated_sdc(workspace.pdk.sdc)
+    assert "create_clock" in workspace.pdk.sdc.read_text()
+    post_sdc = target / "origin/post_CTS" / workspace.pdk.sdc.name
+    assert post_sdc.is_file()
+    assert "set_propagated_clock" in post_sdc.read_text()
     assert workspace.parameters.data["_flow"]["start"] == expected[0]
     assert workspace.parameters.data["_flow"]["end"] == expected[-1]
     assert workspace.parameters.data["_input_mode"] == "postSynthesis"
@@ -431,7 +464,7 @@ def test_bounded_fork_run_preserves_range_with_explicit_project_preset(
         assert any(record.get("error") == "flow_mismatch" for record in records)
     else:
         assert result == 0
-        assert any(record.get("no_op") == "True" for record in records)
+        assert any(record.get("no_op") == "true" for record in records)
     assert path.read_bytes() == before
     if not corrupt_ledger:
         # An explicit invocation target still overrides the saved range.

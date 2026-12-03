@@ -106,6 +106,30 @@ graph LR
 | emir | ✓ | `emir_ecc.json` | iEMIR 工艺文件；advisory 步骤，见 §13.5 |
 | harden | — | 无专属配置 | 工具内部复用 `db_ecc.json` 定位输入输出，但未在 `STEP_CONFIG_READS` 中声明；`ecc config harden` 会明确显示该步骤没有配置 |
 
+### 0.4 Workspace 分析调度
+
+执行模式归属于单个 workspace，保存在 `home/flow.json` 的
+`options.execution.step_subprocess`，不写入项目的 `ecc.toml` 或 `home/params.toml`。
+
+```bash
+# 查看保存值、实际生效值及覆盖来源。
+ecc workspace execution baseline --project /path/to/project
+# 串行运行独立的检查步骤。
+ecc workspace execution baseline --project /path/to/project --no-step-subprocess
+# 允许无依赖关系的检查步骤并行运行。
+ecc workspace execution baseline --project /path/to/project --step-subprocess
+# 创建时指定；derive 和 refresh 也支持这两个选项。
+ecc workspace create experiment --project /path/to/project --no-step-subprocess
+```
+
+修改执行模式保留已完成的步骤和结果。写入时使用 workspace 锁；`--no-wait`
+在 workspace 忙时直接返回错误。`--expected-revision` 和 `--command-id`
+分别支持版本检查和幂等重试。派生或刷新 workspace 时，未指定执行模式就保留原值。
+旧 workspace 缺少此字段时默认允许并行检查。每个步骤仍在独立 worker 中运行。并行检查仍遵循依赖关系和内存
+限制；两种模式下，具体 EDA 工具都可能使用自己的线程。
+
+显式设置的 `ECC_STEP_SUBPROCESS` 临时覆盖保存值（`0` 串行检查，其他值允许并行检查），不会回写配置。
+
 ## 1. 参数传递链（用户可调参数）
 
 ### 1.1 旧语义参数（12 个）
@@ -329,6 +353,7 @@ timing_exceptions = '''
 - 保留用户指定的时钟名及端口/引脚类型。无 IO cell 时，只为端口时钟创建 `V<时钟名>` 虚拟接口时钟，并保持周期和波形一致；主时钟名应避免与其重名。例如 `CLK_clk` 对应 `VCLK_clk`。
 - 执行顺序：主时钟 → 无 IO cell 时的端口虚拟时钟 → 派生时钟 → 分组 → 自动 IO 约束 → 用户 IO 约束 → 时序例外 → golden 电气/时序约束 → post-CTS 传播时钟。五段命令保留原文，后四段还可使用 `$corner`、`$rc_para`；是否覆盖或叠加已有 IO 延迟取决于命令选项。
 - 填写 `primary_clocks`，不再填写 `design.clock_port` / `frequency_mhz`。第一条命令的对象和 `1000 / 周期(ns)` MHz 用作流程所需的单主时钟参数。留空或仅注释会在新运行开始前报错。这不代表每个原生工具都已支持多时钟优化。
+- 每个 `get_ports` 对象（以及旧式 `clock_list` 中不含 `/` 的对象）必须是顶层模块的端口：综合会用其网表（后续所有步骤读取的就是它）逐一核对，不存在时综合失败，报 `clock target '<name>' of the timing constraints is not a port of top module '<top>'` 并给出最接近的端口名。`get_pins` 对象和用户提供的完整 SDC 不做此检查。
 - 对这类 workspace，`ecc param set design.frequency_mhz VALUE --workspace NAME` 和批量调参会拒绝与第一条主时钟不同的频率。要调频，请修改项目时序输入文件中的 `-period` 并创建新 workspace；旧 `clock_list` 格式的 workspace 仍支持频率覆盖。
 - 仅主时钟的周期可由 ECC 直接计算；有派生时钟 Tcl 时，脚本用 `get_attribute` 和 `foreach_in_collection` 查询各时钟实际周期。**当前测试的 iSTA 不提供这两个命令，派生时钟模式尚不能据此宣称原生全流程通过**；不要用主时钟周期代替派生时钟周期。用户 Tcl 使用的其他命令也须由具体工具支持。
 - 创建时，原输入文件按原字节复制到 `origin/`，解析出的五组值保存在 workspace 的 `home/params.toml`。修改项目输入文件后，使用新 workspace 读取新约束；单纯 `--resume` 不会重新导入。复制的原文件只是输入数据，不是交给时序工具的入口。

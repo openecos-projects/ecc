@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -96,6 +97,22 @@ def test_run_accepts_only_the_defined_empty_macro_short_circuit(
     )
     monkeypatch.setattr(params_module, "Params", FakeParams)
     monkeypatch.setattr(placer_module, "PlacementEngine", FakeEngine)
+    if mode is DreamplaceRunMode.PLACEMENT and expected:
+        from types import SimpleNamespace
+
+        from chipcompiler.replay import storage as replay_storage
+
+        monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+        monkeypatch.setitem(
+            sys.modules,
+            "dreamplace.replay_capture",
+            SimpleNamespace(initialize=Mock(side_effect=RuntimeError("sampler failed"))),
+        )
+        marker = Mock(side_effect=OSError("disk full"))
+        monkeypatch.setattr(replay_storage, "atomic_json", marker)
+        assert module._run(mode=mode) is expected
+        marker.assert_called_once_with(tmp_path / "error.json", {"error": "sampler failed"})
+        return
 
     assert module._run(mode=mode) is expected
 

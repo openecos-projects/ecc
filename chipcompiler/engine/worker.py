@@ -129,6 +129,7 @@ def spawn(
         stdout=stdout,
         stderr=subprocess.STDOUT,
         cwd=cwd,
+        env={k: v for k, v in os.environ.items() if not k.startswith("ECC_REPLAY_")},
         start_new_session=(os.name == "posix"),
     )
     try:

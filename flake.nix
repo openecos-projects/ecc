@@ -133,6 +133,7 @@
       pythonImportsCheck = [
         "agent"
         "chipcompiler"
+        "chipcompiler.replay"
         "chipcompiler.engine"
         "chipcompiler.tools"
         "chipcompiler.cli"

@@ -38,18 +38,26 @@ def init(command_input: InitInput, ctx: CommandContext) -> CommandResult:
 
 
 def import_rtl(command_input: RtlImportInput, ctx: CommandContext) -> CommandResult:
+    from chipcompiler.cli.project.fe_handoff import import_fe_handoff
     from chipcompiler.cli.project.rtl_import import RtlImportError, import_project_rtl
 
     try:
-        result = import_project_rtl(
-            ctx.project_dir,
-            filelist=command_input.filelist,
-            verilog=command_input.verilog,
-            force=command_input.force,
-        )
+        if command_input.from_fe:
+            records = import_fe_handoff(
+                ctx.project_dir, command_input.from_fe, force=command_input.force
+            )
+        else:
+            records = [
+                import_project_rtl(
+                    ctx.project_dir,
+                    filelist=command_input.filelist,
+                    verilog=command_input.verilog,
+                    force=command_input.force,
+                )
+            ]
     except RtlImportError as exc:
         return CommandResult.err([error_record(exc.code, reason=str(exc), path=exc.path)])
-    return CommandResult.ok([result])
+    return CommandResult.ok(records)
 
 
 def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
@@ -345,6 +353,7 @@ def create_workspace(command_input, ctx: CommandContext) -> CommandResult:
         from_step=command_input.from_step,
         to_step=command_input.to_step,
         param_set=command_input.param_set,
+        step_subprocess=command_input.step_subprocess,
         command_id=command_input.command_id or str(uuid.uuid4()),
         no_wait=command_input.no_wait,
     )
@@ -421,6 +430,8 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         current = read_engineering_snapshot_from_directory(ctx.run_dir)
         expected = command_input.expected_revision or current["workspaceRevision"]
         spec, bindings = workspace_update_spec(ctx.run_dir, cfg, flow_config)
+        if command_input.step_subprocess is not None:
+            spec["flow"]["stepSubprocess"] = command_input.step_subprocess
         # Keep compatibility with older embedders that provide the lifecycle
         # callable without the optional backup keyword. The in-tree engine
         # supports it; this fallback only preserves the previous generation
@@ -786,40 +797,11 @@ def _run_project(
     if ctx.manifest_error:
         return error(ctx.manifest_error.split(":", 1)[0], reason=ctx.manifest_error)
 
-    range_requested = command_input.from_step is not None or command_input.to_step is not None
-    if command_input.to_step is not None and command_input.from_step is None:
-        return error("flow_range_requires_pair")
-    if (
-        range_requested
-        and command_input.from_step is not None
-        and command_input.to_step is not None
-    ):
-        if any(
-            (
-                command_input.resume,
-                command_input.only is not None,
-                command_input.force,
-                command_input.preset,
-                command_input.overwrite,
-            )
-        ):
-            return error("selector_conflict")
-    elif (
-        sum(
-            (
-                command_input.resume,
-                command_input.from_step is not None,
-                command_input.only is not None,
-            )
-        )
-        > 1
-    ):
-        return error("selector_conflict")
-    if command_input.force and command_input.only is None:
-        return error("force_requires_only")
-
     from chipcompiler import rtl2gds as rtl2gds_api
-    from chipcompiler.cli.project import run_dispatch, run_prepare
+    from chipcompiler.cli.project import run_dispatch, run_existing, run_prepare
+
+    if (selector_err := run_existing.selector_error(command_input)) is not None:
+        return selector_err
 
     project = ctx.project
     project_dir = ctx.project_dir
@@ -984,7 +966,7 @@ def _run_project(
         and command_input.from_step is not None
         and command_input.to_step is None
     ):
-        return error("flow_range_requires_pair")
+        return run_existing.half_range_error(command_input.from_step, fresh_target=fresh_target)
     if fresh_target and (command_input.resume or command_input.only is not None):
         return error("selector_requires_workspace")
     if not fresh_target and ctx.project_state == "manifest" and cfg.manifest_driven:
@@ -1077,6 +1059,8 @@ def _run_project(
             or command_input.only is not None
         )
     ):
+        if cli_overrides:
+            return run_existing.rejected_run_overrides(run_name, run_dir)
         return _run_workspace(command_input, ctx)
 
     return run_dispatch.dispatch_project_run(

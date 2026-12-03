@@ -101,6 +101,7 @@ uv run ecc --help
 - 全局：`ecc --version`（单行版本号）、`ecc --help`。
 - 项目定位：项目级命令接受 `--project <dir>`（缺少参数指定即为当前目录）。`--workspace <路径指定>` 可以是受工具管理的非空简单文件夹路径，也可以是完整绝对路径。名称继续使用项目内的 `<project>/<workspace-id>` 布局；绝对路径创建或选择项目外 workspace，新路径默认以目录 basename 作为 workspace ID，已登记路径沿用清单中的 ID。新项目裸执行 `ecc run` 创建 `default`；只有一个活跃 workspace 时自动选择，多个活跃 workspace 时必须指定 `--workspace`。命名 workspace 会在创建文件前登记到 `project.json`。遗留的 `runs/` 项目不再迁移，请新建项目与 workspace。每个项目只有一个 `ecc.toml`；创建时会把声明的输入复制到各 workspace 的 `origin/`。
 - 结构化输出：`init`、`check`、`run`、`status`、`log`、`config`、`doctor`、`rtl`、`param`、`macro`、`pdk`、`project`、`workspace`、`process`、`flow`、`signoff`、`report`、`compare`、`chipview`、`gdsview` 在相应命令中支持 `--plain`，缺省为人类可读 TEXT。实验命令组没有统一的输出开关：`sweep create/list/run/verify`、`explore rank/promote` 和 `reproducible export` 直接输出 JSON；`sweep compare`、`reproducible report` 和 `diagnose run` 默认 TEXT、可用 `--json` 切换；`sweep show` 与 `reproducible inspect/verify` 始终输出 JSON（其 `--json` 选项可传但不会改变结果）；`explore export` 输出所选 JSON/CSV/Markdown 内容，提供 `--output` 时只输出一行 JSON 状态。这些命令组均不支持 `--plain`。
+- `--plain` 记录里的值：布尔值写作 `true` / `false`；列表和映射写作 JSON（去掉 shell 风格的引号之后例如 `invalidated_steps='["place", "route"]'`），脚本用 JSON 解析器解析，不要求值。含有空白、`=`、`"` 或 `\` 的值用双引号包裹，并使用 `\"`、`\\`、`\n`、`\r`、`\t` 转义。
 - 退出码：成功 0；业务失败 1（错误记录形如 `[error] error=<机器可读错误码>`）。完整注册表：
 
 | 退出码 | 含义 | 触发者 |
@@ -925,6 +926,40 @@ filelist 会被重写为只引用项目内路径。每个 `+incdir+` 目录连�
 才使用 `--force`。不支持的递归/库文件选项（`-f`、`-v`、`-y`）需要在导入
 前手动展开。
 
+通过了 ECC-FE 前端流程的设计，从它的交接清单导入，即 `ecc-fe handoff`
+写出的 `handoff.json`（也可以给出它所在的目录）：
+
+```bash
+ecc rtl import \
+  --from-fe /designs/core/handoff/default \
+  --project /projects/core
+```
+
+导入时只读取这份清单，不读取 ECC-FE 工程的其他内容。清单列出的源文件和
+头文件按原有目录结构复制到 `<project>/rtl/` 下，并生成 `rtl/design.f`，
+其中带有设计的 include 目录、宏定义（`+define+`）和参数覆盖
+（`-G NAME=value`）。`design.top` 取自清单；清单给出时钟端口时，同时写入
+`design.clock_port`；目标频率不导入。以下情况会拒绝导入：
+
+| 错误 | 含义 |
+| --- | --- |
+| `fe_handoff_not_found`、`fe_handoff_invalid` | 路径下没有清单，或它不是 `ecc-fe` 写出的清单。 |
+| `fe_handoff_unsupported_version` | 清单的 schema 版本不被当前 ECC 支持。 |
+| `fe_handoff_incomplete` | 前端流程没有完成（`ecc-fe handoff --allow-incomplete`）。 |
+| `fe_handoff_file_missing`、`fe_handoff_file_changed` | 清单列出的文件已不存在，或内容与前端检查时不同；请重新执行 `ecc-fe handoff`。 |
+| `fe_handoff_unsupported` | 设计使用了库目录（`-y`）。 |
+
+清单给出的时序约束（`ecc-fe handoff --sdc`，或前端工程的 `design.sdc`）
+是 ECC 时序输入文件时会一并导入，即 `timing_constraints_template.tcl` 那样的
+五个 TOML 字符串：文件复制到 `<project>/constraints/`，并写入 `design.sdc`。
+ECC 不读取完整的 SDC/Tcl 脚本，因此不会转换这类文件：设计照常导入，项目的
+`design.sdc` 保持不变，并给出 `fe_handoff_sdc_not_imported` 警告；请把其中的
+命令填入项目时序输入的五个字段。
+
+如果项目的 `design.sdc` 时序输入声明了主时钟，时钟端口以它为准。它与导入
+设计的时钟端口不一致时，导入会给出 `clock_port_mismatch` 警告；请修改
+时序输入里的 `primary_clocks`。
+
 该命令会写入 `ecc.toml` 的 `design.rtl`，并更新
 `project.json.base_design.rtl_list` 及源输入元数据。创建 Workspace 前建议先
 检查项目：
@@ -1309,7 +1344,7 @@ agent 使用 `param apply`。
 
 ```console
 $ ecc param set design.frequency_mhz 150 --workspace default --plain
-param=design.frequency_mhz value=150.0 status=set source=workspace workspace=default from_step=Synthesis invalidated_steps=['Synthesis']
+param=design.frequency_mhz value=150.0 status=set source=workspace workspace=default from_step=Synthesis invalidated_steps="[\"Synthesis\"]"
 
 $ ecc param list --workspace default      # workspace 作用域：只列局部覆盖
     design.frequency_mhz           150.0  (workspace)
@@ -1323,7 +1358,7 @@ $ ecc param diff --workspace default --plain
 param=design.frequency_mhz value=150.0 baseline=100.0 source=workspace workspace=default
 
 $ ecc param unset design.frequency_mhz --workspace default --plain
-param=design.frequency_mhz value=100.0 status=unset source=workspace workspace=default from_step=Synthesis invalidated_steps=['Synthesis']
+param=design.frequency_mhz value=100.0 status=unset source=workspace workspace=default from_step=Synthesis invalidated_steps="[\"Synthesis\"]"
 ```
 
 ```console
@@ -1848,7 +1883,7 @@ PDK / Node         : ics55
 $ ecc report qor --project gcd --plain
 report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
   overall_score=98.96 qor_status=GREEN gate_status=PASS \
-  dimensions="[{'dimension': 'timing', 'score': 100.0, 'state': 'OPPORTUNITY', 'features': ...}, ...]" \
+  dimensions="[{\"dimension\": \"timing\", \"score\": 100.0, \"state\": \"OPPORTUNITY\", \"features\": ...}, ...]" \
   view="cat .../gcd_qor_report.txt" status=written
 ```
 

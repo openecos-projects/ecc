@@ -156,6 +156,7 @@ def derive_workspace(
     project_id: str = "",
     source_workspace_id: str = "",
     target_workspace_id: str = "",
+    step_subprocess: bool | None = None,
 ) -> Any:
     """Copy ``source_directory`` to ``target_directory`` under a new identity.
 
@@ -173,6 +174,8 @@ def derive_workspace(
     """
     source = Path(source_directory).expanduser().resolve()
     target = Path(target_directory).expanduser().resolve()
+    if step_subprocess is not None and not isinstance(step_subprocess, bool):
+        raise WorkspaceLifecycleError("invalid_value", "step_subprocess must be a boolean")
     if not (source / "home" / SNAPSHOT_FILENAME).is_file():
         raise WorkspaceLifecycleError(
             "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
@@ -183,7 +186,15 @@ def derive_workspace(
         "targetDirectory": str(target),
         "resetFromStep": reset_from_step,
         **({"throughStep": through_step} if through_step else {}),
+        **({"stepSubprocess": step_subprocess} if step_subprocess is not None else {}),
     }
+
+    def prepare_workspace(workspace: Any) -> None:
+        _prepare_derived_flow(workspace, reset_from_step, through_step)
+        if step_subprocess is not None:
+            from chipcompiler.data.workspace.execution import save_step_subprocess
+
+            save_step_subprocess(workspace.flow, value=step_subprocess)
 
     def rewrite_target(staging: Path, published: Path) -> None:
         clean_configs = unmodified_derived_configs(staging)
@@ -214,7 +225,7 @@ def derive_workspace(
         project_id=project_id,
         source_workspace_id=source_workspace_id,
         target_workspace_id=target_workspace_id,
-        prepare_workspace=lambda ws: _prepare_derived_flow(ws, reset_from_step, through_step),
+        prepare_workspace=prepare_workspace,
         rewrite_target=rewrite_target,
     )
 

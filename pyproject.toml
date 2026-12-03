@@ -51,7 +51,6 @@ dev = [
   "mypy>=1",
   "prek>=0.2.20",
   "pyinstaller==6.17",
-  "pyinstaller>=6",
   "pytest>=7",
   "pytest-cov>=4",
   "ruff>=0.14.10",
@@ -62,6 +61,8 @@ dev = [
 ]
 
 [tool.uv]
+# DreamPlace's CPU routing libraries and Flute tables are CMake install outputs.
+config-settings-package = { ecc-dreamplace = { "editable.mode" = "redirect" } }
 constraint-dependencies = [
   "llvmlite>=0.40.0",
   "numba>=0.57.0",

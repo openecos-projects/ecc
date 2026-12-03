@@ -58,9 +58,15 @@ def discard_power_artifacts(
     data_dir: str | Path,
     feature_dir: str | Path,
     report_path: str | Path | None = None,
+    geometry_dir: str | Path | None = None,
 ) -> None:
     """Invalidate raw and derived power artifacts before an iPW rerun."""
     power_report_path(data_dir).unlink(missing_ok=True)
+    if geometry_dir:
+        for name in ("power", "power.tmp"):
+            target = Path(geometry_dir) / name
+            if target.exists():
+                shutil.rmtree(target)
     power_summary_path(feature_dir).unlink(missing_ok=True)
     power_step_path(feature_dir).unlink(missing_ok=True)
     if report_path:

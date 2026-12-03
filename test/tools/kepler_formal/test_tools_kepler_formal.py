@@ -245,7 +245,8 @@ def test_the_synthesis_lec_reads_the_sec_verdict(
     ) == (f"kepler-formal SEC of the RTL and the netlist {status}\n", False)
 
 
-def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capture", ["", "/capture"])
+def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeypatch, capture):
     from chipcompiler.tools.kepler_formal import builder, runner
 
     workspace = _workspace(tmp_path)
@@ -262,6 +263,10 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
 
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", capture)
+    monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "ignored")
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     updates = []
 
     class FakeSubFlow:
@@ -281,7 +286,9 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
 
     monkeypatch.setattr(runner, "KeplerFormalSubFlow", FakeSubFlow)
     monkeypatch.setattr(
-        runner, "get_kepler_formal_runtime", lambda: (["kepler-formal"], {"PATH": "/tmp"})
+        runner,
+        "get_kepler_formal_runtime",
+        lambda: (["kepler-formal"], {"PATH": "/tmp", "ECC_REPLAY_EXTERNAL": "inherited"}),
     )
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
 
@@ -296,6 +303,8 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
     # The subprocess environment must not inherit sidecar loader overrides.
     assert "LD_LIBRARY_PATH" not in recorded["env"]
     assert "LD_PRELOAD" not in recorded["env"]
+    assert "ECC_REPLAY_EXTERNAL" not in recorded["env"]
+    assert recorded["env"].get("ECC_REPLAY_CAPTURE_DIR") == (capture or None)
     assert recorded["cmd"] == ["kepler-formal", "--config", str(step.data.config)]
     # The runner regenerates the YAML for the prepared compare netlists: the
     # gzipped gate is decompressed into a compare copy, while the plain,

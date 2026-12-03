@@ -107,6 +107,35 @@ Distilled from real `ecc config <step>` output. Each tool package declares the w
 | emir | ✓ | `emir_ecc.json` | iEMIR technology file; advisory step, see §13.5 |
 | harden | — | no step-specific config | the tool reuses `db_ecc.json` internally to locate inputs/outputs, but it is not declared in `STEP_CONFIG_READS`; `ecc config harden` explicitly reports that the step has no configuration |
 
+### 0.4 Workspace analysis scheduling
+
+Execution mode belongs to one workspace and is stored in
+`home/flow.json` under `options.execution.step_subprocess`. It is not a project
+parameter and is not written to `ecc.toml` or `home/params.toml`.
+
+```bash
+# Inspect the saved choice, effective choice, and override source.
+ecc workspace execution baseline --project /path/to/project
+# Run independent checks sequentially.
+ecc workspace execution baseline --project /path/to/project --no-step-subprocess
+# Allow independent checks to run concurrently.
+ecc workspace execution baseline --project /path/to/project --step-subprocess
+# Choose the mode at creation; derive and refresh accept these flags too.
+ecc workspace create experiment --project /path/to/project --no-step-subprocess
+```
+
+The execution command preserves completed steps and artifacts. Mutations use
+the workspace lock; `--no-wait` reports a busy workspace instead of waiting.
+`--expected-revision` and `--command-id` support revision checks and safe retries.
+Derived and refreshed workspaces preserve the choice when no mode flag is given.
+An absent setting allows parallel checks. Steps always execute in isolated workers.
+Parallel checks still obey their
+dependencies and memory budget; a tool may use its own threads in either mode.
+
+An explicit `ECC_STEP_SUBPROCESS` temporarily overrides the saved workspace
+choice (`0` selects sequential checks, other values allow parallel checks). The
+override is not saved.
+
 ## 1. The Parameter Chain (user-tunable parameters)
 
 ### 1.1 Legacy-semantic parameters (12)
@@ -330,6 +359,7 @@ timing_exceptions = '''
 - Clock names and explicit port/pin selection are preserved. Without IO cells, ECC creates `V<clock-name>` interface clocks only for port clocks, with matching periods and waveforms; avoid primary names that collide with them. For `CLK_clk`, the interface clock is `VCLK_clk`.
 - Execution order: primary clocks, port-based virtual clocks when there are no IO cells, generated clocks, groups, automatic IO, user IO, user exceptions, golden limits, and post-CTS propagation. All five command bodies are preserved. The four optional bodies can use `$corner` and `$rc_para`; whether IO commands replace or add delays depends on their options.
 - Fill `primary_clocks` rather than `design.clock_port` / `frequency_mhz`. The first declaration supplies the target and `1000 / period_ns` MHz for single-primary-clock flow metadata. Empty/comment-only primary inputs fail before a new run. This does not add multi-clock optimization to every native tool.
+- Every `get_ports` target (and every legacy `clock_list` target without a `/`) must be a port of the top module: synthesis checks them against its netlist, which every later step reads, and fails with `clock target '<name>' of the timing constraints is not a port of top module '<top>'` and the closest port names. `get_pins` targets and a complete user SDC are not checked.
 - For these workspaces, `ecc param set design.frequency_mhz VALUE --workspace NAME` and batch edits reject values that differ from the first primary clock. Edit its `-period` in the project's timing input file and create a new workspace to change the frequency; legacy clock-list workspaces still support frequency overrides.
 - ECC can calculate declared primary-clock periods directly. With generated-clock Tcl, constraints use `get_attribute` and `foreach_in_collection` to obtain each clock's actual period. **The currently tested iSTA lacks these commands: generated-clock mode is not native end-to-end validated.** Do not substitute a primary period for derived periods. Other commands in user Tcl also require support in the consuming tool.
 - Creation copies the input file unchanged into `origin/` and stores the parsed values in the workspace's `home/params.toml`. Edit the project input file and create a new workspace to use new constraints; `--resume` does not re-import them. The copied input is data, not a timing-tool entry point.

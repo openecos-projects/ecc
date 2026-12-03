@@ -515,7 +515,7 @@ def test_existing_no_clock_workspace_reloads_without_resurrecting_clock_steps(
     assert cli_main.run(["run", "--project", project_dir, "--plain"]) == 0
 
     records = plain_records(capsys.readouterr().out)
-    assert records[0]["no_op"] == "True"
+    assert records[0]["no_op"] == "true"
     after_names = [
         step["name"] for step in json.loads(Path(run_dir, "home", "flow.json").read_text())["steps"]
     ]
@@ -535,11 +535,11 @@ def test_project_set_and_show_no_clock_uses_strict_boolean_values(
         )
         == 0
     )
-    assert plain_records(capsys.readouterr().out)[0]["value"] == "True"
+    assert plain_records(capsys.readouterr().out)[0]["value"] == "true"
     assert (
         cli_main.run(["project", "show", "flow.no_clock", "--project", project_dir, "--plain"]) == 0
     )
-    assert plain_records(capsys.readouterr().out)[0]["value"] == "True"
+    assert plain_records(capsys.readouterr().out)[0]["value"] == "true"
 
     assert (
         cli_main.run(

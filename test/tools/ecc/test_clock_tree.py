@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,10 +94,14 @@ def test_select_typical_spef_requires_exact_corner_and_temperature(tmp_path):
     assert _select_typical_spef(tmp_path, 25.0) == expected
 
 
+@pytest.mark.parametrize("capture_enabled", [False, True])
 @pytest.mark.parametrize("rc_specific", [False, True])
 def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
-    tmp_path, rc_specific
+    tmp_path, rc_specific, monkeypatch, capture_enabled
 ):
+    monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)
+    if capture_enabled:
+        monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))
     sta_config, liberty = _sta_config(tmp_path)
     if rc_specific:
         liberty = tmp_path / "typical.lib"
@@ -155,6 +160,7 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
             return True
 
         def run_sta(self):
+            assert "ECC_REPLAY_CAPTURE_DIR" not in os.environ
             self.calls.append(("run_sta",))
             return True
 
@@ -185,6 +191,7 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
             return True
 
         def run_rcx(self):
+            assert "ECC_REPLAY_CAPTURE_DIR" not in os.environ
             self.calls.append(("run_rcx",))
             return True
 
@@ -195,6 +202,9 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
     module = FakeModule()
 
     graph = capture_filler_clock_tree(workspace, step, module)
+    assert os.environ.get("ECC_REPLAY_CAPTURE_DIR") == (
+        str(tmp_path / "capture") if capture_enabled else None
+    )
 
     assert module.calls == [
         (

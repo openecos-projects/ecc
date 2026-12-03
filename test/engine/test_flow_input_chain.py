@@ -5,6 +5,7 @@ covered separately so a consumer cannot silently diverge from the wired chain.
 """
 
 import json
+import os
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, cast
@@ -232,7 +233,7 @@ def test_explicit_input_step_selects_the_named_step(tmp_path, input_step, expect
     assert sources["rcx"] == expected
 
 
-def _worker_payload(workspace, ledger, step_name) -> dict:
+def _worker_payload(workspace, ledger, step_name, *, layout_image=False) -> dict:
     """Wire *ledger* in the parent and write the step's req.json, as run_step does."""
     from chipcompiler.data.handshake import build_step_request, write_request
 
@@ -247,7 +248,7 @@ def _worker_payload(workspace, ledger, step_name) -> dict:
         ledger.get("steps", []),
         step,
         attempt_id=f"attempt-{step_name}",
-        layout_image=False,
+        layout_image=layout_image,
     )
     write_request(request)
     return {"step_directory": str(request.directory), "attempt_id": request.attempt_id}
@@ -270,6 +271,7 @@ def _run_worker(monkeypatch, workspace, payload, run_step):
     )
 
     def initialize_db(flow, step):
+        assert not any(k.startswith("ECC_REPLAY_") for k in os.environ)
         flow.engine_db = SimpleNamespace(engine=object(), initialization_error=None)
 
     monkeypatch.setattr(EngineFlow, "init_db_engine_for_step", initialize_db)
@@ -602,3 +604,53 @@ def test_skipped_and_waived_checkers_do_not_gate_downstream(tmp_path):
     steps = cast(list[dict[str, Any]], flow.workspace.flow.data.get("steps", []))
     steps[2].pop("checklist_waiver")
     assert flow._blocked_checklist_prerequisite(harden) == "sta"
+
+
+def test_worker_scrubs_replay_before_db_tool_and_thumbnail(tmp_path, monkeypatch):
+    from chipcompiler.tools import eda
+
+    workspace = _workspace(tmp_path)
+    payload = _worker_payload(workspace, _real_ledger(), "rcx", layout_image=True)
+    calls = []
+
+    def run(*_args, **_kwargs):
+        assert not any(k.startswith("ECC_REPLAY_") for k in os.environ)
+        calls.append("tool")
+        os.environ["ECC_REPLAY_TOOL"] = "temporary"
+        return True
+
+    def render(**_kwargs):
+        assert not any(k.startswith("ECC_REPLAY_") for k in os.environ)
+        calls.append("thumbnail")
+        return True
+
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/external")
+    monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "external")
+    monkeypatch.setattr(eda, "_run_step", run)
+    monkeypatch.setattr("chipcompiler.tools.save_layout_image", render)
+    assert _run_worker(monkeypatch, workspace, payload, eda.run_step)
+    assert calls == ["tool", "thumbnail"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_worker_leaves_disabled_or_failed_replay_preparation_with_parent(
+    tmp_path, monkeypatch, enabled
+):
+    from unittest.mock import Mock
+
+    from chipcompiler.replay import completion
+    from chipcompiler.tools import eda
+
+    workspace = _workspace(tmp_path)
+    workspace.parameters.data["replay"] = {"enabled": enabled}
+    payload = _worker_payload(workspace, _real_ledger(), "rcx")
+    payload["replay_attempt"] = None
+    prepare = Mock(side_effect=AssertionError("worker must not prepare Replay"))
+    finalize = Mock(side_effect=AssertionError("worker must not finalize Replay"))
+    monkeypatch.setattr(completion, "prepare", prepare)
+    monkeypatch.setattr(completion, "finalize", finalize)
+    monkeypatch.setattr(eda, "_run_step", lambda *_: True)
+
+    assert _run_worker(monkeypatch, workspace, payload, eda.run_step)
+    prepare.assert_not_called()
+    finalize.assert_not_called()
