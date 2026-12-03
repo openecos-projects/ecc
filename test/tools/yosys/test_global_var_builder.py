@@ -309,3 +309,47 @@ def test_liberty_args_keep_paths_with_spaces_as_single_arguments(tmp_path):
         "-liberty",
         os.path.abspath(tmp_path / "lib" / "fast.lib"),
     ]
+
+
+def test_slang_extra_args_emits_list_and_validates_entries(tmp_path):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data={"frequency_max": 100})
+    baseline = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "set slang_extra_args [list ]" in baseline
+
+    workspace.parameters = Parameters(
+        data={
+            "frequency_max": 100,
+            "synthesis": {"slang_args": ["--allow-hierarchical-const", "-DFOO=1"]},
+        }
+    )
+    configured = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "--allow-hierarchical-const" in configured
+    assert "-DFOO=1" in configured
+
+
+@pytest.mark.parametrize(
+    "bad_slang_args",
+    [
+        "--allow-hierarchical-const",
+        [""],
+        ["   "],
+        ["--ok\n--bad"],
+        ["--top"],
+        ["--top=other"],
+        ["-f"],
+        ["-Fother.f"],
+        ["-C"],
+        ["-Cextra.f"],
+        ["--cmd-file"],
+        ["--cmd-file=extra.f"],
+    ],
+)
+def test_slang_extra_args_rejects_invalid_or_reserved_entries(tmp_path, bad_slang_args):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(
+        data={"frequency_max": 100, "synthesis": {"slang_args": bad_slang_args}}
+    )
+
+    with pytest.raises(ValueError):
+        yosys_builder.generate_global_var_tcl(workspace, step)

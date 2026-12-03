@@ -385,6 +385,7 @@ timing_exceptions = '''
 | `top_design` | `gcd` | `ecc.toml design.top` | 综合顶层模块 |
 | `clk_freq_mhz` | `100` | 参数 `design.frequency_mhz` | 目标频率（换算 `clk_period_ps` 供时序驱动综合） |
 | `use_slang` | `false` | 运行时探测 | 是否用 slang 前端读 SystemVerilog（默认 Verilog 模式） |
+| `slang_extra_args` | `[]` | 参数 `synthesis.slang_args` | 追加到 `yosys read_slang` 的额外命令行参数（如 `--ignore-assertions` 或 `--unroll-limit=100000`） |
 | `rtl_file` | `[origin/gcd.v]` | `ecc.toml design.rtl` / filelist | RTL 源文件列表 |
 | `final_netlist_file` | `output/gcd_synthesis.v.gz` | 步骤调度 | 输出门级网表（供 floorplan） |
 | `golden_netlist_file` | `output/gcd_Synthesis_golden.v` | 步骤调度 | 最后一次网表变换之后写出的映射网表副本；没有 LEC 步骤读取它（`lec@synthesis` 读取 RTL，其他 LEC 读取综合网表） |
@@ -1176,11 +1177,12 @@ ecc param set pdk.tech VALUE   # pdk.lefs、pdk.libs、pdk.mapping_file、pdk.sd
 
 ### 15.2 synthesis
 
-除目标频率外，`global_var.tcl` 的输入、输出和 PDK 派生变量均不提供逐字段 CLI 覆盖：
+除目标频率和可选 `read_slang` 额外参数外，`global_var.tcl` 的输入、输出和 PDK 派生变量均不提供逐字段 CLI 覆盖：
 
 ```bash
 ecc param list --step synthesis
 ecc param set design.frequency_mhz VALUE
+ecc param set synthesis.slang_args '["--allow-hierarchical-const"]'
 ```
 
 ### 15.3 floorplan

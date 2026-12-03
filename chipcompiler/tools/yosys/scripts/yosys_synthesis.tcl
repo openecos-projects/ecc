@@ -385,12 +385,16 @@ if {$use_slang} {
     puts "Reading SystemVerilog sources from rtl files: $rtl_file"
     set arg $rtl_file
   }
+  if {![info exists slang_extra_args]} {
+    set slang_extra_args {}
+  }
   yosys read_slang {*}$arg --top $top_design \
     --compat=vcs --keep-hierarchy \
     +define+SYNTHESIS \
     --allow-use-before-declare \
     --ignore-timing \
-    -Wduplicate-definition
+    -Wduplicate-definition \
+    {*}$slang_extra_args
 } else {
   puts "Reading Verilog sources with native parser: $rtl_file"
   read_verilog -sv {*}$rtl_file
