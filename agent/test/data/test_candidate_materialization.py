@@ -7,6 +7,7 @@ from agent.data.candidate_capabilities import export_candidate_capabilities
 from agent.data.candidate_materialization import (
     CandidateMaterializationError,
     candidate_knob_registry,
+    candidate_written_patch,
     materialize_candidate_config,
     reapply_materialized_candidate_config,
     validate_materialized_candidate_config,
@@ -94,7 +95,7 @@ def test_materialize_rejects_retired_cts_knob_without_writing_configs(tmp_path, 
     "key,value",
     [
         ("wire_width", 0.2),
-        ("max_fanout", 48),
+        ("max_fanout", 200),
         ("buffer_type", ["BUF_1", "BUF_2"]),
     ],
 )
@@ -104,10 +105,28 @@ def test_materialize_supported_cts_knob(tmp_path, key, value):
     before = cw.read_json(path)
     patch = [{"knob_id": f"cts.{key}", "value": value}]
 
+    assert candidate_written_patch(workspace, "cts", patch) == patch
     receipt = materialize_candidate_config(workspace, "cts", patch, "cts-candidate")
 
     assert cw.read_json(path) == {**before, key: value}
     assert receipt["patch"] == patch
+
+
+@pytest.mark.parametrize("value,bound", [(0, ">= 1"), (201, "<= 200")])
+def test_reject_out_of_range_cts_max_fanout(tmp_path, value, bound):
+    workspace = cw.workspace(tmp_path)
+    path = workspace.config["cts"]
+    baseline = path.read_bytes()
+    patch = [{"knob_id": "cts.max_fanout", "value": value}]
+    error = rf"cts\.max_fanout must be {bound}"
+
+    with pytest.raises(CandidateMaterializationError, match=error):
+        candidate_written_patch(workspace, "cts", patch)
+    with pytest.raises(CandidateMaterializationError, match=error):
+        materialize_candidate_config(workspace, "cts", patch, "invalid-max-fanout")
+
+    assert path.read_bytes() == baseline
+    assert not (tmp_path / "analysis").exists()
 
 
 @pytest.mark.parametrize(

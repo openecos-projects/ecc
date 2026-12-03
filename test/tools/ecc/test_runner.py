@@ -3,7 +3,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -31,6 +31,7 @@ from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.metrics import build_metrics_cts
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from test.tools.ecc.sta_requests import sta_step_with_request
 
@@ -573,6 +574,7 @@ def cts_workspace(tmp_path):
 
 def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monkeypatch):
     workspace, step = cts_workspace
+    workspace.parameters.data["geometry"] = {"clock_tree": True}
     assert step.feature.step is not None
     native_summary = {"buffer_num": 3, "max_level_of_clock_tree": 2, "buffer_area": 5.0}
     timing_quality = {
@@ -598,6 +600,8 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
         "target_unmet_count": 0,
     }
     module: Any = FakeCtsModule(timing_quality)
+    graph = {"clocks": [{"name": "clk"}]}
+    module.clock_tree_graph = Mock(return_value=graph)
 
     def feature_step(step, json_path):
         module.calls.append(("feature_step", {}))
@@ -612,6 +616,7 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
     assert feature == {"cts": {**native_summary, "timing_quality": timing_quality}}
+    assert module.geometry_clock_tree_graph is graph
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
     expected_metrics = {
@@ -647,6 +652,72 @@ def test_save_data_checks_feature_step_result(cts_workspace, feature_result):
     assert errors == (["Failed to write step feature for cts"] if feature_result is False else [])
 
 
+@pytest.mark.parametrize(
+    "failed_export,message",
+    [
+        ("def_save", "Failed to write DEF for %s"),
+        ("netlist_save", "Failed to write Verilog for %s"),
+        ("feature_summary", "Failed to write database feature summary for %s"),
+        ("report_db", "Failed to write database report for %s"),
+    ],
+)
+def test_save_data_stops_before_reading_stale_summary(
+    cts_workspace, monkeypatch, failed_export, message
+):
+    workspace, step = cts_workspace
+    parameters = deepcopy(workspace.parameters.data)
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    export = getattr(module.ecc, failed_export)
+    export.return_value = False
+    monkeypatch.setattr(
+        module,
+        "geometry_snapshot_save",
+        SnapshotSaveEccModule(write_snapshot=True).geometry_snapshot_save,
+    )
+    read_summary = Mock(return_value={"Design Layout": {"core_area": 2400}})
+    monkeypatch.setattr(ecc_runner, "json_read", read_summary)
+
+    assert ecc_runner.save_data(workspace, step, module) is False
+
+    export.assert_called_once()
+    read_summary.assert_not_called()
+    assert workspace.parameters.data == parameters
+    assert workspace.logger.errors == [(message, ("cts",))]
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["false", "exception"])
+def test_save_data_preserves_parameters_on_persistence_failure(cts_workspace, monkeypatch, raises):
+    workspace, step = cts_workspace
+    original = {"core": {"area": 100, "margin": [2, 3]}}
+    workspace.parameters.data = deepcopy(original)
+    workspace.parameters.path = workspace.directory / "home" / "params.toml"
+    module = _snapshot_module(write_snapshot=True)
+    monkeypatch.setattr(
+        ecc_runner, "json_read", Mock(return_value={"Design Layout": {"core_area": 2400}})
+    )
+
+    def fail_save(parameters):
+        assert parameters.path == workspace.parameters.path
+        assert parameters.data["core"]["area"] == 2400
+        assert workspace.parameters.data == original
+        if raises:
+            raise OSError("parameter write failed")
+        return False
+
+    persist = Mock(side_effect=fail_save)
+    monkeypatch.setattr("chipcompiler.data.parameter.save_parameter", persist)
+
+    if raises:
+        with pytest.raises(OSError, match="parameter write failed"):
+            ecc_runner.save_data(workspace, step, module, feature_step=False)
+    else:
+        assert ecc_runner.save_data(workspace, step, module, feature_step=False) is False
+
+    persist.assert_called_once()
+    assert workspace.parameters.data == original
+
+
 @pytest.mark.parametrize("feature_ok", [False, True], ids=["native-feature", "timing-facts"])
 def test_run_cts_stops_on_save_failure(cts_workspace, monkeypatch, feature_ok):
     workspace, step = cts_workspace
@@ -675,195 +746,158 @@ def test_run_cts_stops_on_save_failure(cts_workspace, monkeypatch, feature_ok):
     module.feature_step.assert_called_once_with(step=step.name, json_path=step.feature.step)
     analysis.assert_not_called()
     states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
-    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Unstart.value
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Imcomplete.value
     assert [message % args for message, args in workspace.logger.errors] == [error]
 
 
-@pytest.mark.parametrize("status_getter", [None, "not callable", lambda: "not a dict"])
-def test_run_cts_stops_when_native_run_fails(cts_workspace, monkeypatch, status_getter):
+@pytest.mark.parametrize("failing_save", ["save_data", "save_cts_timing_feature_facts"])
+def test_run_cts_marks_save_incomplete_on_exception(cts_workspace, monkeypatch, failing_save):
+    workspace, step = cts_workspace
+    module: Any = FakeCtsModule({"availability": "available"})
+    error = OSError("CTS persistence failed")
+    save = Mock(return_value=True)
+    save_timing = Mock(return_value=True)
+    analysis = Mock()
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", save_timing)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+    getattr(ecc_runner, failing_save).side_effect = error
+
+    with pytest.raises(OSError, match="CTS persistence failed") as raised:
+        ecc_runner.run_cts(workspace, step, module)
+
+    assert raised.value is error
+    save.assert_called_once()
+    assert save_timing.call_args_list == (
+        [call(step, module.timing_quality)] if failing_save != "save_data" else []
+    )
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Imcomplete.value
+    analysis.assert_not_called()
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["returns-false", "raises"])
+def test_run_cts_stops_when_synthesis_fails(cts_workspace, monkeypatch, raises):
     workspace, step = cts_workspace
     module: Any = FakeCtsModule({}, run_ok=False)
-    if status_getter is not None:
-        module.cts_last_status = status_getter
-    sub_flow = Mock()
-    save = Mock(return_value=True)
+    save, analysis, recover = Mock(), Mock(), Mock()
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+
+    if raises:
+        error = RuntimeError("CTS synthesis failed")
+        module.run_cts = Mock(side_effect=error)
+        with pytest.raises(RuntimeError, match="CTS synthesis failed") as raised:
+            ecc_runner.run_cts(workspace, step, module)
+        assert raised.value is error
+    else:
+        assert ecc_runner.run_cts(workspace, step, module) is False
+
+    assert [(stage["name"], stage["state"]) for stage in step.subflow.steps] == [
+        ("load data", "Success"),
+        ("run CTS", "Incomplete"),
+        ("save data", "Unstart"),
+        ("analysis", "Unstart"),
+    ]
+    save.assert_not_called()
+    analysis.assert_not_called()
+    recover.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("Native timing configuration failed")])
+def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatch, error):
+    workspace, step = cts_workspace
+    module = Mock(spec=ECCToolsModule)
+    binding = ECCToolsModule.__new__(ECCToolsModule)
+    binding.ecc = Mock()
+    binding.ecc.db_init = Mock(return_value=False, side_effect=error)
+    module.update_sta_data_config = binding.update_sta_data_config
+    save, analysis, recover = Mock(), Mock(), Mock()
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+
+    if error is None:
+        assert ecc_runner.run_cts(workspace, step, module) is False
+    else:
+        with pytest.raises(RuntimeError, match="Native timing configuration failed") as raised:
+            ecc_runner.run_cts(workspace, step, module)
+        assert raised.value is error
+
+    binding.ecc.db_init.assert_called_once()
+    module.run_cts.assert_not_called()
+    recover.assert_not_called()
+    save.assert_not_called()
+    analysis.assert_not_called()
+    assert step.subflow.path is not None
+    stages = json.loads(step.subflow.path.read_text())["steps"]
+    assert [(stage["name"], stage["state"]) for stage in stages] == [
+        ("load data", "Success"),
+        ("run CTS", "Incomplete"),
+        ("save data", "Unstart"),
+        ("analysis", "Unstart"),
+    ]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_cts_recovers_geometry_after_export_failure(cts_workspace, monkeypatch, capture):
+    workspace, step = cts_workspace
+    if capture:
+        workspace.parameters.data["geometry"] = {"snapshot": True, "clock_tree": True}
+    module: Any = FakeCtsModule({})
+    module.cts_last_status = Mock(return_value={"code": "ok"})
+    module.clock_tree_graph = Mock(return_value={"clocks": [{"name": "clk"}]})
+    module.report_cts = Mock(return_value=False)
+    recover = Mock(wraps=ecc_runner._save_geometry_snapshot)
+    save = Mock()
     analysis = Mock()
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_kwargs: sub_flow)
+    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
     monkeypatch.setattr(ecc_runner, "save_data", save)
     monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
 
     assert ecc_runner.run_cts(workspace, step, module) is False
-    assert [call[0] for call in module.calls] == [
-        "update_step_paths",
-        "update_sta_data_config",
-        "run_cts",
-    ]
-    sub_flow.update_step.assert_any_call(
-        step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete
-    )
+
+    assert module.clock_tree_graph.call_count == int(capture)
+    recover.assert_called_once_with(workspace, step, module, clock_tree_graph=None)
+    assert module.geometry_clock_tree_graph is None
+    assert module.clock_tree_stage == ("cts" if capture else None)
+    assert step.output.geometry_manifest is not None
+    assert step.output.geometry_manifest.is_file()
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Imcomplete.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Unstart.value
     save.assert_not_called()
     analysis.assert_not_called()
-    assert workspace.logger.errors == [("CTS failed", ())]
 
 
-@pytest.mark.parametrize(
-    "capture,graph,warning",
-    [
-        pytest.param(
-            True,
-            {"timing_source": "cts_fast_sta", "clocks": [{"name": "clk"}]},
-            None,
-            id="timed-graph",
-        ),
-        pytest.param(True, {"timing_source": "cts_fast_sta", "clocks": []}, None, id="no-clocks"),
-        pytest.param(
-            True,
-            RuntimeError("FastSTA context missing"),
-            "FastSTA context missing",
-            id="export-error",
-        ),
-        pytest.param(True, {}, "returned invalid data", id="invalid-graph"),
-        pytest.param(False, None, None, id="capture-disabled"),
-    ],
-)
-def test_run_cts_captures_clock_graph_before_saving_geometry(
-    cts_workspace, monkeypatch, capture, graph, warning
-):
+def test_run_cts_saves_zero_clock_no_op_without_timing_facts(cts_workspace, monkeypatch):
     workspace, step = cts_workspace
-    workspace.parameters.data["geometry"] = {"clock_tree": capture}
-
-    class ClockGraphCtsModule(FakeCtsModule):
-        def clock_tree_graph(self):
-            self.calls.append(("clock_tree_graph", {}))
-            if isinstance(graph, RuntimeError):
-                raise graph
-            return graph
-
-    module: Any = ClockGraphCtsModule({})
-    save = Mock(return_value=True)
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    module: Any = FakeCtsModule(
+        timing_quality={"availability": "no_clocks", "clock_count": 0, "clocks": []}
+    )
+    module.feature_step = Mock(return_value=True)
+    module.cts_last_status = Mock(return_value={"code": "no_op"})
+    module.clock_tree_graph = Mock(return_value={"clocks": []})
+    save = Mock(wraps=ecc_runner.save_data)
+    save_timing = Mock()
+    analysis = Mock()
     monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
+    monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", save_timing)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
 
     assert ecc_runner.run_cts(workspace, step, module) is True
 
-    save.assert_called_once()
-    assert save.call_args.kwargs["clock_tree_graph"] is (graph if capture and not warning else None)
-    warnings = [message % args for message, args in workspace.logger.warnings]
-    if warning:
-        assert len(warnings) == 1
-        assert "topology only" in warnings[0]
-        assert warning in warnings[0]
-    else:
-        assert warnings == []
-    assert [call[0] for call in module.calls] == [
-        "update_step_paths",
-        "update_sta_data_config",
-        "run_cts",
-        *(["clock_tree_graph"] if capture else []),
-        "report_cts",
-        "feature_cts_map",
-        "feature_cts_timing",
-    ]
-
-
-@pytest.mark.parametrize("run_ok", [True, False])
-def test_run_cts_logs_native_diagnostics_in_order(cts_workspace, monkeypatch, run_ok):
-    workspace, step = cts_workspace
-    module: Any = FakeCtsModule({}, run_ok=run_ok)
-    first_warning = "iCTS ignores retired config key wirelength_unit_um"
-    repeated_warning = "iCTS ignores retired config key force_branch_buffer"
-    last_warning = "iCTS could not analyze a clock sink"
-    module.cts_last_status = Mock(
-        return_value={
-            "code": "ok" if run_ok else "flow_error",
-            "message": "Clock synthesis failed",
-            "init_diagnostics": [first_warning, repeated_warning, first_warning],
-            "diagnostics": [repeated_warning, last_warning],
-        }
-    )
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "save_data", Mock(return_value=True))
-    monkeypatch.setattr(ecc_runner, "run_analysis", Mock())
-
-    assert ecc_runner.run_cts(workspace, step, module) is run_ok
-
-    module.cts_last_status.assert_called_once_with()
-    assert [message % args for message, args in workspace.logger.warnings] == [
-        first_warning,
-        repeated_warning,
-        last_warning,
-    ]
-    assert workspace.logger.errors == (
-        [] if run_ok else [("CTS failed: Clock synthesis failed", ())]
-    )
-
-
-@pytest.mark.parametrize(
-    "failed_output,error",
-    [
-        ("report_cts", "CTS report failed: Could not write report"),
-        ("feature_cts_map", "CTS feature map failed"),
-    ],
-)
-@pytest.mark.parametrize("run_code", ["ok", "no_op"])
-def test_run_cts_handles_false_output_result(
-    cts_workspace, monkeypatch, failed_output, error, run_code
-):
-    workspace, step = cts_workspace
-    module: Any = FakeCtsModule({})
-    native_status = {"code": run_code}
-
-    def report_cts(**_kwargs):
-        if failed_output == "report_cts":
-            native_status.update(code="report_error", message="Could not write report")
-            return False
-        native_status.update(code="ok")
-        return True
-
-    module.cts_last_status = lambda: native_status.copy()
-    module.report_cts = Mock(side_effect=report_cts)
-    module.feature_cts_map = Mock(return_value=failed_output != "feature_cts_map")
-    save = Mock(return_value=True)
-    analysis = Mock()
-    monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-
-    no_op = run_code == "no_op"
-    assert ecc_runner.run_cts(workspace, step, module) is no_op
-
     states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
-    if no_op:
-        assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
-        module.feature_cts_map.assert_called_once()
-        save.assert_called_once()
-        analysis.assert_called_once()
-        assert workspace.logger.errors == []
-    else:
-        assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Imcomplete.value
-        if failed_output == "report_cts":
-            module.feature_cts_map.assert_not_called()
-        save.assert_not_called()
-        analysis.assert_not_called()
-        assert workspace.logger.errors == [(error, ())]
-
-
-def test_run_cts_propagates_report_exception(cts_workspace, monkeypatch):
-    workspace, step = cts_workspace
-    module: Any = FakeCtsModule({})
-    module.report_cts = Mock(side_effect=RuntimeError("native report error"))
-    module.feature_cts_map = Mock()
-    save = Mock()
-    analysis = Mock()
-    monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-
-    with pytest.raises(RuntimeError, match="native report error"):
-        ecc_runner.run_cts(workspace, step, module)
-
-    module.feature_cts_map.assert_not_called()
-    save.assert_not_called()
-    analysis.assert_not_called()
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Success.value
+    save.assert_called_once_with(
+        workspace=workspace, step=step, ecc_module=module, clock_tree_graph=None
+    )
+    save_timing.assert_not_called()
+    analysis.assert_called_once()
 
 
 def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_feature(

@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 import os
+from copy import deepcopy
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from chipcompiler.tools.ecc.clock_tree import (
     capture_filler_clock_tree,
     clock_tree_stage_for_step,
 )
+from chipcompiler.tools.ecc.cts_outputs import collect_cts_outputs
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.harden import export_harden_views
@@ -430,6 +433,37 @@ def run_sta_without_spef(
     return True
 
 
+def _save_geometry_snapshot(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule,
+    *,
+    clock_tree_graph: dict | None = None,
+) -> bool:
+    geometry_dir = step.output.geometry
+    if step.name not in _GEOMETRY_SNAPSHOT_STEPS or geometry_dir is None:
+        return True
+
+    if not ecc_module.geometry_snapshot_save(
+        output_dir=geometry_dir,
+        thumbnail_path=step.output.image,
+        include_drc=step.name == StepEnum.DRC.value,
+        clock_tree_stage=clock_tree_stage_for_step(workspace, step.name),
+        clock_tree_graph=clock_tree_graph,
+    ):
+        workspace.logger.error("Failed to write geometry snapshot for %s", step.name)
+        return False
+    geometry_manifest = step.output.geometry_manifest
+    if geometry_manifest is None or not geometry_manifest.is_file():
+        workspace.logger.error(
+            "Geometry snapshot manifest is missing for %s: %s",
+            step.name,
+            geometry_manifest,
+        )
+        return False
+    return True
+
+
 def save_data(
     workspace: Workspace,
     step: EccStep,
@@ -444,34 +478,22 @@ def save_data(
     """
     if ecc_module is None:
         return False
-    ecc_module.def_save(def_path=step.output.def_ or "")
-    ecc_module.verilog_save(output_verilog=step.output.verilog or "")
+    if ecc_module.def_save(def_path=step.output.def_ or "") is False:
+        workspace.logger.error("Failed to write DEF for %s", step.name)
+        return False
+    if ecc_module.verilog_save(output_verilog=step.output.verilog or "") is False:
+        workspace.logger.error("Failed to write Verilog for %s", step.name)
+        return False
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
-    if step.name in _GEOMETRY_SNAPSHOT_STEPS and step.output.geometry is not None:
-        geometry_dir = step.output.geometry
-        geometry_manifest = step.output.geometry_manifest
-        clock_tree_stage = clock_tree_stage_for_step(workspace, step.name)
-        if not ecc_module.geometry_snapshot_save(
-            output_dir=geometry_dir,
-            thumbnail_path=step.output.image,
-            include_drc=step.name == StepEnum.DRC.value,
-            clock_tree_stage=clock_tree_stage,
-            clock_tree_graph=clock_tree_graph,
-        ):
-            workspace.logger.error("Failed to write geometry snapshot for %s", step.name)
-            return False
-        if geometry_manifest is None or not geometry_manifest.is_file():
-            workspace.logger.error(
-                "Geometry snapshot manifest is missing for %s: %s",
-                step.name,
-                geometry_manifest,
-            )
-            return False
+    if not _save_geometry_snapshot(workspace, step, ecc_module, clock_tree_graph=clock_tree_graph):
+        return False
     # View JSON serialization is intentionally skipped. The GUI reads the
     # geometry snapshot generated above instead.
-    ecc_module.feature_sammry(json_path=step.feature.db or "")
+    if ecc_module.feature_sammry(json_path=step.feature.db or "") is False:
+        workspace.logger.error("Failed to write database feature summary for %s", step.name)
+        return False
     if (
         feature_step
         and ecc_module.feature_step(step=step.name, json_path=step.feature.step or "") is False
@@ -479,7 +501,9 @@ def save_data(
         workspace.logger.error("Failed to write step feature for %s", step.name)
         return False
 
-    ecc_module.report_summary(path=step.report.db or "")
+    if ecc_module.report_summary(path=step.report.db or "") is False:
+        workspace.logger.error("Failed to write database report for %s", step.name)
+        return False
 
     # update parameters
     db_json = json_read(step.feature.db or "")
@@ -525,9 +549,12 @@ def save_data(
                 **update_param,
             }
 
-        update_parameters(parameters_src=update_param, parameters_target=workspace.parameters.data)
-        if not save_parameter(workspace.parameters):
+        parameters = replace(workspace.parameters, data=deepcopy(workspace.parameters.data))
+        update_parameters(parameters_src=update_param, parameters_target=parameters.data)
+        if not save_parameter(parameters):
             workspace.logger.error("Failed to persist updated parameters after %s", step.name)
+            return False
+        workspace.parameters.data = parameters.data
 
     return True
 
@@ -595,31 +622,29 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
     checklist.check()
 
 
-def _cts_last_status(ecc_module: ECCToolsModule) -> dict:
-    getter = getattr(ecc_module, "cts_last_status", None)
-    status = getter() if callable(getter) else None
-    return status if isinstance(status, dict) else {}
-
-
 def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
-    """
-    run CTS
-    """
-    reslut = False
-
+    """Run CTS and persist its design and timing artifacts."""
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if ecc_module is None:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-
-        ecc_module.update_sta_data_config(
-            db_config=workspace.config.get("db", ""),
-            output_dir=step.data.dir or "",
-            lib_paths=[*workspace.pdk.libs],
-            sdc_path=step_tcl_path(workspace, step) or "",
-        )
+    executed = False
+    try:
+        try:
+            configured = ecc_module.update_sta_data_config(
+                db_config=workspace.config.get("db", ""),
+                output_dir=step.data.dir or "",
+                lib_paths=[*workspace.pdk.libs],
+                sdc_path=step_tcl_path(workspace, step) or "",
+            )
+        except Exception as exc:
+            workspace.logger.error("Failed to configure CTS timing data: %s", exc)
+            raise
+        if configured is False:
+            workspace.logger.error("Failed to configure CTS timing data")
+            return False
         from chipcompiler.replay.capture import anchor_native_capture
 
         cts_output = (step.data.steps or {}).get(StepEnum.CTS.value, "")
@@ -628,78 +653,48 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             config=workspace.config.get(StepEnum.CTS.value, ""),
             output=cts_output,
         )
-        cts_status = _cts_last_status(ecc_module)
-        init_diagnostics = cts_status.get("init_diagnostics") or ()
-        diagnostics = cts_status.get("diagnostics") or ()
-        for diagnostic in dict.fromkeys((*init_diagnostics, *diagnostics)):
-            workspace.logger.warning("%s", diagnostic)
-        if not run_ok:
-            message = cts_status.get("message")
-            workspace.logger.error(f"CTS failed: {message}" if message else "CTS failed")
+
+        executed = True
+    finally:
+        if not executed:
             sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
-            return False
+    outputs = collect_cts_outputs(
+        workspace,
+        step,
+        ecc_module,
+        sub_flow,
+        cts_output,
+        run_ok=run_ok,
+        save_geometry_snapshot=lambda: _save_geometry_snapshot(
+            workspace, step, ecc_module, clock_tree_graph=None
+        ),
+    )
+    if outputs is None:
+        return False
 
-        # Later native calls can replace the status from synthesis.
-        no_op = cts_status.get("code") == "no_op"
-        clock_tree_graph: dict | None = None
-        if clock_tree_stage_for_step(workspace, step.name) is not None:
-            getter = getattr(ecc_module, "clock_tree_graph", None)
-            if callable(getter):
-                try:
-                    captured = getter()
-                except Exception as exc:
-                    workspace.logger.warning(
-                        "CTS clock graph capture failed; geometry will keep topology only: %s",
-                        exc,
-                    )
-                else:
-                    if isinstance(captured, dict) and isinstance(captured.get("clocks"), list):
-                        clock_tree_graph = captured
-                    else:
-                        workspace.logger.warning(
-                            "Native CTS clock graph API returned invalid data; "
-                            "geometry will keep topology only"
-                        )
-            else:
-                workspace.logger.warning(
-                    "Native CTS clock graph API is unavailable; geometry will keep topology only"
-                )
-
-        report_ok = ecc_module.report_cts(output=cts_output)
-        if report_ok is False and not no_op:
-            message = _cts_last_status(ecc_module).get("message")
-            workspace.logger.error(
-                f"CTS report failed: {message}" if message else "CTS report failed"
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
-            return False
-
-        map_ok = ecc_module.feature_cts_map(json_path=step.feature.map or "")
-        if map_ok is False and not no_op:
-            workspace.logger.error("CTS feature map failed")
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
-            return False
-
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
-
-        timing_quality = ecc_module.feature_cts_timing()
-        reslut = save_data(
+    saved = False
+    try:
+        if not save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
-            clock_tree_graph=clock_tree_graph,
-        )
-        if not reslut:
+            clock_tree_graph=outputs.clock_tree_graph,
+        ):
             return False
-        if not save_cts_timing_feature_facts(step, timing_quality):
+        if outputs.timing_quality is not None and not save_cts_timing_feature_facts(
+            step, outputs.timing_quality
+        ):
             workspace.logger.error("Failed to persist CTS timing feature facts")
             return False
+        saved = True
+    finally:
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if saved else StateEnum.Imcomplete,
+        )
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
-    return reslut
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+    return True
 
 
 def run_routing(

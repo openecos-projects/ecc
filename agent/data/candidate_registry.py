@@ -38,9 +38,9 @@ def _cts_number(name: str, minimum: float = 0.0, maximum: float | None = None) -
     )
 
 
-def _cts_uint(name: str, minimum: int = 1) -> CandidateKnob:
+def _cts_uint(name: str, minimum: int = 1, maximum: int | None = None) -> CandidateKnob:
     return CandidateKnob(
-        f"cts.{name}", StepEnum.CTS.value, StepEnum.CTS.value, (name,), "uint", minimum
+        f"cts.{name}", StepEnum.CTS.value, StepEnum.CTS.value, (name,), "uint", minimum, maximum
     )
 
 
@@ -235,7 +235,7 @@ CANDIDATE_KNOBS = (
     _cts_number("max_cap"),
     _unsupported_cts_knob("wirelength_unit_um", "number", 0.0),
     _cts_number("wire_width"),
-    _cts_uint("max_fanout"),
+    _cts_uint("max_fanout", maximum=200),
     CandidateKnob(
         "cts.routing_layer",
         StepEnum.CTS.value,
