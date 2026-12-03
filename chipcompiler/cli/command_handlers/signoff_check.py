@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from chipcompiler.cli.core.exit_codes import EXIT_GATE_FAILED, EXIT_GATE_UNKNOWN
 from chipcompiler.cli.core.records import error_record
@@ -9,10 +10,11 @@ from chipcompiler.cli.inspection.discovery import (
     resolve_loaded_workspace,
     workspace_display,
 )
+from chipcompiler.cli.inspection.evidence_summary import flow_status, qor_score
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import CheckState, SkippableStepEnum, StateEnum, StepEnum
-from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.step import StepDirectories, recorded_step_directory
 from chipcompiler.utility import JsonObject
 
 _PROFILES = {
@@ -60,28 +62,57 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
             [error_record("unknown_signoff_profile", profile=command_input.profile)]
         )
     workspace, failure = resolve_loaded_workspace(command_input, ctx)
+    selected_flow: dict | None = None
     if failure is not None:
-        return failure
-    assert workspace is not None
-    root = Path(workspace.directory)
-    from chipcompiler.engine.signoff.export import inspect_signoff_package
+        if (
+            not ctx.manifest_error
+            and getattr(failure, "recoverable_flow_error", False)
+            and ctx.run_dir
+            and Path(ctx.run_dir).is_dir()
+        ):
+            root = Path(ctx.run_dir)
+            candidate_flow = _read_reconciled_flow(root)
+            if _flow_gate(root, flow_data=candidate_flow)["status"] == "fail":
+                selected_flow = candidate_flow
+                from chipcompiler.engine.signoff.assessment import build_signoff_assessment
 
-    review = inspect_signoff_package(workspace)
+                review = build_signoff_assessment(
+                    SimpleNamespace(directory=root, flow=SimpleNamespace(data=candidate_flow))
+                )
+            else:
+                return failure
+        else:
+            return failure
+    else:
+        assert workspace is not None
+        root = Path(workspace.directory)
+        raw_flow = getattr(getattr(workspace, "flow", None), "data", None)
+        if isinstance(raw_flow, dict):
+            selected_flow = raw_flow
+        from chipcompiler.engine.signoff.export import inspect_signoff_package
+
+        review = inspect_signoff_package(workspace)
+    harden_dir = _step_directories(root, flow_data=selected_flow).name(StepEnum.HARDEN.value)
+
     gates = {
-        "flow_complete": _flow_gate(root),
+        "flow_complete": _flow_gate(root, flow_data=selected_flow),
         "qor_available": _qor_gate(root),
         "checklist_ready": _checklist_gate(review),
-        "drc_clean": _metric_checker_gate(root, "drc"),
-        "lvs_clean": _metric_checker_gate(root, "lvs"),
-        "sta_setup_clean": _metric_checker_gate(root, "sta", "sta_setup_violation_count"),
-        "sta_hold_clean": _metric_checker_gate(root, "sta", "sta_hold_violation_count"),
-        "lec_proven": _lec_gate(root),
+        "drc_clean": _metric_checker_gate(root, "drc", flow_data=selected_flow),
+        "lvs_clean": _metric_checker_gate(root, "lvs", flow_data=selected_flow),
+        "sta_setup_clean": _metric_checker_gate(
+            root, "sta", "sta_setup_violation_count", flow_data=selected_flow
+        ),
+        "sta_hold_clean": _metric_checker_gate(
+            root, "sta", "sta_hold_violation_count", flow_data=selected_flow
+        ),
+        "lec_proven": _lec_gate(root, flow_data=selected_flow),
         "final_gds_available": _artifact_gate(
             root,
             "Harden GDS",
-            f"{StepDirectories.at(root).name(StepEnum.HARDEN.value)}/checklist.json",
+            f"{harden_dir}/checklist.json",
         ),
-        "final_netlist_available": _netlist_artifact_gate(root),
+        "final_netlist_available": _netlist_artifact_gate(root, flow_data=selected_flow),
     }
     status = _overall(gates, _REQUIRED_GATES[command_input.profile])
     records = [
@@ -126,19 +157,17 @@ def _contract_gate(gate: dict) -> dict:
     return result
 
 
-def _flow_gate(root: Path) -> dict:
-    data = _read(root / "home" / "flow.json")
+def _flow_gate(root: Path, *, flow_data: dict | None = None) -> dict:
+    data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
-    states = [step.get("state") for step in steps if isinstance(step, dict)]
-    if not states or any(state in {"Failed", "Unstart", "Ongoing"} for state in states):
+    status = flow_status(data)
+    if status in {"passed", "success"}:
+        return {"status": "pass", "reason": "flow_state", "source": "home/flow.json"}
+    if status in {"failed", "blocked", "ongoing", "running", "unstart", "not_started", "partial"}:
         return {"status": "fail", "reason": "flow_not_complete", "source": "home/flow.json"}
-    return {
-        "status": "pass" if all(state == "Success" for state in states) else "unknown",
-        "reason": "flow_state",
-        "source": "home/flow.json",
-    }
+    return {"status": "unknown", "reason": "flow_state", "source": "home/flow.json"}
 
 
 def _qor_gate(root: Path) -> dict:
@@ -162,8 +191,40 @@ def _checklist_gate(review: dict) -> dict:
     return {"status": "unknown", "reason": "checklist_attention", "source": "home/checklist.json"}
 
 
+def _read_reconciled_flow(root: Path) -> dict:
+    from chipcompiler.data.flow.document import load_flow_document
+    from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
+
+    try:
+        return dict(load_flow_document(root / "home" / "flow.json", validate_records=False))
+    except UnsupportedSchemaVersionError:
+        return {}
+
+
+def _step_directories(root: Path, *, flow_data: dict | None = None) -> StepDirectories:
+    if flow_data is None:
+        try:
+            return StepDirectories.at(root)
+        except ValueError:
+            flow_data = _read(root / "home" / "flow.json")
+    steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
+    usable = []
+    for step in steps if isinstance(steps, list) else ():
+        if not isinstance(step, dict):
+            continue
+        name = step.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        try:
+            recorded_step_directory(step)
+        except ValueError:
+            continue
+        usable.append(step)
+    return StepDirectories.from_records(root, usable)
+
+
 def _checker_gate(root: Path, checker: str) -> dict:
-    step_directory = StepDirectories.at(root).name(checker)
+    step_directory = _step_directories(root).name(checker)
     source_path = root / step_directory / "checklist.json"
     data = _read(source_path)
     if not data:
@@ -224,25 +285,55 @@ def _checker_gate(root: Path, checker: str) -> dict:
     }
 
 
-def _metric_checker_gate(root: Path, checker: str, metric_id: str | None = None) -> dict:
+def _metric_checker_gate(
+    root: Path, checker: str, metric_id: str | None = None, *, flow_data: dict | None = None
+) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
-    flow = _read(root / "home" / "flow.json")
+    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
     steps = flow.get("steps", []) if isinstance(flow, dict) else []
-    step = next(
-        (
-            item
-            for item in steps
-            if isinstance(item, dict) and str(item.get("name", "")).lower() == checker
-        ),
-        # A checker the ledger does not run (skipped, or outside a derived
-        # range) has no evidence, whatever a step directory still holds.
-        {
+    if not isinstance(steps, list):
+        steps = []
+    matching = [
+        item
+        for item in steps
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and item["name"].lower() == checker
+    ]
+    # A checker without a single unambiguous recorded step row (empty snapshot,
+    # skipped, duplicated, or outside a derived range) has no valid evidence,
+    # whatever a step directory still holds.
+    step = (
+        matching[0]
+        if len(matching) == 1
+        else {
             "name": checker,
             "tool": "ecc",
-            "state": StateEnum.Unstart.value if steps else StateEnum.Success.value,
-        },
+            "state": StateEnum.Unstart.value,
+        }
     )
-    evidence = checker_evidence(root, step, str(flow.get("design", "design")))
+    if not isinstance(step.get("state"), str) or not isinstance(step.get("tool"), str):
+        return {
+            "source": None,
+            "violation_count": None,
+            "failed_items": [],
+            "stale": False,
+            "provisional": True,
+            "status": "unknown",
+            "reason": f"{checker}_evidence_unavailable",
+        }
+    try:
+        evidence = checker_evidence(root, step, str(flow.get("design", "design")))
+    except (KeyError, ValueError):
+        return {
+            "source": None,
+            "violation_count": None,
+            "failed_items": [],
+            "stale": False,
+            "provisional": True,
+            "status": "unknown",
+            "reason": f"{checker}_evidence_unavailable",
+        }
     counts = evidence.get("counts", {})
     selected = counts.get(metric_id) if metric_id else evidence.get("violation_count")
     source = evidence.get("source")
@@ -269,7 +360,8 @@ def _sta_gate(root: Path, analysis: str) -> dict:
     result = _checker_gate(root, "sta")
     if result["status"] == "unknown":
         return result
-    data = _read(root / StepDirectories.at(root).name(StepEnum.STA.value) / "checklist.json")
+    step_dir = _step_directories(root).name(StepEnum.STA.value)
+    data = _read(root / step_dir / "checklist.json")
     items = data.get("checklist", []) if isinstance(data, dict) else []
     matching = [
         item
@@ -277,7 +369,7 @@ def _sta_gate(root: Path, analysis: str) -> dict:
         if isinstance(item, dict)
         and analysis in f"{item.get('id', '')} {item.get('title', '')}".lower()
     ]
-    source = f"{StepDirectories.at(root).name(StepEnum.STA.value)}/checklist.json"
+    source = f"{step_dir}/checklist.json"
     if not matching:
         return {
             "status": "unknown",
@@ -297,10 +389,41 @@ def _sta_gate(root: Path, analysis: str) -> dict:
     }
 
 
-def _lec_gate(root: Path) -> dict:
-    result_path = (
-        root / StepDirectories.at(root).name(SkippableStepEnum.POST_ROUTE_LEC.value) / "output"
+def _lec_gate(root: Path, *, flow_data: dict | None = None) -> dict:
+    from chipcompiler.cli.core.output import flow_step_status
+
+    lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
+    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    steps = flow.get("steps", []) if isinstance(flow, dict) else []
+    lec_steps = (
+        [
+            item
+            for item in steps
+            if isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            and item["name"].lower() == lec_name
+        ]
+        if isinstance(steps, list)
+        else []
     )
+    lec_step = lec_steps[0] if len(lec_steps) == 1 else None
+    lec_state = lec_step.get("state") if isinstance(lec_step, dict) else None
+    if not isinstance(lec_state, str) or flow_step_status(lec_state) != "success":
+        return {
+            "status": "unknown",
+            "reason": "lec_evidence_unavailable",
+            "source": None,
+        }
+    assert isinstance(lec_step, dict)
+    try:
+        lec_dir = recorded_step_directory(lec_step)
+    except ValueError:
+        return {
+            "status": "unknown",
+            "reason": "lec_evidence_unavailable",
+            "source": None,
+        }
+    result_path = root / lec_dir / "output"
     candidates = list(result_path.glob("*_result.json")) if result_path.is_dir() else []
     if len(candidates) != 1:
         return {
@@ -358,18 +481,17 @@ def _artifact_gate(root: Path, label: str, checklist: str) -> dict:
     }
 
 
-def _netlist_artifact_gate(root: Path) -> dict:
-    result_path = (
-        root / StepDirectories.at(root).name(SkippableStepEnum.POST_ROUTE_LEC.value) / "output"
+def _netlist_artifact_gate(root: Path, *, flow_data: dict | None = None) -> dict:
+    lec_dir = _step_directories(root, flow_data=flow_data).name(
+        SkippableStepEnum.POST_ROUTE_LEC.value
     )
+    result_path = root / lec_dir / "output"
     candidates = list(result_path.glob("*_result.json")) if result_path.is_dir() else []
     if len(candidates) != 1:
         return {
             "status": "unknown",
             "reason": "artifact_evidence_unavailable",
-            "source": (
-                f"{StepDirectories.at(root).name(SkippableStepEnum.POST_ROUTE_LEC.value)}/output"
-            ),
+            "source": f"{lec_dir}/output",
         }
     result = _read(candidates[0])
     relative = result.get("gate_verilog")

@@ -7,6 +7,28 @@ from contextlib import suppress
 from pathlib import Path
 
 
+def write_bytes_atomic(path: str | Path, data: bytes) -> None:
+    """Replace the file at `path` with `data` via a sibling temp file + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        mode = os.stat(path).st_mode & 0o7777
+    except OSError:
+        mode = 0o666 & ~_current_umask()
+    fd, tmp_path = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        os.unlink(tmp_path)
+        raise
+
+
 def write_text_atomic(path: str | Path, text: str) -> None:
     """Replace the file at `path` with `text` via a sibling temp file + os.replace.
 
@@ -18,24 +40,7 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     new file gets the umask-respecting default the plain write would have
     produced.
     """
-    directory = os.path.dirname(os.path.abspath(path))
-    try:
-        mode = os.stat(path).st_mode & 0o7777
-    except OSError:
-        mode = 0o666 & ~_current_umask()
-    fd, tmp_path = tempfile.mkstemp(
-        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
-    except BaseException:
-        os.unlink(tmp_path)
-        raise
+    write_bytes_atomic(path, text.encode("utf-8"))
 
 
 def _current_umask() -> int:

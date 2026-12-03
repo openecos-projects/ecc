@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from chipcompiler.cli.project.rtl_import import (
     RtlImportError,
     contained_target,
     ensure_targets_available,
+    prepare_rtl_config_locked,
     project_root,
     register_rtl_locked,
 )
@@ -43,7 +45,7 @@ from chipcompiler.project.manifest import (
     load_manifest,
 )
 from chipcompiler.project.manifest_write import manifest_lock
-from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
 
 HANDOFF_KIND = "ecc-fe-handoff"
 HANDOFF_SCHEMA_VERSION = 1
@@ -173,8 +175,11 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
             "fe_handoff_invalid", "handoff manifest lists no source files", str(handoff.path)
         )
 
-    with manifest_lock(root):
-        return _import_handoff_locked(root, handoff, force=force)
+    try:
+        with manifest_lock(root):
+            return _import_handoff_locked(root, handoff, force=force)
+    except OSError as exc:
+        raise RtlImportError("manifest_lock_failed", str(exc), str(root)) from exc
 
 
 def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list[dict]:
@@ -184,7 +189,6 @@ def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list
         raise RtlImportError("invalid_project_manifest", str(exc), str(root)) from exc
 
     rtl_root = root / "rtl"
-    rtl_root.mkdir(exist_ok=True)
     inputs = handoff.files + handoff.headers
     # An include directory above the inputs keeps its place: the layout starts there.
     holding = [
@@ -200,28 +204,18 @@ def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list
     filelist = contained_target(rtl_root / FILELIST_NAME, rtl_root, handoff.path)
     copied = [(path, target(path)) for path in inputs]
     timing, warnings = _timing_input(root, handoff.sdc)
-    ensure_targets_available([(handoff.path, filelist), *copied, *timing], force=force)
     include_dirs = [
         target(directory)
         for directory in handoff.incdirs
         if directory == base or base in directory.parents
     ]
-
-    for source, destination in [*copied, *timing]:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-    for directory in include_dirs:
-        directory.mkdir(parents=True, exist_ok=True)
+    ensure_targets_available(
+        [(handoff.path, filelist), *copied, *timing],
+        force=force,
+        directories=include_dirs,
+        project_root=root,
+    )
     sources = copied[: len(handoff.files)]
-    lines = [
-        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
-        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
-        *(f"+define+{define}" for define in handoff.defines),
-        *(f"-G {parameter}" for parameter in handoff.parameters),
-        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
-    ]
-    filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
     rtl_entries = [str(destination.relative_to(root)) for _, destination in sources]
     design: dict[str, object] = {"rtl": [str(filelist.relative_to(root))], "top": handoff.top}
     if handoff.clock_port:
@@ -238,22 +232,48 @@ def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list
         design,
         previous if isinstance(previous, dict) else {},
     )
+    prepare_rtl_config_locked(root, design, flow=setup.flow)
+
+    lines = [
+        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
+        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
+        *(f"+define+{define}" for define in handoff.defines),
+        *(f"-G {parameter}" for parameter in handoff.parameters),
+        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
+    ]
     template_path = root / SDC_INPUT_FILENAME
-    if setup.template is not None:
-        write_text_atomic(template_path, setup.template[1])
-    try:
-        register_rtl_locked(
-            root,
-            design,
-            rtl_entries,
-            origin_filelist=str(filelist.relative_to(root)),
-            flow=setup.flow,
-            handoff_timing=setup.managed,
-        )
-    except (OSError, RtlImportError):
+    template_original_bytes: bytes | None = None
+    with tempfile.TemporaryDirectory(prefix="ecc-fe-stage-") as stage_dir:
+        stage_root = Path(stage_dir)
+        staged_files: list[tuple[Path, Path]] = []
+        for index, (source, destination) in enumerate([*copied, *timing]):
+            staged = stage_root / f"stage_{index}"
+            shutil.copy2(source, staged)
+            staged_files.append((staged, destination))
+        staged_filelist = stage_root / "filelist"
+        staged_filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        staged_files.append((staged_filelist, filelist))
+
         if setup.template is not None:
-            write_text_atomic(template_path, setup.template[0])
-        raise
+            template_original_bytes = template_path.read_bytes()
+            write_text_atomic(str(template_path), setup.template[1])
+        try:
+            register_rtl_locked(
+                root,
+                design,
+                rtl_entries,
+                origin_filelist=str(filelist.relative_to(root)),
+                flow=setup.flow,
+                handoff_timing=setup.managed,
+                staged_files=staged_files,
+                extra_dirs=include_dirs,
+                preserve_mode_targets=(filelist,),
+                force=force,
+            )
+        except BaseException:
+            if template_original_bytes is not None:
+                write_bytes_atomic(template_path, template_original_bytes)
+            raise
 
     cfg = _project_config(load_manifest(str(root)))
     result = {

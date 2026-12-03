@@ -77,7 +77,12 @@ def build_project_config_items(
         ),
         ("pdk.name", cfg.pdk_name, cfg.pdk_name, source_of("pdk.name")),
     ]
-    if flow_config is not None and "flow.preset" not in explicit:
+    if (
+        flow_config is not None
+        and "flow.preset" not in explicit
+        and "start_step" in flow_config
+        and "end_step" in flow_config
+    ):
         # The selected manifest entry's range is the flow target.
         entries.append(
             ("flow.start", flow_config["start_step"], flow_config["start_step"], "project.json")
@@ -94,13 +99,15 @@ def build_project_config_items(
     source = "project.json"
     winner = getattr(cfg, "_skip_steps_source", None)
     if resolved is not None and isinstance(flow_config, dict) and "skip_steps" in flow_config:
-        declared = list(flow_config["skip_steps"])
+        raw_skip = flow_config["skip_steps"]
+        declared = list(raw_skip) if isinstance(raw_skip, list) else raw_skip
         # The winner was resolved by effective-config: an explicit ecc.toml
         # key beats the manifest entry, like every other key; fall back to
         # layer presence for older call paths that did not record it.
         source = winner or ("ecc.toml" if "flow.skip_steps" in explicit else "project.json")
     elif "flow.skip_steps" in explicit:
-        declared = list(cfg.flow_skip_steps or [])
+        raw_skip = cfg.flow_skip_steps
+        declared = list(raw_skip) if isinstance(raw_skip, list) else raw_skip
     if declared is None:
         from chipcompiler.data import DEFAULT_SKIP_STEPS
 
@@ -114,21 +121,25 @@ def build_project_config_items(
 
     insert_source = "ecc.toml" if "flow.insert_steps" in explicit else "default"
     declared_insert = cfg.flow_insert_steps if insert_source == "ecc.toml" else None
-    if resolved is not None and isinstance(flow_config, dict) and "insert_steps" in flow_config:
-        if insert_source == "default":
-            insert_source = "project.json"
-            declared_insert = list(flow_config["insert_steps"])
-        effective_insert = resolve_insert_steps(flow_config)
-    else:
-        effective_insert = resolve_insert_steps(
-            None if declared_insert is None else {"insert_steps": declared_insert}
-        )
+    try:
+        if resolved is not None and isinstance(flow_config, dict) and "insert_steps" in flow_config:
+            effective_insert = resolve_insert_steps(flow_config)
+            if insert_source == "default":
+                insert_source = "project.json"
+                declared_insert = list(flow_config["insert_steps"])
+        else:
+            effective_insert = resolve_insert_steps(
+                None if declared_insert is None else {"insert_steps": declared_insert}
+            )
+        effective_parallel = resolve_max_parallel_steps(cfg)
+    except ValueError as exc:
+        return [{"kind": "error", "status": "invalid_config", "reason": str(exc)}], 1
     entries.append(("flow.insert_steps", declared_insert, list(effective_insert), insert_source))
     entries.append(
         (
             "flow.max_parallel_steps",
             cfg.flow_max_parallel_steps,
-            resolve_max_parallel_steps(cfg),
+            effective_parallel,
             "ecc.toml" if "flow.max_parallel_steps" in explicit else "default",
         )
     )

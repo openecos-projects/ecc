@@ -68,34 +68,26 @@ def export(command_input, ctx: CommandContext) -> CommandResult:
     except (OSError, tarfile.TarError, UnicodeDecodeError, ValueError) as exc:
         return CommandResult.err([error_record("invalid_additional_files", reason=str(exc))])
 
-    if ctx.manifest_error:
-        # Report the selection error before taking the lock: workspace_lock
-        # would create <name>.lock for a workspace the project does not declare.
+    if ctx.manifest_error or not Path(ctx.run_dir).is_dir():
+        # Report selection or missing-directory errors before taking the lock:
+        # workspace_lock would otherwise create a stray <name>.lock file.
         _workspace, failure = resolve_loaded_workspace(command_input, ctx)
         if failure is not None:
             return failure
     try:
+        from chipcompiler.cli.project.revision import expected_revision_error
         from chipcompiler.engine.signoff.export import export_signoff_package_archive
-        from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
         from chipcompiler.utility.workspace_lock import workspace_lock
 
         with workspace_lock(Path(ctx.run_dir), blocking=not command_input.no_wait):
             workspace, failure = resolve_loaded_workspace(command_input, ctx)
             if failure is not None:
                 return failure
-            if command_input.expected_revision is not None:
-                current = read_engineering_snapshot_from_directory(ctx.run_dir)
-                if current["workspaceRevision"] != command_input.expected_revision:
-                    return CommandResult.err(
-                        [
-                            error_record(
-                                "revision_conflict",
-                                expected_revision=command_input.expected_revision,
-                                actual_revision=current["workspaceRevision"],
-                            )
-                        ],
-                        exit_code=21,
-                    )
+            revision_error = expected_revision_error(
+                ctx.run_dir, command_input.expected_revision, workspace_id=ctx.run_id
+            )
+            if revision_error is not None:
+                return revision_error
             output_path = export_signoff_package_archive(
                 workspace,
                 command_input.output_path,

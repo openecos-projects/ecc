@@ -453,9 +453,12 @@ ecc workspace refresh baseline
 `project.json.base_design`; existing workspace snapshots are unchanged. Legacy
 and virgin projects write only `ecc.toml`. The field registry covers the
 `[design]` inputs (`name`, `top`, `rtl`, `netlist`, `golden_netlist`, `def`,
-`sdc`, `spef`, `clock_port`, `frequency_mhz`), `[pdk] name/root`, and
-`[flow] preset`. `ecc param` continues to own all `[params.*]` and
-`[pdk.overrides]` fields.
+`sdc`, `spef`, `clock_port`, `frequency_mhz`), `[pdk] name/root`,
+`[pdk.overrides]` (`tech`, `lefs`, `libs`, `gds`, `mapping_file`, `sdc`,
+`spef`), and `[flow]` (`preset`, `no_clock`, `lec_engine`, `skip_steps`,
+`insert_steps`, `max_parallel_steps`). `[pdk.overrides]` edits share the same
+`validate_pdk_target` validation as `ecc param` (`pdk.*`), while `ecc param`
+continues to own all `[params.*]` fields.
 `ecc workspace refresh NAME` accepts only a workspace declared in
 `project.json`, recreates it with the existing overwrite safeguards, records
 status `not_started`, and never executes the flow. If any generated

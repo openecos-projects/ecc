@@ -98,3 +98,59 @@ def test_sweep_commands_reject_traversal_names(tmp_path, command):
     assert result.exit_code == 2
     assert "invalid sweep name" in result.output
     assert not (project / "escape").exists()
+
+
+def test_reproducible_verify_json_emits_structured_error_on_missing_package(tmp_path):
+    missing = tmp_path / "missing.tar.gz"
+    result = CliRunner().invoke(
+        app, ["reproducible", "verify", "--package", str(missing), "--json"]
+    )
+
+    assert result.exit_code == 2
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "error"
+    assert payload["error"] == "invalid_package"
+
+
+def _write_manifest_package(path, manifest: dict) -> None:
+    import io
+    import tarfile
+
+    data = json.dumps(manifest).encode("utf-8")
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo(name="./manifest.json")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+
+
+def test_reproducible_inspect_and_verify_json_handle_malformed_manifests(tmp_path):
+    null_files_pkg = tmp_path / "null_files.tar.gz"
+    _write_manifest_package(null_files_pkg, {"kind": "ecc-reproducible-export", "files": None})
+
+    inspect_res = CliRunner().invoke(
+        app, ["reproducible", "inspect", "--package", str(null_files_pkg), "--files", "--json"]
+    )
+    assert inspect_res.exit_code == 2
+    inspect_payload = json.loads(inspect_res.stdout)
+    assert inspect_payload["status"] == "error"
+    assert inspect_payload["error"] == "invalid_package"
+
+    missing_sha_pkg = tmp_path / "missing_sha.tar.gz"
+    _write_manifest_package(
+        missing_sha_pkg,
+        {
+            "kind": "ecc-reproducible-export",
+            "schema_version": 1,
+            "files": [{"path": "ecc.toml", "size": 10}],
+            "file_fingerprint": "deadbeef",
+            "inputs": {},
+        },
+    )
+
+    verify_res = CliRunner().invoke(
+        app, ["reproducible", "verify", "--package", str(missing_sha_pkg), "--json"]
+    )
+    assert verify_res.exit_code == 6
+    verify_payload = json.loads(verify_res.stdout)
+    assert verify_payload["status"] == "fail"
+    assert "manifest: invalid file entry" in verify_payload["errors"]

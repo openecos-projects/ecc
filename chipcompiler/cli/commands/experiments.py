@@ -34,6 +34,17 @@ explore_app = create_app(help="Rank and select sweep candidates")
 diagnose_app = create_app(help="Diagnose workspace flow, checklist, QoR, and recovery actions")
 
 
+def _echo_error(message: str, *, json_output: bool = False, code: str = "error") -> None:
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {"status": "error", "error": code, "reason": message}, indent=2, sort_keys=True
+            )
+        )
+    else:
+        typer.echo(message, err=True)
+
+
 @diagnose_app.command("run")
 def diagnose_run(
     *,
@@ -112,17 +123,21 @@ def reproducible_inspect(
     try:
         with read_package(Path(package)) as (_archive, manifest):
             if files:
+                raw_files = manifest.get("files", [])
+                if not isinstance(raw_files, list):
+                    raise ValueError("manifest: files must be a list")
                 payload = [
-                    entry.get("path")
-                    for entry in manifest.get("files", [])
+                    entry["path"]
+                    for entry in raw_files
                     if isinstance(entry, dict)
-                    and package_file_matches(entry.get("path", ""), file_type)
+                    and isinstance(entry.get("path"), str)
+                    and package_file_matches(entry["path"], file_type)
                 ]
             else:
                 payload = manifest
             typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     except (OSError, ValueError, tarfile.TarError) as exc:
-        typer.echo(str(exc), err=True)
+        _echo_error(str(exc), json_output=json_output, code="invalid_package")
         raise typer.Exit(2) from exc
 
 
@@ -135,7 +150,7 @@ def reproducible_verify(
     try:
         result = verify_package(Path(package))
     except (OSError, ValueError, tarfile.TarError) as exc:
-        typer.echo(str(exc), err=True)
+        _echo_error(str(exc), json_output=json_output, code="invalid_package")
         raise typer.Exit(2) from exc
     typer.echo(json.dumps(result, sort_keys=True))
     if result["status"] != "pass":
@@ -151,7 +166,7 @@ def reproducible_report(
     try:
         result = package_report(Path(package))
     except (OSError, ValueError, tarfile.TarError) as exc:
-        typer.echo(str(exc), err=True)
+        _echo_error(str(exc), json_output=json_output, code="invalid_package")
         raise typer.Exit(2) from exc
     if json_output:
         typer.echo(json.dumps(result, indent=2, sort_keys=True))
