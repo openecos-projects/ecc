@@ -37,6 +37,10 @@ yosys -import
 
 source [file join $script_dir replay.tcl]
 
+if {[info exists no_clock] && $no_clock eq "true"} {
+  log "\[INFO\]: NO_CLOCK = true (using nominal ABC delay target: $clk_freq_mhz MHz)"
+}
+
 #===========================================================
 # Strategy selection
 #===========================================================
