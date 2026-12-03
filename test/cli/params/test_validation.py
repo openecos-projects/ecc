@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 
 
@@ -232,3 +234,29 @@ class TestMalformedTomlRejected:
         self._write_malformed_toml(project_dir)
         rc = cli_main.run(["param", "diff", "--project", project_dir, "--plain"])
         assert rc == 1
+
+
+class TestListElementRangeValidation:
+    """List-typed numeric parameters with range bounds reject invalid elements."""
+
+    @pytest.mark.parametrize("raw", ["[0, 5]", "[-1, 4]", "[4, 0]"])
+    def test_cts_routing_layer_rejects_non_positive_indices(
+        self, capsys, create_cli_project, plain_records, raw
+    ):
+        project_dir = create_cli_project()
+        rc = cli_main.run(
+            ["param", "set", "cts.routing_layer", raw, "--project", project_dir, "--plain"]
+        )
+        assert rc == 1
+        assert plain_records(capsys.readouterr().out)[0]["error"] == "invalid_value"
+
+    @pytest.mark.parametrize("raw", ["[]", "[1]", "[4, 5]"])
+    def test_cts_routing_layer_accepts_empty_and_positive_indices(
+        self, capsys, create_cli_project, raw
+    ):
+        project_dir = create_cli_project()
+        rc = cli_main.run(
+            ["param", "set", "cts.routing_layer", raw, "--project", project_dir, "--plain"]
+        )
+        capsys.readouterr()
+        assert rc == 0

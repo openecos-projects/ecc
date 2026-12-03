@@ -6,13 +6,14 @@ import tomllib
 from pathlib import Path
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
-from chipcompiler.cli.core.records import error_record, warning_record
+from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.project.config_fields import (
     lookup_project_field,
     parse_project_field_values,
     update_design_rtl_list,
 )
+from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
@@ -28,9 +29,10 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
             [error_record("invalid_project_value", key=args.key, reason=str(exc))]
         )
     config_path = _require_config_path(ctx)
+    committed_cfg = None
     if ctx.project_state == "manifest":
         raw = json.dumps(value) if field.list_value else str(value)
-        error = apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
+        committed_cfg, error = _apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
     else:
         if field.table == "pdk.overrides":
             pdk_error = _validate_pdk_override(config_path, field, value)
@@ -41,15 +43,21 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
     if error is not None:
         raise CommandError.from_result(error)
     return CommandResult.ok(
-        [*_shadowed_clock_warnings(config_path, (field.key,)), _record(field.key, value, "set")]
+        [
+            *shadowed_clock_warnings(config_path, (field.key,), cfg=committed_cfg),
+            _record(field.key, value, "set"),
+        ]
     )
 
 
 def project_apply(args, ctx: CommandContext) -> CommandResult:
-    from chipcompiler.cli.project.project_application import ProjectApplicationError, apply_project
+    from chipcompiler.cli.project.project_application import (
+        ProjectApplicationError,
+        apply_project_with_config,
+    )
 
     try:
-        changed = apply_project(
+        changed, committed_cfg = apply_project_with_config(
             ctx.project_dir,
             sets=args.sets,
             unsets=args.unsets,
@@ -65,37 +73,10 @@ def project_apply(args, ctx: CommandContext) -> CommandResult:
     config_path = os.path.join(ctx.project_dir, CONFIG_FILENAME)
     return CommandResult.ok(
         [
-            *_shadowed_clock_warnings(config_path, set_keys),
+            *shadowed_clock_warnings(config_path, set_keys, cfg=committed_cfg),
             {"project": "apply", "status": "applied", "changed": changed},
         ]
     )
-
-
-_CLOCK_KEYS = ("design.clock_port", "design.frequency_mhz")
-
-
-def _shadowed_clock_warnings(config_path: str, keys: tuple[str, ...]) -> list[dict]:
-    """Warn when the external primary-clock declaration overrides a design key."""
-    shadowed = [key for key in _CLOCK_KEYS if key in keys]
-    if not shadowed:
-        return []
-    from chipcompiler.cli.project.config import load_project_config
-
-    try:
-        cfg = load_project_config(config_path)
-    except (OSError, ValueError):
-        return []
-    if not cfg.design_sdc or cfg._timing_input_error is not None:
-        return []
-    return [
-        warning_record(
-            "timing_inputs_override_design",
-            keys=shadowed,
-            reason="design.sdc supplies the primary clock target "
-            "and frequency, and [design] clock_port/frequency_mhz are not used",
-            timing_input=cfg.design_sdc,
-        )
-    ]
 
 
 def project_baseline(args, ctx: CommandContext) -> CommandResult:

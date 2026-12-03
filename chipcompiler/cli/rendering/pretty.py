@@ -450,22 +450,64 @@ def render_param_show_text(records, file=None):
             print(f"    {label:14s} {val}", file=target)
 
 
+def _param_scope_label(record: dict) -> str:
+    if record.get("source") == "workspace" or record.get("scope") == "workspace":
+        workspace = record.get("workspace_id") or record.get("workspace") or ""
+        return f"workspace {workspace}" if workspace else "workspace"
+    return str(record.get("source") or "ecc.toml")
+
+
 def render_param_set_text(records, file=None):
     target = file or sys.stdout
-    r = records[0]
+    warnings = [r for r in records if r.get("kind") == "warning"]
+    actions = [r for r in records if r.get("kind") != "warning"]
+    for warning in warnings:
+        code = warning.get("warning", "warning")
+        reason = warning.get("reason", "")
+        print(f"  warning ({code}): {reason}" if reason else f"  warning: {code}", file=target)
+    if len(actions) != 1:
+        if actions:
+            from chipcompiler.cli.rendering.render import render_text
+
+            render_text(tuple(actions), file=target)
+        return
+    r = actions[0]
     status = r.get("status", "")
+    location = _param_scope_label(r)
     if status == "set":
-        # A workspace-scope value goes to that workspace's home/params.toml.
-        where = f"workspace {r['workspace']}" if r.get("source") == "workspace" else "ecc.toml"
-        print(f"  set {r['param']} = {r['value']} ({where})", file=target)
+        print(f"  set {r['param']} = {r['value']} ({location})", file=target)
     elif status == "no_override":
-        print(f"  {r['param']}: no override to remove", file=target)
+        suffix = f" ({location})" if r.get("workspace") else ""
+        print(f"  {r['param']}: no override to remove{suffix}", file=target)
     elif status == "unset":
-        print(f"  unset {r['param']} (now default: {r['value']})", file=target)
+        if r.get("source") == "workspace":
+            print(f"  unset {r['param']} (restored {r['value']} in {location})", file=target)
+        else:
+            print(f"  unset {r['param']} (now default: {r['value']})", file=target)
+    elif status == "applied":
+        if r.get("scope") == "workspace":
+            rev = r.get("workspace_revision")
+            rev_suffix = f" (revision {rev})" if rev is not None else ""
+            print(f"  applied parameters to {location}{rev_suffix}", file=target)
+        else:
+            changed = r.get("changed", "")
+            detail = f": {changed}" if changed else ""
+            print(f"  applied parameters ({location}){detail}", file=target)
     else:
         from chipcompiler.cli.rendering.render import render_text
 
-        render_text(records, file=target)
+        render_text((r,), file=target)
+        return
+    if r.get("from_step"):
+        print(f"    from step: {r['from_step']}", file=target)
+    if "invalidated_steps" in r:
+        steps = r["invalidated_steps"]
+        inv = ", ".join(steps) if isinstance(steps, (list, tuple)) and steps else "none"
+        print(f"    invalidated steps: {inv}", file=target)
+    if r.get("registered_workspaces"):
+        print(f"    registered workspaces: {r['registered_workspaces']}", file=target)
+    if r.get("workspace_hint"):
+        print(f"    note: {r['workspace_hint']}", file=target)
 
 
 def render_param_diff_text(records, file=None):
