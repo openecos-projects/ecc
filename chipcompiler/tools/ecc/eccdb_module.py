@@ -4,7 +4,7 @@ import gzip
 import os
 import shutil
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from pathlib import Path
@@ -12,7 +12,13 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 from chipcompiler.utility import json_read_strict, json_write
-from chipcompiler.utility.path import PathArg
+from chipcompiler.utility.path import (
+    FileIdentity,
+    PathArg,
+    file_identity,
+    has_gzip_magic,
+    is_gzip_path,
+)
 from chipcompiler.utility.threads import env_thread_budget, resolve_thread_count, thread_budget
 
 from .module import _normalize_sta_output_modes
@@ -23,22 +29,37 @@ def database_type():
     return import_module("ecc_tools_bin.ecc_py").eccdb.Database
 
 
+def eccdb_capability(name: str) -> bool:
+    return bool(getattr(import_module("ecc_tools_bin.ecc_py").eccdb, name, False))
+
+
 @contextmanager
-def _threaded_config(config: PathArg, key: str, *, section: str = ""):
-    """Keep file-only native configuration overrides local to one tool call."""
+def _threaded_tool_call(
+    config: PathArg,
+    legacy_key: str,
+    *,
+    section: str = "",
+    base_options: dict[str, bool | int] | None = None,
+) -> Iterator[tuple[PathArg, dict[str, bool | int]]]:
+    """Apply the worker thread budget through native options or a temporary config."""
+    options = dict(base_options or {})
     threads = env_thread_budget()
     if threads is None:
-        yield config
+        yield config, options
+        return
+    if eccdb_capability("NATIVE_THREAD_OVERRIDES"):
+        options["thread_number"] = threads
+        yield config, options
         return
     source = Path(config)
     payload = json_read_strict(source)
-    (payload[section] if section else payload)[key] = threads
+    (payload[section] if section else payload)[legacy_key] = threads
     with NamedTemporaryFile(
         dir=source.parent, prefix=f".{source.stem}-", suffix=".json"
     ) as scratch:
         if not json_write(scratch.name, payload):
             raise OSError(f"Cannot apply ECC_THREADS to {source}")
-        yield scratch.name
+        yield scratch.name, options
 
 
 class EccDbModule:
@@ -47,15 +68,31 @@ class EccDbModule:
     def __init__(self, database=None):
         self.eccdb_database: Any = database
         self.loaded_binary_path: Path | None = None
-        self._loaded_file_identity: tuple[int, int, int, int] | None = None
+        self._loaded_file_identity: FileIdentity | None = None
         self._loaded_revision: int | None = None
         self.lefs = []
         self.exclude_cell_names = set()
         self.cts_timing = {}
+        self.output_dir: PathArg = ""
+        self.feature_dir: PathArg = ""
+        self.cts_inputs: dict[str, list[str] | str] = {}
+        self.fp_config: PathArg = ""
+        self.drc_options: dict[str, str | int] = {}
+        self.lvs_reference: dict[str, str] = {}
+        self.lvs_options: dict[str, str | int] = {}
+        self.mj_dir: str = ""
+        self.rcx_config: PathArg = ""
+        self.pw_options: dict[str, list[str] | str | int] = {}
+        self.emir_options: dict[str, str | int | bool | dict[str, str]] = {}
 
     def close(self):
         self.eccdb_database = None
+        self._clear_loaded_bundle()
+
+    def _clear_loaded_bundle(self) -> None:
         self.loaded_binary_path = None
+        self._loaded_file_identity = None
+        self._loaded_revision = None
 
     def init_config(self, db_config, output_dir, feature_dir):
         self.update_step_paths(output_dir, feature_dir)
@@ -74,13 +111,26 @@ class EccDbModule:
         self.lefs.extend(lef_paths)
 
     def read_def(self, path):
-        self.eccdb_database = database_type().open_lef_def(self.lefs, path)
-        self.loaded_binary_path = None
+        path = Path(path)
+        with ExitStack() as stack:
+            if (
+                is_gzip_path(path)
+                and path.suffix != ".gz"
+                and not eccdb_capability("NATIVE_DEF_GZIP")
+                and has_gzip_magic(path)
+            ):
+                scratch = Path(stack.enter_context(TemporaryDirectory()))
+                plain = scratch / path.stem
+                with gzip.open(path, "rb") as source, plain.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                path = plain
+            self.eccdb_database = database_type().open_lef_def(self.lefs, path)
+        self._clear_loaded_bundle()
         return True
 
     def read_verilog(self, verilog, top_module):
         self.eccdb_database = database_type().open_lef_verilog(self.lefs, verilog, top_module)
-        self.loaded_binary_path = None
+        self._clear_loaded_bundle()
         return True
 
     def is_db_data_exists(self, path):
@@ -88,9 +138,9 @@ class EccDbModule:
 
     def load_data(self, path):
         bundle = Path(path).resolve()
-        st = bundle.stat()
+        identity = file_identity(bundle)
         self.eccdb_database = database_type().open_binary(bundle)
-        self._loaded_file_identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        self._loaded_file_identity = identity
         self._loaded_revision = getattr(self.eccdb_database, "revision", None)
         self.loaded_binary_path = bundle
         return True
@@ -102,16 +152,19 @@ class EccDbModule:
             bundle = path.resolve()
             if bundle != self.loaded_binary_path:
                 return False
-            st = bundle.stat()
+            identity = file_identity(bundle)
         except OSError:
             return False
-        return (
-            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == self._loaded_file_identity
-            and getattr(self.eccdb_database, "revision", None) == self._loaded_revision
-        )
+        revision = getattr(self.eccdb_database, "revision", None)
+        return identity == self._loaded_file_identity and revision == self._loaded_revision
 
     def save_data(self, path, *, codec="zlib"):
-        self.eccdb_database.write_binary(path, codec=codec)
+        if eccdb_capability("NATIVE_THREAD_OVERRIDES"):
+            self.eccdb_database.write_binary(
+                path, codec=codec, compression_threads=thread_budget(default=8)
+            )
+        else:
+            self.eccdb_database.write_binary(path, codec=codec)
         return True
 
     def replay_geometry(self) -> str:
@@ -120,16 +173,19 @@ class EccDbModule:
     def def_save(self, def_path):
         path = Path(def_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix == ".gz":
-            with TemporaryDirectory(dir=path.parent) as scratch:
-                plain = Path(scratch) / path.stem
-                compressed = Path(scratch) / path.name
-                self.eccdb_database.write_def(plain)
-                with plain.open("rb") as source, gzip.open(compressed, "wb") as target:
-                    shutil.copyfileobj(source, target)
-                compressed.replace(path)
-        else:
+        if not is_gzip_path(path):
             self.eccdb_database.write_def(path)
+            return True
+        with TemporaryDirectory(dir=path.parent) as scratch:
+            staged = Path(scratch) / path.name
+            if eccdb_capability("NATIVE_DEF_GZIP"):
+                self.eccdb_database.write_def(staged)
+            else:
+                plain = Path(scratch) / path.stem
+                self.eccdb_database.write_def(plain)
+                with plain.open("rb") as source, gzip.open(staged, "wb") as target:
+                    shutil.copyfileobj(source, target)
+            staged.replace(path)
         return True
 
     def set_exclude_cell_names(self, cell_names):
@@ -146,13 +202,23 @@ class EccDbModule:
         layer_map_path: PathArg,
         *,
         lib_gds_paths: Sequence[PathArg] = (),
-    ) -> bool:
+    ) -> list[str]:
+        """Write GDS and return any abstract masters reported by the native exporter."""
         if not layer_map_path:
             raise ValueError(
                 "PDK layer mapping file is required for GDS export; set pdk.mapping_file"
             )
+        if (
+            lib_gds_paths
+            and eccdb_capability("GDS_TRANSITIVE_LIBRARY_MERGE")
+            and eccdb_capability("GDS_EXPORT_REPORT")
+        ):
+            report = self.eccdb_database.write_gds(
+                output_path, layer_map_path, lib_gds_paths, return_report=True
+            )
+            return list(report["abstract_masters"])
         self.eccdb_database.write_gds(output_path, layer_map_path, lib_gds_paths)
-        return True
+        return []
 
     def write_abstract_lef(self, output_lef_path):
         self.eccdb_database.write_abstract_lef(output_lef_path)
@@ -197,13 +263,22 @@ class EccDbModule:
         self.fp_config = config
 
     def run_simple_fp(self):
-        with _threaded_config(self.fp_config, "thread_number", section="ifp") as config:
-            self.eccdb_database.run_fp(config, {"simple": True})
-        return True
+        return self._run_fp(simple=True)
 
     def run_fp(self):
-        with _threaded_config(self.fp_config, "thread_number", section="ifp") as config:
-            self.eccdb_database.run_fp(config)
+        return self._run_fp(simple=False)
+
+    def _run_fp(self, *, simple: bool) -> bool:
+        with _threaded_tool_call(
+            self.fp_config,
+            "thread_number",
+            section="ifp",
+            base_options={"simple": True} if simple else {},
+        ) as (config, options):
+            if options:
+                self.eccdb_database.run_fp(config, options)
+            else:
+                self.eccdb_database.run_fp(config)
         return True
 
     def destroy_fp(self):
@@ -324,8 +399,11 @@ class EccDbModule:
         return True
 
     def run_rcx(self):
-        with _threaded_config(self.rcx_config, "thread_num") as config:
-            self.eccdb_database.run_rcx(config)
+        with _threaded_tool_call(self.rcx_config, "thread_num") as (config, options):
+            if options:
+                self.eccdb_database.run_rcx(config, options)
+            else:
+                self.eccdb_database.run_rcx(config)
         return True
 
     def destroy_rcx(self):
@@ -439,6 +517,28 @@ class EccDbModule:
     def clear_clock_tree(self):
         if self.eccdb_database is not None:
             self.eccdb_database.packs.clear_clock_tree()
+
+    def detach_drc_pack(self, *, known_present: bool = False) -> None:
+        """Remove any inherited DRC pack without creating an empty one on legacy runtimes."""
+        if self.eccdb_database is None:
+            return
+        packs = self.eccdb_database.packs
+        try:
+            packs.clear_drc_violations(detach=True)
+        except TypeError:
+            # Legacy clear creates an empty pack when none is present.
+            if known_present or packs.drc_violations():
+                packs.clear_drc_violations()
+
+    def record_clean_drc_pack(self) -> None:
+        """Record a clean zero-violation DRC run on supported runtimes."""
+        if self.eccdb_database is None:
+            return
+        packs = self.eccdb_database.packs
+        try:
+            packs.clear_drc_violations(detach=False)
+        except TypeError:
+            packs.clear_drc_violations()
 
     def run_timing(
         self,
