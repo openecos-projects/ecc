@@ -23,8 +23,7 @@ from chipcompiler.data import (
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 
-GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
-QOR_SUMMARY_FILENAME = "qor_summary.json"
+SUBFLOW_FILE_NAME = "subflow.json"
 
 
 def build_step(
@@ -145,7 +144,7 @@ def build_step(
             sta_timing_issues=analysis_dir / "sta_timing_issues.json",
             statis_csv=analysis_dir / f"{step_name}_statis.csv",
         ),
-        subflow=SubflowState(path=directory / "subflow.json", steps=[]),
+        subflow=SubflowState(path=directory / SUBFLOW_FILE_NAME, steps=[]),
         checklist=ChecklistState(path=directory / "checklist.json", checklist=[]),
     )
 

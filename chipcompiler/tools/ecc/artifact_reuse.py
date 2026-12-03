@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from chipcompiler.data import EccStep, StepEnum, WorkspaceStep
 from chipcompiler.data.handshake.files import (
@@ -13,7 +14,9 @@ from chipcompiler.data.handshake.files import (
     load_response,
 )
 from chipcompiler.data.handshake.messages import DesignFiles, ResponseStatus, StepResponse
+from chipcompiler.utility.path import file_identity, has_gzip_magic, is_gzip_path
 
+from .builder import SUBFLOW_FILE_NAME
 from .eccdb_module import EccModule
 
 
@@ -22,8 +25,9 @@ def existing_input_path(path: Path | None) -> str | None:
         return None
 
     path_text = os.fspath(path)
-    gzip_path = path_text if path_text.endswith(".gz") else f"{path_text}.gz"
-    plain_path = path_text[:-3] if path_text.endswith(".gz") else path_text
+    compressed = is_gzip_path(path)
+    gzip_path = path_text if compressed else f"{path_text}.gz"
+    plain_path = path_text[:-3] if compressed else path_text
 
     if Path(gzip_path).is_file():
         return gzip_path
@@ -89,6 +93,8 @@ def _sibling_export(
     destination: Path | None,
     started_ns: int,
     published_ns: int,
+    *,
+    case_insensitive_gzip: bool = False,
 ) -> Path | None:
     if destination is None or recorded is None:
         return None
@@ -102,7 +108,14 @@ def _sibling_export(
         or not started_ns <= path.stat().st_mtime_ns <= published_ns
     ):
         return None
-    if (path.suffix == ".gz") != (destination.suffix == ".gz"):
+    # Legacy DEF writers could leave a mixed-case gzip path uncompressed.
+    source_gzip = path.suffix == ".gz" or (
+        case_insensitive_gzip and is_gzip_path(path) and has_gzip_magic(path)
+    )
+    destination_gzip = (
+        is_gzip_path(destination) if case_insensitive_gzip else destination.suffix == ".gz"
+    )
+    if source_gzip != destination_gzip:
         return None
     return path
 
@@ -121,7 +134,7 @@ def reusable_design_exports(step: EccStep) -> DesignFiles:
         output_dir = bundle.parent
         producer = output_dir.parent
         started_ns = _producer_started_ns(producer)
-        markers = [producer / "subflow.json", *producer.glob("feature/*.db.json")]
+        markers = [producer / SUBFLOW_FILE_NAME, *producer.glob("feature/*.db.json")]
         published_ns = min(
             published_ns,
             max((path.stat().st_mtime_ns for path in markers if path.is_file()), default=0),
@@ -138,6 +151,7 @@ def reusable_design_exports(step: EccStep) -> DesignFiles:
                 step.output.def_,
                 started_ns,
                 published_ns,
+                case_insensitive_gzip=True,
             )
         verilog = None
         if step.name != StepEnum.LVS and requested.verilog == step.input.verilog:
@@ -196,15 +210,53 @@ def copy_design_file(source: Path, destination: Path) -> None:
         staged.replace(destination)
 
 
+def _copy_verified_design_file(
+    source: Path,
+    destination: Path,
+    step: EccStep,
+    module: EccModule,
+    field: Literal["def_", "verilog"],
+) -> bool:
+    try:
+        identity = file_identity(source)
+        if (
+            not can_reuse_input_bundle(step, module)
+            or getattr(reusable_design_exports(step), field) != source
+        ):
+            return False
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent) as scratch:
+            staged = Path(scratch) / destination.name
+            shutil.copyfile(source, staged)
+            if (
+                not can_reuse_input_bundle(step, module)
+                or file_identity(source) != identity
+                or getattr(reusable_design_exports(step), field) != source
+            ):
+                return False
+            staged.replace(destination)
+    except OSError:
+        return False
+    return True
+
+
 def save_design_files(step: EccStep, module: EccModule, *, reuse_inputs: bool) -> None:
     definition = step.output.def_
     verilog = step.output.verilog
-    exports = reusable_design_exports(step) if reuse_inputs else DesignFiles()
-    if definition is not None and exports.def_ is not None:
-        copy_design_file(exports.def_, definition)
-    else:
+    exports = (
+        reusable_design_exports(step)
+        if reuse_inputs and can_reuse_input_bundle(step, module)
+        else DesignFiles()
+    )
+    if not (
+        definition is not None
+        and exports.def_ is not None
+        and _copy_verified_design_file(exports.def_, definition, step, module, "def_")
+    ):
         module.def_save(def_path=step.output.def_ or "")
-    if verilog is not None and exports.verilog is not None:
-        copy_design_file(exports.verilog, verilog)
-    else:
+    if not (
+        verilog is not None
+        and exports.verilog is not None
+        and _copy_verified_design_file(exports.verilog, verilog, step, module, "verilog")
+    ):
         module.verilog_save(output_verilog=step.output.verilog or "")

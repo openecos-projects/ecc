@@ -1,8 +1,8 @@
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from ecc_tools_bin.ecc_py import eccdb
 
 db = pytest.importorskip("klayout.db")
 
@@ -120,10 +120,11 @@ def test_export_step_gds_uses_fallback_for_legacy_writer(
     _write_library(lib, ["INVX1"])
     workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=mapping))
     step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
-    eccdb = SimpleNamespace()
-    if capability is not None:
-        eccdb.GDS_TRANSITIVE_LIBRARY_MERGE = capability
-    monkeypatch.setattr(gds_merge, "import_module", Mock(return_value=SimpleNamespace(eccdb=eccdb)))
+    if capability is None:
+        monkeypatch.delattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", raising=False)
+    else:
+        monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", capability, raising=False)
+    monkeypatch.setattr(eccdb, "GDS_EXPORT_REPORT", False, raising=False)
     merge = Mock(wraps=merge_pdk_cell_layouts)
     monkeypatch.setattr(gds_merge, "merge_pdk_cell_layouts", merge)
     native = Mock()
@@ -139,6 +140,36 @@ def test_export_step_gds_uses_fallback_for_legacy_writer(
         assert ACTIVE in _layers(gds)
 
 
+@pytest.mark.parametrize("missing", [[], ["MACRO", "PAD"], [f"CELL{i}" for i in range(11)]])
+def test_export_step_gds_warns_about_native_abstract_masters(tmp_path, monkeypatch, missing):
+    gds = tmp_path / "out.gds"
+    lib = tmp_path / "lib.gds"
+    lib.touch()
+    mapping = tmp_path / "layers.map"
+    workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=mapping))
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
+    monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", True, raising=False)
+    warning = Mock()
+    monkeypatch.setattr(workspace.logger, "warning", warning)
+    module = Mock(spec=EccDbModule)
+    module.gds_save.return_value = missing
+
+    export_step_gds(workspace, step, module)
+
+    module.gds_save.assert_called_once_with(
+        output_path=gds, layer_map_path=mapping, lib_gds_paths=[lib]
+    )
+    if missing:
+        sample = ", ".join(missing[:10])
+        if len(missing) > 10:
+            sample += " ..."
+        warning.assert_called_once_with(
+            "GDS merge: no PDK layout for %d cell(s), left abstract: %s", len(missing), sample
+        )
+    else:
+        warning.assert_not_called()
+
+
 def test_export_step_gds_fails_closed_when_pdk_merge_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -149,9 +180,7 @@ def test_export_step_gds_fails_closed_when_pdk_merge_fails(
         directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=tmp_path / "layers.map")
     )
     step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
-    monkeypatch.setattr(
-        gds_merge, "import_module", Mock(return_value=SimpleNamespace(eccdb=SimpleNamespace()))
-    )
+    monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", False, raising=False)
     monkeypatch.setattr(gds_merge, "merge_pdk_gds", Mock(side_effect=RuntimeError("corrupt gds")))
     native = Mock()
     native.write_gds.side_effect = lambda path, *_: path.touch()

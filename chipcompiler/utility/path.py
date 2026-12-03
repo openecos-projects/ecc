@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import TypeAlias
 
 PathArg: TypeAlias = str | os.PathLike[str]
+FileIdentity: TypeAlias = tuple[int, int, int, int]
 
 
 class MissingPathError(ValueError):
@@ -46,6 +47,21 @@ def path_is_within(path: Path, directory: Path) -> bool:
         return Path(path).resolve().is_relative_to(Path(directory).resolve())
     except OSError:
         return False
+
+
+def file_identity(path: Path) -> FileIdentity:
+    """Return ``(st_dev, st_ino, st_size, st_mtime_ns)`` for replacement detection."""
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def is_gzip_path(path: Path) -> bool:
+    return path.suffix.lower() == ".gz"
+
+
+def has_gzip_magic(path: Path) -> bool:
+    with path.open("rb") as stream:
+        return stream.read(2) == b"\x1f\x8b"
 
 
 def stringify_paths(value):
