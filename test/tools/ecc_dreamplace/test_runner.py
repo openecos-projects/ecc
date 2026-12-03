@@ -435,3 +435,54 @@ def test_diff_sizing_saves_committed_db_before_feature_placement_map(monkeypatch
         StateEnum.Success,
         StateEnum.Success,
     ]
+
+
+def test_macro_placement_and_legalization_mark_save_data_incomplete_when_save_fails(
+    monkeypatch, tmp_path
+):
+    analyzed: list[str] = []
+
+    class FakeDreamplaceModule:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run_macro_placement(self):
+            return True
+
+        def run_legalization(self):
+            return True
+
+    class FakeEccModule:
+        def tcl_save(self, _path):
+            return True
+
+    monkeypatch.setattr(
+        dreamplace_runner.ecc_runner, "get_eda_instance", lambda **_kw: FakeEccModule()
+    )
+    monkeypatch.setattr(dreamplace_runner.ecc_runner, "save_data", lambda **_kw: False)
+    monkeypatch.setattr(dreamplace_runner, "DreamplaceModule", FakeDreamplaceModule)
+    monkeypatch.setattr(
+        dreamplace_runner, "run_analysis", lambda **kw: analyzed.append(kw["step"].name)
+    )
+
+    macro_subflow = FakeSubFlow()
+    monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kw: macro_subflow)
+    assert (
+        dreamplace_runner.run_macro_placement(
+            Workspace(directory=tmp_path, config={"macro_location": tmp_path / "macro.tcl"}),
+            EccStep(name=StepEnum.MACRO_PLACEMENT.value),
+        )
+        is False
+    )
+    assert macro_subflow.updates[-1] == {"step_name": "save data", "state": StateEnum.Imcomplete}
+
+    legal_subflow = FakeSubFlow()
+    monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kw: legal_subflow)
+    assert (
+        dreamplace_runner.run_legalization(
+            Workspace(directory=tmp_path), EccStep(name=StepEnum.LEGALIZATION.value)
+        )
+        is False
+    )
+    assert legal_subflow.updates[-1] == {"step_name": "save data", "state": StateEnum.Imcomplete}
+    assert analyzed == []

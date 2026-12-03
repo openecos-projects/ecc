@@ -722,7 +722,7 @@ class ECCToolsModule:
             warnings.warn(msg, DeprecationWarning, stacklevel=2)
             thread_number = therad_number
         threads = resolve_thread_count(thread_number, default=128)
-        self.ecc.init_drc(temp_directory_path=output_dir, thread_number=threads)
+        return self.ecc.init_drc(temp_directory_path=output_dir, thread_number=threads)
 
     def run_drc(self) -> bool:
         """run drc check"""
@@ -810,10 +810,14 @@ class ECCToolsModule:
             config_dict = {}
         return self.ecc.run_ert(config=config, config_dict=config_dict)
 
-    def run_routing(self, config: PathArg):
-        self.ecc.init_rt(config=config)
-        self.ecc.run_rt()
-        self.ecc.destroy_rt()
+    def run_routing(self, config: PathArg) -> bool:
+        from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
+
+        return run_native_lifecycle(
+            lambda: self.ecc.init_rt(config=config),
+            self.ecc.run_rt,
+            self.ecc.destroy_rt,
+        )
 
     def close_routing(self):
         self.ecc.destroy_rt()

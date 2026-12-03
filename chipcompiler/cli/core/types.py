@@ -27,6 +27,8 @@ class CommandContext:
     manifest_error: str | None = None
     # ``--workspace`` may be either a managed ID or an absolute external path.
     workspace_path_explicit: bool = False
+    # True when invoked with ``--no-wait`` so downstream project/manifest reads never block.
+    no_wait: bool = False
 
 
 @dataclass(frozen=True)

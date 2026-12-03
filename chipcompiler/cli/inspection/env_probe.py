@@ -240,6 +240,7 @@ def probe_kepler_formal() -> ProbeResult:
 def probe_pdk(cfg) -> ProbeResult:
     from chipcompiler.cli.project.config import (
         _validate_pdk_contents,
+        infer_pdk_name,
         resolve_env_pdk_root,
         resolve_pdk_overrides,
         resolve_pdk_root,
@@ -270,8 +271,9 @@ def probe_pdk(cfg) -> ProbeResult:
             )
 
     with contextlib.redirect_stdout(sys.stderr):
+        pdk_name = infer_pdk_name(root) if cfg is None else cfg.pdk_name
         problem = _validate_pdk_contents(
-            cfg.pdk_name if cfg is not None else "ics55",
+            pdk_name,
             root,
             resolve_pdk_overrides(cfg) if cfg is not None else None,
         )
@@ -283,9 +285,14 @@ def probe_pdk(cfg) -> ProbeResult:
     if problem is None:
         return ProbeResult("pdk", PASS, detail=root, installed_at=installed_at_for_path(root))
     if cfg is None:
-        problem += "\nPoint ECC_PDK_ROOT or CHIPCOMPILER_ICS55_PDK_ROOT at an installed ICS55 PDK."
-        if "PDK has no liberty files" in problem:
-            problem += " Run `make unzip` in the PDK directory to extract the Liberty files."
+        if pdk_name == "ics55":
+            problem += (
+                "\nPoint ECC_PDK_ROOT or CHIPCOMPILER_ICS55_PDK_ROOT at an installed ICS55 PDK."
+            )
+            if "PDK has no liberty files" in problem:
+                problem += " Run `make unzip` in the PDK directory to extract the Liberty files."
+        else:
+            problem += f"\nPoint ECC_PDK_ROOT at an installed {pdk_name.upper()} PDK."
     return ProbeResult(
         "pdk",
         FAIL,

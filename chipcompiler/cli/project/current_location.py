@@ -27,9 +27,9 @@ def _workspace_marker(root: Path) -> bool:
     )
 
 
-def _declared_workspace(project: Path, current: Path) -> str | None:
+def _declared_workspace(project: Path, current: Path, *, blocking: bool = True) -> str | None:
     try:
-        manifest = load_manifest(str(project))
+        manifest = load_manifest(str(project), blocking=blocking)
     except ManifestError:
         return None
     matches = (
@@ -56,8 +56,8 @@ def _is_manifest_project(root: Path) -> bool:
     return os.path.lexists(root / MANIFEST_FILENAME)
 
 
-def _infer_project_workspace(root: Path, current: Path) -> str | None:
-    declared = _declared_workspace(root, current)
+def _infer_project_workspace(root: Path, current: Path, *, blocking: bool = True) -> str | None:
+    declared = _declared_workspace(root, current, blocking=blocking)
     if declared is not None:
         return declared
     if _is_manifest_project(root):
@@ -67,7 +67,11 @@ def _infer_project_workspace(root: Path, current: Path) -> str | None:
 
 
 def resolve_current_location(
-    project: str | None, workspace: str | None, *, workspace_supported: bool
+    project: str | None,
+    workspace: str | None,
+    *,
+    workspace_supported: bool,
+    blocking: bool = True,
 ) -> CurrentLocation:
     infer_workspace = workspace_supported and workspace is None
     if project is not None:
@@ -75,14 +79,16 @@ def resolve_current_location(
             return CurrentLocation(project, workspace)
         current = Path.cwd().resolve()
         root = Path(os.path.realpath(project))
-        inferred = _infer_project_workspace(root, current)
+        inferred = _infer_project_workspace(root, current, blocking=blocking)
         return CurrentLocation(project, inferred if inferred is not None else workspace)
     current = Path.cwd().resolve()
     if _project_marker(current):
         return CurrentLocation(None, workspace)
     root = next((parent for parent in current.parents if _project_marker(parent)), None)
     if root is not None:
-        inferred = _infer_project_workspace(root, current) if infer_workspace else None
+        inferred = (
+            _infer_project_workspace(root, current, blocking=blocking) if infer_workspace else None
+        )
         return CurrentLocation(str(root), inferred if inferred is not None else workspace)
     if workspace_supported:
         marked = _marked_workspace(current, None)

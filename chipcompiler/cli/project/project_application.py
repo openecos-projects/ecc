@@ -162,7 +162,7 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
         if exc.code != "invalid_project_config" or str(exc) != "pdk.root is required":
             raise
 
-    manifest = load_manifest(str(project))
+    manifest = load_manifest(str(project), blocking=blocking)
     for entry in manifest.workspaces:
         workspace = Path(entry.workspace_path).resolve()
         if not workspace.is_dir() or workspace.is_symlink():
@@ -254,7 +254,7 @@ def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: boo
             raise WorkspaceLifecycleError(
                 "workspace_orphan_unsafe", "Workspace identity changed during reconcile"
             )
-        manifest = load_manifest(str(project))
+        manifest = load_manifest(str(project), blocking=blocking)
         snapshot = read_engineering_snapshot_from_directory(candidate)
         try:
             ledger = json.loads(
@@ -375,7 +375,7 @@ def _reconcile_workspace_state(
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     with workspace_lock(workspace, blocking=blocking):
-        current = load_manifest(str(project))
+        current = load_manifest(str(project), blocking=blocking)
         current_entry = current.find_workspace(workspace_id)
         if current_entry is None or Path(current_entry.workspace_path).resolve() != workspace:
             raise ProjectApplicationError(
@@ -651,7 +651,7 @@ def _remove_runtime_entry(
     project: Path, workspace_id: str, expected: object, *, blocking: bool
 ) -> None:
     with manifest_lock(project, blocking=blocking):
-        manifest = load_manifest(str(project))
+        manifest = load_manifest(str(project), blocking=blocking)
         processes = manifest.raw.get("runtime_processes", {})
         current = processes.get(workspace_id) if isinstance(processes, dict) else None
         if current != expected:

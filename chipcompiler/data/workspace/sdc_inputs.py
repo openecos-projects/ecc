@@ -34,16 +34,16 @@ class SdcInputs:
     timing_exception_txt: str = ""
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "SdcInputs":
-        """Read the five top-level TOML strings; never execute an input as Tcl."""
-        path = Path(path)
+    def from_bytes(cls, data: bytes, label: str | Path) -> "SdcInputs":
+        """Parse the five top-level TOML strings from raw bytes."""
+        import io
+
         required = set(_FILE_FIELDS)
         try:
-            with path.open("rb") as stream:
-                values = tomllib.load(stream)
+            values = tomllib.load(io.BytesIO(data))
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
             raise ValueError(
-                f"Invalid timing input {path}: expected five TOML string fields, not a full "
+                f"Invalid timing input {label}: expected five TOML string fields, not a full "
                 "SDC/Tcl script. Put commands in primary_clocks, generated_clocks, clock_groups, "
                 "io_constraints and timing_exceptions."
             ) from exc
@@ -51,7 +51,7 @@ class SdcInputs:
             missing = sorted(required - values.keys())
             unknown = sorted(values.keys() - required)
             raise ValueError(
-                f"Invalid timing input {path}: expected the five fields at the file root "
+                f"Invalid timing input {label}: expected the five fields at the file root "
                 f"(no [params.sdc] table); missing={missing}, unknown={unknown}"
             )
         for name, value in values.items():
@@ -60,6 +60,14 @@ class SdcInputs:
         inputs = cls(**{_FILE_FIELDS[name]: value for name, value in values.items()})
         inputs.primary_clock()
         return inputs
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "SdcInputs":
+        """Read the five top-level TOML strings; never execute an input as Tcl."""
+        path = Path(path)
+        with path.open("rb") as stream:
+            data = stream.read()
+        return cls.from_bytes(data, path)
 
     def primary_clock(self) -> PrimaryClock:
         clocks = self.clocks({}, "TYP")

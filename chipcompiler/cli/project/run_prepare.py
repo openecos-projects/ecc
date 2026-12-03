@@ -94,7 +94,10 @@ def resolve_manifest_run_target(command_input, ctx):
     if ctx.manifest_error and ctx.manifest_error.startswith("manifest_invalid"):
         return CommandResult.err([error_record("manifest_invalid", reason=ctx.manifest_error)])
 
-    manifest = load_manifest(project_dir)
+    blocking = not bool(getattr(ctx, "no_wait", False))
+    manifest = (
+        load_manifest(project_dir) if blocking else load_manifest(project_dir, blocking=False)
+    )
     match = _find_workspace_entry(manifest, workspace_name)
     if match is None and workspace_name is None:
         active = manifest.active_workspaces()
@@ -163,50 +166,11 @@ def _workspace_failed_result(run_name: str, run_dir: str, reason: str | None) ->
     return CommandResult.err([record])
 
 
-def _materialize_rtl_filelist(cfg) -> str:
-    """Write the declared multi-entry rtl list as one generated filelist.
+def _materialize_rtl_filelist(cfg):
+    """Write a temporary filelist and explicit freeze layout for multi-entry ``design.rtl``."""
+    from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
 
-    Paths resolve against the project directory, mirroring resolve_rtl's
-    single-source rule. Entries that are themselves filelists (``.f``) are
-    expanded in place — a nested filelist copied verbatim would be fed to
-    synthesis as an HDL source, silently dropping everything it names. The
-    file is named ``filelist`` so the frozen origin copy is the same name
-    ``load_workspace`` restores on reopen (a random temp basename would be
-    lost, silently narrowing a resumed workspace to the first RTL source).
-    Returns the filelist path.
-    """
-    import tempfile
-
-    from chipcompiler.cli.project.config import FILELIST_SUFFIXES, _resolve_path
-    from chipcompiler.utility.filelist import (
-        parse_filelist,
-        parse_incdir_directives,
-    )
-    from chipcompiler.utility.filelist import (
-        resolve_path as resolve_filelist_entry,
-    )
-
-    temp_dir = tempfile.mkdtemp(prefix="ecc-rtl-")
-    filelist_path = os.path.join(temp_dir, "filelist")
-    with open(filelist_path, "w", encoding="utf-8") as f:
-        for entry in cfg.design_rtl:
-            resolved_entry = _resolve_path(cfg.project_dir, entry)
-            if os.path.splitext(resolved_entry)[1].lower() in FILELIST_SUFFIXES:
-                nested_dir = os.path.dirname(resolved_entry)
-                for nested in parse_filelist(resolved_entry):
-                    f.write(_quote_filelist_path(resolve_filelist_entry(nested, nested_dir)) + "\n")
-                # Keep the nested file's include directives (rebased to
-                # absolute): dropping them silently breaks `include sources.
-                for incdir in parse_incdir_directives(resolved_entry):
-                    f.write(f"+incdir+{resolve_filelist_entry(incdir, nested_dir)}\n")
-            else:
-                f.write(_quote_filelist_path(resolved_entry) + "\n")
-    return filelist_path
-
-
-def _quote_filelist_path(path: str) -> str:
-    """Quote a filelist entry containing whitespace (Slang requires it)."""
-    return f'"{path}"' if any(ch.isspace() for ch in path) else path
+    return materialize_rtl_filelist(cfg)
 
 
 def create_command_spec(command_input, run_name: str) -> dict:
@@ -404,101 +368,103 @@ def execute_fresh_run(
     if uses_netlist_input:
         origin_verilog = inputs.netlist
         input_filelist = ""
-    generated_filelist = None
-    if len(cfg.design_rtl) > 1 and not uses_netlist_input:
-        # Manifest-backed projects may declare several RTL sources;
-        # materialize them as one generated filelist for creation. A failure
-        # here must not strand a partial run target for the next run.
-        try:
-            generated_filelist = _materialize_rtl_filelist(cfg)
-        except Exception as exc:
-            return failed_workspace(str(exc))
-        input_filelist = generated_filelist
-        origin_verilog = ""
-    parameters = to_parameters(cfg)
-    if uses_netlist_input:
-        # Preserve the creator's input role for Studio/CLI reopen symmetry.
-        parameters["_input_mode"] = "postSynthesis"
-    pdk_root = resolve_pdk_root(cfg)
-
-    if cfg.params_overrides or cli_overrides:
-        from chipcompiler.cli.project.params import project_parameter_pdk
-        from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
-        from chipcompiler.params import (
-            build_backend_overrides,
-            build_config_overrides,
-            build_pdk_overrides,
-            build_step_params,
-            resolve_parameters,
-        )
-
-        resolved, _ = resolve_parameters(
-            toml_overrides=cfg.params_overrides,
-            cli_overrides=cli_overrides,
-            pdk=project_parameter_pdk(cfg),
-        )
-        update_parameters(build_backend_overrides(resolved), parameters)
-        _mark_explicit_frequency(resolved, parameters)
-        config_overrides = build_config_overrides(resolved)
-        if config_overrides:
-            update_parameters({CONFIG_OVERRIDES_KEY: config_overrides}, parameters)
-        pdk_cli_overrides = build_pdk_overrides(resolved)
-        param_sources = {item.key: item.source for item in resolved if item.is_explicit}
-        step_params = build_step_params(resolved)
-        if step_params:
-            parameters[STEP_PARAMS_KEY] = step_params
-    else:
-        pdk_cli_overrides = {}
-        param_sources = {}
-    if "design.frequency_mhz" not in param_sources and cfg.design_frequency_mhz:
-        # [design] frequency_mhz is not a [params] key; a value ecc.toml leaves
-        # unset was filled from project.json.
-        explicit = "design.frequency_mhz" in cfg._explicit_keys
-        param_sources["design.frequency_mhz"] = "ecc.toml" if explicit else "project.json"
-    if param_sources:
-        from chipcompiler.params import PARAM_SOURCES_KEY
-
-        parameters[PARAM_SOURCES_KEY] = param_sources
-
-    from chipcompiler.utility.workspace_lock import workspace_lock
-
-    # The workspace lock is taken BEFORE the target becomes discoverable
-    # (flow.json appears in create_workspace), so a concurrent `ecc run` cannot
-    # classify this target as existing and win the race to execute it. The lock
-    # stays held through seeding and engine execution. The caller's stack
-    # already holds it after an overwrite rename, so only a self-owned stack
-    # enters it here.
     caller_locks = ws_locks is not None
     if ws_locks is None:
         ws_locks = contextlib.ExitStack()
     try:
-        if not caller_locks:
-            ws_locks.enter_context(
-                workspace_lock(Path(run_dir), blocking=not command_input.no_wait)
-            )
-        try:
-            workspace = create_workspace(
-                directory=run_dir,
-                origin_def=origin_def,
-                origin_verilog=origin_verilog,
-                pdk=cfg.pdk_name,
-                parameters=parameters,
-                input_filelist=input_filelist,
-                pdk_root=pdk_root,
-                pdk_overrides=resolve_pdk_overrides(cfg, pdk_cli_overrides),
-                flow_config=flow_config,
-                sdc=inputs.sdc,
-                spef=inputs.spef,
-                golden_verilog=inputs.golden_netlist,
-            )
-            if workspace is not None:
-                workspace.__dict__["_ecc_project_dir"] = project_dir
-        except Exception as exc:
-            return failed_workspace(str(exc))
-        finally:
-            if generated_filelist is not None:
-                with contextlib.suppress(OSError):
-                    shutil.rmtree(os.path.dirname(generated_filelist))
+        with contextlib.ExitStack() as temp_cleanup:
+            filelist_plan = None
+            if len(cfg.design_rtl) > 1 and not uses_netlist_input:
+                # Manifest-backed projects may declare several RTL sources;
+                # materialize them as one generated filelist for creation. A failure
+                # here must not strand a partial run target for the next run.
+                try:
+                    generated_filelist = _materialize_rtl_filelist(cfg)
+                except Exception as exc:
+                    return failed_workspace(str(exc))
+                temp_cleanup.callback(
+                    shutil.rmtree, str(generated_filelist.path.parent), ignore_errors=True
+                )
+                input_filelist = str(generated_filelist.path)
+                filelist_plan = generated_filelist
+                origin_verilog = ""
+            parameters = to_parameters(cfg)
+            if uses_netlist_input:
+                # Preserve the creator's input role for Studio/CLI reopen symmetry.
+                parameters["_input_mode"] = "postSynthesis"
+            pdk_root = resolve_pdk_root(cfg)
+
+            if cfg.params_overrides or cli_overrides:
+                from chipcompiler.cli.project.params import project_parameter_pdk
+                from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
+                from chipcompiler.params import (
+                    build_backend_overrides,
+                    build_config_overrides,
+                    build_pdk_overrides,
+                    build_step_params,
+                    resolve_parameters,
+                )
+
+                resolved, _ = resolve_parameters(
+                    toml_overrides=cfg.params_overrides,
+                    cli_overrides=cli_overrides,
+                    pdk=project_parameter_pdk(cfg),
+                )
+                update_parameters(build_backend_overrides(resolved), parameters)
+                _mark_explicit_frequency(resolved, parameters)
+                config_overrides = build_config_overrides(resolved)
+                if config_overrides:
+                    update_parameters({CONFIG_OVERRIDES_KEY: config_overrides}, parameters)
+                pdk_cli_overrides = build_pdk_overrides(resolved)
+                param_sources = {item.key: item.source for item in resolved if item.is_explicit}
+                step_params = build_step_params(resolved)
+                if step_params:
+                    parameters[STEP_PARAMS_KEY] = step_params
+            else:
+                pdk_cli_overrides = {}
+                param_sources = {}
+            if "design.frequency_mhz" not in param_sources and cfg.design_frequency_mhz:
+                # [design] frequency_mhz is not a [params] key; a value ecc.toml leaves
+                # unset was filled from project.json.
+                explicit = "design.frequency_mhz" in cfg._explicit_keys
+                param_sources["design.frequency_mhz"] = "ecc.toml" if explicit else "project.json"
+            if param_sources:
+                from chipcompiler.params import PARAM_SOURCES_KEY
+
+                parameters[PARAM_SOURCES_KEY] = param_sources
+
+            from chipcompiler.utility.workspace_lock import workspace_lock
+
+            # The workspace lock is taken BEFORE the target becomes discoverable
+            # (flow.json appears in create_workspace), so a concurrent `ecc run` cannot
+            # classify this target as existing and win the race to execute it. The lock
+            # stays held through seeding and engine execution. The caller's stack
+            # already holds it after an overwrite rename, so only a self-owned stack
+            # enters it here.
+            if not caller_locks:
+                ws_locks.enter_context(
+                    workspace_lock(Path(run_dir), blocking=not command_input.no_wait)
+                )
+            try:
+                workspace = create_workspace(
+                    directory=run_dir,
+                    origin_def=origin_def,
+                    origin_verilog=origin_verilog,
+                    pdk=cfg.pdk_name,
+                    parameters=parameters,
+                    input_filelist=input_filelist,
+                    pdk_root=pdk_root,
+                    pdk_overrides=resolve_pdk_overrides(cfg, pdk_cli_overrides),
+                    flow_config=flow_config,
+                    sdc=inputs.sdc,
+                    spef=inputs.spef,
+                    golden_verilog=inputs.golden_netlist,
+                    filelist_plan=filelist_plan,
+                )
+                if workspace is not None:
+                    workspace.__dict__["_ecc_project_dir"] = project_dir
+            except Exception as exc:
+                return failed_workspace(str(exc))
 
         if workspace is None:
             return failed_workspace(None)

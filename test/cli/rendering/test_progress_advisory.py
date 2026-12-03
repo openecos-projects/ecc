@@ -70,7 +70,15 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
     renderer = progress.RunProgressRenderer(buf, width_fn=lambda: 80, color=False)
     step = SimpleNamespace(name="emir", tool="iPDN", log=SimpleNamespace(file=""))
     finished = progress._render_step_completion(
-        renderer, workspace, step, StateEnum.Imcomplete, None, None, color=False, runtime="0:00:02"
+        renderer,
+        workspace,
+        step,
+        StateEnum.Imcomplete,
+        None,
+        None,
+        color=False,
+        verbose=True,
+        runtime="0:00:02",
     )
     assert finished is False
     assert "! emir (iPDN) incomplete (advisory) 0:00:02\n" in "".join(buf.written)
@@ -87,6 +95,7 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
         None,
         None,
         color=False,
+        verbose=True,
         runtime="0:00:02",
     )
     assert "✗ emir (iPDN) invalid 0:00:02\n" in "".join(buf_fail.written)
@@ -104,6 +113,7 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
         None,
         None,
         color=False,
+        verbose=True,
         runtime="0:00:03",
     )
     assert "✗ placement (dreamplace) incomplete 0:00:03\n" in "".join(buf_non_adv.written)
