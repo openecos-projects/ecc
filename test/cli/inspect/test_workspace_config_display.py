@@ -138,3 +138,35 @@ def test_config_reports_unreadable_workspace_config(project_workspace, capsys):
     assert rc == 1
     assert [record["error"] for record in records] == ["invalid_config"]
     assert records[0]["reason"].startswith("unreadable workspace parameters:")
+
+
+def test_emitted_project_and_workspace_inspect_commands_work_from_nested_workspace(
+    project_workspace, tmp_path, minimal_ics55_pdk_factory, monkeypatch, capsys
+):
+    import shlex
+
+    project, workspace = project_workspace
+    workspace.parameters.data["pdk_root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    assert save_parameter(workspace.parameters)
+    nested = workspace.directory / "log"
+    nested.mkdir(exist_ok=True)
+    monkeypatch.chdir(nested)
+
+    rc = cli_main.run(["config", "--json"])
+    assert rc == 0
+    records = json.loads(capsys.readouterr().out)
+    rows = {
+        (row["scope"], row["source"]): row["inspect"]
+        for row in records
+        if row.get("key") == "design.frequency_mhz"
+    }
+
+    project_argv = shlex.split(rows[("project", "ecc.toml")])[1:] + ["--json"]
+    assert cli_main.run(project_argv) == 0
+    project_shown = json.loads(capsys.readouterr().out)[0]
+    assert (project_shown["value"], project_shown["source"]) == (100.0, "ecc.toml")
+
+    workspace_argv = shlex.split(rows[("workspace", "workspace")])[1:] + ["--json"]
+    assert cli_main.run(workspace_argv) == 0
+    workspace_shown = json.loads(capsys.readouterr().out)[0]
+    assert (workspace_shown["value"], workspace_shown["source"]) == (600.0, "workspace")

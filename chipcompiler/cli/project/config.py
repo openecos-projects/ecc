@@ -514,8 +514,21 @@ def _validate_pdk_contents(
         return str(exc)
 
 
+PDK_ROOT_ENV_VARS = ("ECC_PDK_ROOT", "CHIPCOMPILER_ICS55_PDK_ROOT")
+
+
+def resolve_env_pdk_root(*, require_dir: bool = True) -> tuple[str, str]:
+    """Return ``(normalized_path, env_var)`` for the first configured PDK root env var."""
+    for env_var in PDK_ROOT_ENV_VARS:
+        raw = os.environ.get(env_var, "").strip()
+        if not raw:
+            continue
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+        if not require_dir or os.path.isdir(path):
+            return path, env_var
+        return "", ""
+    return "", ""
+
+
 def _pdk_root_from_env() -> str:
-    value = os.environ.get("ECC_PDK_ROOT", "").strip()
-    if value and os.path.isdir(value):
-        return os.path.abspath(value)
-    return ""
+    return resolve_env_pdk_root(require_dir=True)[0]

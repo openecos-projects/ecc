@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.utility import JsonReadError, json_read_strict
-from chipcompiler.utility.threads import effective_default_threads
+from chipcompiler.utility.threads import thread_budget
 
 if TYPE_CHECKING:
     from chipcompiler.data.pdk import PDK
@@ -62,22 +62,39 @@ def override_paths(tool_configs_dir: Path, name: str, pdk: "PDK", mode: str = ""
     return paths
 
 
-def tool_config(tool_configs_dir: Path, name: str, pdk: "PDK", *, mode: str = "") -> dict:
-    """Return `defaults/<name>` deep-merged with every override that exists."""
-    config = _object_from(tool_configs_dir / "defaults" / name, "default config")
-    thread_path = _THREAD_DEFAULT_PATHS.get(name)
-    if thread_path:
-        section = config
-        for key in thread_path[:-1]:
-            section = section[key]
-        key = thread_path[-1]
-        default = section[key]
-        capped = effective_default_threads(int(default))
-        section[key] = str(capped) if isinstance(default, str) else capped
+def _merge_overrides(
+    config: dict, tool_configs_dir: Path, name: str, pdk: "PDK", mode: str
+) -> dict:
     for override_path in override_paths(tool_configs_dir, name, pdk, mode):
         if override_path.is_file():
             config = update_parameters(_object_from(override_path, "PDK override config"), config)
     return config
+
+
+def _apply_thread_budget(config: dict, name: str) -> None:
+    thread_path = _THREAD_DEFAULT_PATHS.get(name)
+    if not thread_path:
+        return
+    section = config
+    for key in thread_path[:-1]:
+        section = section[key]
+    key = thread_path[-1]
+    default = section[key]
+    capped = thread_budget(default=int(default))
+    section[key] = str(capped) if isinstance(default, str) else capped
+
+
+def tool_config(tool_configs_dir: Path, name: str, pdk: "PDK", *, mode: str = "") -> dict:
+    """Return `defaults/<name>` deep-merged with every override that exists."""
+    config = _object_from(tool_configs_dir / "defaults" / name, "default config")
+    return _merge_overrides(config, tool_configs_dir, name, pdk, mode)
+
+
+def _workspace_tool_config(tool_configs_dir: Path, name: str, pdk: "PDK") -> dict:
+    """Materialize a workspace tool config with default thread budgets and PDK overrides."""
+    config = _object_from(tool_configs_dir / "defaults" / name, "default config")
+    _apply_thread_budget(config, name)
+    return _merge_overrides(config, tool_configs_dir, name, pdk, "")
 
 
 def write_missing_tool_configs(workspace: "Workspace") -> None:
@@ -99,7 +116,7 @@ def write_missing_tool_configs(workspace: "Workspace") -> None:
         if not source.is_file() or destination.exists():
             continue
         if name.endswith(".json"):
-            json_write(destination, tool_config(ecc_configs_dir, name, workspace.pdk))
+            json_write(destination, _workspace_tool_config(ecc_configs_dir, name, workspace.pdk))
         else:
             shutil.copy2(source, destination)
 

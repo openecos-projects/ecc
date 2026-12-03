@@ -30,6 +30,14 @@ def parse_plain_records(out: str) -> list[dict[str, str]]:
     return records
 
 
+@pytest.fixture(autouse=True)
+def _isolate_pdk_env(monkeypatch):
+    from chipcompiler.cli.project.config import PDK_ROOT_ENV_VARS
+
+    for env_var in PDK_ROOT_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+
+
 @pytest.fixture
 def plain_records():
     return parse_plain_records

@@ -9,7 +9,18 @@ import typer
 from chipcompiler.cli.core.inputs import (
     CheckInput,
     InitInput,
+    MacroImportInput,
+    MacroRemoveInput,
+    MacroSetInput,
+    MacroShowInput,
     OutputOptions,
+    ParamApplyInput,
+    ParamDiffInput,
+    ParamEditInput,
+    ParamListInput,
+    ParamSetInput,
+    ParamShowInput,
+    ParamUnsetInput,
     ProjectOptions,
     RunInput,
     WorkspaceCreateInput,
@@ -21,6 +32,20 @@ from chipcompiler.cli.project.config import (
     ConfigUnreadableError,
     load_run_config,
     resolve_project_dir,
+)
+
+_DUAL_SCOPE_INPUTS = (
+    ParamListInput,
+    ParamShowInput,
+    ParamSetInput,
+    ParamUnsetInput,
+    ParamDiffInput,
+    ParamApplyInput,
+    ParamEditInput,
+    MacroSetInput,
+    MacroRemoveInput,
+    MacroImportInput,
+    MacroShowInput,
 )
 
 
@@ -305,7 +330,11 @@ def apply_location_defaults(command_input: CommandInputT) -> CommandInputT:
     workspace_supported = hasattr(command_input, "workspace")
     workspace = getattr(command_input, "workspace", None)
     project = command_input.project.project
-    location = resolve_current_location(project, workspace, workspace_supported=workspace_supported)
+    # Explicit --project without --workspace selects project scope for dual-scope commands.
+    infer_workspace = workspace_supported and not (
+        project is not None and workspace is None and isinstance(command_input, _DUAL_SCOPE_INPUTS)
+    )
+    location = resolve_current_location(project, workspace, workspace_supported=infer_workspace)
     changes: dict[str, object] = {}
     if location.project != project:
         changes["project"] = ProjectOptions(project=location.project)
