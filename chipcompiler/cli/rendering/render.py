@@ -101,7 +101,10 @@ def render_result(
 ) -> None:
     if mode == OutputMode.JSON:
         print(
-            json.dumps(list(result.records), ensure_ascii=False, indent=2), file=file or sys.stdout
+            json.dumps(
+                _json_value(list(result.records)), ensure_ascii=False, indent=2, allow_nan=False
+            ),
+            file=file or sys.stdout,
         )
     elif mode == OutputMode.PLAIN:
         render_plain(result.records, file=file)

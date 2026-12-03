@@ -225,17 +225,28 @@ def _mutate(
     requested_value: object,
     status: str,
     scope: str | None = None,
+    *,
+    resolve_value=None,
 ) -> CommandResult:
     from chipcompiler.data import refresh_workspace_config, save_parameter
     from chipcompiler.engine import EngineFlow, rerun
     from chipcompiler.utility.workspace_lock import workspace_lock
 
-    # Reject a workspace that was not selected before taking its lock:
-    # workspace_lock would create <name>.lock for an undeclared name.
+    # Reject a workspace that was not selected or whose directory does not exist
+    # before taking its lock: workspace_lock would otherwise create <name>.lock.
     _workspace_scope_error(ctx)
+    if not ctx.run_dir or not Path(ctx.run_dir).is_dir():
+        return CommandResult.err([error_record("invalid_workspace", workspace=ctx.run_dir)])
     try:
         with workspace_lock(Path(ctx.run_dir)):
             workspace = _load_workspace(ctx)
+            if resolve_value is not None:
+                resolved = resolve_value(workspace)
+                if resolved is None:
+                    return CommandResult.ok(
+                        [_record(ctx, _key(schema, scope), None, "no_override")]
+                    )
+                requested_value = resolved
             if (Path(ctx.run_dir) / "home" / "engineering-snapshot.json").is_file():
                 return _mutate_via_engine(
                     ctx, workspace, schema, mutation, requested_value, status, scope

@@ -332,3 +332,19 @@ def test_check_update_command_json_payload_whole_object(monkeypatch, capsys):
         ],
         "inspect_cmd": "ecc version",
     }
+
+
+def test_check_update_rejects_plain_and_json_together():
+    assert cli_main.run(["check-update", "--plain", "--json"]) == 2
+
+
+def test_check_update_json_propagates_handler_exit_code(monkeypatch, capsys):
+    from chipcompiler.cli.core.types import CommandResult
+
+    monkeypatch.setattr(
+        "chipcompiler.cli.command_handlers.check_update.check_update",
+        lambda *_args, **_kwargs: CommandResult.err([{"status": "error"}], exit_code=1),
+    )
+
+    assert cli_main.run(["check-update", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"status": "error"}

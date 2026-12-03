@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from chipcompiler.cli.core.output import (
@@ -10,6 +11,11 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.data.step import STEP_DIRECTORIES, StepDirectories
 
 CORRUPT_FLOW_JSON = "CORRUPT"
+
+
+@dataclass(frozen=True)
+class _WorkspaceLoadFailure(CommandResult):
+    recoverable_flow_error: bool = False
 
 
 def read_flow_json(run_dir: str) -> dict | str | None:
@@ -32,18 +38,25 @@ def _safe_steps(flow_data: dict) -> list[dict]:
     return [s for s in steps if isinstance(s, dict)]
 
 
-def get_run_status(flow_data: dict) -> str:
+def is_advisory_step(step: dict) -> bool:
+    """Whether *step* names an advisory flow step (guarded against non-string names)."""
     from chipcompiler.data import ADVISORY_FLOW_STEPS
 
+    name = step.get("name")
+    return isinstance(name, str) and name in ADVISORY_FLOW_STEPS
+
+
+def get_run_status(flow_data: dict) -> str:
     steps = _safe_steps(flow_data)
     if not steps:
         return "unstart"
     states = set()
     for step in steps:
-        state = flow_step_status(step.get("state", ""))
+        raw_state = step.get("state", "")
+        state = flow_step_status(raw_state) if isinstance(raw_state, str) else "unknown"
         if state == "skipped":
             state = "success"
-        if step.get("name") in ADVISORY_FLOW_STEPS and state == "incomplete":
+        if is_advisory_step(step) and state == "incomplete":
             state = "success"
         states.add(state)
     if states & {"ongoing", "pending"}:
@@ -139,6 +152,32 @@ def resolve_workspace_path(workspace_arg, project, workspace_id, run_dir):
     return run_dir, None
 
 
+def _load_workspace_for_command(workspace_arg, project, workspace_id, run_dir):
+    import inspect
+
+    from chipcompiler.data import load_workspace
+    from chipcompiler.data.flow.document import FlowLedgerRecordError
+
+    path, error = resolve_workspace_path(workspace_arg, project, workspace_id, run_dir)
+    if error is not None:
+        return None, error, False
+    assert path is not None
+    try:
+        load_kwargs = (
+            {"read_only": True}
+            if "read_only" in inspect.signature(load_workspace).parameters
+            else {}
+        )
+        workspace = load_workspace(path, **load_kwargs)
+    except FlowLedgerRecordError as exc:
+        return None, error_record("invalid_workspace", workspace=path, reason=str(exc)), True
+    except Exception as exc:
+        return None, error_record("invalid_workspace", workspace=path, reason=str(exc)), False
+    if workspace is None:
+        return None, error_record("invalid_workspace", workspace=path), False
+    return workspace, None, False
+
+
 def resolve_command_workspace(workspace_arg, project, workspace_id, run_dir):
     """Load the workspace a command should operate on.
 
@@ -149,26 +188,10 @@ def resolve_command_workspace(workspace_arg, project, workspace_id, run_dir):
     error-record-or-None); the caller maps a non-None record to
     a CommandResult.err.
     """
-    import inspect
-
-    from chipcompiler.data import load_workspace
-
-    path, error = resolve_workspace_path(workspace_arg, project, workspace_id, run_dir)
-    if error is not None:
-        return None, error
-    assert path is not None
-    try:
-        load_kwargs = (
-            {"read_only": True}
-            if "read_only" in inspect.signature(load_workspace).parameters
-            else {}
-        )
-        workspace = load_workspace(path, **load_kwargs)
-    except Exception as exc:
-        return None, error_record("invalid_workspace", workspace=path, reason=str(exc))
-    if workspace is None:
-        return None, error_record("invalid_workspace", workspace=path)
-    return workspace, None
+    workspace, error, _recoverable = _load_workspace_for_command(
+        workspace_arg, project, workspace_id, run_dir
+    )
+    return workspace, error
 
 
 def resolve_loaded_workspace(command_input, ctx: CommandContext):
@@ -189,11 +212,13 @@ def resolve_loaded_workspace(command_input, ctx: CommandContext):
                 )
             ]
         )
-    workspace, error = resolve_command_workspace(
+    workspace, error, recoverable = _load_workspace_for_command(
         command_input.workspace, ctx.project, ctx.run_id, ctx.run_dir
     )
     if error is not None:
-        return None, CommandResult.err([error])
+        return None, _WorkspaceLoadFailure(
+            records=(error,), exit_code=1, recoverable_flow_error=recoverable
+        )
     return workspace, None
 
 

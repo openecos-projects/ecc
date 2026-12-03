@@ -845,7 +845,11 @@ def _run_project(
         )
 
         skip_steps = (
-            list(cfg.flow_skip_steps)
+            (
+                list(cfg.flow_skip_steps)
+                if isinstance(cfg.flow_skip_steps, list)
+                else cfg.flow_skip_steps
+            )
             if "flow.skip_steps" in cfg._explicit_keys and cfg.flow_skip_steps is not None
             else None
         )

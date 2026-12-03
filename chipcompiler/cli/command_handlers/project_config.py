@@ -3,11 +3,16 @@
 import json
 import os
 import tomllib
+from pathlib import Path
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.records import error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.cli.project.config_fields import lookup_project_field, parse_project_field_values
+from chipcompiler.cli.project.config_fields import (
+    lookup_project_field,
+    parse_project_field_values,
+    update_design_rtl_list,
+)
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
@@ -27,6 +32,10 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
         raw = json.dumps(value) if field.list_value else str(value)
         error = apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
     else:
+        if field.table == "pdk.overrides":
+            pdk_error = _validate_pdk_override(config_path, field, value)
+            if pdk_error is not None:
+                return pdk_error
         _set_value(config_path, field, value)
         error = None
     if error is not None:
@@ -137,9 +146,9 @@ def project_unset(args, ctx: CommandContext) -> CommandResult:
     field = _require_field(args.key)
     config_path = _require_config_path(ctx)
     try:
-        with open(config_path) as file:
-            changed = remove_scoped_key(file.read(), field.table, field.name)
-    except (OSError, UnicodeDecodeError) as exc:
+        original = Path(config_path).read_bytes().decode("utf-8")
+        changed = remove_scoped_key(original, field.table, field.name)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         return CommandResult.err([_io_error(config_path, exc)])
     if changed is None:
         if ctx.project_state == "manifest":
@@ -169,6 +178,15 @@ def project_remove(args, ctx: CommandContext) -> CommandResult:
     return _change_rtl(args, ctx, add=False)
 
 
+def _table_section(data: dict, table: str) -> dict:
+    section: object = data
+    for part in table.split("."):
+        if not isinstance(section, dict):
+            return {}
+        section = section.get(part)
+    return section if isinstance(section, dict) else {}
+
+
 @command_handler
 def project_show(args, ctx: CommandContext) -> CommandResult:
     config_path = _require_config_path(ctx)
@@ -179,15 +197,13 @@ def project_show(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([_io_error(config_path, exc)])
     if args.key is not None:
         field = _require_field(args.key)
-        section = data.get(field.table, {})
-        value = section.get(field.name) if isinstance(section, dict) else None
+        value = _table_section(data, field.table).get(field.name)
         return CommandResult.ok(
             [_record(field.key, value, "set" if value is not None else "no_value")]
         )
     records = []
     for field in _all_fields():
-        section = data.get(field.table, {})
-        value = section.get(field.name) if isinstance(section, dict) else None
+        value = _table_section(data, field.table).get(field.name)
         if value is not None:
             records.append(_record(field.key, value, "set"))
     return CommandResult.ok(records or [{"project": "show", "status": "empty"}])
@@ -221,30 +237,70 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
             ]
         )
     config_path = _require_config_path(ctx)
+    status = "added" if add else "removed"
+    if ctx.project_state == "manifest":
+        committed_cfg, error = _apply_manifest_change(
+            ctx,
+            add_rtl=tuple(values) if add else (),
+            remove_rtl=() if add else tuple(values),
+        )
+        if error is not None:
+            raise CommandError.from_result(error)
+        assert committed_cfg is not None
+        return CommandResult.ok([_record(field.key, list(committed_cfg.design_rtl), status)])
+
     try:
         with open(config_path, "rb") as file:
             data = tomllib.load(file)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return CommandResult.err([_io_error(config_path, exc)])
-    current = data.get("design", {}).get("rtl", [])
-    if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
-        return CommandResult.err(
-            [error_record("invalid_project_config", reason="design.rtl must be a string list")]
+    try:
+        updated = update_design_rtl_list(
+            data,
+            add=values if add else (),
+            remove=() if add else values,
         )
-    if add:
-        updated = [*current, *(value for value in values if value not in current)]
-        status = "added"
-    else:
-        updated = [value for value in current if value not in values]
-        status = "removed"
-    if ctx.project_state == "manifest":
-        error = apply_manifest_change(ctx, sets=(f"{field.key}={json.dumps(updated)}",))
-    else:
-        _set_value(config_path, field, updated)
-        error = None
-    if error is not None:
-        raise CommandError.from_result(error)
+    except ValueError as exc:
+        return CommandResult.err(
+            [error_record("invalid_project_config", key="design.rtl", reason=str(exc))]
+        )
+    _set_value(config_path, field, updated)
     return CommandResult.ok([_record(field.key, updated, status)])
+
+
+def _apply_manifest_change(
+    ctx: CommandContext,
+    *,
+    sets: tuple[str, ...] = (),
+    unsets: tuple[str, ...] = (),
+    add_rtl: tuple[str, ...] = (),
+    remove_rtl: tuple[str, ...] = (),
+):
+    from chipcompiler.cli.project.project_application import (
+        ProjectApplicationError,
+        apply_project_with_config,
+    )
+    from chipcompiler.project.manifest import ManifestError
+
+    try:
+        _changed, committed_cfg = apply_project_with_config(
+            ctx.project_dir,
+            sets=sets,
+            unsets=unsets,
+            add_rtl=add_rtl,
+            remove_rtl=remove_rtl,
+            validate=False,
+        )
+    except BlockingIOError:
+        return None, CommandResult.err([error_record("project_busy")], exit_code=20)
+    except (ManifestError, ProjectApplicationError) as exc:
+        code = getattr(exc, "code", "manifest_invalid")
+        fields = {"reason": str(exc)}
+        key = getattr(exc, "key", None)
+        if key:
+            fields["key"] = key
+        return None, CommandResult.err([error_record(code, **fields)])
+    return committed_cfg, None
 
 
 def apply_manifest_change(
@@ -252,55 +308,50 @@ def apply_manifest_change(
     *,
     sets: tuple[str, ...] = (),
     unsets: tuple[str, ...] = (),
+    add_rtl: tuple[str, ...] = (),
+    remove_rtl: tuple[str, ...] = (),
 ) -> CommandResult | None:
     """Apply one project edit to ``ecc.toml`` and ``project.json`` atomically.
 
     Skip full project validation to preserve project-set behavior on partially
     configured projects; the field value was already validated above.
     """
-    from chipcompiler.cli.project.project_application import (
-        ProjectApplicationError,
-        apply_project,
+    _committed_cfg, error = _apply_manifest_change(
+        ctx,
+        sets=sets,
+        unsets=unsets,
+        add_rtl=add_rtl,
+        remove_rtl=remove_rtl,
     )
-    from chipcompiler.project.manifest import ManifestError
+    return error
 
+
+def _validate_pdk_override(config_path: str, field, value: object) -> CommandResult | None:
+    from chipcompiler.cli.project.config import load_project_config
+    from chipcompiler.cli.project.params import validate_pdk_target
+    from chipcompiler.params import lookup_schema
+
+    schema = lookup_schema(f"pdk.{field.name}")
+    if schema is None:
+        return None
     try:
-        apply_project(
-            ctx.project_dir,
-            sets=sets,
-            unsets=unsets,
-            add_rtl=(),
-            remove_rtl=(),
-            validate=False,
+        pdk_config = load_project_config(config_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return CommandResult.err([_io_error(config_path, exc)])
+    problem = validate_pdk_target(schema, value, pdk_config)
+    if problem is not None:
+        return CommandResult.err(
+            [error_record("invalid_project_value", key=field.key, reason=problem)]
         )
-    except BlockingIOError:
-        return CommandResult.err([error_record("project_busy")], exit_code=20)
-    except (ManifestError, ProjectApplicationError) as exc:
-        code = getattr(exc, "code", "manifest_invalid")
-        fields = {"reason": str(exc)}
-        key = getattr(exc, "key", None)
-        if key:
-            fields["key"] = key
-        return CommandResult.err([error_record(code, **fields)])
     return None
 
 
 def _set_value(config_path: str, field, value: object) -> None:
     """Apply one field edit, raising CommandError when the edit fails."""
     try:
-        with open(config_path) as file:
-            updated = set_scoped_key(file.read(), field.table, field.name, value)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise CommandError([_io_error(config_path, exc)]) from exc
-    try:
-        write_text_atomic(config_path, updated)
-    except OSError as exc:
-        raise CommandError([_io_error(config_path, exc)]) from exc
-
-    try:
-        with open(config_path) as file:
-            updated = set_scoped_key(file.read(), field.table, field.name, value)
-    except (OSError, UnicodeDecodeError) as exc:
+        original = Path(config_path).read_bytes().decode("utf-8")
+        updated = set_scoped_key(original, field.table, field.name, value)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise CommandError([_io_error(config_path, exc)]) from exc
     try:
         write_text_atomic(config_path, updated)

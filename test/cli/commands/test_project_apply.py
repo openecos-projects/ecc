@@ -123,3 +123,131 @@ def test_project_apply_no_wait_returns_busy_without_changes(tmp_path, monkeypatc
     assert rc == 20
     assert (project / "ecc.toml").read_text() == before_config
     assert (project / "project.json").read_text() == before_manifest
+
+
+def test_project_apply_add_rtl_rejects_inline_design_table_cleanly(tmp_path, monkeypatch, capsys):
+    project, _pdk = _ready_project(tmp_path, monkeypatch)
+    toml_path = project / "ecc.toml"
+    manifest_path = project / "project.json"
+    toml_path.write_text(
+        'design = { name = "gcd", top = "gcd", rtl = ["a.v"] }\n\n[pdk]\nname = "ics55"\n',
+        encoding="utf-8",
+    )
+    before_toml = toml_path.read_bytes()
+    before_manifest = manifest_path.read_bytes()
+    capsys.readouterr()
+
+    rc = cli_main.run(
+        ["project", "apply", "--project", str(project), "--add-rtl", "b.v", "--plain"]
+    )
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "error=invalid_project_config" in out
+    assert toml_path.read_bytes() == before_toml
+    assert manifest_path.read_bytes() == before_manifest
+
+    for bad_design in ("design = 1\n", '[[design]]\nname = "gcd"\n'):
+        toml_path.write_text(bad_design + '[pdk]\nname = "ics55"\n', encoding="utf-8")
+        assert (
+            cli_main.run(
+                ["project", "apply", "--project", str(project), "--add-rtl", "b.v", "--plain"]
+            )
+            == 1
+        )
+        assert "error=invalid_project_config" in capsys.readouterr().out
+        assert (
+            cli_main.run(
+                ["project", "add", "design.rtl", "b.v", "--project", str(project), "--plain"]
+            )
+            == 1
+        )
+        assert "error=invalid_project_config" in capsys.readouterr().out
+
+
+def test_project_apply_rejects_conflicting_or_duplicate_aliased_pdk_override_keys(tmp_path, capsys):
+    project = tmp_path / "proj"
+    assert cli_main.run(["init", str(project)]) == 0
+    toml_path = project / "ecc.toml"
+    manifest_path = project / "project.json"
+    before_toml = toml_path.read_bytes()
+    before_manifest = manifest_path.read_bytes()
+    capsys.readouterr()
+
+    for argv, expected_error in (
+        (
+            [
+                "project",
+                "apply",
+                "--project",
+                str(project),
+                "--set",
+                "pdk.overrides.tech=a.lef",
+                "--unset",
+                "pdk.tech",
+                "--plain",
+            ],
+            "error=conflicting_project_patch",
+        ),
+        (
+            [
+                "project",
+                "apply",
+                "--project",
+                str(project),
+                "--set",
+                "pdk.overrides.tech=a.lef",
+                "--set",
+                "pdk.tech=b.lef",
+                "--plain",
+            ],
+            "error=duplicate_project_key",
+        ),
+        (
+            [
+                "project",
+                "apply",
+                "--project",
+                str(project),
+                "--unset",
+                "pdk.overrides.tech",
+                "--unset",
+                "pdk.tech",
+                "--plain",
+            ],
+            "error=conflicting_project_patch",
+        ),
+    ):
+        assert cli_main.run(argv) == 1
+        assert expected_error in capsys.readouterr().out
+        assert toml_path.read_bytes() == before_toml
+        assert manifest_path.read_bytes() == before_manifest
+
+    # Unsetting a key declared via array-of-tables under an explicit parent table must fail.
+    array_toml = (
+        '[design]\nname = "gcd"\ntop = "gcd"\nrtl = ["rtl/gcd.v"]\nclock_port = "clk"\n\n'
+        '[pdk]\nname = "ics55"\n\n[flow]\npreset = "rtl2gds"\n\n'
+        '[params.macro]\n[[params.macro.placements]]\ninstance = "U1"\nx = 1\ny = 2\n'
+        'orientation = "R0"\n'
+    )
+    toml_path.write_text(array_toml, encoding="utf-8")
+    before_array_toml = toml_path.read_bytes()
+    assert (
+        cli_main.run(
+            [
+                "project",
+                "apply",
+                "--project",
+                str(project),
+                "--unset",
+                "macro.placements",
+                "--plain",
+            ]
+        )
+        == 1
+    )
+    out = capsys.readouterr().out
+    assert "error=invalid_project_config" in out
+    assert "key=macro.placements" in out
+    assert "cannot safely remove params.macro.placements from non-assignment declaration" in out
+    assert toml_path.read_bytes() == before_array_toml

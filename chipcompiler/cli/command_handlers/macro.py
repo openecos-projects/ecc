@@ -129,60 +129,63 @@ def macro_show(args, ctx: CommandContext) -> CommandResult:
 
 
 def _workspace_set(args, ctx: CommandContext, schema, entry: dict) -> CommandResult:
-    from chipcompiler.cli.command_handlers.workspace_params import _load_workspace, _mutate
+    from chipcompiler.cli.command_handlers.workspace_params import _mutate
 
-    workspace = _load_workspace(ctx)
-    try:
+    written: dict = {}
+
+    def resolve_placements(workspace):
         current = _workspace_placements(workspace, schema)
-    except CommandError as error:
-        raise ValueError(error.records[0].get("reason", "invalid macro.placements")) from error
-    placements = _upsert(current, entry)
-
-    written: dict = {"placements": placements}
+        placements = _upsert(current, entry)
+        written["placements"] = placements
+        return placements
 
     def mutation(workspace):
-        return set_workspace_param(workspace, schema, placements)
+        return set_workspace_param(workspace, schema, written["placements"])
 
-    result = _mutate(ctx, schema, mutation, placements, "set")
+    result = _mutate(ctx, schema, mutation, None, "set", resolve_value=resolve_placements)
     _annotate(result, args.instance, written.get("placements"))
     return result
 
 
 def _workspace_remove(args, ctx: CommandContext, schema) -> CommandResult:
-    from chipcompiler.cli.command_handlers.workspace_params import _load_workspace, _mutate
+    from chipcompiler.cli.command_handlers.workspace_params import _mutate
 
-    workspace = _load_workspace(ctx)
-    current = _workspace_placements(workspace, schema)
-    if not any(entry.get("instance") == args.instance for entry in current):
+    written: dict = {}
+
+    def resolve_remaining(workspace):
+        current = _workspace_placements(workspace, schema)
+        if not any(entry.get("instance") == args.instance for entry in current):
+            written["absent"] = current
+            return None
+        remaining = [entry for entry in current if entry.get("instance") != args.instance]
+        written["placements"] = remaining
+        return remaining
+
+    def mutation(workspace):
+        return set_workspace_param(workspace, schema, written["placements"])
+
+    result = _mutate(ctx, schema, mutation, None, "set", resolve_value=resolve_remaining)
+    if "absent" in written:
         return CommandResult.ok(
             [
                 {
                     "param": MACRO_PARAM,
                     "instance": args.instance,
-                    "placements": current,
+                    "placements": written["absent"],
                     "status": "absent",
                     "source": "workspace",
                     "workspace": ctx.run_id,
                 }
             ]
         )
-
-    remaining = [entry for entry in current if entry.get("instance") != args.instance]
-    written: dict = {"placements": remaining}
-
-    def mutation(workspace):
-        return set_workspace_param(workspace, schema, remaining)
-
-    result = _mutate(ctx, schema, mutation, remaining, "set")
     record = _annotate(result, args.instance, written.get("placements"))
     if record is not None:
         record["status"] = "removed"
     return result
 
 
-def _workspace_placements(workspace, schema) -> list:
-    value = workspace_param_value(workspace, schema)
-    if not isinstance(value, list):
+def _validate_placements(value: object) -> list:
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
         raise CommandError(
             [
                 error_record(
@@ -194,6 +197,10 @@ def _workspace_placements(workspace, schema) -> list:
             exit_code=1,
         )
     return value
+
+
+def _workspace_placements(workspace, schema) -> list:
+    return _validate_placements(workspace_param_value(workspace, schema))
 
 
 def _workspace_import(args, ctx, schema, placements: list) -> CommandResult:
@@ -359,19 +366,7 @@ def _project_placements(ctx: CommandContext) -> list:
     overrides, param_errors = _load_toml_overrides(ctx.project_dir)
     if param_errors:
         raise CommandError([error_record("invalid_param_config", reason=e) for e in param_errors])
-    value = overrides.get(MACRO_PARAM, [])
-    if not isinstance(value, list):
-        raise CommandError(
-            [
-                error_record(
-                    "invalid_value",
-                    param=MACRO_PARAM,
-                    reason="macro.placements must be a list of placement objects",
-                )
-            ],
-            exit_code=1,
-        )
-    return value
+    return _validate_placements(overrides.get(MACRO_PARAM, []))
 
 
 def _project_import(args, ctx, schema, placements: list) -> CommandResult:

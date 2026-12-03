@@ -507,3 +507,17 @@ class TestSharedColorPolicy:
         assert log_view.RED is pretty.RED
         assert log_view.CYAN is pretty.CYAN
         assert log_view.RESET is pretty.RESET
+
+    def test_render_result_json_sanitizes_non_finite_floats(self):
+        import json
+
+        from chipcompiler.cli.core.types import CommandResult, OutputMode
+        from chipcompiler.cli.rendering.render import render_result
+
+        buf = io.StringIO()
+        render_result(
+            CommandResult.ok([{"wns": float("nan"), "nested": [float("inf"), -float("inf"), 1.5]}]),
+            OutputMode.JSON,
+            file=buf,
+        )
+        assert json.loads(buf.getvalue()) == [{"wns": None, "nested": [None, None, 1.5]}]

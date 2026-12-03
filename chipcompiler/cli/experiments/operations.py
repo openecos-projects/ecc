@@ -302,6 +302,25 @@ def read_package(package: Path) -> Iterator[tuple[tarfile.TarFile, dict[str, Any
         yield archive, manifest
 
 
+def _valid_file_entries(entries: object) -> tuple[list[dict[str, Any]], list[str]]:
+    if not isinstance(entries, list):
+        return [], ["manifest: files must be a list"]
+    valid: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for entry in entries:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("path"), str)
+            and isinstance(entry.get("sha256"), str)
+            and isinstance(entry.get("size"), int)
+            and not isinstance(entry.get("size"), bool)
+        ):
+            valid.append(entry)
+        else:
+            errors.append("manifest: invalid file entry")
+    return valid, errors
+
+
 def verify_package(package: Path) -> dict[str, Any]:
     errors: list[str] = []
     with read_package(package) as (archive, manifest):
@@ -309,25 +328,18 @@ def verify_package(package: Path) -> dict[str, Any]:
             errors.append("manifest: invalid kind")
         if manifest.get("schema_version") != SCHEMA_VERSION:
             errors.append("manifest: unsupported schema_version")
-        entries = manifest.get("files")
-        if not isinstance(entries, list):
-            errors.append("manifest: files must be a list")
-            entries = []
-        paths = [entry.get("path") for entry in entries if isinstance(entry, dict)]
+        raw_entries = manifest.get("files")
+        valid_entries, entry_errors = _valid_file_entries(raw_entries)
+        errors.extend(entry_errors)
+        paths = [entry["path"] for entry in valid_entries]
         if len(paths) != len(set(paths)):
             errors.append("manifest: duplicate file path")
-        if manifest.get("file_fingerprint") != payload_fingerprint(entries):
+        if manifest.get("file_fingerprint") != payload_fingerprint(
+            raw_entries if isinstance(raw_entries, list) else []
+        ):
             errors.append("manifest: file_fingerprint mismatch")
         names = {member.name for member in archive.getmembers()}
-        for entry in entries:
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("path"), str)
-                or not isinstance(entry.get("sha256"), str)
-                or not isinstance(entry.get("size"), int)
-            ):
-                errors.append("manifest: invalid file entry")
-                continue
+        for entry in valid_entries:
             name = f"./{entry['path']}"
             if name not in names:
                 errors.append(f"missing: {entry['path']}")
@@ -341,15 +353,12 @@ def verify_package(package: Path) -> dict[str, Any]:
             digest = hashlib.sha256(content).hexdigest()
             if len(content) != entry["size"]:
                 errors.append(f"size: {entry['path']}")
-            if digest != entry.get("sha256"):
+            if digest != entry["sha256"]:
                 errors.append(f"checksum: {entry['path']}")
         expected_inputs = {
             entry["path"]: entry["sha256"]
-            for entry in entries
-            if isinstance(entry, dict)
-            and entry.get("path") in {"ecc.toml", "project.json"}
-            or isinstance(entry, dict)
-            and "/rtl/" in f"/{entry.get('path', '')}"
+            for entry in valid_entries
+            if entry["path"] in {"ecc.toml", "project.json"} or "/rtl/" in f"/{entry['path']}"
         }
         if manifest.get("inputs") != expected_inputs:
             errors.append("manifest: inputs fingerprint mismatch")
@@ -362,6 +371,8 @@ def verify_package(package: Path) -> dict[str, Any]:
 def package_report(package: Path) -> dict[str, Any]:
     with read_package(package) as (archive, manifest):
         files = manifest.get("files", [])
+        if not isinstance(files, list):
+            raise ValueError("manifest: files must be a list")
         payloads: dict[str, Any] = {}
         invalid_json: list[str] = []
         for member in archive.getmembers():
@@ -406,7 +417,13 @@ def package_report(package: Path) -> dict[str, Any]:
             "workspace": manifest.get("workspace"),
             "created_at": manifest.get("created_at"),
             "file_count": len(files),
-            "total_bytes": sum(entry.get("size", 0) for entry in files if isinstance(entry, dict)),
+            "total_bytes": sum(
+                entry["size"]
+                for entry in files
+                if isinstance(entry, dict)
+                and isinstance(entry.get("size"), int)
+                and not isinstance(entry.get("size"), bool)
+            ),
             "file_fingerprint": manifest.get("file_fingerprint"),
             "runtime": manifest.get("runtime", {}),
             "inputs": manifest.get("inputs", {}),
@@ -699,20 +716,12 @@ def _first_number(value: Any, keys: set[str]) -> float | None:
 def summarize_evidence(
     flow: dict[str, Any], checklist: dict[str, Any], qor: dict[str, Any], payloads: Any
 ) -> dict[str, Any]:
-    status_values = [
-        item.get("status") for item in checklist.get("items", []) if isinstance(item, dict)
-    ]
+    score = qor_score(qor)
     violation_count = _first_number(payloads, {"violation_count", "violations", "error_count"})
     return {
-        "flow_status": flow.get("status", "unknown"),
-        "checklist_status": "blocked"
-        if "blocked" in status_values
-        else "attention"
-        if "warning" in status_values
-        else "passed"
-        if status_values and all(value == "passed" for value in status_values)
-        else "unknown",
-        "qor": qor.get("qor_score", qor.get("score", "unknown")),
+        "flow_status": flow_status(flow),
+        "checklist_status": checklist_status(checklist),
+        "qor": score if score is not None else "unknown",
         "violation_count": int(violation_count) if violation_count is not None else "unknown",
     }
 
@@ -782,12 +791,13 @@ def run_sweep(project: Path, name: str, max_candidates: int | None) -> dict[str,
 
             shutil.copytree(project, candidate_project, ignore=ignore)
             manifest_path = candidate_project / MANIFEST_FILENAME
-            manifest = load_json(manifest_path, {})
-            if isinstance(manifest, dict):
-                manifest["root_path"] = str(candidate_project)
-                manifest["workspaces"] = []
-                manifest["runtime_processes"] = {}
-                dump_json(manifest_path, manifest)
+            if manifest_path.is_file():
+                manifest = load_json(manifest_path)
+                if isinstance(manifest, dict) and manifest:
+                    manifest["root_path"] = str(candidate_project)
+                    manifest["workspaces"] = []
+                    manifest["runtime_processes"] = {}
+                    dump_json(manifest_path, manifest)
         workspace = candidate_project / candidate["id"]
         existing = previous_results.get(candidate["id"])
         if (

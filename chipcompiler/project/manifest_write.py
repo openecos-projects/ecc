@@ -235,11 +235,14 @@ def update_manifest(project_dir: str | Path, mutator) -> bool:
         return False
 
 
+MANIFEST_LOCK_FILENAME = ".manifest.lock"
+
+
 @contextmanager
 def manifest_lock(project_dir: str | Path, *, blocking: bool = True):
     from chipcompiler.project.locking import flock_file
 
-    yield_lock_path = os.path.join(str(project_dir), ".manifest.lock")
+    yield_lock_path = os.path.join(str(project_dir), MANIFEST_LOCK_FILENAME)
     with flock_file(yield_lock_path, exclusive=True, blocking=blocking):
         yield
 
