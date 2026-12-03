@@ -256,12 +256,13 @@ def _bundle_timing_summary(workspace, step, bundle: Path, destination: Path) -> 
 def _publish_layout(directory, parameters, step, path, reuse_inputs, feature_step, log_path):
     from chipcompiler.replay.capture import capture_native
 
-    from .eccdb_module import EccDbModule, database_type
+    from .eccdb_module import EccDbModule
 
     _arm_parent_death_signal()
     redirect_stdio_to_file(str(log_path))
     workspace = Workspace(directory=directory, parameters=parameters)
-    module = EccDbModule(database_type().open_binary(path))
+    module = EccDbModule()
+    module.load_data(path)
     if reuse_inputs and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") != "1":
         capture_native(module)
     if not runner.write_data(

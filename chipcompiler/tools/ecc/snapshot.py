@@ -1,12 +1,15 @@
 """Publish the layout artifacts owned by a physical step."""
 
+import os
 import shutil
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import StepEnum
 from chipcompiler.data.flow.options import geometry_snapshot_codec
+from chipcompiler.utility.path import file_identity
 
 from .artifact_reuse import existing_input_bundle, reusable_thumbnail
 from .binary_v3_toc import BUNDLE_DOMAIN, inspect_binary_v3, verify_binary_v3
@@ -15,12 +18,65 @@ from .clock_tree import clock_tree_stage_for_step
 _CODECS = {"none": 0, "zstd": 1, "zlib": 2}
 _DRC_PACK = 0x000E
 _CLOCK_TREE_PACK = 0x000F
-# Required chunks for a full bundle in BinaryV3Archive::load.
+# Required chunks for a viewer-ready published snapshot (core layout + render/overview).
 _LAYOUT_CHUNKS = frozenset(range(0x1, 0xE)) | {0x1001, 0x1002, 0x1003}
 
 
-def save_eccdb_snapshot(workspace, step, module, *, reuse_inputs: bool = False) -> bool:
-    """Publish a snapshot. With no module, return False if copying cannot supply it."""
+def _source_matches_module(module, source: Path) -> bool:
+    if module is None:
+        return True
+    loaded_from_bundle = getattr(module, "loaded_from_bundle", None)
+    return callable(loaded_from_bundle) and bool(loaded_from_bundle(source))
+
+
+def _publish_outputs(
+    outputs: list[tuple[Path | None, Path]], before_publish: Callable[[], bool] | None
+) -> bool:
+    with ExitStack() as scratch, ExitStack() as rollback:
+        backups: dict[Path, Path] = {}
+        for _, output in outputs:
+            if output.exists() or output.is_symlink():
+                backup_dir = Path(scratch.enter_context(TemporaryDirectory(dir=output.parent)))
+                backup = backup_dir / output.name
+                try:
+                    os.link(output, backup, follow_symlinks=False)
+                except OSError:
+                    if output.is_symlink():
+                        os.symlink(os.readlink(output), backup)
+                    elif output.is_file():
+                        shutil.copy2(output, backup)
+                    else:
+                        raise
+                backups[output] = backup
+
+        if before_publish is not None and not before_publish():
+            return False
+        for staged, output in outputs:
+            if staged is None:
+                output.unlink(missing_ok=True)
+            else:
+                staged.replace(output)
+            if backup := backups.get(output):
+                rollback.callback(backup.replace, output)
+            else:
+                rollback.callback(output.unlink, missing_ok=True)
+        rollback.pop_all()
+    return True
+
+
+def save_eccdb_snapshot(
+    workspace,
+    step,
+    module,
+    *,
+    reuse_inputs: bool = False,
+    before_publish: Callable[[], bool] | None = None,
+    extra_outputs: tuple[tuple[Path, Path], ...] = (),
+) -> bool:
+    """Publish the snapshot and any staged siblings after caller validation.
+
+    With no module, return False if copying cannot supply the snapshot.
+    """
     output = step.output
     if output.db is None:
         raise ValueError(f"EccDB snapshot output is not configured for {step.name}")
@@ -29,31 +85,34 @@ def save_eccdb_snapshot(workspace, step, module, *, reuse_inputs: bool = False) 
     codec = geometry_snapshot_codec(workspace)
     reusable_source: Path | None = None
     toc = None
-    if source is not None and step.name != StepEnum.DRC:
-        with suppress(OSError, ValueError):
-            toc = inspect_binary_v3(source)
-    if toc is not None:
-        has_drc = _DRC_PACK in toc.chunks
-        if has_drc and module is not None:
-            module.eccdb_database.packs.clear_drc_violations()
-        if (
-            clock_stage is None
-            and not has_drc
-            and _CLOCK_TREE_PACK not in toc.chunks
-            and toc.domain == BUNDLE_DOMAIN
-            and toc.chunks.keys() >= _LAYOUT_CHUNKS
-            and all(
-                toc.chunks[kind].schema == 1 and toc.chunks[kind].stored_bytes > 0
-                for kind in _LAYOUT_CHUNKS
-            )
-            and all(entry.codec == _CODECS[codec] for entry in toc.chunks.values())
-        ):
-            reusable_source = source
-
     image = Path(output.image) if output.image else None
-    upstream_image = (
-        reusable_thumbnail(step, source) if source is not None and image is not None else None
-    )
+    upstream_image = None
+    source_identity = None
+    upstream_image_identity = None
+    if source is not None and _source_matches_module(module, source):
+        with suppress(OSError):
+            source_identity = file_identity(source)
+            if step.name != StepEnum.DRC:
+                with suppress(OSError, ValueError):
+                    toc = inspect_binary_v3(source)
+            if image is not None and (candidate := reusable_thumbnail(step, source)) is not None:
+                upstream_image_identity = file_identity(candidate)
+                upstream_image = candidate
+    if (
+        toc is not None
+        and clock_stage is None
+        and _DRC_PACK not in toc.chunks
+        and _CLOCK_TREE_PACK not in toc.chunks
+        and toc.domain == BUNDLE_DOMAIN
+        and toc.chunks.keys() >= _LAYOUT_CHUNKS
+        and all(
+            toc.chunks[kind].schema == 1 and toc.chunks[kind].stored_bytes > 0
+            for kind in _LAYOUT_CHUNKS
+        )
+        and all(entry.codec == _CODECS[codec] for entry in toc.chunks.values())
+    ):
+        reusable_source = source
+
     needs_render = image is not None and upstream_image is None
     if module is None and (reusable_source is None or needs_render):
         return False
@@ -63,40 +122,66 @@ def save_eccdb_snapshot(workspace, step, module, *, reuse_inputs: bool = False) 
     with ExitStack() as stack:
         staged = Path(stack.enter_context(TemporaryDirectory(dir=destination.parent)))
         bundle = staged / destination.name
-        if reusable_source is not None:
-            shutil.copyfile(reusable_source, bundle)
-            if module is None:
-                from .eccdb_module import database_type
+        copied = False
+        if reusable_source is not None and toc is not None:
+            try:
+                shutil.copyfile(reusable_source, bundle)
+                copied = (
+                    _source_matches_module(module, reusable_source)
+                    and file_identity(reusable_source) == source_identity
+                    and inspect_binary_v3(bundle) == toc
+                )
+                if copied and module is None:
+                    from .eccdb_module import database_type
 
-                try:
-                    staged_toc = inspect_binary_v3(bundle)
-                    if staged_toc != toc:
-                        return False
-                    verify_binary_v3(bundle, staged_toc)
+                    verify_binary_v3(bundle, toc)
                     # Exercise the native TOC reader and global view without restoring routing.
                     database_type().open_binary(bundle, load_mask="global_only").info()
-                except (OSError, ValueError, RuntimeError):
-                    return False
-        else:
-            assert module is not None
+            except (OSError, ValueError, RuntimeError):
+                copied = False
+            if not copied:
+                upstream_image = None
+        if not copied:
+            if module is None:
+                return False
+            if step.name != StepEnum.DRC:
+                detach = getattr(module, "detach_drc_pack", None)
+                if callable(detach):
+                    detach(known_present=toc is not None and _DRC_PACK in toc.chunks)
             if clock_stage is None:
                 clear = getattr(module, "clear_clock_tree", None)
                 if callable(clear):
                     clear()
             if module.save_data(bundle, codec=codec) is False:
                 return False
+        thumbnail = None
         if image is not None:
             image.parent.mkdir(parents=True, exist_ok=True)
             image_scratch = Path(stack.enter_context(TemporaryDirectory(dir=image.parent)))
             thumbnail = image_scratch / image.name
-            if upstream_image is not None:
-                shutil.copyfile(upstream_image, thumbnail)
-            else:
-                assert module is not None
+            thumbnail_copied = False
+            if source is not None and upstream_image is not None:
+                try:
+                    if copied or _source_matches_module(module, source):
+                        shutil.copyfile(upstream_image, thumbnail)
+                        thumbnail_copied = (
+                            _source_matches_module(module, source)
+                            and reusable_thumbnail(step, source) == upstream_image
+                            and file_identity(source) == source_identity
+                            and file_identity(upstream_image) == upstream_image_identity
+                        )
+                except OSError:
+                    thumbnail_copied = False
+            if not thumbnail_copied:
+                if module is None:
+                    return False
+                thumbnail.unlink(missing_ok=True)
                 module.render_thumbnail_png(thumbnail)
-            bundle.replace(destination)
-            thumbnail.replace(image)
-        else:
-            bundle.replace(destination)
-            (destination.parent / "thumbnail.png").unlink(missing_ok=True)
-    return True
+        return _publish_outputs(
+            [
+                (bundle, destination),
+                (thumbnail, image or destination.with_name("thumbnail.png")),
+                *extra_outputs,
+            ],
+            before_publish,
+        )

@@ -1,5 +1,6 @@
 import json
 from importlib import import_module
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -39,6 +40,26 @@ def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
             },
         }
     }
+
+
+@pytest.mark.parametrize("supports_detach", [True, False])
+def test_populate_drc_pack_keeps_empty_pack_on_clean_run(tmp_path, supports_detach):
+    (tmp_path / "violation_map.json").write_text("[]")
+    step = EccStep(name=StepEnum.DRC.value, data=EccData(steps={StepEnum.DRC.value: tmp_path}))
+    database = Mock()
+    module = EccDbModule(database)
+    module.record_clean_drc_pack = Mock(wraps=module.record_clean_drc_pack)
+    clear = database.packs.clear_drc_violations
+    if not supports_detach:
+        clear.side_effect = [TypeError("unexpected keyword argument 'detach'"), None]
+
+    assert populate_drc_pack(step, module) == []
+    module.record_clean_drc_pack.assert_called_once_with()
+    calls = [call(detach=False)]
+    if not supports_detach:
+        calls.append(call())
+    assert clear.call_args_list == calls
+    database.packs.add_drc_violation.assert_not_called()
 
 
 @pytest.mark.parametrize("clean", [False, True])

@@ -74,12 +74,13 @@ def test_runner_captures_clock_tree_before_save(tmp_path, monkeypatch, name, ena
 def test_snapshot_clears_ineligible_clock_tree_before_writing(tmp_path, name, enabled, clears):
     workspace = _workspace(tmp_path, enabled=enabled)
     step = EccStep(name=name, output=EccOutput(db=tmp_path / "design.edb"))
-    module = Mock()
+    module = Mock(spec=EccDbModule)
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"bundle")
 
     assert save_eccdb_snapshot(workspace, step, module)
     methods = [method for method, _, _ in module.mock_calls]
-    assert methods == (["clear_clock_tree", "save_data"] if clears else ["save_data"])
+    expected = ["detach_drc_pack"] + (["clear_clock_tree"] if clears else []) + ["save_data"]
+    assert methods == expected
 
 
 @pytest.fixture

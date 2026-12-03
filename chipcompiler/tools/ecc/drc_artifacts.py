@@ -74,10 +74,13 @@ def populate_drc_pack(step: EccStep, ecc_module) -> list[dict] | None:
         for violation in violations
     ]
 
-    packs = database.packs
-    packs.clear_drc_violations()
-    for row in rows:
-        packs.add_drc_violation(**row)
+    if rows:
+        packs = database.packs
+        packs.clear_drc_violations()
+        for row in rows:
+            packs.add_drc_violation(**row)
+    else:
+        ecc_module.record_clean_drc_pack()
     return violations
 
 

@@ -1,4 +1,6 @@
+import gzip
 import os
+import shutil
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -11,11 +13,44 @@ from chipcompiler.data.handshake import (
     write_request,
     write_response,
 )
-from chipcompiler.data.handshake.files import REQ_FILE
-from chipcompiler.tools.ecc.artifact_reuse import save_design_files
+from chipcompiler.data.handshake.files import REQ_FILE, RSP_FILE
+from chipcompiler.tools.ecc.artifact_reuse import reusable_design_exports, save_design_files
 from chipcompiler.tools.ecc.builder import build_step
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
 from chipcompiler.utility.path import require_path
 from test.flow_fixture import bind_design_producer
+
+
+@pytest.mark.parametrize(
+    ("compressed", "suffix", "reusable"),
+    [
+        (False, ".def", True),
+        (False, ".def.gz", False),
+        (True, ".def", False),
+        (True, ".def.gz", True),
+    ],
+)
+def test_reuse_uppercase_gzip_suffixes(tmp_path, compressed, suffix, reusable):
+    output = tmp_path / "routing_ecc" / "output"
+    output.mkdir(parents=True)
+    bundle, definition, verilog = (output / name for name in ("design.edb", "in.def.GZ", "in.v.GZ"))
+    bundle.touch()
+    contents = b"DESIGN top ;"
+    definition.write_bytes(gzip.compress(contents) if compressed else contents)
+    verilog.write_text("module top; endmodule")
+    (output.parent / "subflow.json").touch()
+    step = build_step(
+        Workspace(directory=tmp_path),
+        "sta",
+        definition,
+        verilog,
+        bundle,
+        output_def=tmp_path / f"out{suffix}",
+        output_verilog=tmp_path / "out.v.gz",
+    )
+    bind_design_producer(step, DesignFiles(db=bundle, def_=definition, verilog=verilog))
+
+    assert reusable_design_exports(step) == DesignFiles(def_=definition if reusable else None)
 
 
 @pytest.mark.parametrize(
@@ -52,6 +87,7 @@ def test_reuse_only_exports_of_loaded_database(
     if not has_request:
         (request.directory / "req.json").unlink()
     module = Mock()
+    module.loaded_from_bundle.return_value = True
 
     save_design_files(step, module, reuse_inputs=True)
 
@@ -122,6 +158,7 @@ def test_exports_require_producer_attempt_and_fresh_bundle(tmp_path, case):
         producer_request.touch()
         os.utime(producer_request, ns=(11, 11))
     module = Mock()
+    module.loaded_from_bundle.return_value = True
 
     save_design_files(step, module, reuse_inputs=True)
 
@@ -137,3 +174,79 @@ def test_exports_require_producer_attempt_and_fresh_bundle(tmp_path, case):
         module.verilog_save.assert_not_called()
     else:
         module.verilog_save.assert_called_once_with(output_verilog=output_verilog)
+
+
+@pytest.mark.parametrize(
+    ("changed_file", "before_copy"),
+    [("bundle", True), ("bundle", False), ("def", False), ("verilog", False)],
+)
+def test_save_design_files_revalidates_staged_exports(
+    tmp_path, monkeypatch, changed_file, before_copy
+):
+    upstream = tmp_path / "routing_ecc" / "output"
+    upstream.mkdir(parents=True)
+    bundle, definition, verilog = (upstream / name for name in ("design.edb", "in.def", "in.v"))
+    lef = tmp_path / "tech.lef"
+    lef.write_text("VERSION 5.8 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nEND LIBRARY\n")
+    definition.write_text(
+        "VERSION 5.8 ;\nDESIGN loaded ;\nUNITS DISTANCE MICRONS 1000 ;\n"
+        "DIEAREA ( 0 0 ) ( 1000 1000 ) ;\nEND DESIGN\n"
+    )
+    verilog.write_text("module loaded; endmodule\n")
+    database_type().open_lef_def([lef], definition).write_binary(bundle, codec="none")
+    (upstream.parent / "subflow.json").touch()
+    output_def, output_verilog = tmp_path / "out.def", tmp_path / "out.v"
+    step = build_step(
+        Workspace(directory=tmp_path),
+        "sta",
+        definition,
+        verilog,
+        bundle,
+        output_def,
+        output_verilog,
+    )
+    design = DesignFiles(db=bundle, def_=definition, verilog=verilog)
+    bind_design_producer(step, design)
+    module = EccDbModule()
+    assert module.load_data(bundle)
+    save_def = Mock(wraps=module.def_save)
+    save_verilog = Mock(wraps=module.verilog_save)
+    monkeypatch.setattr(module, "def_save", save_def)
+    monkeypatch.setattr(module, "verilog_save", save_verilog)
+
+    changed = {"bundle": bundle, "def": definition, "verilog": verilog}[changed_file]
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"replacement design")
+    shutil.copystat(changed, replacement)
+    if changed == verilog:
+        replacement_ns = (upstream.parent / RSP_FILE).stat().st_mtime_ns + 1_000_000_000
+        os.utime(replacement, ns=(replacement_ns, replacement_ns))
+    copyfile = shutil.copyfile
+
+    def copy_with_replacement(source, destination):
+        copied = copyfile(source, destination)
+        if source == definition:
+            replacement.replace(changed)
+        return copied
+
+    if before_copy:
+        replacement.replace(changed)
+    else:
+        monkeypatch.setattr(shutil, "copyfile", copy_with_replacement)
+    assert reusable_design_exports(step) == DesignFiles(def_=definition, verilog=verilog)
+
+    save_design_files(step, module, reuse_inputs=True)
+
+    assert not replacement.exists()
+    if changed == verilog:
+        save_def.assert_not_called()
+        assert output_def.read_bytes() == definition.read_bytes()
+    else:
+        save_def.assert_called_once_with(def_path=output_def)
+        assert "DESIGN loaded ;" in output_def.read_text()
+    if changed != definition:
+        save_verilog.assert_called_once_with(output_verilog=output_verilog)
+        assert "module loaded(" in output_verilog.read_text()
+    else:
+        save_verilog.assert_not_called()
+        assert output_verilog.read_bytes() == verilog.read_bytes()

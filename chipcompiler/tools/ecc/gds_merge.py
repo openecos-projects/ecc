@@ -11,12 +11,11 @@ import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from importlib import import_module
 from pathlib import Path
 
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.data.pdk import PDK
-from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule, eccdb_capability
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
@@ -56,10 +55,18 @@ def pdk_gds_files(pdk: PDK) -> list[Path]:
 
 
 def _native_gds_merges_transitively(ecc_module: EccModule) -> bool:
-    if isinstance(ecc_module, EccDbModule):
-        eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
-        return bool(getattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", False))
-    return True
+    return not isinstance(ecc_module, EccDbModule) or eccdb_capability(
+        "GDS_TRANSITIVE_LIBRARY_MERGE"
+    )
+
+
+def _warn_abstract_masters(logger: Logger | logging.Logger, missing: list[str]) -> None:
+    if missing:
+        logger.warning(
+            "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
+            len(missing),
+            ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else ""),
+        )
 
 
 def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> None:
@@ -68,16 +75,15 @@ def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
     libraries = pdk_gds_files(workspace.pdk)
     if output_path and not libraries:
         workspace.logger.warning(_NO_PDK_GDS_WARNING, output_path)
-    ecc_module.gds_save(
+    native_merge = not libraries or _native_gds_merges_transitively(ecc_module)
+    abstract_masters = ecc_module.gds_save(
         output_path=output_path,
         layer_map_path=workspace.pdk.mapping_file or "",
         lib_gds_paths=libraries,
     )
-    if (
-        libraries
-        and not _native_gds_merges_transitively(ecc_module)
-        and not merge_pdk_cell_layouts(workspace, step)
-    ):
+    if native_merge and isinstance(abstract_masters, list):
+        _warn_abstract_masters(workspace.logger, abstract_masters)
+    if not native_merge and not merge_pdk_cell_layouts(workspace, step):
         raise RuntimeError(f"Failed to merge PDK GDS into {output_path}")
 
 
@@ -127,12 +133,7 @@ def merge_pdk_gds(
             result.merged.append(name)
 
     result.missing = sorted(pending)
-    if result.missing:
-        log.warning(
-            "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
-            len(result.missing),
-            ", ".join(result.missing[:10]) + (" ..." if len(result.missing) > 10 else ""),
-        )
+    _warn_abstract_masters(log, result.missing)
 
     if not result.merged and top_index is None:
         return result
