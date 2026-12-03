@@ -198,7 +198,7 @@ def project_rows(ctx: CommandContext) -> "list[ParamRow] | CommandResult":
         schema = item.schema
         if item.step is not None:
             continue
-        if in_flow and not schema.workspace_wide and not in_flow.intersection(schema.steps):
+        if not schema.in_flow(in_flow):
             continue
         if not is_step_scoped(schema):
             rows.append(

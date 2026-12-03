@@ -82,7 +82,7 @@ def project_list_records(
     )
     flow_steps = set(flow_step_names)
     first_flow_step = flow_step_names[0] if flow_step_names else ""
-    if selected_step and flow_steps and selected_step not in flow_steps:
+    if selected_step and selected_step != "pdk" and flow_steps and selected_step not in flow_steps:
         return []
     by_key = {rp.key: rp for rp in resolved}
     resolve = placement_record_resolver(ctx.config, overrides)

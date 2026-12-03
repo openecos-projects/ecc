@@ -6,12 +6,24 @@ from chipcompiler.data.step_parameters import STEP_TABLE
 
 def set_parameter(text: str, schema, value: object, step: str | None = None) -> str:
     table, name = parameter_location(schema, step)
-    return set_scoped_key(text, table, name, value)
+    updated = set_scoped_key(text, table, name, value)
+    if schema.pdk_target is not None:
+        cleaned = remove_scoped_key(updated, "params.pdk", schema.name)
+        if cleaned is not None:
+            updated = cleaned
+    return updated
 
 
 def unset_parameter(text: str, schema, step: str | None = None) -> str | None:
     table, name = parameter_location(schema, step)
-    return remove_scoped_key(text, table, name)
+    result = remove_scoped_key(text, table, name)
+    if schema.pdk_target is not None:
+        legacy = remove_scoped_key(
+            result if result is not None else text, "params.pdk", schema.name
+        )
+        if legacy is not None:
+            return legacy
+    return result
 
 
 def parameter_location(schema, step: str | None = None) -> tuple[str, str]:
