@@ -144,6 +144,54 @@ def test_external_workspace_can_be_inferred_with_explicit_project(
     )
 
 
+@pytest.mark.parametrize("subdirectory", [".", "log"])
+def test_standalone_workspace_accepts_explicit_workspace_pwd(
+    tmp_path, monkeypatch, capsys, subdirectory
+):
+    current = tmp_path / "standalone"
+    (current / "home").mkdir(parents=True)
+    (current / "home" / "flow.json").write_text('{"schema_version": 3, "steps": []}')
+    cwd = current / subdirectory
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
+
+    assert cli_main.run(["status", "--workspace", str(cwd), "--json"]) == 0
+
+    record = json.loads(capsys.readouterr().out)[0]
+    assert record["workspace"] == str(current)
+
+    for bad_path in (tmp_path / "missing_workspace", current / "typo"):
+        assert cli_main.run(["status", "--workspace", str(bad_path), "--json"]) == 1
+        missing_record = json.loads(capsys.readouterr().out)[0]
+        assert missing_record["status"] == "missing"
+        assert missing_record["workspace"] == str(bad_path)
+
+
+def test_undeclared_marker_under_manifest_project_is_not_inferred(
+    tmp_path, manifest_stubs, monkeypatch
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    declared = project / "sole_declared"
+    (declared / "home").mkdir(parents=True)
+    (declared / "home" / "flow.json").write_text('{"schema_version": 3, "steps": []}')
+    manifest_stubs.write(project, [manifest_stubs.entry(project, "sole_declared")])
+
+    scratch = project / "scratch"
+    (scratch / "home").mkdir(parents=True)
+    (scratch / "home" / "flow.json").write_text('{"schema_version": 3, "steps": []}')
+    monkeypatch.chdir(scratch)
+
+    for command_input in (_input(), _input(project=str(project))):
+        ctx = build_context(command_input)
+        assert (ctx.project_dir, ctx.run_id, ctx.run_dir, ctx.manifest_error) == (
+            str(project),
+            "sole_declared",
+            str(declared),
+            None,
+        )
+
+
 def test_standalone_workspace_defaults_to_current_absolute_path(tmp_path, monkeypatch, capsys):
     current = tmp_path / "standalone"
     (current / "home").mkdir(parents=True)

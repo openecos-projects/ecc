@@ -28,7 +28,10 @@ from chipcompiler.cli.core.invocation import (
     execute_command,
 )
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -60,11 +63,9 @@ def apply_cmd(
             help="Keep the successful --step output current and invalidate only its suffix",
         ),
     ] = False,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Atomically apply a batch of Project or Workspace parameters."""

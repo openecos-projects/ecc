@@ -7,11 +7,6 @@ ENV_THREADS = "ECC_THREADS"
 _LOG = logging.getLogger(__name__)
 
 
-def effective_default_threads(configured_default: int, *, cpu_count: int | None = None) -> int:
-    """Cap a tool's configured default to the available CPU count."""
-    return max(1, min(configured_default, cpu_count or os.cpu_count() or 4))
-
-
 def env_thread_budget() -> int | None:
     """Validated positive integer from ``ECC_THREADS``, or None when unset/invalid."""
     raw = os.environ.get(ENV_THREADS, "").strip()

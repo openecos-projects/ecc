@@ -62,11 +62,11 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
         from chipcompiler.cli.project.config import _resolve_path
 
         return _resolve_path(cfg.project_dir or project_dir, cfg.pdk_root), "ecc.toml"
-    from chipcompiler.cli.project.config import _pdk_root_from_env
+    from chipcompiler.cli.project.config import resolve_env_pdk_root
 
-    root = _pdk_root_from_env()
+    root, env_var = resolve_env_pdk_root(require_dir=True)
     if root:
-        return root, "ECC_PDK_ROOT"
+        return root, env_var
     return "", "unbound"
 
 

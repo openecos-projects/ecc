@@ -240,15 +240,13 @@ def probe_kepler_formal() -> ProbeResult:
 def probe_pdk(cfg) -> ProbeResult:
     from chipcompiler.cli.project.config import (
         _validate_pdk_contents,
+        resolve_env_pdk_root,
         resolve_pdk_overrides,
         resolve_pdk_root,
     )
 
     if cfg is None:
-        root = (
-            os.environ.get("ECC_PDK_ROOT", "").strip()
-            or os.environ.get("CHIPCOMPILER_ICS55_PDK_ROOT", "").strip()
-        )
+        root, _env_var = resolve_env_pdk_root(require_dir=False)
         if not root:
             return ProbeResult(
                 "pdk",
@@ -258,7 +256,6 @@ def probe_pdk(cfg) -> ProbeResult:
                     "ECC_PDK_ROOT or CHIPCOMPILER_ICS55_PDK_ROOT"
                 ),
             )
-        root = os.path.abspath(os.path.expanduser(root))
     else:
         root = resolve_pdk_root(cfg)
         if not root:

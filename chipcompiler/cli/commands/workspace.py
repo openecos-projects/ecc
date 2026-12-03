@@ -25,7 +25,10 @@ from chipcompiler.cli.core.inputs import (
 )
 from chipcompiler.cli.core.invocation import execute_command
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     StepSubprocessOption,
@@ -59,11 +62,9 @@ def execution_cmd(
     *,
     project: ProjectOption = None,
     step_subprocess: StepSubprocessOption = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Show or change execution mode in home/flow.json without resetting results."""
@@ -86,7 +87,7 @@ def execution_cmd(
 def reconcile_deletes_cmd(
     *,
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceReconcileDeletesInput(
@@ -115,8 +116,8 @@ def fork_cmd(
         str | None, typer.Option("--to", help="Create only the inclusive --from/--to range")
     ] = None,
     step_subprocess: StepSubprocessOption = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Fork a workspace into a new one that continues from a step.
@@ -153,11 +154,9 @@ def archive_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceArchiveInput(
@@ -176,11 +175,9 @@ def delete_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     delete_directory: Annotated[bool, typer.Option("--delete-directory")] = False,
     plain: PlainOption = False,
 ) -> None:
@@ -201,11 +198,9 @@ def reset_flow_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceResetFlowInput(
@@ -229,8 +224,8 @@ def create_cmd(
     to_step: Annotated[str | None, typer.Option("--to")] = None,
     param_set: Annotated[list[str] | None, typer.Option("--set")] = None,
     step_subprocess: StepSubprocessOption = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceCreateInput(
@@ -257,7 +252,7 @@ def import_cmd(
         typer.Option("--path", help="Exact absolute directory of an existing workspace"),
     ],
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Register an existing workspace without changing or running it.
@@ -295,11 +290,9 @@ def refresh_cmd(
     ] = False,
     project: ProjectOption = None,
     step_subprocess: StepSubprocessOption = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Recreate a workspace from ecc.toml without running it.

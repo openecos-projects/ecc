@@ -292,6 +292,41 @@ class TestDoctorCommand:
         assert "PDK root directory not found" in result.remediation
         assert "ECC_PDK_ROOT" in result.remediation
 
+    def test_ics55_env_pdk_transitions_from_standalone_doctor_to_project_check(
+        self, tmp_path, capsys, monkeypatch, minimal_ics55_pdk_factory, plain_records
+    ):
+        env_pdk = minimal_ics55_pdk_factory(tmp_path / "env-pdk")
+        explicit_pdk = minimal_ics55_pdk_factory(tmp_path / "explicit-pdk")
+        monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
+        monkeypatch.setenv("CHIPCOMPILER_ICS55_PDK_ROOT", str(env_pdk))
+        monkeypatch.setattr("chipcompiler.cli.inspection.env_probe.ALL_COMPONENTS", ("pdk",))
+        monkeypatch.setattr(env_probe, "probe_environment", real_probe_environment)
+        monkeypatch.chdir(tmp_path)
+
+        assert cli_main.run(["doctor", "--plain"]) == 0
+        doctor_records = plain_records(capsys.readouterr().out)
+        assert (doctor_records[1]["status"], doctor_records[1]["detail"]) == ("pass", str(env_pdk))
+
+        project = tmp_path / "demo"
+        assert cli_main.run(["init", str(project), "--example", "gcd"]) == 0
+        capsys.readouterr()
+
+        assert cli_main.run(["check", "--project", str(project), "--plain"]) == 0
+        capsys.readouterr()
+
+        assert cli_main.run(["pdk", "show", "--project", str(project), "--plain"]) == 0
+        shown = plain_records(capsys.readouterr().out)[0]
+        assert (shown["root"], shown["source"]) == (str(env_pdk), "CHIPCOMPILER_ICS55_PDK_ROOT")
+
+        assert cli_main.run(["pdk", "set-root", str(explicit_pdk), "--project", str(project)]) == 0
+        capsys.readouterr()
+        assert cli_main.run(["pdk", "show", "--project", str(project), "--plain"]) == 0
+        explicit_shown = plain_records(capsys.readouterr().out)[0]
+        assert (explicit_shown["root"], explicit_shown["source"]) == (
+            str(explicit_pdk),
+            "ecc.toml",
+        )
+
     def test_doctor_real_pdk_failure_names_problem(
         self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
     ):

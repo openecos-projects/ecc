@@ -14,7 +14,9 @@ from chipcompiler.cli.core.inputs import (
 )
 from chipcompiler.cli.core.invocation import execute_command
 from chipcompiler.cli.core.options import (
+    ExpectedRevisionOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -76,10 +78,8 @@ def export_cmd(
         bool,
         typer.Option("--include-debug", help="Include debug artifacts in the package"),
     ] = False,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    no_wait: NoWaitOption = False,
     additional_files: Annotated[str | None, typer.Option("--additional-files")] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,

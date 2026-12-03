@@ -52,29 +52,44 @@ def _marked_workspace(current: Path, project: Path | None) -> Path | None:
     return None
 
 
+def _is_manifest_project(root: Path) -> bool:
+    return os.path.lexists(root / MANIFEST_FILENAME)
+
+
+def _infer_project_workspace(root: Path, current: Path) -> str | None:
+    declared = _declared_workspace(root, current)
+    if declared is not None:
+        return declared
+    if _is_manifest_project(root):
+        return None
+    marked = _marked_workspace(current, root) if current.is_relative_to(root) else None
+    return str(marked) if marked is not None else None
+
+
 def resolve_current_location(
     project: str | None, workspace: str | None, *, workspace_supported: bool
 ) -> CurrentLocation:
     infer_workspace = workspace_supported and workspace is None
-    if project is not None and not infer_workspace:
-        return CurrentLocation(project, workspace)
-    current = Path.cwd().resolve()
     if project is not None:
+        if not infer_workspace:
+            return CurrentLocation(project, workspace)
+        current = Path.cwd().resolve()
         root = Path(os.path.realpath(project))
-        declared = _declared_workspace(root, current)
-        if declared is not None:
-            return CurrentLocation(project, declared)
-        marked = _marked_workspace(current, root) if current.is_relative_to(root) else None
-        return CurrentLocation(project, str(marked) if marked else workspace)
+        inferred = _infer_project_workspace(root, current)
+        return CurrentLocation(project, inferred if inferred is not None else workspace)
+    current = Path.cwd().resolve()
     if _project_marker(current):
-        return CurrentLocation(project, workspace)
+        return CurrentLocation(None, workspace)
     root = next((parent for parent in current.parents if _project_marker(parent)), None)
-    if not infer_workspace:
-        return CurrentLocation(str(root) if root else None, workspace)
-    declared = _declared_workspace(root, current) if root else None
-    if root and declared is not None:
-        return CurrentLocation(str(root), declared)
-    marked = _marked_workspace(current, root)
-    if marked:
-        return CurrentLocation(str(root or marked.parent), str(marked))
-    return CurrentLocation(str(root) if root else None, workspace)
+    if root is not None:
+        inferred = _infer_project_workspace(root, current) if infer_workspace else None
+        return CurrentLocation(str(root), inferred if inferred is not None else workspace)
+    if workspace_supported:
+        marked = _marked_workspace(current, None)
+        if marked is not None:
+            if workspace is None or (
+                os.path.isabs(workspace) and Path(os.path.realpath(workspace)) == current
+            ):
+                return CurrentLocation(str(marked.parent), str(marked))
+            return CurrentLocation(str(marked.parent), workspace)
+    return CurrentLocation(None, workspace)

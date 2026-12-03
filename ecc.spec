@@ -40,6 +40,7 @@ REQUIRED_DISTRIBUTION_METADATA = (
 )
 
 ECC_PACKAGE_RESOURCES = (
+    "chipcompiler/docs/examples/gcd",
     "chipcompiler/tools/ecc/configs",
     "chipcompiler/tools/yosys/scripts",
     "chipcompiler/tools/ecc_dreamplace/configs",

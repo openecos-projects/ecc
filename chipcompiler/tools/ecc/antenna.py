@@ -1,15 +1,12 @@
 """iMJ antenna verification runner and report/coverage helpers."""
 
-import re
 import shutil
-from collections.abc import Iterable
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
-from chipcompiler.utility import json_read, json_write
-from chipcompiler.utility.gzip import read_text_maybe_gzip
+from chipcompiler.utility import json_read
 from chipcompiler.utility.json import finite_number
 
 _DIAGNOSTIC_KEYS = (
@@ -17,47 +14,6 @@ _DIAGNOSTIC_KEYS = (
     "conductors_out_of_range",
     "partial_areas_dropped",
 )
-
-NO_ANTENNA_RULES = "0 ANTENNA rules defined in LEF — advisory check only, not foundry signoff"
-_LEF_ANTENNA_RULE = re.compile(
-    r"(?:^|;)\s*ANTENNA(?:AREA|CUM|DIFF|GATE|INOUTDIFF|INPUTGATE|LENGTH|MAX|METAL|"
-    r"OUTPUTDIFF|PARTIAL|SIDEAREA|SIZE)[A-Z]*\b",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-def has_lef_antenna_rules(lefs: Iterable[Path]) -> bool:
-    """Find an antenna-rule statement in the tech or cell LEFs."""
-    return any(
-        _LEF_ANTENNA_RULE.search(re.sub(r"#[^\n]*", "", read_text_maybe_gzip(lef))) for lef in lefs
-    )
-
-
-def _record_lef_coverage(workspace: Workspace, step_json: Path) -> None:
-    lefs = list(workspace.pdk.lefs)
-    if workspace.pdk.tech:
-        lefs.insert(0, workspace.pdk.tech)
-    if not lefs:
-        return
-    try:
-        if has_lef_antenna_rules(lefs):
-            return
-    except (OSError, EOFError) as exc:
-        workspace.logger.warning("Could not inspect the antenna rules in LEF: %s", exc)
-        return
-
-    workspace.logger.warning("%s", NO_ANTENNA_RULES)
-    document = json_read(step_json)
-    if isinstance(document, dict):
-        block = document.get("antenna_check")
-        document["antenna_check"] = {
-            **(block if isinstance(block, dict) else {}),
-            "lef_rule_count": 0,
-            "advisory": NO_ANTENNA_RULES,
-        }
-        if json_write(step_json, document):
-            return
-    workspace.logger.warning("Could not record the antenna LEF advisory in %s", step_json)
 
 
 def _nonnegative_int(value: object) -> int | None:
@@ -94,8 +50,6 @@ def antenna_coverage(block: dict | None) -> tuple[bool, str]:
     """Return ``(verified, message)`` for an ``antenna_check`` block."""
     if block is None:
         return False, "Antenna check result is missing or unreadable; the design was not verified."
-    if _nonnegative_int(block.get("lef_rule_count")) == 0:
-        return False, NO_ANTENNA_RULES
     nets = _nonnegative_int(block.get("signal_net_count"))
     pins = _nonnegative_int(block.get("pins_with_gate_area"))
     reasons = []
@@ -214,7 +168,6 @@ def run_antenna_check(
             return False
         report_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(native_report, report_path)
-        _record_lef_coverage(workspace, step_json_path)
         # Success means execution/reporting completed, not zero violations
         # or complete antenna-rule coverage in the technology/cell LEFs.
         # Coverage is judged by the signoff checklist (quality.antenna.coverage);
