@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import tempfile
+import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from chipcompiler.cli.project.toml_edit import set_scoped_key
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
-from chipcompiler.project.manifest_write import update_manifest
+from chipcompiler.project.manifest_write import (
+    MANIFEST_LOCK_FILENAME,
+    manifest_lock,
+    update_manifest_locked,
+)
+from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
 from chipcompiler.utility.filelist import (
     _remove_inline_comment,
     disambiguate_name,
@@ -36,7 +45,6 @@ def import_project_rtl(
         raise RtlImportError("rtl_inputs_exclusive", "use --filelist or --verilog, not both")
 
     rtl_root = root / "rtl"
-    rtl_root.mkdir(exist_ok=True)
     copied: list[tuple[Path, Path]] = []
     sources: list[tuple[Path, Path]] = []
     include_dirs: dict[Path, Path] = {}
@@ -75,20 +83,39 @@ def import_project_rtl(
         rtl_entries = [str(path.relative_to(root)) for _, path in copied]
         rtl_config = rtl_entries
 
-    ensure_targets_available(copied, force=force)
-    for source, target in copied:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-    if filelist:
-        assert source_list is not None
-        _write_filelist(copied[0][1], source_list, sources, include_dirs)
-
-    register_rtl(
-        root,
-        {"rtl": rtl_config},
-        rtl_entries,
-        origin_filelist=rtl_config[0] if filelist else None,
+    ensure_targets_available(
+        copied, force=force, directories=tuple(include_dirs.values()), project_root=root
     )
+    design_updates: dict[str, object] = {"rtl": rtl_config}
+    prepare_rtl_config(root, design_updates)
+    with tempfile.TemporaryDirectory(prefix="ecc-rtl-stage-") as stage_dir:
+        stage_root = Path(stage_dir)
+        staged_files: list[tuple[Path, Path]] = []
+        for index, (source, target) in enumerate(copied):
+            staged = stage_root / f"stage_{index}"
+            if filelist and index == 0:
+                assert source_list is not None
+                _write_filelist(
+                    staged,
+                    source_list,
+                    sources,
+                    include_dirs,
+                    target_parent=target.parent,
+                )
+                shutil.copymode(source_list, staged)
+            else:
+                shutil.copy2(source, staged)
+            staged_files.append((staged, target))
+
+        register_rtl(
+            root,
+            design_updates,
+            rtl_entries,
+            origin_filelist=rtl_config[0] if filelist else None,
+            staged_files=staged_files,
+            extra_dirs=tuple(include_dirs.values()),
+            force=force,
+        )
     return {
         "project": str(root),
         "status": "rtl_imported",
@@ -118,19 +145,127 @@ def project_root(project_dir: str) -> Path:
     return root
 
 
+def prepare_rtl_config(root: Path, design: dict[str, object]) -> str:
+    """Validate lock access and compute updated ``ecc.toml`` text before copying RTL files."""
+    config_path = root / CONFIG_FILENAME
+    try:
+        with manifest_lock(root):
+            try:
+                text = config_path.read_bytes().decode("utf-8")
+                for name, value in design.items():
+                    text = set_scoped_key(text, "design", name, value)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                raise RtlImportError("config_error", str(exc), str(config_path)) from exc
+    except OSError as exc:
+        raise RtlImportError("manifest_lock_failed", str(exc), str(root)) from exc
+    return text
+
+
+def _missing_directories(
+    root: Path,
+    staged_files: Sequence[tuple[Path, Path]],
+    extra_dirs: Sequence[Path],
+) -> list[Path]:
+    created_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+
+    def record_missing(directory: Path) -> None:
+        chain: list[Path] = []
+        cursor = directory
+        while cursor != root and not cursor.exists() and cursor not in seen_dirs:
+            chain.append(cursor)
+            seen_dirs.add(cursor)
+            cursor = cursor.parent
+        created_dirs.extend(reversed(chain))
+
+    for _staged, dest in staged_files:
+        record_missing(dest.parent)
+    for directory in extra_dirs:
+        record_missing(directory)
+    return created_dirs
+
+
+def _rollback_published(
+    published: list[tuple[Path, Path | None]], created_dirs: list[Path]
+) -> list[str]:
+    problems: list[str] = []
+    for dest, backup in reversed(published):
+        try:
+            if backup is None:
+                dest.unlink(missing_ok=True)
+            else:
+                os.replace(backup, dest)
+        except OSError as exc:
+            problems.append(f"{dest}: {exc}")
+    for directory in reversed(created_dirs):
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+    return problems
+
+
+def _create_rollback_backup(dest: Path) -> Path:
+    """Create a sibling rollback backup of *dest* without removing the live pathname."""
+    candidate = dest.parent / f".ecc-rtl-bak-{uuid.uuid4().hex}"
+    try:
+        os.link(dest, candidate)
+        return candidate
+    except OSError:
+        pass
+    fd, fallback_name = tempfile.mkstemp(prefix=".ecc-rtl-bak-", dir=dest.parent)
+    os.close(fd)
+    fallback = Path(fallback_name)
+    try:
+        shutil.copy2(dest, fallback)
+    except BaseException:
+        fallback.unlink(missing_ok=True)
+        raise
+    return fallback
+
+
+def _publish_file(
+    staged_src: Path, dest: Path, *, preserve_existing_mode: bool = False
+) -> Path | None:
+    """Publish *staged_src* at *dest* atomically; return backup path if replaced."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".ecc-rtl-new-", dir=dest.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    backup: Path | None = None
+    replaced_dest = False
+    try:
+        if preserve_existing_mode and dest.exists() and not dest.is_dir():
+            shutil.copyfile(staged_src, tmp_path)
+            shutil.copymode(dest, tmp_path)
+        else:
+            shutil.copy2(staged_src, tmp_path)
+        if dest.exists():
+            if dest.is_dir():
+                raise OSError(f"import target is a directory: {dest}")
+            backup = _create_rollback_backup(dest)
+        os.replace(tmp_path, dest)
+        replaced_dest = True
+    finally:
+        if not replaced_dest:
+            tmp_path.unlink(missing_ok=True)
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+    return backup
+
+
 def register_rtl(
     root: Path,
     design: dict[str, object],
     rtl_entries: list[str],
     *,
     origin_filelist: str | None,
+    staged_files: Sequence[tuple[Path, Path]] = (),
+    extra_dirs: Sequence[Path] = (),
+    preserve_mode_targets: Sequence[Path] = (),
+    force: bool = False,
 ) -> None:
-    """Declare the imported RTL: *design* in ``ecc.toml``, the sources in ``project.json``."""
+    """Publish staged RTL files and update ``ecc.toml`` + ``project.json`` under one lock."""
     config_path = root / CONFIG_FILENAME
-    text = config_path.read_text(encoding="utf-8")
-    for name, value in design.items():
-        text = set_scoped_key(text, "design", name, value)
-    config_path.write_text(text, encoding="utf-8")
+    preserve_modes = {path.resolve() for path in preserve_mode_targets}
 
     def mutate(document: dict) -> None:
         base = document.setdefault("base_design", {})
@@ -143,7 +278,67 @@ def register_rtl(
             base["origin_filelist"] = origin_filelist
         document["design_name"] = document.get("design_name") or root.name
 
-    update_manifest(root, mutate)
+    try:
+        with manifest_lock(root):
+            if staged_files or extra_dirs:
+                ensure_targets_available(
+                    staged_files,
+                    force=force,
+                    directories=extra_dirs,
+                    project_root=root,
+                )
+            try:
+                original_bytes = config_path.read_bytes()
+                original = original_bytes.decode("utf-8")
+                updated = original
+                for name, value in design.items():
+                    updated = set_scoped_key(updated, "design", name, value)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                raise RtlImportError("config_error", str(exc), str(config_path)) from exc
+            created_dirs = _missing_directories(root, staged_files, extra_dirs)
+            published: list[tuple[Path, Path | None]] = []
+            config_written = False
+            try:
+                for directory in extra_dirs:
+                    directory.mkdir(parents=True, exist_ok=True)
+                for staged_src, dest in staged_files:
+                    published.append(
+                        (
+                            dest,
+                            _publish_file(
+                                staged_src,
+                                dest,
+                                preserve_existing_mode=dest.resolve() in preserve_modes,
+                            ),
+                        )
+                    )
+                write_text_atomic(str(config_path), updated)
+                config_written = True
+                if not update_manifest_locked(root, mutate):
+                    raise OSError("Project Manifest update failed")
+            except BaseException as exc:
+                rollback_problems = _rollback_published(published, created_dirs)
+                if config_written:
+                    try:
+                        write_bytes_atomic(config_path, original_bytes)
+                    except OSError as rollback_error:
+                        rollback_problems.append(f"{config_path}: {rollback_error}")
+                if rollback_problems:
+                    raise RtlImportError(
+                        "config_error",
+                        f"{exc}; rollback failed: {'; '.join(rollback_problems)}",
+                        str(config_path),
+                    ) from exc
+                if isinstance(exc, RtlImportError):
+                    raise
+                code = "manifest_update_failed" if config_written else "rtl_copy_failed"
+                raise RtlImportError(code, str(exc), str(root)) from exc
+            for _dest, backup in published:
+                if backup is not None:
+                    with contextlib.suppress(OSError):
+                        backup.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RtlImportError("manifest_lock_failed", str(exc), str(root)) from exc
 
 
 def _target_for(source: Path, base: Path, rtl_root: Path) -> Path:
@@ -317,17 +512,55 @@ def _include_files(
     return files
 
 
-def ensure_targets_available(copied: list[tuple[Path, Path]], *, force: bool) -> None:
+_PROTECTED_PROJECT_FILES = (CONFIG_FILENAME, MANIFEST_FILENAME, MANIFEST_LOCK_FILENAME)
+
+
+def _protected_project_paths(root: Path) -> tuple[Path, ...]:
+    resolved_root = root.resolve()
+    return tuple((resolved_root / name).resolve() for name in _PROTECTED_PROJECT_FILES)
+
+
+def _aliases_protected(path: Path, protected: Sequence[Path]) -> bool:
+    resolved = path.resolve()
+    if resolved in protected:
+        return True
+    if not resolved.exists():
+        return False
+    return any(item.exists() and os.path.samefile(resolved, item) for item in protected)
+
+
+def ensure_targets_available(
+    copied: Sequence[tuple[Path, Path]],
+    *,
+    force: bool,
+    directories: Sequence[Path] = (),
+    project_root: Path | None = None,
+) -> None:
+    resolved_root = project_root.resolve() if project_root is not None else None
+    protected = _protected_project_paths(resolved_root) if resolved_root is not None else ()
     targets = set()
-    for _source, target in copied:
-        if target in targets:
+    for source, target in copied:
+        checked = target
+        if resolved_root is not None:
+            checked = contained_target(target, resolved_root, source)
+            if _aliases_protected(checked, protected):
+                raise RtlImportError(
+                    "rtl_path_escape",
+                    "import target aliases a protected project file",
+                    str(target),
+                )
+        if checked in targets:
             raise RtlImportError(
-                "rtl_target_collision", "multiple inputs map to the same target", str(target)
+                "rtl_target_collision", "multiple inputs map to the same target", str(checked)
             )
-        targets.add(target)
-        if target.exists() and not force:
+        targets.add(checked)
+        if checked.is_dir():
             raise RtlImportError(
-                "rtl_target_exists", "target exists; use --force to replace it", str(target)
+                "rtl_target_collision", "target exists as a directory", str(checked)
+            )
+        if checked.exists() and not force:
+            raise RtlImportError(
+                "rtl_target_exists", "target exists; use --force to replace it", str(checked)
             )
     # A file cannot be written where another input needs a directory: a listed
     # source named like an include directory would stop the copy half-way.
@@ -336,6 +569,28 @@ def ensure_targets_available(copied: list[tuple[Path, Path]], *, force: bool) ->
             raise RtlImportError(
                 "rtl_target_collision", "one input maps into the target of another", str(target)
             )
+    for directory in directories:
+        checked_dir = directory
+        if resolved_root is not None:
+            checked_dir = contained_target(directory, resolved_root, directory)
+            if _aliases_protected(checked_dir, protected):
+                raise RtlImportError(
+                    "rtl_path_escape",
+                    "include directory aliases a protected project file",
+                    str(directory),
+                )
+        if checked_dir in targets or any(parent in targets for parent in checked_dir.parents):
+            raise RtlImportError(
+                "rtl_target_collision",
+                "include directory collides with an import file target",
+                str(checked_dir),
+            )
+        if checked_dir.exists() and not checked_dir.is_dir():
+            raise RtlImportError(
+                "rtl_target_collision",
+                "include directory collides with an existing file",
+                str(checked_dir),
+            )
 
 
 def _write_filelist(
@@ -343,10 +598,13 @@ def _write_filelist(
     source_list: Path,
     sources: list[tuple[Path, Path]],
     include_dirs: dict[Path, Path],
+    *,
+    target_parent: Path | None = None,
 ) -> None:
+    rel_base = target.parent if target_parent is None else target_parent
     original = source_list.read_text(encoding="utf-8")
     replacements = {
-        str(source): os.path.relpath(target_path, target.parent) for source, target_path in sources
+        str(source): os.path.relpath(target_path, rel_base) for source, target_path in sources
     }
     lines = []
     for line in original.splitlines():
@@ -358,7 +616,7 @@ def _write_filelist(
             entry = _remove_inline_comment(rest).strip().strip("\"'")
             include_target = include_dirs.get((source_list.parent / entry).resolve())
             if entry and include_target is not None:
-                local = os.path.relpath(include_target, target.parent)
+                local = os.path.relpath(include_target, rel_base)
                 if local != os.path.normpath(entry):
                     line = f"{prefix}+incdir+{rest.replace(entry, local, 1)}"
         elif stripped and not stripped.startswith(("#", "//", "+", "-")):

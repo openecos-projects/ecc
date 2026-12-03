@@ -489,3 +489,70 @@ def test_import_replaces_an_earlier_import_only_with_force(tmp_path):
 
     import_fe_handoff(str(project), str(manifest), force=True)
     assert (project / "rtl/design.f").read_text() == _FILELIST
+
+
+def test_import_rejects_empty_incdir_colliding_with_generated_filelist(tmp_path):
+    project = _project(tmp_path / "project")
+    design = _design(tmp_path / "design")
+    colliding_incdir = design / "design.f"
+    colliding_incdir.mkdir()
+    manifest = _handoff(
+        tmp_path / "handoff",
+        design,
+        rtl__incdirs=[str(colliding_incdir)],
+    )
+    before_toml = (project / "ecc.toml").read_bytes()
+    before_manifest = (project / "project.json").read_bytes()
+
+    with pytest.raises(RtlImportError) as error:
+        import_fe_handoff(str(project), str(manifest))
+
+    assert error.value.code == "rtl_target_collision"
+    assert not (project / "rtl").exists()
+    assert (project / "ecc.toml").read_bytes() == before_toml
+    assert (project / "project.json").read_bytes() == before_manifest
+
+
+@pytest.mark.parametrize("target_name", [".manifest.lock", "ecc.toml", "project.json"])
+def test_import_refuses_timing_target_aliasing_project_metadata_or_lock(tmp_path, target_name):
+    project = _project(tmp_path / "project")
+    protected = project / target_name
+    if not protected.exists():
+        protected.write_text("lock-sentinel\n", encoding="utf-8")
+    before_inode = protected.stat().st_ino
+    before_protected = protected.read_bytes()
+    before_toml = (project / "ecc.toml").read_bytes()
+    before_manifest = (project / "project.json").read_bytes()
+
+    (project / "constraints").mkdir()
+    (project / "constraints" / "core.sdc").symlink_to(protected)
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        constraints=_constraints(tmp_path / "fe", SDC_INPUT_TEMPLATE),
+    )
+
+    with pytest.raises(RtlImportError) as error:
+        import_fe_handoff(str(project), str(manifest), force=True)
+
+    assert error.value.code == "rtl_path_escape"
+    assert protected.stat().st_ino == before_inode
+    assert protected.read_bytes() == before_protected
+    assert not (project / "rtl").exists()
+    assert (project / "ecc.toml").read_bytes() == before_toml
+    assert (project / "project.json").read_bytes() == before_manifest
+
+
+def test_import_force_preserves_existing_private_filelist_mode(tmp_path):
+    import stat
+
+    project = _project(tmp_path / "project")
+    manifest = _handoff(tmp_path / "handoff", _design(tmp_path / "design"))
+    import_fe_handoff(str(project), str(manifest))
+    filelist = project / "rtl" / "design.f"
+    filelist.chmod(0o600)
+
+    import_fe_handoff(str(project), str(manifest), force=True)
+
+    assert stat.S_IMODE(filelist.stat().st_mode) == 0o600
+    assert filelist.read_text(encoding="utf-8") == _FILELIST

@@ -45,18 +45,21 @@ def _resolve_entry(manifest, run_name: str | None):
     return active[0] if len(active) == 1 else None
 
 
-def declared_skip_steps(entry, cfg) -> list | None:
+def declared_skip_steps(entry, cfg) -> object:
     """The declared skip policy: ecc.toml wins over the project.json entry.
 
     Same precedence direction as every other key — the manifest entry is
     the base layer and an explicit ecc.toml value overrides it. None means
     neither surface declared a policy (the code default applies downstream);
-    [] is an explicit run-everything.
+    [] is an explicit run-everything. Non-list declarations ride along
+    unchanged so downstream validation reports the real type error.
     """
     if "flow.skip_steps" in getattr(cfg, "_explicit_keys", frozenset()):
-        return list(getattr(cfg, "flow_skip_steps", None) or [])
+        raw = getattr(cfg, "flow_skip_steps", None)
+        return list(raw) if isinstance(raw, (list, tuple)) else raw
     if entry is not None and getattr(entry, "skip_steps", None) is not None:
-        return list(entry.skip_steps)
+        raw_entry = entry.skip_steps
+        return list(raw_entry) if isinstance(raw_entry, (list, tuple)) else raw_entry
     return None
 
 
@@ -81,10 +84,11 @@ def skip_steps_shadow_warning(entry, cfg) -> dict | None:
     materials = resolver.materials()
 
     def effective(skip_steps) -> tuple[str, ...]:
-        return resolve_skip_steps({**policy, "skip_steps": list(skip_steps)}, materials=materials)
+        value = list(skip_steps) if isinstance(skip_steps, (list, tuple)) else skip_steps
+        return resolve_skip_steps({**policy, "skip_steps": value}, materials=materials)
 
     try:
-        toml_effective = effective(cfg.flow_skip_steps or [])
+        toml_effective = effective(cfg.flow_skip_steps)
         manifest_effective = effective(manifest_value)
     except (ValueError, TypeError):
         # An invalid list or no-clock declaration shadows nothing; config
@@ -101,7 +105,7 @@ def skip_steps_shadow_warning(entry, cfg) -> dict | None:
     )
 
 
-def _attach_skip_steps(flow_config: dict | None, skip_steps: list | None) -> dict | None:
+def _attach_skip_steps(flow_config: dict | None, skip_steps: object) -> dict | None:
     """Carry a declared skip policy on the flow config (policy-only when
     the config selects no steps)."""
     return _attach_flow_key(flow_config, "skip_steps", skip_steps)

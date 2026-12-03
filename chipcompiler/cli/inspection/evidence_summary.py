@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 
 from chipcompiler.cli.core.output import flow_step_status
-from chipcompiler.cli.inspection.discovery import get_run_status
+from chipcompiler.cli.inspection.discovery import get_run_status, is_advisory_step
 
 
 def read_flow_file(path: str | Path) -> tuple[dict, str | None]:
@@ -26,19 +26,51 @@ def read_flow_file(path: str | Path) -> tuple[dict, str | None]:
     return value, None
 
 
+_KNOWN_STEP_STATES = frozenset(
+    {
+        "success",
+        "passed",
+        "skipped",
+        "incomplete",
+        "invalid",
+        "failed",
+        "blocked",
+        "unstart",
+        "ongoing",
+        "pending",
+    }
+)
+
+
+def _is_blocking_failure(step: dict, state: str) -> bool:
+    if state in {"failed", "invalid"}:
+        return True
+    return state == "incomplete" and not is_advisory_step(step)
+
+
 def flow_status(flow: dict) -> str:
     steps = flow.get("steps")
     if isinstance(steps, list) and steps:
-        states = [step_status(step) for step in steps if isinstance(step, dict)]
-        if len(states) != len(steps) or "unknown" in states:
-            return "unknown"
+        states = [step_status(step) if isinstance(step, dict) else "unknown" for step in steps]
+        # Known blocking failures, blocked/ongoing/unstarted steps take precedence
+        # over unrecognized or malformed entries so a failed ledger cannot downgrade.
+        if any(state in {"ongoing", "pending"} for state in states):
+            return "ongoing"
+        if any(
+            isinstance(step, dict) and _is_blocking_failure(step, state)
+            for step, state in zip(steps, states, strict=True)
+        ):
+            return "failed"
         if "blocked" in states:
             return "blocked"
+        if "unknown" in states:
+            return "partial" if "unstart" in states else "unknown"
         return get_run_status(
             {
                 "steps": [
                     {"name": step.get("name"), "state": "success" if state == "passed" else state}
                     for step, state in zip(steps, states, strict=True)
+                    if isinstance(step, dict)
                 ]
             }
         )
@@ -48,7 +80,10 @@ def flow_status(flow: dict) -> str:
 
 def step_status(step: dict) -> str:
     status = step.get("state", step.get("status", "unknown"))
-    return flow_step_status(status) if isinstance(status, str) else "unknown"
+    if not isinstance(status, str):
+        return "unknown"
+    normalized = flow_step_status(status)
+    return normalized if normalized in _KNOWN_STEP_STATES else "unknown"
 
 
 def checklist_items(checklist: dict) -> list[dict]:

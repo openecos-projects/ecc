@@ -28,6 +28,16 @@ class _ReviewGroup(TypedDict):
     attention: list[dict]
 
 
+def _step_blocks_assessment(step: object) -> bool:
+    if not isinstance(step, dict):
+        return True
+    name = step.get("name")
+    state = str(step.get("state", ""))
+    if state in {"Success", "Skipped"}:
+        return False
+    return not (isinstance(name, str) and name in ADVISORY_FLOW_STEPS and state == "Incomplete")
+
+
 def build_signoff_assessment(
     workspace: Any,
     *,
@@ -40,16 +50,7 @@ def build_signoff_assessment(
     else:
         flow_data = getattr(flow, "data", None)
         raw_steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
-    steps = (
-        [step for step in raw_steps if isinstance(step, dict)]
-        if isinstance(raw_steps, list)
-        else []
-    )
-    if steps and any(
-        step.get("name") not in ADVISORY_FLOW_STEPS
-        and str(step.get("state", "")) not in {"Success", "Skipped"}
-        for step in steps
-    ):
+    if isinstance(raw_steps, list) and any(_step_blocks_assessment(step) for step in raw_steps):
         return _unavailable_assessment()
     if checklist is None:
         checklist_result = read_bounded_json_object(

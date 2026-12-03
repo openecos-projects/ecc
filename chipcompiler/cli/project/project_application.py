@@ -9,12 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chipcompiler.cli.project.config import (
+    ProjectConfig,
     load_project_config,
     resolve_pdk_root,
     validate_project_config,
 )
-from chipcompiler.cli.project.config_fields import lookup_project_field, parse_project_field_values
-from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
+from chipcompiler.cli.project.config_fields import (
+    lookup_project_field,
+    parse_project_field_values,
+    update_design_rtl_list,
+)
+from chipcompiler.cli.project.param_edit import parameter_location, set_parameter, unset_parameter
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.params import parse_value, validate_value
 from chipcompiler.project.manifest import CONFIG_FILENAME, load_manifest
@@ -23,7 +28,7 @@ from chipcompiler.project.manifest_write import (
     manifest_lock,
     update_manifest_locked,
 )
-from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
 
 
 class ProjectApplicationError(RuntimeError):
@@ -50,6 +55,28 @@ def apply_project(
     blocking: bool = True,
     validate: bool = True,
 ) -> tuple[str, ...]:
+    changed, _cfg = apply_project_with_config(
+        project_dir,
+        sets=sets,
+        unsets=unsets,
+        add_rtl=add_rtl,
+        remove_rtl=remove_rtl,
+        blocking=blocking,
+        validate=validate,
+    )
+    return changed
+
+
+def apply_project_with_config(
+    project_dir: str | Path,
+    *,
+    sets: tuple[str, ...],
+    unsets: tuple[str, ...],
+    add_rtl: tuple[str, ...],
+    remove_rtl: tuple[str, ...],
+    blocking: bool = True,
+    validate: bool = True,
+) -> tuple[tuple[str, ...], ProjectConfig]:
     project = Path(project_dir).expanduser().resolve()
     config_path = project / CONFIG_FILENAME
     if not any((sets, unsets, add_rtl, remove_rtl)):
@@ -58,7 +85,8 @@ def apply_project(
     _validate_conflicts(parsed_sets, unsets, add_rtl, remove_rtl)
     with manifest_lock(project, blocking=blocking):
         try:
-            original = config_path.read_text(encoding="utf-8")
+            original_bytes = config_path.read_bytes()
+            original = original_bytes.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ProjectApplicationError("config_error", str(exc)) from exc
         load_manifest(str(project))
@@ -69,7 +97,15 @@ def apply_project(
             add_rtl=add_rtl,
             remove_rtl=remove_rtl,
         )
-        cfg = _validate_text(project, updated, validate=validate)
+        pdk_override_keys = tuple(
+            key for key, _raw in parsed_sets if _edit_location(key)[0] == "pdk.overrides"
+        )
+        cfg = _validate_text(
+            project,
+            updated,
+            validate=validate,
+            pdk_override_keys=pdk_override_keys,
+        )
         try:
             if updated != original:
                 write_text_atomic(str(config_path), updated)
@@ -77,7 +113,7 @@ def apply_project(
                 raise OSError("Project Manifest update failed")
         except BaseException as exc:
             try:
-                write_text_atomic(str(config_path), original)
+                write_bytes_atomic(config_path, original_bytes)
             except OSError as rollback_error:
                 raise ProjectApplicationError(
                     "project_rollback_failed",
@@ -86,7 +122,7 @@ def apply_project(
             if isinstance(exc, ProjectApplicationError):
                 raise
             raise ProjectApplicationError("project_apply_failed", str(exc)) from exc
-    return tuple(changed)
+    return tuple(changed), cfg
 
 
 def reconcile_project_summary(project_dir: str | Path, *, blocking: bool) -> bool:
@@ -654,17 +690,31 @@ def select_qor_baseline(project_dir: str | Path, workspace_id: str, reason: str)
             )
 
 
+def _edit_location(key: str) -> tuple[str, str]:
+    """Canonical ``(table, name)`` TOML target for conflict checks, or ``("", key)`` if unknown."""
+    field = lookup_project_field(key)
+    if field is not None:
+        return field.table, field.name
+    from chipcompiler.data.step_parameters import parse_step_key
+
+    step, schema, error = parse_step_key(key)
+    if schema is not None and error is None:
+        return parameter_location(schema, step)
+    return "", key
+
+
 def _parse_sets(values: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
     parsed = []
-    seen = set()
+    seen_locations: set[tuple[str, str]] = set()
     for value in values:
         key, separator, raw = value.partition("=")
         key = key.strip()
         if not separator or not key:
             raise ProjectApplicationError("invalid_project_patch", f"Invalid --set: {value}")
-        if key in seen:
+        location = _edit_location(key)
+        if location in seen_locations:
             raise ProjectApplicationError("duplicate_project_key", f"Duplicate key: {key}", key=key)
-        seen.add(key)
+        seen_locations.add(location)
         parsed.append((key, raw))
     return tuple(parsed)
 
@@ -675,14 +725,22 @@ def _validate_conflicts(
     add_rtl: tuple[str, ...],
     remove_rtl: tuple[str, ...],
 ) -> None:
-    set_keys = {key for key, _value in sets}
-    unset_keys = set(unsets)
-    duplicate_unsets = len(unset_keys) != len(unsets)
-    conflict = set_keys & unset_keys
-    if duplicate_unsets or conflict:
-        key = min(conflict) if conflict else ""
+    set_locations = {_edit_location(key): key for key, _value in sets}
+    unset_locations: dict[tuple[str, str], str] = {}
+    for key in unsets:
+        location = _edit_location(key)
+        if location in unset_locations:
+            raise ProjectApplicationError(
+                "conflicting_project_patch", "Set/unset conflict", key=key
+            )
+        unset_locations[location] = key
+    conflict_locations = set(set_locations) & set(unset_locations)
+    if conflict_locations:
+        key = min(set_locations[loc] for loc in conflict_locations)
         raise ProjectApplicationError("conflicting_project_patch", "Set/unset conflict", key=key)
-    if "design.rtl" in set_keys | unset_keys and (add_rtl or remove_rtl):
+    if (("design", "rtl") in set_locations or ("design", "rtl") in unset_locations) and (
+        add_rtl or remove_rtl
+    ):
         raise ProjectApplicationError(
             "conflicting_project_patch", "design.rtl set/unset conflicts with add/remove"
         )
@@ -739,7 +797,10 @@ def _apply_text(
         step, schema = _parameter_key(key) if field is None else (None, None)
         if field is not None:
             value = _parse_field_value(field, raw)
-            updated = set_scoped_key(updated, field.table, field.name, value)
+            try:
+                updated = set_scoped_key(updated, field.table, field.name, value)
+            except ValueError as exc:
+                raise ProjectApplicationError("invalid_project_config", str(exc), key=key) from exc
         elif schema is not None:
             try:
                 value = parse_value(raw, schema)
@@ -748,7 +809,10 @@ def _apply_text(
             errors = validate_value(value, schema, pdk)
             if errors:
                 raise ProjectApplicationError("invalid_value", errors[0], key=key)
-            updated = set_parameter(updated, schema, value, step)
+            try:
+                updated = set_parameter(updated, schema, value, step)
+            except ValueError as exc:
+                raise ProjectApplicationError("invalid_project_config", str(exc), key=key) from exc
         else:
             raise ProjectApplicationError("unknown_project_field", f"Unknown key: {key}", key=key)
         changed.append(key)
@@ -756,9 +820,15 @@ def _apply_text(
         field = lookup_project_field(key)
         step, schema = _parameter_key(key) if field is None else (None, None)
         if field is not None:
-            result = remove_scoped_key(updated, field.table, field.name)
+            try:
+                result = remove_scoped_key(updated, field.table, field.name)
+            except ValueError as exc:
+                raise ProjectApplicationError("invalid_project_config", str(exc), key=key) from exc
         elif schema is not None:
-            result = unset_parameter(updated, schema, step)
+            try:
+                result = unset_parameter(updated, schema, step)
+            except ValueError as exc:
+                raise ProjectApplicationError("invalid_project_config", str(exc), key=key) from exc
         else:
             raise ProjectApplicationError("unknown_project_field", f"Unknown key: {key}", key=key)
         if result is not None:
@@ -769,20 +839,21 @@ def _apply_text(
             data = tomllib.loads(updated)
         except tomllib.TOMLDecodeError as exc:
             raise ProjectApplicationError("invalid_project_config", str(exc)) from exc
-        current = data.get("design", {}).get("rtl", [])
-        if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
+        try:
+            result = update_design_rtl_list(data, add=add_rtl, remove=remove_rtl)
+            updated = set_scoped_key(updated, "design", "rtl", result)
+        except ValueError as exc:
             raise ProjectApplicationError(
-                "invalid_project_config", "design.rtl must be a string list"
-            )
-        result = [*current, *(value for value in add_rtl if value not in current)]
-        result = [value for value in result if value not in remove_rtl]
-        updated = set_scoped_key(updated, "design", "rtl", result)
+                "invalid_project_config", str(exc), key="design.rtl"
+            ) from exc
         changed.append("design.rtl")
     return updated, changed
 
 
 def _parse_field_value(field, raw: str) -> object:
     if field.list_value:
+        from chipcompiler.cli.project.config_fields import validate_project_field_value
+
         try:
             value = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -791,14 +862,23 @@ def _parse_field_value(field, raw: str) -> object:
             raise ProjectApplicationError(
                 "invalid_project_value", f"{field.key} requires a JSON string array", key=field.key
             )
-        return value
+        try:
+            return validate_project_field_value(field, value)
+        except ValueError as exc:
+            raise ProjectApplicationError("invalid_project_value", str(exc), key=field.key) from exc
     try:
         return parse_project_field_values(field, (raw,))
     except ValueError as exc:
         raise ProjectApplicationError("invalid_project_value", str(exc), key=field.key) from exc
 
 
-def _validate_text(project: Path, text: str, *, validate: bool = True):
+def _validate_text(
+    project: Path,
+    text: str,
+    *,
+    validate: bool = True,
+    pdk_override_keys: tuple[str, ...] = (),
+):
     descriptor, name = tempfile.mkstemp(prefix=".ecc.toml.validate-", dir=project)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
@@ -806,11 +886,30 @@ def _validate_text(project: Path, text: str, *, validate: bool = True):
             output.flush()
             os.fsync(output.fileno())
         cfg = load_project_config(name)
+        if cfg._toml_error:
+            raise ProjectApplicationError(
+                "invalid_project_config", f"malformed ecc.toml: {cfg._toml_error}"
+            )
         # The temporary file is in the Project root, so relative paths resolve identically.
         if validate:
             errors = validate_project_config(cfg)
             if errors:
                 raise ProjectApplicationError("invalid_project_config", errors[0])
+        elif pdk_override_keys:
+            from chipcompiler.cli.project.config import (
+                _validate_pdk_contents,
+                resolve_pdk_overrides,
+            )
+
+            problem = _validate_pdk_contents(
+                cfg.pdk_name,
+                resolve_pdk_root(cfg),
+                resolve_pdk_overrides(cfg),
+            )
+            if problem:
+                raise ProjectApplicationError(
+                    "invalid_project_value", problem, key=pdk_override_keys[0]
+                )
         cfg.config_path = str(project / CONFIG_FILENAME)
         cfg.project_dir = str(project)
         return cfg

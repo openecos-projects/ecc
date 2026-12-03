@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from chipcompiler.cli.project.rtl_import import (
     RtlImportError,
     contained_target,
     ensure_targets_available,
+    prepare_rtl_config,
     project_root,
     register_rtl,
 )
@@ -159,7 +161,6 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         )
 
     rtl_root = root / "rtl"
-    rtl_root.mkdir(exist_ok=True)
     inputs = handoff.files + handoff.headers
     # An include directory above the inputs keeps its place: the layout starts there.
     holding = [
@@ -175,28 +176,18 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
     filelist = contained_target(rtl_root / FILELIST_NAME, rtl_root, handoff.path)
     copied = [(path, target(path)) for path in inputs]
     timing, warnings = _timing_input(root, handoff.sdc)
-    ensure_targets_available([(handoff.path, filelist), *copied, *timing], force=force)
     include_dirs = [
         target(directory)
         for directory in handoff.incdirs
         if directory == base or base in directory.parents
     ]
-
-    for source, destination in [*copied, *timing]:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-    for directory in include_dirs:
-        directory.mkdir(parents=True, exist_ok=True)
+    ensure_targets_available(
+        [(handoff.path, filelist), *copied, *timing],
+        force=force,
+        directories=include_dirs,
+        project_root=root,
+    )
     sources = copied[: len(handoff.files)]
-    lines = [
-        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
-        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
-        *(f"+define+{define}" for define in handoff.defines),
-        *(f"-G {parameter}" for parameter in handoff.parameters),
-        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
-    ]
-    filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
     rtl_entries = [str(destination.relative_to(root)) for _, destination in sources]
     design: dict[str, object] = {"rtl": [str(filelist.relative_to(root))], "top": handoff.top}
     if handoff.clock_port:
@@ -205,7 +196,37 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         design["frequency_mhz"] = handoff.frequency_mhz
     if timing:
         design["sdc"] = str(timing[0][1].relative_to(root))
-    register_rtl(root, design, rtl_entries, origin_filelist=str(filelist.relative_to(root)))
+    prepare_rtl_config(root, design)
+
+    lines = [
+        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
+        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
+        *(f"+define+{define}" for define in handoff.defines),
+        *(f"-G {parameter}" for parameter in handoff.parameters),
+        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
+    ]
+    with tempfile.TemporaryDirectory(prefix="ecc-fe-stage-") as stage_dir:
+        stage_root = Path(stage_dir)
+        staged_files: list[tuple[Path, Path]] = []
+        for index, (source, destination) in enumerate([*copied, *timing]):
+            staged = stage_root / f"stage_{index}"
+            shutil.copy2(source, staged)
+            staged_files.append((staged, destination))
+        staged_filelist = stage_root / "filelist"
+        staged_filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        staged_files.append((staged_filelist, filelist))
+
+        register_rtl(
+            root,
+            design,
+            rtl_entries,
+            origin_filelist=str(filelist.relative_to(root)),
+            staged_files=staged_files,
+            extra_dirs=include_dirs,
+            preserve_mode_targets=(filelist,),
+            force=force,
+        )
+
     no_clock, setup_warnings = False, []
     if handoff.clock_port_source == "none" and not timing:
         no_clock, setup_warnings = _set_up_without_clock(root)
