@@ -524,6 +524,7 @@ class TestSharedColorPolicy:
         )
         assert json.loads(buf.getvalue()) == [{"wns": None, "nested": [None, None, 1.5]}]
 
+
 def test_check_shows_the_no_clock_budget_and_its_warnings():
     out = StringIO()
 

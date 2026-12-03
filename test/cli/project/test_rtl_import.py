@@ -419,11 +419,11 @@ def test_rtl_import_preserves_concurrent_config_edit_during_copy(tmp_path, monke
     calls = 0
 
     @contextmanager
-    def spy_lock(root, *, blocking=True):
+    def spy_lock(root, *, blocking=True, dir_fd=None):
         nonlocal calls
         calls += 1
         # Simulate another process changing design.top after preflight while files were copying.
-        with real_lock(root, blocking=blocking):
+        with real_lock(root, blocking=blocking, dir_fd=dir_fd):
             if calls == 2:
                 toml_path.write_text(
                     toml_path.read_text(encoding="utf-8").replace(
@@ -497,12 +497,12 @@ def test_rtl_import_second_lock_failure_and_manifest_failure_preserve_existing_b
     calls = 0
 
     @contextmanager
-    def fail_second_lock(root, *, blocking=True):
+    def fail_second_lock(root, *, blocking=True, dir_fd=None):
         nonlocal calls
         calls += 1
         if calls == 2:
             raise OSError("lock unavailable on publish")
-        with real_lock(root, blocking=blocking):
+        with real_lock(root, blocking=blocking, dir_fd=dir_fd):
             yield
 
     monkeypatch.setattr(rtl_import_module, "manifest_lock", fail_second_lock)
@@ -518,7 +518,9 @@ def test_rtl_import_second_lock_failure_and_manifest_failure_preserve_existing_b
     # Case 2: manifest update fails after replacing with a read-only 0444 source;
     # replaced bytes, original mode, and CRLF ecc.toml bytes are all restored verbatim.
     monkeypatch.setattr(rtl_import_module, "manifest_lock", real_lock)
-    monkeypatch.setattr(rtl_import_module, "update_manifest_locked", lambda _root, _mut: False)
+    monkeypatch.setattr(
+        rtl_import_module, "update_manifest_locked", lambda _root, _mut, **_kw: False
+    )
     rc = cli_main.run(
         ["rtl", "import", "--verilog", str(source), "--force", "--project", str(project), "--plain"]
     )
@@ -566,11 +568,11 @@ def test_rtl_import_filelist_preserves_source_mode_and_backup_rename_failure_cle
     real_replace = os.replace
     saw_live_dest = []
 
-    def fail_install_replace(src, dst):
-        if Path(dst) == existing:
+    def fail_install_replace(src, dst, *args, **kwargs):
+        if Path(dst).name == existing.name:
             saw_live_dest.append((existing.exists(), existing.stat().st_ino, existing.read_bytes()))
             raise OSError("install replace failed")
-        return real_replace(src, dst)
+        return real_replace(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(rtl_import_module.os, "replace", fail_install_replace)
     rc = cli_main.run(
@@ -622,3 +624,122 @@ def test_rtl_import_filelist_preserves_source_mode_and_backup_rename_failure_cle
     capsys.readouterr()
     assert rc == 0
     assert (project4 / "rtl" / long_name).read_bytes() == b"module long_v2; endmodule\n"
+
+
+def test_import_filelist_handles_multi_incdir_inline_comments_backticks_and_duplicates(tmp_path):
+    from chipcompiler.utility.filelist import parse_filelist, parse_incdir_directives
+
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    (source_root / "sub").mkdir(parents=True)
+    (source_root / "extra").mkdir()
+    (source_root / "inc").mkdir()
+    (tmp_path / "ext1").mkdir()
+    (tmp_path / "ext2").mkdir()
+    (tmp_path / "ext_top").mkdir()
+    (tmp_path / "ext1" / "a.vh").write_text("`define A 1\n", encoding="utf-8")
+    (tmp_path / "ext2" / "b.vh").write_text("`define B 2\n", encoding="utf-8")
+    (source_root / "inc" / "c.vh").write_text("`define C 3\n", encoding="utf-8")
+    (source_root / "sub" / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
+    (source_root / "mod#1.v").write_text("module mod1; endmodule\n", encoding="utf-8")
+    # Symlinked source inside `+incdir+.` targeting same basename tests resolved-path dedup.
+    ext_helper = tmp_path / "ext_top" / "helper.v"
+    ext_helper.write_text("module helper; endmodule\n", encoding="utf-8")
+    (source_root / "helper.v").symlink_to(ext_helper)
+    filelist = source_root / "design.f"
+    filelist.write_text(
+        "`define SYNTHESIS 1\n"
+        "+incdir+../ext1+../ext2  # external headers\n"
+        "+incdir+extra/../inc\n"
+        "+incdir+.\n"
+        "sub/top.v  # primary entry\n"
+        "./sub/top.v\n"
+        '"mod#1.v"  # quoted hash\n'
+        "helper.v\n",
+        encoding="utf-8",
+    )
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+
+    assert result["rtl"] == ["rtl/sub/top.v", "rtl/mod#1.v", "rtl/helper.v"]
+    assert set(result["include_dirs"]) == {"rtl/ext1", "rtl/ext2", "rtl/inc", "rtl"}
+    assert (project / "rtl" / "ext1" / "a.vh").is_file()
+    assert (project / "rtl" / "ext2" / "b.vh").is_file()
+    assert (project / "rtl" / "inc" / "c.vh").is_file()
+    assert (project / "rtl" / "helper.v").read_text(encoding="utf-8") == (
+        "module helper; endmodule\n"
+    )
+    imported_filelist = project / "rtl" / "design.f"
+    rewritten = imported_filelist.read_text(encoding="utf-8")
+    assert "`define SYNTHESIS 1\n" in rewritten
+    assert "+incdir+ext1+ext2  # external headers\n" in rewritten
+    assert "+incdir+inc\n" in rewritten
+    assert "extra/../inc" not in rewritten
+    assert "sub/top.v  # primary entry\n" in rewritten
+    assert parse_filelist(str(imported_filelist)) == ["sub/top.v", "mod#1.v", "helper.v"]
+    assert parse_incdir_directives(str(imported_filelist)) == ["ext1", "ext2", "inc", "."]
+
+
+def test_import_filelist_rejects_self_referencing_filelist(tmp_path):
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    filelist = source_root / "design.f"
+    filelist.write_text("design.f\n", encoding="utf-8")
+
+    with pytest.raises(RtlImportError) as exc_info:
+        import_project_rtl(str(project), filelist=str(filelist))
+
+    assert exc_info.value.code == "rtl_target_collision"
+
+
+def test_import_filelist_preserves_header_alias_and_rejects_unencodable_name(tmp_path):
+    from chipcompiler.utility.filelist import parse_filelist
+    from chipcompiler.utility.rtl_inputs import rtl_input_files
+
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    (source_root / "defs").mkdir(parents=True)
+    (tmp_path / "ext_a").mkdir()
+    (tmp_path / "ext_b").mkdir()
+    real_hdr = source_root / "defs" / "real.vh"
+    real_hdr.write_text("`define IMPORT_OK 1\n", encoding="utf-8")
+    (source_root / "alias.vh").symlink_to(real_hdr)
+    (tmp_path / "ext_a" / "shared.vh").symlink_to(real_hdr)
+    (tmp_path / "ext_b" / "shared.vh").symlink_to(real_hdr)
+    (source_root / "top.v").write_text(
+        '`include "alias.vh"\nmodule top; endmodule\n', encoding="utf-8"
+    )
+    filelist = source_root / "design.f"
+    filelist.write_text(
+        f"top.v\nalias.vh\n"
+        f"{tmp_path / 'ext_a' / 'shared.vh'}\n{tmp_path / 'ext_b' / 'shared.vh'}\n",
+        encoding="utf-8",
+    )
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+    assert result["rtl"] == ["rtl/top.v", "rtl/alias.vh", "rtl/shared.vh"]
+    assert parse_filelist(str(project / "rtl" / "design.f")) == [
+        "top.v",
+        "alias.vh",
+        "shared.vh",
+    ]
+    assert rtl_input_files(str(project / "rtl" / "top.v"), filelist=False) == [
+        str((project / "rtl" / "top.v").resolve()),
+        str((project / "rtl" / "alias.vh").resolve()),
+    ]
+
+    bad_project = tmp_path / "bad_project"
+    _project(bad_project)
+    bad_root = tmp_path / "bad_sources"
+    bad_root.mkdir()
+    (bad_root / "o'h\"are.v").write_text("module bad; endmodule\n", encoding="utf-8")
+    bad_fl = bad_root / "design.f"
+    bad_fl.write_text("o'h\"are.v\n", encoding="utf-8")
+    with pytest.raises(RtlImportError) as exc_info:
+        import_project_rtl(str(bad_project), filelist=str(bad_fl))
+    assert exc_info.value.code == "filelist_invalid"
+    assert not (bad_project / "rtl" / "design.f").exists()

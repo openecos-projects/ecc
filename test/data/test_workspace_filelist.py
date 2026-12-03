@@ -367,3 +367,225 @@ class TestCreateWorkspaceIntegration:
         with pytest.raises(ValueError, match="outside workspace origin"):
             copy_filelist_with_sources(str(filelist), str(workspace_dir))
         assert not (outside / "a.v").exists()
+
+    def test_filelist_multi_path_symlink_and_dot_dot_incdirs_freeze_cleanly(self, tmp_path):
+        from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+        from chipcompiler.utility.filelist import parse_incdir_directives
+
+        vendor_sub = tmp_path / "vendor" / "sub"
+        vendor_hdr = tmp_path / "vendor" / "headers"
+        vendor_sub.mkdir(parents=True)
+        vendor_hdr.mkdir(parents=True)
+        (vendor_hdr / "vendor.vh").write_text("`define VENDOR 1\n", encoding="utf-8")
+
+        (tmp_path / "ext1").mkdir()
+        (tmp_path / "ext2").mkdir()
+        (tmp_path / "ext1" / "a.vh").write_text("`define A 1\n", encoding="utf-8")
+        (tmp_path / "ext2" / "b.vh").write_text("`define B 2\n", encoding="utf-8")
+
+        proj = tmp_path / "proj"
+        (proj / "extra").mkdir(parents=True)
+        (proj / "inc").mkdir()
+        (proj / "headers").mkdir()
+        (proj / "headers" / "decoy.vh").write_text("`define DECOY 1\n", encoding="utf-8")
+        (proj / "inc" / "local.vh").write_text("`define LOCAL 1\n", encoding="utf-8")
+        (proj / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
+        (proj / "link").symlink_to(vendor_sub)
+        filelist = proj / "design.f"
+        filelist.write_text(
+            "+incdir+../ext1+../ext2  # multi external\n"
+            "+incdir+link/../headers\n"
+            "+incdir+extra/../inc\n"
+            "top.v\n",
+            encoding="utf-8",
+        )
+
+        workspace_dir = tmp_path / "ws"
+        frozen = copy_filelist_with_sources(str(filelist), str(workspace_dir))
+        origin = workspace_dir / "origin"
+
+        assert (origin / "ext1" / "a.vh").is_file()
+        assert (origin / "ext2" / "b.vh").is_file()
+        assert (origin / "headers" / "vendor.vh").is_file()
+        assert not (origin / "headers" / "decoy.vh").exists()
+        assert (origin / "inc" / "local.vh").is_file()
+        assert not (origin / "extra").exists()
+        assert parse_incdir_directives(frozen) == ["ext1", "ext2", "headers", "inc"]
+        assert "+incdir+ext1+ext2  # multi external\n" in (origin / "design.f").read_text()
+        assert "+incdir+inc\n" in (origin / "design.f").read_text()
+
+    def test_filelist_preserves_in_tree_symlink_header_names_for_rtl_include(self, tmp_path):
+        from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+        from chipcompiler.utility.filelist import parse_filelist
+        from chipcompiler.utility.rtl_inputs import rtl_input_files
+
+        proj = tmp_path / "proj"
+        (proj / "defs").mkdir(parents=True)
+        (proj / "sub").mkdir()
+        (proj / "real" / "sub").mkdir(parents=True)
+        (proj / "defs" / "real.vh").write_text("`define WIDTH 8\n", encoding="utf-8")
+        (proj / "alias.vh").symlink_to(proj / "defs" / "real.vh")
+        (proj / "real" / "defs.vh").write_text("`define SIBLING 1\n", encoding="utf-8")
+        (proj / "real" / "top.v").write_text(
+            '`include "defs.vh"\nmodule sib; endmodule\n', encoding="utf-8"
+        )
+        (proj / "alias_dir").symlink_to(proj / "real", target_is_directory=True)
+        (proj / "top.v").write_text(
+            '`include "alias.vh"\nmodule top; endmodule\n', encoding="utf-8"
+        )
+        filelist = proj / "design.f"
+        filelist.write_text(
+            "top.v\nsub/../alias.vh\nalias_dir/top.v\nalias_dir/sub/../defs.vh\n",
+            encoding="utf-8",
+        )
+
+        workspace_dir = tmp_path / "ws"
+        frozen = copy_filelist_with_sources(str(filelist), str(workspace_dir))
+        origin = workspace_dir / "origin"
+
+        assert (origin / "alias.vh").read_text(encoding="utf-8") == "`define WIDTH 8\n"
+        assert (origin / "alias_dir" / "defs.vh").read_text(encoding="utf-8") == (
+            "`define SIBLING 1\n"
+        )
+        assert parse_filelist(frozen) == [
+            "top.v",
+            "alias.vh",
+            "alias_dir/top.v",
+            "alias_dir/defs.vh",
+        ]
+        assert rtl_input_files(str(origin / "top.v"), filelist=False) == [
+            str((origin / "top.v").resolve()),
+            str((origin / "alias.vh").resolve()),
+        ]
+        assert rtl_input_files(str(origin / "alias_dir" / "top.v"), filelist=False) == [
+            str((origin / "alias_dir" / "top.v").resolve()),
+            str((origin / "alias_dir" / "defs.vh").resolve()),
+        ]
+
+    def test_filelist_reserved_prefix_sources_round_trip(self, tmp_path):
+        from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+        from chipcompiler.utility.filelist import parse_filelist, validate_filelist
+
+        vendor = tmp_path / "vendor"
+        (vendor / "sub").mkdir(parents=True)
+        for name in ("+alu.v", "-sub.v", "`clk.v", "top.v"):
+            (vendor / name).write_text("module m; endmodule\n", encoding="utf-8")
+
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "link").symlink_to(vendor / "sub")
+        filelist = proj / "design.f"
+        filelist.write_text(
+            f"{vendor / '+alu.v'}\n{vendor / '-sub.v'}\n{vendor / '`clk.v'}\nlink/../top.v\n",
+            encoding="utf-8",
+        )
+
+        workspace_dir = tmp_path / "ws"
+        frozen = copy_filelist_with_sources(str(filelist), str(workspace_dir))
+        assert parse_filelist(frozen) == ["./+alu.v", "./-sub.v", "./`clk.v", "top.v"]
+        existing, missing = validate_filelist(frozen)
+        assert existing == ["./+alu.v", "./-sub.v", "./`clk.v", "top.v"]
+        assert missing == []
+
+    def test_external_source_disambiguates_against_local_incdir_and_directory_names(self, tmp_path):
+        from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+        from chipcompiler.utility.filelist import parse_filelist
+        from chipcompiler.utility.rtl_inputs import rtl_input_files
+
+        # External source sharing basename with a local `+incdir+.` header must not
+        # clobber or substitute the local header in origin/.
+        inc_proj = tmp_path / "inc_proj"
+        vendor = tmp_path / "vendor"
+        inc_proj.mkdir()
+        vendor.mkdir()
+        (inc_proj / "defs.vh").write_text("`define LOCAL 1\n", encoding="utf-8")
+        (vendor / "defs.vh").write_text("`define VENDOR 1\n", encoding="utf-8")
+        (inc_proj / "top.v").write_text(
+            '`include "defs.vh"\nmodule top; endmodule\n', encoding="utf-8"
+        )
+        inc_fl = inc_proj / "design.f"
+        inc_fl.write_text(f"+incdir+.\ntop.v\n{vendor / 'defs.vh'}\n", encoding="utf-8")
+        inc_ws = tmp_path / "ws_inc_disambig"
+        inc_frozen = copy_filelist_with_sources(str(inc_fl), str(inc_ws))
+        assert (inc_ws / "origin" / "defs.vh").read_text(encoding="utf-8") == "`define LOCAL 1\n"
+        assert (inc_ws / "origin" / "vendor_defs.vh").read_text(encoding="utf-8") == (
+            "`define VENDOR 1\n"
+        )
+        assert parse_filelist(inc_frozen) == ["top.v", "vendor_defs.vh"]
+
+        # External source named like an include dir disambiguates, symlinked subdirs
+        # inside `+incdir+` are followed (with cycle guard), and spaced `+incdir+rtl + inc`
+        # renders into a single token accepted by rtl_inputs.
+        dir_proj = tmp_path / "dir_proj"
+        (dir_proj / "rtl").mkdir(parents=True)
+        (dir_proj / "inc").mkdir()
+        vendor_inc = tmp_path / "vendor_inc"
+        vendor_inc.mkdir()
+        (vendor_inc / "vhdr.vh").write_text("`define VHDR 1\n", encoding="utf-8")
+        (vendor_inc / "loop").symlink_to(dir_proj / "inc", target_is_directory=True)
+        (dir_proj / "inc" / "vendor").symlink_to(vendor_inc, target_is_directory=True)
+        (dir_proj / "rtl" / "defs.vh").write_text("`define RTL_HDR 1\n", encoding="utf-8")
+        (vendor / "rtl").write_text("module vrtl; endmodule\n", encoding="utf-8")
+        (dir_proj / "top.v").write_text(
+            '`include "vendor/vhdr.vh"\n`include "defs.vh"\nmodule top; endmodule\n',
+            encoding="utf-8",
+        )
+        dir_fl = dir_proj / "design.f"
+        dir_fl.write_text(
+            f"+incdir+rtl + inc\ntop.v\n{vendor / 'rtl'}\n",
+            encoding="utf-8",
+        )
+        dir_ws = tmp_path / "ws_dir_cases"
+        dir_frozen = copy_filelist_with_sources(str(dir_fl), str(dir_ws))
+        assert (dir_ws / "origin" / "rtl" / "defs.vh").is_file()
+        assert (dir_ws / "origin" / "vendor_rtl").is_file()
+        assert (dir_ws / "origin" / "inc" / "vendor" / "vhdr.vh").is_file()
+        assert "+incdir+rtl+inc\n" in Path(dir_frozen).read_text(encoding="utf-8")
+        assert str((dir_ws / "origin" / "inc" / "vendor" / "vhdr.vh").resolve()) in rtl_input_files(
+            dir_frozen, filelist=True
+        )
+
+    def test_freeze_rejects_escaping_filelist_symlink_and_unencodable_entries(self, tmp_path):
+        import pytest
+
+        from chipcompiler.data import OriginDesign, Workspace
+        from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+        from chipcompiler.data.workspace.inputs import persist_origin_inputs
+
+        # Symlink at origin/design.f pointing outside origin/ is refused before writing.
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
+        fl = proj / "design.f"
+        fl.write_text("top.v\n", encoding="utf-8")
+        victim = tmp_path / "outside_victim.f"
+        victim.write_text("KEEP ME\n", encoding="utf-8")
+        esc_ws = tmp_path / "ws_escape_fl"
+        (esc_ws / "origin").mkdir(parents=True)
+        (esc_ws / "origin" / "design.f").symlink_to(victim)
+        with pytest.raises(ValueError, match="outside workspace origin"):
+            copy_filelist_with_sources(str(fl), str(esc_ws))
+        assert victim.read_text(encoding="utf-8") == "KEEP ME\n"
+
+        # Unencodable entries (including nonexistent `+incdir+o'h"are`) fail upfront
+        # in persist_origin_inputs with zero files copied to origin/.
+        bad_proj = tmp_path / "bad_proj"
+        bad_proj.mkdir()
+        (bad_proj / "good.v").write_text("module good; endmodule\n", encoding="utf-8")
+        bad_fl = bad_proj / "design.f"
+        bad_fl.write_text("good.v\n+incdir+o'h\"are\n", encoding="utf-8")
+        bad_ws_dir = tmp_path / "ws_bad"
+        bad_origin = bad_ws_dir / "origin"
+        bad_origin.mkdir(parents=True)
+        ws = Workspace(directory=bad_ws_dir, design=OriginDesign(name="bad", top_module="good"))
+        with pytest.raises(ValueError, match="conflicting quotes"):
+            persist_origin_inputs(
+                ws,
+                bad_origin,
+                bad_ws_dir,
+                origin_def=None,
+                origin_verilog=None,
+                input_filelist=bad_fl,
+                golden_verilog=None,
+            )
+        assert list(bad_origin.iterdir()) == []

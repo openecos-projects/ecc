@@ -16,21 +16,21 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from chipcompiler.cli.core.records import warning_record
-from chipcompiler.cli.project.config import ProjectConfig, load_project_config
+from chipcompiler.cli.project.config import ProjectConfig, load_project_config_in_dir
 from chipcompiler.cli.project.effective_config import fill_missing_from_base
 from chipcompiler.cli.project.rtl_import import (
     HANDOFF_TIMING_KEY,
+    LockedRegistrationPlan,
     RtlImportError,
-    contained_target,
-    ensure_targets_available,
-    prepare_rtl_config_locked,
+    pinned_project_import,
     project_root,
-    register_rtl_locked,
+    resolve_target_in_root,
 )
 from chipcompiler.cli.project.timing_template import (
     SDC_INPUT_FILENAME,
@@ -42,10 +42,9 @@ from chipcompiler.project.manifest import (
     ManifestError,
     ProjectManifest,
     assemble_config,
-    load_manifest,
+    load_manifest_in_dir,
 )
-from chipcompiler.project.manifest_write import manifest_lock
-from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
+from chipcompiler.utility.filelist import format_filelist_path
 
 HANDOFF_KIND = "ecc-fe-handoff"
 HANDOFF_SCHEMA_VERSION = 1
@@ -77,7 +76,7 @@ class Handoff:
     sdc: Path | None
 
 
-def read_handoff(manifest: str) -> Handoff:
+def _parse_handoff_document(manifest: str) -> tuple[Path, dict, dict, dict, dict, dict | None]:
     path = Path(manifest).expanduser().resolve()
     if path.is_dir():
         path = path / MANIFEST_NAME
@@ -118,6 +117,29 @@ def read_handoff(manifest: str) -> Handoff:
                 "library directories (-y) cannot be imported; list the library files instead",
                 str(rtl["libdirs"][0]),
             )
+        # Validate top-level fields eagerly before staging/hashing files.
+        _ = (
+            document["generator"]["name"],
+            document["generator"]["version"],
+            document["source"]["run"],
+            design["top"],
+            design["clock_port"],
+            design["parameters"],
+            rtl["files"],
+            rtl["headers"],
+            rtl["incdirs"],
+            rtl["defines"],
+        )
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise RtlImportError(
+            "fe_handoff_invalid", f"handoff manifest is missing a field: {exc}", str(path)
+        ) from exc
+    return path, document, design, rtl, flow, sdc
+
+
+def read_handoff(manifest: str) -> Handoff:
+    path, document, design, rtl, _flow, sdc = _parse_handoff_document(manifest)
+    try:
         return Handoff(
             path=path,
             generator=f"{document['generator']['name']} {document['generator']['version']}",
@@ -166,138 +188,227 @@ def _verified(base: Path, entries: list[dict[str, str]]) -> tuple[Path, ...]:
     return tuple(paths)
 
 
+def _stage_verified(
+    base: Path,
+    entries: list[dict[str, str]],
+    stage_root: Path,
+    counter: list[int],
+) -> tuple[tuple[Path, Path], ...]:
+    """Copy each handoff entry once into *stage_root* and verify the staged copy's digest."""
+    staged_pairs: list[tuple[Path, Path]] = []
+    for entry in entries:
+        source_path = (base / entry["path"]).resolve()
+        staged = stage_root / f"stage_{counter[0]}"
+        counter[0] += 1
+        try:
+            shutil.copy2(source_path, staged)
+            digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RtlImportError(
+                "fe_handoff_file_missing", "a file of the handoff was not found", str(source_path)
+            ) from exc
+        if digest != entry["sha256"]:
+            raise RtlImportError(
+                "fe_handoff_file_changed",
+                "a file changed after the handoff was written; run ecc-fe handoff again",
+                str(source_path),
+            )
+        staged_pairs.append((source_path, staged))
+    return tuple(staged_pairs)
+
+
 def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -> list[dict]:
     """Import the design of *manifest*; the records of the import, the result last."""
     root = project_root(project_dir)
-    handoff = read_handoff(manifest)
-    if not handoff.files:
-        raise RtlImportError(
-            "fe_handoff_invalid", "handoff manifest lists no source files", str(handoff.path)
-        )
-
-    try:
-        with manifest_lock(root):
-            return _import_handoff_locked(root, handoff, force=force)
-    except OSError as exc:
-        raise RtlImportError("manifest_lock_failed", str(exc), str(root)) from exc
-
-
-def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list[dict]:
-    try:
-        project = load_manifest(str(root))
-    except ManifestError as exc:
-        raise RtlImportError("invalid_project_manifest", str(exc), str(root)) from exc
-
-    rtl_root = root / "rtl"
-    inputs = handoff.files + handoff.headers
-    # An include directory above the inputs keeps its place: the layout starts there.
-    holding = [
-        directory
-        for directory in handoff.incdirs
-        if any(directory in path.parents for path in inputs)
-    ]
-    base = Path(os.path.commonpath([*(path.parent for path in inputs), *holding]))
-
-    def target(path: Path) -> Path:
-        return contained_target(rtl_root / path.relative_to(base), rtl_root, path)
-
-    filelist = contained_target(rtl_root / FILELIST_NAME, rtl_root, handoff.path)
-    copied = [(path, target(path)) for path in inputs]
-    timing, warnings = _timing_input(root, handoff.sdc)
-    include_dirs = [
-        target(directory)
-        for directory in handoff.incdirs
-        if directory == base or base in directory.parents
-    ]
-    ensure_targets_available(
-        [(handoff.path, filelist), *copied, *timing],
-        force=force,
-        directories=include_dirs,
-        project_root=root,
-    )
-    sources = copied[: len(handoff.files)]
-    rtl_entries = [str(destination.relative_to(root)) for _, destination in sources]
-    design: dict[str, object] = {"rtl": [str(filelist.relative_to(root))], "top": handoff.top}
-    if handoff.clock_port:
-        design["clock_port"] = handoff.clock_port
-    if handoff.frequency_mhz is not None:
-        design["frequency_mhz"] = handoff.frequency_mhz
-    if timing:
-        design["sdc"] = str(timing[0][1].relative_to(root))
-    previous = project.raw.get(HANDOFF_TIMING_KEY)
-    setup = _clock_setup(
-        root,
-        _project_config(project),
-        handoff,
-        design,
-        previous if isinstance(previous, dict) else {},
-    )
-    prepare_rtl_config_locked(root, design, flow=setup.flow)
-
-    lines = [
-        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
-        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
-        *(f"+define+{define}" for define in handoff.defines),
-        *(f"-G {parameter}" for parameter in handoff.parameters),
-        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
-    ]
-    template_path = root / SDC_INPUT_FILENAME
-    template_original_bytes: bytes | None = None
-    with tempfile.TemporaryDirectory(prefix="ecc-fe-stage-") as stage_dir:
+    path, document, design_doc, rtl_doc, _flow, sdc_entry = _parse_handoff_document(manifest)
+    with (
+        pinned_project_import(root) as tx,
+        tempfile.TemporaryDirectory(prefix="ecc-fe-stage-") as stage_dir,
+    ):
         stage_root = Path(stage_dir)
-        staged_files: list[tuple[Path, Path]] = []
-        for index, (source, destination) in enumerate([*copied, *timing]):
-            staged = stage_root / f"stage_{index}"
-            shutil.copy2(source, staged)
-            staged_files.append((staged, destination))
-        staged_filelist = stage_root / "filelist"
-        staged_filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        staged_files.append((staged_filelist, filelist))
-
-        if setup.template is not None:
-            template_original_bytes = template_path.read_bytes()
-            write_text_atomic(str(template_path), setup.template[1])
+        counter = [0]
         try:
-            register_rtl_locked(
+            staged_src_pairs = _stage_verified(path.parent, rtl_doc["files"], stage_root, counter)
+            staged_hdr_pairs = _stage_verified(path.parent, rtl_doc["headers"], stage_root, counter)
+            staged_sdc_pair = (
+                _stage_verified(path.parent, [sdc_entry], stage_root, counter)[0]
+                if sdc_entry
+                else None
+            )
+            handoff = Handoff(
+                path=path,
+                generator=f"{document['generator']['name']} {document['generator']['version']}",
+                run=str(document["source"]["run"]),
+                top=design_doc["top"],
+                clock_port=design_doc["clock_port"],
+                clock_port_source=design_doc.get("clock_port_source"),
+                frequency_mhz=_positive(design_doc.get("frequency_mhz")),
+                files=tuple(src for src, _staged in staged_src_pairs),
+                headers=tuple(src for src, _staged in staged_hdr_pairs),
+                incdirs=tuple((path.parent / entry).resolve() for entry in rtl_doc["incdirs"]),
+                defines=tuple(rtl_doc["defines"]),
+                parameters=tuple(design_doc["parameters"]),
+                sdc=staged_sdc_pair[0] if staged_sdc_pair is not None else None,
+            )
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise RtlImportError(
+                "fe_handoff_invalid", f"handoff manifest is missing a field: {exc}", str(path)
+            ) from exc
+
+        if not handoff.files:
+            raise RtlImportError(
+                "fe_handoff_invalid",
+                "handoff manifest lists no source files",
+                str(handoff.path),
+            )
+
+        rtl_root = root / "rtl"
+        staged_inputs = [*staged_src_pairs, *staged_hdr_pairs]
+        inputs = handoff.files + handoff.headers
+        # An include directory above the inputs keeps its place: the layout starts there.
+        holding = [
+            directory
+            for directory in handoff.incdirs
+            if any(directory in item.parents for item in inputs)
+        ]
+        base = Path(os.path.commonpath([*(item.parent for item in inputs), *holding]))
+
+        def target(item: Path, *, is_dir: bool = False) -> Path:
+            rel = item.relative_to(base)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise RtlImportError(
+                    "rtl_path_escape", "import target escapes its project destination", str(item)
+                )
+            return resolve_target_in_root(
+                tx.root_fd, root, rtl_root, rtl_root / rel, item, resolve_leaf_dir=is_dir
+            )
+
+        filelist = resolve_target_in_root(
+            tx.root_fd, root, rtl_root, rtl_root / FILELIST_NAME, handoff.path
+        )
+        copied = [(origin, target(origin)) for origin, _staged in staged_inputs]
+        staged_input_targets = [(staged, target(origin)) for origin, staged in staged_inputs]
+        timing, warnings = _timing_input(root, staged_sdc_pair, root_fd=tx.root_fd)
+        include_dirs = [
+            target(directory, is_dir=True)
+            for directory in handoff.incdirs
+            if directory == base or base in directory.parents
+        ]
+        sources = copied[: len(handoff.files)]
+        rtl_entries = [str(destination.relative_to(root)) for _, destination in sources]
+        design: dict[str, object] = {
+            "rtl": [str(filelist.relative_to(root))],
+            "top": handoff.top,
+        }
+        if handoff.clock_port:
+            design["clock_port"] = handoff.clock_port
+        if handoff.frequency_mhz is not None:
+            design["frequency_mhz"] = handoff.frequency_mhz
+        if timing:
+            design["sdc"] = str(timing[0][1].relative_to(root))
+
+        try:
+            lines = [
+                f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
+                *(
+                    "+incdir+"
+                    + format_filelist_path(os.path.relpath(directory, rtl_root), for_incdir=True)
+                    for directory in include_dirs
+                ),
+                *(f"+define+{define}" for define in handoff.defines),
+                *(f"-G {parameter}" for parameter in handoff.parameters),
+                *(
+                    format_filelist_path(os.path.relpath(destination, rtl_root))
+                    for _, destination in sources
+                ),
+            ]
+        except ValueError as exc:
+            raise RtlImportError("filelist_invalid", str(exc), str(handoff.path)) from exc
+
+        staged_filelist = stage_root / "filelist"
+        try:
+            staged_filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise RtlImportError("rtl_copy_failed", str(exc), str(filelist)) from exc
+        staged_files = [*staged_input_targets, *timing, (staged_filelist, filelist)]
+
+        tx.ensure_targets(
+            [(handoff.path, filelist), *copied, *timing],
+            force=force,
+            directories=include_dirs,
+        )
+        tx.prepare_config(design)
+
+        setup = _ClockSetup()
+        final_design: dict[str, object] = dict(design)
+
+        def prepare_locked(root_fd: int, cfg_stage_dir: Path) -> LockedRegistrationPlan:
+            nonlocal setup, final_design
+            try:
+                project = load_manifest_in_dir(str(root), root_fd)
+            except ManifestError as exc:
+                raise RtlImportError("invalid_project_manifest", str(exc), str(root)) from exc
+            planned_design: dict[str, object] = dict(design)
+            previous = project.raw.get(HANDOFF_TIMING_KEY)
+            setup = _clock_setup(
                 root,
-                design,
-                rtl_entries,
-                origin_filelist=str(filelist.relative_to(root)),
+                _project_config_in_dir(project, root_fd=root_fd),
+                handoff,
+                planned_design,
+                previous if isinstance(previous, dict) else {},
+                root_fd=root_fd,
+            )
+            final_design = planned_design
+            managed_files: tuple[tuple[Path, Path], ...] = ()
+            if setup.template is not None:
+                staged_template = cfg_stage_dir / SDC_INPUT_FILENAME
+                staged_template.write_text(setup.template[1], encoding="utf-8")
+                managed_files = ((staged_template, root / SDC_INPUT_FILENAME),)
+            return LockedRegistrationPlan(
+                design=planned_design,
                 flow=setup.flow,
                 handoff_timing=setup.managed,
-                staged_files=staged_files,
-                extra_dirs=include_dirs,
-                preserve_mode_targets=(filelist,),
-                force=force,
+                managed_files=managed_files,
             )
-        except BaseException:
-            if template_original_bytes is not None:
-                write_bytes_atomic(template_path, template_original_bytes)
-            raise
 
-    cfg = _project_config(load_manifest(str(root)))
+        tx.register(
+            design,
+            rtl_entries,
+            origin_filelist=str(filelist.relative_to(root)),
+            staged_files=staged_files,
+            extra_dirs=include_dirs,
+            preserve_mode_targets=(filelist,),
+            prepare_locked=prepare_locked,
+            force=force,
+        )
+
+        cfg = _project_config_in_dir(
+            load_manifest_in_dir(str(root), tx.root_fd), root_fd=tx.root_fd
+        )
+        clock_warnings = _clock_warnings(cfg, handoff, compare_frequency=not timing)
     result = {
         "project": str(root),
         "status": "rtl_imported",
         "filelist": str(filelist.relative_to(root)),
         "rtl": rtl_entries,
-        "include_dirs": [str(path.relative_to(root)) for path in include_dirs] or None,
+        "include_dirs": [str(item.relative_to(root)) for item in include_dirs] or None,
         "top": handoff.top,
         "clock_port": handoff.clock_port,
         # The frequency the project runs at: the timing input's when it has one.
         "frequency_mhz": cfg.design_frequency_mhz or None,
         **({"no_clock": True} if setup.no_clock else {}),
-        "sdc": design.get("sdc"),
+        "sdc": final_design.get("sdc"),
         "handoff": str(handoff.path),
         "frontend": handoff.generator,
     }
-    clock_warnings = _clock_warnings(cfg, handoff, compare_frequency=not timing)
     return [*warnings, *setup.warnings, *clock_warnings, result]
 
 
-def _project_config(project: ProjectManifest) -> ProjectConfig:
-    cfg = load_project_config(str(Path(project.project_dir) / CONFIG_FILENAME))
-    fill_missing_from_base(cfg, assemble_config(project, None), project.project_dir)
+def _project_config_in_dir(project: ProjectManifest, *, root_fd: int) -> ProjectConfig:
+    cfg = load_project_config_in_dir(str(Path(project.project_dir) / CONFIG_FILENAME), root_fd)
+    fill_missing_from_base(
+        cfg, assemble_config(project, None), project.project_dir, root_fd=root_fd
+    )
     return cfg
 
 
@@ -311,13 +422,21 @@ class _ClockSetup:
 
 
 def _clock_setup(
-    root: Path, cfg: ProjectConfig, handoff: Handoff, design: dict[str, object], previous: dict
+    root: Path,
+    cfg: ProjectConfig,
+    handoff: Handoff,
+    design: dict[str, object],
+    previous: dict,
+    *,
+    root_fd: int,
 ) -> _ClockSetup:
     """Move setting values owned by an earlier import to the new handoff."""
     has_policy = "flow.no_clock" in cfg._explicit_keys
     owned_no_clock = has_policy and cfg.flow_no_clock is True and previous.get("no_clock") is True
     incoming_timing = "sdc" in design
-    template = _managed_template(root, cfg, previous) if not incoming_timing else None
+    template = (
+        _managed_template(root, cfg, previous, root_fd=root_fd) if not incoming_timing else None
+    )
     setup = _ClockSetup()
     if owned_no_clock:
         setup.managed["no_clock"] = True
@@ -371,16 +490,33 @@ def _clock_setup(
     return setup
 
 
-def _managed_template(root: Path, cfg: ProjectConfig, previous: dict) -> str | None:
+def _managed_template(
+    root: Path, cfg: ProjectConfig, previous: dict, *, root_fd: int
+) -> str | None:
     """Recognize the shipped template or text written by the earlier import."""
-    path = root / SDC_INPUT_FILENAME
-    if not cfg.design_sdc or path.is_symlink():
+    if not cfg.design_sdc:
         return None
-    configured = root / cfg.design_sdc
     try:
-        if configured.is_symlink() or configured.resolve(strict=True) != path:
+        template_st = os.lstat(SDC_INPUT_FILENAME, dir_fd=root_fd)
+    except OSError:
+        return None
+    if stat.S_ISLNK(template_st.st_mode) or not stat.S_ISREG(template_st.st_mode):
+        return None
+    configured = Path(cfg.design_sdc)
+    try:
+        if configured.is_absolute():
+            if configured.is_relative_to(root):
+                rel = configured.relative_to(root)
+                configured_st = os.lstat(str(rel), dir_fd=root_fd)
+            else:
+                configured_st = os.lstat(configured)
+        else:
+            configured_st = os.lstat(str(configured), dir_fd=root_fd)
+        if stat.S_ISLNK(configured_st.st_mode) or not os.path.samestat(configured_st, template_st):
             return None
-        text = path.read_text(encoding="utf-8")
+        fd = os.open(SDC_INPUT_FILENAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root_fd)
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            text = handle.read()
     except (OSError, RuntimeError, UnicodeDecodeError):
         return None
     if text == SDC_INPUT_TEMPLATE or (
@@ -390,29 +526,39 @@ def _managed_template(root: Path, cfg: ProjectConfig, previous: dict) -> str | N
     return None
 
 
-def _timing_input(root: Path, sdc: Path | None) -> tuple[list[tuple[Path, Path]], list[dict]]:
+def _timing_input(
+    root: Path, staged_sdc: tuple[Path, Path] | None, *, root_fd: int
+) -> tuple[list[tuple[Path, Path]], list[dict]]:
     """Where the handed-off constraints go in the project, or why they are left out.
 
     ECC reads timing constraints as five TOML strings and never as a Tcl
-    script. A file in that form is copied and becomes ``design.sdc``; any
-    other, an ordinary SDC script among them, is not translated: the design
-    is imported without it and the project's ``design.sdc`` stays as it was.
+    script. A file in that form is copied from its already-verified staged
+    snapshot and becomes ``design.sdc``; any other, an ordinary SDC script
+    among them, is not translated: the design is imported without it and
+    the project's ``design.sdc`` stays as it was.
     """
     from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 
-    if sdc is None:
+    if staged_sdc is None:
         return [], []
+    origin_sdc, staged_copy = staged_sdc
     try:
-        SdcInputs.from_file(sdc)
+        SdcInputs.from_file(staged_copy)
     except (OSError, ValueError) as exc:
         warning = warning_record(
             "fe_handoff_sdc_not_imported",
-            path=str(sdc),
+            path=str(origin_sdc),
             reason=f"{exc} The project's design.sdc is unchanged.",
         )
         return [], [warning]
-    destination = contained_target(root / CONSTRAINTS_DIR / sdc.name, root, sdc)
-    return [(sdc, destination)], []
+    if not origin_sdc.name or origin_sdc.name in (".", "..") or "/" in origin_sdc.name:
+        raise RtlImportError(
+            "rtl_path_escape", "import target escapes its project destination", str(origin_sdc)
+        )
+    destination = resolve_target_in_root(
+        root_fd, root, root, root / CONSTRAINTS_DIR / origin_sdc.name, origin_sdc
+    )
+    return [(staged_copy, destination)], []
 
 
 def _clock_warnings(cfg, handoff: Handoff, *, compare_frequency: bool) -> list[dict]:

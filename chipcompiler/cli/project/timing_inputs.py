@@ -11,7 +11,9 @@ if TYPE_CHECKING:
 _CLOCK_KEYS = ("design.clock_port", "design.frequency_mhz")
 
 
-def resolve_timing_input_metadata(cfg: "ProjectConfig") -> None:
+def resolve_timing_input_metadata(cfg: "ProjectConfig", *, root_fd: int | None = None) -> None:
+    import os
+
     from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 
     from .config import _resolve_path
@@ -20,7 +22,24 @@ def resolve_timing_input_metadata(cfg: "ProjectConfig") -> None:
     if not cfg.design_sdc:
         return
     try:
-        inputs = SdcInputs.from_file(_resolve_path(cfg.project_dir, cfg.design_sdc))
+        expanded = os.path.expandvars(os.path.expanduser(cfg.design_sdc))
+        rel_in_project: str | None = None
+        if root_fd is not None:
+            if not os.path.isabs(expanded):
+                rel_in_project = expanded
+            elif cfg.project_dir:
+                proj_prefix = (
+                    os.path.normpath(os.path.abspath(cfg.project_dir)).rstrip(os.sep) + os.sep
+                )
+                if expanded.startswith(proj_prefix):
+                    rel_in_project = expanded[len(proj_prefix) :].lstrip(os.sep) or "."
+        if root_fd is not None and rel_in_project is not None:
+            sdc_fd = os.open(rel_in_project, os.O_RDONLY, dir_fd=root_fd)
+            with os.fdopen(sdc_fd, "rb") as handle:
+                raw_sdc = handle.read()
+            inputs = SdcInputs.from_bytes(raw_sdc, _resolve_path(cfg.project_dir, cfg.design_sdc))
+        else:
+            inputs = SdcInputs.from_file(_resolve_path(cfg.project_dir, cfg.design_sdc))
     except (OSError, ValueError) as exc:
         cfg._timing_input_error = str(exc)
         return
