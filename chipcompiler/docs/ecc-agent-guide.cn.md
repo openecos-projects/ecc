@@ -28,13 +28,13 @@ ecc run --workspace NAME --only STEP --force --json
 |---|---|
 | `failed_step` | 第一个没有完成的步骤 |
 | `failure_kind` | 失败类型（见下表） |
-| `reason` | 一句话：步骤日志里的根因错误行 |
+| `reason` | 一句话：步骤日志结尾处的错误，或 ECC 观察到的情况；`Possible reason:` 表示该错误不一定是原因 |
 | `reason_log` | 这一行的位置，`<日志>:<行号>` |
 | `failure_code`、`hint` | ECC 识别出原因时：固定错误码和处理办法 |
 | `failure` | （`--json`）完整记录，含最多三条证据行 |
 | `log_cmd`、`resume_cmd` | 查看该步骤日志、重新运行流程的命令 |
 
-按 `failure_kind` 处理；有 `failure_code` 时先按它的 `hint` 做。
+按 `failure_kind` 处理；有 `failure_code` 时先按它的 `hint` 做。`hint` 以 `Likely cause, not certain:` 开头，或 `reason` 里有 `Possible reason:` 时只是线索：先核实，再改设计。
 
 | `failure_kind` | 含义 | 怎么做 |
 |---|---|---|

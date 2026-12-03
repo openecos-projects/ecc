@@ -1,6 +1,9 @@
 """The failure record of a step that did not finish, with its step-log evidence."""
 
+import pytest
+
 from chipcompiler.data.step.failure import FailureKind, step_failure
+from chipcompiler.utility.tool_log import LogMark, read_log_lines
 
 LOG = "01_synthesis_yosys/log/synthesis.log"
 
@@ -38,22 +41,92 @@ def test_the_reason_is_the_first_of_the_last_errors(tmp_path):
     }
 
 
-def test_only_the_last_distinct_errors_are_kept(tmp_path):
+def test_the_first_and_the_last_errors_are_kept(tmp_path):
     failure = _failure(
         tmp_path,
-        "Error: early and unrelated",
-        "Error: pin a",
-        "Error: pin a",
-        "\x1b[1;31mError: pin b\x1b[0m",
-        "ERROR: final",
+        "ERROR: cannot open tech.lef",
+        "Error: follow-up a",
+        "Error: follow-up b",
+        "Error: follow-up b",
+        "\x1b[1;31mError: follow-up c\x1b[0m",
+        "ERROR: stopped",
     )
 
-    assert failure["summary"] == "Error: pin a"
+    assert failure["summary"] == "ERROR: cannot open tech.lef"
     assert failure.get("evidence") == [
-        {"line": 3, "level": "error", "text": "Error: pin a"},
-        {"line": 4, "level": "error", "text": "Error: pin b"},
-        {"line": 5, "level": "error", "text": "ERROR: final"},
+        {"line": 1, "level": "error", "text": "ERROR: cannot open tech.lef"},
+        {"line": 5, "level": "error", "text": "Error: follow-up c"},
+        {"line": 6, "level": "error", "text": "ERROR: stopped"},
     ]
+
+
+def test_an_error_the_tool_went_on_after_is_not_the_reason(tmp_path):
+    failure = _failure(tmp_path, "[ERROR DPL-0036] failed", *["working"] * 100, "done")
+
+    assert failure["summary"] == "worker failed"
+    assert [entry["line"] for entry in failure.get("evidence", [])] == [1, 100, 101, 102]
+
+
+def test_an_early_error_does_not_replace_the_one_the_tool_stopped_on(tmp_path):
+    failure = _failure(tmp_path, "Error: recovered", *["working"] * 100, "ERROR: final")
+
+    assert failure["summary"] == "ERROR: final"
+
+
+def test_a_message_the_log_repeats_is_not_the_reason(tmp_path):
+    """Lines of a real Sizer run that succeeded, which printed 3448 of them."""
+    noise = [f"Error: pin u{n}_BUFX20H7L_Y/B has no spef" for n in range(200)]
+
+    stopped = _failure(tmp_path, *noise, "ERROR: cannot write the def", *noise[:5])
+    only_noise = _failure(tmp_path, *noise)
+
+    assert stopped["summary"] == "ERROR: cannot write the def"
+    assert only_noise["summary"] == f"worker failed Possible reason: {noise[0]}"
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        (FailureKind.OUTPUTS_MISSING, "x did not produce the required outputs."),
+        (FailureKind.ENGINE_ERROR, "x worker result has a mismatched attempt id."),
+        (FailureKind.TOOL_CRASH, "x worker exited with code -9."),
+    ],
+)
+def test_an_uncertain_reason_is_called_possible(tmp_path, kind, message):
+    failure = _failure(tmp_path, "[ERROR DPL-0036] failed", "done", kind=kind, message=message)
+
+    assert failure["summary"] == f"{message} Possible reason: [ERROR DPL-0036] failed"
+
+
+def test_an_error_of_an_earlier_attempt_is_not_the_reason(tmp_path):
+    log = tmp_path / LOG
+    _failure(tmp_path, "ERROR: the attempt before")
+    mark = LogMark.take(log)
+
+    def again():
+        return step_failure(
+            FailureKind.TOOL_CRASH,
+            "worker exited with code -11.",
+            log_file=log,
+            workspace_dir=tmp_path,
+            log_since=mark,
+        )
+
+    assert again()["summary"] == "worker exited with code -11."
+    assert "evidence" not in again()
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write("ERROR: this attempt\n")
+    assert again().get("evidence") == [{"line": 2, "level": "error", "text": "ERROR: this attempt"}]
+
+
+@pytest.mark.parametrize("text", ["ERROR: new\n", "ERROR: a much longer log than before\n" * 3])
+def test_a_log_the_tool_overwrote_is_read_whole(tmp_path, text):
+    log = tmp_path / LOG
+    _failure(tmp_path, "ERROR: the attempt before")
+    mark = LogMark.take(log)
+    log.write_text(text, encoding="utf-8")
+
+    assert read_log_lines(log, mark) == text.splitlines()
 
 
 def test_a_crash_keeps_the_warnings_before_it(tmp_path):

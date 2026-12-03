@@ -8,7 +8,7 @@ They project the failure record a failed step keeps in the ledger
   ``missing_tool`` or ``gate_blocked``;
 * ``reason``: one line saying why;
 * ``reason_log``: where the reason is in the step log, ``<log>:<line>``,
-  relative to the workspace;
+  relative to the workspace; ``<log>`` when no log line is the reason;
 * ``failure_code`` and ``hint``: when ECC recognizes the cause, its stable
   code and what to do about it.
 
@@ -92,9 +92,12 @@ def _reason_location(failure: Mapping[str, Any]) -> str | None:
     if not log:
         return None
     evidence = failure.get("evidence")
+    summary = str(failure.get("summary") or "")
     lines = [
         entry.get("line")
         for entry in (evidence if isinstance(evidence, list) else [])
-        if isinstance(entry, Mapping) and entry.get("level") in ("error", "crash")
+        if isinstance(entry, Mapping)
+        and entry.get("level") in ("error", "crash")
+        and summary.endswith(str(entry.get("text")))
     ]
     return f"{log}:{lines[0]}" if lines else log

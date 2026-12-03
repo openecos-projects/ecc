@@ -83,6 +83,7 @@ from chipcompiler.engine.step.execution import (
 )
 from chipcompiler.engine.wave import run_wave
 from chipcompiler.utility import file_digest
+from chipcompiler.utility.tool_log import LogMark
 
 logger = logging.getLogger(__name__)
 
@@ -923,6 +924,7 @@ class EngineFlow:
         from chipcompiler.replay.completion import finalize as finalize_replay
         from chipcompiler.replay.completion import prepare as prepare_replay
 
+        log_since = LogMark.take(workspace_step.log.file)
         replay_attempt = None
         try:
             replay_attempt = prepare_replay(self.workspace, workspace_step)
@@ -955,7 +957,7 @@ class EngineFlow:
             resources = None
 
         # What the tool decided on its own, read before taking the ledger lock.
-        notices = log_notices(workspace_step.log.file)
+        notices = log_notices(workspace_step.log.file, log_since)
         state = StateEnum.Imcomplete
         terminal_persisted = False
         checklist_current = False
@@ -997,7 +999,9 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
-                        failure=self._step_failure(workspace_step, error_kind, step_error),
+                        failure=self._step_failure(
+                            workspace_step, error_kind, step_error, log_since
+                        ),
                         notices=notices,
                     ):
                         raise RuntimeError(f"failed to persist terminal state for {step_tag}")
@@ -1036,7 +1040,9 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
-                        failure=self._step_failure(workspace_step, error_kind, step_error),
+                        failure=self._step_failure(
+                            workspace_step, error_kind, step_error, log_since
+                        ),
                         notices=notices,
                     ):
                         raise RuntimeError(
@@ -1083,13 +1089,21 @@ class EngineFlow:
         return state
 
     def _step_failure(
-        self, workspace_step: WorkspaceStep, kind: FailureKind, error: str | None
+        self,
+        workspace_step: WorkspaceStep,
+        kind: FailureKind,
+        error: str | None,
+        log_since: LogMark | None,
     ) -> StepFailure | None:
         """The ledger's failure record for a step that ended with *error*."""
         if error is None:
             return None
         return step_failure(
-            kind, error, log_file=workspace_step.log.file, workspace_dir=self.workspace.directory
+            kind,
+            error,
+            log_file=workspace_step.log.file,
+            workspace_dir=self.workspace.directory,
+            log_since=log_since,
         )
 
     def init_db_engine_for_step(self, workspace_step: WorkspaceStep) -> bool:

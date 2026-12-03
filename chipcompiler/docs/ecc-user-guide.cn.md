@@ -736,8 +736,8 @@ $ ecc run --workspace a/b     # 相对路径非法；应使用单段名称或完
 |---|---|
 | `failed_step` | 第一个没有完成的步骤（仅 `ecc run`） |
 | `failure_kind` | `tool_error`：工具报告失败；`tool_crash`：工具被信号杀死（SIGSEGV、SIGABRT 等）；`outputs_missing`：工具结束了但没有写出步骤产物；`cancelled`：步骤运行中整个运行被取消；`interrupted`：步骤结束前 ECC 进程已停止（在回收该运行时记录，§6.5）；`engine_error`：ECC 自身无法运行或记录该步骤；`input_error`：设计输入或设置写错；`missing_tool`：步骤所需工具没有安装（这两种只在识别出原因时出现，见下文）；`gate_blocked`：前面某一步的检查单处于阻塞状态，该步骤没有运行（状态保持不变） |
-| `reason` | 一句话原因：步骤日志里的根因错误行；日志里没有错误行时，是 ECC 观察到的情况 |
-| `reason_log` | `reason` 所在位置：`<步骤日志>:<行号>`，相对 workspace |
+| `reason` | 一句话原因：步骤日志结尾处那组错误的第一条；没有时是 ECC 观察到的情况。不能确定那条错误就是原因时，写成 `Possible reason: …` |
+| `reason_log` | `reason` 所在位置，相对 workspace：`<步骤日志>:<行号>`；日志里没有哪一行是原因时只有 `<步骤日志>` |
 | `failure_code`、`hint` | ECC 识别出原因时：原因的固定错误码，以及怎么处理（见下表） |
 | `log_cmd` | 查看该步骤日志的命令 |
 | `resume_cmd` | 从失败步骤起重新运行的命令（仅 `ecc run`） |
@@ -774,15 +774,15 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 }
 ```
 
-`evidence` 保留步骤日志里最后三条互不相同的错误行（`level` 为 `error` 或 `crash`），`summary` 取其中第一条。崩溃时还保留崩溃之前最可能解释它的两条警告，例如 Sizer SIGSEGV 之前的 `[WARNING STA-0366] port 'clock_x' not found.`。日志里没有错误行时，改为给出最后三行（`level` 为 `context` 或 `warning`）。每行最长 300 个字符。错误行与警告行按各集成工具实际打印的格式识别（先去掉终端颜色码）：Yosys 的 `ERROR:`/`Warning:`、OpenSTA 风格的 `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`、ECC-Tools 的 `Error`/`Warn` 标记、Python logging 与 traceback、`file:line: error`、崩溃信号；只是含有 "error" 字样的行（`"error": null`、`0 errors`）不算。`ecc log STEP` 高亮的也是这些行（§7）。
+只有步骤日志结尾处的错误才用来解释失败：工具也会打印它能恢复的错误，重复十次及以上的消息不算。`summary` 取这组错误的第一条，`evidence` 保留第一条和最后两条互不相同的错误（`level` 为 `error` 或 `crash`）。步骤被强制杀死、没有写出产物或 ECC 自身出错时，`summary` 先说明这一点，再把该错误写成可能的原因。上一次尝试留下的日志行不使用。崩溃时还保留崩溃之前最可能解释它的两条警告，例如 Sizer SIGSEGV 之前的 `[WARNING STA-0366] port 'clock_x' not found.`。日志不以错误结尾时，改为给出最后三行，前面列出工具继续运行下去的那些错误（`level` 为 `context` 或 `warning`）。每行最长 300 个字符。错误行与警告行按各集成工具实际打印的格式识别（先去掉终端颜色码）：Yosys 的 `ERROR:`/`Warning:`、OpenSTA 风格的 `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`、ECC-Tools 的 `Error`/`Warn` 标记、Python logging 与 traceback、`file:line: error`、崩溃信号；只是含有 "error" 字样的行（`"error": null`、`0 errors`）不算。`ecc log STEP` 高亮的也是这些行（§7）。
 
-识别出的原因。对下面这些情况，记录里还有 `code` 和 `hint`（运行与 status 记录里是 `failure_code`/`hint`，TEXT 输出里是一行 `hint:`），失败类型也换成原因的类型——例如时钟端口写错导致的 Sizer 崩溃记为 `input_error`：
+识别出的原因。对下面这些情况，记录里还有 `code` 和 `hint`（运行与 status 记录里是 `failure_code`/`hint`，TEXT 输出里是一行 `hint:`），失败类型也换成原因的类型。只是可能的原因不改变失败类型，`hint` 以 `Likely cause, not certain:` 开头。
 
 | `code` | 类型 | 识别依据 | 提示内容 |
 |---|---|---|---|
 | `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | RTL 里最接近的模块名，或 RTL 定义了哪些模块 |
 | `synthesis.rtl_error` | `input_error` | Yosys `<文件>:<行>: ERROR: …` | Yosys 报告的文件和行（语法错误时可能是出错位置的下一行） |
-| `timing.port_not_found` | `input_error` | 综合阶段的时钟检查 `ERROR: clock target 'X' of the timing constraints is not a port …`，或失败步骤日志里的 `[WARNING STA-nnnn] port 'X' not found.` | 检查时序文件（`design.sdc`）里写的端口名 |
+| `timing.port_not_found` | `input_error` | 综合阶段的时钟检查 `ERROR: clock target 'X' of the timing constraints is not a port …`，或 `[ERROR STA-nnnn] port 'X' not found.`；如果只是 `[WARNING STA-nnnn] …`，且工具随后崩溃、没有其他错误，则是可能的原因 | 检查时序文件（`design.sdc`）里写的端口名 |
 | `step.input_missing` | `input_error` | `… cannot run: missing …` | 在 `[design]` 里声明该输入，或让运行范围从能产出它的步骤开始 |
 | `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
 | `resource.out_of_memory` | `tool_crash` | 内存不足的报错（`std::bad_alloc`、`MemoryError`、`Cannot allocate memory`、`out of memory`），或步骤进程被 SIGKILL 杀死（退出码 -9，多半是系统的内存不足保护） | 腾出内存，或调小 `[flow] max_parallel_steps` |

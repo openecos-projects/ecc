@@ -10,8 +10,8 @@ observed kind and has no code. The codes:
 * ``synthesis.rtl_error``: the RTL does not parse or elaborate (Yosys reports
   ``<file>:<line>: ERROR: ...``);
 * ``timing.port_not_found``: the timing constraints name a port the design
-  does not have, such as a misspelled clock (the synthesis clock check, or
-  the STA warning before a timing tool fails);
+  does not have, such as a misspelled clock (the synthesis clock check, or an
+  STA error; an STA warning before a crash makes it a likely cause);
 * ``step.input_missing``: no earlier step produces an input of the step and
   the project does not declare it;
 * ``tool.not_found``: the step's tool is not installed or not found;
@@ -20,7 +20,9 @@ observed kind and has no code. The codes:
   SIGKILL, most often by the system's out-of-memory killer.
 
 The rules read only the step log and ECC's failure message, so they apply to
-whichever step the failure happened in.
+whichever step the failure happened in. They read the errors the log ends with:
+an error or a warning the tool went on after is not why it stopped. A *likely*
+cause keeps the kind ECC observed (``Cause.kind`` is None) and its hint says so.
 """
 
 import difflib
@@ -28,8 +30,8 @@ import re
 from collections.abc import Callable
 from typing import NamedTuple
 
-from chipcompiler.data.step.failure import FailureKind
-from chipcompiler.utility.tool_log import LeveledLine, LineLevel
+from chipcompiler.data.step.failure import FailureKind, was_killed
+from chipcompiler.utility.tool_log import LeveledLine, LineLevel, log_errors
 
 #: Design inputs are copied into a workspace when it is created; a fix in the
 #: project reaches an existing workspace when ``ecc workspace refresh`` rebuilds it.
@@ -41,7 +43,8 @@ _APPLY_FIX = (
 
 class Cause(NamedTuple):
     code: str
-    kind: FailureKind
+    #: The kind of the cause; None when it is only likely.
+    kind: FailureKind | None
     hint: str
 
 
@@ -49,9 +52,14 @@ class _Evidence(NamedTuple):
     message: str
     lines: list[str]
     leveled: list[LeveledLine]
+    #: The errors and crash lines the log ends with.
+    closing: list[LeveledLine]
 
     def errors(self) -> list[str]:
-        return [line.text for line in self.leveled if line.level is not LineLevel.WARNING]
+        return [line.text for line in self.closing]
+
+    def only_crashed(self) -> bool:
+        return bool(self.closing) and all(line.level is LineLevel.CRASH for line in self.closing)
 
     def warnings(self) -> list[str]:
         return [line.text for line in self.leveled if line.level is LineLevel.WARNING]
@@ -59,7 +67,8 @@ class _Evidence(NamedTuple):
 
 def recognize_cause(message: str, lines: list[str], leveled: list[LeveledLine]) -> Cause | None:
     """The first recognized cause of a failure, from its message and step log."""
-    evidence = _Evidence(message, lines, leveled)
+    closing = log_errors(leveled, len(lines)).closing
+    evidence = _Evidence(message, lines, leveled, closing)
     for rule in _RULES:
         cause = rule(evidence)
         if cause is not None:
@@ -117,20 +126,36 @@ _PORT_NOT_FOUND = re.compile(
 )
 
 
-def _port_not_found(evidence: _Evidence) -> Cause | None:
-    lines = [*evidence.errors(), *evidence.warnings()]
-    match = next(filter(None, map(_PORT_NOT_FOUND.search, lines)), None)
-    if match is None:
-        return None
-    return Cause(
-        "timing.port_not_found",
-        FailureKind.INPUT_ERROR,
-        f"The timing constraints name port `{match.group(1) or match.group(2)}`, which the "
-        "design does not "
-        "have. Check the ports that create_clock and the other commands of the timing "
+def _port_hint(port: str) -> str:
+    return (
+        f"The timing constraints name port `{port}`, which the design does not have. "
+        "Check the ports that create_clock and the other commands of the timing "
         "file (design.sdc) name; without a timing file, design.clock_port names the clock; "
-        f"{_APPLY_FIX}.",
+        f"{_APPLY_FIX}."
     )
+
+
+def _port_in(lines: list[str]) -> str | None:
+    match = next(filter(None, map(_PORT_NOT_FOUND.search, lines)), None)
+    return (match.group(1) or match.group(2)) if match is not None else None
+
+
+def _port_not_found(evidence: _Evidence) -> Cause | None:
+    port = _port_in(evidence.errors())
+    if port is None:
+        return None
+    return Cause("timing.port_not_found", FailureKind.INPUT_ERROR, _port_hint(port))
+
+
+def _port_warning_before_crash(evidence: _Evidence) -> Cause | None:
+    # Many runs with this warning succeed; only a crash without another error
+    # makes it worth naming, and then only as a likely cause.
+    if not evidence.only_crashed():
+        return None
+    port = _port_in(evidence.warnings())
+    if port is None:
+        return None
+    return Cause("timing.port_not_found", None, f"Likely cause, not certain: {_port_hint(port)}")
 
 
 _INPUT_MISSING = re.compile(r"cannot run: missing ([^(]+?) \(")
@@ -166,7 +191,7 @@ _OUT_OF_MEMORY = re.compile(
 
 
 def _out_of_memory(evidence: _Evidence) -> Cause | None:
-    killed = evidence.message.endswith("worker exited with code -9.")
+    killed = was_killed(evidence.message)
     reported = any(map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors()]))
     if not killed and not reported:
         return None
@@ -183,7 +208,7 @@ def _out_of_memory(evidence: _Evidence) -> Cause | None:
     )
 
 
-#: In order: a crash or tool error whose log shows an input mistake is that mistake.
+#: In order: certain causes first.
 _RULES: tuple[Callable[[_Evidence], Cause | None], ...] = (
     _top_not_found,
     _rtl_error,
@@ -191,4 +216,5 @@ _RULES: tuple[Callable[[_Evidence], Cause | None], ...] = (
     _input_missing,
     _tool_not_found,
     _out_of_memory,
+    _port_warning_before_crash,
 )

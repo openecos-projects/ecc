@@ -28,13 +28,13 @@ A failed run record names the failed step and why:
 |---|---|
 | `failed_step` | the first step that did not finish |
 | `failure_kind` | how it failed (table below) |
-| `reason` | one line: the root error line of the step log |
+| `reason` | one line: the error the step log ends with, or what ECC observed; `Possible reason:` marks an error that may not be the reason |
 | `reason_log` | where that line is, `<log>:<line>` |
 | `failure_code`, `hint` | when ECC recognized the cause: a stable code and what to do |
 | `failure` | (`--json`) the whole record, with up to three evidence lines |
 | `log_cmd`, `resume_cmd` | the commands that show the step log and run the flow again |
 
-Act on `failure_kind`; when there is a `failure_code`, follow its `hint` first.
+Act on `failure_kind`; when there is a `failure_code`, follow its `hint` first. A `hint` that starts with `Likely cause, not certain:` and a `Possible reason:` are leads: check them before changing the design.
 
 | `failure_kind` | What it means | What to do |
 |---|---|---|

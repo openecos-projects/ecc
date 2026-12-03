@@ -15,10 +15,9 @@ record (``notices``); ``ecc run``, ``ecc status`` and the run event log
 import os
 import re
 from collections.abc import Iterable
-from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from chipcompiler.utility.tool_log import LineLevel, leveled_lines
+from chipcompiler.utility.tool_log import LineLevel, LogMark, leveled_lines, read_log_lines
 
 
 class Notice(NamedTuple):
@@ -33,18 +32,12 @@ class StepNotice(TypedDict):
     message: str
 
 
-def log_notices(log_file: str | os.PathLike | None) -> list[StepNotice]:
-    """The notices of a step log; a missing or unreadable log has none."""
-    if not log_file:
-        return []
-    try:
-        text = Path(log_file).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    return [
-        {"code": notice.code, "message": notice.message}
-        for notice in step_notices(text.splitlines())
-    ]
+def log_notices(
+    log_file: str | os.PathLike | None, since: LogMark | None = None
+) -> list[StepNotice]:
+    """The notices of a step log after *since*; a missing or unreadable log has none."""
+    lines = read_log_lines(log_file, since) or []
+    return [{"code": notice.code, "message": notice.message} for notice in step_notices(lines)]
 
 
 _TARGET_DENSITY_IGNORED = re.compile(

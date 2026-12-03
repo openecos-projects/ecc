@@ -61,7 +61,8 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             "preplace(sizer) worker reported failure: step preplace reported failure",
             Cause(
                 "timing.port_not_found",
-                FailureKind.INPUT_ERROR,
+                None,
+                "Likely cause, not certain: "
                 "The timing constraints name port `clock_x`, which the design does not have. "
                 "Check the ports that create_clock and the other commands of the timing file "
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
@@ -150,7 +151,55 @@ def test_an_unrecognized_failure_has_no_cause():
     assert _cause(["[ERROR DRT-0073] No access point for u1/A."]) is None
 
 
+PORT_WARNING = "[WARNING STA-0366] port 'scan_en' not found."
+
+
+@pytest.mark.parametrize(
+    ("lines", "message", "code"),
+    [
+        ([PORT_WARNING, "ERROR: No space left on device"], "worker reported failure", None),
+        ([PORT_WARNING, "done"], "x did not produce the required outputs.", None),
+        (
+            [PORT_WARNING, "iteration 9"],
+            "x worker exited with code -9.",
+            "resource.out_of_memory",
+        ),
+        (
+            [PORT_WARNING, "terminate called after throwing an instance of 'std::bad_alloc'"],
+            "x worker exited with code -6.",
+            "resource.out_of_memory",
+        ),
+        ([PORT_WARNING, "ERROR: bad lef", "SIGABRT"], "x worker exited with code -6.", None),
+    ],
+)
+def test_a_port_warning_does_not_explain_another_failure(lines, message, code):
+    cause = _cause(lines, message)
+
+    assert (cause.code if cause is not None else None) == code
+
+
+def test_an_error_the_tool_went_on_after_is_not_a_cause():
+    lines = ["[ERROR X-1] CUDA out of memory, using the CPU", *["iteration"] * 100]
+
+    assert _cause([*lines, "ERROR: cannot write the def"]) is None
+
+
 def test_the_record_takes_the_kind_code_and_hint_of_the_cause(tmp_path):
+    log = tmp_path / "synthesis.log"
+    log.write_text("\n".join(YOSYS_TOP) + "\n", encoding="utf-8")
+
+    failure = step_failure(
+        FailureKind.TOOL_ERROR, "worker reported failure", log_file=log, workspace_dir=tmp_path
+    )
+
+    assert (failure["kind"], failure.get("code"), failure["summary"]) == (
+        "input_error",
+        "synthesis.top_not_found",
+        "ERROR: Module `gcd_wrong' not found!",
+    )
+
+
+def test_a_likely_cause_keeps_the_observed_kind(tmp_path):
     log = tmp_path / "05_preplace_sizer" / "log" / "preplace.log"
     log.parent.mkdir(parents=True)
     log.write_text("\n".join(SIZER_CRASH) + "\n", encoding="utf-8")
@@ -160,11 +209,11 @@ def test_the_record_takes_the_kind_code_and_hint_of_the_cause(tmp_path):
     )
 
     assert (failure["kind"], failure.get("code"), failure["summary"]) == (
-        "input_error",
+        "tool_crash",
         "timing.port_not_found",
         "Sizer failed for step preplace: signal=SIGSEGV(11), staging present=False",
     )
-    assert failure.get("hint", "").startswith("The timing constraints name port `clock_x`")
+    assert failure.get("hint", "").startswith("Likely cause, not certain: The timing")
 
 
 def test_a_cause_is_recognized_without_a_log(tmp_path):
