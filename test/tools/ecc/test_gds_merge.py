@@ -1,9 +1,10 @@
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from ecc_tools_bin.ecc_py import eccdb
 
+eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 db = pytest.importorskip("klayout.db")
 
 from chipcompiler.data import (  # noqa: E402

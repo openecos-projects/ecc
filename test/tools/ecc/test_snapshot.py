@@ -2,6 +2,7 @@ import errno
 import os
 import shutil
 import struct
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -226,7 +227,7 @@ def test_numbered_filler_without_geometry_removes_stale_thumbnail(tmp_path):
 def test_snapshot_uses_step_owned_packs_and_refreshes_stale_thumbnail(
     tmp_path, step_name, image_state
 ):
-    from ecc_tools_bin.ecc_py import eccdb
+    eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 
     upstream = tmp_path / "routing_ecc" / "output"
     upstream.mkdir(parents=True)
@@ -277,7 +278,7 @@ def test_snapshot_uses_step_owned_packs_and_refreshes_stale_thumbnail(
 def test_legacy_snapshot_clears_violations_without_creating_a_drc_pack(
     tmp_path, monkeypatch, has_violations, reuse_inputs
 ):
-    from ecc_tools_bin.ecc_py import eccdb
+    eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 
     workspace = Workspace(directory=tmp_path)
     workspace.parameters.data["geometry"] = {"snapshot": False}
