@@ -44,6 +44,21 @@ def _cts_uint(name: str, minimum: int = 1) -> CandidateKnob:
     )
 
 
+def _unsupported_cts_knob(
+    name: str, value_type: str, minimum: float | None = None
+) -> CandidateKnob:
+    return CandidateKnob(
+        f"cts.{name}",
+        StepEnum.CTS.value,
+        StepEnum.CTS.value,
+        (name,),
+        value_type,
+        minimum,
+        available=False,
+        unavailable_reason=f"iCTS does not accept {name}",
+    )
+
+
 # The RPC-level "floorplan" target names the shared floorplan configuration,
 # not a flow step; the backend tool and the phase input bind on its first
 # sub-step when the flow runs the split phase.
@@ -218,7 +233,7 @@ CANDIDATE_KNOBS = (
     _cts_number("root_input_slew"),
     _cts_number("max_sink_tran"),
     _cts_number("max_cap"),
-    _cts_number("wirelength_unit_um"),
+    _unsupported_cts_knob("wirelength_unit_um", "number", 0.0),
     _cts_number("wire_width"),
     _cts_uint("max_fanout"),
     CandidateKnob(
@@ -237,57 +252,14 @@ CANDIDATE_KNOBS = (
         "string_list",
         pdk_attribute="buffers",
     ),
-    _cts_number("char_buf_redundancy_pct"),
-    CandidateKnob(
-        "cts.force_branch_buffer",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("force_branch_buffer",),
-        "bool",
-    ),
-    _cts_number("htree_topology_tolerance"),
-    CandidateKnob(
-        "cts.enable_analytical_htree",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("enable_analytical_htree",),
-        "bool",
-    ),
-    CandidateKnob(
-        "cts.enable_sink_clustering",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("enable_sink_clustering",),
-        "bool",
-    ),
-    CandidateKnob(
-        "cts.max_length",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("max_length",),
-        "number",
-        0.0,
-        available=False,
-        unavailable_reason="iCTS does not accept max_length",
-    ),
-    CandidateKnob(
-        "cts.use_netlist",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("use_netlist",),
-        "string",
-        available=False,
-        unavailable_reason="iCTS does not accept use_netlist",
-    ),
-    CandidateKnob(
-        "cts.net_list",
-        StepEnum.CTS.value,
-        StepEnum.CTS.value,
-        ("net_list",),
-        "string_list",
-        available=False,
-        unavailable_reason="iCTS does not accept net_list",
-    ),
+    _unsupported_cts_knob("char_buf_redundancy_pct", "number", 0.0),
+    _unsupported_cts_knob("force_branch_buffer", "bool"),
+    _unsupported_cts_knob("htree_topology_tolerance", "number", 0.0),
+    _unsupported_cts_knob("enable_analytical_htree", "bool"),
+    _unsupported_cts_knob("enable_sink_clustering", "bool"),
+    _unsupported_cts_knob("max_length", "number", 0.0),
+    _unsupported_cts_knob("use_netlist", "string"),
+    _unsupported_cts_knob("net_list", "string_list"),
     # Stored as legalization step values (``legalization.*`` parameters);
     # detailed placement stays forced off to protect the repaired hold timing.
     CandidateKnob(

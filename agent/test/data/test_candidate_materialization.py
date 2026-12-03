@@ -15,6 +15,15 @@ from agent.data.candidate_registry import candidate_capability_registry
 from agent.test.data import candidate_workspace as cw
 from test.flow_fixture import step_fields
 
+RETIRED_CTS_KNOBS = {
+    "cts.wirelength_unit_um": 1.0,
+    "cts.char_buf_redundancy_pct": 10.0,
+    "cts.force_branch_buffer": True,
+    "cts.htree_topology_tolerance": 0.2,
+    "cts.enable_analytical_htree": True,
+    "cts.enable_sink_clustering": True,
+}
+
 
 def test_registry_covers_the_declared_public_physical_knobs():
     knob_ids = {knob.knob_id for knob in candidate_knob_registry()}
@@ -54,7 +63,51 @@ def test_registry_covers_the_declared_public_physical_knobs():
         "cts.max_length",
         "cts.use_netlist",
         "cts.net_list",
-    }
+    } | RETIRED_CTS_KNOBS.keys()
+
+
+@pytest.mark.parametrize("knob_id,value", RETIRED_CTS_KNOBS.items())
+def test_materialize_rejects_retired_cts_knob_without_writing_configs(tmp_path, knob_id, value):
+    workspace = cw.workspace(tmp_path)
+    config_paths = {*workspace.config.values(), Path(workspace.parameters.path)}
+    before = {path: path.read_bytes() for path in config_paths}
+
+    capabilities = {knob.knob_id: knob for knob in candidate_capability_registry()}
+    assert capabilities[knob_id].available is False
+    key = knob_id.removeprefix("cts.")
+    assert capabilities[knob_id].unavailable_reason == f"iCTS does not accept {key}"
+    assert knob_id not in {knob.knob_id for knob in candidate_knob_registry()}
+
+    with pytest.raises(CandidateMaterializationError, match="unsupported candidate knob"):
+        materialize_candidate_config(
+            workspace,
+            "cts",
+            [{"knob_id": knob_id, "value": value}],
+            candidate_id="unsupported-cts-candidate",
+        )
+
+    assert {path: path.read_bytes() for path in config_paths} == before
+    assert not (tmp_path / "analysis").exists()
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("wire_width", 0.2),
+        ("max_fanout", 48),
+        ("buffer_type", ["BUF_1", "BUF_2"]),
+    ],
+)
+def test_materialize_supported_cts_knob(tmp_path, key, value):
+    workspace = cw.workspace(tmp_path)
+    path = workspace.config["cts"]
+    before = cw.read_json(path)
+    patch = [{"knob_id": f"cts.{key}", "value": value}]
+
+    receipt = materialize_candidate_config(workspace, "cts", patch, "cts-candidate")
+
+    assert cw.read_json(path) == {**before, key: value}
+    assert receipt["patch"] == patch
 
 
 @pytest.mark.parametrize(
@@ -330,6 +383,22 @@ def test_export_capabilities_returns_stable_schema_and_backend_truth_without_wri
     assert capabilities["schema_version"] == 1
     assert capabilities["registry_sha256"].startswith("sha256:")
     assert cts["backend"]["available"] is True
+    assert {knob["knob_id"] for knob in cts["knobs"]} == {
+        "cts.skew_bound",
+        "cts.max_buf_tran",
+        "cts.root_input_slew",
+        "cts.max_sink_tran",
+        "cts.max_cap",
+        "cts.wire_width",
+        "cts.max_fanout",
+        "cts.routing_layer",
+        "cts.buffer_type",
+    }
+    assert {
+        knob["knob_id"]: knob["available"] for knob in cts["unavailable_knobs"]
+    } == dict.fromkeys(
+        {*RETIRED_CTS_KNOBS, "cts.max_length", "cts.use_netlist", "cts.net_list"}, False
+    )
     skew_bound = next(knob for knob in cts["knobs"] if knob["knob_id"] == "cts.skew_bound")
     assert skew_bound["minimum"] == 0.0
     assert skew_bound["maximum"] == 1.0

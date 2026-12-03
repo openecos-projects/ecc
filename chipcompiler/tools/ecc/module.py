@@ -592,7 +592,7 @@ class ECCToolsModule:
         """
         generate step feature
         """
-        self.ecc.feature_tool(json_path, step)
+        return self.ecc.feature_tool(json_path, step)
 
     def feature_eval_map(self, path: PathArg, bin_cnt_x: int, bin_cnt_y: int):
         return self.ecc.feature_eval_map(
@@ -666,8 +666,14 @@ class ECCToolsModule:
     def run_cts(self, config: PathArg, output: PathArg) -> bool:
         return self.ecc.run_cts(config, output)
 
+    def cts_last_status(self) -> dict | None:
+        """Return the latest CTS status when the native binding exposes it."""
+        getter = getattr(self.ecc, "cts_last_status", None)
+        status = getter() if callable(getter) else None
+        return status if isinstance(status, dict) else None
+
     def report_cts(self, output: PathArg):
-        self.ecc.cts_report(output)
+        return self.ecc.cts_report(output)
 
     def feature_cts_timing(self) -> dict:
         """Return post-optimization CTS FastSTA timing aggregates."""
@@ -681,7 +687,7 @@ class ECCToolsModule:
         """
         generate cts map feature
         """
-        self.ecc.feature_cts_eval(json_path, map_grid_size)
+        return self.ecc.feature_cts_eval(json_path, map_grid_size)
 
     ########################################################################
     # DRC api

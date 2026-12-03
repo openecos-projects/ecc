@@ -591,6 +591,12 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
     checklist.check()
 
 
+def _cts_last_status(ecc_module: ECCToolsModule) -> dict:
+    getter = getattr(ecc_module, "cts_last_status", None)
+    status = getter() if callable(getter) else None
+    return status if isinstance(status, dict) else {}
+
+
 def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
     """
     run CTS
@@ -612,15 +618,25 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         )
         from chipcompiler.replay.capture import anchor_native_capture
 
+        cts_output = (step.data.steps or {}).get(StepEnum.CTS.value, "")
         anchor_native_capture()
-        if not ecc_module.run_cts(
-            config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
-            output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
-        ):
-            workspace.logger.error("CTS failed")
+        run_ok = ecc_module.run_cts(
+            config=workspace.config.get(StepEnum.CTS.value, ""),
+            output=cts_output,
+        )
+        cts_status = _cts_last_status(ecc_module)
+        init_diagnostics = cts_status.get("init_diagnostics") or ()
+        diagnostics = cts_status.get("diagnostics") or ()
+        for diagnostic in dict.fromkeys((*init_diagnostics, *diagnostics)):
+            workspace.logger.warning("%s", diagnostic)
+        if not run_ok:
+            message = cts_status.get("message")
+            workspace.logger.error(f"CTS failed: {message}" if message else "CTS failed")
             sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
             return False
 
+        # Later native calls can replace the status from synthesis.
+        no_op = cts_status.get("code") == "no_op"
         clock_tree_graph: dict | None = None
         if clock_tree_stage_for_step(workspace, step.name) is not None:
             getter = getattr(ecc_module, "clock_tree_graph", None)
@@ -633,7 +649,7 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
                         exc,
                     )
                 else:
-                    if isinstance(captured, dict):
+                    if isinstance(captured, dict) and isinstance(captured.get("clocks"), list):
                         clock_tree_graph = captured
                     else:
                         workspace.logger.warning(
@@ -645,9 +661,20 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
                     "Native CTS clock graph API is unavailable; geometry will keep topology only"
                 )
 
-        ecc_module.report_cts(output=(step.data.steps or {}).get(StepEnum.CTS.value, ""))
+        report_ok = ecc_module.report_cts(output=cts_output)
+        if report_ok is False and not no_op:
+            message = _cts_last_status(ecc_module).get("message")
+            workspace.logger.error(
+                f"CTS report failed: {message}" if message else "CTS report failed"
+            )
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
+            return False
 
-        ecc_module.feature_cts_map(json_path=step.feature.map or "")
+        map_ok = ecc_module.feature_cts_map(json_path=step.feature.map or "")
+        if map_ok is False and not no_op:
+            workspace.logger.error("CTS feature map failed")
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
 
