@@ -33,7 +33,10 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_diagnostics,
     read_antenna_check,
 )
-from chipcompiler.tools.ecc.gds_merge import gds_merge_metadata_path
+from chipcompiler.tools.ecc.gds_merge import (
+    harden_gds_merge_item,
+    reconcile_harden_gds_merge_items,
+)
 from chipcompiler.tools.ecc.lec_gates import (
     inserted_lec_results as _inserted_lec_results,
 )
@@ -362,23 +365,9 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         )
         items = _artifact_items(workspace, step, artifacts)
         if gds and Path(gds).is_file():
-            metadata = gds_merge_metadata_path(Path(gds))
-            document = json_read(metadata) if metadata.is_file() else None
-            advisory = document.get("advisory") if isinstance(document, dict) else None
-            if isinstance(advisory, str) and advisory:
-                items.append(
-                    _item(
-                        item_id="quality.harden.gds_merge",
-                        step=step.name,
-                        category="quality",
-                        owner="checklist",
-                        policy="warn",
-                        state="warning",
-                        title="Harden GDS cell layouts",
-                        summary=advisory,
-                        evidence=[{"kind": "output", "path": _path_text(workspace, gds)}],
-                    )
-                )
+            merge_item = harden_gds_merge_item(Path(gds), _path_text(workspace, gds))
+            if merge_item is not None:
+                items.append(merge_item)
         return items
     elif step.name == StepEnum.LVS.value:
         artifacts = (
@@ -928,6 +917,7 @@ def rebuild_home_checklist(
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
     items.extend(_package_items(resource_issues))
+    items = reconcile_harden_gds_merge_items(workspace_dir, items)
 
     # Package errors are refreshed as a group.  Deduplicate by requirement id
     # so resource collection cannot leave stale copies behind.

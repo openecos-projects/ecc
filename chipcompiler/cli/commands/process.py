@@ -14,7 +14,13 @@ from chipcompiler.cli.core.inputs import (
     project_options,
 )
 from chipcompiler.cli.core.invocation import execute_command
-from chipcompiler.cli.core.options import JsonOption, PlainOption, ProjectOption, WorkspaceOption
+from chipcompiler.cli.core.options import (
+    JsonOption,
+    NoWaitOption,
+    PlainOption,
+    ProjectOption,
+    WorkspaceOption,
+)
 
 process_app = create_app(help="Inspect, cancel, or reconcile ECC run processes")
 
@@ -68,7 +74,7 @@ def reconcile_cmd(
     workspace: WorkspaceOption = None,
     project: ProjectOption = None,
     run_id: Annotated[str | None, typer.Option("--run-id")] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     execute_command(

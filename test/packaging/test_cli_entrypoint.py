@@ -44,6 +44,7 @@ class TestPackaging:
             source = f.read()
 
         assert "datas.extend(collect_doc_guides())" in source
+        assert '"chipcompiler/docs/examples/gcd"' in source
         for stem in ("config-ref", "user-guide", "tutorial"):
             for lang in ("en", "cn"):
                 assert f"chipcompiler/docs/ecc-{stem}.{lang}.md" in source

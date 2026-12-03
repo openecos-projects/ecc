@@ -19,7 +19,10 @@ from chipcompiler.cli.core.inputs import (
 )
 from chipcompiler.cli.core.invocation import execute_command
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -169,11 +172,9 @@ def run_cmd(
             help="Set parameter override (repeatable, e.g. --set place.target_density=0.65)",
         ),
     ] = None,
-    expected_revision: Annotated[
-        int | None, typer.Option("--expected-revision", min=1, hidden=True)
-    ] = None,
-    command_id: Annotated[str, typer.Option("--command-id", hidden=True)] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait", hidden=True)] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     run_id: Annotated[str, typer.Option("--run-id")] = "",
     runtime_id: Annotated[str, typer.Option("--runtime-id")] = "",
     log_file: Annotated[str, typer.Option("--log-file")] = "",

@@ -1,5 +1,6 @@
 """Run iEMIR on the routed database using iPW's per-instance power output."""
 
+import shlex
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
@@ -30,19 +31,22 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
             "Exploratory EMIR: unmapped PG pins are allowed. See supply_coverage.rpt for "
             "omitted currents; successful execution is not full-chip EMIR signoff."
         )
+    workspace_arg = shlex.quote(str(workspace.directory.resolve()))
+    set_tech_cmd = f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}"
     technology_file = config["technology_file_path"]
     if not technology_file:
         workspace.logger.error(
-            "EMIR technology file is unset. Run `ecc param set emir.technology_file_path <path>` "
-            "or set the file in ECOS Studio under Edit -> Config -> EMIR."
+            "EMIR technology file is unset. Run `%s` "
+            "or set the file in ECOS Studio under Edit -> Config -> EMIR.",
+            set_tech_cmd,
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         return False
     if Path(technology_file).name == "ics55_synthetic.tech":
         workspace.logger.warning(
             "EMIR is using synthetic test data (ics55_synthetic.tech). These results cannot "
-            "support foundry signoff. Configure a real technology file with "
-            "`ecc param set emir.technology_file_path <path>`."
+            "support foundry signoff. Configure a real technology file with `%s`.",
+            set_tech_cmd,
         )
 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)

@@ -82,9 +82,11 @@ def export_harden_views(
     with export_phase("lef", str(step.output.lef or "")):
         ecc_module.write_abstract_lef(output_lef_path=step.output.lef or "")
     with export_phase("gds", str(step.output.gds or "")):
-        ecc_module.gds_save(
+        saved = ecc_module.gds_save(
             output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
         )
+        if saved is False:
+            raise RuntimeError(f"Harden failed to export GDS: {step.output.gds}")
     assert typical_model is not None
     shutil.copyfile(typical_model, default_lib)
     if not json_write(model_root / "manifest.json", {"schema_version": 2, "models": models}):

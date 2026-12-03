@@ -192,6 +192,8 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
 
 
 def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkeypatch):
+    import shlex
+
     workspace, step, module, save_data = emir_case
     template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
     assert json_write(workspace.config[StepEnum.EMIR.value], json_read(template))
@@ -199,7 +201,10 @@ def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkey
 
     assert runner.run_step(workspace, step, module) is False
 
-    assert "ecc param set emir.technology_file_path <path>" in caplog.text
+    workspace_arg = shlex.quote(str(workspace.directory.resolve()))
+    assert (
+        f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}" in caplog.text
+    )
     assert "Edit -> Config -> EMIR" in caplog.text
     assert module.method_calls == []
     save_data.assert_not_called()
@@ -211,6 +216,8 @@ def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkey
 
 
 def test_emir_synthetic_technology_warns_and_runs(emir_case, caplog, monkeypatch):
+    import shlex
+
     workspace, step, module, _ = emir_case
     technology_path = Path(__file__).resolve().parents[2] / "fixtures/emir/ics55_synthetic.tech"
     config_path = workspace.config[StepEnum.EMIR.value]
@@ -223,11 +230,13 @@ def test_emir_synthetic_technology_warns_and_runs(emir_case, caplog, monkeypatch
     assert runner.run_step(workspace, step, module) is True
 
     module.run_emir.assert_called_once_with()
+    workspace_arg = shlex.quote(str(workspace.directory.resolve()))
+    expected_cmd = f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}"
     assert any(
         record.levelname == "WARNING"
         and "synthetic test data (ics55_synthetic.tech)" in record.message
         and "cannot support foundry signoff" in record.message
-        and "ecc param set emir.technology_file_path <path>" in record.message
+        and expected_cmd in record.message
         for record in caplog.records
     )
 

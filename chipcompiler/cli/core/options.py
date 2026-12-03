@@ -21,3 +21,8 @@ StepSubprocessOption = Annotated[
         help="Allow independent checks to run in parallel; saved in this workspace",
     ),
 ]
+ExpectedRevisionOption = Annotated[
+    int | None, typer.Option("--expected-revision", min=1, hidden=True)
+]
+CommandIdOption = Annotated[str, typer.Option("--command-id", hidden=True)]
+NoWaitOption = Annotated[bool, typer.Option("--no-wait", hidden=True)]
