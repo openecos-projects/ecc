@@ -1,15 +1,17 @@
 import gzip
 import json
 import os
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from ecc_tools_bin.ecc_py import eccdb
 
 from chipcompiler.tools.ecc import eccdb_module
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
 from chipcompiler.utility import threads
+
+eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 
 
 @pytest.mark.parametrize("change", ["revision", "replacement", "mtime"])
