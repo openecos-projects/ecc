@@ -2,7 +2,7 @@
 from enum import Enum
 
 from chipcompiler.data import SkippableStepEnum, StepBaseEnum, StepEnum, step_from_value
-from chipcompiler.tools.subflow import SubFlow
+from chipcompiler.tools.subflow import SubFlow, stage_template
 
 
 class EccSubFlowEnum(Enum):
@@ -113,8 +113,18 @@ _STAGES: dict[StepBaseEnum, tuple[EccSubFlowEnum, ...]] = {
         EccSubFlowEnum.save_data,
     ),
     StepEnum.HARDEN: (EccSubFlowEnum.load_data, EccSubFlowEnum.run_harden),
-    StepEnum.RCX: (EccSubFlowEnum.load_data, EccSubFlowEnum.run_rcx),
-    StepEnum.STA: (EccSubFlowEnum.load_data, EccSubFlowEnum.run_sta),
+    StepEnum.RCX: (
+        EccSubFlowEnum.load_data,
+        EccSubFlowEnum.run_rcx,
+        EccSubFlowEnum.save_data,
+        EccSubFlowEnum.analysis,
+    ),
+    StepEnum.STA: (
+        EccSubFlowEnum.load_data,
+        EccSubFlowEnum.run_sta,
+        EccSubFlowEnum.save_data,
+        EccSubFlowEnum.analysis,
+    ),
     StepEnum.POWER_ANALYSIS: (
         EccSubFlowEnum.load_data,
         EccSubFlowEnum.run_power_analysis,
@@ -128,13 +138,20 @@ _STAGES: dict[StepBaseEnum, tuple[EccSubFlowEnum, ...]] = {
 class EccSubFlow(SubFlow):
     def init_sub_flow(self) -> None:
         super().init_sub_flow()
-        # A rerun must not report the obsolete required save-data stage.
-        if self.workspace_step.name == StepEnum.HARDEN and self.workspace_step.subflow.steps:
-            self.workspace_step.subflow.steps = [
-                stage
-                for stage in self.workspace_step.subflow.steps
-                if stage.get("name") != EccSubFlowEnum.save_data.value
-            ]
+        declared = self.stages()
+        if not declared:
+            return
+        existing = self.workspace_step.subflow.steps or []
+        by_name = {
+            stage.get("name"): stage
+            for stage in existing
+            if isinstance(stage, dict) and stage.get("name") in declared
+        }
+        reconciled = [by_name.get(name, stage_template(name)) for name in declared]
+        if reconciled != existing:
+            self.workspace_step.subflow.steps = reconciled
+            if self.workspace_step.subflow.path:
+                self.save()
 
     def stages(self) -> tuple[str, ...]:
         step = step_from_value(self.workspace_step.name)

@@ -43,7 +43,8 @@ comment_line = [ whitespace ] line_comment_marker { any_char } ;
 line_comment_marker = "#" | "//" | "`" ;
 
 (* +incdir directive *)
-incdir_directive = [ whitespace ] "+incdir+" path_value [ inline_comment ] ;
+incdir_directive = [ whitespace ] "+incdir+" incdir_path { "+" incdir_path } [ "+" ] [ inline_comment ] ;
+incdir_path = [ whitespace ] path_value [ whitespace ] ;
 
 (* File path *)
 file_path = [ whitespace ] path_value [ inline_comment ] ;
@@ -72,8 +73,12 @@ whitespace = " " | "\t" ;
 any_char = ? any Unicode character ? ;
 ```
 
-Note: inline comment markers (`#`, `//`) are stripped before quotes are
-removed, so they also terminate a quoted path (`"a#b.v"` parses as `a`). Only
+Note: inline comment markers (`#`, `//`) outside quotes start inline comments;
+inside a quoted path value (`"a#b.v"`, `'dir//1'`), `#`, `//`, whitespace, and
+(within `+incdir+`) `+` are preserved literally. Quotes only open at the start
+of a path value, so an apostrophe inside an unquoted filename (`o'hare.v # rtl`)
+does not swallow a trailing inline comment; when targeting shell-style front-end
+scanners such as `rtl_inputs.py`, quote paths that contain apostrophes. Only
 `#` and `//` start inline comments; a backtick only starts a comment at the
 beginning of a line.
 

@@ -12,6 +12,7 @@ from chipcompiler.data.workspace.macro_location import (
 )
 from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum, ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.utility import json_read
 
 from .builder import effective_config_path, write_step_config
@@ -133,7 +134,7 @@ def run_macro_placement(
         reslut = ecc_runner.save_data(
             workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
         )
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+        return finalize_save_stage(sub_flow, saved=reslut)
 
     return reslut
 
@@ -270,18 +271,15 @@ def _run_placement_mode(
     reslut = ecc_runner.save_data(
         workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
     )
-
-    sub_flow.update_step(
-        step_name=EccSubFlowEnum.save_data.value,
-        state=StateEnum.Success if reslut else StateEnum.Imcomplete,
+    return finalize_save_stage(
+        sub_flow,
+        saved=reslut,
+        on_saved=(
+            (lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow))
+            if mode is DreamplaceRunMode.PLACEMENT
+            else None
+        ),
     )
-    if not reslut:
-        return False
-
-    if mode is DreamplaceRunMode.PLACEMENT:
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
-    return reslut
 
 
 def run_legalization(
@@ -323,10 +321,11 @@ def run_legalization(
         reslut = ecc_runner.save_data(
             workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
         )
-
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=reslut,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 

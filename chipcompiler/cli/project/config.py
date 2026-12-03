@@ -120,18 +120,73 @@ class ProjectNoClockDecisionResolver:
         return resolve_no_clock(self.flow_config(), materials=self.materials())
 
 
-def load_project_config(config_path: str) -> ProjectConfig:
+def load_project_config_in_dir(config_path: str, root_fd: int) -> ProjectConfig:
+    """Parse *config_path* and its project-relative timing metadata from an open *root_fd*."""
+    import io
+
+    filename = os.path.basename(os.path.abspath(config_path))
+    cfg_fd = os.open(filename, os.O_RDONLY, dir_fd=root_fd)
+    with os.fdopen(cfg_fd, "rb") as handle:
+        raw_bytes = handle.read()
     try:
-        with open(config_path, "rb") as f:
-            data = tomllib.load(f)
+        data = tomllib.load(io.BytesIO(raw_bytes))
     except tomllib.TOMLDecodeError as exc:
         cfg = ProjectConfig(config_path=config_path)
         cfg._toml_error = str(exc)
         return cfg
-    return _parse_config(data, config_path)
+    return _parse_config(data, config_path, root_fd=root_fd)
 
 
-def _parse_config(data: dict, config_path: str) -> ProjectConfig:
+def reload_project_config_in_dir(
+    project_dir: str, cfg: ProjectConfig | None, root_fd: int
+) -> ProjectConfig | None:
+    """Reload ``<project_dir>/ecc.toml`` inside an already-guarded *root_fd*.
+
+    Returns ``None`` when ``ecc.toml`` is absent, a freshly parsed config when
+    ``cfg`` was ``None``, or ``cfg`` updated in place when ``cfg`` came from
+    this project's ``ecc.toml``. Programmatic configs with another path pass
+    through unchanged. Raises :class:`ConfigUnreadableError` on read failure.
+    """
+    expected = os.path.join(os.path.abspath(project_dir), CONFIG_FILENAME)
+    if cfg is not None and (not cfg.config_path or os.path.abspath(cfg.config_path) != expected):
+        return cfg
+    try:
+        fresh = load_project_config_in_dir(expected, root_fd)
+    except FileNotFoundError as exc:
+        try:
+            os.lstat(CONFIG_FILENAME, dir_fd=root_fd)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    if cfg is None:
+        return fresh
+    cfg.__dict__.clear()
+    cfg.__dict__.update(fresh.__dict__)
+    return cfg
+
+
+def load_project_config(
+    config_path: str, *, dir_fd: int | None = None, blocking: bool = True
+) -> ProjectConfig:
+    from chipcompiler.project.import_journal import run_project_read_consistent
+
+    project_dir = os.path.dirname(os.path.abspath(config_path))
+    return run_project_read_consistent(
+        project_dir,
+        lambda root_fd: load_project_config_in_dir(config_path, root_fd),
+        dir_fd=dir_fd,
+        blocking=blocking,
+    )
+
+
+_CANONICAL_LOAD_PROJECT_CONFIG = load_project_config
+
+
+def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -> ProjectConfig:
     design = data.get("design", {})
     pdk = data.get("pdk", {})
     flow = data.get("flow", {})
@@ -220,7 +275,7 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
         if param_errors:
             cfg._param_errors = param_errors
 
-    resolve_timing_input_metadata(cfg)
+    resolve_timing_input_metadata(cfg, root_fd=root_fd)
     return cfg
 
 
@@ -246,7 +301,7 @@ class ConfigUnreadableError(ValueError):
     """The project's ecc.toml exists but cannot be read (I/O or encoding)."""
 
 
-def load_run_config(project_dir: str) -> ProjectConfig | None:
+def load_run_config(project_dir: str, *, blocking: bool = True) -> ProjectConfig | None:
     """Parse the project's ecc.toml.
 
     None only when the file is absent. An existing but unreadable file
@@ -258,7 +313,13 @@ def load_run_config(project_dir: str) -> ProjectConfig | None:
     if config_path is None:
         return None
     try:
-        return load_project_config(config_path)
+        return (
+            load_project_config(config_path)
+            if blocking
+            else load_project_config(config_path, blocking=False)
+        )
+    except BlockingIOError:
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigUnreadableError(f"unreadable project config: {config_path}: {exc}") from exc
 
@@ -478,6 +539,13 @@ def resolve_pdk_overrides(
                 for element in value
             ]
     return resolved
+
+
+def infer_pdk_name(pdk_root: str) -> str:
+    """Infer built-in PDK family for a root validated outside an ecc.toml project."""
+    if pdk_root and os.path.isdir(os.path.join(pdk_root, "libs.ref", "sg13g2_stdcell")):
+        return "sg13g2"
+    return "ics55"
 
 
 def _validate_pdk_contents(

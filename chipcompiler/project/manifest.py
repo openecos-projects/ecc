@@ -234,7 +234,22 @@ def _validate_mpc(value: Any) -> None:
         raise ManifestError("invalid project manifest: mpc.core_template must be an object")
 
 
-def load_manifest(project_dir: str) -> ProjectManifest:
+def load_manifest_in_dir(project_dir: str, root_fd: int) -> ProjectManifest:
+    """Load and normalize ``project.json`` directly from an already-guarded *root_fd*."""
+    path = os.path.join(project_dir, MANIFEST_FILENAME)
+    try:
+        fd = os.open(MANIFEST_FILENAME, os.O_RDONLY, dir_fd=root_fd)
+        with os.fdopen(fd, "rb") as handle:
+            raw_bytes = handle.read()
+        source = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ManifestError(f"invalid project manifest: {path}: {exc}") from exc
+    return _normalize_manifest_document(source, project_dir, path)
+
+
+def load_manifest(
+    project_dir: str, *, dir_fd: int | None = None, blocking: bool = True
+) -> ProjectManifest:
     """Load and tolerantly normalize ``<project_dir>/project.json``.
 
     Mirrors the GUI parser's contract: schema_version 1 and a workspaces
@@ -242,13 +257,25 @@ def load_manifest(project_dir: str) -> ProjectManifest:
     ManifestError on parse failure, root_path mismatch, or a relative workspace
     path that escapes the project root. Absolute workspace paths may be external.
     """
+    from chipcompiler.project.import_journal import run_project_read_consistent
+
     path = os.path.join(project_dir, MANIFEST_FILENAME)
     try:
-        with open(path, encoding="utf-8") as f:
-            source = json.load(f)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return run_project_read_consistent(
+            project_dir,
+            lambda root_fd: load_manifest_in_dir(project_dir, root_fd),
+            dir_fd=dir_fd,
+            blocking=blocking,
+        )
+    except BlockingIOError:
+        raise
+    except ManifestError:
+        raise
+    except OSError as exc:
         raise ManifestError(f"invalid project manifest: {path}: {exc}") from exc
 
+
+def _normalize_manifest_document(source: object, project_dir: str, path: str) -> ProjectManifest:
     if not isinstance(source, dict):
         raise ManifestError(f"invalid project manifest: {path}: top level must be an object")
     schema_version = source.get("schema_version")

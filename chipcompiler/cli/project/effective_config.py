@@ -30,6 +30,7 @@ from chipcompiler.project.manifest import (
     ManifestError,
     assemble_config,
     load_manifest,
+    load_manifest_in_dir,
 )
 
 if TYPE_CHECKING:
@@ -180,57 +181,67 @@ def flow_config_selects_steps(flow_config: object) -> TypeGuard[dict]:
 def resolve_effective_config(
     ctx: "CommandContext", run_name: str | None, cfg: "ProjectConfig | None"
 ) -> "CommandResult | tuple[ProjectConfig, dict[str, Any] | None, list[dict[str, Any]]]":
-    """Build the effective config for a manifest-backed project.
+    """Build the effective config for a manifest-backed project."""
+    from chipcompiler.cli.project import config as cfg_mod
+    from chipcompiler.project.import_journal import run_project_read_consistent
+    from chipcompiler.project.manifest import load_manifest as canonical_load_manifest
 
-    Returns (cfg, flow_config, warnings) or a CommandResult error. The
-    manifest's design identity layers beneath ecc.toml; the workspace entry's
-    start/end range seeds creation only when the project ecc.toml has no
-    flow target. Divergence warnings compare the complete lower layer on
-    one canonical projection.
-    """
+    use_guard = load_manifest is canonical_load_manifest
+    can_reload = cfg_mod.load_project_config is cfg_mod._CANONICAL_LOAD_PROJECT_CONFIG
+    blocking = not bool(getattr(ctx, "no_wait", False))
+
+    def _load(root_fd: int | None):
+        mf = (
+            load_manifest_in_dir(ctx.project_dir, root_fd)
+            if root_fd is not None
+            else load_manifest(ctx.project_dir)
+        )
+        ent = _resolve_entry(mf, run_name)
+        asm = assemble_config(mf, ent)
+        cur_cfg = cfg
+        if root_fd is not None and can_reload:
+            try:
+                cur_cfg = cfg_mod.reload_project_config_in_dir(ctx.project_dir, cur_cfg, root_fd)
+            except cfg_mod.ConfigUnreadableError as exc:
+                return CommandResult.err([error_record("config_error", reason=str(exc))])
+        elif cur_cfg is None and (err := getattr(ctx, "config_error", None)):
+            return CommandResult.err([error_record("config_error", reason=err)])
+        if cur_cfg is None:
+            return mf, ent, asm, *_manifest_only_config(ctx, asm, ent, root_fd=root_fd)
+        _fill_missing_from_base(cur_cfg, asm, ctx.project_dir, root_fd=root_fd)
+        flow = (
+            entry_flow_config(ent) if ent and "flow.preset" not in cur_cfg._explicit_keys else None
+        )
+        return mf, ent, asm, cur_cfg, flow
+
     try:
-        manifest = load_manifest(ctx.project_dir)
+        loaded = (
+            run_project_read_consistent(ctx.project_dir, _load, blocking=blocking)
+            if use_guard
+            else _load(None)
+        )
+    except BlockingIOError:
+        raise
     except (ManifestError, OSError) as exc:
         return CommandResult.err([error_record("manifest_invalid", reason=str(exc))])
+    if isinstance(loaded, CommandResult):
+        return loaded
+    manifest, entry, assembled, cfg, flow_config = loaded
 
-    entry = _resolve_entry(manifest, run_name)
-    assembled = assemble_config(manifest, entry)
-
-    flow_config = None
-    if cfg is None:
-        unreadable = getattr(ctx, "config_error", None)
-        if unreadable:
-            # An ecc.toml that exists but cannot be read must not be
-            # silently demoted to the manifest layer: it is the
-            # highest-precedence configuration, and running on defaults
-            # would hide that it is being ignored.
-            return CommandResult.err([error_record("config_error", reason=unreadable)])
-        cfg, flow_config = _manifest_only_config(ctx, assembled, entry)
-    else:
-        _fill_missing_from_base(cfg, assembled, ctx.project_dir)
-        if entry is not None and "flow.preset" not in cfg._explicit_keys:
-            flow_config = entry_flow_config(entry)
-
-    # skip_steps follows the common precedence: an explicit ecc.toml
-    # declaration outranks the manifest entry (the base layer).
+    # skip_steps follows the common precedence: explicit ecc.toml wins over manifest.
     declared = declared_skip_steps(entry, cfg)
     flow_config = _attach_skip_steps(flow_config, declared)
     flow_config = _attach_lec_engine(flow_config, declared_lec_engine(cfg))
     flow_config = attach_project_no_clock(flow_config, cfg)
     flow_config = attach_insert_steps(flow_config, manifest_synthesis_lec(entry, cfg))
     flow_config = attach_insert_steps(flow_config, declared_insert_steps(cfg))
-    # Provenance for inspection surfaces: the winning layer's name.
     if declared is not None:
         cfg._skip_steps_source = (
             "ecc.toml" if "flow.skip_steps" in cfg._explicit_keys else "project.json"
         )
 
-    warnings = []
-    shadowed = skip_steps_shadow_warning(entry, cfg)
-    if shadowed is not None:
-        warnings.append(shadowed)
-    diverging = layer_divergences(cfg, assembled, entry)
-    if diverging:
+    warnings = [w for w in (skip_steps_shadow_warning(entry, cfg),) if w is not None]
+    if diverging := layer_divergences(cfg, assembled, entry):
         warnings.append(
             warning_record(
                 "config_layer_diverged",
@@ -241,7 +252,7 @@ def resolve_effective_config(
     return (cfg, flow_config, warnings)
 
 
-def _manifest_only_config(ctx, assembled, entry):
+def _manifest_only_config(ctx, assembled, entry, *, root_fd: int | None = None):
     """Build a ProjectConfig from the manifest alone (no ecc.toml)."""
     from chipcompiler.cli.project.config import ProjectConfig
 
@@ -268,7 +279,7 @@ def _manifest_only_config(ctx, assembled, entry):
 
     from .timing_inputs import resolve_timing_input_metadata
 
-    resolve_timing_input_metadata(cfg)
+    resolve_timing_input_metadata(cfg, root_fd=root_fd)
 
     flow_config = None if entry is None else entry_flow_config(entry)
     return (cfg, flow_config)
@@ -312,7 +323,9 @@ def _assembled_frequency(assembled: Mapping[str, object]) -> float:
         return 0.0
 
 
-def _fill_missing_from_base(cfg, assembled: dict, project_dir: str) -> None:
+def _fill_missing_from_base(
+    cfg, assembled: dict, project_dir: str, *, root_fd: int | None = None
+) -> None:
     """Fill a hybrid config's missing fields; explicit ecc.toml values win.
 
     Presence, not truthiness: a key present in ecc.toml — even with an
@@ -320,11 +333,17 @@ def _fill_missing_from_base(cfg, assembled: dict, project_dir: str) -> None:
     silently replaced by the manifest layer.
     """
     explicit = cfg._explicit_keys
+    sdc_resolved = (
+        "design.sdc" in explicit
+        and bool(cfg.config_path)
+        and bool(cfg.design_sdc)
+        and cfg._timing_input_error is None
+    )
     if "design.name" not in explicit:
         cfg.design_name = assembled["design_name"]
     if "design.top" not in explicit:
         cfg.design_top = assembled["top_module"]
-    if "design.clock_port" not in explicit:
+    if "design.clock_port" not in explicit and not sdc_resolved:
         cfg.design_clock_port = assembled["clock"]
         cfg._clock_material = assembled["clock"]
     if "design.rtl" not in explicit:
@@ -342,14 +361,13 @@ def _fill_missing_from_base(cfg, assembled: dict, project_dir: str) -> None:
         cfg.pdk_name = assembled["pdk"]
     if "pdk.root" not in explicit:
         cfg.pdk_root = assembled["pdk_root"]
-    if "design.frequency_mhz" not in explicit:
+    if "design.frequency_mhz" not in explicit and not sdc_resolved:
         cfg.design_frequency_mhz = _assembled_frequency(assembled)
-    # origin_def exists only in the manifest layer (no ecc.toml key), so it
-    # always comes from the base — resolved against the project root.
     cfg.manifest_origin_def = _source_origin_def(assembled, project_dir)
-    from .timing_inputs import resolve_timing_input_metadata
+    if "design.sdc" not in explicit or not cfg.config_path:
+        from .timing_inputs import resolve_timing_input_metadata
 
-    resolve_timing_input_metadata(cfg)
+        resolve_timing_input_metadata(cfg, root_fd=root_fd)
 
 
 def validate_effective(

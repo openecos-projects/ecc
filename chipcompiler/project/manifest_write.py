@@ -18,12 +18,13 @@ import logging
 import os
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.project.locking import MANIFEST_LOCK_FILENAME
 from chipcompiler.project.manifest import (
     MANIFEST_FILENAME,
     PRESET_MANIFEST_RANGE,
@@ -200,10 +201,15 @@ def write_manifest_if_absent(project_dir: str, document: dict) -> bool:
             Path(tmp_path).unlink(missing_ok=True)
 
 
-def _read_manifest_document(path: str):
+def _read_manifest_document(path: str, *, dir_fd: int | None = None):
     try:
-        with open(path, encoding="utf-8") as f:
-            document = json.load(f)
+        if dir_fd is None:
+            with open(path, encoding="utf-8") as f:
+                document = json.load(f)
+        else:
+            fd = os.open(os.path.basename(path), os.O_RDONLY, dir_fd=dir_fd)
+            with os.fdopen(fd, encoding="utf-8") as f:
+                document = json.load(f)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return document if isinstance(document, dict) else None
@@ -225,8 +231,8 @@ def update_manifest(project_dir: str | Path, mutator) -> bool:
     """
     path = os.path.join(project_dir, MANIFEST_FILENAME)
     try:
-        with manifest_lock(project_dir):
-            return update_manifest_locked(project_dir, mutator)
+        with manifest_lock(project_dir) as root_fd:
+            return update_manifest_locked(project_dir, mutator, dir_fd=root_fd)
     except OSError as exc:
         # An untakeable lock (e.g. a directory at the lock path) degrades
         # like any write failure: a warning, never an uncaught exception —
@@ -235,26 +241,42 @@ def update_manifest(project_dir: str | Path, mutator) -> bool:
         return False
 
 
-MANIFEST_LOCK_FILENAME = ".manifest.lock"
-
-
 @contextmanager
-def manifest_lock(project_dir: str | Path, *, blocking: bool = True):
-    from chipcompiler.project.locking import flock_file
+def manifest_lock(project_dir: str | Path, *, blocking: bool = True, dir_fd: int | None = None):
+    from chipcompiler.project.import_journal import recover_incomplete_import_locked
+    from chipcompiler.project.locking import flock_file, track_project_lock
 
-    yield_lock_path = os.path.join(str(project_dir), MANIFEST_LOCK_FILENAME)
-    with flock_file(yield_lock_path, exclusive=True, blocking=blocking):
-        yield
+    owned_root_fd: int | None = None
+    root_fd = dir_fd
+    if root_fd is None:
+        owned_root_fd = os.open(str(project_dir), os.O_RDONLY | os.O_DIRECTORY)
+        root_fd = owned_root_fd
+    try:
+        root_st = os.fstat(root_fd)
+        root_id = (root_st.st_dev, root_st.st_ino)
+        with flock_file(
+            MANIFEST_LOCK_FILENAME,
+            exclusive=True,
+            blocking=blocking,
+            dir_fd=root_fd,
+        ):
+            recover_incomplete_import_locked(root_fd)
+            with track_project_lock(root_id):
+                yield root_fd
+    finally:
+        if owned_root_fd is not None:
+            with suppress(OSError):
+                os.close(owned_root_fd)
 
 
-def update_manifest_locked(project_dir: str | Path, mutator) -> bool:
+def update_manifest_locked(project_dir: str | Path, mutator, *, dir_fd: int | None = None) -> bool:
     """Apply a manifest mutation while the caller owns ``manifest_lock``."""
     path = os.path.join(str(project_dir), MANIFEST_FILENAME)
-    return _update_manifest_locked(path, mutator)
+    return _update_manifest_locked(path, mutator, dir_fd=dir_fd)
 
 
-def _update_manifest_locked(path: str, mutator) -> bool:
-    base = _read_manifest_document(path)
+def _update_manifest_locked(path: str, mutator, *, dir_fd: int | None = None) -> bool:
+    base = _read_manifest_document(path, dir_fd=dir_fd)
     if base is None:
         logger.warning("manifest update skipped (unreadable): %s", path)
         return False
@@ -262,7 +284,7 @@ def _update_manifest_locked(path: str, mutator) -> bool:
     document = deepcopy(base)
     mutator(document)
 
-    fresh = _read_manifest_document(path)
+    fresh = _read_manifest_document(path, dir_fd=dir_fd)
     if fresh is not None and fresh != base:
         # An unrelated edit landed after our read: re-apply the mutator to
         # the freshest document so the interleaved change survives.
@@ -270,6 +292,8 @@ def _update_manifest_locked(path: str, mutator) -> bool:
         mutator(document)
 
     target = Path(path)
+    if dir_fd is not None:
+        return _write_manifest_in_dir(path, target.name, document, dir_fd)
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -296,6 +320,55 @@ def _update_manifest_locked(path: str, mutator) -> bool:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         return False
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_manifest_in_dir(path: str, leaf_name: str, document: dict, dir_fd: int) -> bool:
+    """Atomically write *document* into *leaf_name* strictly inside pinned *dir_fd*."""
+    import uuid
+    from contextlib import suppress
+
+    tmp_name: str | None = None
+    try:
+        tmp_fd: int | None = None
+        for _ in range(128):
+            candidate = f".{leaf_name}.{uuid.uuid4().hex}.tmp"
+            try:
+                tmp_fd = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600,
+                    dir_fd=dir_fd,
+                )
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if tmp_fd is None or tmp_name is None:
+            raise OSError(f"unable to allocate temp manifest file for {path}")
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            json.dump(document, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+            with suppress(FileNotFoundError):
+                os.fchmod(f.fileno(), os.stat(leaf_name, dir_fd=dir_fd).st_mode & 0o7777)
+        os.replace(tmp_name, leaf_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return True
+    except OSError as exc:
+        logger.warning("manifest update failed: %s: %s", path, exc)
+        if tmp_name is not None:
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+        return False
+    except BaseException:
+        if tmp_name is not None:
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+        raise
 
 
 def write_back_workspace_status(project_dir: str, workspace_id: str, status: str) -> bool:

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from chipcompiler.utility import Logger, create_logger, dict_to_str
+from chipcompiler.utility.filelist import MaterializedFilelist
 from chipcompiler.utility.path import path_is_within, path_text
 
 from ..flow.build import (
@@ -732,6 +733,7 @@ def create_workspace(
     spef: str | Path = "",
     golden_verilog: str | Path = "",
     pdk_overrides: dict | None = None,
+    filelist_plan: "MaterializedFilelist | None" = None,
 ) -> Workspace | None:
     """
     Create a workspace for chip design flow.
@@ -836,6 +838,7 @@ def create_workspace(
         origin_verilog=origin_verilog,
         input_filelist=input_filelist,
         golden_verilog=golden_verilog,
+        filelist_plan=filelist_plan,
     )
     if workspace.design.input_filelist is not None:
         # The in-memory rebind dies with this process; persist the frozen copy

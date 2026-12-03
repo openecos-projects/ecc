@@ -313,8 +313,8 @@ def register_runtime_process(
     """
     project = Path(project_dir).resolve()
     validated = validate_runtime_entry(entry)
-    with manifest_lock(project, blocking=blocking):
-        manifest = load_manifest(str(project))
+    with manifest_lock(project, blocking=blocking) as root_fd:
+        manifest = load_manifest(str(project), dir_fd=root_fd)
         workspace = manifest.find_workspace(workspace_id)
         if workspace is None:
             raise RuntimeProcessError("workspace_not_declared", "Workspace is not registered")
@@ -359,7 +359,7 @@ def register_runtime_process(
                 reaped_run_id = None
             current[workspace_id] = dict(entry)
 
-        if not update_manifest_locked(project, mutate):
+        if not update_manifest_locked(project, mutate, dir_fd=root_fd):
             raise RuntimeProcessError(
                 "runtime_registration_failed", "Project Manifest update failed"
             )
@@ -371,8 +371,8 @@ def unregister_runtime_process(
 ) -> bool:
     project = Path(project_dir).resolve()
     removed = False
-    with manifest_lock(project, blocking=blocking):
-        manifest = load_manifest(str(project))
+    with manifest_lock(project, blocking=blocking) as root_fd:
+        manifest = load_manifest(str(project), dir_fd=root_fd)
         existing = manifest.raw.get("runtime_processes", {})
         if not isinstance(existing, dict):
             raise RuntimeProcessError(
@@ -390,7 +390,7 @@ def unregister_runtime_process(
                 del processes[workspace_id]
                 removed = True
 
-        if not update_manifest_locked(project, mutate):
+        if not update_manifest_locked(project, mutate, dir_fd=root_fd):
             raise RuntimeProcessError(
                 "runtime_unregistration_failed", "Project Manifest update failed"
             )

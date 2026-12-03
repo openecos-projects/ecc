@@ -91,9 +91,9 @@ class TestHybridManifestFallbacks:
         original_materialize = run_prepare._materialize_rtl_filelist
 
         def capture_materialize(cfg):
-            path = original_materialize(cfg)
-            generated["content"] = Path(path).read_text()
-            return path
+            spec = original_materialize(cfg)
+            generated["content"] = spec.path.read_text()
+            return spec
 
         monkeypatch.setattr(run_prepare, "_materialize_rtl_filelist", capture_materialize)
 
@@ -490,9 +490,9 @@ class TestHybridFrequencyProvenance:
         original_materialize = run_prepare._materialize_rtl_filelist
 
         def capture_materialize(cfg):
-            path = original_materialize(cfg)
-            generated["content"] = Path(path).read_text()
-            return path
+            spec = original_materialize(cfg)
+            generated["content"] = spec.path.read_text()
+            return spec
 
         monkeypatch.setattr(run_prepare, "_materialize_rtl_filelist", capture_materialize)
 

@@ -423,3 +423,133 @@ def test_import_force_preserves_existing_private_filelist_mode(tmp_path):
 
     assert stat.S_IMODE(filelist.stat().st_mode) == 0o600
     assert filelist.read_text(encoding="utf-8") == _FILELIST
+
+
+def test_import_fe_handoff_stays_pinned_if_project_renamed_during_staging(tmp_path, monkeypatch):
+    import chipcompiler.cli.project.fe_handoff as fe_handoff_module
+
+    project = _project(tmp_path / "project")
+    moved = tmp_path / "moved_project"
+    matching_sdc = SDC_INPUT_TEMPLATE.replace("[get_ports clk]", "[get_ports clock]")
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        constraints=_constraints(tmp_path / "fe", matching_sdc),
+    )
+
+    real_copy2 = fe_handoff_module.shutil.copy2
+    swapped = False
+
+    def rename_project_during_staging(src, dst, *args, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            project.rename(moved)
+            decoy = _project(project)
+            (decoy / "rtl" / "other").mkdir(parents=True)
+            (decoy / "rtl" / "a").symlink_to(decoy / "rtl" / "other", target_is_directory=True)
+            (decoy / "constraints").mkdir()
+            (decoy / "constraints" / "core.sdc").write_text(
+                SDC_INPUT_TEMPLATE.replace("[get_ports clk]", "[get_ports decoy_clk]"),
+                encoding="utf-8",
+            )
+            (decoy / "ecc.toml").write_text(
+                '[design]\nname = "decoy"\ntop = "decoy"\nrtl = []\nsdc = "constraints/core.sdc"\n',
+                encoding="utf-8",
+            )
+        return real_copy2(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(fe_handoff_module.shutil, "copy2", rename_project_during_staging)
+    records = import_fe_handoff(str(project), str(manifest))
+
+    assert records[-1]["status"] == "rtl_imported"
+    # _clock_warnings must read constraints/core.sdc from the pinned moved project, not the decoy.
+    assert not any(rec.get("warning") == "clock_port_mismatch" for rec in records)
+    assert (moved / "rtl" / "design.f").is_file()
+    assert (moved / "rtl" / "a" / "util.sv").is_file()
+    assert not (moved / "rtl" / "other").exists()
+    assert 'rtl = ["rtl/design.f"]' in (moved / "ecc.toml").read_text(encoding="utf-8")
+    moved_manifest = json.loads((moved / "project.json").read_text(encoding="utf-8"))
+    assert moved_manifest["base_design"]["origin_filelist"] == "rtl/design.f"
+    # Decoy placed at the original path must remain completely untouched.
+    assert not (project / "rtl" / "design.f").exists()
+    assert list((project / "rtl" / "other").iterdir()) == []
+    assert 'name = "decoy"' in (project / "ecc.toml").read_text(encoding="utf-8")
+
+
+def test_import_fe_handoff_publishes_verified_snapshot_despite_concurrent_rebuild(
+    tmp_path, monkeypatch
+):
+    import chipcompiler.cli.project.fe_handoff as fe_handoff_module
+
+    project = _project(tmp_path / "project")
+    design = _design(tmp_path / "design")
+    sdc_file = _constraints(tmp_path / "fe", SDC_INPUT_TEMPLATE)
+    manifest = _handoff(tmp_path / "handoff", design, constraints=sdc_file)
+    original_a = (design / "a" / "util.sv").read_text(encoding="utf-8")
+
+    real_stage = fe_handoff_module._stage_verified
+
+    def mutate_sources_after_stage(base, entries, stage_root, counter):
+        pairs = real_stage(base, entries, stage_root, counter)
+        for origin_path, _staged in pairs:
+            origin_path.write_text("module tampered_after_verify; endmodule\n", encoding="utf-8")
+        return pairs
+
+    monkeypatch.setattr(fe_handoff_module, "_stage_verified", mutate_sources_after_stage)
+    records = import_fe_handoff(str(project), str(manifest))
+
+    assert records[-1]["status"] == "rtl_imported"
+    assert (project / "rtl" / "a" / "util.sv").read_text(encoding="utf-8") == original_a
+    assert (project / "constraints" / "core.sdc").read_text(encoding="utf-8") == SDC_INPUT_TEMPLATE
+
+
+def test_import_fe_handoff_formats_special_chars_for_filelist_roundtrip(tmp_path):
+    from chipcompiler.utility.filelist import parse_filelist, parse_incdir_directives
+
+    project = _project(tmp_path / "project")
+    design = tmp_path / "special_design"
+    inc_dir = design / "a+b"
+    inc_dir.mkdir(parents=True)
+    header = inc_dir / "defs.svh"
+    header.write_text("`define SPECIAL 1\n", encoding="utf-8")
+    source = design / "top#1.v"
+    source.write_text('`include "defs.svh"\nmodule top; endmodule\n', encoding="utf-8")
+
+    manifest_path = tmp_path / "handoff_special" / "handoff.json"
+    manifest_path.parent.mkdir(parents=True)
+    document = {
+        "schema_version": 1,
+        "kind": "ecc-fe-handoff",
+        "generator": {"name": "ecc-fe", "version": "0.1.0"},
+        "source": {"run": "run-special"},
+        "design": {"top": "top", "clock_port": "clk", "parameters": []},
+        "rtl": {
+            "files": [_entry(source, str(source))],
+            "headers": [_entry(header, str(header))],
+            "incdirs": [str(inc_dir)],
+            "defines": [],
+            "libdirs": [],
+        },
+        "flow": {"status": "complete", "blockers": []},
+    }
+    manifest_path.write_text(json.dumps(document), encoding="utf-8")
+
+    records = import_fe_handoff(str(project), str(manifest_path))
+    assert records[-1]["status"] == "rtl_imported"
+    generated_fl = project / "rtl" / "design.f"
+    assert parse_filelist(str(generated_fl)) == ["top#1.v"]
+    assert parse_incdir_directives(str(generated_fl)) == ["a+b"]
+    assert (project / "rtl" / "top#1.v").is_file()
+    assert (project / "rtl" / "a+b" / "defs.svh").is_file()
+
+
+def test_import_fe_handoff_follows_valid_internal_rtl_directory_alias(tmp_path):
+    project = _project(tmp_path / "project")
+    (project / "rtl" / "real_a").mkdir(parents=True)
+    (project / "rtl" / "a").symlink_to("real_a", target_is_directory=True)
+    manifest = _handoff(tmp_path / "handoff", _design(tmp_path / "design"))
+
+    records = import_fe_handoff(str(project), str(manifest))
+    assert records[-1]["status"] == "rtl_imported"
+    assert (project / "rtl" / "real_a" / "util.sv").is_file()

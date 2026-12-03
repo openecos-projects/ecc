@@ -28,6 +28,7 @@ from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
 )
@@ -720,15 +721,23 @@ def run_routing(
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
+        if (
+            ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
+            is False
+        ):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Imcomplete
+            )
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
 
         reslut = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
-
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=reslut,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 
@@ -749,9 +758,15 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
-        ecc_module.run_drc()
-        ecc_module.destroy_drc()
+        if not run_native_lifecycle(
+            lambda: ecc_module.init_drc(
+                output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, "")
+            ),
+            ecc_module.run_drc,
+            ecc_module.destroy_drc,
+        ):
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Imcomplete)
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_DRC.value, state=StateEnum.Success)
 
@@ -762,14 +777,16 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             feature_step=False,
         )
         if not reslut:
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
         if not save_drc_feature(step):
             workspace.logger.error("Failed to save DRC feature: %s", step.feature.step)
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=True,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 
@@ -799,9 +816,15 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.init_lvs(output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, ""))
-        ecc_module.run_lvs()
-        ecc_module.destroy_lvs()
+        if not run_native_lifecycle(
+            lambda: ecc_module.init_lvs(
+                output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, "")
+            ),
+            ecc_module.run_lvs,
+            ecc_module.destroy_lvs,
+        ):
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Imcomplete)
+            return False
 
         reslut = save_data(
             workspace=workspace,
@@ -810,20 +833,19 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             feature_step=False,
         )
         if not reslut:
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
 
         if not copy_lvs_outputs(workspace=workspace, step=step):
             sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Imcomplete)
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
-            )
             workspace.logger.error("LVS produced no report (ilvs.json): %s", step.feature.step)
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_LVS.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=True,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 
@@ -843,12 +865,22 @@ def run_filler(
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
         from chipcompiler.replay.capture import anchor_native_capture
 
-        anchor_native_capture()
-        ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
-        ecc_module.destroy_mj()
+        if not run_native_lifecycle(
+            lambda: ecc_module.init_mj(
+                output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, "")
+            ),
+            lambda: ecc_module.run_filler(
+                config=workspace.config.get(f"{StepEnum.FILLER.value}", "")
+            ),
+            ecc_module.destroy_mj,
+            before_run=anchor_native_capture,
+        ):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Imcomplete
+            )
+            return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
 
@@ -862,22 +894,22 @@ def run_filler(
                     exc,
                 )
 
-        ecc_module.gds_save(
+        if ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
-        )
-        if not merge_pdk_cell_layouts(workspace, step):
-            return False
+        ) is False or not merge_pdk_cell_layouts(workspace, step):
+            return finalize_save_stage(sub_flow, saved=False)
         reslut = save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             clock_tree_graph=clock_tree_graph,
         )
-
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=reslut,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 
@@ -914,9 +946,15 @@ def run_pre_floorplan(
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.init_fp(config=simple_floorplan_config)
-        ecc_module.run_simple_fp()
-        ecc_module.destroy_fp()
+        if not run_native_lifecycle(
+            lambda: ecc_module.init_fp(config=simple_floorplan_config),
+            ecc_module.run_simple_fp,
+            ecc_module.destroy_fp,
+        ):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Imcomplete
+            )
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
 
         reslut = save_data(
@@ -925,7 +963,7 @@ def run_pre_floorplan(
             ecc_module=ecc_module,
             feature_step=False,
         )
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+        return finalize_save_stage(sub_flow, saved=reslut)
 
     return reslut
 
@@ -953,14 +991,19 @@ def run_post_floorplan(
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
-        ecc_module.init_fp(config=floorplan_config)
-        ecc_module.run_fp()
+        if not run_native_lifecycle(
+            lambda: ecc_module.init_fp(config=floorplan_config),
+            ecc_module.run_fp,
+            ecc_module.destroy_fp,
+        ):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Imcomplete
+            )
+            return False
         sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.place_io_pins.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.tap_cell.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
-
-        ecc_module.destroy_fp()
 
         reslut = save_data(
             workspace=workspace,
@@ -968,9 +1011,11 @@ def run_post_floorplan(
             ecc_module=ecc_module,
             feature_step=False,
         )
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return finalize_save_stage(
+            sub_flow,
+            saved=reslut,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return reslut
 
@@ -1029,15 +1074,16 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             feature_step=False,
         ):
             workspace.logger.error("Failed to save RCX data")
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
         if not save_rcx_spef_feature_facts(workspace=workspace, step=step):
             workspace.logger.error("Failed to persist RCX SPEF feature facts")
-            return False
+            return finalize_save_stage(sub_flow, saved=False)
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-        result = True
+        return finalize_save_stage(
+            sub_flow,
+            saved=True,
+            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+        )
 
     return result
 
@@ -1199,12 +1245,12 @@ def run_power_analysis(
         state=StateEnum.Success,
     )
 
-    if not save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False):
-        return False
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-    return True
+    saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    return finalize_save_stage(
+        sub_flow,
+        saved=saved,
+        on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+    )
 
 
 def run_harden(
@@ -1383,8 +1429,8 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
         ecc_module=ecc_module,
         feature_step=False,
     )
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-
-    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-    return result
+    return finalize_save_stage(
+        sub_flow,
+        saved=result,
+        on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+    )

@@ -1,6 +1,7 @@
 """Handlers for the `ecc pdk` command group (PDK path configuration)."""
 
 import os
+from pathlib import Path
 
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
@@ -15,9 +16,7 @@ def _write_pdk_root(config_path: str, value: str) -> None:
     Raises OSError when the config cannot be read or replaced; handlers map
     that to a structured config_error at the command boundary.
     """
-    with open(config_path) as f:
-        original = f.read()
-
+    original = Path(config_path).read_bytes().decode("utf-8")
     write_text_atomic(config_path, set_pdk_root(original, value))
 
 
@@ -77,10 +76,14 @@ def _contents_problem(cfg, root: str) -> str | None:
     decide what else the PDK must provide, as they do for `ecc run`.
     """
     from chipcompiler.cli.project import run_preflight
-    from chipcompiler.cli.project.config import _validate_pdk_contents, resolve_pdk_overrides
+    from chipcompiler.cli.project.config import (
+        _validate_pdk_contents,
+        infer_pdk_name,
+        resolve_pdk_overrides,
+    )
 
     if cfg is None:
-        problem = _validate_pdk_contents("", root)
+        problem = _validate_pdk_contents(infer_pdk_name(root), root)
     else:
         problem = _validate_pdk_contents(
             cfg.pdk_name, root, resolve_pdk_overrides(cfg)
@@ -184,7 +187,9 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
             ]
         )
 
-    pdk_name = cfg.pdk_name if cfg is not None and cfg.pdk_name else ""
+    from chipcompiler.cli.project.config import infer_pdk_name
+
+    pdk_name = infer_pdk_name(root) if cfg is None else cfg.pdk_name
     records: list[dict[str, object]] = [
         {
             "pdk": "show",

@@ -79,6 +79,7 @@ def _resolve_manifest_workspace(
     allow_bare_project: bool = False,
     workspace_path: str | None = None,
     path_selector: bool = False,
+    blocking: bool = True,
 ) -> tuple[str, str | None, str | None]:
     """Resolve a managed workspace from a project.json manifest.
 
@@ -91,7 +92,9 @@ def _resolve_manifest_workspace(
     from chipcompiler.cli.project.run_prepare import invalid_workspace_name
     from chipcompiler.project.manifest import load_manifest
 
-    manifest = load_manifest(project_dir)
+    manifest = (
+        load_manifest(project_dir) if blocking else load_manifest(project_dir, blocking=False)
+    )
     active = manifest.active_workspaces()
 
     if path_selector and workspace_path is not None:
@@ -172,11 +175,16 @@ def build_context(command_input: CommandInput) -> CommandContext:
         if isinstance(command_input, (WorkspaceCreateInput, WorkspaceImportInput))
         else None
     )
+    blocking = not bool(getattr(command_input, "no_wait", False))
     workspace_path = None
     workspace_path_explicit = False
     config_error = None
     try:
-        cfg = load_run_config(project_dir)
+        cfg = (
+            load_run_config(project_dir)
+            if blocking
+            else load_run_config(project_dir, blocking=False)
+        )
     except ConfigUnreadableError as exc:
         cfg = None
         config_error = str(exc)
@@ -249,7 +257,10 @@ def build_context(command_input: CommandInput) -> CommandContext:
         # ecc.toml above the manifest base).
         try:
             if isinstance(command_input, WorkspaceReconcileDeletesInput):
-                load_manifest(project_dir)
+                if blocking:
+                    load_manifest(project_dir)
+                else:
+                    load_manifest(project_dir, blocking=False)
             else:
                 run_dir, run_id, manifest_error = _resolve_manifest_workspace(
                     project_dir,
@@ -262,6 +273,7 @@ def build_context(command_input: CommandInput) -> CommandContext:
                     allow_bare_project=isinstance(command_input, CheckInput),
                     workspace_path=workspace_path,
                     path_selector=workspace_path_selector,
+                    blocking=blocking,
                 )
         except ManifestError as exc:
             run_dir, run_id = os.path.join(project_dir, "default"), workspace_name
@@ -286,6 +298,7 @@ def build_context(command_input: CommandInput) -> CommandContext:
         project_state=project_state,
         manifest_error=manifest_error,
         workspace_path_explicit=workspace_path_explicit,
+        no_wait=not blocking,
     )
 
 
@@ -301,7 +314,10 @@ def apply_location_defaults(command_input: CommandInputT) -> CommandInputT:
     infer_workspace = workspace_supported and not (
         project is not None and workspace is None and isinstance(command_input, _DUAL_SCOPE_INPUTS)
     )
-    location = resolve_current_location(project, workspace, workspace_supported=infer_workspace)
+    blocking = not bool(getattr(command_input, "no_wait", False))
+    location = resolve_current_location(
+        project, workspace, workspace_supported=infer_workspace, blocking=blocking
+    )
     changes: dict[str, object] = {}
     if location.project != project:
         changes["project"] = ProjectOptions(project=location.project)
@@ -330,21 +346,52 @@ def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
     return CommandResult.err([legacy_workspace_error_record()])
 
 
+def _busy_error_code(command: str, render_key: str | None, command_input: CommandInput) -> str:
+    if render_key in ("project:apply", "project:set", "project:unset"):
+        return "project_busy"
+    if command == "param" and getattr(command_input, "workspace", None) is None:
+        return "project_busy"
+    return "workspace_busy"
+
+
 def execute_command(
     command: str,
     command_input: CommandInputT,
     handler: CommandHandler[CommandInputT],
     render_key: str | None = None,
 ) -> None:
-    command_input = apply_location_defaults(command_input)
-    ctx = build_context(command_input)
-    result = _legacy_workspace_result(command, ctx)
-    if result is None:
-        result = handler(command_input, ctx)
+    from chipcompiler.cli.core.records import error_record
+    from chipcompiler.cli.rendering.renderers import render_command_result
+
     color = _should_colorize()
     selected_render_key = render_key or command
-
-    from chipcompiler.cli.rendering.renderers import render_command_result
+    try:
+        command_input = apply_location_defaults(command_input)
+        ctx = build_context(command_input)
+        result = _legacy_workspace_result(command, ctx)
+        if result is None:
+            result = handler(command_input, ctx)
+    except BlockingIOError:
+        mode = output_mode(
+            plain=command_input.output.plain,
+            json_output=command_input.output.json,
+        )
+        busy_ctx = CommandContext(
+            project_dir=resolve_project_dir(command_input.project.project),
+            project=command_input.project.project,
+            run_dir="",
+            run_id=None,
+            output_mode=mode,
+            no_wait=bool(getattr(command_input, "no_wait", False)),
+        )
+        busy_result = CommandResult.err(
+            [error_record(_busy_error_code(command, render_key, command_input))],
+            exit_code=20,
+        )
+        render_command_result(
+            command, selected_render_key, busy_result, busy_ctx, command_input, color=color
+        )
+        raise typer.Exit(code=busy_result.exit_code) from None
 
     render_command_result(command, selected_render_key, result, ctx, command_input, color=color)
 
