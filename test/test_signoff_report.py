@@ -492,3 +492,77 @@ def test_indexed_step_directories_report_like_the_legacy_layout(tmp_path):
         legacy_data.verification,
     )
     assert indexed_data.physical.die_area_um2 == 420000.0
+
+
+def _harden_metrics_workspace(tmp_path, metrics: list[dict]) -> SimpleNamespace:
+    names = {("harden", "ecc"): "21_harden_ecc", ("drc", "ecc"): "14_drc_ecc"}
+    ws = _make_flow_workspace(tmp_path, names)
+    _write_json(
+        Path(ws.directory) / "21_harden_ecc" / "analysis" / "qor_metrics.json",
+        {"metrics": metrics},
+    )
+    return ws
+
+
+def test_combinational_cell_count_subtracts_sequential_from_instances_logic(tmp_path):
+    ws = _harden_metrics_workspace(
+        tmp_path,
+        [
+            {"id": "Instances.total.num", "value": 14841},
+            {"id": "Instances.logic.num", "value": 14841},
+            {"id": "Instances.clock.num", "value": 5982},
+        ],
+    )
+
+    data = collect_workspace_report(ws)
+
+    assert data.physical.instance_count == 14841
+    assert data.physical.sequential_cell_count == 5982
+    assert data.physical.combinational_cell_count == 8859
+
+
+def test_combinational_cell_count_prefers_explicit_metric_and_handles_missing_seq(tmp_path):
+    explicit_ws = _harden_metrics_workspace(
+        tmp_path / "explicit",
+        [
+            {"id": "Instances.logic.num", "value": 14841},
+            {"id": "combinational_cells", "value": 8859},
+            {"id": "Instances.clock.num", "value": 5982},
+        ],
+    )
+    fallback_ws = _harden_metrics_workspace(
+        tmp_path / "fallback",
+        [
+            {"id": "Instances.logic.num", "value": 500},
+        ],
+    )
+
+    explicit_data = collect_workspace_report(explicit_ws)
+    fallback_data = collect_workspace_report(fallback_ws)
+
+    assert explicit_data.physical.combinational_cell_count == 8859
+    assert fallback_data.physical.sequential_cell_count is None
+    assert fallback_data.physical.combinational_cell_count == 500
+
+
+def test_combinational_cell_count_does_not_subtract_across_different_stages(tmp_path):
+    names = {
+        ("placement", "dreamplace"): "06_placement_dreamplace",
+        ("cts", "ecc"): "09_cts_ecc",
+        ("drc", "ecc"): "14_drc_ecc",
+        ("harden", "ecc"): "21_harden_ecc",
+    }
+    ws = _make_flow_workspace(tmp_path, names)
+    _write_json(
+        Path(ws.directory) / "06_placement_dreamplace" / "analysis" / "qor_metrics.json",
+        {"metrics": [{"id": "Instances.logic.num", "value": 1000}]},
+    )
+    _write_json(
+        Path(ws.directory) / "09_cts_ecc" / "analysis" / "qor_metrics.json",
+        {"metrics": [{"id": "Instances.clock.num", "value": 250}]},
+    )
+
+    data = collect_workspace_report(ws)
+
+    assert data.physical.sequential_cell_count == 250
+    assert data.physical.combinational_cell_count == 1000

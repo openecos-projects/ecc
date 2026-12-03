@@ -34,11 +34,42 @@ _AREA_STAGES = [
 ]
 
 
+_INCLUSIVE_LOGIC_COUNT_KEYS = frozenset({"Instances.logic.num", "logic_cells"})
+
+
 def _normalize_area(value):
     """GUI rule: a die/core area below 100 was reported in mm²."""
     if value is not None and value < 100:
         return value * 1e6
     return value
+
+
+def _derive_combinational_cell_count(
+    raw_value: float | None,
+    source_key: str,
+    comb_stage: str,
+    sequential_cell_count: float | None,
+    seq_stage: str,
+) -> float | None:
+    """Return non-overlapping combinational cell count.
+
+    ``Instances.logic.num`` comes from iDB ``get_num_core_logic()`` (all core
+    standard cells excluding macros), while ``Instances.clock.num`` comes from
+    ``get_num_clockcell()`` (all clock-connected instances, including CTS cells
+    and any clocked macros). Subtracting same-stage ``sequential_cell_count``
+    removes double-counting as a fallback until explicit Liberty-classified
+    ``combinational_cells`` metrics are emitted.
+    """
+    if raw_value is None:
+        return None
+    if (
+        source_key in _INCLUSIVE_LOGIC_COUNT_KEYS
+        and comb_stage == seq_stage
+        and sequential_cell_count is not None
+        and 0 <= sequential_cell_count <= raw_value
+    ):
+        return raw_value - sequential_cell_count
+    return raw_value
 
 
 def _extract_physical(q, warnings) -> PhysicalMetrics:
@@ -88,6 +119,37 @@ def _extract_physical(q, warnings) -> PhysicalMetrics:
                 f"Core utilization {core_utilization_pct}% is outside standard range (0-100%).",
             )
         )
+    sequential_cell_count, seq_stage, _ = q(
+        "Physical",
+        "Sequential Cell Count",
+        [
+            StepEnum.HARDEN,
+            StepEnum.ROUTING,
+            StepEnum.CTS,
+            StepEnum.PLACEMENT,
+            StepEnum.SYNTHESIS,
+        ],
+        [
+            "Instances.clock.num",
+            "sequential_cells",
+            "seq_cells",
+            "sequential_cell_count",
+            "flip_flops",
+            "registers",
+        ],
+    )
+    comb_raw, comb_stage, comb_source_key = q(
+        "Physical",
+        "Combinational Cell Count",
+        [StepEnum.HARDEN, StepEnum.ROUTING, StepEnum.PLACEMENT, StepEnum.SYNTHESIS],
+        [
+            "combinational_cells",
+            "comb_cells",
+            "combinational_cell_count",
+            "Instances.logic.num",
+            "logic_cells",
+        ],
+    )
     return PhysicalMetrics(
         die_area_um2=die_area_um2,
         die_area_mm2=round(die_area_um2 / 1e6, 4) if die_area_um2 is not None else None,
@@ -144,37 +206,10 @@ def _extract_physical(q, warnings) -> PhysicalMetrics:
                 "total_instances",
             ],
         )[0],
-        sequential_cell_count=q(
-            "Physical",
-            "Sequential Cell Count",
-            [
-                StepEnum.HARDEN,
-                StepEnum.ROUTING,
-                StepEnum.CTS,
-                StepEnum.PLACEMENT,
-                StepEnum.SYNTHESIS,
-            ],
-            [
-                "Instances.clock.num",
-                "sequential_cells",
-                "seq_cells",
-                "sequential_cell_count",
-                "flip_flops",
-                "registers",
-            ],
-        )[0],
-        combinational_cell_count=q(
-            "Physical",
-            "Combinational Cell Count",
-            [StepEnum.HARDEN, StepEnum.ROUTING, StepEnum.PLACEMENT, StepEnum.SYNTHESIS],
-            [
-                "Instances.logic.num",
-                "combinational_cells",
-                "comb_cells",
-                "combinational_cell_count",
-                "logic_cells",
-            ],
-        )[0],
+        sequential_cell_count=sequential_cell_count,
+        combinational_cell_count=_derive_combinational_cell_count(
+            comb_raw, comb_source_key, comb_stage, sequential_cell_count, seq_stage
+        ),
         io_pin_count=q(
             "Physical",
             "IO Pin Count",
