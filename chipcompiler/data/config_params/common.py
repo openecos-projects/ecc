@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -127,12 +127,27 @@ class ParamSchema:
         """Whether *step* (a canonical flow step name) is one of :attr:`steps`."""
         return step in self.steps
 
+    def in_flow(self, flow_steps: Collection[str]) -> bool:
+        """Whether this parameter belongs to a flow containing *flow_steps*.
+
+        Workspace-wide and PDK parameters remain eligible regardless of preset;
+        an empty *flow_steps* collection (unresolved preset) imposes no filter.
+        """
+        if not flow_steps or self.workspace_wide or self.pdk_target is not None:
+            return True
+        return any(step in flow_steps for step in self.steps)
+
     def listed_at(self, step: str, first_step: str) -> bool:
         """Whether the per-step view of *step* shows this parameter.
 
-        Workspace-wide parameters are shown once, at the flow's *first_step*.
+        Workspace-wide parameters are shown once, at the flow's *first_step*;
+        PDK parameters are listed under the ``pdk`` scope.
         """
-        return self.applies_to(step) or (self.workspace_wide and step == first_step)
+        return (
+            self.applies_to(step)
+            or (self.workspace_wide and step == first_step)
+            or (self.pdk_target is not None and step == PDK_SCOPE)
+        )
 
     def applies_errors(self) -> list[str]:
         unknown = [step for step in self.steps if step not in FLOW_STEP_NAMES]

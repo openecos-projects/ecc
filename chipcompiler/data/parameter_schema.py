@@ -367,13 +367,24 @@ def validate_value(value: object, schema: ParamSchema, pdk: str | None = None) -
         return []
     errors = []
     if schema.range is not None:
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        lo, hi = schema.range
+        if schema.type in {"list[int]", "list[float]"}:
+            if not isinstance(value, list):
+                errors.append(f"value {value!r} is not a numeric list for {schema.param}")
+            else:
+                for index, item in enumerate(value):
+                    if not isinstance(item, (int, float)) or isinstance(item, bool):
+                        errors.append(
+                            f"element {index} ({item!r}) is not numeric for {schema.param}"
+                        )
+                    elif item < lo or (hi is not None and item > hi):
+                        errors.append(
+                            f"element {index} ({item}) out of range [{lo}, {hi}] for {schema.param}"
+                        )
+        elif not isinstance(value, (int, float)) or isinstance(value, bool):
             errors.append(f"value {value!r} is not numeric for {schema.param}")
-        elif value < schema.range[0] or (schema.range[1] is not None and value > schema.range[1]):
-            errors.append(
-                f"value {value} out of range [{schema.range[0]}, {schema.range[1]}] "
-                f"for {schema.param}"
-            )
+        elif value < lo or (hi is not None and value > hi):
+            errors.append(f"value {value} out of range [{lo}, {hi}] for {schema.param}")
     if not errors and _has_non_finite_number(value):
         # NaN compares false with both bounds, and a parameter without a range
         # has no bound to fail: neither NaN nor an infinity is a usable value.

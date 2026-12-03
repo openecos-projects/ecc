@@ -471,7 +471,7 @@ def resolve_pdk_overrides(
     for key, value in resolved.items():
         base = base_root if key in PDK_CONTENT_PATH_FIELDS else cfg.project_dir
         if key in PATH_SCALAR_FIELDS and isinstance(value, str):
-            resolved[key] = _resolve_path(base, value)
+            resolved[key] = _resolve_path(base, value) if value else ""
         elif key in PATH_LIST_FIELDS and isinstance(value, list):
             resolved[key] = [
                 _resolve_path(base, element) if isinstance(element, str) else element

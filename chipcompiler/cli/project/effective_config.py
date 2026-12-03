@@ -382,6 +382,8 @@ def validate_effective(
         from chipcompiler.cli.project.design_inputs import validate_entry_inputs
 
         errors.extend(validate_entry_inputs(cfg, flow_selection.entry_step(cfg, flow_config)))
+        if validate_timing_input:
+            errors.extend(_cli_frequency_override_errors(cfg, cli_overrides))
     if ctx.project_state == "manifest":
         # The [flow] relaxation covers an ABSENT preset only (the target is
         # derivable elsewhere); an explicitly empty preset stays an error.
@@ -405,6 +407,30 @@ def validate_effective(
             )
         errors.extend(_manifest_frequency_errors(cfg, cli_overrides))
     return errors
+
+
+def _cli_frequency_override_errors(
+    cfg: "ProjectConfig", cli_overrides: Mapping[str, object] | None
+) -> list[str]:
+    """Reject fresh CLI frequency overrides that contradict timing-input primary clocks."""
+    if not cli_overrides or "design.frequency_mhz" not in cli_overrides:
+        return []
+    from chipcompiler.cli.project.timing_inputs import effective_timing_input, read_timing_inputs
+    from chipcompiler.data.workspace.sdc_inputs import validate_frequency_edit
+
+    sdc_source = effective_timing_input(cfg, cli_overrides)
+    if sdc_source is None:
+        return []
+    try:
+        inputs = read_timing_inputs(cfg.project_dir, sdc_source, ignore_errors=False)
+        if inputs is None:
+            return []
+        validate_frequency_edit(
+            inputs.parameters(), "design.frequency_mhz", cli_overrides["design.frequency_mhz"]
+        )
+    except ValueError as exc:
+        return [str(exc)]
+    return []
 
 
 def _manifest_frequency_errors(

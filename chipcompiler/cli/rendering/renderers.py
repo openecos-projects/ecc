@@ -260,6 +260,7 @@ RENDERERS: dict[RendererKey, Renderer] = {
     ("param:show", OutputMode.TEXT): _plain_text(render_param_show_text),
     ("param:set", OutputMode.TEXT): _plain_text(render_param_set_text),
     ("param:unset", OutputMode.TEXT): _plain_text(render_param_set_text),
+    ("param:apply", OutputMode.TEXT): _plain_text(render_param_set_text),
     ("param:diff", OutputMode.TEXT): _plain_text(render_param_diff_text),
     ("signoff:inspect", OutputMode.TEXT): _plain_text(render_signoff_inspect_text),
     ("signoff:check", OutputMode.TEXT): _plain_text(render_signoff_check_text),

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from chipcompiler.cli.command_handlers.param_step_values import (
     config_target_str,
@@ -14,11 +15,14 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMod
 from chipcompiler.cli.project.config import find_config_path
 from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
 from chipcompiler.cli.project.params import project_parameter_pdk, validate_pdk_target
+from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
+from chipcompiler.data.config_params.common import FLOW_STEP_NAMES, PDK_SCOPE
 from chipcompiler.data.step_parameters import (
     is_step_scoped,
     parse_step_key,
     split_step_key,
 )
+from chipcompiler.data.types import StepEnum
 from chipcompiler.params import (
     display_key_for,
     knob_id_for,
@@ -61,9 +65,10 @@ def _step_key_error(key: str, step: str | None, reason: str) -> CommandResult:
 def _parameter_flow_error(schema, ctx: CommandContext) -> CommandResult | None:
     preset = getattr(ctx.config, "flow_preset", "")
     builder = get_flow_builders().get(preset)
-    if builder is None or schema.workspace_wide or schema.pdk_target is not None:
+    if builder is None:
         return None
-    if any(schema.applies_to(str(step)) for step, _tool, _state in builder()):
+    flow_steps = {str(step) for step, _tool, _state in builder()}
+    if schema.in_flow(flow_steps):
         return None
     return CommandResult.err(
         [error_record("parameter_not_in_flow", param=schema.param, preset=preset)],
@@ -104,13 +109,26 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     )
     flow_steps = set(flow_step_names)
     first_flow_step = flow_step_names[0] if flow_step_names else ""
-    if selected_step and flow_steps and selected_step not in flow_steps:
-        return CommandResult.ok([])
+    if selected_step:
+        from chipcompiler.rtl2gds.builder import parse_inserted_step
+
+        known_steps = FLOW_STEP_NAMES | {StepEnum.FLOORPLAN.value, PDK_SCOPE}
+        is_known = (
+            selected_step in known_steps
+            or selected_step in flow_steps
+            or parse_inserted_step(selected_step) is not None
+        )
+        if not is_known:
+            return CommandResult.err(
+                [error_record("unknown_step", step=selected_step)], exit_code=1
+            )
+        if selected_step != PDK_SCOPE and flow_steps and selected_step not in flow_steps:
+            return CommandResult.ok([])
     by_key = {rp.key: rp for rp in resolved}
     records = []
     for rp in resolved:
         s = rp.schema
-        if flow_steps and not s.workspace_wide and not flow_steps.intersection(s.steps):
+        if not s.in_flow(flow_steps):
             continue
         if rp.step is not None:
             continue  # step values are listed through their parameter's row(s)
@@ -330,7 +348,7 @@ def param_set(args, ctx: CommandContext) -> CommandResult:
             ctx.project,
         )
     )
-    return CommandResult.ok([record])
+    return CommandResult.ok([*shadowed_clock_warnings(config_path, (key,)), record])
 
 
 def param_unset(args, ctx: CommandContext) -> CommandResult:
@@ -475,12 +493,12 @@ def param_apply(args, ctx: CommandContext) -> CommandResult:
             return manifest_error
         from chipcompiler.cli.project.project_application import (
             ProjectApplicationError,
-            apply_project,
+            apply_project_with_config,
         )
 
         encoded_sets = tuple(f"{key}={raw}" for key, raw in parsed_sets)
         try:
-            changed = apply_project(
+            changed, committed_cfg = apply_project_with_config(
                 ctx.project_dir,
                 sets=encoded_sets,
                 unsets=args.unsets,
@@ -492,13 +510,16 @@ def param_apply(args, ctx: CommandContext) -> CommandResult:
             return CommandResult.err([error_record("project_busy")], exit_code=20)
         except ProjectApplicationError as exc:
             return CommandResult.err([error_record(exc.code, param=exc.key, reason=str(exc))])
+        config_path = os.path.join(ctx.project_dir, CONFIG_FILENAME)
+        set_keys = tuple(key for key, _raw in parsed_sets)
         return CommandResult.ok(
             [
+                *shadowed_clock_warnings(config_path, set_keys, cfg=committed_cfg),
                 {
                     "status": "applied",
                     "scope": "project",
                     "changed": ", ".join(changed),
-                }
+                },
             ]
         )
 
@@ -639,7 +660,7 @@ def _load_toml_overrides(project_dir: str) -> tuple[dict[str, object], list[str]
     for pdk_key, value in cfg.pdk_overrides.items():
         schema = lookup_schema(f"pdk.{pdk_key}")
         if schema is not None and schema.pdk_target == pdk_key:
-            overrides[schema.param] = value
+            overrides.setdefault(schema.param, value)
     if "design.frequency_mhz" not in overrides and cfg.design_frequency_mhz > 0:
         overrides["design.frequency_mhz"] = cfg.design_frequency_mhz
     return overrides, errors
@@ -649,17 +670,13 @@ def _load_toml_overrides(project_dir: str) -> tuple[dict[str, object], list[str]
 # or the future EccTomlConfig owner. CLI should only call the edit operation and
 # translate its result into command records.
 def _write_param_to_toml(config_path: str, schema, value: object, step: str | None = None) -> None:
-    with open(config_path) as f:
-        original = f.read()
-
+    original = Path(config_path).read_bytes().decode("utf-8")
     new_text = set_parameter(original, schema, value, step)
     write_text_atomic(config_path, new_text)
 
 
 def _remove_param_from_toml(config_path: str, schema, step: str | None = None) -> bool:
-    with open(config_path) as f:
-        original = f.read()
-
+    original = Path(config_path).read_bytes().decode("utf-8")
     result = unset_parameter(original, schema, step)
     if result is None:
         return False

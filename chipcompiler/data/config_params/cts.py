@@ -49,6 +49,7 @@ SCHEMAS = (
         applies="cts",
         description="Clock-routing layer range as metal-layer indices.",
         type="list[int]",
+        range=(1, None),
     ),
     config_param(
         "cts.buffer_type",
