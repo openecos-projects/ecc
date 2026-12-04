@@ -158,8 +158,13 @@ def test_generated_constraints_refresh_uses_current_design_parameters(workspace,
     generate_timing_scripts(workspace, has_io_cells=True)
     path = workspace.pdk.sdc
     original = path.read_text()
-    expected = [("create_clock", "-name", "CLK_clk", "-period", 10.0, "clk")] if clock else []
-    assert [call for call in sdc_trace(path) if call[0] == "create_clock"] == expected
+    expected = (
+        [("create_clock", "-name", "CLK_clk", "-period", 10.0, "clk")]
+        if clock
+        else [("create_clock", "-name", "VCLK", "-period", 10.0)]
+    )
+    ports = () if clock else ("data", "out")
+    assert [call for call in sdc_trace(path, ports=ports) if call[0] == "create_clock"] == expected
 
     workspace.design.top_module = "new_chip"
     workspace.parameters.data["frequency_max"] = 250
@@ -173,6 +178,7 @@ def test_generated_constraints_refresh_uses_current_design_parameters(workspace,
         .replace('"CLK_clk"', '"CLK_fast_clk"')
         .replace('"VCLK_clk"', '"VCLK_fast_clk"')
         .replace("set clk_freq_mhz 100.0", "set clk_freq_mhz 250.0")
+        .replace("VCLK -period 10.0", "VCLK -period 4.0")
     )
 
 
@@ -281,8 +287,9 @@ def test_generated_names_are_literal_tcl_words(workspace, sdc_trace):
     ]
 
 
-def test_clockless_core_uses_core_loads_without_inventing_a_virtual_clock(workspace, sdc_trace):
-    workspace.parameters.data["clock"] = ""
+@pytest.mark.parametrize(("frequency", "period"), [(100, 10.0), (250, 4.0), (0, 10.0)])
+def test_clockless_core_is_timed_against_a_virtual_clock(workspace, sdc_trace, frequency, period):
+    workspace.parameters.data.update(clock="", frequency_max=frequency)
     generate_timing_scripts(workspace, has_io_cells=False)
     target = workspace.directory / "sta" / "signoff.tcl"
 
@@ -290,13 +297,16 @@ def test_clockless_core_uses_core_loads_without_inventing_a_virtual_clock(worksp
         workspace, target, post_cts=True, corner="TYP", rc_para="TYPICAL", has_io_cells=False
     )
 
-    assert sdc_trace(target) == [
+    # Every input-to-output path fits one period; a virtual clock is never propagated.
+    assert sdc_trace(target, ports=("a", "en", "out")) == [
+        ("create_clock", "-name", "VCLK", "-period", period),
+        ("set_input_delay", 0.0, "-clock", "VCLK", "a en"),
+        ("set_output_delay", 0.0, "-clock", "VCLK", "out"),
         ("set_load", "-max", 0.2, "out"),
         ("set_load", "-min", 0.1, "out"),
         ("set_timing_derate", "-late", 1.0),
         ("set_timing_derate", "-early", 0.95),
         ("set_max_fanout", 32, "chip"),
-        ("set_propagated_clock", ""),
     ]
 
 

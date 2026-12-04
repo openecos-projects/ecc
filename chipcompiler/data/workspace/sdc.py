@@ -18,6 +18,23 @@ if TYPE_CHECKING:
 
 _GENERATED_MARKER = "# ECC-generated SDC file"
 
+#: The clock a design without one is timed against; it has no source.
+NO_CLOCK_VIRTUAL_CLOCK = "VCLK"
+#: The frequency a design without a clock is synthesized and timed for when
+#: the project sets none: 10 ns from every input to every output.
+NO_CLOCK_FREQUENCY_MHZ = 100
+
+
+def no_clock_budget(frequency: object) -> tuple[float, str]:
+    """The frequency that bounds a design without a clock, and where it comes from.
+
+    An unset or zero frequency takes the default; any other value must be a
+    valid clock frequency.
+    """
+    if frequency is None or (not isinstance(frequency, bool) and frequency == 0):
+        return float(NO_CLOCK_FREQUENCY_MHZ), "default"
+    return clock_frequency(frequency), "design.frequency_mhz"
+
 
 def _section(title: str) -> list[str]:
     separator = "# " + "-" * 76
@@ -106,6 +123,14 @@ def _design_constraints(
                 "set clk_period [expr {1000.0 / $clk_freq_mhz}]",
                 "create_clock -name $clk_name -period $clk_period \\",
                 "    [get_ports $clk_port_name]",
+            ]
+        )
+    else:
+        frequency, _source = no_clock_budget(workspace.parameters.data.get("frequency_max"))
+        lines.extend(
+            [
+                "# No clock: every input-to-output path must fit one virtual clock period.",
+                f"create_clock -name {NO_CLOCK_VIRTUAL_CLOCK} -period {1000.0 / frequency}",
             ]
         )
     return lines
@@ -225,7 +250,8 @@ def signoff_sdc_path(
             "set_max_fanout 32 [current_design]",
         ]
     )
-    if post_cts:
+    # A virtual clock has no tree to propagate, and iSTA refuses to propagate it.
+    if post_cts and (clocks is not None or clock):
         lines.extend(_section("9. Propagated clocks"))
         lines.append("set_propagated_clock [all_clocks]")
 
@@ -289,6 +315,15 @@ def _io_constraints(
 ) -> list[str]:
     lines = []
     clock = workspace.parameters.data.get("clock", "")
+    if clocks is None and not clock:
+        lines.extend(
+            [
+                "",
+                "# 4.2 IO delay budget - the virtual clock period, no input or output delay",
+                f"set_input_delay 0 -clock {NO_CLOCK_VIRTUAL_CLOCK} [all_inputs]",
+                f"set_output_delay 0 -clock {NO_CLOCK_VIRTUAL_CLOCK} [all_outputs]",
+            ]
+        )
     if has_io_cells:
         lines.extend(["", "# 4.1 Output load"])
         if re.search(r"WCZ|WCL|MAX", corner):

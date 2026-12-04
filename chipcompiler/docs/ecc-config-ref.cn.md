@@ -299,7 +299,7 @@ target_density = 0.7
 
 创建 workspace 时，ECC 读取 `[design].sdc` 指定的五组输入文件，在 `origin/pre_CTS/` 和 `origin/post_CTS/` 生成各 corner 的约束。默认入口为 pre-CTS 的 TYP/TYPICAL Tcl；CTS 及之前的步骤读取 pre-CTS，之后读取 post-CTS，最终 STA 按配置的各 corner 读取。不再接受完整 SDC/Tcl 直通输入，须先将其中的设计约束转换为下述五组。生成脚本的首行标记为 `# ECC-generated SDC file`。
 
-生成的 Tcl 包含输入文件的 `primary_clocks` 命令，以及对应 corner 的 IO 约束、OCV derate、setup/hold uncertainty、transition 和 fanout 约束。读入设计后，Python 根据实际 iDB 中是否存在 IO cell，直接生成对应的 IO 约束，不再通过配套的 `timing_io.tcl` 或 Tcl 条件分支选择。尚未读入设计时，初始文件包含明确的未准备错误；时序工具执行前会用完整约束替换。同一 corner 的 pre-CTS 与 post-CTS 规则一致，只有 post-CTS 增加 `set_propagated_clock [all_clocks]`。
+生成的 Tcl 包含输入文件的 `primary_clocks` 命令，以及对应 corner 的 IO 约束、OCV derate、setup/hold uncertainty、transition 和 fanout 约束。读入设计后，Python 根据实际 iDB 中是否存在 IO cell，直接生成对应的 IO 约束，不再通过配套的 `timing_io.tcl` 或 Tcl 条件分支选择。尚未读入设计时，初始文件包含明确的未准备错误；时序工具执行前会用完整约束替换。同一 corner 的 pre-CTS 与 post-CTS 规则一致，只有 post-CTS 增加 `set_propagated_clock [all_clocks]`（无时钟设计除外，见 1.8）。
 
 ### 1.7 用户填写的五组时序输入
 
@@ -359,6 +359,24 @@ timing_exceptions = '''
 - 创建时，原输入文件按原字节复制到 `origin/`，解析出的五组值保存在 workspace 的 `home/params.toml`。修改项目输入文件后，使用新 workspace 读取新约束；单纯 `--resume` 不会重新导入。复制的原文件只是输入数据，不是交给时序工具的入口。
 - 迁移旧 `[params.sdc]` 配置：把 `clock_list` 的行转换成 `create_clock` 命令，并把其余四个键改成上面的名称；删除 `ecc.toml` 中该表，让 `design.sdc` 指向新文件。不再通过 `ecc param set sdc.*` 填写约束。创建 workspace、`ecc check` 和 `--resume` 都会拒绝项目中的废弃参数；这不改变 workspace 已冻结的时序输入。
 - 使用完整 SDC/Tcl 创建的旧 workspace 仍保留该冻结文件。阶段入口原样 `source` 它，再于 CTS 之前及 CTS 本身关闭传播时钟、CTS 之后开启传播时钟。这项兼容不允许新项目或新 workspace 输入完整 SDC。
+
+### 1.8 没有时钟的设计（`flow.no_clock`）
+
+组合电路没有时钟端口，用 `flow.no_clock = true` 运行。项目没有指明时钟时（没有 `design.sdc`，`design.clock_port` 为空），ECC 也会推断为无时钟。`ecc init` 生成的时序模板在 `clk` 上声明了时钟，所以这样建的项目需要两步：
+
+```bash
+ecc project set flow.no_clock true
+ecc project unset design.sdc
+```
+
+ECC-FE 报告设计没有时钟（交接清单中 `clock_port_source: "none"`），且 `design.sdc` 仍是未改动的模板时，`ecc rtl import --from-fe` 会自动完成这两步。改动过的时序输入会保留，并给出警告。
+
+无时钟模式下：
+
+- 流程跳过 `preplace`、`diff_opt`、`diff_sizing`、`cts` 和 `timing_optimization`。CTS 之后的步骤没有时钟树是预期行为，不报为降级。
+- `design.frequency_mhz` 是设计的延迟预算：每条从输入到输出的路径都必须在一个周期内完成，100 MHz 即 10 ns。未设置时，ECC 使用 100 MHz。`ecc check` 显示预算及其来源（`no_clock_budget_ns`、`no_clock_budget_source`）。
+- 综合以该频率作为 ABC 延迟目标。
+- 生成的约束用虚拟时钟检查设计：没有时钟源的 `create_clock -name VCLK -period <1000 / 频率>`，并对全部输入、输出设置相对它的 `set_input_delay 0` 和 `set_output_delay 0`。STA 给出输入到输出路径的 setup 和 hold 结果，检查清单据此判定通过或不通过。虚拟时钟没有时钟树，post-CTS 约束不对它做时钟传播。
 
 ## 2. 公共配置：db_ecc.json
 
