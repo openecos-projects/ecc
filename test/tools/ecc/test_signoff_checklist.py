@@ -1323,10 +1323,14 @@ def test_design_building_step_checks_the_design_it_hands_on(tmp_path, step_name)
 
     # Nothing written yet, as after a failed or cancelled run.
     assert refresh_step_checklist(workspace, step) is False
-    assert [(item["id"], item["state"]) for item in step.checklist.checklist] == [
+    expected_ids = [
         (f"artifact.{step_name}.def", "failed"),
         (f"artifact.{step_name}.verilog", "failed"),
     ]
+    if step_name == StepEnum.FILLER.value:
+        # The filler step also owns antenna repair.
+        expected_ids.append(("quality.antenna.repair", "warning"))
+    assert [(item["id"], item["state"]) for item in step.checklist.checklist] == expected_ids
 
     assert step.output.def_ is not None and step.output.verilog is not None
     step.output.def_.write_bytes(b"DEF")
@@ -1334,7 +1338,10 @@ def test_design_building_step_checks_the_design_it_hands_on(tmp_path, step_name)
 
     # The declared GDS is not required: only filler writes one, and LVS checks it.
     assert refresh_step_checklist(workspace, step) is True
-    assert [item["state"] for item in step.checklist.checklist] == ["pass", "pass"]
+    expected_states = ["pass", "pass"]
+    if step_name == StepEnum.FILLER.value:
+        expected_states.append("warning")
+    assert [item["state"] for item in step.checklist.checklist] == expected_states
 
 
 @pytest.mark.parametrize(

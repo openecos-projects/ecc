@@ -1168,6 +1168,10 @@ def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
         def run_filler(self, config):
             self.calls.append(("run_filler", config))
 
+        def repair_antenna(self, **_kwargs):
+            self.calls.append(("repair_antenna",))
+            return True
+
         def destroy_mj(self):
             self.calls.append(("destroy_mj",))
 
@@ -1196,6 +1200,7 @@ def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
     assert module.calls == [
         ("init_mj", filler_data_dir),
         ("run_filler", filler_config),
+        ("repair_antenna",),
         ("destroy_mj",),
         (
             "gds_save",
@@ -1218,6 +1223,10 @@ def test_run_filler_captures_clock_tree_before_snapshot(tmp_path, monkeypatch):
 
         def run_filler(self, config):
             self.calls.append(("run_filler", config))
+
+        def repair_antenna(self, **_kwargs):
+            self.calls.append(("repair_antenna",))
+            return True
 
         def destroy_mj(self):
             self.calls.append(("destroy_mj",))
@@ -1266,6 +1275,9 @@ def test_run_filler_keeps_topology_when_clock_tree_capture_fails(tmp_path, monke
 
         def run_filler(self, config):
             return None
+
+        def repair_antenna(self, **_kwargs):
+            return True
 
         def destroy_mj(self):
             return None

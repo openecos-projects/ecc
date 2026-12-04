@@ -818,9 +818,18 @@ def run_filler(
 
         anchor_native_capture()
         ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
+        # Antenna repair belongs to the filler step so the checkers that
+        # follow (LVS, DRC, antenna check) verify the repaired layout.
+        from chipcompiler.tools.ecc.antenna import repair_antennas
+
+        repaired = repair_antennas(workspace, step, ecc_module)
         ecc_module.destroy_mj()
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.repair_antenna.value,
+            state=StateEnum.Success if repaired else StateEnum.Imcomplete,
+        )
 
         clock_tree_graph = None
         if clock_tree_stage_for_step(workspace, step.name) == "filler":

@@ -344,6 +344,36 @@ def _design_output_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
     return _artifact_items(workspace, step, [output for output in outputs if output[2]])
 
 
+def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
+    """Whether the filler step's antenna repair ran and recorded its result.
+
+    Repair runs before the signoff checkers so they verify the repaired
+    layout; a run without a recorded result leaves whatever violations the
+    antenna check then reports.
+    """
+    data_dir = (step.data.steps or {}).get(StepEnum.FILLER.value)
+    repair_json = (
+        Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
+    )
+    repaired = repair_json is not None and repair_json.is_file()
+    return _item(
+        item_id="quality.antenna.repair",
+        step=step.name,
+        category="quality",
+        owner="checklist",
+        policy="warn",
+        state="pass" if repaired else "warning",
+        title="Antenna repair",
+        summary=(
+            "Antenna diodes and stubs were inserted before the signoff checkers ran."
+            if repaired
+            else "Antenna repair did not record a result; the antenna check reports "
+            "the remaining violations."
+        ),
+        source={"kind": "output", "path": _path_text(workspace, repair_json)},
+    )
+
+
 def _timing_repair_items(workspace: Workspace) -> list[dict]:
     """The setup/hold repair this step owns and whether the hold pass is armed.
 
@@ -629,6 +659,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         ]
     elif step.name == SkippableStepEnum.TIMING_OPT.value:
         return [*_design_output_items(workspace, step), *_timing_repair_items(workspace)]
+    elif step.name == StepEnum.FILLER.value:
+        return [*_design_output_items(workspace, step), _antenna_repair_item(workspace, step)]
     elif step.name == StepEnum.SYNTHESIS.value:
         artifacts = (("netlist", "Mapped synthesis netlist", step.output.verilog),)
     elif step.name == SkippableStepEnum.POST_ROUTE_LEC.value or inserted_step_kind(step.name):
