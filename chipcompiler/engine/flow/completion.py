@@ -107,11 +107,9 @@ def reset_unfinished_terminal_state(flow, workspace_step, step_tag) -> None:
             step_tag,
             persisted,
         )
-        old_step["state"] = "Unstart"
-        old_step["runtime"] = ""
-        old_step["peak memory (mb)"] = 0
-        old_step.pop("resource_observation", None)
-        old_step.pop("checklist_waiver", None)
+        from chipcompiler.data.flow.ledger import reset_step_record
+
+        reset_step_record(old_step)
 
 
 def finalize_interrupted_subflow(workspace_step, runtime, peak_memory_mb) -> list[dict]:

@@ -22,8 +22,10 @@ Tests that probe known-missing guards are marked `pytest.xfail(strict=False)`. W
 
 | Test | Method | Status |
 |------|--------|--------|
-| `test_no_invalid_transition_allowed` | z3 existential query over all 36 state pairs | XFAIL -- `set_state()` has no guards |
-| `test_terminal_unreachable_without_ongoing` | z3 bounded model checking (K=1..10) | XFAIL -- direct `Unstart -> Success` possible |
+| `test_no_invalid_transition_allowed` | z3 existential query over all state pairs | PASS |
+| `test_success_unreachable_without_ongoing` | z3 bounded model checking (K=1..10) | PASS |
+| `test_code_transition_table_matches_the_ledger_guard` | table comparison against `data.flow.ledger` | PASS |
+| `test_set_state_enforces_every_transition` | real `EngineFlow.set_state` over every (old, new) pair | PASS |
 | `test_is_flow_success_iff_all_success` | z3 tautology check | PASS |
 | `test_clear_states_resets_all` | Real `EngineFlow` on mock workspace | PASS |
 | `test_run_steps_stops_on_failure` | Parametrized over fail index 0-4 | PASS |
@@ -106,8 +108,13 @@ Documented by XFAIL tests with concrete z3 counterexamples:
 
 ### EngineFlow state machine
 
-1. **No transition guards** -- `set_state()` accepts any `(old, new)` pair, including `Success -> Ongoing`
-2. **Terminal states reachable without Ongoing** -- `Unstart -> Success` in one step
+1. **No transition guards** (fixed) -- `set_state()` used to accept any
+   `(old, new)` pair, including `Success -> Ongoing`. `set_flow_state()` now
+   validates every lifecycle transition against `data.flow.ledger`'s table;
+   batch resets (`clear_states`, suffix invalidation) still assign Unstart
+   directly by design.
+2. **Terminal states reachable without Ongoing** (fixed) -- `Unstart -> Success`
+   in one step is rejected; only `Ongoing` leads to `Success` or `Invalid`.
 
 ### File chaining
 
