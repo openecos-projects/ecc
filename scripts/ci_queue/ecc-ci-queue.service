@@ -1,0 +1,20 @@
+[Unit]
+Description=ECC FIFO PR CI admission queue
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/ecc-ci-queue
+StateDirectory=ecc-ci-queue
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -m ci_queue --repo openecos-projects/ecc --state-dir %S/ecc-ci-queue
+StandardOutput=append:%S/ecc-ci-queue/controller.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

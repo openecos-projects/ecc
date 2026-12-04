@@ -353,3 +353,68 @@ def test_slang_extra_args_rejects_invalid_or_reserved_entries(tmp_path, bad_slan
 
     with pytest.raises(ValueError):
         yosys_builder.generate_global_var_tcl(workspace, step)
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_freq"),
+    [
+        ({"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0}, "100"),
+        ({"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0.0}, "100"),
+        ({"_flow": {"no_clock": True}}, "100"),
+        ({"_flow": {"no_clock": True}, "clock": "   ", "frequency_max": 250}, "250"),
+        ({"clock": "", "frequency_max": 0}, "100"),
+    ],
+)
+def test_clockless_synthesis_allows_zero_and_missing_frequency(tmp_path, params, expected_freq):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data=params)
+
+    content = yosys_builder.generate_global_var_tcl(workspace, step)
+
+    assert "set no_clock true" in content
+    assert f"set clk_freq_mhz {expected_freq}" in content
+    assert "expr {1000000.0 / $clk_freq_mhz}" in content
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": -5},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": False},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": True},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": float("nan")},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": float("inf")},
+        {"_flow": {"no_clock": True}, "clock": "clk", "frequency_max": 0},
+        {
+            "_flow": {"no_clock": True},
+            "clock": "",
+            "frequency_max": 0,
+            "sdc": {"primary_clocks": "create_clock -name core -period 10 [get_ports clk]"},
+        },
+        {"_flow": {"no_clock": False}, "clock": "", "frequency_max": 0},
+    ],
+)
+def test_clockless_synthesis_validates_invalid_frequency_and_retained_clock(tmp_path, params):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data=params)
+
+    with pytest.raises(ValueError, match="CLK_FREQ_MHZ must be positive number"):
+        yosys_builder.generate_global_var_tcl(workspace, step)
+
+
+def test_clockless_synthesis_respects_external_user_sdc_and_validates_flag(tmp_path):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    user_sdc = _write_file(tmp_path / "user.sdc", "create_clock -period 10 [get_ports clk]\n")
+    workspace.pdk.sdc = user_sdc
+    workspace.parameters = Parameters(
+        data={"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0}
+    )
+
+    with pytest.raises(ValueError, match="CLK_FREQ_MHZ must be positive number"):
+        yosys_builder.generate_global_var_tcl(workspace, step)
+
+    workspace.pdk.sdc = None
+    workspace.parameters = Parameters(data={"_flow": {"no_clock": "yes"}, "frequency_max": 100})
+
+    with pytest.raises(ValueError, match="no_clock must be a boolean"):
+        yosys_builder.generate_global_var_tcl(workspace, step)
