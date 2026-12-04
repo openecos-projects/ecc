@@ -454,7 +454,7 @@ and the persisted flow determine execution.
 | `cts.skew_bound` | Current schema: str; physical quantity: ns | CTS skew/area/power tradeoff | CTS |
 | `cts.max_fanout` | int; current range 1–200 | Clock-tree structure | CTS; may also affect generated SDC, so inspect invalidation |
 | `cts.routing_layer`, `cts.buffer_type` | JSON lists | Supported clock layers/buffer cells | CTS |
-| `timing_opt.hold_margin` | float; current default 0.04 ns; negatives rejected by tool | Sizer hold-only margin | timing_optimization |
+| `timing_opt.hold_margin` | float; current default 0.1 ns; negatives rejected by tool | Sizer hold-only margin | timing_optimization |
 | `route.bottom_layer`, `route.top_layer` | Process-layer strings | Routing capacity, RC, vias/wirelength | Workspace-wide (unqualified keys); invalidates from the earliest step reading their target configs (`route.bottom_layer`: pre_floorplan; `route.top_layer`: macro_placement/placement), and may affect Sizer; inspect invalidation |
 | `macro.placements` / `ecc macro` | Legal macro positions/orientations | Macro channels and critical wires | macro_placement |
 
