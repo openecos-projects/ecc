@@ -504,65 +504,120 @@ def _harden_metrics_workspace(tmp_path, metrics: list[dict]) -> SimpleNamespace:
     return ws
 
 
-def test_combinational_cell_count_subtracts_sequential_from_instances_logic(tmp_path):
+def test_combinational_cell_count_uses_explicit_sequential_with_cts_buffers_and_clocked_macro(
+    tmp_path,
+):
     ws = _harden_metrics_workspace(
         tmp_path,
         [
-            {"id": "Instances.total.num", "value": 14841},
-            {"id": "Instances.logic.num", "value": 14841},
-            {"id": "Instances.clock.num", "value": 5982},
+            {"id": "Instances.total.num", "value": 116},
+            {"id": "Instances.logic.num", "value": 115},
+            {"id": "Instances.clock.num", "value": 16},
+            {"id": "Instances.macros.num", "value": 1},
+            {"id": "cts_buffer_count", "value": 5},
+            {"id": "sequential_cells", "value": 10},
         ],
     )
 
     data = collect_workspace_report(ws)
 
-    assert data.physical.instance_count == 14841
-    assert data.physical.sequential_cell_count == 5982
-    assert data.physical.combinational_cell_count == 8859
+    assert data.physical.instance_count == 116
+    assert data.physical.sequential_cell_count == 10
+    assert data.physical.combinational_cell_count == 105
+    assert data.clock.clock_cell_count == 16
+
+    seq_prov = [p for p in data.provenance if p.metric == "Sequential Cell Count"]
+    comb_prov = [p for p in data.provenance if p.metric == "Combinational Cell Count"]
+    assert len(seq_prov) == 1
+    assert seq_prov[0].status == "VERIFIED"
+    assert seq_prov[0].stage == "harden"
+    assert seq_prov[0].source_metric_id == "sequential_cells"
+    assert len(comb_prov) == 1
+    assert comb_prov[0].status == "DERIVED"
+    assert comb_prov[0].stage == "harden"
+    assert comb_prov[0].source_metric_id == "Instances.logic.num-sequential_cells"
+    assert comb_prov[0].value == 105
 
 
-def test_combinational_cell_count_prefers_explicit_metric_and_handles_missing_seq(tmp_path):
-    explicit_ws = _harden_metrics_workspace(
-        tmp_path / "explicit",
+def test_cell_counts_unavailable_with_only_clock_and_logic_metrics(tmp_path):
+    ws = _harden_metrics_workspace(
+        tmp_path,
         [
-            {"id": "Instances.logic.num", "value": 14841},
-            {"id": "combinational_cells", "value": 8859},
-            {"id": "Instances.clock.num", "value": 5982},
+            {"id": "Instances.total.num", "value": 116},
+            {"id": "Instances.logic.num", "value": 115},
+            {"id": "Instances.clock.num", "value": 16},
+            {"id": "Instances.macros.num", "value": 1},
+            {"id": "cts_buffer_count", "value": 5},
         ],
     )
-    fallback_ws = _harden_metrics_workspace(
-        tmp_path / "fallback",
+
+    data = collect_workspace_report(ws)
+
+    assert data.physical.sequential_cell_count is None
+    assert data.physical.combinational_cell_count is None
+    assert data.clock.clock_cell_count == 16
+
+    provenance_metrics = {p.metric for p in data.provenance}
+    assert "Sequential Cell Count" not in provenance_metrics
+    assert "Combinational Cell Count" not in provenance_metrics
+    assert "Sequential / Comb. Cells" not in format_text_report(data)
+
+
+def test_combinational_cell_count_prefers_explicit_metric_over_derived(tmp_path):
+    ws = _harden_metrics_workspace(
+        tmp_path,
         [
-            {"id": "Instances.logic.num", "value": 500},
+            {"id": "Instances.logic.num", "value": 115},
+            {"id": "Instances.clock.num", "value": 16},
+            {"id": "sequential_cells", "value": 10},
+            {"id": "combinational_cells", "value": 100},
         ],
     )
 
-    explicit_data = collect_workspace_report(explicit_ws)
-    fallback_data = collect_workspace_report(fallback_ws)
+    data = collect_workspace_report(ws)
 
-    assert explicit_data.physical.combinational_cell_count == 8859
-    assert fallback_data.physical.sequential_cell_count is None
-    assert fallback_data.physical.combinational_cell_count == 500
+    assert data.physical.sequential_cell_count == 10
+    assert data.physical.combinational_cell_count == 100
+
+    comb_prov = [p for p in data.provenance if p.metric == "Combinational Cell Count"]
+    assert len(comb_prov) == 1
+    assert comb_prov[0].status == "VERIFIED"
+    assert comb_prov[0].source_metric_id == "combinational_cells"
 
 
-def test_combinational_cell_count_does_not_subtract_across_different_stages(tmp_path):
+def test_combinational_cell_count_unavailable_across_stages_or_invalid_range(tmp_path):
     names = {
         ("placement", "dreamplace"): "06_placement_dreamplace",
         ("cts", "ecc"): "09_cts_ecc",
         ("drc", "ecc"): "14_drc_ecc",
         ("harden", "ecc"): "21_harden_ecc",
     }
-    ws = _make_flow_workspace(tmp_path, names)
+    cross_ws = _make_flow_workspace(tmp_path / "cross_stage", names)
     _write_json(
-        Path(ws.directory) / "06_placement_dreamplace" / "analysis" / "qor_metrics.json",
+        Path(cross_ws.directory) / "06_placement_dreamplace" / "analysis" / "qor_metrics.json",
         {"metrics": [{"id": "Instances.logic.num", "value": 1000}]},
     )
     _write_json(
-        Path(ws.directory) / "09_cts_ecc" / "analysis" / "qor_metrics.json",
-        {"metrics": [{"id": "Instances.clock.num", "value": 250}]},
+        Path(cross_ws.directory) / "09_cts_ecc" / "analysis" / "qor_metrics.json",
+        {"metrics": [{"id": "sequential_cells", "value": 250}]},
     )
 
-    data = collect_workspace_report(ws)
+    cross_data = collect_workspace_report(cross_ws)
 
-    assert data.physical.sequential_cell_count == 250
-    assert data.physical.combinational_cell_count == 1000
+    assert cross_data.physical.sequential_cell_count == 250
+    assert cross_data.physical.combinational_cell_count is None
+    assert not any(p.metric == "Combinational Cell Count" for p in cross_data.provenance)
+
+    invalid_ws = _harden_metrics_workspace(
+        tmp_path / "invalid_range",
+        [
+            {"id": "Instances.logic.num", "value": 50},
+            {"id": "sequential_cells", "value": 60},
+        ],
+    )
+
+    invalid_data = collect_workspace_report(invalid_ws)
+
+    assert invalid_data.physical.sequential_cell_count == 60
+    assert invalid_data.physical.combinational_cell_count is None
+    assert not any(p.metric == "Combinational Cell Count" for p in invalid_data.provenance)

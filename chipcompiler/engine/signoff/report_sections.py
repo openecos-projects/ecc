@@ -10,6 +10,7 @@ from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
     CongestionMetrics,
     DesignReportWarning,
+    EvidenceProvenanceRecord,
     ExecutionMetrics,
     PhysicalMetrics,
     PowerMetrics,
@@ -18,6 +19,7 @@ from chipcompiler.engine.signoff.report_data import (
     VerificationMetrics,
 )
 from chipcompiler.engine.signoff.report_extract import (
+    StepMetricStore,
     _is_record,
     _parse_number,
     format_duration,
@@ -33,8 +35,29 @@ _AREA_STAGES = [
     StepEnum.POST_FLOORPLAN,
 ]
 
+_CELL_COUNT_STAGES = [
+    StepEnum.HARDEN,
+    StepEnum.ROUTING,
+    StepEnum.CTS,
+    StepEnum.PLACEMENT,
+    StepEnum.SYNTHESIS,
+]
 
-_INCLUSIVE_LOGIC_COUNT_KEYS = frozenset({"Instances.logic.num", "logic_cells"})
+_EXPLICIT_SEQUENTIAL_COUNT_ALIASES = [
+    "sequential_cells",
+    "seq_cells",
+    "sequential_cell_count",
+    "flip_flops",
+    "registers",
+]
+
+_EXPLICIT_COMBINATIONAL_COUNT_ALIASES = [
+    "combinational_cells",
+    "comb_cells",
+    "combinational_cell_count",
+]
+
+_CORE_LOGIC_COUNT_ALIASES = ["Instances.logic.num", "logic_cells"]
 
 
 def _normalize_area(value):
@@ -44,35 +67,72 @@ def _normalize_area(value):
     return value
 
 
-def _derive_combinational_cell_count(
-    raw_value: float | None,
-    source_key: str,
-    comb_stage: str,
-    sequential_cell_count: float | None,
-    seq_stage: str,
-) -> float | None:
-    """Return non-overlapping combinational cell count.
+def _extract_cell_counts(
+    q,
+    store: StepMetricStore | None,
+    provenance: list[EvidenceProvenanceRecord] | None,
+) -> tuple[float | None, float | None]:
+    """Extract sequential and combinational cell counts without clock-net overlap.
 
-    ``Instances.logic.num`` comes from iDB ``get_num_core_logic()`` (all core
-    standard cells excluding macros), while ``Instances.clock.num`` comes from
-    ``get_num_clockcell()`` (all clock-connected instances, including CTS cells
-    and any clocked macros). Subtracting same-stage ``sequential_cell_count``
-    removes double-counting as a fallback until explicit Liberty-classified
-    ``combinational_cells`` metrics are emitted.
+    ``Instances.clock.num`` counts clock-connected instances (CTS buffers/inverters
+    and clocked macros), not Liberty-classified sequential cells. Only derive
+    combinational cells as ``core_logic - sequential`` from the same physical stage
+    when an explicit sequential metric is reported.
     """
-    if raw_value is None:
-        return None
+    sequential_count, seq_stage, seq_source_key = q(
+        "Physical",
+        "Sequential Cell Count",
+        _CELL_COUNT_STAGES,
+        _EXPLICIT_SEQUENTIAL_COUNT_ALIASES,
+    )
+    combinational_count, _, _ = q(
+        "Physical",
+        "Combinational Cell Count",
+        _CELL_COUNT_STAGES,
+        _EXPLICIT_COMBINATIONAL_COUNT_ALIASES,
+    )
     if (
-        source_key in _INCLUSIVE_LOGIC_COUNT_KEYS
-        and comb_stage == seq_stage
-        and sequential_cell_count is not None
-        and 0 <= sequential_cell_count <= raw_value
+        combinational_count is None
+        and store is not None
+        and sequential_count is not None
+        and seq_stage
+        and seq_stage != PARAMETERS_STAGE
     ):
-        return raw_value - sequential_cell_count
-    return raw_value
+        core_logic_count, logic_stage, logic_source_key = store.query(
+            "Physical",
+            "Combinational Cell Count",
+            [seq_stage],
+            _CORE_LOGIC_COUNT_ALIASES,
+            provenance=None,
+        )
+        if core_logic_count is not None and 0 <= sequential_count <= core_logic_count:
+            combinational_count = core_logic_count - sequential_count
+            if provenance is not None:
+                provenance.append(
+                    EvidenceProvenanceRecord(
+                        category="Physical",
+                        metric="Combinational Cell Count",
+                        value=combinational_count,
+                        unit="",
+                        status="DERIVED",
+                        stage=logic_stage,
+                        corner=None,
+                        tool=logic_stage,
+                        source_metric_id=f"{logic_source_key}-{seq_source_key}",
+                        run_id=store.run_id or "run_latest",
+                        timestamp=store.timestamp,
+                    )
+                )
+    return sequential_count, combinational_count
 
 
-def _extract_physical(q, warnings) -> PhysicalMetrics:
+def _extract_physical(
+    q,
+    warnings,
+    *,
+    store: StepMetricStore | None = None,
+    provenance: list[EvidenceProvenanceRecord] | None = None,
+) -> PhysicalMetrics:
     die_area_um2 = _normalize_area(
         q(
             "Physical",
@@ -119,37 +179,7 @@ def _extract_physical(q, warnings) -> PhysicalMetrics:
                 f"Core utilization {core_utilization_pct}% is outside standard range (0-100%).",
             )
         )
-    sequential_cell_count, seq_stage, _ = q(
-        "Physical",
-        "Sequential Cell Count",
-        [
-            StepEnum.HARDEN,
-            StepEnum.ROUTING,
-            StepEnum.CTS,
-            StepEnum.PLACEMENT,
-            StepEnum.SYNTHESIS,
-        ],
-        [
-            "Instances.clock.num",
-            "sequential_cells",
-            "seq_cells",
-            "sequential_cell_count",
-            "flip_flops",
-            "registers",
-        ],
-    )
-    comb_raw, comb_stage, comb_source_key = q(
-        "Physical",
-        "Combinational Cell Count",
-        [StepEnum.HARDEN, StepEnum.ROUTING, StepEnum.PLACEMENT, StepEnum.SYNTHESIS],
-        [
-            "combinational_cells",
-            "comb_cells",
-            "combinational_cell_count",
-            "Instances.logic.num",
-            "logic_cells",
-        ],
-    )
+    sequential_cell_count, combinational_cell_count = _extract_cell_counts(q, store, provenance)
     return PhysicalMetrics(
         die_area_um2=die_area_um2,
         die_area_mm2=round(die_area_um2 / 1e6, 4) if die_area_um2 is not None else None,
@@ -207,9 +237,7 @@ def _extract_physical(q, warnings) -> PhysicalMetrics:
             ],
         )[0],
         sequential_cell_count=sequential_cell_count,
-        combinational_cell_count=_derive_combinational_cell_count(
-            comb_raw, comb_source_key, comb_stage, sequential_cell_count, seq_stage
-        ),
+        combinational_cell_count=combinational_cell_count,
         io_pin_count=q(
             "Physical",
             "IO Pin Count",
