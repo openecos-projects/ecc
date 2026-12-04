@@ -432,7 +432,8 @@ def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
         finite_budget = finite_number(budget)
         if finite_budget is not None and finite_budget > 0:
             power_budget_uw = float(finite_budget) * 1e6
-        else:
+        elif finite_budget != 0:
+            # 0 disables the budget; anything else non-positive is invalid.
             warnings.append("qor_power_budget_w must be a positive number; power quality UNKNOWN")
     return tclk_ns, profile, power_budget_uw
 
