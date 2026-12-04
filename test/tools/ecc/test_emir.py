@@ -4,6 +4,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from chipcompiler.data import (
+    EccStep,
     OriginDesign,
     StepEnum,
     Workspace,
@@ -19,7 +20,9 @@ from chipcompiler.data.handshake import (
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState
 from chipcompiler.data.workspace import refresh_workspace_config
 from chipcompiler.tools.ecc import builder, runner
+from chipcompiler.tools.ecc.emir import technology_is_synthetic
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
 from test.flow_fixture import publish_response
 
@@ -425,3 +428,39 @@ def test_emir_failed_rerun_removes_previous_spatial_result(emir_case):
     assert runner.run_step(workspace, step, module) is False
     assert not target.exists()
     assert not (step.data.steps[StepEnum.EMIR.value] / "emir_reporter/ir_drop.json").exists()
+
+
+def test_emir_technology_placeholder_is_detected(tmp_path):
+    assert technology_is_synthetic(tmp_path / "ics55_synthetic.tech")
+    assert not technology_is_synthetic("/foundry/ics55_tech.tf")
+    assert not technology_is_synthetic("")
+
+
+def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
+    config_path = tmp_path / "emir_ecc.json"
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd"),
+        config={StepEnum.EMIR.value: config_path},
+    )
+    step = EccStep(name=StepEnum.EMIR.value)
+
+    json_write(
+        config_path,
+        {
+            "technology_file_path": str(tmp_path / "ics55_synthetic.tech"),
+            "allow_unmapped_pg_pins": True,
+        },
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.technology"]["state"] == "warning"
+    assert "not foundry signoff data" in items["quality.emir.technology"]["summary"]
+    assert items["quality.emir.supply_coverage"]["state"] == "warning"
+
+    json_write(
+        config_path,
+        {"technology_file_path": "/foundry/ics55_tech.tf", "allow_unmapped_pg_pins": False},
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.technology"]["state"] == "pass"
+    assert items["quality.emir.supply_coverage"]["state"] == "pass"

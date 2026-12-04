@@ -374,6 +374,71 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     )
 
 
+def _emir_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
+    """Whether the EMIR run used foundry technology data and full supply mapping.
+
+    EMIR is advisory; its numbers are signoff-grade only with a real
+    technology file and mapped PG pins. Placeholder technology data and the
+    exploratory unmapped-PG mode are surfaced here instead of passing as
+    analysis.
+    """
+    from chipcompiler.tools.ecc.emir import technology_is_synthetic
+
+    config_path = workspace.config.get(StepEnum.EMIR.value)
+    config = json_read(config_path) if config_path else {}
+    technology = config.get("technology_file_path")
+    synthetic = technology_is_synthetic(technology)
+    exploratory = bool(config.get("allow_unmapped_pg_pins"))
+    if not config:
+        technology_state = supply_state = "unavailable"
+    else:
+        technology_state = "warning" if synthetic else ("pass" if technology else "unavailable")
+        supply_state = "warning" if exploratory else "pass"
+    return [
+        _item(
+            item_id="quality.emir.technology",
+            step=step.name,
+            category="quality",
+            owner="checklist",
+            policy="warn",
+            state=technology_state,
+            title="EMIR technology data",
+            summary=(
+                "EMIR uses the packaged placeholder technology file; its IR/EM numbers "
+                "are not foundry signoff data."
+                if synthetic
+                else (
+                    "EMIR uses a configured technology file with foundry data."
+                    if technology_state == "pass"
+                    else "No EMIR technology file is configured; the analysis data "
+                    "source is unknown."
+                )
+            ),
+            source={"kind": "config", "path": _path_text(workspace, config_path)},
+        ),
+        _item(
+            item_id="quality.emir.supply_coverage",
+            step=step.name,
+            category="quality",
+            owner="checklist",
+            policy="warn",
+            state=supply_state,
+            title="EMIR supply coverage",
+            summary=(
+                "Exploratory mode allows unmapped PG pins; see supply_coverage.rpt for "
+                "omitted currents."
+                if exploratory
+                else (
+                    "Every PG pin is mapped to a supply source."
+                    if supply_state == "pass"
+                    else "EMIR configuration is unavailable; supply coverage is unknown."
+                )
+            ),
+            source={"kind": "config", "path": _path_text(workspace, config_path)},
+        ),
+    ]
+
+
 def _timing_repair_items(workspace: Workspace) -> list[dict]:
     """The setup/hold repair this step owns and whether the hold pass is armed.
 
@@ -661,6 +726,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         return [*_design_output_items(workspace, step), *_timing_repair_items(workspace)]
     elif step.name == StepEnum.FILLER.value:
         return [*_design_output_items(workspace, step), _antenna_repair_item(workspace, step)]
+    elif step.name == StepEnum.EMIR.value:
+        return _emir_items(workspace, step)
     elif step.name == StepEnum.SYNTHESIS.value:
         artifacts = (("netlist", "Mapped synthesis netlist", step.output.verilog),)
     elif step.name == SkippableStepEnum.POST_ROUTE_LEC.value or inserted_step_kind(step.name):
