@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -7,7 +8,9 @@ from chipcompiler.data import LogPaths, ScriptPaths, StateEnum, StepInput, Yosys
 from chipcompiler.tools.yosys import runner
 
 
-def _build_workspace_and_step(tmp_path: Path) -> tuple[Any, Any, Path, Path, Path]:
+def _build_workspace_and_step(
+    tmp_path: Path, sdc: dict | None = None
+) -> tuple[Any, Any, Path, Path, Path]:
     script_dir = tmp_path / "script"
     script_dir.mkdir()
 
@@ -18,7 +21,11 @@ def _build_workspace_and_step(tmp_path: Path) -> tuple[Any, Any, Path, Path, Pat
     golden_file = tmp_path / "output_golden.v"
     log_file = tmp_path / "yosys.log"
 
-    workspace = SimpleNamespace(design=SimpleNamespace(input_filelist=""))
+    workspace = SimpleNamespace(
+        design=SimpleNamespace(input_filelist="", name="top", top_module="top"),
+        pdk=SimpleNamespace(sdc=None),
+        parameters=SimpleNamespace(data={"sdc": sdc or {}}),
+    )
     step = SimpleNamespace(
         input=StepInput(verilog=rtl_file),
         output=YosysOutput(verilog=output_file, golden_verilog=golden_file),
@@ -30,8 +37,13 @@ def _build_workspace_and_step(tmp_path: Path) -> tuple[Any, Any, Path, Path, Pat
 
 
 def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
     workspace, step, output_file, golden_file, _ = _build_workspace_and_step(tmp_path)
     runtime_env = {"PATH": "/opt/yosys/bin", "CUSTOM_ENV": "1"}
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     updates = []
     run_calls = []
     check_calls = []
@@ -85,7 +97,8 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner,
         "_run_ecc_synthesis_sta",
-        lambda **kwargs: sta_calls.append(kwargs) or True,
+        lambda **kwargs: sta_calls.append((kwargs, os.environ.get("ECC_REPLAY_CAPTURE_DIR")))
+        or True,
     )
 
     result = runner.run_step(workspace=workspace, step=step)
@@ -99,7 +112,8 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     assert run_calls[0]["cmd"] == ["yosys", "yosys_synthesis.tcl"]
     assert run_calls[0]["cwd"] == str(step.script.dir)
     assert run_calls[0]["env"] == runtime_env
-    assert sta_calls == [{"workspace": workspace, "step": step, "ecc_module": None}]
+    assert int(run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]) > 0
+    assert sta_calls == [({"workspace": workspace, "step": step, "ecc_module": None}, None)]
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
 
@@ -139,6 +153,47 @@ def test_run_step_keeps_synthesis_success_when_sta_report_fails(tmp_path, monkey
     assert runner.run_step(workspace=workspace, step=step) is True
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
+
+
+def test_run_step_fails_when_a_clock_target_is_not_a_top_module_port(tmp_path, monkeypatch):
+    workspace, step, output_file, golden_file, log_file = _build_workspace_and_step(
+        tmp_path,
+        sdc={"primary_clocks": "create_clock -name CLK_clk -period 10 [get_ports clock_x]"},
+    )
+    updates = []
+    after_synthesis = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        output_file.write_text("module top(clk, a, y);\n  input clk;\nendmodule\n")
+        golden_file.write_text("module top(clk, a, y);\nendmodule\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        runner, "_run_ecc_synthesis_sta", lambda **kwargs: after_synthesis.append("sta")
+    )
+    monkeypatch.setattr(
+        runner, "build_step_metrics", lambda **kwargs: after_synthesis.append("metrics")
+    )
+
+    assert runner.run_step(workspace=workspace, step=step) is False
+    assert updates == [("run yosys", StateEnum.Invalid)]
+    assert after_synthesis == []
+    assert log_file.read_text().splitlines()[-1] == (
+        "ERROR: clock target 'clock_x' of the timing constraints is not a port of "
+        "top module 'top'; closest ports: clk"
+    )
 
 
 def test_run_step_marks_invalid_when_slang_check_fails(tmp_path, monkeypatch):
@@ -304,3 +359,49 @@ def test_run_step_marks_invalid_when_yosys_version_check_fails(tmp_path, monkeyp
     assert result is False
     assert ("run yosys", StateEnum.Invalid) in updates
     assert "older than required >= 0.67" in log_file.read_text()
+
+
+def test_run_step_skips_synthesis_sta_when_flow_no_clock_is_enabled(tmp_path, monkeypatch):
+    workspace, step, output_file, golden_file, _log_file = _build_workspace_and_step(tmp_path)
+    step.name = "synthesis"
+    workspace.parameters.data = {
+        "_flow": {"no_clock": True},
+        "clock": "",
+        "frequency_max": 0,
+        "sdc": {},
+    }
+    updates = []
+    sta_calls = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    class FakeChecklist:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def check(self):
+            return None
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        output_file.write_text("module top(); endmodule\n")
+        golden_file.write_text("module top(); endmodule\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: sta_calls.append(kwargs))
+
+    assert runner.run_step(workspace=workspace, step=step) is True
+    assert sta_calls == []
+    assert ("run yosys", StateEnum.Success) in updates
+    assert ("analysis", StateEnum.Success) in updates

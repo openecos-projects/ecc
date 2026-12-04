@@ -16,10 +16,14 @@ from chipcompiler.cli.core.types import CommandResult
 
 
 def _declared_selection(flow_config) -> dict:
-    """The declared skipped and inserted steps a run's flow config carries."""
+    """The declared step policies a run's flow config carries."""
     if not isinstance(flow_config, dict):
         return {}
-    return {key: flow_config[key] for key in ("skip_steps", "insert_steps") if key in flow_config}
+    return {
+        key: flow_config[key]
+        for key in ("skip_steps", "insert_steps", "no_clock")
+        if key in flow_config
+    }
 
 
 def _workspace_range_target(run_dir: str, flow_config) -> dict | None:
@@ -99,6 +103,63 @@ def rejected_run_overrides(run_name: str, run_dir: str) -> CommandResult:
             )
         ]
     )
+
+
+def half_range_error(from_step: str, *, fresh_target: bool) -> CommandResult:
+    """Error for ``--from`` without ``--to`` on a fresh run or ``workspace create``."""
+    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+
+    if fresh_target:
+        chain = rtl2gds_step_names()
+        if from_step not in chain:
+            available = ", ".join(chain)
+            return CommandResult.err(
+                [
+                    {
+                        "kind": "error",
+                        "error": "unknown_step",
+                        "step": from_step,
+                        "reason": f"unknown step '{from_step}'; available steps: {available}",
+                    }
+                ]
+            )
+    return CommandResult.err([{"kind": "error", "error": "flow_range_requires_pair"}])
+
+
+def selector_error(command_input) -> CommandResult | None:
+    """Validate mutually exclusive CLI run selectors and range-pair rules."""
+    range_requested = command_input.from_step is not None or command_input.to_step is not None
+    if command_input.to_step is not None and command_input.from_step is None:
+        return CommandResult.err([{"kind": "error", "error": "flow_range_requires_pair"}])
+    if (
+        range_requested
+        and command_input.from_step is not None
+        and command_input.to_step is not None
+    ):
+        if any(
+            (
+                command_input.resume,
+                command_input.only is not None,
+                command_input.force,
+                command_input.preset,
+                command_input.overwrite,
+            )
+        ):
+            return CommandResult.err([{"kind": "error", "error": "selector_conflict"}])
+    elif (
+        sum(
+            (
+                command_input.resume,
+                command_input.from_step is not None,
+                command_input.only is not None,
+            )
+        )
+        > 1
+    ):
+        return CommandResult.err([{"kind": "error", "error": "selector_conflict"}])
+    if command_input.force and command_input.only is None:
+        return CommandResult.err([{"kind": "error", "error": "force_requires_only"}])
+    return None
 
 
 def run_existing_workspace(
@@ -194,6 +255,7 @@ def _resume_existing_workspace(
             for key, value in (
                 ("skip_steps", cfg.flow_skip_steps),
                 ("insert_steps", cfg.flow_insert_steps),
+                ("no_clock", cfg.flow_no_clock),
             ):
                 if key not in target_section and f"flow.{key}" in cfg._explicit_keys:
                     target_section[key] = value

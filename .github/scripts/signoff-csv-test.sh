@@ -116,6 +116,12 @@ printf -v expected_summary '%s\n' \
   '| `Overall` | `-` | `1.2` ns | `0.0` ns | `0.15` ns | `0.0` ns |' \
   '| `MAX_125` | `RCworst` | `1.2` ns | `0.0` ns | `0.15` ns | `0.0` ns |' \
   '' \
+  '#### Target frequency' \
+  '' \
+  '| Metric | Value | Status | Detail |' \
+  '| --- | --- | --- | --- |' \
+  '| Target | `200.0` MHz | pass |  |' \
+  '' \
   '</details>' \
   '' \
   '<details>' \
@@ -224,5 +230,38 @@ mutate_json "${ws}/home/flow.json" \
 check_export "indexed step directories pass" "${ws}" pass
 grep -q '^synthesis,synthesis_cell_area,4200.0,um^2,01_synthesis_yosys/analysis/qor_metrics.json,true$' \
   "${ws}/out/area.csv" || fail "indexed synthesis area is missing from the summary CSV"
+
+# 13. Frequency: missing native target stays unavailable in CSV and Markdown.
+ws="${tmp}/frequency-target-missing"
+fresh_workspace "${ws}"
+mutate_json "${ws}/sta_ecc/analysis/qor_metrics.json" \
+  '.metrics = [.metrics[] | select(.id != "sta_target_frequency_mhz")]'
+check_export "frequency missing native target keeps the mandatory gate green" "${ws}" pass
+grep -Fq 'frequency,target_frequency_mhz,,MHz,unavailable,native_target_unavailable,sta_ecc/analysis/qor_metrics.json,false' \
+  "${ws}/out/frequency.csv" || fail "missing target was rendered as available"
+jq -e '.gate == "PASS" and .checks.frequency.status == "unavailable" and .checks.frequency.rows == 1' \
+  "${ws}/out/signoff_csv_manifest.json" >/dev/null || fail "missing target manifest is inconsistent"
+mkdir -p "${ws}/signoff-artifacts"
+ln -s "${ws}/out" "${ws}/signoff-artifacts/e2e-signoff-csv-gcd"
+(
+  cd "${ws}"
+  EXPECTED_DESIGNS='["gcd"]' GITHUB_STEP_SUMMARY="${tmp}/frequency-target-missing.md" node "${summary_js}"
+)
+grep -Fqx '| Target | N/A | unavailable | native_target_unavailable |' \
+  "${tmp}/frequency-target-missing.md" || fail "renderer did not preserve unavailable target"
+grep -Fqx '#### Target frequency' \
+  "${tmp}/frequency-target-missing.md" || fail "renderer omitted target frequency section"
+pass "frequency target remains unavailable end to end"
+
+# 14. Repeated exports of one workspace must be byte-identical.
+ws="${tmp}/frequency-deterministic"
+fresh_workspace "${ws}"
+check_export "frequency deterministic first export passes" "${ws}" pass
+cp -a "${ws}/out" "${tmp}/frequency-deterministic-first"
+check_export "frequency deterministic second export passes" "${ws}" pass
+if ! diff -ru --exclude=export.log "${tmp}/frequency-deterministic-first" "${ws}/out"; then
+  fail "repeated signoff CSV exports differ"
+fi
+pass "repeated signoff CSV exports are byte-identical"
 
 echo "all signoff CSV negative-path checks passed"

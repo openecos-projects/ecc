@@ -9,6 +9,23 @@ _STEP_STATES: Final = frozenset(state.value for state in StateEnum)
 
 #: flow.json field with the digest of the step results it was generated from.
 STEP_RESULTS_DIGEST_FIELD: Final = "step_results_digest"
+#: flow.json field holding the precomputed step stages and upstream dependencies.
+FLOW_TOPOLOGY_FIELD: Final = "topology"
+
+
+class FlowStepTopology(TypedDict):
+    """Persisted parallel stage and upstream references for one ledger step."""
+
+    stage: int
+    design_source: str | None
+    needs: dict[str, str | None]
+
+
+class FlowTopology(TypedDict):
+    """Persisted topology projection embedded in ``home/flow.json``."""
+
+    schema_version: int
+    steps: dict[str, FlowStepTopology]
 
 
 class ChecklistStatus(TypedDict, total=False):
@@ -50,6 +67,7 @@ class FlowDocument(TypedDict, total=False):
     schema_version: int
     options: dict
     step_results_digest: str
+    topology: FlowTopology
 
 
 def load_flow_document(path: Path | None) -> FlowDocument:

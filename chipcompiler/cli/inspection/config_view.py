@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING
 
 from chipcompiler.cli.core.output import disclosure_cmd
 
+_ABSENT = object()
+
 if TYPE_CHECKING:
     from chipcompiler.cli.project.config import ProjectConfig
     from chipcompiler.data.parameter_schema import ResolvedParam
@@ -215,6 +217,9 @@ def build_project_config_items(
     cli_provenance, prov_error = _load_cli_provenance(run_dir, pdk)
     if prov_error:
         return [{"kind": "error", "status": "invalid_config", "reason": prov_error}], 1
+    workspace_parameters, workspace_error = _workspace_parameters(run_dir)
+    if workspace_error:
+        return [{"kind": "error", "status": "invalid_config", "reason": workspace_error}], 1
     toml_overrides = dict(cfg.params_overrides)
     if "design.frequency_mhz" not in toml_overrides and "design.frequency_mhz" in getattr(
         cfg, "_explicit_keys", frozenset()
@@ -226,7 +231,7 @@ def build_project_config_items(
         toml_overrides["design.frequency_mhz"] = cfg.design_frequency_mhz
     resolved_params, resolve_errors = resolve_parameters(
         toml_overrides=toml_overrides,
-        cli_overrides=cli_provenance,
+        cli_overrides=cli_provenance if workspace_parameters is None else {},
         manifest_overrides=_manifest_parameter_overrides(cfg),
         pdk=project_parameter_pdk(cfg),
     )
@@ -247,24 +252,41 @@ def build_project_config_items(
         # keyed <step>:<param> so its inspect command resolves.
         for step in rp.schema.steps:
             shown = record_at_step(by_key, rp, step)
-            if not flow_steps or step in flow_steps or shown.is_explicit:
+            if (
+                not flow_steps
+                or step in flow_steps
+                or shown.is_explicit
+                or (
+                    workspace_parameters is not None
+                    and step_key(step, rp.param) in workspace_parameters
+                )
+            ):
                 shown_params.append((step_key(step, rp.param), shown))
 
     for key, rp in shown_params:
-        if rp.schema.has_direct_target and not rp.is_explicit:
-            continue
-        items.append(
-            {
-                "kind": "param",
-                "scope": "project",
-                "key": key,
-                "value": rp.value,
-                "default": rp.default,
-                "source": rp.source,
-                "maps_to": maps_to_str(rp.schema.maps_to),
-                "inspect_cmd": disclosure_cmd(f"ecc param show {key}", project),
-            }
-        )
+        values = []
+        if not rp.schema.has_direct_target or rp.is_explicit:
+            values.append(("project", rp.value, rp.source, None))
+        if workspace_parameters is not None:
+            current = workspace_parameters.get(key, _ABSENT)
+            if current is not _ABSENT:
+                values.append(("workspace", current, "workspace", run_id))
+            provenance = cli_provenance.get(key, _ABSENT)
+            if provenance is not _ABSENT and provenance != current:
+                values.append(("workspace", provenance, "cli (create-time)", run_id))
+        for scope, value, source, workspace in values:
+            items.append(
+                {
+                    "kind": "param",
+                    "scope": scope,
+                    "key": key,
+                    "value": value,
+                    "default": rp.default,
+                    "source": source,
+                    "maps_to": maps_to_str(rp.schema.maps_to),
+                    "inspect_cmd": disclosure_cmd(f"ecc param show {key}", project, workspace),
+                }
+            )
 
     # Parameter resolution errors (including ecc.toml [params] parse errors)
     # must not be swallowed: a view that silently shows defaults hides that
@@ -278,6 +300,24 @@ def build_project_config_items(
         return [*error_records, *items], 1
 
     return items, 0
+
+
+def _workspace_parameters(run_dir: str) -> tuple[dict[str, object] | None, str | None]:
+    """Read current workspace values, including qualified per-step parameter keys."""
+    if not os.path.isfile(os.path.join(run_dir, "home", "params.toml")):
+        return None, None
+    from chipcompiler.data import load_workspace
+    from chipcompiler.engine.workspace.configuration import build_workspace_configuration_projection
+    from chipcompiler.utility import JsonReadError
+
+    try:
+        workspace = load_workspace(run_dir, read_only=True)
+        if workspace is None:
+            return None, "unreadable workspace parameters"
+        projection = build_workspace_configuration_projection(workspace, strict=True)
+    except (OSError, ValueError, JsonReadError) as exc:
+        return None, f"unreadable workspace parameters: {exc}"
+    return projection["workspaceSpec"]["parameters"], None
 
 
 def _flow_step_names(cfg: "ProjectConfig", flow_config: dict | None) -> set[str]:

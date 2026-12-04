@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+from functools import partial
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -78,6 +79,9 @@ _GEOMETRY_SNAPSHOT_STEPS = frozenset(
         StepEnum.FILLER.value,
         StepEnum.RCX.value,
         StepEnum.STA.value,
+        StepEnum.ANTENNA_CHECK.value,
+        StepEnum.POWER_ANALYSIS.value,
+        StepEnum.EMIR.value,
     }
 )
 
@@ -326,6 +330,10 @@ def get_eda_instance(
         )
         prepare_timing_context(workspace, step, ecc_module)
 
+        from chipcompiler.replay.capture import capture_native
+
+        capture_native(ecc_module)
+
     return ecc_module
 
 
@@ -438,6 +446,9 @@ def save_data(
         return False
     ecc_module.def_save(def_path=step.output.def_ or "")
     ecc_module.verilog_save(output_verilog=step.output.verilog or "")
+    from chipcompiler.replay.capture import capture_native
+
+    capture_native(ecc_module, final=True)
     if step.name in _GEOMETRY_SNAPSHOT_STEPS and step.output.geometry is not None:
         geometry_dir = step.output.geometry
         geometry_manifest = step.output.geometry_manifest
@@ -599,6 +610,9 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             lib_paths=[*workspace.pdk.libs],
             sdc_path=step_tcl_path(workspace, step) or "",
         )
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         if not ecc_module.run_cts(
             config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
             output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
@@ -673,6 +687,9 @@ def run_routing(
         # Timing-driven routing is self-contained in iRT: RTInterface builds its
         # own timing engine from the shared db config (lib paths, SDC), so no
         # Python-side STA lifecycle is needed before run_routing.
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.run_routing(config=workspace.config.get(f"{StepEnum.ROUTING.value}", ""))
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
@@ -699,6 +716,9 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_drc(output_dir=(step.data.steps or {}).get(StepEnum.DRC.value, ""))
         ecc_module.run_drc()
         ecc_module.destroy_drc()
@@ -746,6 +766,9 @@ def run_lvs(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         wipe_stale_lvs_outputs(step)
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_lvs(output_dir=(step.data.steps or {}).get(StepEnum.LVS.value, ""))
         ecc_module.run_lvs()
         ecc_module.destroy_lvs()
@@ -791,6 +814,9 @@ def run_filler(
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
         ecc_module.destroy_mj()
 
@@ -855,6 +881,9 @@ def run_pre_floorplan(
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
 
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_fp(config=simple_floorplan_config)
         ecc_module.run_simple_fp()
         ecc_module.destroy_fp()
@@ -891,6 +920,9 @@ def run_post_floorplan(
         )
         json_write(floorplan_config, floorplan)
 
+        from chipcompiler.replay.capture import anchor_native_capture
+
+        anchor_native_capture()
         ecc_module.init_fp(config=floorplan_config)
         ecc_module.run_fp()
         sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
@@ -940,6 +972,9 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
                     step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
                 )
                 return False
+            from chipcompiler.replay.capture import anchor_native_capture
+
+            anchor_native_capture()
             if not ecc_module.run_rcx():
                 workspace.logger.error("RCX extraction failed")
                 sub_flow.update_step(
@@ -1062,13 +1097,20 @@ def run_power_analysis(
         )
         return False
 
-    discard_power_artifacts(power_data_dir, power_feature_dir, power_report_path)
+    # Replay owns its spatial power evidence even when layout snapshots are disabled.
+    geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
+    discard_power_artifacts(power_data_dir, power_feature_dir, power_report_path, geometry_dir)
 
     if not ecc_module.init_pw(
         output_dir=power_data_dir,
         lib_paths=liberty_files,
         sdc_path=step_tcl_path(workspace, step) or "",
         spef_path=spef_file,
+        replay_geometry_dir=(
+            str(geometry_dir / "power")
+            if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+            else ""
+        ),
     ):
         workspace.logger.error("Failed to initialize power analysis")
         sub_flow.update_step(
@@ -1078,13 +1120,19 @@ def run_power_analysis(
         return False
 
     try:
+        from chipcompiler.replay.events import analysis_event
+
+        analysis_event("power_analysis_started", "run power analysis")
         if not ecc_module.run_pw():
+            analysis_event("power_analysis_failed", "run power analysis")
             workspace.logger.error("Power analysis failed")
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.run_power_analysis.value,
                 state=StateEnum.Imcomplete,
             )
             return False
+
+        analysis_event("power_analysis_completed", "run power analysis")
     finally:
         ecc_module.destroy_pw()
 
@@ -1146,10 +1194,22 @@ def run_harden(
     if sta_config is None:
         workspace.logger.error("Harden STA configuration is not configured")
         return False
+    from chipcompiler.replay.capture import capture_native
+    from chipcompiler.tools.ecc.harden_layout import save_harden_layout
+
     export_harden_views(workspace, step, ecc_module, items, sta_config)
     if not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
+    save_harden_layout(workspace, step, ecc_module)
+    manifest = step.output.geometry_manifest
+    force_full = not (manifest and manifest.is_file())
+    if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
+        # Harden exports views without changing the physical database.
+        capture_native(ecc_module, force_full=True)
+    capture_native(
+        ecc_module, final=True, subflow=EccSubFlowEnum.run_harden.value, force_full=force_full
+    )
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True
 
@@ -1158,15 +1218,16 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     """
     run sta
     """
-    result = False
+    module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if module is None:
+        return False
+    from .sta_parallel import run_timing_corner
 
+    return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
+
+
+def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is None:
-        return result
-
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
     signoff_items = collect_sta_signoff_items(workspace, step)
@@ -1255,7 +1316,13 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         )
         assert sdc_path is not None  # The source constraint was validated above.
 
-        ecc_module.run_timing(
+        replay_context = {
+            "corner": corner,
+            "rc_corner": rcx_corner_name,
+            "temperature_c": temperature,
+        }
+        execute_corner(
+            replay_context,
             config=sta_config,
             work_dir=(step.data.steps or {}).get(StepEnum.STA.value, ""),
             report_dir=report_dir,

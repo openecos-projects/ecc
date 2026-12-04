@@ -102,6 +102,7 @@ uv run ecc --help
 - Global: `ecc --version` (single version line), `ecc --help`.
 - Project location: project-scoped commands accept `--project <dir>` (when the option is not given, the current directory is used). `--workspace <path>` accepts either a tool-managed, non-empty simple folder name or a complete absolute filesystem path. A name keeps the project-local `<project>/<workspace-id>` layout; an absolute path creates or selects an external workspace and uses its basename as the new ID unless the path is already registered. A fresh project creates `default` on bare `ecc run`; a project with one active workspace auto-selects it, while one with multiple active workspaces requires `--workspace`. A named workspace is created and registered in `project.json` before its files are created. Legacy `runs/` projects are not migrated; create a new project and workspace. Each project has one `ecc.toml`; workspace inputs are copied to its own `origin/` directory at creation time.
 - Structured output: `init`, `check`, `run`, `status`, `log`, `config`, `doctor`, `rtl`, `param`, `macro`, `pdk`, `project`, `workspace`, `process`, `flow`, `signoff`, `report`, `compare`, `chipview`, and `gdsview` accept `--plain` where documented, with human-readable TEXT by default. The experiment groups do not share one output switch: `sweep create/list/run/verify`, `explore rank/promote`, and `reproducible export` emit JSON directly; `sweep compare`, `reproducible report`, and `diagnose run` default to text and accept `--json`; `sweep show` and `reproducible inspect/verify` emit JSON (their `--json` option is accepted but does not change the payload); `explore export` prints the selected JSON/CSV/Markdown content, or a one-line JSON status when `--output` is supplied. None of these groups supports `--plain`.
+- Values in `--plain` records: a boolean is written `true` / `false`; a list or mapping is written as JSON (for example `invalidated_steps='["place", "route"]'` once the shell-style quoting is undone), so a script parses it with a JSON parser and never evaluates it. A value that contains whitespace, `=`, `"` or `\` is wrapped in double quotes with `\"`, `\\`, `\n`, `\r` and `\t` escapes.
 - Exit codes: 0 on success; 1 on business failure (error records look like `[error] error=<machine-readable-code>`). Complete registry:
 
 | Exit code | Meaning | Emitted by |
@@ -135,6 +136,7 @@ Commands:
   config        Show resolved project or step configuration
   doctor        Check host environment: PDK, tools, and components
   check-update  Check whether a newer nightly build is available
+  fe            Run the ECC-FE RTL frontend: every argument goes to ecc-fe unchanged
   rtl           Import project RTL sources
   param         Manage EDA parameters
   flow          Inspect available ECC flows and the project's step selection
@@ -189,6 +191,7 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc doc TOPIC` | read the bundled guides in the terminal (`config` / `ug` / `tutorial`) | §1.5 |
 | `ecc gdsview` | open a workspace step's GDS in KLayout | §13 |
 | `ecc chipview` | open a workspace step's geometry snapshot in Chip Viewer | §14 |
+| `ecc fe ...` | run the ECC-FE RTL frontend; the arguments go to `ecc-fe` unchanged | §14.5 |
 | `ecc init NAME` | create a project skeleton | §3 |
 | `ecc check` | validate project config, RTL sources, and PDK contents | §4 |
 | `ecc run` | execute a flow (fresh/resume/range/single-step; project and workspace modes) | §5 |
@@ -862,6 +865,45 @@ directive is rewritten; a directory that does not exist is rejected with
 Unsupported recursive/library filelist options (`-f`, `-v`, and `-y`) must be
 expanded before import.
 
+A design that passed the ECC-FE frontend flow is imported from its handoff
+manifest, the `handoff.json` that `ecc-fe handoff` writes (or the directory
+that holds it):
+
+```bash
+ecc rtl import \
+  --from-fe /designs/core/handoff/default \
+  --project /projects/core
+```
+
+The manifest is the only thing read of the ECC-FE project. The sources and
+headers it lists are copied below `<project>/rtl/` with their layout, and
+`rtl/design.f` is written with the include directories, defines (`+define+`)
+and parameter overrides (`-G NAME=value`) of the design. `design.top` and,
+when the manifest knows it, `design.clock_port` are set from the manifest;
+the target frequency is not imported. The import is refused when:
+
+| Error | Meaning |
+| --- | --- |
+| `fe_handoff_not_found`, `fe_handoff_invalid` | There is no manifest at the path, or it is not one `ecc-fe` wrote. |
+| `fe_handoff_unsupported_version` | The manifest has a schema version this ECC does not read. |
+| `fe_handoff_incomplete` | The frontend flow had not completed (`ecc-fe handoff --allow-incomplete`). |
+| `fe_handoff_file_missing`, `fe_handoff_file_changed` | A listed file is gone, or no longer the content the frontend checked; run `ecc-fe handoff` again. |
+| `fe_handoff_unsupported` | The design uses library directories (`-y`). |
+
+Timing constraints the manifest names (`ecc-fe handoff --sdc`, or the
+frontend project's `design.sdc`) are imported when they are an ECC timing
+input, the five TOML strings of `timing_constraints_template.tcl`: the file
+is copied to `<project>/constraints/` and becomes `design.sdc`. ECC does not
+read a full SDC/Tcl script, so one is not translated: the design is imported
+without it, the project's `design.sdc` stays as it was, and the import warns
+with `fe_handoff_sdc_not_imported`. Put its commands into the five fields of
+the project's timing input.
+
+A project whose `design.sdc` timing input declares the primary clock takes
+the clock port from there. When that port is not the clock of the imported
+design, the import warns with `clock_port_mismatch`; edit `primary_clocks`
+in the timing input.
+
 The command writes `design.rtl` in `ecc.toml` and updates
 `project.json.base_design.rtl_list` plus the origin input metadata. Verify the
 project before creating a Workspace:
@@ -1331,7 +1373,7 @@ Common options: `--project DIR`, `--plain`. `list`, `show`, `set`, `unset`, and 
 
 ```console
 $ ecc param set design.frequency_mhz 150 --workspace default --plain
-param=design.frequency_mhz value=150.0 status=set source=workspace workspace=default from_step=Synthesis invalidated_steps=['Synthesis']
+param=design.frequency_mhz value=150.0 status=set source=workspace workspace=default from_step=Synthesis invalidated_steps="[\"Synthesis\"]"
 
 $ ecc param list --workspace default      # workspace scope: only local overrides
     design.frequency_mhz           150.0  (workspace)
@@ -1345,7 +1387,7 @@ $ ecc param diff --workspace default --plain
 param=design.frequency_mhz value=150.0 baseline=100.0 source=workspace workspace=default
 
 $ ecc param unset design.frequency_mhz --workspace default --plain
-param=design.frequency_mhz value=100.0 status=unset source=workspace workspace=default from_step=Synthesis invalidated_steps=['Synthesis']
+param=design.frequency_mhz value=100.0 status=unset source=workspace workspace=default from_step=Synthesis invalidated_steps="[\"Synthesis\"]"
 ```
 
 ```console
@@ -1895,7 +1937,7 @@ The scalar score uses the selected `qor_profile` weights (balanced by default) a
 $ ecc report qor --project gcd --plain
 report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
   overall_score=98.96 qor_status=GREEN gate_status=PASS \
-  dimensions="[{'dimension': 'timing', 'score': 100.0, 'state': 'OPPORTUNITY', 'features': ...}, ...]" \
+  dimensions="[{\"dimension\": \"timing\", \"score\": 100.0, \"state\": \"OPPORTUNITY\", \"features\": ...}, ...]" \
   view="cat .../gcd_qor_report.txt" status=written
 ```
 
@@ -2162,6 +2204,40 @@ snapshot, so select a step that does when opening Chip Viewer:
 
 ```bash
 ecc chipview --workspace default --step filler
+```
+
+## 14.5 fe — the RTL frontend
+
+ECC-FE checks a design before it enters the RTL-to-GDS flow (review,
+elaboration, lint and, for a CPU, simulation). It is a separate program,
+`ecc-fe`, installed and released on its own. `ecc fe` runs it:
+
+```bash
+ecc fe init my_core --kind rtl --top core --filelist rtl/core.f
+ecc fe run --project my_core
+ecc fe status --project my_core
+ecc fe --help
+```
+
+Everything after `fe` goes to `ecc-fe` unchanged, `--help` included, and its
+output, streams and exit status come back unchanged. ECC does not know the
+commands of ECC-FE; `ecc fe --help` and the ECC-FE documentation describe
+them. ECC-FE names itself `ecc fe` in what it prints, so a command it
+suggests can be typed back as shown.
+
+ECC finds `ecc-fe` the way it finds its other external tools: when
+`CHIPCOMPILER_ECC_FE_ROOT` names an ECC-FE installation (a release archive
+or a source checkout), `bin/ecc-fe` under it is used; otherwise `ecc-fe` is
+looked up on `PATH`. When neither gives an executable, `ecc fe` exits with
+status 127.
+
+The two tools meet in one place: `ecc-fe handoff` writes a manifest of a
+design that passed the frontend, and `ecc rtl import --from-fe` imports it
+(§8.5):
+
+```bash
+ecc fe handoff --project my_core
+ecc rtl import --from-fe my_core/handoff/default --project /projects/chip
 ```
 
 ## 15. Typical end-to-end workflow

@@ -129,13 +129,16 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
 
 
 def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> bool:
+    from chipcompiler.replay.log import open_step_log
+
     sub_flow = KeplerFormalSubFlow(workspace=workspace, workspace_step=step)
     log_path = step.log.file or ""
 
     kepler_cmd, kepler_env = get_kepler_formal_runtime()
     if not kepler_cmd:
         sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        Path(log_path).write_text("Error: kepler-formal is not available.\n", encoding="utf-8")
+        with open_step_log(log_path, encoding="utf-8") as log_file:
+            log_file.write("Error: kepler-formal is not available.\n")
         _write_result(workspace, step, proven=False)
         _write_status_report(step, proven=False, reason="kepler-formal is not available")
         return False
@@ -146,7 +149,8 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
     ):
         if not path or not os.path.exists(path):
             sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-            Path(log_path).write_text(f"Error: missing {label}: {path}\n", encoding="utf-8")
+            with open_step_log(log_path, encoding="utf-8") as log_file:
+                log_file.write(f"Error: missing {label}: {path}\n")
             _write_result(workspace, step, proven=False)
             _write_status_report(step, proven=False, reason=f"missing {label}: {path}")
             return False
@@ -155,7 +159,8 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
         # A proof of RTL whose files cannot be identified could never be
         # checked for freshness (lec_result.input_digest): fail up front.
         sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        Path(log_path).write_text(f"Error: {reason}\n", encoding="utf-8")
+        with open_step_log(log_path, encoding="utf-8") as log_file:
+            log_file.write(f"Error: {reason}\n")
         _write_result(workspace, step, proven=False)
         _write_status_report(step, proven=False, reason=reason)
         return False
@@ -164,7 +169,8 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
         _prepare_compare_netlists(workspace, step)
     except (OSError, MissingPathError) as exc:
         sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        Path(log_path).write_text(f"Error: preparing compare netlists: {exc}\n", encoding="utf-8")
+        with open_step_log(log_path, encoding="utf-8") as log_file:
+            log_file.write(f"Error: preparing compare netlists: {exc}\n")
         _write_result(workspace, step, proven=False)
         _write_status_report(step, proven=False, reason=f"preparing netlists failed: {exc}")
         return False
@@ -174,7 +180,13 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
             "--config",
             str(require_path(step.data.config, "kepler-formal config")),
         ]
-        with open(log_path, "w", encoding="utf-8") as log_file:
+        from chipcompiler.replay.capture import ENV_KEYS, anchor_native_capture
+
+        kepler_env = {k: v for k, v in kepler_env.items() if not k.startswith("ECC_REPLAY_")}
+        anchor_native_capture()
+        if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
+            kepler_env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
+        with open_step_log(log_path, encoding="utf-8") as log_file:
             result = subprocess.run(
                 cmd,
                 cwd=str(require_path(step.directory, "step directory")),

@@ -14,3 +14,10 @@ WorkspaceOption = Annotated[
         "--workspace", help="Managed workspace name or absolute path (default: current workspace)"
     ),
 ]
+StepSubprocessOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--step-subprocess/--no-step-subprocess",
+        help="Allow independent checks to run in parallel; saved in this workspace",
+    ),
+]

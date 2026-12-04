@@ -134,3 +134,31 @@ def test_harden_manifest_failure_is_not_success(model_export, monkeypatch):
     monkeypatch.setattr(harden, "json_write", lambda *_: False)
     with pytest.raises(RuntimeError, match="Failed to publish Harden timing-model manifest"):
         runner.run_harden(workspace, step)
+
+
+def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
+    model_export, tmp_path, monkeypatch
+):
+    from chipcompiler.replay.capture import capture_native, publish
+
+    workspace, step, _items, native = model_export
+    attempt = tmp_path / "attempts/harden"
+    capture = attempt / "capture"
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
+    scene = {"inst:a": {"kind": "instance", "bbox": [10, 0, 20, 10]}}
+    native.ecc = Mock()
+    native.ecc.replay_geometry.return_value = json.dumps(scene)
+    native.geometry_snapshot_save.return_value = False
+    capture_native(native)
+    assert json.loads((capture / "native-input.json").read_text())["objects"] == {}
+
+    assert runner.run_harden(workspace, step)
+
+    assert json.loads((capture / "native-input.json").read_text())["objects"] == scene
+    assert json.loads((capture / "native-final.json").read_text())["objects"] == scene
+    publish(tmp_path, "harden", "harden", "ecc", 100)
+    manifest = json.loads((attempt / "manifest.json").read_text())
+    final = json.loads((attempt / manifest["frames"][-1]["path"]).read_text())
+    assert final["touched"] == []

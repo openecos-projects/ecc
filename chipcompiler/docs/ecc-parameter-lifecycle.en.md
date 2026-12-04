@@ -97,6 +97,13 @@ JSON path; DreamPlace parameters report the step's own value and config. It is e
 nothing reads it back. The creation-time layer of each explicit parameter is
 persisted in `home/params.toml` under `[params._param_sources]`.
 
+`ecc config --workspace <id>` shows the current workspace parameter values
+alongside the project inputs. Step-scoped values use `<step>:<param>` keys,
+matching `ecc param show`. Creation-time `--set` records are labelled
+`cli (create-time)` when they differ from the current workspace value; they
+do not override it. This inspection is read-only and does not write parameter
+patches into `project.json`.
+
 ## CLI vs GUI
 
 | Concern | CLI (`ecc`) | GUI (ECOS Studio) |

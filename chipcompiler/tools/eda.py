@@ -1,9 +1,14 @@
 #!/usr/bin/env python
+import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import StepMetrics, ToolName, Workspace, WorkspaceStep, log_workspace_step
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
+
+logger = logging.getLogger(__name__)
 
 # Compatibility name for callers of the former loader entry point.
 load_eda_module = load_tool
@@ -123,7 +128,68 @@ def _build_deferred_step(
     )
 
 
-def run_step(workspace: Workspace, step: WorkspaceStep, ecc_module=None) -> bool:
+def run_step(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module=None,
+    *,
+    replay_attempt: str | None = None,
+    replay_managed: bool = False,
+) -> bool:
+    return run_step_with_capture(
+        workspace,
+        step,
+        ecc_module,
+        _run_step,
+        replay_attempt=replay_attempt,
+        replay_managed=replay_managed,
+    )
+
+
+def run_step_with_capture(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module,
+    run_tool: Callable[[Workspace, WorkspaceStep, object], bool],
+    *,
+    replay_attempt: str | None = None,
+    replay_managed: bool = False,
+) -> bool:
+    from chipcompiler.replay.capture import capture_step
+    from chipcompiler.replay.diagnostics import CHECKS
+
+    from . import geometry_display
+
+    try:
+        display_started_ns = geometry_display.begin(step)
+    except Exception:
+        logger.warning("Cannot prepare display data for %s", step.name, exc_info=True)
+        display_started_ns = None
+    with capture_step(
+        workspace, step, attempt_id=replay_attempt, managed_by_parent=replay_managed
+    ) as outcome:
+        outcome["ok"] = run_tool(workspace, step, ecc_module)
+        if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
+            from .lec_layout import save_checked_layout
+
+            save_checked_layout(workspace, step, ecc_module)
+        if display_started_ns is not None and (
+            outcome["ok"] or (inserted_step_kind(step.name) or step.name) in CHECKS
+        ):
+            try:
+                published = geometry_display.publish(
+                    step, display_started_ns, require_fresh_manifest=not outcome["ok"]
+                )
+                if published and step.name == StepEnum.EMIR:
+                    from .ecc.emir_artifacts import refresh_ir_snapshot
+
+                    refresh_ir_snapshot(step)
+            except Exception:
+                logger.warning("Cannot publish display data for %s", step.name, exc_info=True)
+        return outcome["ok"]
+
+
+def _run_step(workspace: Workspace, step: WorkspaceStep, ecc_module=None) -> bool:
     """
     Run the given step using the provided EDA engine.
     """

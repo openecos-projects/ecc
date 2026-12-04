@@ -102,6 +102,7 @@ def test_version_command_returns_json_payload(monkeypatch, capsys):
         "dreamplace",
         "ecc_tools",
         "cli_contract",
+        "workspace_execution_config",
         "build_commit",
         "build_date",
         "tools",
@@ -160,6 +161,7 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
         "dreamplace": "unknown",
         "ecc_tools": "unknown",
         "cli_contract": 1,
+        "workspace_execution_config": 1,
         "build_commit": None,
         "build_date": None,
         "tools": {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
@@ -375,7 +377,7 @@ def test_param_callback_passes_typed_input(monkeypatch, tmp_path, capsys, plain_
 def test_execute_command_uses_renderer_registry(monkeypatch, tmp_path, capsys):
     from dataclasses import dataclass
 
-    import click
+    import typer
 
     from chipcompiler.cli.core.types import OutputMode
 
@@ -407,15 +409,14 @@ def test_execute_command_uses_renderer_registry(monkeypatch, tmp_path, capsys):
     assert rc == 0
     capsys.readouterr()
 
-    try:
+    with pytest.raises(typer.Exit) as exited:
         execute_command(
             "status",
             DummyInput(output=OutputOptions(), project=ProjectOptions()),
             fake_handler,
             render_key="custom",
         )
-    except click.exceptions.Exit as exc:
-        assert exc.exit_code == 0
+    assert exited.value.exit_code == 0
 
     assert capsys.readouterr().out.strip() == "registry:text:ok"
 

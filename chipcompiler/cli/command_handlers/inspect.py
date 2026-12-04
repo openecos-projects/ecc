@@ -397,7 +397,7 @@ def config(command_input: ConfigInput, ctx: CommandContext) -> CommandResult:
                     "kind": "param",
                     "config": item["key"],
                     "key": item["key"],
-                    "scope": "project",
+                    "scope": item["scope"],
                     "value": item["value"],
                     "default": item.get("default"),
                     "source": item["source"],

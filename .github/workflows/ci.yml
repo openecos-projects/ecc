@@ -34,7 +34,6 @@ on:
       - '.github/revision.toml'
       - '.github/e2e.toml'
       - '.github/scripts/**'
-      - 'deploy/arc-cache/**'
       - 'nix/**'
   # Merge queue entries build on the temporary gh-readonly-queue/<base>/pr-N-*
   # ref; required checks only run there via this trigger. paths filters are
@@ -60,6 +59,9 @@ permissions:
 jobs:
   check-version:
     name: Check Version Consistency
+    # Every job is gated so partial reruns also acquire a PR slot. The server
+    # controller releases gates of admitted runs until the entire CI completes.
+    environment: &ci-environment ${{ github.event_name == 'pull_request' && 'ci-pr-queue' || 'ci-unrestricted' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -72,6 +74,7 @@ jobs:
 
   list-versions:
     name: List dependency versions
+    environment: *ci-environment
     runs-on: ubuntu-latest
     outputs:
       oss_cad_suite_version: ${{ steps.resolve.outputs.oss_cad_suite_version }}
@@ -100,7 +103,6 @@ jobs:
       e2e_designs_git_commit: ${{ steps.resolve.outputs.e2e_designs_git_commit }}
       e2e_designs_sha256: ${{ steps.resolve.outputs.e2e_designs_sha256 }}
       e2e_excluded_designs: ${{ steps.policy.outputs.excluded }}
-      e2e_smoke_designs: ${{ steps.policy.outputs.smoke }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -128,19 +130,11 @@ jobs:
           with open(".github/e2e.toml", "rb") as f:
               policy = tomllib.load(f)
           print("excluded=" + json.dumps(policy["excluded"]))
-          print("smoke=" + json.dumps(policy["smoke"]))
           EOF
-
-      - name: Upload CI actions
-        uses: actions/upload-artifact@v7
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-          if-no-files-found: error
-          retention-days: 1
 
   prepare-test-tools:
     name: Prepare test tools
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     steps:
@@ -175,6 +169,7 @@ jobs:
 
   test:
     name: Test
+    environment: *ci-environment
     needs: [check-version, list-versions, prepare-test-tools, pdk, sizer]
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -259,7 +254,10 @@ jobs:
 
       - name: Prune test fixture symlinks before log upload
         if: failure()
-        run: find pytest-tmp -type l -delete
+        run: |
+          if [ -d pytest-tmp ]; then
+            find pytest-tmp -type l -delete
+          fi
 
       - name: Upload integration flow logs on failure
         if: failure()
@@ -284,6 +282,7 @@ jobs:
 
   build-pyinstaller:
     name: Build PyInstaller Bundle
+    environment: *ci-environment
     needs: check-version
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -305,9 +304,13 @@ jobs:
           from chipcompiler.tools.ecc.module import ECCToolsModule
           from dreamplace.Params import Params  # noqa: F401
           from dreamplace.Placer import PlacementEngine  # noqa: F401
+          from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 
           assert ECCToolsModule().get_ecc() is not None
-          print("ecc-tools wrapper and ecc-dreamplace imports passed")
+          routing = XplaceGPUGR(Params(), None)
+          routing._import_xplace_modules(resolved_backend="cpu_pr_maze")
+          routing._resolve_flute_lut_paths()
+          print("ecc-tools, DreamPlace and Xplace native runtime imports passed")
           PY
 
       - name: Build PyInstaller bundle
@@ -327,6 +330,7 @@ jobs:
 
   pdk:
     name: Fetch PDK
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     env:
@@ -409,6 +413,7 @@ jobs:
 
   sizer:
     name: Fetch Sizer
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     env:
@@ -421,6 +426,7 @@ jobs:
       SIZER_SHA256: ${{ needs.list-versions.outputs.sizer_sha256 }}
     outputs:
       run-id: ${{ steps.download.outputs.run-id }}
+      sha256: ${{ steps.download.outputs.sha256 }}
     steps:
       - name: Download ecc-sizer CI artifact
         id: download
@@ -464,6 +470,8 @@ jobs:
             exit 1
           fi
           tar -czf ecc-sizer.tar.gz -C "$sizer_root" .
+          archive_sha256="$(sha256sum ecc-sizer.tar.gz)"
+          echo "sha256=${archive_sha256%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Sizer
         uses: actions/upload-artifact@v7
@@ -471,74 +479,125 @@ jobs:
           name: ecc-sizer
           path: ecc-sizer.tar.gz
 
-  stage-e2e-tools:
-    name: Stage E2E tool (${{ matrix.dependency }})
+  e2e-designs:
+    name: List e2e designs
+    environment: *ci-environment
     needs: list-versions
     if: github.event_name != 'push'
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    outputs:
+      designs: ${{ steps.list.outputs.designs }}
+    steps:
+      - name: Checkout designs
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.list-versions.outputs.e2e_designs_repo }}
+          ref: ${{ needs.list-versions.outputs.e2e_designs_git_commit }}
+          path: designs
+
+      - name: List designs
+        id: list
+        env:
+          EXCLUDED_DESIGNS: ${{ needs.list-versions.outputs.e2e_excluded_designs }}
+        run: |
+          set -euo pipefail
+          # Selection policy lives in .github/e2e.toml.
+          designs="$(
+            find designs -mindepth 2 -maxdepth 2 -name ecc.toml -printf '%h\n' \
+              | xargs -n1 basename \
+              | { grep -vxFf <(jq -r '.[]' <<< "$EXCLUDED_DESIGNS") || true; } \
+              | sort | jq -R . | jq -cs .
+          )"
+          jq -e 'length > 0' <<< "${designs}" >/dev/null
+          echo "designs=$designs" >> "$GITHUB_OUTPUT"
+
+  e2e-packaged-flow:
+    name: E2E (${{ matrix.design }})
+    environment: *ci-environment
+    needs: [list-versions, build-pyinstaller, pdk, sizer, e2e-designs]
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
-        dependency: [oss-cad-suite, kepler-formal]
-    outputs:
-      root: ${{ steps.stage.outputs.root }}
+        design: ${{ fromJSON(needs.e2e-designs.outputs.designs) }}
+    # Bare GitHub-hosted runner (not the manylinux container): also proves the
+    # manylinux-built bundle runs on a current distro.
+    runs-on: ubuntu-latest
+    env:
+      E2E_DESIGNS_DIR: ${{ github.workspace }}/designs
+    timeout-minutes: 360
     steps:
-      - name: Download CI actions
-        id: ci-actions-try1
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-        continue-on-error: true
-      - name: Download CI actions (retry 1/2)
-        id: ci-actions-try2
-        if: steps.ci-actions-try1.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-        continue-on-error: true
-      - name: Download CI actions (retry 2/2)
-        if: steps.ci-actions-try1.outcome == 'failure' && steps.ci-actions-try2.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Verify local actions
+      - name: Checkout designs
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.list-versions.outputs.e2e_designs_repo }}
+          ref: ${{ needs.list-versions.outputs.e2e_designs_git_commit }}
+          path: designs
+
+      - name: Download PyInstaller artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ecc-cli-linux-x86_64
+          path: ${{ runner.temp }}/e2e-input
+
+      - name: Extract PyInstaller bundle
         run: |
-          test -f .github/actions/stage-cached-tool/action.yml
-          test -f .github/actions/stage-tool/action.yml
-          test -f .github/actions/install-ci-tool/action.yml
+          mkdir -p dist/ecc-bundle
+          tar -xf "$RUNNER_TEMP/e2e-input/ecc.tar" -C dist/ecc-bundle
+          test -x dist/ecc-bundle/ecc
 
-      - name: Restore cached dependency
-        id: cache
-        uses: ./.github/actions/stage-cached-tool
+      - name: Download PDK artifact
+        uses: actions/download-artifact@v8
         with:
-          dependency: ${{ matrix.dependency }}
-          stage-root: /mnt/arc-stage/runs/${{ github.run_id }}
-          oss-cad-suite-sha256: ${{ needs.list-versions.outputs.oss_cad_suite_sha256 }}
-          sizer-sha256: ${{ needs.list-versions.outputs.sizer_sha256 }}
-          kepler-formal-sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
+          name: icsprout55-pdk
+          path: ${{ runner.temp }}/e2e-input
+
+      - name: Setup PDK
+        run: |
+          printf '%s  %s\n' '${{ needs.pdk.outputs.sha256 }}' \
+            "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" | sha256sum -c -
+          pdk_root="$RUNNER_TEMP/pdk/icsprout55-pdk"
+          mkdir -p "$pdk_root"
+          tar -xjf "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" -C "$pdk_root"
+          rm "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2"
+          test -s "$pdk_root/techfile/icsprout55.layermap"
+          echo "ECC_PDK_ROOT=$pdk_root" >> "$GITHUB_ENV"
 
       - name: Setup OSS CAD Suite
-        if: matrix.dependency == 'oss-cad-suite' && steps.cache.outputs.hit == 'false'
-        uses: YosysHQ/setup-oss-cad-suite@v4
+        uses: ./.github/actions/setup-oss-cad-suite-cached
         with:
           version: ${{ needs.list-versions.outputs.oss_cad_suite_version }}
+          sha256: ${{ needs.list-versions.outputs.oss_cad_suite_sha256 }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify OSS CAD Suite archive
-        if: matrix.dependency == 'oss-cad-suite' && steps.cache.outputs.hit == 'false'
+      - name: Download Sizer artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ecc-sizer
+          path: ${{ runner.temp }}/e2e-input
+
+      - name: Setup Sizer
+        shell: bash
         run: |
-          printf '%s  %s\n' \
-            '${{ needs.list-versions.outputs.oss_cad_suite_sha256 }}' \
-            "$RUNNER_TEMP/oss-cad-suite.tgz" | sha256sum -c -
+          printf '%s  %s\n' '${{ needs.sizer.outputs.sha256 }}' \
+            "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ecc-sizer"
+          tar -xzf "$RUNNER_TEMP/e2e-input/ecc-sizer.tar.gz" -C "$RUNNER_TEMP/ecc-sizer"
+          echo "$RUNNER_TEMP/ecc-sizer/bin" >> "$GITHUB_PATH"
+          echo "CHIPCOMPILER_ECC_SIZER_ROOT=$RUNNER_TEMP/ecc-sizer" >> "$GITHUB_ENV"
+
+      - name: Verify Sizer
+        shell: bash
+        run: |
+          sizer_path="$(command -v Sizer)"
+          test "$(readlink -f "$sizer_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_SIZER_ROOT/bin/Sizer")"
+          test -f "${CHIPCOMPILER_ECC_SIZER_ROOT}/src/sizer_os.tcl"
+          test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
 
       - name: Setup kepler-formal
-        if: matrix.dependency == 'kepler-formal' && steps.cache.outputs.hit == 'false'
-        id: install
         uses: ./.github/actions/install-ci-tool
         with:
           repo: ${{ needs.list-versions.outputs.kepler_formal_repo }}
@@ -550,421 +609,6 @@ jobs:
           root-marker: ${{ needs.list-versions.outputs.kepler_formal_root_marker }}
           root-env: CHIPCOMPILER_KEPLER_FORMAL_ROOT
           github-token: ${{ github.token }}
-
-      - name: Stage OSS CAD Suite on shared storage
-        if: matrix.dependency == 'oss-cad-suite' && steps.cache.outputs.hit == 'false'
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: /mnt/arc-stage/runs/${{ github.run_id }}/oss-cad-suite
-          source-path: ${{ runner.temp }}/oss-cad-suite
-          archive-path: ${{ runner.temp }}/oss-cad-suite.tgz
-          root-marker: bin/yosys
-          metadata: |
-            version=${{ needs.list-versions.outputs.oss_cad_suite_version }}
-
-      - name: Stage kepler-formal on shared storage
-        if: matrix.dependency == 'kepler-formal' && steps.cache.outputs.hit == 'false'
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: /mnt/arc-stage/runs/${{ github.run_id }}/kepler-formal
-          source-path: ${{ env.CHIPCOMPILER_KEPLER_FORMAL_ROOT }}
-          archive-path: ${{ steps.install.outputs.archive-path }}
-          root-marker: bin/kepler-formal
-          actual-head-sha: ${{ steps.install.outputs.head-sha }}
-          expected-head-sha: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
-          metadata: |
-            head_sha=${{ steps.install.outputs.head-sha }}
-            run_id=${{ steps.install.outputs.run-id }}
-
-      - name: Record shared stage root
-        id: stage
-        run: echo "root=/mnt/arc-stage/runs/${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
-
-  stage-e2e-artifacts:
-    name: Stage E2E artifact (${{ matrix.dependency }})
-    needs: [list-versions, pdk, sizer]
-    if: github.event_name != 'push'
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        dependency: [pdk, sizer]
-    steps:
-      - name: Download CI actions
-        id: ci-actions-try1
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-        continue-on-error: true
-      - name: Download CI actions (retry 1/2)
-        id: ci-actions-try2
-        if: steps.ci-actions-try1.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-        continue-on-error: true
-      - name: Download CI actions (retry 2/2)
-        if: steps.ci-actions-try1.outcome == 'failure' && steps.ci-actions-try2.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-
-      - name: Verify local actions
-        run: |
-          test -f .github/actions/stage-cached-tool/action.yml
-          test -f .github/actions/stage-tool/action.yml
-          test -f .github/actions/install-ci-tool/action.yml
-
-      - name: Restore cached dependency
-        id: cache
-        uses: ./.github/actions/stage-cached-tool
-        with:
-          dependency: ${{ matrix.dependency }}
-          stage-root: /mnt/arc-stage/runs/${{ github.run_id }}
-          oss-cad-suite-sha256: ${{ needs.list-versions.outputs.oss_cad_suite_sha256 }}
-          sizer-sha256: ${{ needs.list-versions.outputs.sizer_sha256 }}
-          kepler-formal-sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          pdk-sha256: ${{ needs.pdk.outputs.sha256 }}
-
-      - name: Download PDK artifact
-        if: matrix.dependency == 'pdk' && steps.cache.outputs.hit == 'false'
-        uses: actions/download-artifact@v8
-        with:
-          name: icsprout55-pdk
-          path: ${{ runner.temp }}/e2e-stage-input
-
-      - name: Download Sizer artifact
-        if: matrix.dependency == 'sizer' && steps.cache.outputs.hit == 'false'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-sizer
-          path: ${{ runner.temp }}/e2e-stage-input
-
-      - name: Stage PDK on shared storage
-        if: matrix.dependency == 'pdk' && steps.cache.outputs.hit == 'false'
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: /mnt/arc-stage/runs/${{ github.run_id }}/pdk
-          archive-path: ${{ runner.temp }}/e2e-stage-input/icsprout55-pdk.tar.bz2
-          extract: "true"
-          extract-subdir: icsprout55-pdk
-          root-marker: icsprout55-pdk/techfile/icsprout55.layermap
-
-      - name: Stage Sizer on shared storage
-        if: matrix.dependency == 'sizer' && steps.cache.outputs.hit == 'false'
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: /mnt/arc-stage/runs/${{ github.run_id }}/sizer
-          archive-path: ${{ runner.temp }}/e2e-stage-input/ecc-sizer.tar.gz
-          extract: "true"
-          root-marker: src/sizer_os.tcl
-          metadata: |
-            revision=${{ needs.list-versions.outputs.sizer_git_commit }}
-            run_id=${{ needs.sizer.outputs.run-id }}
-
-  stage-pyinstaller:
-    name: Stage PyInstaller artifact
-    needs: build-pyinstaller
-    if: github.event_name != 'push'
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    timeout-minutes: 10
-    steps:
-      - name: Download PyInstaller artifact
-        id: pyi-try1
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-cli-linux-x86_64
-          path: ${{ runner.temp }}/e2e-stage-input
-        continue-on-error: true
-      - name: Download PyInstaller artifact (retry 1/2)
-        id: pyi-try2
-        if: steps.pyi-try1.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-cli-linux-x86_64
-          path: ${{ runner.temp }}/e2e-stage-input
-        continue-on-error: true
-      - name: Download PyInstaller artifact (retry 2/2)
-        if: steps.pyi-try1.outcome == 'failure' && steps.pyi-try2.outcome == 'failure'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-cli-linux-x86_64
-          path: ${{ runner.temp }}/e2e-stage-input
-
-      - name: Stage PyInstaller on shared storage
-        run: |
-          stage_root="/mnt/arc-stage/runs/${GITHUB_RUN_ID}/pyinstaller"
-          rm -rf -- "$stage_root"
-          mkdir -p "$stage_root"
-          cp "$RUNNER_TEMP/e2e-stage-input/ecc.tar" "$stage_root/ecc.tar"
-          test -s "$stage_root/ecc.tar"
-
-  verify-e2e-deps:
-    name: Smoke test staged E2E dependencies
-    needs: [stage-e2e-tools, stage-e2e-artifacts, stage-pyinstaller]
-    if: github.event_name != 'push'
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    timeout-minutes: 10
-    outputs:
-      root: ${{ needs.stage-e2e-tools.outputs.root }}
-    env:
-      E2E_STAGE_ROOT: ${{ needs.stage-e2e-tools.outputs.root }}
-    steps:
-      - name: Smoke test and record dependency versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/ecc-smoke"
-          tar -xf "$E2E_STAGE_ROOT/pyinstaller/ecc.tar" -C "$RUNNER_TEMP/ecc-smoke"
-          test -x "$RUNNER_TEMP/ecc-smoke/ecc"
-          "$E2E_STAGE_ROOT/oss-cad-suite/bin/yosys" -p "plugin -i slang" >/dev/null
-          test -x "$E2E_STAGE_ROOT/sizer/bin/Sizer"
-          test -x "$E2E_STAGE_ROOT/sizer/libexec/Sizer"
-          test -f "$E2E_STAGE_ROOT/sizer/src/sizer_os.tcl"
-          test -s "$E2E_STAGE_ROOT/pdk/icsprout55-pdk/techfile/icsprout55.layermap"
-          test -s "$E2E_STAGE_ROOT/pyinstaller/ecc.tar"
-          test -s "$E2E_STAGE_ROOT/oss-cad-suite/oss-cad-suite.tgz"
-          test -s "$E2E_STAGE_ROOT/sizer/ecc-sizer.tar.gz"
-          test -s "$E2E_STAGE_ROOT/kepler-formal/kepler-formal-linux-x64.tar.gz"
-          test -s "$E2E_STAGE_ROOT/pdk/icsprout55-pdk.tar.bz2"
-
-          archive_sha256() {
-            local archive="$1"
-            local checksum
-            checksum="$(sha256sum "$archive")"
-            printf '%s' "${checksum%% *}"
-          }
-
-          metadata_value() {
-            local key="$1"
-            local file="$2"
-            local value
-            value="$(grep -m1 "^${key}=" "$file")"
-            printf '%s' "${value#*=}"
-          }
-
-          sizer_revision="$(metadata_value revision "$E2E_STAGE_ROOT/sizer/ci-metadata")"
-          sizer_run_id="$(metadata_value run_id "$E2E_STAGE_ROOT/sizer/ci-metadata")"
-          kepler_head_sha="$(metadata_value head_sha "$E2E_STAGE_ROOT/kepler-formal/ci-metadata")"
-          kepler_run_id="$(metadata_value run_id "$E2E_STAGE_ROOT/kepler-formal/ci-metadata")"
-          pdk_repo="$(metadata_value repo "$E2E_STAGE_ROOT/pdk/icsprout55-pdk/ci-metadata")"
-          pdk_revision="$(metadata_value revision "$E2E_STAGE_ROOT/pdk/icsprout55-pdk/ci-metadata")"
-          pdk_release="$(metadata_value release "$E2E_STAGE_ROOT/pdk/icsprout55-pdk/ci-metadata")"
-          ecc_commit_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/"
-
-          # Keep archive locations in the job log, but out of the summary page.
-          printf 'Staged artifact checksums:\n'
-          for archive in \
-            "$E2E_STAGE_ROOT/pyinstaller/ecc.tar" \
-            "$E2E_STAGE_ROOT/oss-cad-suite/oss-cad-suite.tgz" \
-            "$E2E_STAGE_ROOT/sizer/ecc-sizer.tar.gz" \
-            "$E2E_STAGE_ROOT/kepler-formal/kepler-formal-linux-x64.tar.gz" \
-            "$E2E_STAGE_ROOT/pdk/icsprout55-pdk.tar.bz2"; do
-            checksum="$(archive_sha256 "$archive")"
-            printf '%s  %s\n' "$checksum" "${archive#"$E2E_STAGE_ROOT"/}"
-          done
-
-          pyinstaller_summary="$(
-            "$RUNNER_TEMP/ecc-smoke/ecc" version --json |
-              jq -er --arg commit_url "$ecc_commit_url" '
-                "| Field | Value |",
-                "|---|---|",
-                "| ECC | \(.ecc) |",
-                "| DreamPlace | \(.dreamplace) |",
-                "| ECC-Tools | \(.ecc_tools) |",
-                "| CLI contract | \(.cli_contract) |",
-                "| Build commit | [\(.build_commit)](\($commit_url + .build_commit)) |",
-                "| Build date | \(.build_date) |"
-              '
-          )"
-
-          # Summary code fences are literal Markdown, not shell expressions.
-          # shellcheck disable=SC2016
-          {
-            printf '## Staged E2E dependency versions\n\n'
-            printf '### PyInstaller\n\n'
-            printf '%s\n' "$pyinstaller_summary"
-            printf '| SHA-256 | %s |\n\n' "$(archive_sha256 "$E2E_STAGE_ROOT/pyinstaller/ecc.tar")"
-            printf '### OSS CAD Suite\n\n```text\n'
-            grep '^version=' "$E2E_STAGE_ROOT/oss-cad-suite/ci-metadata"
-            "$E2E_STAGE_ROOT/oss-cad-suite/bin/yosys" -V
-            printf 'sha256=%s\n' "$(archive_sha256 "$E2E_STAGE_ROOT/oss-cad-suite/oss-cad-suite.tgz")"
-            printf '```\n\n### Sizer\n\n'
-            printf -- '- Git commit: [%s](https://github.com/openecos-projects/ecc-sizer/commit/%s)\n' \
-              "$sizer_revision" "$sizer_revision"
-            printf -- '- CI run: [%s](https://github.com/openecos-projects/ecc-sizer/actions/runs/%s)\n' \
-              "$sizer_run_id" "$sizer_run_id"
-            printf -- '- SHA-256: `%s`\n' "$(archive_sha256 "$E2E_STAGE_ROOT/sizer/ecc-sizer.tar.gz")"
-            printf '\n### kepler-formal\n\n'
-            printf -- '- Git commit: [%s](https://github.com/openecos-projects/kepler-formal/commit/%s)\n' \
-              "$kepler_head_sha" "$kepler_head_sha"
-            printf -- '- CI run: [%s](https://github.com/openecos-projects/kepler-formal/actions/runs/%s)\n' \
-              "$kepler_run_id" "$kepler_run_id"
-            printf -- '- SHA-256: `%s`\n\n' \
-              "$(archive_sha256 "$E2E_STAGE_ROOT/kepler-formal/kepler-formal-linux-x64.tar.gz")"
-            printf '```text\n'
-            "$E2E_STAGE_ROOT/kepler-formal/bin/kepler-formal" --version
-            printf '```\n\n### PDK\n\n'
-            printf -- '- Repository: [%s](https://github.com/%s)\n' "$pdk_repo" "$pdk_repo"
-            printf -- '- Git commit: [%s](https://github.com/%s/commit/%s)\n' \
-              "$pdk_repo" "$pdk_repo" "$pdk_revision"
-            printf -- '- Release: [%s](https://github.com/openecos-projects/icsprout55-pdk/releases/tag/%s)\n' \
-              "$pdk_release" "$pdk_release"
-            printf -- '- SHA-256: `%s`\n' "$(archive_sha256 "$E2E_STAGE_ROOT/pdk/icsprout55-pdk.tar.bz2")"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-  e2e-designs:
-    name: List e2e designs
-    needs: list-versions
-    if: github.event_name != 'push'
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    outputs:
-      designs: ${{ steps.list.outputs.designs }}
-      designs_dir: ${{ steps.source.outputs.designs_dir || steps.locate.outputs.designs_dir }}
-    steps:
-      - name: Restore E2E designs from cache
-        id: source
-        env:
-          DESIGNS_SHA256: ${{ needs.list-versions.outputs.e2e_designs_sha256 }}
-        run: |
-          cache_dir="/mnt/arc-cache/store/${DESIGNS_SHA256}-ecc-ci-designs/designs"
-          if [[ -f "$cache_dir/lit.cfg.py" ]]; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "designs_dir=$cache_dir" >> "$GITHUB_OUTPUT"
-          else
-            echo "hit=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Download CI actions on cache miss
-        if: steps.source.outputs.hit == 'false'
-        uses: actions/download-artifact@v8
-        with:
-          name: ecc-ci-actions
-          path: .github/actions
-
-      - name: Checkout designs on cache miss
-        if: steps.source.outputs.hit == 'false'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ needs.list-versions.outputs.e2e_designs_repo }}
-          ref: ${{ needs.list-versions.outputs.e2e_designs_git_commit }}
-          path: designs
-
-      - name: Stage E2E designs on cache miss
-        if: steps.source.outputs.hit == 'false'
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: /mnt/arc-stage/runs/${{ github.run_id }}/e2e-designs
-          source-path: designs
-          root-marker: lit.cfg.py
-
-      - name: Locate staged E2E designs directory
-        id: locate
-        if: steps.source.outputs.hit == 'false'
-        run: echo "designs_dir=/mnt/arc-stage/runs/${GITHUB_RUN_ID}/e2e-designs" >> "$GITHUB_OUTPUT"
-
-      - name: List designs
-        id: list
-        env:
-          DESIGNS_DIR: ${{ steps.source.outputs.designs_dir || steps.locate.outputs.designs_dir }}
-          EXCLUDED_DESIGNS: ${{ needs.list-versions.outputs.e2e_excluded_designs }}
-          SMOKE_DESIGNS: ${{ needs.list-versions.outputs.e2e_smoke_designs }}
-        run: |
-          set -euo pipefail
-          # Selection policy lives in .github/e2e.toml.
-          mapfile -t all_designs < <(
-            find "$DESIGNS_DIR" -mindepth 2 -maxdepth 2 -name ecc.toml -printf '%h\n' \
-              | xargs -n1 basename | grep -vxFf <(jq -r '.[]' <<< "$EXCLUDED_DESIGNS") | sort
-          )
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            mapfile -t selected < <(jq -r '.[]' <<< "$SMOKE_DESIGNS")
-            for design in "${selected[@]}"; do
-              test -f "$DESIGNS_DIR/$design/ecc.toml" || {
-                printf '::error::Smoke design %s not found in the design set.\n' "$design" >&2
-                exit 1
-              }
-            done
-          else
-            selected=("${all_designs[@]}")
-          fi
-          designs="$(printf '%s\n' "${selected[@]}" | jq -R . | jq -cs .)"
-          jq -e 'length > 0' <<< "${designs}" >/dev/null
-          echo "designs=$designs" >> "$GITHUB_OUTPUT"
-
-  e2e-packaged-flow:
-    name: E2E (${{ matrix.design }})
-    needs: [verify-e2e-deps, e2e-designs]
-    if: github.event_name != 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        design: ${{ fromJSON(needs.e2e-designs.outputs.designs) }}
-    # Bare self-hosted runner (not the manylinux container): also proves the
-    # manylinux-built bundle runs on a current distro.
-    runs-on: ${{ github.event_name == 'merge_group' && 'ecc-nightly-runner-1' || 'ecc-nightly-runner-0' }}
-    env:
-      E2E_STAGE_ROOT: ${{ needs.verify-e2e-deps.outputs.root }}
-      E2E_DESIGNS_DIR: ${{ needs.e2e-designs.outputs.designs_dir }}
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        id: checkout-try1
-        uses: actions/checkout@v7
-        continue-on-error: true
-      - name: Checkout (retry 1/2)
-        id: checkout-try2
-        if: steps.checkout-try1.outcome == 'failure'
-        uses: actions/checkout@v7
-        continue-on-error: true
-      - name: Checkout (retry 2/2)
-        if: steps.checkout-try1.outcome == 'failure' && steps.checkout-try2.outcome == 'failure'
-        uses: actions/checkout@v7
-
-      - name: Link E2E designs
-        run: |
-          test -f "$E2E_DESIGNS_DIR/lit.cfg.py"
-          if [[ "$E2E_DESIGNS_DIR" != "$PWD/designs" ]]; then
-            ln -s "$E2E_DESIGNS_DIR" designs
-          fi
-
-      - name: Extract PyInstaller artifact from shared storage
-        run: |
-          mkdir -p dist/ecc-bundle
-          tar -xf "$E2E_STAGE_ROOT/pyinstaller/ecc.tar" -C dist/ecc-bundle
-          test -x dist/ecc-bundle/ecc
-
-      - name: Setup PDK from shared storage
-        run: |
-          test -s "$E2E_STAGE_ROOT/pdk/icsprout55-pdk/techfile/icsprout55.layermap"
-          echo "ECC_PDK_ROOT=$E2E_STAGE_ROOT/pdk/icsprout55-pdk" >> "$GITHUB_ENV"
-
-      - name: Setup OSS CAD Suite from shared storage
-        run: |
-          test -x "$E2E_STAGE_ROOT/oss-cad-suite/bin/yosys"
-          echo "$E2E_STAGE_ROOT/oss-cad-suite/bin" >> "$GITHUB_PATH"
-
-      - name: Setup Sizer from shared storage
-        shell: bash
-        run: |
-          echo "$E2E_STAGE_ROOT/sizer/bin" >> "$GITHUB_PATH"
-          echo "CHIPCOMPILER_ECC_SIZER_ROOT=$E2E_STAGE_ROOT/sizer" >> "$GITHUB_ENV"
-
-      - name: Verify Sizer
-        shell: bash
-        run: |
-          sizer_path="$(command -v Sizer)"
-          test "$(readlink -f "$sizer_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_SIZER_ROOT/bin/Sizer")"
-          test -f "${CHIPCOMPILER_ECC_SIZER_ROOT}/src/sizer_os.tcl"
-          test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
-
-      - name: Setup kepler-formal from shared storage
-        run: |
-          echo "$E2E_STAGE_ROOT/kepler-formal/bin" >> "$GITHUB_PATH"
-          echo "CHIPCOMPILER_KEPLER_FORMAL_ROOT=$E2E_STAGE_ROOT/kepler-formal" >> "$GITHUB_ENV"
 
       - name: Verify kepler-formal
         run: |
@@ -980,12 +624,45 @@ jobs:
       - name: Cache Nix store
         uses: DeterminateSystems/magic-nix-cache-action@v15
 
+      - name: Add swap cushion
+        shell: bash
+        # The image already carries a /swapfile, and fallocate on an in-use
+        # swap file fails with ETXTBSY, so the cushion is a separate file. It
+        # absorbs a short overshoot instead of letting the kernel OOM-kill a
+        # native tool on the 16 GiB hosted runner.
+        run: |
+          free -h
+          df -h /
+          sudo fallocate -l 8G /swapfile.ecc
+          sudo chmod 600 /swapfile.ecc
+          sudo mkswap /swapfile.ecc
+          sudo swapon /swapfile.ecc
+          sudo sysctl -w vm.swappiness=10
+          swapon --show
+          free -h
+
       - name: Prepare writable design project
-        uses: ./.github/actions/stage-tool
-        with:
-          stage-path: ${{ runner.temp }}/e2e-design-input/${{ matrix.design }}
-          source-path: ${{ env.E2E_DESIGNS_DIR }}/${{ matrix.design }}
-          root-marker: ecc.toml
+        run: |
+          project="$RUNNER_TEMP/e2e-design-input/${{ matrix.design }}"
+          mkdir -p "$project"
+          cp -r "$E2E_DESIGNS_DIR/${{ matrix.design }}/." "$project/"
+          test -f "$project/ecc.toml"
+
+      - name: Configure USB hold experiment
+        if: matrix.design == 'usb'
+        run: |
+          # The default 0.04 margin left USB hold WNS at -0.043 ns. Raising the
+          # margin to 0.10 alone does not help: at the default 0.40 core
+          # utilization the two violating direct Q->D nets stay at -0.047 ns
+          # because Sizer's hold pass cannot buffer them (OpenROAD rolls the
+          # buffer back when the X0P5 driver slew grows past its 1.20x guard).
+          # At core_util 0.50 the buffers are accepted and signoff hold closes
+          # at +0.11 ns on every MIN corner; 0.70 overflows legalization.
+          ecc_bin="$PWD/dist/ecc-bundle/ecc"
+          "$ecc_bin" param set timing_opt.hold_margin 0.10 \
+            --project "$RUNNER_TEMP/e2e-design-input/usb"
+          "$ecc_bin" param set floorplan.core_util 0.50 \
+            --project "$RUNNER_TEMP/e2e-design-input/usb"
 
       - name: Run design flows
         id: design-flow
@@ -1053,6 +730,7 @@ jobs:
 
   signoff-csv:
     name: Signoff CSV collector
+    environment: *ci-environment
     needs: [e2e-packaged-flow, e2e-designs]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -1125,6 +803,7 @@ jobs:
           retention-days: 90
 
   lint:
+    environment: *ci-environment
     needs: check-version
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -1136,12 +815,14 @@ jobs:
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
+        with:
+          build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check chipcompiler test agent
+        run: uv run --no-sync ruff format --check chipcompiler test agent scripts/ci_queue
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent
+        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent scripts/ci_queue
 
       - name: Basedpyright
         run: |
@@ -1164,6 +845,7 @@ jobs:
 
   nix-build:
     name: Nix Build (flake checks)
+    environment: *ci-environment
     # Only the merge queue, nightly, and manual dispatch run this.
     if: github.event_name != 'pull_request' && github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -1197,6 +879,7 @@ jobs:
 
   merge-gate:
     name: Merge Gate
+    environment: *ci-environment
     # Aggregate check for branch protection and the merge queue: the
     # required-check list never rots as jobs or designs change. "skipped"
     # fails the gate, except for nix-build which is PR-skipped by design.

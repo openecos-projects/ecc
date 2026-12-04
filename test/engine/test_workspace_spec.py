@@ -594,7 +594,7 @@ def test_workspace_spec_update_retain_backup_rolls_back_when_reload_fails(
     updated_spec = deepcopy(payload["workspaceSpec"])
     updated_spec["design"]["clockPort"] = "clock"
 
-    original_load = lifecycle._load_committed_workspace
+    original_load = lifecycle.read_committed_workspace
     loads = {"count": 0}
 
     def fail_post_exchange_load(path):
@@ -604,7 +604,7 @@ def test_workspace_spec_update_retain_backup_rolls_back_when_reload_fails(
                 raise OSError("simulated post-exchange load failure")
         return original_load(path)
 
-    monkeypatch.setattr(lifecycle, "_load_committed_workspace", fail_post_exchange_load)
+    monkeypatch.setattr(lifecycle, "read_committed_workspace", fail_post_exchange_load)
 
     with pytest.raises(OSError, match="simulated post-exchange load failure"):
         update_workspace_from_spec(

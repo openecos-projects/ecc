@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      build-all:
+        description: Build native dependencies from source.
+        type: boolean
+        default: false
       tag_name:
         description: 'Tag to release (e.g., v0.1.0-alpha.12)'
         required: false
@@ -44,6 +48,9 @@ jobs:
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
+        with:
+          build-all: ${{ inputs.build-all }}
+          fallback-to-source: "true"
 
       - name: Build PyInstaller bundle
         uses: ./.github/actions/build-pyinstaller-bundle

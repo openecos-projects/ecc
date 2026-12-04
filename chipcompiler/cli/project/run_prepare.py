@@ -188,6 +188,11 @@ def create_command_spec(command_input, run_name: str) -> dict:
         "from": command_input.from_step,
         "to": command_input.to_step,
         "parameters": list(command_input.param_set),
+        **(
+            {"stepSubprocess": step_subprocess}
+            if (step_subprocess := getattr(command_input, "step_subprocess", None)) is not None
+            else {}
+        ),
     }
 
 
@@ -236,6 +241,7 @@ def execute_fresh_run(
 
     from chipcompiler import rtl2gds as rtl2gds_api
     from chipcompiler.cli.project.config import (
+        ProjectNoClockDecisionResolver,
         resolve_max_parallel_steps,
         resolve_pdk_overrides,
         resolve_pdk_root,
@@ -481,18 +487,18 @@ def execute_fresh_run(
                 if workspace_parameters is not None:
                     from chipcompiler.data.workspace.config import (
                         FLOW_POLICY_KEYS,
-                        validate_flow_config,
+                        flow_section_from_flow_config,
                     )
 
-                    flow_section: dict = {"preset": cfg.flow_preset}
                     policies = (
                         {key: flow_config[key] for key in FLOW_POLICY_KEYS if key in flow_config}
                         if isinstance(flow_config, dict)
                         else {}
                     )
-                    if policies:
-                        flow_section = validate_flow_config({"preset": cfg.flow_preset, **policies})
-                    workspace_parameters.data["_flow"] = flow_section
+                    workspace_parameters.data["_flow"] = flow_section_from_flow_config(
+                        {"preset": cfg.flow_preset, **policies},
+                        materials=ProjectNoClockDecisionResolver(cfg).materials(),
+                    )
                     if not save_parameter(workspace_parameters):
                         return failed_workspace("failed to persist the flow target in params.toml")
         except Exception as exc:
@@ -516,7 +522,11 @@ def execute_fresh_run(
                 )
                 for step, tool, state in rtl2gds_api.insert_flow_steps(
                     rtl2gds_api.filter_flow_steps(
-                        seeded, rtl2gds_api.resolve_skip_steps(flow_config)
+                        seeded,
+                        rtl2gds_api.resolve_skip_steps(
+                            flow_config,
+                            materials=ProjectNoClockDecisionResolver(cfg).materials(),
+                        ),
                     ),
                     rtl2gds_api.resolve_insert_steps(flow_config),
                     lec_engine,
@@ -544,6 +554,10 @@ def execute_fresh_run(
             )
 
             sync_flow_options_projection(workspace, persist=True)
+            if command_input.step_subprocess is not None:
+                from chipcompiler.data.workspace.execution import save_step_subprocess
+
+                save_step_subprocess(workspace.flow, value=command_input.step_subprocess)
 
             # The replacement is fully constructed and verified: commit it.
             # The previous workspace's backup is obsolete (or retained as an

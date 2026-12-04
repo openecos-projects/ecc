@@ -1,7 +1,8 @@
 """Canonical path-rewriting helpers for staged Workspace trees."""
 
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,17 @@ def _is_skipped(relative: Path, skip_paths: frozenset[Path]) -> bool:
     return relative in skip_paths or any(parent in skip_paths for parent in relative.parents)
 
 
+def _workspace_json_paths(root: Path) -> Iterator[Path]:
+    for directory, children, files in os.walk(root):
+        path = Path(directory)
+        if path.parts[-2:] == ("output", "geometry") and "replay" in children:
+            # Replay packages contain hashes and absolute provenance from the source run.
+            children.remove("replay")
+        for name in files:
+            if name.endswith(".json"):
+                yield path / name
+
+
 def rewrite_workspace_json_paths(
     root: Path,
     relocate: Callable[[str], str],
@@ -41,7 +53,7 @@ def rewrite_workspace_json_paths(
     from chipcompiler.utility import json_write
 
     changed: set[Path] = set()
-    for path in root.rglob("*.json"):
+    for path in _workspace_json_paths(root):
         relative = path.relative_to(root)
         if _is_skipped(relative, skip_paths):
             continue

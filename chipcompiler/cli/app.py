@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 
+from chipcompiler.cli.commands.candidate import candidate_app
 from chipcompiler.cli.commands.check_update import register_check_update_command
 from chipcompiler.cli.commands.chipview import register_chipview_commands
 from chipcompiler.cli.commands.compare import compare_app
@@ -17,6 +18,7 @@ from chipcompiler.cli.commands.experiments import (
     reproducible_app,
     sweep_app,
 )
+from chipcompiler.cli.commands.fe import register_fe_command
 from chipcompiler.cli.commands.flow import flow_app
 from chipcompiler.cli.commands.gds_view import register_gds_view_commands
 from chipcompiler.cli.commands.macro import macro_app
@@ -81,6 +83,7 @@ register_gds_view_commands(app)
 register_project_commands(app)
 register_doctor_commands(app)
 register_check_update_command(app)
+register_fe_command(app)
 app.add_typer(param_app, name="param")
 app.add_typer(flow_app, name="flow")
 app.add_typer(macro_app, name="macro")
@@ -88,6 +91,7 @@ app.add_typer(pdk_app, name="pdk")
 app.add_typer(project_app, name="project")
 app.add_typer(process_app, name="process")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(candidate_app, name="candidate")
 app.add_typer(signoff_app, name="signoff")
 app.add_typer(report_app, name="report")
 app.add_typer(compare_app, name="compare")
@@ -102,6 +106,10 @@ def invoke_typer_app(argv: Sequence[str]) -> int:
         from chipcompiler.engine.step.process import main as step_worker_main
 
         return step_worker_main()
+    if list(argv) == ["--ecc-worker", "agent.step_worker"]:
+        from agent.step_worker import main as agent_worker_main
+
+        return agent_worker_main()
     command = typer.main.get_command(app)
     # Shell completion requests carry their arguments in env vars, not argv.
     if not argv and "_ECC_COMPLETE" not in os.environ:

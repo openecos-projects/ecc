@@ -1,6 +1,8 @@
 #!/usr/bin/env python
+import math
 import os
 import stat
+from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 
@@ -23,6 +25,9 @@ from chipcompiler.data import (
     YosysStep,
 )
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.sdc import is_generated_sdc
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
+from chipcompiler.rtl2gds.builder import resolve_no_clock
 from chipcompiler.utility import json_read
 from chipcompiler.utility.path import require_path
 
@@ -145,16 +150,66 @@ def _yosys_source_config(workspace: Workspace, step: WorkspaceStep) -> tuple[boo
     return True, [], _declared_filelist(workspace)
 
 
+_DEFAULT_NO_CLOCK_ABC_FREQ_MHZ = 100
+
+
+def _has_retained_clock(workspace: Workspace, params: Mapping[str, object]) -> bool:
+    """Return True when the workspace or parameters retain a clock definition."""
+    if (
+        workspace.pdk.sdc is not None
+        and workspace.pdk.sdc.is_file()
+        and not is_generated_sdc(workspace.pdk.sdc)
+    ):
+        return True
+    clock = params.get("clock_port") if "clock_port" in params else params.get("clock")
+    if isinstance(clock, str) and clock.strip():
+        return True
+    return SdcInputs.from_parameters(dict(params)).has_clock_inputs
+
+
+def is_clockless_synthesis(workspace: Workspace) -> bool:
+    """Return True when synthesis targets a combinational design without a clock.
+
+    Delegates policy resolution to ``resolve_no_clock`` and checks that neither
+    parameters nor an external user SDC file retain a clock definition. Legacy
+    workspaces without clock metadata keep the strict positive frequency check.
+    """
+    params = workspace.parameters.data
+    raw_flow = params.get("_flow")
+    flow_config = raw_flow if isinstance(raw_flow, Mapping) else None
+    materials = params if ("clock" in params or "clock_port" in params) else None
+    decision = resolve_no_clock(flow_config, materials=materials)
+    return decision.enabled and not _has_retained_clock(workspace, params)
+
+
+def _resolve_clk_freq_mhz(workspace: Workspace, *, clockless: bool) -> int | float:
+    """Validate frequency_max and supply a nominal positive ABC delay target if clockless."""
+    freq_mhz = workspace.parameters.data.get("frequency_max")
+    if freq_mhz is None:
+        if clockless:
+            return _DEFAULT_NO_CLOCK_ABC_FREQ_MHZ
+        raise ValueError("CLK_FREQ_MHZ (Frequency max [MHz]) not set")
+    if (
+        isinstance(freq_mhz, bool)
+        or not isinstance(freq_mhz, (int, float))
+        or not math.isfinite(freq_mhz)
+        or freq_mhz < 0
+    ):
+        raise ValueError(f"CLK_FREQ_MHZ must be positive number, got {freq_mhz}")
+    if freq_mhz == 0:
+        if clockless:
+            return _DEFAULT_NO_CLOCK_ABC_FREQ_MHZ
+        raise ValueError(f"CLK_FREQ_MHZ must be positive number, got {freq_mhz}")
+    return int(freq_mhz) if isinstance(freq_mhz, float) and freq_mhz.is_integer() else freq_mhz
+
+
 def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     """Generate global_var.tcl content dynamically from workspace configuration."""
     if not workspace.design.top_module:
         raise ValueError("TOP_NAME (workspace.design.top_module) not set")
 
-    freq_mhz = workspace.parameters.data.get("frequency_max")
-    if freq_mhz is None:
-        raise ValueError("CLK_FREQ_MHZ (Frequency max [MHz]) not set")
-    if not isinstance(freq_mhz, (int, float)) or freq_mhz <= 0:
-        raise ValueError(f"CLK_FREQ_MHZ must be positive number, got {freq_mhz}")
+    clockless = is_clockless_synthesis(workspace)
+    clk_freq_mhz = _resolve_clk_freq_mhz(workspace, clockless=clockless)
 
     rtl_file = step.input.verilog or ""
     filelist = (
@@ -171,9 +226,6 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
         raise ValueError(f"Neither RTL_FILE ({rtl_file}) nor filelist ({filelist}) exists")
 
     top_design = workspace.design.top_module
-    clk_freq_mhz = (
-        int(freq_mhz) if isinstance(freq_mhz, float) and freq_mhz.is_integer() else freq_mhz
-    )
 
     # Convert all paths to absolute since Yosys runs in script/ subdirectory
     netlist_file = _abspath(step.output.verilog or "")
@@ -207,6 +259,7 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     script.blank_line()
     script.set("top_design", tcl.word(top_design))
     script.set("clk_freq_mhz", clk_freq_mhz)
+    script.set("no_clock", "true" if clockless else "false")
     script.blank_line()
 
     use_slang, native_rtl_files, slang_filelist = _yosys_source_config(workspace, step)
@@ -407,7 +460,7 @@ def build_step_config(workspace: Workspace, step: YosysStep):
         Path(step.script.dir) if step.script.dir else require_path(step.directory, "step directory")
     )
 
-    for file in ["yosys_synthesis.tcl", "init_tech.tcl"]:
+    for file in ["yosys_synthesis.tcl", "init_tech.tcl", "replay.tcl"]:
         src = scripts_dir / file
         if src.exists():
             _copy_writable(src, script_dir / file)

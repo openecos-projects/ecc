@@ -197,6 +197,8 @@ def _run_ista_clock_graph(
 
 def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | None:
     """Extract TYPICAL parasitics and export iSTA timing for the filler stage."""
+    from chipcompiler.replay.events import suspend_capture
+
     if clock_tree_stage_for_step(workspace, step.name) != "filler":
         return None
 
@@ -209,16 +211,17 @@ def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | N
         raise ClockTreeCaptureError(f"filler clock-tree SDC does not exist: {sdc_path}")
 
     rcx_config, rcx_dir = _prepare_rcx_config(workspace, clock_tree_dir)
-    _run_rcx(ecc_module, rcx_config)
-    spef_path = _select_typical_spef(rcx_dir, temperature_c)
-    graph = _run_ista_clock_graph(
-        ecc_module,
-        sta_config=sta_config,
-        liberty_paths=liberty_paths,
-        sdc_path=sdc_path,
-        spef_path=spef_path,
-        work_dir=clock_tree_dir / "sta",
-    )
+    with suspend_capture():
+        _run_rcx(ecc_module, rcx_config)
+        spef_path = _select_typical_spef(rcx_dir, temperature_c)
+        graph = _run_ista_clock_graph(
+            ecc_module,
+            sta_config=sta_config,
+            liberty_paths=liberty_paths,
+            sdc_path=sdc_path,
+            spef_path=spef_path,
+            work_dir=clock_tree_dir / "sta",
+        )
 
     diagnostics = list(graph.get("diagnostics", []))
     diagnostics.append(

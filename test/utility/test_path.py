@@ -1,11 +1,14 @@
 from pathlib import Path
 
+import pytest
+
 from chipcompiler.utility.path import (
     optional_path,
     path_is_within,
     path_list,
     path_text,
     path_texts,
+    resolve_within,
     stringify_paths,
 )
 
@@ -59,3 +62,20 @@ def test_path_is_within_accepts_nested_paths_and_rejects_escapes(tmp_path):
 
     assert path_is_within(child, root)
     assert not path_is_within(sibling, root)
+
+
+def test_resolve_within_checks_symlink_targets_and_requires_existing_paths(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    inside = root / "inside"
+    inside.touch()
+    link = root / "link"
+    link.symlink_to(inside)
+    assert resolve_within(root, link) == inside
+
+    link.unlink()
+    link.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="Path escapes its root"):
+        resolve_within(root, link)
+    with pytest.raises(FileNotFoundError):
+        resolve_within(root, root / "missing")
