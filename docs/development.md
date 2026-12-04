@@ -862,6 +862,16 @@ data, **not foundry data**: a successful run on it verifies execution and data
 handoff only, and its IR/EM numbers must not be used for signoff. Point
 `emir.technology_file_path` at real foundry data before trusting any number.
 
+Post-route netlist ECO edits are applied declaratively by
+`chipcompiler/tools/ecc/eco.py`: one `InsertBuffer` cuts a net so the driver
+feeds a new buffer and every load — instance pins and IO pins alike — moves to
+the buffer output, one pin per call, through the idb ECO primitives
+(`connect_pin_to_net` moves a pin off its old net). The whole plan is
+validated before the design is touched, and a refused native call names the
+calls that already ran so a rerun starts from a known state. This engine is
+the building block for an ECO flow step and CLI surface; scan insertion (DFT)
+is not implemented.
+
 Any step of the rtl2gds chain can be excluded from a workspace at creation
 time, not only the three optional steps — placement-parasitic optimization
 (`diff_opt`), the post-route LEC (`post_route_lec`), and timing optimization
