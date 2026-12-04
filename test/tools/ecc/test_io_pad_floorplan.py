@@ -19,6 +19,7 @@ def test_pre_floorplan_places_signal_pad_and_exports_its_port(tmp_path, minimal_
         top_module="pad_top",
         clock="",
         die={"size": [200, 200]},
+        core={"margin": [25, 25], "utilitization": 0.4, "aspect_ratio": 1},
         geometry={"snapshot": False},
         config_overrides={
             "floorplan": {
