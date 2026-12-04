@@ -291,6 +291,16 @@ def test_clock_tree_graph_forwards_native_committed_graph():
     assert ("cts_clock_graph", (), {}) in module.ecc.calls
 
 
+def test_cts_last_status_forwards_native_status_when_supported():
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = SimpleNamespace()
+    assert module.cts_last_status() is None
+
+    status = {"code": "no_op", "message": "No clocks"}
+    module.ecc = SimpleNamespace(cts_last_status=lambda: status)
+    assert module.cts_last_status() is status
+
+
 def test_geometry_edit_session_wrappers_forward_instance_name():
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = FakeEcc()
@@ -386,7 +396,7 @@ def test_ecc_runtime_wrappers_forward_path_arguments(tmp_path):
     module.save_data(Path("/ws/output/db"))
     module.load_data(Path("/ws/input/db"))
     assert module.feature_sammry(Path("/ws/feature/db.json")) is True
-    module.feature_step("placement", Path("/ws/feature/step.json"))
+    assert module.feature_step("placement", Path("/ws/feature/step.json")) is True
     module.feature_eval_map(Path("/ws/feature/eval.json"), 4, 4)
     module.feature_eval_summary(Path("/ws/feature/eval_summary.json"), 8)
     module.feature_timing_eval_summary(Path("/ws/feature/timing.json"))
@@ -399,9 +409,9 @@ def test_ecc_runtime_wrappers_forward_path_arguments(tmp_path):
     module.report_route(path=Path("/ws/report/routing.rpt"))
     module.report_drc(Path("/ws/report/drc.rpt"))
     module.run_cts(Path("/ws/config/cts.json"), Path("/ws/data/cts"))
-    module.report_cts(Path("/ws/report/cts"))
+    assert module.report_cts(Path("/ws/report/cts")) is True
     module.feature_cts_timing()
-    module.feature_cts_map(Path("/ws/feature/cts_map.json"))
+    assert module.feature_cts_map(Path("/ws/feature/cts_map.json")) is True
     module.init_drc(Path("/ws/data/drc"))
     module.run_drc()
     module.destroy_drc()

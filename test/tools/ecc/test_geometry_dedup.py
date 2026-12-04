@@ -1,8 +1,57 @@
 """Tests for immutable epoch geometry snapshot hardlink deduplication."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
+
+from chipcompiler.data import EccOutput, EccStep, StepEnum, Workspace
+from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
+from chipcompiler.tools.ecc.module import ECCToolsModule
+
+
+@pytest.mark.parametrize("outcome", ["success", "failed", "missing_manifest", "disabled"])
+def test_snapshot_pipeline_deduplicates_only_completed_exports(tmp_path, monkeypatch, outcome):
+    workspace = Workspace(directory=tmp_path, logger=Mock())
+    geometry = tmp_path / "cts" / "output" / "geometry"
+    manifest = geometry / "geometry.manifest"
+    step = EccStep(
+        name=StepEnum.CTS.value,
+        output=EccOutput(
+            geometry=None if outcome == "disabled" else geometry,
+            geometry_manifest=manifest,
+        ),
+    )
+    module = Mock(spec=ECCToolsModule)
+    events = []
+
+    def export(**_kwargs):
+        events.append("export")
+        if outcome == "success":
+            geometry.mkdir(parents=True)
+            manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
+        return outcome != "failed"
+
+    def deduplicate(directory, workspace_dir):
+        assert (directory, workspace_dir) == (geometry, tmp_path)
+        assert manifest.is_file()
+        events.append("deduplicate")
+
+    module.geometry_snapshot_save.side_effect = export
+    monkeypatch.setattr(runner, "deduplicate_step_geometry", deduplicate)
+    assert runner._save_geometry_snapshot(workspace, step, module) is (
+        outcome in {"success", "disabled"}
+    )
+    assert (
+        events
+        == {
+            "success": ["export", "deduplicate"],
+            "failed": ["export"],
+            "missing_manifest": ["export"],
+            "disabled": [],
+        }[outcome]
+    )
 
 
 def _write_step_geometry(

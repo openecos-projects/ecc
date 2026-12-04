@@ -664,6 +664,17 @@ jobs:
           "$ecc_bin" param set floorplan.core_util 0.50 \
             --project "$RUNNER_TEMP/e2e-design-input/usb"
 
+      - name: Reserve MPC clock-buffer placement channels
+        if: matrix.design == 'mpc'
+        run: |
+          # The fixed macro layout has a 49.8 um gap. Two 30 um placement
+          # halos erase its rows, leaving the high-capacitance case3 clock
+          # pin too far from a legal CTS buffer site. A 20 um halo retains
+          # a 9.8 um channel without changing Liberty or electrical limits.
+          "$PWD/dist/ecc-bundle/ecc" param set \
+            floorplan.macro_placer.macro_placement_halo 20 \
+            --project "$RUNNER_TEMP/e2e-design-input/mpc"
+
       - name: Run design flows
         id: design-flow
         run: |
