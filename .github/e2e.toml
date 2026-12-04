@@ -5,4 +5,6 @@
 # usb runs with timing_opt.hold_margin=0.10 and floorplan.core_util=0.50 from
 # the e2e job; at the default 0.40 utilization its two direct Q->D nets stay
 # at hold WNS -0.047 ns because Sizer's hold pass cannot buffer them.
+# mpc uses macro_placement_halo=20 from the e2e job to retain a 9.8 um
+# clock-buffer placement channel between its fixed macros (49.8 um gap).
 excluded = ["xtea"]

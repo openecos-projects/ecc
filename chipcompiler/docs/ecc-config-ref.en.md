@@ -391,6 +391,7 @@ No JSON configuration. Yosys is driven by two Tcl pieces: `script/yosys_synthesi
 | `top_design` | `gcd` | `ecc.toml design.top` | Top module for synthesis |
 | `clk_freq_mhz` | `100` | parameter `design.frequency_mhz` | Target frequency (converted to `clk_period_ps` for timing-driven synthesis) |
 | `use_slang` | `false` | runtime detection | Whether to use the slang front end to read SystemVerilog (default is Verilog mode) |
+| `slang_extra_args` | `[]` | parameter `synthesis.slang_args` | Extra command-line flags appended to `yosys read_slang` (such as `--ignore-assertions` or `--unroll-limit=100000`) |
 | `rtl_file` | `[origin/gcd.v]` | `ecc.toml design.rtl` / filelist | RTL source file list |
 | `final_netlist_file` | `output/gcd_synthesis.v.gz` | step scheduling | Output gate-level netlist (consumed by floorplan) |
 | `golden_netlist_file` | `output/gcd_Synthesis_golden.v` | step scheduling | Copy of the mapped netlist written after the last netlist transform; no LEC step reads it (`lec@synthesis` reads the RTL, the others the synthesis netlist) |
@@ -1272,11 +1273,12 @@ Use `ecc pdk set-root PATH` for `pdk.root`; it is not an `ecc param` field. The 
 
 ### 15.2 synthesis
 
-Other than target frequency, the inputs, outputs, and PDK-derived variables in `global_var.tcl` do not have field-by-field CLI overrides:
+Other than target frequency and optional `read_slang` flags, the inputs, outputs, and PDK-derived variables in `global_var.tcl` do not have field-by-field CLI overrides:
 
 ```bash
 ecc param list --step synthesis
 ecc param set design.frequency_mhz VALUE
+ecc param set synthesis.slang_args '["--allow-hierarchical-const"]'
 ```
 
 ### 15.3 floorplan

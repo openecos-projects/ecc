@@ -96,7 +96,7 @@ def extract_design_report_data(inputs) -> DesignReportData:
             store, params, provenance, category, display_name, stage_priority, aliases, unit
         )
 
-    physical = _extract_physical(q, warnings)
+    physical = _extract_physical(q, warnings, store=store, provenance=provenance)
     corners = _extract_corner_records(store, inputs)
     timing = _extract_timing(q, inputs, corners)
     clock = _extract_clock(q)

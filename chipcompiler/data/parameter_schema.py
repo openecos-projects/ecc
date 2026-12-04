@@ -203,6 +203,17 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="true",
         output_only=True,
     ),
+    ParamSchema(
+        param="synthesis.slang_args",
+        group="synthesis",
+        name="slang_args",
+        type="list[str]",
+        default=[],
+        applies="synthesis",
+        description="Extra command-line flags appended to yosys read_slang",
+        maps_to={"synthesis": "slang_args"},
+        example='["--allow-hierarchical-const"]',
+    ),
 )
 
 _REPLAY_SCHEMA = ParamSchema(
