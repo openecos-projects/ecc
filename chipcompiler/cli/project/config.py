@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from chipcompiler.rtl2gds import NoClockDecision
 
+from chipcompiler.data.pdk import BUILTIN_PDK_NAMES
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
 from .timing_inputs import resolve_timing_input_metadata
 
-SUPPORTED_PDK_NAMES = {"ics55"}
+#: PDK names `pdk.name` accepts: the built-in profiles of chipcompiler.data.pdk.
+SUPPORTED_PDK_NAMES = BUILTIN_PDK_NAMES
 
 
 def _unsupported_flow_run_problem(value: object) -> str:
