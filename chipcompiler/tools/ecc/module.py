@@ -780,6 +780,20 @@ class ECCToolsModule:
             config_dict["-diode"] = diode
         return self.ecc.repair_antenna(config_dict=config_dict)
 
+    ########################################################################
+    # netlist ECO api
+    ########################################################################
+    def net_pin_names(self, net_name: str) -> list[str]:
+        """The pins a net carries, as ``inst/pin`` or ``PIN/pin``."""
+        return list(self.ecc.net_pin_names(net_name))
+
+    def connect_pin_to_net(self, inst_name: str, pin_name: str, net_name: str) -> bool:
+        """Attach one instance pin to a net, moving it off its previous net."""
+        return self.ecc.connect_pin_to_net(inst_name, pin_name, net_name)
+
+    def disconnect_pin_from_net(self, inst_name: str, pin_name: str) -> bool:
+        return self.ecc.disconnect_pin_from_net(inst_name, pin_name)
+
     def destroy_mj(self) -> bool:
         return self.ecc.destroy_mj()
 
