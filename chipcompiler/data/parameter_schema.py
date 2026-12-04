@@ -249,7 +249,43 @@ _REPLAY_SCHEMA = ParamSchema(
     output_only=True,
 )
 
-PARAM_REGISTRY = _SEMANTIC_PARAM_REGISTRY + CONFIG_PARAM_SCHEMAS + MACRO_SCHEMAS + (_REPLAY_SCHEMA,)
+_QOR_SCHEMAS: tuple[ParamSchema, ...] = (
+    ParamSchema(
+        "qor.profile",
+        "qor",
+        "profile",
+        "str",
+        "balanced",
+        "all",
+        "QoR scoring profile weighting the timing, power and area dimensions",
+        "qor_profile",
+        choices=("balanced", "timing_critical", "low_power", "area_optimized"),
+        example="timing_critical",
+        output_only=True,
+    ),
+    ParamSchema(
+        "qor.power_budget_w",
+        "qor",
+        "power_budget_w",
+        "float",
+        0.0,
+        "all",
+        "Power budget in watts for the QoR power dimension; 0 or unset leaves "
+        "the dimension unscored",
+        "qor_power_budget_w",
+        range=(0.0, None),
+        unit="W",
+        example="0.5",
+        output_only=True,
+    ),
+)
+
+PARAM_REGISTRY = (
+    _SEMANTIC_PARAM_REGISTRY
+    + CONFIG_PARAM_SCHEMAS
+    + MACRO_SCHEMAS
+    + (_REPLAY_SCHEMA, *_QOR_SCHEMAS)
+)
 _REGISTRY_INDEX = {schema.param: schema for schema in PARAM_REGISTRY}
 _REQUIRED_FIELDS = ("param", "group", "name", "type", "default", "applies", "description")
 

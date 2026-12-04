@@ -342,7 +342,7 @@ qor_power_budget_w = 0.5
 - 非法值（未知 profile、非正预算）不报错中断：降级为默认并写入报告的 `CONFIG WARNING` 行与 `config_warnings` 字段。
 - 物理范围之外的指标输入（如 `core_utilization` 不在 `(0, 1]`、计数/面积/线长为负）会被丢弃：该指标变为 UNKNOWN（不参与评分）并生成 `CONFIG WARNING`。
 - 若单步 `qor_metrics.json` 对同一指标 id 给出两条数值不同的记录，该指标判为 UNKNOWN（对应门禁不通过验证）并写入 `config_warnings`；数值相同的重复记录则接受。各步 runner（`QorMetrics`）对单指标采用同一规则。
-- `qor_profile` / `qor_power_budget_w` 尚未纳入 `ecc param` 已审核参数表与 GUI 参数面板（规划中）；当前直接编辑 `home/params.toml` 后重跑任意一步（或 `ecc report qor`）即可生效。
+- `qor_profile` / `qor_power_budget_w` 已纳入 `ecc param` 参数表（`qor.profile`、`qor.power_budget_w`；仅用于分析，设置后不作废任何步骤）。功耗预算为 0 或未设置时功耗维度不参与评分。
 - 评分阈值（τ_I_pref=1.25 等）当前为引擎常量，未开放配置；如需工艺校准请向工具链维护者反馈。
 
 ## 9. 数据来源与指标目录

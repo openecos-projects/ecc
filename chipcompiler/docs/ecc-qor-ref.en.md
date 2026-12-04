@@ -344,7 +344,10 @@ qor_power_budget_w = 0.5
 - Invalid values (unknown profile, non-positive budget) do not abort: they degrade to the default and are surfaced as `CONFIG WARNING` lines in the report and in the `config_warnings` field.
 - Metric inputs outside their physical range (e.g. `core_utilization` outside (0, 1], negative counts/areas/lengths) are dropped: the metric becomes UNKNOWN (not scored) and a `CONFIG WARNING` is emitted.
 - A step `qor_metrics.json` that carries two records for the same metric id with different values makes that metric UNKNOWN (a gate on it is not verified) and adds a line to `config_warnings`; identical duplicates are accepted. The step runners (`QorMetrics`) apply the same rule per metric.
-- `qor_profile` / `qor_power_budget_w` are not yet part of the reviewed `ecc param` vocabulary or the GUI parameter panel (planned); for now edit `home/params.toml` and rerun any step (or run `ecc report qor`) to apply.
+- `qor_profile` / `qor_power_budget_w` are part of the `ecc param` vocabulary
+  (`qor.profile`, `qor.power_budget_w`; analysis-only, so setting them
+  invalidates no step). A zero or unset power budget leaves the power
+  dimension unscored.
 - Scoring thresholds (τ_I_pref = 1.25 etc.) are engine constants, not configurable; contact the toolchain maintainers for technology-specific calibration.
 
 ## 9. Data Sources and Metric Catalog

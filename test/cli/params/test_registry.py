@@ -5,6 +5,7 @@ import pytest
 from chipcompiler.cli.project.effective_config import _diverging_lower_keys
 from chipcompiler.data.parameter_schema import config_patch
 from chipcompiler.data.step_parameters import is_step_scoped
+from chipcompiler.data.workspace.parameters import workspace_param_step
 from chipcompiler.params import (
     PARAM_REGISTRY,
     ConfigTarget,
@@ -517,3 +518,28 @@ def test_every_param_registry_entry_has_an_explicit_description():
 
     assert all(description.strip() for description in descriptions.values())
     assert not any("configuration field" in description for description in descriptions.values())
+
+
+class TestQoRScoringParams:
+    """qor.profile / qor.power_budget_w are part of the ecc param vocabulary.
+
+    The QoR engine reads them from home/params.toml; they write no tool config
+    and invalidate no step (output_only).
+    """
+
+    def test_qor_params_are_registered_and_analysis_only(self):
+        for key in ("qor.profile", "qor.power_budget_w"):
+            schema = _required_schema(key)
+            assert schema.output_only is True
+            assert workspace_param_step(schema) is None
+
+    def test_qor_profile_rejects_unknown_profiles(self):
+        schema = _required_schema("qor.profile")
+        assert validate_value("timing_critical", schema) == []
+        assert any("qor.profile" in error for error in validate_value("speed_demon", schema))
+
+    def test_qor_power_budget_rejects_negative_values(self):
+        schema = _required_schema("qor.power_budget_w")
+        assert validate_value(0.5, schema) == []
+        assert validate_value(0.0, schema) == []
+        assert any("qor.power_budget_w" in error for error in validate_value(-1.0, schema))
