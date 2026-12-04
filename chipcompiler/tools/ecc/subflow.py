@@ -23,6 +23,7 @@ class EccSubFlowEnum(Enum):
     run_legalization = "run legalization"
     run_routing = "run routing"
     run_filler = "run filler"
+    repair_antenna = "repair antenna"
     run_DRC = "run DRC"
     check_antenna = "check antenna"
     run_LVS = "run LVS"
@@ -92,6 +93,7 @@ _STAGES: dict[StepBaseEnum, tuple[EccSubFlowEnum, ...]] = {
     StepEnum.FILLER: (
         EccSubFlowEnum.load_data,
         EccSubFlowEnum.run_filler,
+        EccSubFlowEnum.repair_antenna,
         EccSubFlowEnum.save_data,
         EccSubFlowEnum.analysis,
     ),
