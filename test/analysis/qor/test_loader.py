@@ -232,6 +232,39 @@ class TestParameterResolution:
         assert inputs.tclk_ns is None
         assert any("frequency_max" in w for w in inputs.config_warnings)
 
+    def test_no_clock_zero_frequency_max_uses_default_budget_without_warning(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=0, clock="", _flow={"no_clock": True})
+        assert save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.tclk_ns == pytest.approx(10.0)
+        assert inputs.config_warnings == []
+
+    def test_no_clock_negative_frequency_max_still_warns(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=-5.0, clock="", _flow={"no_clock": True})
+        assert save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.tclk_ns is None
+        assert any("frequency_max" in w for w in inputs.config_warnings)
+
+    def test_clocked_zero_frequency_max_still_warns(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=0, clock="clk")
+        assert save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.tclk_ns is None
+        assert any("frequency_max" in w for w in inputs.config_warnings)
+
 
 class TestCornerLoading:
     def test_per_corner_summaries_are_parsed(self, tmp_path):
