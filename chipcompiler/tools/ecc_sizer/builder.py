@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import JsonReadError, json_read, json_read_strict
@@ -361,7 +362,7 @@ def sizer_setup_staging_verilog(step: EccStep) -> Path:
 
 
 def min_corner_libs(workspace: Workspace) -> list[Path]:
-    """Return the MIN/FF Liberty set declared by the final STA contract.
+    """Select the hold RC scenario, including its early macro models.
 
     Paths are consumed verbatim: workspace configuration already anchors
     sta_ecc.json liberty paths under the PDK root, the same contract every
@@ -369,10 +370,23 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     """
     config_path = workspace.config.get(StepEnum.STA.value)
     sta_config = json_read(config_path) if config_path else {}
-    for liberty in sta_config.get("liberty", []):
-        if str(liberty.get("corner", "")).upper() == "MIN":
-            return [Path(raw_path) for raw_path in liberty.get("path", [])]
-    return []
+    groups = sta_config.get("liberty", [])
+    if not any(group["corner"] == "MIN" for group in groups):
+        return []
+
+    if _hold_rc_mode(workspace) == "global_routing":
+        scenario = _global_routing_rc(workspace)[0]
+    else:
+        wire_rc = _placement_wire_rc(workspace)
+        scenario = wire_rc[0] if wire_rc is not None else ""
+    rc_corner = scenario.partition("/")[2]
+    liberty = select_liberty_group(groups, "MIN", rc_corner)
+    if liberty is None:
+        raise ValueError(f"No STA Liberty group for Sizer hold corner {scenario or 'MIN'}")
+
+    # OpenSTA remaps scene cells as libraries are read. Load explicit early
+    # models last so they override the base models in Sizer's min scene.
+    return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
 
 
 def _cmd_text(workspace: Workspace, step: EccStep) -> str:
