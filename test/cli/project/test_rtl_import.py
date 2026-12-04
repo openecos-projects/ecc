@@ -162,7 +162,7 @@ def test_import_filelist_rejects_a_missing_include_directory(tmp_path):
     assert (project / "ecc.toml").read_text() == config
 
 
-def test_import_filelist_rejects_include_directories_that_would_merge(tmp_path):
+def test_import_filelist_disambiguates_colliding_include_directories(tmp_path):
     project = tmp_path / "project"
     _project(project)
     source_root = tmp_path / "sources"
@@ -174,11 +174,57 @@ def test_import_filelist_rejects_include_directories_that_would_merge(tmp_path):
     filelist = source_root / "sources.f"
     filelist.write_text(f"+incdir+{tmp_path}/a/include\n+incdir+{tmp_path}/b/include\ndemo.v\n")
 
-    with pytest.raises(RtlImportError) as error:
-        import_project_rtl(str(project), filelist=str(filelist))
+    result = import_project_rtl(str(project), filelist=str(filelist))
 
-    assert error.value.code == "rtl_target_collision"
-    assert _files(project / "rtl") == []
+    assert _files(project / "rtl") == [
+        "b_include/defs.vh",
+        "demo.v",
+        "include/defs.vh",
+        "sources.f",
+    ]
+    assert (project / "rtl/include/defs.vh").read_text() == "`define OWNER_a 1\n"
+    assert (project / "rtl/b_include/defs.vh").read_text() == "`define OWNER_b 1\n"
+    assert (project / "rtl/sources.f").read_text() == (
+        "+incdir+include\n+incdir+b_include\ndemo.v\n"
+    )
+    assert result["include_dirs"] == ["rtl/include", "rtl/b_include"]
+
+
+def test_import_filelist_disambiguates_colliding_external_sources(tmp_path):
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    for owner in ("ip_a", "ip_b"):
+        (tmp_path / owner).mkdir(parents=True)
+        (tmp_path / owner / "pkg.sv").write_text(f"package {owner}_pkg; endpackage\n")
+    filelist = source_root / "sources.f"
+    filelist.write_text(f"{tmp_path}/ip_a/pkg.sv\n{tmp_path}/ip_b/pkg.sv\n")
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+
+    assert _files(project / "rtl") == ["ip_b_pkg.sv", "pkg.sv", "sources.f"]
+    assert result["rtl"] == ["rtl/pkg.sv", "rtl/ip_b_pkg.sv"]
+    assert (project / "rtl/sources.f").read_text() == "pkg.sv\nip_b_pkg.sv\n"
+
+
+def test_import_filelist_disambiguates_external_source_named_like_source_subdir(tmp_path):
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    (source_root / "sub").mkdir(parents=True)
+    (source_root / "sub" / "top.v").write_text("module top; endmodule\n")
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    (ext_dir / "sub").write_text("module ext_sub; endmodule\n")
+    filelist = source_root / "sources.f"
+    filelist.write_text(f"sub/top.v\n{ext_dir / 'sub'}\n")
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+
+    assert _files(project / "rtl") == ["ext_sub", "sources.f", "sub/top.v"]
+    assert result["rtl"] == ["rtl/sub/top.v", "rtl/ext_sub"]
+    assert (project / "rtl/sources.f").read_text() == "sub/top.v\next_sub\n"
 
 
 def test_import_verilog_reports_no_include_directories(tmp_path):

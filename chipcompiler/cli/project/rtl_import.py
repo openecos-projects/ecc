@@ -11,6 +11,7 @@ from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.project.manifest_write import update_manifest
 from chipcompiler.utility.filelist import (
     _remove_inline_comment,
+    disambiguate_name,
     parse_filelist,
     parse_incdir_directives,
 )
@@ -54,17 +55,12 @@ def import_project_rtl(
             )
         list_target = _target_for(source_list, source_list.parent, rtl_root)
         copied.append((source_list, list_target))
-        for entry in entries:
-            source = (source_list.parent / entry).resolve()
-            if not source.is_file():
-                raise RtlImportError(
-                    "rtl_source_not_found", "filelist source was not found", str(source)
-                )
-            copied.append((source, _target_for(source, source_list.parent, rtl_root)))
-        rtl_entries = [str(path.relative_to(root)) for _, path in copied[1:]]
+        sources = _filelist_sources(entries, source_list, rtl_root, list_target)
+        copied.extend(sources)
+        rtl_entries = [str(path.relative_to(root)) for _, path in sources]
         rtl_config = [str(list_target.relative_to(root))]
-        sources = copied[1:]
-        include_dirs = _include_directories(source_list, rtl_root)
+        source_rels = {path.relative_to(rtl_root).as_posix() for _, path in copied}
+        include_dirs = _include_directories(source_list, rtl_root, taken_paths=source_rels)
         copied.extend(_include_files(include_dirs, root, rtl_root, copied))
     else:
         if not verilog:
@@ -166,30 +162,103 @@ def contained_target(target: Path, root: Path, source: Path) -> Path:
     return target
 
 
-def _include_directories(source_list: Path, rtl_root: Path) -> dict[Path, Path]:
+def _reserve_path(taken: set[str], rel: str) -> None:
+    if rel and rel != ".":
+        taken.add(rel)
+        taken.add(rel.split("/", 1)[0])
+
+
+def _filelist_sources(
+    entries: list[str], source_list: Path, rtl_root: Path, list_target: Path
+) -> list[tuple[Path, Path]]:
+    """Map filelist sources below ``rtl/``, disambiguating colliding external basenames."""
+    resolved: list[tuple[Path, bool]] = []
+    for entry in entries:
+        source = (source_list.parent / entry).resolve()
+        if not source.is_file():
+            raise RtlImportError(
+                "rtl_source_not_found", "filelist source was not found", str(source)
+            )
+        resolved.append((source, source.is_relative_to(source_list.parent)))
+
+    assigned: dict[Path, Path] = {}
+    taken: set[str] = set()
+    _reserve_path(taken, list_target.relative_to(rtl_root).as_posix())
+    for source, in_tree in resolved:
+        if in_tree and source not in assigned:
+            target = _target_for(source, source_list.parent, rtl_root)
+            assigned[source] = target
+            _reserve_path(taken, target.relative_to(rtl_root).as_posix())
+
+    sources: list[tuple[Path, Path]] = []
+    seen: set[Path] = set()
+    for source, in_tree in resolved:
+        if source in seen:
+            continue
+        seen.add(source)
+        if in_tree:
+            sources.append((source, assigned[source]))
+            continue
+        try:
+            rel_name = disambiguate_name(source.name, str(source), taken, kind="sources")
+        except ValueError as exc:
+            raise RtlImportError(
+                "rtl_target_collision", str(exc), str(rtl_root / source.name)
+            ) from exc
+        taken.add(rel_name)
+        target = contained_target(rtl_root / rel_name, rtl_root, source)
+        assigned[source] = target
+        sources.append((source, target))
+    return sources
+
+
+def _include_directories(
+    source_list: Path, rtl_root: Path, *, taken_paths: set[str] | None = None
+) -> dict[Path, Path]:
     """Map each ``+incdir+`` directory of the filelist to its place below ``rtl/``.
 
-    A directory below the filelist's own directory keeps its relative path,
-    any other one (``../common``, an absolute path) is placed under ``rtl/``
-    by its name - the rule the listed sources follow.
+    A directory below the filelist's own directory keeps its relative path;
+    external directories sharing a basename are disambiguated with their parent
+    directory name rather than colliding under ``rtl/``.
     """
-    targets: dict[Path, Path] = {}
+    resolved_dirs: list[tuple[Path, bool]] = []
+    seen_dirs: set[Path] = set()
     for entry in parse_incdir_directives(str(source_list)):
         source_dir = (source_list.parent / entry).resolve()
-        if source_dir in targets:
+        if source_dir in seen_dirs:
             continue
+        seen_dirs.add(source_dir)
         if not source_dir.is_dir():
             raise RtlImportError(
                 "rtl_incdir_not_found", "filelist include directory was not found", str(source_dir)
             )
-        target = _target_for(source_dir, source_list.parent, rtl_root)
-        if target in targets.values():
-            raise RtlImportError(
-                "rtl_target_collision",
-                "multiple include directories map to the same target",
-                str(target),
+        resolved_dirs.append((source_dir, source_dir.is_relative_to(source_list.parent)))
+
+    targets: dict[Path, Path] = {}
+    taken: set[str] = set()
+    for rel in taken_paths or ():
+        _reserve_path(taken, rel)
+
+    for source_dir, in_tree in resolved_dirs:
+        if in_tree:
+            target = _target_for(source_dir, source_list.parent, rtl_root)
+            targets[source_dir] = target
+            _reserve_path(taken, target.relative_to(rtl_root).as_posix())
+
+    for source_dir, in_tree in resolved_dirs:
+        if in_tree:
+            continue
+        base_name = source_dir.name or "include"
+        try:
+            anchor = disambiguate_name(
+                base_name, str(source_dir), taken, kind="include directories"
             )
-        targets[source_dir] = target
+        except ValueError as exc:
+            raise RtlImportError(
+                "rtl_target_collision", str(exc), str(rtl_root / base_name)
+            ) from exc
+        taken.add(anchor)
+        targets[source_dir] = contained_target(rtl_root / anchor, rtl_root, source_dir)
     return targets
 
 

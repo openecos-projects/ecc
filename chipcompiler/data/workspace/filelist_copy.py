@@ -17,12 +17,11 @@ from pathlib import Path
 
 from chipcompiler.utility.filelist import (
     _remove_inline_comment,
+    disambiguate_name,
     parse_filelist,
     parse_incdir_directives,
     resolve_path,
 )
-
-_MAX_DISAMBIGUATION_SUFFIX = 99
 
 
 def _contained_relative(entry: str, filelist_dir: Path) -> str | None:
@@ -36,21 +35,6 @@ def _contained_relative(entry: str, filelist_dir: Path) -> str | None:
     if not resolved.is_relative_to(filelist_dir):
         return None
     return norm
-
-
-def _disambiguate_name(base_name: str, abs_path: str, taken: set[str], *, kind: str) -> str:
-    """Return *base_name* if free in *taken*, else disambiguate via parent dir name."""
-    if base_name not in taken:
-        return base_name
-    parent = os.path.basename(os.path.dirname(abs_path))
-    candidate = f"{parent}_{base_name}" if parent else base_name
-    suffix = 2
-    while candidate in taken:
-        candidate = f"{parent}_{suffix}_{base_name}" if parent else f"_{suffix}_{base_name}"
-        suffix += 1
-        if suffix > _MAX_DISAMBIGUATION_SUFFIX:
-            raise ValueError(f"filelist {kind} collide on basename {base_name}: {abs_path}")
-    return candidate
 
 
 def copy_filelist_with_sources(input_filelist: str, workspace_dir: str, logger=None) -> str:
@@ -106,7 +90,7 @@ def copy_filelist_with_sources(input_filelist: str, workspace_dir: str, logger=N
                     logger.debug(f"Skipping duplicate external source: {norm_abs}")
                 continue
             base_name = os.path.basename(norm_abs)
-            rel_path = _disambiguate_name(
+            rel_path = disambiguate_name(
                 base_name,
                 norm_abs,
                 copied_files | reserved_in_tree,
@@ -159,7 +143,7 @@ def copy_filelist_with_sources(input_filelist: str, workspace_dir: str, logger=N
                 | set(rewritten_incdirs.values())
                 | {p.split(os.sep, 1)[0] for p in copied_files | reserved_in_tree}
             )
-            incdir_anchor = _disambiguate_name(
+            incdir_anchor = disambiguate_name(
                 base_name,
                 norm_abs,
                 taken,

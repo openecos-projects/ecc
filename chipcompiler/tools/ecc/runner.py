@@ -26,6 +26,7 @@ from chipcompiler.tools.ecc.clock_tree import (
 from chipcompiler.tools.ecc.cts_outputs import collect_cts_outputs
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
+from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
@@ -461,6 +462,7 @@ def _save_geometry_snapshot(
             geometry_manifest,
         )
         return False
+    deduplicate_step_geometry(geometry_dir, workspace.directory)
     return True
 
 

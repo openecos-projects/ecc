@@ -301,3 +301,21 @@ def _extract_incdir_path(line: str) -> str:
     path = line.removeprefix("+incdir+")
     path = _remove_inline_comment(path).strip()
     return path.strip("\"'") or ""
+
+
+_MAX_DISAMBIGUATION_SUFFIX = 99
+
+
+def disambiguate_name(base_name: str, abs_path: str, taken: set[str], *, kind: str) -> str:
+    """Return *base_name* if free in *taken*, else disambiguate via parent dir name."""
+    if base_name not in taken:
+        return base_name
+    parent = os.path.basename(os.path.dirname(abs_path))
+    candidate = f"{parent}_{base_name}" if parent else base_name
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{parent}_{suffix}_{base_name}" if parent else f"_{suffix}_{base_name}"
+        suffix += 1
+        if suffix > _MAX_DISAMBIGUATION_SUFFIX:
+            raise ValueError(f"filelist {kind} collide on basename {base_name}: {abs_path}")
+    return candidate

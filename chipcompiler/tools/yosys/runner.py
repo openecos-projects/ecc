@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from chipcompiler.data import StateEnum, Workspace, YosysStep
+from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
 from chipcompiler.tools.yosys.metrics import build_step_metrics
@@ -135,7 +136,13 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
 
             with suspend_capture():
-                _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
+                if is_clockless_synthesis(workspace):
+                    logger.info(
+                        "Skipping synthesis STA for %s because the design has no clock",
+                        step.name or "synthesis",
+                    )
+                else:
+                    _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
 
             build_step_metrics(workspace=workspace, step=step)
 

@@ -1,6 +1,7 @@
 """Publish the optional final layout view independently of Harden deliverables."""
 
 from chipcompiler.data import EccStep, Workspace
+from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
 
 
@@ -18,5 +19,6 @@ def save_harden_layout(workspace: Workspace, step: EccStep, ecc_module: ECCTools
         )
         if not saved or not manifest.is_file():
             raise RuntimeError("geometry snapshot was not published")
+        deduplicate_step_geometry(step.output.geometry, workspace.directory)
     except Exception as error:
         workspace.logger.warning("Harden layout view unavailable: %s", error)
