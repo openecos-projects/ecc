@@ -59,6 +59,9 @@ permissions:
 jobs:
   check-version:
     name: Check Version Consistency
+    # Every job is gated so partial reruns also acquire a PR slot. The server
+    # controller releases gates of admitted runs until the entire CI completes.
+    environment: &ci-environment ${{ github.event_name == 'pull_request' && 'ci-pr-queue' || 'ci-unrestricted' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -71,6 +74,7 @@ jobs:
 
   list-versions:
     name: List dependency versions
+    environment: *ci-environment
     runs-on: ubuntu-latest
     outputs:
       oss_cad_suite_version: ${{ steps.resolve.outputs.oss_cad_suite_version }}
@@ -130,6 +134,7 @@ jobs:
 
   prepare-test-tools:
     name: Prepare test tools
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     steps:
@@ -164,6 +169,7 @@ jobs:
 
   test:
     name: Test
+    environment: *ci-environment
     needs: [check-version, list-versions, prepare-test-tools, pdk, sizer]
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -276,6 +282,7 @@ jobs:
 
   build-pyinstaller:
     name: Build PyInstaller Bundle
+    environment: *ci-environment
     needs: check-version
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -323,6 +330,7 @@ jobs:
 
   pdk:
     name: Fetch PDK
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     env:
@@ -405,6 +413,7 @@ jobs:
 
   sizer:
     name: Fetch Sizer
+    environment: *ci-environment
     needs: list-versions
     runs-on: ubuntu-latest
     env:
@@ -472,6 +481,7 @@ jobs:
 
   e2e-designs:
     name: List e2e designs
+    environment: *ci-environment
     needs: list-versions
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -503,6 +513,7 @@ jobs:
 
   e2e-packaged-flow:
     name: E2E (${{ matrix.design }})
+    environment: *ci-environment
     needs: [list-versions, build-pyinstaller, pdk, sizer, e2e-designs]
     if: github.event_name != 'push'
     strategy:
@@ -653,6 +664,17 @@ jobs:
           "$ecc_bin" param set floorplan.core_util 0.50 \
             --project "$RUNNER_TEMP/e2e-design-input/usb"
 
+      - name: Reserve MPC clock-buffer placement channels
+        if: matrix.design == 'mpc'
+        run: |
+          # The fixed macro layout has a 49.8 um gap. Two 30 um placement
+          # halos erase its rows, leaving the high-capacitance case3 clock
+          # pin too far from a legal CTS buffer site. A 20 um halo retains
+          # a 9.8 um channel without changing Liberty or electrical limits.
+          "$PWD/dist/ecc-bundle/ecc" param set \
+            floorplan.macro_placer.macro_placement_halo 20 \
+            --project "$RUNNER_TEMP/e2e-design-input/mpc"
+
       - name: Run design flows
         id: design-flow
         run: |
@@ -719,6 +741,7 @@ jobs:
 
   signoff-csv:
     name: Signoff CSV collector
+    environment: *ci-environment
     needs: [e2e-packaged-flow, e2e-designs]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -791,6 +814,7 @@ jobs:
           retention-days: 90
 
   lint:
+    environment: *ci-environment
     needs: check-version
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -806,10 +830,10 @@ jobs:
           build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check chipcompiler test agent
+        run: uv run --no-sync ruff format --check chipcompiler test agent scripts/ci_queue
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent
+        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent scripts/ci_queue
 
       - name: Basedpyright
         run: |
@@ -832,6 +856,7 @@ jobs:
 
   nix-build:
     name: Nix Build (flake checks)
+    environment: *ci-environment
     # Only the merge queue, nightly, and manual dispatch run this.
     if: github.event_name != 'pull_request' && github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -865,6 +890,7 @@ jobs:
 
   merge-gate:
     name: Merge Gate
+    environment: *ci-environment
     # Aggregate check for branch protection and the merge queue: the
     # required-check list never rots as jobs or designs change. "skipped"
     # fails the gate, except for nix-build which is PR-skipped by design.

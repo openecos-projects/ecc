@@ -6,6 +6,7 @@ a physical flow input; it provides a saved view of the design that was checked.
 
 from chipcompiler.data import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.builder import build_step
+from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.runner import create_db_engine
 from chipcompiler.utility.path import require_path
@@ -33,13 +34,15 @@ def save_checked_layout(
         if module is None:
             raise ValueError("Cannot load the checked physical input")
         module.def_save(def_path=require_path(view.output.def_, "checked DEF"))
+        geometry_dir = require_path(view.output.geometry, "checked geometry")
         if not module.geometry_snapshot_save(
-            output_dir=require_path(view.output.geometry, "checked geometry"),
+            output_dir=geometry_dir,
             thumbnail_path=view.output.image,
         ):
             raise ValueError("Geometry export failed")
         if not require_path(view.output.geometry_manifest, "checked geometry manifest").is_file():
             raise ValueError("Geometry manifest is missing")
+        deduplicate_step_geometry(geometry_dir, workspace.directory)
         return True
     except Exception as error:
         workspace.logger.warning("Post-route LEC layout unavailable: %s", error)

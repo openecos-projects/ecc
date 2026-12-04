@@ -351,8 +351,8 @@ class ECCToolsModule:
 
     def update_sta_data_config(
         self, db_config: PathArg, output_dir: PathArg, lib_paths: list[PathArg], sdc_path: PathArg
-    ):
-        self.ecc.db_init(
+    ) -> bool:
+        return self.ecc.db_init(
             config_path=db_config,
             output_path=output_dir,
             lib_paths=path_list(lib_paths),
@@ -472,9 +472,9 @@ class ECCToolsModule:
         """init verilog for iLVS"""
         return self.ecc.lvs_verilog_init(verilog, top_module)
 
-    def def_save(self, def_path: PathArg):
+    def def_save(self, def_path: PathArg) -> bool:
         """save def file"""
-        self.ecc.def_save(def_name=def_path)
+        return self.ecc.def_save(def_name=def_path)
 
     def gds_save(self, output_path: PathArg, layer_map_path: PathArg) -> bool:
         """save gds file"""
@@ -488,11 +488,11 @@ class ECCToolsModule:
         """Save hard-macro placement commands in Tcl format."""
         return self.ecc.tcl_save(output_path)
 
-    def verilog_save(self, output_verilog, cell_names: set | None = None):
+    def verilog_save(self, output_verilog, cell_names: set | None = None) -> bool:
         """verilog save"""
         if cell_names is None:
             cell_names = set()
-        self.ecc.netlist_save(netlist_path=output_verilog, exclude_cell_names=cell_names)
+        return self.ecc.netlist_save(netlist_path=output_verilog, exclude_cell_names=cell_names)
 
     def json_save(self, path: PathArg):
         self.ecc.json_save(path=path)
@@ -592,7 +592,7 @@ class ECCToolsModule:
         """
         generate step feature
         """
-        self.ecc.feature_tool(json_path, step)
+        return self.ecc.feature_tool(json_path, step)
 
     def feature_eval_map(self, path: PathArg, bin_cnt_x: int, bin_cnt_y: int):
         return self.ecc.feature_eval_map(
@@ -619,11 +619,11 @@ class ECCToolsModule:
     def report_wirelength(self, path: PathArg = ""):
         return self.ecc.report_wirelength(path=path)
 
-    def report_summary(self, path: PathArg):
+    def report_summary(self, path: PathArg) -> bool:
         """
         generate step report
         """
-        self.ecc.report_db(path)
+        return self.ecc.report_db(path)
 
     def report_congestion(self, path: PathArg = ""):
         return self.ecc.report_congestion(path=path)
@@ -666,8 +666,14 @@ class ECCToolsModule:
     def run_cts(self, config: PathArg, output: PathArg) -> bool:
         return self.ecc.run_cts(config, output)
 
+    def cts_last_status(self) -> dict | None:
+        """Return the latest CTS status when the native binding exposes it."""
+        getter = getattr(self.ecc, "cts_last_status", None)
+        status = getter() if callable(getter) else None
+        return status if isinstance(status, dict) else None
+
     def report_cts(self, output: PathArg):
-        self.ecc.cts_report(output)
+        return self.ecc.cts_report(output)
 
     def feature_cts_timing(self) -> dict:
         """Return post-optimization CTS FastSTA timing aggregates."""
@@ -681,7 +687,7 @@ class ECCToolsModule:
         """
         generate cts map feature
         """
-        self.ecc.feature_cts_eval(json_path, map_grid_size)
+        return self.ecc.feature_cts_eval(json_path, map_grid_size)
 
     ########################################################################
     # DRC api

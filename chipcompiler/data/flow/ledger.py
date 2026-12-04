@@ -19,10 +19,12 @@ from typing import TYPE_CHECKING, cast
 
 from chipcompiler.data.flow.build import FLOW_JSON_SCHEMA_VERSION
 from chipcompiler.data.flow.document import (
+    FLOW_TOPOLOGY_FIELD,
     STEP_RESULTS_DIGEST_FIELD,
     FlowStepEntry,
     ledger_workspace_directory,
 )
+from chipcompiler.data.flow.topology import stamp_flow_topology
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
 from chipcompiler.data.types import StateEnum
 
@@ -107,10 +109,9 @@ def save_ledger(flow) -> bool:
     if path is None:
         return False
     with _lock_for(path):
+        managed_fields = (SCHEMA_VERSION_FIELD, STEP_RESULTS_DIGEST_FIELD, FLOW_TOPOLOGY_FIELD)
         previous_document = {
-            field: flow.data[field]
-            for field in (SCHEMA_VERSION_FIELD, STEP_RESULTS_DIGEST_FIELD)
-            if field in flow.data
+            field: deepcopy(flow.data[field]) for field in managed_fields if field in flow.data
         }
         steps = flow.data.get("steps", [])
         # A malformed ledger may hold non-object steps; they carry no results.
@@ -120,6 +121,7 @@ def save_ledger(flow) -> bool:
             [] if workspace_directory is None else _reset_stale_steps(workspace_directory, records)
         )
         flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
+        stamp_flow_topology(flow.data)
         written: list = []
         try:
             if workspace_directory is not None:
@@ -131,7 +133,7 @@ def save_ledger(flow) -> bool:
             logger.exception("Failed to write the step results of %s", path)
         # Keep memory and disk describing the same document.
         restore_step_results(written)
-        for field in (SCHEMA_VERSION_FIELD, STEP_RESULTS_DIGEST_FIELD):
+        for field in managed_fields:
             if field in previous_document:
                 flow.data[field] = previous_document[field]
             else:
