@@ -150,6 +150,36 @@ def _yosys_source_config(workspace: Workspace, step: WorkspaceStep) -> tuple[boo
     return True, [], _declared_filelist(workspace)
 
 
+def _slang_extra_args(workspace: Workspace) -> list[str]:
+    """Extract and validate extra CLI arguments for ``yosys read_slang``."""
+    synthesis_cfg = workspace.parameters.data.get("synthesis")
+    if synthesis_cfg is None:
+        return []
+    if not isinstance(synthesis_cfg, Mapping):
+        raise ValueError("synthesis parameters must be a table")
+    raw_args = synthesis_cfg.get("slang_args", [])
+    if raw_args is None:
+        return []
+    if not isinstance(raw_args, list):
+        raise ValueError("synthesis.slang_args must be a list of strings")
+
+    extra_args: list[str] = []
+    for item in raw_args:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("synthesis.slang_args entries must be non-empty strings")
+        if any(ch in item for ch in ("\n", "\r", "\0")):
+            raise ValueError("synthesis.slang_args entries must not contain control newlines")
+        token = item.strip()
+        if token in {"--top", "--cmd-file"} or token.startswith(
+            ("--top=", "--cmd-file=", "-f", "-F", "-C")
+        ):
+            raise ValueError(
+                f"synthesis.slang_args must not override top module or filelist flags: {token!r}"
+            )
+        extra_args.append(token)
+    return extra_args
+
+
 _DEFAULT_NO_CLOCK_ABC_FREQ_MHZ = 100
 
 
@@ -264,8 +294,10 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
 
     use_slang, native_rtl_files, slang_filelist = _yosys_source_config(workspace, step)
     step.data.requires_slang = use_slang
+    slang_extra_args = _slang_extra_args(workspace)
 
     script.set("use_slang", "true" if use_slang else "false")
+    script.set_list("slang_extra_args", slang_extra_args)
     if use_slang and slang_filelist:
         script.comment("RTL source files (from filelist)")
         script.set_path("filelist", _abspath(slang_filelist))
