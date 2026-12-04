@@ -269,6 +269,7 @@ Inputs: T_clk = 20 ns (frequency_max = 50 MHz), WS = +16.622 ns, HPWL = 3143.52 
 
 Key points:
 
+- **Repair ownership** (`gate_catalog.GATE_REPAIR_OWNERS`): the Stage column names who *measures* a gate; the four setup/hold gates (`GATE_SETUP_SLACK`, `GATE_HOLD_SLACK`, `GATE_SETUP_NVP`, `GATE_HOLD_NVP`) are *repaired* by `timing_optimization` — the Sizer's setup and FF hold passes run before routing, so a violation that survives routing is repaired by rerunning from `timing_optimization` with adjusted `timing_opt.*` parameters, never in the reports. Diagnosis entries name the owner and this remedy.
 - **RCX is not a gate** — parasitic-extraction corner coverage feeds the **evidence index** (§6): missing extraction lowers the evidence grade or triggers UNKNOWN, but it is not by itself a physical failure.
 - An unavailable gate comes in two flavors: `not_verified` (the stage did not complete successfully) and `corrupt` (the stage succeeded but its evidence is missing/corrupt). The former → overall NOT_VERIFIED; the latter → UNKNOWN. Neither is FAIL.
 - Intermediate-stage anomalies (detailed-routing violations, placement congestion overflow) only trigger feature-level WATCH/FAIL diagnoses — only **final signoff checks** that persist trigger PHYSICAL_FAIL.

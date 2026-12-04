@@ -15,6 +15,7 @@ from chipcompiler.analysis.qor.calibration import (
     TIMING_FAIL_FRACTION,
     clamp01,
 )
+from chipcompiler.analysis.qor.gate_catalog import gate_repair_owner
 from chipcompiler.analysis.qor.models import Diagnosis, SupportingMetric
 
 # Quality dimensions start counting as bottlenecks below this coordinate.
@@ -71,6 +72,25 @@ def _gate_magnitude(gate, inputs):
     return 1.0
 
 
+def _repair_owner_hypothesis(gate_id: str, fallback: str) -> str:
+    """The repair hypothesis, naming the step that owns fixing *gate_id*."""
+    owner = gate_repair_owner(gate_id)
+    if owner is None:
+        return fallback
+    return (
+        f"Repair is owned by the {owner} step, whose sizing passes run before "
+        "routing: rerun the flow from there after adjusting the timing_opt "
+        f"parameters. {fallback}"
+    )
+
+
+def _repair_owner_validation(gate_id: str, fallback: str) -> str:
+    owner = gate_repair_owner(gate_id)
+    if owner is None:
+        return fallback
+    return f"Rerun from {owner} through the signoff steps and confirm closure with STA."
+
+
 def _gate_diagnosis(gate, inputs) -> Diagnosis:
     magnitude = _gate_magnitude(gate, inputs)
     blocking = gate.blocks_tapeout
@@ -89,11 +109,14 @@ def _gate_diagnosis(gate, inputs) -> Diagnosis:
             if numeric_support is not None
             else f"{gate.stage} signoff slack gate failed."
         )
-        hypothesis = (
+        hypothesis = _repair_owner_hypothesis(
+            gate.id,
             "Review the failing signoff timing paths and evaluate placement/routing "
-            "adjustments correlated with slack recovery."
+            "adjustments correlated with slack recovery.",
         )
-        validation = "Rerun STA after implementation changes to confirm slack >= 0."
+        validation = _repair_owner_validation(
+            gate.id, "Rerun STA after implementation changes to confirm slack >= 0."
+        )
     elif blocking:
         interpretation = (
             f"{gate.stage} signoff reports {numeric_support:g} violation(s); "
@@ -101,11 +124,14 @@ def _gate_diagnosis(gate, inputs) -> Diagnosis:
             if numeric_support is not None
             else f"{gate.stage} signoff gate failed."
         )
-        hypothesis = (
+        hypothesis = _repair_owner_hypothesis(
+            gate.id,
             f"Inspect the {gate.stage} violation reports and evaluate a corrective rerun "
-            "of the responsible implementation step."
+            "of the responsible implementation step.",
         )
-        validation = f"Rerun the {gate.stage} signoff check and confirm a clean result."
+        validation = _repair_owner_validation(
+            gate.id, f"Rerun the {gate.stage} signoff check and confirm a clean result."
+        )
     else:
         interpretation = (
             f"{gate.stage} advisory check reports {numeric_support:g} violation(s); "

@@ -267,6 +267,7 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 要点：
 
+- **修复归属**（`gate_catalog.GATE_REPAIR_OWNERS`）：Stage 列给出的是**测量**门禁的步骤；四个 setup/hold 门禁（`GATE_SETUP_SLACK`、`GATE_HOLD_SLACK`、`GATE_SETUP_NVP`、`GATE_HOLD_NVP`）的**修复**归属于 `timing_optimization`——Sizer 的 setup 与 FF hold 两个 pass 都在布线前执行，因此存活到布线后的违例只能通过从 `timing_optimization` 连同调整后的 `timing_opt.*` 参数重跑来修复，而不是修改报告。诊断条目会写出归属步骤与该修复路径。
 - **RCX 不是门禁**——寄生提取的 corner 覆盖进**证据指数**（§6），提取缺失会压低证据等级或触发 UNKNOWN，但本身不构成物理失败。
 - 门禁不可用（`unavailable`）分两种：`not_verified`（该步骤未成功执行）与 `corrupt`（步骤成功但证据缺失/损坏）。前者 → 总体 NOT_VERIFIED，后者 → UNKNOWN，都不是 FAIL。
 - 中间步骤的异常（布线中的 DR 违规、布局拥塞溢出）只触发特征级 WATCH/FAIL 诊断，不触发 PHYSICAL_FAIL——只有**最终签核检查**持续失败才算。
