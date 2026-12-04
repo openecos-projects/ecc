@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from chipcompiler.data import EccOutput, OriginDesign, StepEnum, Workspace
+from chipcompiler.data import EccOutput, OriginDesign, StateEnum, StepEnum, Workspace
 from chipcompiler.data.flow.build import build_dynamic_flow_data
 from chipcompiler.data.handshake import (
     DesignFiles,
@@ -12,6 +12,7 @@ from chipcompiler.data.handshake import (
     StepResponse,
     UpstreamResponse,
     build_step_request,
+    missing_design_data,
     write_response,
 )
 from chipcompiler.data.types import AnalysisData, DesignState
@@ -48,6 +49,13 @@ def _request(flow: EngineFlow, name: str):
         attempt_id=f"attempt-{name}",
         layout_image=True,
     )
+
+
+def _run_succeeded(flow: EngineFlow, name: str) -> None:
+    """Mark the ledger record of *name* as the run the flow claims."""
+    record = flow.get_step(name, "ecc") or flow.get_step(name, "dreamplace")
+    assert record is not None
+    record["state"] = StateEnum.Success.value
 
 
 def test_every_step_rebuilds_from_its_request(tmp_path, monkeypatch):
@@ -89,6 +97,7 @@ def test_sta_accepts_the_filled_design_and_rcx_parasitics(tmp_path):
             warnings=frozenset(),
         ),
     )
+    _run_succeeded(flow, StepEnum.RCX.value)
 
     _step, request = _request(flow, StepEnum.STA.value)
 
@@ -101,6 +110,36 @@ def test_sta_accepts_the_filled_design_and_rcx_parasitics(tmp_path):
         AnalysisData.PARASITICS: UpstreamResponse("18_rcx_ecc", "attempt-rcx"),
     }
     assert request.final_step is False
+
+
+def test_a_request_accepts_only_the_run_the_ledger_claims(tmp_path):
+    """A link to a step the ledger does not claim reads nothing.
+
+    The upstream answered in an earlier run, but its record is no longer
+    Success: the run was replaced or failed since. Its outputs are stale, so
+    the request links it unanswered and the step fails closed on the data.
+    """
+    flow = _wired_flow(tmp_path)
+    write_response(
+        tmp_path / "18_rcx_ecc",
+        StepResponse(
+            step="rcx",
+            tool="ecc",
+            attempt_id="attempt-rcx",
+            status=ResponseStatus.SUCCESS,
+            design=DesignFiles(),
+            design_states=frozenset(),
+            outputs={AnalysisData.PARASITICS: ()},
+            design_source=None,
+            upstream={},
+            warnings=frozenset(),
+        ),
+    )
+
+    step, request = _request(flow, StepEnum.STA.value)
+
+    assert request.upstream[AnalysisData.PARASITICS] == UpstreamResponse("18_rcx_ecc", None)
+    assert AnalysisData.PARASITICS in missing_design_data(request, step, declared_spef=None)
 
 
 @pytest.mark.parametrize(("name", "final"), [("harden", True), ("placement", False)])
