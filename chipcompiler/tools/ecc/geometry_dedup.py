@@ -1,7 +1,5 @@
 """Deduplicate identical immutable epoch files across step geometry snapshots."""
 
-from __future__ import annotations
-
 import hashlib
 import logging
 import os

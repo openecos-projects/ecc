@@ -1,7 +1,5 @@
 """Tests for immutable epoch geometry snapshot hardlink deduplication."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
