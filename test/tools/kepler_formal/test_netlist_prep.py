@@ -17,16 +17,18 @@ def test_prepare_netlist_strips_physical_cells_and_decompresses(tmp_path):
     netlist.write_text(
         "module gcd (clk);\n"
         "  input clk;\n"
-        "  FILLTAPH7R BNDRY_CAP_1 (  );\n"
-        "  FILLER4H7R FILLER4H7R_0 (  );\n"
-        "  FILLER4H7R FILLER4H7R_1(.VDD(VDD));\n"
-        "  FILLCAP16H7L DCAP_1 (  );\n"
-        "  P65_1233_FILLER50 IOFIL_E_0 (  );\n"
-        "  P65_1233_CORNER corner_ll (  );\n"
+        "  TAPX1_9TSVT BNDRY_CAP_1 (  );\n"
+        "  FILL4_9TSVT FILL4_9TSVT_0 (  );\n"
+        "  FILL4_9TSVT FILL4_9TSVT_1(.VDD(VDD));\n"
+        "  FILLCAP16 DCAP_1 (  );\n"
+        "  PFILL50 IOFIL_E_0 (  );\n"
+        "  PCORNER corner_ll (  );\n"
         "endmodule\n"
     )
     physical = physical_cell_names(
-        SimpleNamespace(fillers=["FILLER4H7R"], tap_cell="FILLTAPH7R", end_cap=None)
+        SimpleNamespace(
+            fillers=["FILL4_9TSVT", "PFILL50"], tap_cell="TAPX1_9TSVT", end_cap="PCORNER"
+        )
     )
     target = tmp_path / "gate_compare.v"
 
@@ -79,7 +81,7 @@ def test_prepare_netlist_strips_standard_cell_supply_connections(tmp_path):
     liberty = tmp_path / "stdcell.lib"
     liberty.write_text(
         "library(test) {\n"
-        "  cell (BUFX20H7L) {\n"
+        "  cell (BUFX24_9TLVT) {\n"
         "    pg_pin (VDD) { pg_type : primary_power; }\n"
         "    pg_pin (VSS) { pg_type : primary_ground; }\n"
         "  }\n"
@@ -88,9 +90,9 @@ def test_prepare_netlist_strips_standard_cell_supply_connections(tmp_path):
     netlist = tmp_path / "gate.v"
     netlist.write_text(
         "module top;\n"
-        "  BUFX20H7L u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
-        "  P65_1233_VDD1 pad0 (.VDD1(PLL_AVDD));\n"
-        "  P65_1233_VDD3 pad1 (.VDD(PLL_DVDD));\n"
+        "  BUFX24_9TLVT u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
+        "  PVDD1 pad0 (.VDD1(PLL_AVDD));\n"
+        "  PVDD2 pad1 (.VDD(PLL_DVDD));\n"
         "endmodule\n"
     )
     target = tmp_path / "gate_compare.v"
@@ -99,7 +101,7 @@ def test_prepare_netlist_strips_standard_cell_supply_connections(tmp_path):
 
     assert prepared == target
     text = prepared.read_text()
-    assert "BUFX20H7L u0 (.A(a), .Y(y));" in text
+    assert "BUFX24_9TLVT u0 (.A(a), .Y(y));" in text
     assert ".VDD1(PLL_AVDD)" in text
     assert ".VDD(PLL_DVDD)" in text
 
@@ -108,7 +110,7 @@ def test_prepare_netlist_strips_supply_connections_without_instance_whitespace(t
     liberty = tmp_path / "stdcell.lib"
     liberty.write_text(
         "library(test) {\n"
-        "  cell (BUFX20H7L) {\n"
+        "  cell (BUFX24_9TLVT) {\n"
         "    pg_pin (VDD) { pg_type : primary_power; }\n"
         "    pg_pin (VSS) { pg_type : primary_ground; }\n"
         "  }\n"
@@ -117,9 +119,9 @@ def test_prepare_netlist_strips_supply_connections_without_instance_whitespace(t
     netlist = tmp_path / "gate.v"
     netlist.write_text(
         "module top;\n"
-        "  BUFX20H7L u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
-        "  BUFX20H7L u1(.A(a),.VDD(VDD),.VSS(VSS),.Y(y));\n"
-        "  BUFX20H7L \\u2 (.A(a), .VDD(VDD), .Y(y));\n"
+        "  BUFX24_9TLVT u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
+        "  BUFX24_9TLVT u1(.A(a),.VDD(VDD),.VSS(VSS),.Y(y));\n"
+        "  BUFX24_9TLVT \\u2 (.A(a), .VDD(VDD), .Y(y));\n"
         "endmodule\n"
     )
     target = tmp_path / "gate_compare.v"
@@ -128,9 +130,9 @@ def test_prepare_netlist_strips_supply_connections_without_instance_whitespace(t
 
     assert prepared == target
     text = prepared.read_text()
-    assert "BUFX20H7L u0 (.A(a), .Y(y));" in text
-    assert "BUFX20H7L u1(.A(a),.Y(y));" in text
-    assert "BUFX20H7L \\u2 (.A(a), .Y(y));" in text
+    assert "BUFX24_9TLVT u0 (.A(a), .Y(y));" in text
+    assert "BUFX24_9TLVT u1(.A(a),.Y(y));" in text
+    assert "BUFX24_9TLVT \\u2 (.A(a), .Y(y));" in text
     assert ".VDD(VDD)" not in text
     assert ".VSS(VSS)" not in text
 
@@ -172,7 +174,7 @@ def test_prepare_netlist_preserves_functional_supply_named_ports(tmp_path):
     )
     target = tmp_path / "golden_compare.v"
 
-    prepared = prepare_netlist(netlist, target, set(), {"BUFX20H7L": {"VDD", "VSS"}})
+    prepared = prepare_netlist(netlist, target, set(), {"BUFX24_9TLVT": {"VDD", "VSS"}})
 
     assert prepared == netlist
     assert ".VDD(VDD)" in netlist.read_text()

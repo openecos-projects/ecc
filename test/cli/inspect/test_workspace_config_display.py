@@ -23,7 +23,7 @@ def project_workspace(create_cli_project, mock_pdk_validation):
     directory = project / "baseline"
     (directory / "home").mkdir(parents=True)
     workspace = Workspace(directory=directory)
-    workspace.pdk = PDK(name="ics55", version="v1")
+    workspace.pdk = PDK(name="ics55", version="v2")
     workspace.config = build_workspace_config_paths(workspace)
     write_missing_tool_configs(workspace)
     workspace.parameters = get_parameters("ics55", directory / "home" / "params.toml")

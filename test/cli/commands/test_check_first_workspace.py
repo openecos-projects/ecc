@@ -24,6 +24,7 @@ class TestCheckBeforeTheFirstWorkspace:
         if with_pdk:
             pdk = tmp_path / "pdk"
             pdk.mkdir()
+            (pdk / "VERSION").write_text("ics55-v2\n")
             monkeypatch.setenv("ECC_PDK_ROOT", str(pdk))
             monkeypatch.setattr(
                 "chipcompiler.cli.project.config._validate_pdk_contents",
