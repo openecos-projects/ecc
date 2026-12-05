@@ -26,7 +26,7 @@ def _workspace(tmp_path: Path, make_ics55_parameters) -> Workspace:
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -126,8 +126,9 @@ def test_placement_and_diff_opt_keep_distinct_actions_through_profile_expansion(
     monkeypatch.setattr(
         builder,
         "prepare_diff_opt_drive_table",
-        lambda _workspace, _step, params: params
-        | {"buffering_candidate_drive_strength_table": "generated.json"},
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
     )
     steps = [
         _step(workspace, tmp_path, name)
@@ -181,8 +182,9 @@ def test_geometry_only_modes_disable_midplace_repair_session(
     monkeypatch.setattr(
         builder,
         "prepare_diff_opt_drive_table",
-        lambda _workspace, _step, params: params
-        | {"buffering_candidate_drive_strength_table": "generated.json"},
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
     )
     modes = {
         StepEnum.MACRO_PLACEMENT.value: DreamplaceRunMode.MACRO_PLACEMENT,
@@ -336,8 +338,9 @@ def test_default_step_padding_modes_across_flow(
     monkeypatch.setattr(
         builder,
         "prepare_diff_opt_drive_table",
-        lambda _workspace, _step, params: params
-        | {"buffering_candidate_drive_strength_table": "generated.json"},
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
     )
 
     steps = {
@@ -415,8 +418,9 @@ def test_placement_single_side_padding_does_not_leak_into_sizing_or_timing_opt(
     monkeypatch.setattr(
         builder,
         "prepare_diff_opt_drive_table",
-        lambda _workspace, _step, params: params
-        | {"buffering_candidate_drive_strength_table": "generated.json"},
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
     )
 
     steps = {

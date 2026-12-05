@@ -12,6 +12,7 @@ def _ready_project(tmp_path, monkeypatch):
     project = tmp_path / "project"
     pdk = tmp_path / "pdk"
     pdk.mkdir()
+    (pdk / "VERSION").write_text("ics55-v2\n")
     assert cli_main.run(["init", str(project)]) == 0
     monkeypatch.setattr(
         "chipcompiler.cli.project.config._validate_pdk_contents",

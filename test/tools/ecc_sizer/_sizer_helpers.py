@@ -29,7 +29,7 @@ def _workspace(tmp_path):
         design=OriginDesign(name="gcd", top_module="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
             libs=[Path("slow.lib")],

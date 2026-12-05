@@ -21,7 +21,7 @@ def sta_template():
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     configs_dir = Path(__file__).resolve().parents[2] / "chipcompiler/tools/ecc/configs"
-    return tool_config(configs_dir, "sta_ecc.json", PDK(name="ics55", version="v1"))
+    return tool_config(configs_dir, "sta_ecc.json", PDK(name="ics55", version="v2"))
 
 
 @pytest.mark.parametrize("read_only", [False, True])

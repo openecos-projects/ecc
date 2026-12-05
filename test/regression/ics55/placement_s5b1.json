@@ -40,9 +40,9 @@
   "placement_sizing_mode": "place_only",
   "sizing_parameterization": "real_size",
   "openroad_vt_suffixes": [
-    "H7H",
-    "H7R",
-    "H7L"
+    "_9THVT",
+    "_9TSVT",
+    "_9TLVT"
   ],
   "routability_opt_flag": 1,
   "l_shape_routability_flag": 1,

@@ -919,7 +919,7 @@ def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
 ):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     tech = next((pdk_root / "prtech").rglob("*.lef"))
-    lef = next(pdk_root.rglob("ics55_LLSC_H7CR_ecos.lef"))
+    lef = next(pdk_root.rglob("ICsprout55_9TSVT_basic.lef"))
     lib = next(pdk_root.rglob("*.lib"))
     sdc_source = tmp_path / "source.sdc"
     sdc_source.write_text(SDC_INPUT_TEMPLATE)
@@ -1067,7 +1067,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
     assert workspace.parameters.data["step_params"] == {"placement": placement_edits}
     assert floorplan["die_builder"] == {
         "mode": "die_util",
-        "site_name": "core7",
+        "site_name": "SC9T_site",
         "margin": {
             "left_micron": 2,
             "right_micron": 2,
@@ -1653,7 +1653,7 @@ def test_create_workspace_v2_applies_one_bottom_layer_to_every_routing_target(
     The layer must not be promoted into parameters: parameters outrank the
     tool-config layers, so a copy there would override a PDK supplying its own.
     """
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v2")
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     rtl_path = tmp_path / "gcd.v"
     rtl_path.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
 
@@ -1688,7 +1688,7 @@ def test_create_workspace_v2_explicit_layer_overrides_the_pdk_configuration(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
 ):
     """Parameter fan-out is reserved for what the caller asked for explicitly."""
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v2")
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     rtl_path = tmp_path / "gcd.v"
     rtl_path.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
 
@@ -1711,7 +1711,7 @@ def test_create_workspace_keeps_a_routing_override_carried_by_the_pdk_root(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
 ):
     """A PDK's own `ecc-configs/` override survives workspace creation."""
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v2")
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     override = pdk_root / "ecc-configs" / "ecc" / "routing_ecc.json"
     override.parent.mkdir(parents=True)
     assert json_write(override, {"RT": {"-bottom_routing_layer": "MET3"}})
