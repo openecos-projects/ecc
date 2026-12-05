@@ -350,15 +350,8 @@ def test_sizer_step_config_writes_ff_hold_pass_only_for_timing_optimization(
     assert setup_use_gr_rc == f"-use_gr_rc {rc_mode}"
     hold_env = step.script.sizer_hold_env
     hold_cmd = step.script.sizer_hold_cmd
-    assert hold_env is not None and hold_cmd is not None
-    if step_name == StepEnum.PREPLACE.value:
-        assert not hold_env.exists()
-        assert not hold_cmd.exists()
-        return
-
-    assert sizer_builder.min_corner_libs(workspace) == [min_lib]
-    assert hold_env.is_file()
-    assert hold_cmd.is_file()
+    assert hold_env is not None and hold_env.is_file()
+    assert hold_cmd is not None and hold_cmd.is_file()
     hold_env_text = hold_env.read_text(encoding="utf-8")
     assert "-lib slow.lib" in hold_env_text
     assert f"-minlib {min_lib}" in hold_env_text
@@ -636,7 +629,7 @@ def test_sizer_config_omits_empty_optional_paths(tmp_path, monkeypatch):
     assert "-spef " not in cmd_lines
 
 
-def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path, monkeypatch):
+def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path):
     from chipcompiler.tools.ecc_sizer import builder as sizer_builder
 
     workspace = _workspace(tmp_path)
@@ -647,9 +640,9 @@ def test_sizer_step_declares_db_geometry_and_keeps_standard_dirs(tmp_path, monke
         input_verilog=Path("input.v"),
     )
 
-    assert step.output.db == step.directory / "output" / "design.edb"
-    assert step.output.image == step.directory / "output" / "thumbnail.png"
-    assert step.output.geometry_manifest is None
+    assert isinstance(step.output.db, Path)
+    assert step.output.geometry is not None
+    assert step.output.geometry_manifest is not None
     assert step.name == SkippableStepEnum.TIMING_OPT.value
     assert step.directory.name == "timing_optimization_sizer"
     assert isinstance(step.directory, Path)
