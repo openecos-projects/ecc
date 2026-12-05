@@ -5,11 +5,13 @@ file, ``handoff.json``. That file is all this module reads of ECC-FE: the
 sources and headers it lists are copied below ``rtl/`` and a filelist that
 carries its include directories, defines and parameter overrides is written
 beside them. Timing constraints it names become the project's ``design.sdc``
-when they are a timing input ECC reads.
+when they are a timing input ECC reads. A design the frontend found to have
+no clock is set up to run without one.
 """
 
 import hashlib
 import json
+import math
 import os
 import shutil
 from dataclasses import dataclass
@@ -42,6 +44,10 @@ class Handoff:
     run: str
     top: str
     clock_port: str | None
+    #: ``parameter`` or ``detected`` with a clock port, ``none`` when the
+    #: design has no clock, ``None`` when the frontend could not tell.
+    clock_port_source: str | None
+    frequency_mhz: float | None
     files: tuple[Path, ...]
     headers: tuple[Path, ...]
     incdirs: tuple[Path, ...]
@@ -97,6 +103,8 @@ def read_handoff(manifest: str) -> Handoff:
             run=str(document["source"]["run"]),
             top=design["top"],
             clock_port=design["clock_port"],
+            clock_port_source=design.get("clock_port_source"),
+            frequency_mhz=_positive(design.get("frequency_mhz")),
             files=_verified(path.parent, rtl["files"]),
             headers=_verified(path.parent, rtl["headers"]),
             incdirs=tuple((path.parent / entry).resolve() for entry in rtl["incdirs"]),
@@ -108,6 +116,12 @@ def read_handoff(manifest: str) -> Handoff:
         raise RtlImportError(
             "fe_handoff_invalid", f"handoff manifest is missing a field: {exc}", str(path)
         ) from exc
+
+
+def _positive(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
 
 
 def _verified(base: Path, entries: list[dict[str, str]]) -> tuple[Path, ...]:
@@ -186,6 +200,9 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
     if timing:
         design["sdc"] = str(timing[0][1].relative_to(root))
     register_rtl(root, design, rtl_entries, origin_filelist=str(filelist.relative_to(root)))
+    no_clock, setup_warnings = False, []
+    if handoff.clock_port_source == "none" and not timing:
+        no_clock, setup_warnings = _set_up_without_clock(root, handoff)
     result = {
         "project": str(root),
         "status": "rtl_imported",
@@ -194,11 +211,65 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         "include_dirs": [str(path.relative_to(root)) for path in include_dirs] or None,
         "top": handoff.top,
         "clock_port": handoff.clock_port,
+        **({"no_clock": True} if no_clock else {}),
         "sdc": design.get("sdc"),
         "handoff": str(handoff.path),
         "frontend": handoff.generator,
     }
-    return [*warnings, *_clock_warnings(root, handoff.clock_port), result]
+    return [*warnings, *setup_warnings, *_clock_warnings(root, handoff), result]
+
+
+def _set_up_without_clock(root: Path, handoff: Handoff) -> tuple[bool, list[dict]]:
+    """Set the project up for a design the frontend found to have no clock.
+
+    ``ecc init`` points ``design.sdc`` at a template whose primary clock is
+    ``clk``. While that file is unedited it is dropped, so the project runs in
+    no-clock mode. An edited timing input is the user's: it is kept, and a
+    warning says why the project still has a clock. Like ``ecc project set``,
+    the edit skips full project validation: an import may come before
+    ``ecc pdk set-root``.
+    """
+    from chipcompiler.cli.project.project_application import (
+        ProjectApplicationError,
+        apply_project,
+    )
+    from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
+    from chipcompiler.project.manifest import ManifestError
+
+    cfg = load_project_config(str(root / CONFIG_FILENAME))
+    unsets: tuple[str, ...] = ()
+    if cfg.design_sdc:
+        try:
+            unedited = (root / cfg.design_sdc).read_text(encoding="utf-8") == SDC_INPUT_TEMPLATE
+        except OSError:
+            unedited = False
+        if not unedited:
+            return False, [
+                warning_record(
+                    "fe_handoff_clockless_timing_input",
+                    timing_input=cfg.design_sdc,
+                    constrained_port=cfg.design_clock_port,
+                    reason="the frontend found no clock in the design, but the timing input "
+                    "declares one; to run without a clock, unset design.sdc",
+                )
+            ]
+        unsets = ("design.sdc",)
+    sets = ["flow.no_clock=true"]
+    if handoff.frequency_mhz is not None:
+        sets.append(f"design.frequency_mhz={handoff.frequency_mhz}")
+    try:
+        apply_project(
+            root, sets=tuple(sets), unsets=unsets, add_rtl=(), remove_rtl=(), validate=False
+        )
+    except (ManifestError, ProjectApplicationError) as exc:
+        return False, [
+            warning_record(
+                "fe_handoff_no_clock_not_set",
+                reason=f"the frontend found no clock in the design, but the project could not "
+                f"be set up without one ({exc}); set flow.no_clock = true and unset design.sdc",
+            )
+        ]
+    return True, []
 
 
 def _timing_input(root: Path, sdc: Path | None) -> tuple[list[tuple[Path, Path]], list[dict]]:
@@ -226,22 +297,37 @@ def _timing_input(root: Path, sdc: Path | None) -> tuple[list[tuple[Path, Path]]
     return [(sdc, destination)], []
 
 
-def _clock_warnings(root: Path, clock_port: str | None) -> list[dict]:
-    """Warn when the project constrains another port than the design's clock.
+def _clock_warnings(root: Path, handoff: Handoff) -> list[dict]:
+    """Warn when the project's clock may not be the design's.
 
     A project whose ``design.sdc`` timing input declares the primary clock
     takes the clock port from there, not from ``[design] clock_port``.
     """
     cfg = load_project_config(str(root / CONFIG_FILENAME))
-    if not clock_port or cfg._timing_input_error or cfg.design_clock_port == clock_port:
+    if cfg._timing_input_error:
         return []
-    return [
-        warning_record(
-            "clock_port_mismatch",
-            clock_port=clock_port,
-            constrained_port=cfg.design_clock_port,
-            timing_input=cfg.design_sdc,
-            reason="the timing input declares the primary clock on another port "
-            "than the clock of the imported design; edit its primary_clocks",
-        )
-    ]
+    if handoff.clock_port:
+        if cfg.design_clock_port == handoff.clock_port:
+            return []
+        return [
+            warning_record(
+                "clock_port_mismatch",
+                clock_port=handoff.clock_port,
+                constrained_port=cfg.design_clock_port,
+                timing_input=cfg.design_sdc,
+                reason="the timing input declares the primary clock on another port "
+                "than the clock of the imported design; edit its primary_clocks",
+            )
+        ]
+    if handoff.clock_port_source is None and cfg.design_clock_port:
+        return [
+            warning_record(
+                "fe_handoff_clock_unknown",
+                constrained_port=cfg.design_clock_port,
+                timing_input=cfg.design_sdc,
+                reason="the frontend could not tell the clock of the design; check that the "
+                "timing input's clock is a port of the top module, or, for a design "
+                "without a clock, set flow.no_clock = true and unset design.sdc",
+            )
+        ]
+    return []

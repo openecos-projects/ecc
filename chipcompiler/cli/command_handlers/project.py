@@ -150,6 +150,15 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
         # including inference from an absent/blank clock, and is visible here.
         records[0]["no_clock"] = decision.enabled
         records[0]["no_clock_source"] = decision.source
+        if decision.enabled and not (cfg.design_clock_port or "").strip():
+            # The virtual clock that times a design without one; an invalid
+            # frequency is reported where it is used.
+            from chipcompiler.data.workspace.sdc import no_clock_budget
+
+            with contextlib.suppress(ValueError):
+                frequency, source = no_clock_budget(cfg.design_frequency_mhz)
+                records[0]["no_clock_budget_ns"] = 1000.0 / frequency
+                records[0]["no_clock_budget_source"] = source
 
     if cfg.design_rtl:
         # Every declared RTL source must exist and have a usable shape —

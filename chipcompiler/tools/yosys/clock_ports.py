@@ -40,7 +40,11 @@ def missing_clock_ports(workspace: Workspace, netlist: str | Path) -> list[str]:
         if target in ports:
             continue
         closest = difflib.get_close_matches(target, sorted(ports), n=3)
-        hint = f"; closest ports: {', '.join(closest)}" if closest else ""
+        hint = (
+            f"; closest ports: {', '.join(closest)}"
+            if closest
+            else "; for a design without a clock, set flow.no_clock = true and unset design.sdc"
+        )
         problems.append(
             f"clock target {target!r} of the timing constraints is not a port of "
             f"top module {top!r}{hint}"

@@ -31,16 +31,31 @@ def effective_skip_steps(cfg: "ProjectConfig", flow_config: FlowConfig | None) -
     from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
     from chipcompiler.rtl2gds import resolve_skip_steps
 
+    return resolve_skip_steps(
+        _policy_probe(cfg, flow_config) or None,
+        materials=ProjectNoClockDecisionResolver(cfg).materials(),
+    )
+
+
+def effective_no_clock(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> bool:
+    """Whether the run has no clock, by the policy that decides its skipped steps."""
+    from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
+    from chipcompiler.rtl2gds import resolve_no_clock
+
+    return resolve_no_clock(
+        _policy_probe(cfg, flow_config) or None,
+        materials=ProjectNoClockDecisionResolver(cfg).materials(),
+    ).enabled
+
+
+def _policy_probe(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> dict[str, object]:
     explicit = _explicit_keys(cfg)
     probe: dict[str, object] = dict(flow_config or {})
     if "skip_steps" not in probe and "flow.skip_steps" in explicit:
         probe["skip_steps"] = cfg.flow_skip_steps
     if "no_clock" not in probe and "flow.no_clock" in explicit:
         probe["no_clock"] = cfg.flow_no_clock
-    return resolve_skip_steps(
-        probe or None,
-        materials=ProjectNoClockDecisionResolver(cfg).materials(),
-    )
+    return probe
 
 
 def effective_insert_steps(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> tuple[str, ...]:
@@ -181,6 +196,14 @@ def selection_warnings(
     plan, _error = _plan_or_error(cfg, flow_config)
     if plan is None:
         return []
+    return degraded_step_warnings(plan, no_clock=effective_no_clock(cfg, flow_config))
+
+
+def degraded_step_warnings(plan: FlowPlan, *, no_clock: bool) -> list[dict[str, object]]:
+    """``flow_step_degraded`` records; a design without a clock misses no clock tree."""
+    from chipcompiler.data.types import DesignData, DesignState
+
+    absent: frozenset[DesignData] = frozenset({DesignState.CLOCK_TREE} if no_clock else ())
     return [
         warning_record(
             "flow_step_degraded",
@@ -190,6 +213,7 @@ def selection_warnings(
             reason=violation.message(),
         )
         for violation in plan.warnings
+        if not violation.missing <= absent
     ]
 
 
