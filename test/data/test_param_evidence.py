@@ -101,7 +101,7 @@ def test_floorplan_evidence_uses_mode_dependent_pdn_defaults(
 
     record = build_step_parameter_record(workspace, "pre_floorplan", "ecc")
 
-    for key, default in floorplan_mode_defaults("ics55", "io_cell").items():
+    for key, default in floorplan_mode_defaults(workspace.pdk, "io_cell").items():
         is_stripe = key == "floorplan.pdn_generator.stripe"
         assert _record(record, key) == {
             "param": key,

@@ -25,7 +25,7 @@ def _workspace(workspace_dir):
     dreamplace_config.write_text('{"target_density": 0.2}')
     return SimpleNamespace(
         directory=workspace_dir,
-        pdk=PDK(name="ics55", version="v1"),
+        pdk=PDK(name="ics55", version="v2"),
         parameters=Parameters(
             path=parameters_path,
             data={
@@ -110,7 +110,7 @@ def test_workspace_lists_mode_dependent_pdn_defaults(
     workspace = _workspace(Path(project_dir) / "baseline")
     floorplan = _load_default_floorplan_config(workspace.pdk)
     floorplan["io_placer"]["mode"] = "io_cell"
-    floorplan["pdn_generator"].update(pdn_defaults("ics55", "io_cell"))
+    floorplan["pdn_generator"].update(pdn_defaults(workspace.pdk, "io_cell"))
     floorplan["pdn_generator"]["stripe"] = []
     config_path = Path(workspace.directory) / "floorplan_ecc.json"
     config_path.write_text(json.dumps(floorplan))
@@ -134,7 +134,7 @@ def test_workspace_lists_mode_dependent_pdn_defaults(
     )
 
     records = {item["id"]: item for item in plain_records(capsys.readouterr().out)}
-    for name, default in pdn_defaults("ics55", "io_cell").items():
+    for name, default in pdn_defaults(workspace.pdk, "io_cell").items():
         record = records[f"floorplan.pdn_generator.{name}"]
         assert {key: json.loads(record[key]) for key in ("value_literal", "default_literal")} == {
             "value_literal": [] if name == "stripe" else default,

@@ -29,9 +29,9 @@ def _expected_floorplan(pdk: PDK, mode: str) -> dict:
     )
 
 
-@pytest.fixture(params=["v1", "v2"])
-def pdk(request):
-    return PDK(name="ics55", version=request.param)
+@pytest.fixture
+def pdk():
+    return PDK(name="ics55", version="v2")
 
 
 @pytest.fixture
@@ -42,10 +42,14 @@ def floorplan(pdk):
 @pytest.mark.parametrize("pdk_name", ["ics55", "sg13g2", "custom", None])
 @pytest.mark.parametrize("mode", ["auto", "file", "io_cell"])
 def test_resolved_defaults_match_workspace_floorplan(pdk_name, mode):
-    pdk = get_pdk(pdk_name or "", validate=False)
+    pdk = (
+        PDK(name="ics55", version="v2")
+        if pdk_name == "ics55"
+        else get_pdk(pdk_name or "", validate=False)
+    )
     floorplan = _load_default_floorplan_config(pdk)
     resolved, errors = resolve_parameters(
-        toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk_name
+        toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk
     )
     assert not errors
     patch = build_config_overrides(resolved)
@@ -82,11 +86,7 @@ def test_mode_switch_restores_core_defaults_and_refresh_is_idempotent(
     assert refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=config_dir) is True
     chip = deepcopy(floorplan)
     assert chip != baseline
-    expected_layers = (
-        ["MET4", "MET5", "T4M2", "RDL"]
-        if pdk.version == "v1"
-        else ["MET3", "MET4", "MET5", "T4M2", "RDL"]
-    )
+    expected_layers = ["MET3", "MET4", "MET5", "T4M2", "RDL"]
     assert [
         stripe["routing_layer_name"] for stripe in chip["pdn_generator"]["stripe"]
     ] == expected_layers

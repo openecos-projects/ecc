@@ -53,6 +53,7 @@ def _load_config(
 ):
     project_dir.mkdir(parents=True, exist_ok=True)
     (project_dir / "pdk").mkdir(exist_ok=True)
+    ((project_dir / "pdk") / "VERSION").write_text("ics55-v2\n")
     flow = ['preset = "rtl2gds"']
     if no_clock is not None:
         flow.append(f"no_clock = {no_clock}")

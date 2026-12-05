@@ -325,7 +325,7 @@ def test_macro_placement_engine_smoke_commits_candidates_as_fixed(mixed_macro_pl
     from chipcompiler.utility import json_write
 
     configs_dir = Path(dreamplace_builder.__file__).resolve().parent / "configs"
-    config = tool_config(configs_dir, "dreamplace_ecc.json", PDK(name="ics55", version="v1"))
+    config = tool_config(configs_dir, "dreamplace_ecc.json", PDK(name="ics55", version="v2"))
     owner = StepEnum.MACRO_PLACEMENT.value
     config_path = tmp_path / "macro_placement" / "config" / "dreamplace_ecc.json"
     config_path.parent.mkdir(parents=True)

@@ -103,6 +103,7 @@ def manifest_stubs(capsys, plain_records):
         rtl.parent.mkdir(parents=True, exist_ok=True)
         rtl.write_text("module gcd(input clk); endmodule\n")
         (project_dir / "pdk").mkdir(exist_ok=True)
+        ((project_dir / "pdk") / "VERSION").write_text("ics55-v2\n")
         document = {
             "schema_version": 1,
             "design_name": "gcd",

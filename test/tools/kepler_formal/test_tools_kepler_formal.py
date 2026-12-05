@@ -53,8 +53,8 @@ def _workspace(tmp_path: Path) -> Workspace:
         pdk=PDK(
             name="ics55",
             libs=[lib],
-            tap_cell="FILLTAPH7R",
-            fillers=["FILLER4H7R", "FILLER8H7R"],
+            tap_cell="TAPX1_9TSVT",
+            fillers=["FILL4_9TSVT", "FILL8_9TSVT"],
         ),
         parameters=Parameters(data={"design": "gcd", "top_module": "gcd"}),
     )
@@ -455,7 +455,7 @@ def test_prepare_compare_netlists_uses_liberty_supplies_and_lef_physical_classes
     workspace.pdk.lefs = [lef]
     workspace.pdk.libs[0].write_text(
         "library(test) {\n"
-        "  cell (BUFX20H7L) {\n"
+        "  cell (BUFX24_9TLVT) {\n"
         "    pg_pin (VDD) { pg_type : primary_power; }\n"
         "    pg_pin (VSS) { pg_type : primary_ground; }\n"
         "  }\n"
@@ -463,7 +463,7 @@ def test_prepare_compare_netlists_uses_liberty_supplies_and_lef_physical_classes
     )
     netlist_text = (
         "module gcd(input a, output y);\n"
-        "  BUFX20H7L u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
+        "  BUFX24_9TLVT u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
         "  PCORNER corner ();\n"
         "  PFILL10 filler ();\n"
         "endmodule\n"
@@ -484,7 +484,7 @@ def test_prepare_compare_netlists_uses_liberty_supplies_and_lef_physical_classes
 
     prepared_golden, prepared_gate = runner._prepare_compare_netlists(workspace, step)
 
-    expected = ["module gcd(input a, output y);", "  BUFX20H7L u0 (.A(a), .Y(y));", "endmodule"]
+    expected = ["module gcd(input a, output y);", "  BUFX24_9TLVT u0 (.A(a), .Y(y));", "endmodule"]
     for prepared in (prepared_golden, prepared_gate):
         assert [line for line in prepared.read_text().splitlines() if line.strip()] == expected
     assert (golden.read_text(), gate.read_text()) == (netlist_text, netlist_text)
