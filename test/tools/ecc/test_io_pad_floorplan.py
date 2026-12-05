@@ -19,6 +19,7 @@ def test_pre_floorplan_places_signal_pad_and_exports_its_port(tmp_path, minimal_
         top_module="pad_top",
         clock="",
         die={"size": [200, 200]},
+        core={"margin": [25, 25], "utilitization": 0.4, "aspect_ratio": 1},
         geometry={"snapshot": False},
         config_overrides={
             "floorplan": {
@@ -48,4 +49,6 @@ def test_pre_floorplan_places_signal_pad_and_exports_its_port(tmp_path, minimal_
     with gzip.open(step.output.def_, "rt") as output:
         layout = output.read()
     assert re.search(r"- u_signal PAD_SIG\s+\+ (?:PLACED|FIXED)", layout)
-    assert re.search(r"- pad \+ NET pad\b[^;]+\+ LAYER MET4\b[^;]+\+ FIXED", layout)
+    pins = layout.split("\nPINS ", 1)[1].split("\nEND PINS", 1)[0]
+    assert " ".join(pins.split()) == "1 ; - pad + NET pad + DIRECTION INOUT + USE SIGNAL ;"
+    assert re.search(r"- pad\s+\( PIN pad \)\s+\( u_signal PAD \)", layout)

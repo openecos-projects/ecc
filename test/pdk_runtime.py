@@ -1,27 +1,25 @@
 import os
+from pathlib import Path
 
 
 def complete_ics55_pdk_available(pdk_root: str = "") -> bool:
-    """Return true when the real ICS55 PDK files required by integration tests exist."""
+    """Return true when the ICS55 v2 files required by integration tests exist."""
     root = _resolve_ics55_root(pdk_root)
-    stdcell_dir = os.path.join(root, "IP", "STD_cell", "ics55_LLSC_H7C_V1p10C100")
-    required = [
-        os.path.join(root, "prtech", "techLEF", "N551P6M_ecos.lef"),
-        os.path.join(stdcell_dir, "ics55_LLSC_H7CR", "lef", "ics55_LLSC_H7CR_ecos.lef"),
-        os.path.join(stdcell_dir, "ics55_LLSC_H7CL", "lef", "ics55_LLSC_H7CL_ecos.lef"),
-        os.path.join(
-            stdcell_dir,
-            "ics55_LLSC_H7CR",
-            "liberty",
-            "ics55_LLSC_H7CR_ss_rcworst_1p08_125_nldm.lib",
-        ),
-        os.path.join(
-            stdcell_dir,
-            "ics55_LLSC_H7CL",
-            "liberty",
-            "ics55_LLSC_H7CL_ss_rcworst_1p08_125_nldm.lib",
-        ),
-    ]
+    marker = Path(root) / "VERSION"
+    if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "ics55-v2":
+        return False
+    stdcell_dir = os.path.join(root, "IP", "STD_cell")
+    required = [os.path.join(root, "prtech", "techLEF", "N551P6M_ecos.lef")]
+    for vt in ("SVT", "LVT", "HVT"):
+        flavor_dir = os.path.join(stdcell_dir, f"ICsprout55_SC9T_BASIC_{vt}")
+        required.extend(
+            [
+                os.path.join(flavor_dir, "lef", f"ICsprout55_9T{vt}_basic.lef"),
+                os.path.join(
+                    flavor_dir, "liberty", f"ICsprout55_9T{vt}_ss_v1p08_125c_basic_nldm.lib"
+                ),
+            ]
+        )
     return all(os.path.isfile(path) for path in required)
 
 

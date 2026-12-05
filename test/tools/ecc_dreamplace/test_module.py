@@ -333,7 +333,7 @@ def test_build_params_resolves_openroad_timing_inputs(tmp_path, legacy_sdc):
     workspace = Workspace(
         directory=tmp_path / "workspace",
         design=OriginDesign(name="gcd"),
-        pdk=PDK(name="ics55", version="v1"),
+        pdk=PDK(name="ics55", version="v2"),
         config={"dreamplace": config_path},
     )
     workspace.pdk.root = pdk_root

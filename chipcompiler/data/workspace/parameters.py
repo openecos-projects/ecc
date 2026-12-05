@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from chipcompiler.data.config_params.common import WORKSPACE_WIDE, ConfigTarget
-from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data.config_params.floorplan import FLOORPLAN_MODE_PARAMS, floorplan_mode_defaults
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.data.parameter_schema import (
     ResolvedParam,
@@ -82,11 +82,11 @@ def _flow_steps(workspace) -> list[tuple[str, str | None]]:
 def workspace_param_default(workspace, schema) -> object:
     """The default in this workspace's PDK and IO-placement mode."""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
-    if schema.param in ("floorplan.pdn_generator.stripe", "floorplan.pdn_generator.connect_layers"):
+    if schema.param in FLOORPLAN_MODE_PARAMS:
         mode_schema = lookup_schema("floorplan.io_placer.mode")
         assert mode_schema is not None
         mode = workspace_param_value(workspace, mode_schema)
-        return pdn_defaults(workspace.pdk, mode)[schema.name]
+        return floorplan_mode_defaults(workspace.pdk, mode)[schema.param]
     return schema.default_for(pdk)
 
 

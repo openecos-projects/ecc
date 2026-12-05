@@ -4,9 +4,19 @@ from chipcompiler.data.pdk import PDK, get_pdk
 
 from .common import config_param
 
+FLOORPLAN_MODE_PARAMS = (
+    "floorplan.core_margin",
+    "floorplan.io_placer.io_cell.definition_file_path",
+    "floorplan.pdn_generator.core_power_net",
+    "floorplan.pdn_generator.core_ground_net",
+    "floorplan.pdn_generator.io_core_connect",
+    "floorplan.pdn_generator.global_connect",
+    "floorplan.pdn_generator.stripe",
+    "floorplan.pdn_generator.connect_layers",
+)
 
-def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[str, object]]]:
-    """Read the versioned core/chip mesh, preserving PDK-carried overrides."""
+
+def _floorplan_template(pdk: PDK | str | None, io_mode: object) -> tuple[PDK, dict]:
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     profile = pdk if isinstance(pdk, PDK) else get_pdk(pdk or "", validate=False)
@@ -14,7 +24,42 @@ def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[
     config = tool_config(
         configs, "floorplan_ecc.json", profile, mode="io_cell" if io_mode == "io_cell" else ""
     )
+    return profile, config
+
+
+def _normalize_margin_scalar(value: int | float) -> int | float:
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[str, object]]]:
+    """Read the versioned core/chip mesh, preserving PDK-carried overrides."""
+    _, config = _floorplan_template(pdk, io_mode)
     return {name: config["pdn_generator"][name] for name in ("stripe", "connect_layers")}
+
+
+def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, object]:
+    """Read every floorplan parameter default that varies with PDK or IO mode."""
+    profile, config = _floorplan_template(pdk, io_mode)
+    margin = config["die_builder"]["margin"]
+    core_margin: list[int | float] = [
+        _normalize_margin_scalar(margin["left_micron"]),
+        _normalize_margin_scalar(margin["top_micron"]),
+    ]
+    if profile.name == "sg13g2" and core_margin == [2, 2]:
+        core_margin = [17.5, 17.5]
+    pdn = config["pdn_generator"]
+    return {
+        "floorplan.core_margin": core_margin,
+        "floorplan.io_placer.io_cell.definition_file_path": (
+            config["io_placer"]["io_cell"]["definition_file_path"]
+        ),
+        "floorplan.pdn_generator.core_power_net": pdn["core_power_net"],
+        "floorplan.pdn_generator.core_ground_net": pdn["core_ground_net"],
+        "floorplan.pdn_generator.io_core_connect": pdn["io_core_connect"],
+        "floorplan.pdn_generator.global_connect": pdn["global_connect"],
+        "floorplan.pdn_generator.stripe": pdn["stripe"],
+        "floorplan.pdn_generator.connect_layers": pdn["connect_layers"],
+    }
 
 
 SCHEMAS = (
@@ -80,8 +125,8 @@ SCHEMAS = (
         "",
         applies="pre_floorplan",
         description=(
-            "IO cell definition JSON required in io_cell mode. Use an absolute path; "
-            "native iFP resolves relative paths against the generated floorplan config directory."
+            "IO cell definition JSON in io_cell mode. ICS55 ships a release-matched "
+            "io_cell_definition.json by default; override with an absolute path when custom."
         ),
     ),
     config_param(
@@ -190,7 +235,8 @@ SCHEMAS = (
         applies="pre_floorplan",
         description=(
             "Power-stripe layers, widths, pitches, and offsets in micrometers. "
-            "ICS55 io_cell mode adds T4M2/RDL by default; an explicit list replaces the default."
+            "ICS55 io_cell mode adds pad-ring and T4M2/RDL stripes by default; "
+            "an explicit list replaces the default."
         ),
         type="json",
     ),

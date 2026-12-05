@@ -50,6 +50,7 @@ class TestConfigResolved:
         mock_pdk_validation()
         pdk_root = tmp_path / "ics55_env"
         pdk_root.mkdir()
+        (pdk_root / "VERSION").write_text("ics55-v2\n")
         monkeypatch.setenv("ECC_PDK_ROOT", str(pdk_root))
 
         project_dir = create_cli_project(pdk_root="")
@@ -704,6 +705,7 @@ class TestIsolatedConfigValidation:
     def _valid_toml(tmp_path, **overrides):
         pdk_dir = tmp_path / "pdk"
         pdk_dir.mkdir(exist_ok=True)
+        (pdk_dir / "VERSION").write_text("ics55-v2\n")
         rtl_dir = tmp_path / "rtl"
         rtl_dir.mkdir(exist_ok=True)
         (rtl_dir / "gcd.v").write_text("module gcd; endmodule")
@@ -821,6 +823,7 @@ root = "{tmp_path / "pdk"}"
 preset = "rtl2gds"
 ''')
         (tmp_path / "pdk").mkdir(exist_ok=True)
+        ((tmp_path / "pdk") / "VERSION").write_text("ics55-v2\n")
         rc = cli_main.run(["config", "--plain", "--project", str(project_dir)])
         assert rc == 0
         records = plain_records(capsys.readouterr().out)

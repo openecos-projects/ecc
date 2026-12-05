@@ -1,5 +1,47 @@
 {
+    "die_builder": {
+        "margin": {
+            "left_micron": 140.0,
+            "right_micron": 140.0,
+            "top_micron": 140.0,
+            "bottom_micron": 140.0
+        }
+    },
+    "io_placer": {
+        "io_cell": {
+            "definition_file_path": "io_cell_definition.json"
+        }
+    },
     "pdn_generator": {
+        "core_power_net": "VDD",
+        "core_ground_net": "VSS",
+        "io_core_connect": {
+            "enable": true,
+            "min_contacts_per_port": 2,
+            "fail_on_unresolved": true
+        },
+        "global_connect": [
+            {
+                "net_name": "VDD",
+                "instance_pin_name": "VDD",
+                "is_power": true
+            },
+            {
+                "net_name": "VSS",
+                "instance_pin_name": "VSS",
+                "is_power": false
+            },
+            {
+                "net_name": "VDDIO",
+                "instance_pin_name": "VDDIO",
+                "is_power": true
+            },
+            {
+                "net_name": "VSSIO",
+                "instance_pin_name": "VSSIO",
+                "is_power": false
+            }
+        ],
         "stripe": [
             {
                 "routing_layer_name": "MET4",
