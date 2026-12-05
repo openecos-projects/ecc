@@ -163,7 +163,7 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
         },
     }
     expected_pdn = json_read(workspace.config[StepEnum.FLOORPLAN.value])["pdn_generator"]
-    expected_pdn.update(pdn_defaults("ics55", "io_cell"))
+    expected_pdn.update(pdn_defaults(workspace.pdk, "io_cell"))
     expected_pdn.update({"core_power_net": "VDD_CORE", "core_ground_net": "VSS_CORE"})
     expected_pdn["io_core_connect"] = overrides["floorplan.pdn_generator.io_core_connect"]
     expected = json_read(workspace.config[StepEnum.FLOORPLAN.value])["io_placer"]

@@ -101,7 +101,7 @@ def test_floorplan_evidence_uses_mode_dependent_pdn_defaults(
 
     record = build_step_parameter_record(workspace, "pre_floorplan", "ecc")
 
-    for name, default in pdn_defaults("ics55", "io_cell").items():
+    for name, default in pdn_defaults(workspace.pdk, "io_cell").items():
         key = f"floorplan.pdn_generator.{name}"
         assert _record(record, key) == {
             "param": key,

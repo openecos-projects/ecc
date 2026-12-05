@@ -41,7 +41,7 @@ def test_setup_and_hold_commands_share_typical_constraints_for_the_stage(
         workspace.pdk.sdc.write_text("create_clock -period 10 [get_ports clk]\n")
         filename = "user.sdc.ecc.tcl"
     workspace.pdk.name = "ics55"
-    workspace.pdk.version = "v1"
+    workspace.pdk.version = "v2"
     config = tool_config(
         Path(ecc_runner.__file__).parent / "configs", "sta_ecc.json", workspace.pdk
     )
