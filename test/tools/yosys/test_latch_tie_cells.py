@@ -46,6 +46,7 @@ def _write_latch_liberty(path, enable_pin="GN"):
 
 
 def _latch_pdk(tmp_path, enable_pin="GN", latch_pins=None):
+    (tmp_path / "VERSION").write_text("ics55-v2\n")
     pdk = PDK_ICS55(pdk_root=tmp_path)
     pdk.libs = [_write_latch_liberty(tmp_path / "cells.lib", enable_pin)]
     pdk.dont_use = []
