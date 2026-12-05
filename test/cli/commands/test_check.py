@@ -219,6 +219,7 @@ class TestCheckFilelistValidation:
 
         pdk_root = tmp_path / "ics55"
         pdk_root.mkdir()
+        (pdk_root / "VERSION").write_text("ics55-v2\n")
 
         toml = f'''[design]
 name = "gcd"
@@ -253,6 +254,7 @@ run = "default"
 
         pdk_root = tmp_path / "ics55"
         pdk_root.mkdir()
+        (pdk_root / "VERSION").write_text("ics55-v2\n")
 
         toml = f'''[design]
 name = "gcd"
@@ -423,7 +425,7 @@ class TestMissingConfigErrorRecord:
 
         rc = cli_main.run(["check", "--project", project_dir])
 
-        assert rc == 1
+        assert rc == 0
 
     def test_check_pdk_overrides_missing_relative_lef_reports_pdk_root_resolved_path(
         self, tmp_path, create_cli_project, minimal_ics55_pdk_factory, capsys

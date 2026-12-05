@@ -48,6 +48,7 @@ def create_cli_project(tmp_path, name="gcd", pdk_root=None, freq=100.0):
     if pdk_root is None:
         pdk_root = tmp_path / "ics55"
         pdk_root.mkdir(exist_ok=True)
+        (pdk_root / "VERSION").write_text("ics55-v2\n")
 
     toml = f'''[design]
 name = "{name}"

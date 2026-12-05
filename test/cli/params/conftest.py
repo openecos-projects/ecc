@@ -17,16 +17,11 @@ def synthesis_parameter_ids():
 
 
 @pytest.fixture
-def ready_project(tmp_path, monkeypatch):
+def ready_project(tmp_path, minimal_ics55_pdk_factory):
     """A new ecc.toml project whose PDK root is accepted."""
     project = tmp_path / "project"
-    pdk = tmp_path / "pdk"
-    pdk.mkdir()
+    pdk = minimal_ics55_pdk_factory(tmp_path / "pdk")
     assert cli_main.run(["init", str(project)]) == 0
-    monkeypatch.setattr(
-        "chipcompiler.cli.project.config._validate_pdk_contents",
-        lambda name, root, overrides=None: None,
-    )
     config = project / "ecc.toml"
     config.write_text(
         config.read_text(encoding="utf-8").replace('root = ""', f'root = "{pdk}"'),

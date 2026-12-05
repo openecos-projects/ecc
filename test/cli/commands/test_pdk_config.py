@@ -100,6 +100,7 @@ class TestPdkShow:
     ):
         project_dir = create_cli_project(pdk_root=str(tmp_path / "pdk-a"))
         (tmp_path / "pdk-a").mkdir()
+        ((tmp_path / "pdk-a") / "VERSION").write_text("ics55-v2\n")
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",
             lambda name, root, overrides=None: None,
