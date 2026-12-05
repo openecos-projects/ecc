@@ -55,7 +55,7 @@ def test_public_s50_coefficients_survive_step_resolution_without_changing_placem
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -328,7 +328,7 @@ def test_public_lut_action_mode_survives_step_resolution(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
