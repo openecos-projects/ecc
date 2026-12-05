@@ -35,106 +35,16 @@ def test_get_pdk_uses_env_root(tmp_path, monkeypatch, minimal_ics55_pdk_factory)
 def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
     invalid_root = tmp_path / "broken_ics55"
     invalid_root.mkdir(parents=True, exist_ok=True)
+    (invalid_root / "VERSION").write_text("ics55-v2\n")
 
     with pytest.raises(ValueError, match="PDK tech LEF is missing"):
         get_pdk("ics55", pdk_root=str(invalid_root))
 
 
-def test_pdk_ics55_version_absent_resolves_to_v1(tmp_path, minimal_ics55_pdk_factory):
-    from chipcompiler.data.pdk import PDK_ICS55
-
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
-
-    pdk = PDK_ICS55(pdk_root=pdk_root)
-
-    resolved_root = pdk_root.resolve()
-    stdcell_dir = resolved_root / "IP" / "STD_cell" / "ics55_LLSC_H7C_V1p10C100"
-    expected = PDK(
-        name="ics55",
-        version="v1",
-        root=resolved_root,
-        tech=resolved_root / "prtech" / "techLEF" / "N551P6M_ecos.lef",
-        lefs=[
-            stdcell_dir / "ics55_LLSC_H7CR" / "lef" / "ics55_LLSC_H7CR_ecos.lef",
-            stdcell_dir / "ics55_LLSC_H7CL" / "lef" / "ics55_LLSC_H7CL_ecos.lef",
-        ],
-        libs=[
-            stdcell_dir
-            / "ics55_LLSC_H7CR"
-            / "liberty"
-            / "ics55_LLSC_H7CR_ss_rcworst_1p08_125_nldm.lib",
-            stdcell_dir
-            / "ics55_LLSC_H7CL"
-            / "liberty"
-            / "ics55_LLSC_H7CL_ss_rcworst_1p08_125_nldm.lib",
-        ],
-        corners=[
-            {"name": "TYPICAL", "temperature": [25], "spef_file": "./TYP.spef"},
-            {"name": "RCbest", "temperature": [-40, 125], "spef_file": "./RCbest.spef"},
-            {"name": "RCworst", "temperature": [-40, 125], "spef_file": "./RCworst.spef"},
-            {"name": "Cbest", "temperature": [-40, 125], "spef_file": "./Cbest.spef"},
-            {"name": "Cworst", "temperature": [-40, 125], "spef_file": "./Cworst.spef"},
-        ],
-        site_core="core7",
-        site_io="core7",
-        site_corner="core7",
-        tap_cell="FILLTAPH7R",
-        end_cap="FILLTAPH7R",
-        buffers=["BUFX8H7L", "BUFX12H7L", "BUFX16H7L", "BUFX20H7L"],
-        buffer_drive_strengths={
-            "BUFX8H7L": 8.0,
-            "BUFX12H7L": 12.0,
-            "BUFX16H7L": 16.0,
-            "BUFX20H7L": 20.0,
-        },
-        fillers=[
-            "FILLER64H7R",
-            "FILLER32H7R",
-            "FILLER16H7R",
-            "FILLER8H7R",
-            "FILLER4H7R",
-            "FILLER2H7R",
-            "FILLER1H7R",
-        ],
-        tie_high_cell="TIEHIH7R",
-        tie_low_cell="TIELOH7R",
-        abc_driver_cell="BUFX0P5H7R",
-        abc_load=200.0,
-        sdc_load=0.2,
-        dont_use=[
-            "DFFSRQX*",
-            "DFFSRX*",
-            "*AO222*",
-            "*2BB2*",
-            "*AOI222*",
-            "*AOI33*",
-            "*OA222*",
-            "*OAI222*",
-            "*OAI33*",
-            "*NOR4*",
-            "ICG*",
-        ],
-        latch_cells={
-            "$_DLATCH_N_": "LATLX1H7L",
-            "$_DLATCH_P_": "LATHX1H7L",
-            "$_DLATCH_NN0_": "LATLRX1H7L",
-            "$_DLATCH_NN1_": "LATLSX1H7L",
-            "$_DLATCH_PN0_": "LATHRX1H7L",
-            "$_DLATCH_PN1_": "LATHSX1H7L",
-        },
-        latch_pins={"data": "D", "reset": "RN", "set": "SN"},
-        inverter_cell="INVX1H7L",
-        tbuf_cell="TBUFX1H7L",
-        tbuf_pins={"data": "A"},
-    )
-
-    assert pdk == expected
-
-
 def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_factory):
     from chipcompiler.data.pdk import PDK_ICS55
 
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v2")
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
 
     pdk = PDK_ICS55(pdk_root=pdk_root)
 
@@ -474,34 +384,16 @@ def test_get_pdk_gds_override_validated(tmp_path, minimal_ics55_pdk_factory):
     assert pdk.gds == [real_gds]
 
 
-@pytest.mark.parametrize(
-    ("release", "rel_paths"),
-    [
-        (
-            "v1",
-            [
-                "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR/gds/ics55_LLSC_H7CR.gds",
-                "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CL/gds/ics55_LLSC_H7CL.gds",
-                "IP/IO/ICsprout_55LLULP1233_IO_251013/gds/ICSIOA_N55_3P3_1P6M1TM.gds",
-            ],
-        ),
-        (
-            "v2",
-            [
-                "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/gds/ICsprout55_9TSVT_basic.gds",
-                "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/gds/ICsprout55_9TLVT_basic.gds",
-                "IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds",
-                "IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds",
-            ],
-        ),
-    ],
-)
-def test_pdk_ics55_detects_versioned_gds_paths(
-    tmp_path, minimal_ics55_pdk_factory, release, rel_paths
-):
+def test_pdk_ics55_detects_versioned_gds_paths(tmp_path, minimal_ics55_pdk_factory):
     from chipcompiler.data.pdk import PDK_ICS55
 
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / f"ics55_{release}", release=release)
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    rel_paths = [
+        "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/gds/ICsprout55_9TSVT_basic.gds",
+        "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/gds/ICsprout55_9TLVT_basic.gds",
+        "IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds",
+        "IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds",
+    ]
     expected = []
     for rel in rel_paths:
         path = (pdk_root / rel).resolve()
@@ -511,7 +403,7 @@ def test_pdk_ics55_detects_versioned_gds_paths(
 
     pdk = PDK_ICS55(pdk_root=pdk_root)
 
-    assert pdk.version == release
+    assert pdk.version == "v2"
     assert pdk.gds == expected
 
 

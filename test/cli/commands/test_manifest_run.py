@@ -345,6 +345,7 @@ class TestHybridLayering:
         project_dir = tmp_path / "proj"
         project_dir.mkdir()
         (project_dir / "pdk").mkdir()
+        ((project_dir / "pdk") / "VERSION").write_text("ics55-v2\n")
         (project_dir / "src").mkdir()
         (project_dir / "src" / "gcd.v").write_text("module gcd; endmodule\n")
         document = {

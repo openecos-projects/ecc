@@ -21,7 +21,7 @@ def workspace(tmp_path):
     return Workspace(
         directory=tmp_path,
         design=OriginDesign(name="design", top_module="chip"),
-        pdk=PDK(name="ics55", version="v1"),
+        pdk=PDK(name="ics55", version="v2"),
         parameters=Parameters(data={"clock": "clk", "frequency_max": 100}),
     )
 
