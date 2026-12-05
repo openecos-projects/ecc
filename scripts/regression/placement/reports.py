@@ -78,7 +78,7 @@ def collect(batch: Path):
         "timing_grad_balance_target_ratio",
         "timing_aggregation_mode",
         "timing_aggregation_tau_ps",
-        "cell_padding_x",
+        "cell_padding_sites",
         "target_density",
     )
     lines = [

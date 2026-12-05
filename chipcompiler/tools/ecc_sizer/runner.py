@@ -8,7 +8,7 @@ from pathlib import Path
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
-from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout
+from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
 from chipcompiler.utility.path import MissingPathError, require_path
 
@@ -255,8 +255,17 @@ def run_step(
     hold_libs = min_corner_libs(workspace)
     if hold_libs:
         build_hold_config(workspace, step, hold_libs)
-        shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
         shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
+        if not refine_layout_timing_dp(
+            workspace,
+            step,
+            sizer_staging_def(step),
+            sizer_staging_verilog(step),
+            output_def=sizer_setup_staging_def(step),
+        ):
+            sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
+            sub_flow.update_step(step_name=run_legalization_step, state=StateEnum.Imcomplete)
+            return False
         # Do not let the setup result satisfy the hold-pass output contract if
         # Sizer exits successfully without writing its requested outputs.
         _delete_path(sizer_staging_def(step))
@@ -281,6 +290,7 @@ def run_step(
         step,
         sizer_staging_def(step),
         sizer_staging_verilog(step),
+        timing_driven_dp=not bool(hold_libs),
     )
     published = False
     try:

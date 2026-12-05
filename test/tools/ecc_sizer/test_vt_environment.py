@@ -30,14 +30,6 @@ def test_vt_environment_defaults_to_single_vt_group_with_no_override(tmp_path):
     assert sizer_builder._vt_environment(workspace) == "-num_vt 1\n"
 
 
-def test_vt_environment_emits_ics55_v1_suffixes_slow_to_fast(tmp_path):
-    workspace = _with_sizer_config(_workspace(tmp_path), PDK(name="ics55", version="v1"))
-
-    assert sizer_builder._vt_environment(workspace) == (
-        "-num_vt 3\n-suffix_hvt H7H\n-suffix_nvt H7R\n-suffix_lvt H7L\n"
-    )
-
-
 def test_vt_environment_emits_ics55_v2_suffixes_slow_to_fast(tmp_path):
     workspace = _with_sizer_config(_workspace(tmp_path), PDK(name="ics55", version="v2"))
 

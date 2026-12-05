@@ -17,6 +17,7 @@ def _macro_params(**overrides):
         "macro_pin_halo_x": -1,
         "macro_pin_halo_y": -1,
         "cell_padding_x": 0,
+        "cell_padding_sites": 0,
     }
     values.update(overrides)
     return SimpleNamespace(**values)

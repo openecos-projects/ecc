@@ -12,9 +12,9 @@ from chipcompiler.data.workspace import _load_default_floorplan_config
 from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
 
 
-@pytest.fixture(params=["v1", "v2"])
-def pdk(request):
-    return PDK(name="ics55", version=request.param)
+@pytest.fixture
+def pdk():
+    return PDK(name="ics55", version="v2")
 
 
 @pytest.fixture
@@ -25,10 +25,14 @@ def floorplan(pdk):
 @pytest.mark.parametrize("pdk_name", ["ics55", "sg13g2", "custom", None])
 @pytest.mark.parametrize("mode", ["auto", "file", "io_cell"])
 def test_resolved_defaults_match_workspace_mesh(pdk_name, mode):
-    pdk = get_pdk(pdk_name or "", validate=False)
+    pdk = (
+        PDK(name="ics55", version="v2")
+        if pdk_name == "ics55"
+        else get_pdk(pdk_name or "", validate=False)
+    )
     floorplan = _load_default_floorplan_config(pdk)
     resolved, errors = resolve_parameters(
-        toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk_name
+        toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk
     )
     assert not errors
     patch = build_config_overrides(resolved)
@@ -85,7 +89,7 @@ def test_explicit_lists_replace_defaults_independently(floorplan, pdk, name, cus
             "floorplan.io_placer.mode": "io_cell",
             f"floorplan.pdn_generator.{name}": value,
         },
-        pdk="ics55",
+        pdk=pdk,
     )
     assert not errors
     patch = build_config_overrides(resolved)
@@ -113,7 +117,7 @@ def test_cli_mode_takes_precedence_over_project_mode(floorplan, pdk):
         manifest_overrides={"floorplan.io_placer.mode": "io_cell"},
         toml_overrides={"floorplan.io_placer.mode": "file"},
         cli_overrides={"floorplan.io_placer.mode": "io_cell"},
-        pdk="ics55",
+        pdk=pdk,
     )
     assert not errors
     patch = build_config_overrides(resolved)

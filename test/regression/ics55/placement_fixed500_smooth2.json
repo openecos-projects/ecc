@@ -4,7 +4,7 @@
   "cell_model_schema": "main_id_arc_offset_piecewise_linear",
   "piecewise_gradient_mode": "native_piecewise",
   "joint_quality_profile": "",
-  "buffering_fixed_buffer_master": "BUFX1H7L",
+  "buffering_fixed_buffer_master": "BUFX1_9TLVT",
   "place_io_engine": "ecc",
   "gpu": 0,
   "gpu_id": 0,
@@ -93,7 +93,7 @@
   "macro_overlap_flag": 0,
   "macro_overlap_weight": 8e-06,
   "macro_overlap_mult_weight": 1,
-  "cell_padding_x": 200,
+  "cell_padding_sites": 1,
   "bndry_padding_x": 0,
   "bndry_padding_y": 0,
   "pin_density": -1,
@@ -140,9 +140,9 @@
   "timing_objective_lane": "timing_only",
   "placement_sizing_mode": "place_only",
   "openroad_vt_suffixes": [
-    "H7H",
-    "H7R",
-    "H7L"
+    "_9THVT",
+    "_9TSVT",
+    "_9TLVT"
   ],
   "l_direction_use_gpugr": 1,
   "l_shape_use_ggr_topology": 0,

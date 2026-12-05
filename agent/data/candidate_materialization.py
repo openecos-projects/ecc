@@ -6,7 +6,6 @@ receipt therefore snapshots ``params.toml``.
 """
 
 import math
-import re
 import shutil
 from copy import deepcopy
 from pathlib import Path
@@ -166,37 +165,7 @@ def _prepare_patch(
 ) -> tuple[list[dict[str, Any]], list[CandidateKnob]]:
     normalized = _normalize_patch(patch)
     knobs = _resolve_knobs(target_step, normalized, workspace)
-    written = [dict(item) for item in normalized]
-    if written[0]["knob_id"] == "place.cell_padding_x":
-        written[0]["value"] *= _site_width_dbu(workspace)
-    return written, knobs
-
-
-def _site_width_dbu(workspace: Any) -> int:
-    pdk = getattr(workspace, "pdk", None)
-    tech = getattr(pdk, "tech", None)
-    site_name = getattr(pdk, "site_core", None)
-    if not tech or not isinstance(site_name, str) or not site_name:
-        raise CandidateMaterializationError("workspace placement site is unavailable")
-    try:
-        text = Path(tech).read_text(encoding="utf-8")
-    except OSError as error:
-        raise CandidateMaterializationError("workspace tech LEF is unavailable") from error
-    units = re.search(r"DATABASE\s+MICRONS\s+(\d+)", text, re.IGNORECASE)
-    site = re.search(
-        rf"SITE\s+{re.escape(site_name)}\b(?P<body>.*?)END\s+{re.escape(site_name)}\b",
-        text,
-        re.IGNORECASE | re.DOTALL,
-    )
-    size = re.search(
-        r"SIZE\s+([0-9]+(?:\.[0-9]+)?)\s+BY",
-        site.group("body") if site else "",
-        re.IGNORECASE,
-    )
-    width = round(float(units.group(1)) * float(size.group(1))) if units and size else 0
-    if width <= 0:
-        raise CandidateMaterializationError("workspace placement site width is unavailable")
-    return width
+    return normalized, knobs
 
 
 def _resolve_knobs(

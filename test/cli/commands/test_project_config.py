@@ -108,6 +108,7 @@ def test_project_set_syncs_manifest_base_design(tmp_path, monkeypatch):
     (project_dir / "fast.tcl").write_text(tomli_w.dumps(values))
     pdk = tmp_path / "pdk"
     pdk.mkdir()
+    (pdk / "VERSION").write_text("ics55-v2\n")
 
     _run_project(project_dir, "set", "design.top", "gcd_top")
     _run_project(project_dir, "set", "design.sdc", "fast.tcl")
@@ -169,6 +170,7 @@ def test_project_set_prevents_config_layer_divergence(tmp_path, monkeypatch, cap
     project_dir = _manifest_project(tmp_path, monkeypatch)
     pdk = tmp_path / "pdk"
     pdk.mkdir()
+    (pdk / "VERSION").write_text("ics55-v2\n")
     (project_dir / "demo.v").write_text("module demo(input clk); endmodule\n")
 
     for key, value in (
@@ -223,6 +225,7 @@ def test_project_set_warns_when_the_timing_input_decides_the_clock(
     # of its own instead of one from the environment.
     pdk = tmp_path / "pdk"
     pdk.mkdir()
+    (pdk / "VERSION").write_text("ics55-v2\n")
     rc = cli_main.run(
         [
             "project",

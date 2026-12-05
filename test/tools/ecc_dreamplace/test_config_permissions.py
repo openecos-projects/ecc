@@ -18,7 +18,7 @@ def test_workspace_config_generation_leaves_config_root_writable_after_read_only
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -62,7 +62,7 @@ def test_dreamplace_config_generation_writes_generated_fields_to_copied_config(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -116,7 +116,7 @@ def test_dreamplace_config_uses_empty_strings_for_missing_inputs(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -151,7 +151,7 @@ def test_workspace_config_generation_applies_direct_dreamplace_overrides(
     overrides = {
         "target_density": 0.65,
         "stop_overflow": 0.05,
-        "cell_padding_x": 800,
+        "cell_padding_sites": 4,
         "routability_opt_flag": 1,
     }
     workspace = Workspace(
@@ -159,7 +159,7 @@ def test_workspace_config_generation_applies_direct_dreamplace_overrides(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -172,7 +172,7 @@ def test_workspace_config_generation_applies_direct_dreamplace_overrides(
     dreamplace_config = json_read(workspace.config["dreamplace"])
     assert dreamplace_config["target_density"] == overrides["target_density"]
     assert dreamplace_config["stop_overflow"] == overrides["stop_overflow"]
-    assert dreamplace_config["cell_padding_x"] == overrides["cell_padding_x"]
+    assert dreamplace_config["cell_padding_sites"] == overrides["cell_padding_sites"]
     assert dreamplace_config["routability_opt_flag"] == overrides["routability_opt_flag"]
 
 
@@ -187,7 +187,7 @@ def test_dreamplace_step_config_refresh_reapplies_current_parameter_file(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
