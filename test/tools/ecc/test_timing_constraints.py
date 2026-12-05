@@ -33,7 +33,7 @@ _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc
 
 
 def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v1"))
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def timing_workspace(tmp_path):
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
         pdk=PDK(
-            name="ics55", version="v1", libs=[Path(path) for path in config["liberty"][0]["path"]]
+            name="ics55", version="v2", libs=[Path(path) for path in config["liberty"][0]["path"]]
         ),
         config={StepEnum.STA.value: config_path},
         parameters=Parameters(data={"clock": "clk", "frequency_max": 100}),

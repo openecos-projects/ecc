@@ -39,7 +39,7 @@ _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc
 
 
 def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v1"))
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
 
 
 class FakePowerModule:
@@ -117,7 +117,7 @@ def _power_workspace(tmp_path, monkeypatch):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(name="ics55", version="v1"),
+        pdk=PDK(name="ics55", version="v2"),
     )
     workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
     generate_timing_scripts(workspace)

@@ -82,6 +82,7 @@ def _minimal_pdk(tmp_path):
 """,
         encoding="utf-8",
     )
+    (tmp_path / "VERSION").write_text("ics55-v2\n")
     pdk = PDK_ICS55(pdk_root=tmp_path)
     pdk.libs = [liberty]
     pdk.dont_use = []

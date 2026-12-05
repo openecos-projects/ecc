@@ -13,7 +13,7 @@ def dreamplace_default_config():
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     configs_dir = Path(dreamplace_builder.__file__).resolve().parent / "configs"
-    return tool_config(configs_dir, "dreamplace_ecc.json", PDK(name="ics55", version="v1"))
+    return tool_config(configs_dir, "dreamplace_ecc.json", PDK(name="ics55", version="v2"))
 
 
 @pytest.fixture

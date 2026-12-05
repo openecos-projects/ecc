@@ -18,7 +18,7 @@ def test_workspace_config_generation_leaves_config_root_writable_after_read_only
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -62,7 +62,7 @@ def test_dreamplace_config_generation_writes_generated_fields_to_copied_config(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -116,7 +116,7 @@ def test_dreamplace_config_uses_empty_strings_for_missing_inputs(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -159,7 +159,7 @@ def test_workspace_config_generation_applies_direct_dreamplace_overrides(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
@@ -187,7 +187,7 @@ def test_dreamplace_step_config_refresh_reapplies_current_parameter_file(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],

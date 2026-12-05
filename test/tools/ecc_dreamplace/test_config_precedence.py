@@ -27,7 +27,7 @@ def test_step_config_keeps_cli_overrides_above_nested_workspace_settings(
         design=OriginDesign(name="gcd"),
         pdk=PDK(
             name="ics55",
-            version="v1",
+            version="v2",
             root=tmp_path / "pdk",
             tech=Path("tech.lef"),
             lefs=[Path("std.lef")],
