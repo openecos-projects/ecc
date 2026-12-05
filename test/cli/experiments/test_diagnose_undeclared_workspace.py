@@ -89,8 +89,7 @@ def test_declared_workspace_keeps_its_diagnosis_and_exit_code(manifest_project):
     assert payload["status"] == "failed"
     assert payload["workspace"] == str(manifest_project / "probe")
     assert payload["next_actions"] == [
-        f"ecc report checklist --project {manifest_project} --workspace probe",
-        f"ecc run --project {manifest_project} --workspace probe --resume",
+        f"ecc log Synthesis --project {manifest_project} --workspace probe",
     ]
 
 

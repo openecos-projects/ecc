@@ -4,6 +4,7 @@ import sys
 
 from chipcompiler.cli.rendering.pretty import BLUE, BOLD, CYAN, DIM, RED, RESET, YELLOW, style
 from chipcompiler.cli.rendering.render import _plain_value
+from chipcompiler.utility.tool_log import EXCEPTION_RE, TRACEBACK_HEADER, LineLevel, line_level
 
 
 # TODO: Move tool-specific log parsing/rendering workarounds into ecc-tools and
@@ -17,21 +18,13 @@ class LineKind(enum.Enum):
     PLAIN = "plain"
 
 
-_TRACEBACK_HEADER = "Traceback (most recent call last):"
-
-_ERROR_RE = re.compile(r"error", re.IGNORECASE)
-_WARNING_RE = re.compile(r"warn(?:ing)?", re.IGNORECASE)
 _INFO_RE = re.compile(r"^(?:INFO(?:\s*:|\s*\]|:root:)|\[INFO\s*\])")
 _SECTION_RE = re.compile(r"^[-=]{3,}$")
-_EXCEPTION_RE = re.compile(
-    r"^[A-Za-z_][\w.]*:\s"
-    r"|^[A-Za-z_]\w*(?:Error|Exception|Warning|Interrupt|Exit|Iteration)$"
-    r"|^(?:KeyboardInterrupt|SystemExit|StopIteration|GeneratorExit)$"
-)
 
 
 def classify_line(line: str, *, in_traceback: bool = False) -> LineKind:
-    if line.strip() == _TRACEBACK_HEADER:
+    """Kind of one log line; errors and warnings as ``chipcompiler.utility.tool_log`` sees them."""
+    if line.strip() == TRACEBACK_HEADER:
         return LineKind.TRACEBACK
     if in_traceback:
         stripped = line.strip()
@@ -39,18 +32,16 @@ def classify_line(line: str, *, in_traceback: bool = False) -> LineKind:
             return LineKind.PLAIN
         if line.startswith("  ") or line.startswith("\t"):
             return LineKind.TRACEBACK
-        if _EXCEPTION_RE.match(stripped):
+        if EXCEPTION_RE.match(stripped):
             return LineKind.ERROR
-        if _ERROR_RE.search(stripped):
-            return LineKind.ERROR
-        return LineKind.PLAIN
-    if _SECTION_RE.match(line.strip()):
+    elif _SECTION_RE.match(line.strip()):
         return LineKind.SECTION
-    if _INFO_RE.match(line):
+    elif _INFO_RE.match(line):
         return LineKind.INFO
-    if _WARNING_RE.search(line):
+    level = line_level(line)
+    if level is LineLevel.WARNING:
         return LineKind.WARNING
-    if _ERROR_RE.search(line):
+    if level is not None:
         return LineKind.ERROR
     return LineKind.PLAIN
 
@@ -77,17 +68,10 @@ def annotate_log_lines(lines: list[str]) -> list[LogLine]:
     in_traceback = False
     for i, text in enumerate(lines):
         kind = classify_line(text, in_traceback=in_traceback)
-        if kind == LineKind.TRACEBACK and text.strip() == _TRACEBACK_HEADER:
+        if kind == LineKind.TRACEBACK and text.strip() == TRACEBACK_HEADER:
             in_traceback = True
-        elif (
-            in_traceback
-            and kind == LineKind.ERROR
-            or in_traceback
-            and kind == LineKind.PLAIN
-            and not text.startswith("  ")
-            and not text.startswith("\t")
-            and text.strip()
-        ):
+        elif in_traceback and kind != LineKind.TRACEBACK and text.strip():
+            # The exception line, or any other unindented line, ends it.
             in_traceback = False
         result.append(LogLine(line_no=i + 1, kind=kind, text=text))
     return result
@@ -113,6 +97,20 @@ def build_log_records(
             }
         )
     return records
+
+
+#: ``ecc log STEP --errors`` keeps this many of the last matching lines by default.
+DEFAULT_ERROR_LINES = 50
+
+
+def error_lines(records: list[dict], limit: int | None) -> list[dict]:
+    """The error and warning records of a log, the last *limit* of them."""
+    matches = [
+        record
+        for record in records
+        if record["kind"] in (LineKind.ERROR.value, LineKind.WARNING.value)
+    ]
+    return matches[-(limit or DEFAULT_ERROR_LINES) :]
 
 
 # --- Pretty rendering ---
@@ -165,6 +163,43 @@ def render_log_pretty(
 
     inspect_label = f"  {style('inspect:', DIM, enabled=color)}" if color else "  inspect:"
     target.write(f"{inspect_label} {inspect_cmd}\n")
+
+
+def render_log_matches_pretty(records: list[dict], file=None, *, color: bool = True) -> None:
+    """``ecc log STEP --errors``: the matching lines with their line numbers."""
+    target = file or sys.stdout
+    first = records[0]
+    target.write(
+        f"{style('[log]', BOLD, enabled=color)} step={first['step']} errors and warnings\n"
+    )
+    width = max(len(str(record["line_no"])) for record in records)
+    source = None
+    for record in records:
+        if record["source"] != source:
+            source = record["source"]
+            target.write(f"  {style('source:', DIM, enabled=color)} {source}\n")
+        kind = LineKind(record["kind"])
+        label = _KIND_LABEL[kind]
+        if color and kind in _KIND_COLOR:
+            label = f"{_KIND_COLOR[kind]}{label}{RESET}"
+        target.write(f"  {str(record['line_no']).rjust(width)} {label} {record['line']}\n")
+    target.write(f"  {style('inspect:', DIM, enabled=color)} {first['inspect_cmd']}\n")
+
+
+def render_events_pretty(records: list[dict], file=None, *, color: bool = True) -> None:
+    """``ecc log --events``: one line per event."""
+    target = file or sys.stdout
+    target.write(f"{style('[events]', BOLD, enabled=color)} {records[0]['source']}\n")
+    colors = {"warning": YELLOW, "error": RED}
+    for record in records:
+        level = str(record.get("level", ""))
+        label = f"{level:<7}"
+        if color and level in colors:
+            label = f"{colors[level]}{label}{RESET}"
+        clock = str(record.get("time", ""))[11:19]
+        target.write(
+            f"  {clock} {label} {record.get('event', ''):<16} {record.get('message', '')}\n"
+        )
 
 
 def _render_plain_record(rec, target):

@@ -28,6 +28,11 @@ from chipcompiler.cli.inspection.evidence_summary import (
     qor_score,
     step_status,
 )
+from chipcompiler.cli.inspection.failure import (
+    MISSING_TOOL,
+    RESUMABLE_FAILURES,
+    failure_fields,
+)
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
@@ -151,6 +156,7 @@ def diagnose_workspace(
     qor = qor_value if isinstance(qor_value, dict) else {}
     steps = flow.get("steps", [])
     failed_steps = []
+    failures = []
     for step in steps:
         if not isinstance(step, dict):
             continue
@@ -159,7 +165,10 @@ def diagnose_workspace(
             continue
         if state == "incomplete" and step.get("name") in ADVISORY_FLOW_STEPS:
             continue
-        failed_steps.append(step.get("name", step.get("id", "unknown")))
+        name = step.get("name", step.get("id", "unknown"))
+        failed_steps.append(name)
+        if fields := failure_fields(step, json_output=False):
+            failures.append({"step": name, **fields})
     flow_state = flow_status(flow)
     items = checklist_items(checklist)
     blocked_items = [item.get("id", "unknown") for item in items if item_blocked(item)]
@@ -179,14 +188,21 @@ def diagnose_workspace(
         if missing or not qor or flow_state != "success" or checks_state != "passed"
         else "passed"
     )
+    selector = f"--project {project} --workspace {workspace_name}"
     actions = []
-    if failed_steps or blocked_items:
-        actions.extend(
-            [
-                f"ecc report checklist --project {project} --workspace {workspace_name}",
-                f"ecc run --project {project} --workspace {workspace_name} --resume",
-            ]
-        )
+    # A cancelled or interrupted step runs again as it was. Any other failure
+    # has a cause to fix first, which no command does, so resuming is not
+    # offered: run in order, the actions would only repeat the failure.
+    kinds = {failure["step"]: failure["failure_kind"] for failure in failures}
+    resumable = bool(failed_steps) and kinds.get(failed_steps[0]) in RESUMABLE_FAILURES
+    if failed_steps and kinds.get(failed_steps[0]) == MISSING_TOOL:
+        actions.append(f"ecc doctor --project {project}")
+    elif failed_steps and not resumable:
+        actions.append(f"ecc log {failed_steps[0]} {selector}")
+    if blocked_items:
+        actions.append(f"ecc report checklist {selector}")
+    if resumable or (blocked_items and not failed_steps):
+        actions.append(f"ecc run {selector} --resume")
     return {
         "status": status,
         "project": str(project),
@@ -194,6 +210,7 @@ def diagnose_workspace(
         "flow": {
             "status": flow_state,
             "failed_steps": failed_steps,
+            "failures": failures,
         },
         "checklist": {
             "status": checks_state,

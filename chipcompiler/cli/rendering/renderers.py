@@ -149,7 +149,9 @@ def _render_log_text(
     color: bool,
 ) -> None:
     from chipcompiler.cli.inspection.log_view import (
+        render_events_pretty,
         render_log_listing_pretty,
+        render_log_matches_pretty,
         render_log_pretty,
         tail_lines_for_log,
     )
@@ -170,6 +172,14 @@ def _render_log_text(
 
     if "log_status" in first or "status" in first:
         render_generic_block(records, color=color, tag="log")
+        return
+
+    if command_input.events:
+        render_events_pretty(list(records), color=color)
+        return
+
+    if command_input.errors:
+        render_log_matches_pretty(list(records), color=color)
         return
 
     if "line_no" in first:

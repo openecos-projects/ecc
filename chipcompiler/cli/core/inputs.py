@@ -7,6 +7,7 @@ import typer
 class OutputOptions:
     plain: bool = False
     json: bool = False
+    verbose: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,15 @@ class LogInput:
     project: ProjectOptions
     step: str | None = None
     workspace: str | None = None
+    #: Only the error, crash and warning lines of the step log.
+    errors: bool = False
+    #: The run event log instead of a tool log, filtered by the fields below.
+    events: bool = False
+    run_id: str | None = None
+    types: tuple[str, ...] = ()
+    level: str | None = None
+    #: Keep the last N lines or events.
+    limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -536,10 +546,12 @@ class MacroImportInput:
     commit_step_output: bool = False
 
 
-def output_options(*, plain: bool = False, json_output: bool = False) -> OutputOptions:
+def output_options(
+    *, plain: bool = False, json_output: bool = False, verbose: bool = False
+) -> OutputOptions:
     if plain and json_output:
         raise typer.BadParameter("--plain and --json cannot be used together")
-    return OutputOptions(plain=plain, json=json_output)
+    return OutputOptions(plain=plain, json=json_output, verbose=verbose)
 
 
 def project_options(project: str | None) -> ProjectOptions:

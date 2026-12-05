@@ -98,14 +98,24 @@ def _wait_until(predicate, timeout=1.0):
     return predicate()
 
 
-def _make_ctx(mode=OutputMode.TEXT, run_id=None):
+def _make_ctx(mode=OutputMode.TEXT, run_id=None, *, verbose=False):
     return CommandContext(
         project_dir="/tmp/project",
         project=None,
         run_dir="/tmp/project/runs/default",
         run_id=run_id,
         output_mode=mode,
+        verbose=verbose,
     )
+
+
+SYNTHESIS_FAILURE = {
+    "kind": "tool_error",
+    "summary": "Error: something failed",
+    "message": "synthesis(yosys) worker reported failure",
+    "log": "synth.log",
+    "evidence": [{"line": 3, "level": "error", "text": "Error: something failed"}],
+}
 
 
 # -- supports_color --
@@ -1126,27 +1136,61 @@ class TestFormatErrorContext:
 # ---------------------------------------------------------------------------
 
 
+def test_the_failure_block_ends_with_the_hint_of_a_recognized_cause():
+    failure = {
+        **SYNTHESIS_FAILURE,
+        "kind": "input_error",
+        "code": "synthesis.rtl_error",
+        "hint": "The RTL has an error at gcd.v:24.",
+    }
+
+    assert progress.format_failure(failure, color=False) == (
+        "  reason: Error: something failed (input_error)\n"
+        "    3 ERROR Error: something failed\n"
+        "  hint: The RTL has an error at gcd.v:24. (synthesis.rtl_error)\n"
+    )
+
+
 class TestFailureContextIntegration:
-    def test_failed_step_prints_context_block(self, tmp_path):
+    @pytest.fixture(autouse=True)
+    def _disable_snapshot_sink(self, monkeypatch):
+        monkeypatch.setattr(progress, "event_sink_for_workspace", lambda workspace: None)
+
+    def _failing_flow(self, tmp_path):
         log_file = tmp_path / "synth.log"
         log_file.write_text("line 1\nline 2\nError: something failed\nline 4\n")
-
-        def fail_step(self, s):
-            return StateEnum.Imcomplete
-
-        flow = _make_flow(
-            _make_ws(str(tmp_path)),
+        workspace: Any = _make_ws(str(tmp_path))
+        workspace.flow.data["steps"] = [
+            {"name": "synthesis", "tool": "yosys", "failure": SYNTHESIS_FAILURE}
+        ]
+        return _make_flow(
+            workspace,
             [_make_step("synthesis", "yosys", str(log_file))],
-            fail_step,
+            lambda self, s: StateEnum.Imcomplete,
         )
 
+    def test_failed_step_prints_why_it_failed(self, tmp_path):
         buf = FakeTTYStderr(isatty_value=True)
-        result = run_fresh_with_progress(flow, _make_ctx(), "myproj", buf)
+        result = run_fresh_with_progress(self._failing_flow(tmp_path), _make_ctx(), "myproj", buf)
         assert result is False
         plain = _strip_ansi("".join(buf.written))
-        assert "error:" in plain
+        assert (
+            "✗ synthesis (yosys) incomplete 0:00:00\n"
+            "  log: synth.log\n"
+            "  inspect: ecc log synthesis --project myproj\n"
+            "  reason: Error: something failed (tool_error)\n"
+            "    3 ERROR Error: something failed\n"
+        ) in plain
+        assert "For more log info:" not in plain
+
+    def test_verbose_also_prints_the_log_around_the_error(self, tmp_path):
+        buf = FakeTTYStderr(isatty_value=True)
+        ctx = _make_ctx(verbose=True)
+        assert run_fresh_with_progress(self._failing_flow(tmp_path), ctx, "myproj", buf) is False
+        plain = _strip_ansi("".join(buf.written))
+        assert "reason: Error: something failed (tool_error)" in plain
+        assert "error: synth.log" in plain
         assert "For more log info:" in plain
-        assert 'command="' in plain
 
     def test_successful_step_no_context_block(self, tmp_path):
         log_file = tmp_path / "synth.log"
@@ -1225,7 +1269,7 @@ class TestFailureContextIntegration:
         )
 
         buf = FakeTTYStderr(isatty_value=True)
-        result = run_fresh_with_progress(flow, _make_ctx(), "myproj", buf)
+        result = run_fresh_with_progress(flow, _make_ctx(verbose=True), "myproj", buf)
         assert result is False
         raw = "".join(buf.written)
 
@@ -1354,11 +1398,19 @@ class TestRunProgressEventSinkInterleaving:
         monkeypatch.setattr(progress, "_stop_log_monitor", stop)
         return events
 
-    def _sink(self, tmp_path, *, delegate=None):
+    def _sink(self, tmp_path, *, delegate=None, verbose=False):
         stream = FakeTTYStderr(isatty_value=True)
         workspace: Any = _make_ws(str(tmp_path))
         workspace.flow.data["steps"] = [
-            {"name": "drc", "runtime": "0:0:7"},
+            {
+                "name": "drc",
+                "runtime": "0:0:7",
+                "failure": {
+                    "kind": "tool_error",
+                    "summary": "Error: violations found",
+                    "message": "drc(ecc) worker reported failure",
+                },
+            },
             {"name": "lvs", "runtime": "0:1:2"},
         ]
         sink = progress.RunProgressEventSink(
@@ -1367,8 +1419,22 @@ class TestRunProgressEventSinkInterleaving:
             project="myproj",
             run_id=None,
             delegate=delegate,
+            verbose=verbose,
         )
         return sink, stream
+
+    @pytest.mark.parametrize("verbose", [False, True])
+    def test_verbose_shows_each_finished_stage(self, tmp_path, monitors, verbose):
+        sink, stream = self._sink(tmp_path, verbose=verbose)
+        drc = _make_step("drc", "ecc", str(tmp_path / "drc.log"))
+
+        sink.on_step_started(drc)
+        sink.on_subflow_stage(drc, {"name": "run drc", "state": "Ongoing"})
+        sink.on_subflow_stage(drc, {"name": "run drc", "state": "Success", "runtime": "0:1:5"})
+
+        stages = [line for line in _strip_ansi("".join(stream.written)).splitlines() if "·" in line]
+        assert stages == (["  · run drc success 0:01:05"] if verbose else [])
+        assert monitors[-1] == ("monitor", "drc")
 
     def test_live_log_follows_most_recent_running_step(self, tmp_path, monitors):
         sink, stream = self._sink(tmp_path)
@@ -1428,7 +1494,7 @@ class TestRunProgressEventSinkInterleaving:
 
         plain = _strip_ansi("".join(stream.written))
         assert "✗ drc (ecc) incomplete 0:00:07\n" in plain
-        assert "error: drc.log\n" in plain
+        assert "  reason: Error: violations found (tool_error)\n" in plain
         assert "lvs (ecc)" not in plain.split("✗ drc")[1]
         assert monitors[-1] == ("monitor", "lvs")
 

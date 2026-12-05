@@ -40,6 +40,13 @@ from chipcompiler.data.step import (
     next_step_index,
     recorded_step_directory,
 )
+from chipcompiler.data.step.failure import (
+    FailureKind,
+    StepFailure,
+    checklist_gate_failure,
+    step_failure,
+)
+from chipcompiler.data.step.notices import StepNotice, log_notices
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.flow.completion import (
@@ -76,6 +83,7 @@ from chipcompiler.engine.step.execution import (
 )
 from chipcompiler.engine.wave import run_wave
 from chipcompiler.utility import file_digest
+from chipcompiler.utility.tool_log import LogMark
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +267,8 @@ class EngineFlow:
         peak_memory: float | None = None,
         *,
         clear_runtime_operation: bool = False,
+        failure: StepFailure | None = None,
+        notices: list[StepNotice] | None = None,
     ) -> bool:
         from chipcompiler.data.flow.ledger import set_flow_state
 
@@ -270,6 +280,8 @@ class EngineFlow:
             runtime,
             peak_memory,
             clear_runtime_operation=clear_runtime_operation,
+            failure=failure,
+            notices=notices,
             persist=self.save,
         )
 
@@ -475,7 +487,17 @@ class EngineFlow:
                     synthesis_gate_verilog = eda_step.output.verilog
                     synthesis_rtl = rtl_of(self.workspace, eda_step)
             else:
-                self.set_state(name=step["name"], tool=step["tool"], state=StateEnum.Imcomplete)
+                self.set_state(
+                    name=step["name"],
+                    tool=step["tool"],
+                    state=StateEnum.Imcomplete,
+                    failure=step_failure(
+                        FailureKind.ENGINE_ERROR,
+                        f"ECC could not create the step workspace for {step['name']}",
+                        log_file=None,
+                        workspace_dir=self.workspace.directory,
+                    ),
+                )
                 logger.error(
                     "Failed to create step workspace for %s (tool=%s); "
                     "step marked Incomplete, remaining steps will not be created",
@@ -586,7 +608,27 @@ class EngineFlow:
         to a range narrower than the persisted ledger pass False.
         """
 
-        selection = self.workspace_steps if steps is None else list(steps)
+        try:
+            return self._run_selection(
+                self.workspace_steps if steps is None else list(steps),
+                rerun=rerun,
+                observer=observer,
+                require_full_ledger=require_full_ledger and steps is None,
+                prepare_step=prepare_step,
+            )
+        finally:
+            # One table of the step states closes the run in the workspace log.
+            log_flow(workspace=self.workspace)
+
+    def _run_selection(
+        self,
+        selection: list[WorkspaceStep],
+        *,
+        rerun: bool,
+        observer,
+        require_full_ledger: bool,
+        prepare_step: Callable[[WorkspaceStep], None] | None,
+    ) -> bool:
         index = 0
         while index < len(selection):
             end = self._analysis_wave_end(selection, index)
@@ -603,7 +645,7 @@ class EngineFlow:
             index = end
 
         total_steps = len(self.workspace.flow.data.get("steps", []))
-        if steps is None and require_full_ledger and len(self.workspace_steps) < total_steps:
+        if require_full_ledger and len(self.workspace_steps) < total_steps:
             self.workspace.logger.error(
                 "Flow incomplete: %d of %d steps were created; remaining steps could not be set up",
                 len(self.workspace_steps),
@@ -672,6 +714,11 @@ class EngineFlow:
                 "failed_items": [f"prerequisite:{blocked_by}"],
                 "source": "home/flow.json",
             }
+            prerequisite = next(
+                (step for step in self.workspace.flow.steps() if step.get("name") == blocked_by),
+                {"name": blocked_by},
+            )
+            flow_step["failure"] = checklist_gate_failure(prerequisite)
             self.save()
         self.workspace.logger.warning(
             "[FLOW] %s(%s) is blocked by checklist gate from %s",
@@ -738,8 +785,8 @@ class EngineFlow:
 
         Each step is paired with its state, or with None when it never started.
         A wave of several steps runs up to ``_checker_parallelism`` of them at
-        once; their begin/end log sections would interleave, so they log the
-        flow once after the wave instead.
+        once; their begin/end log sections would interleave, so only a step
+        run alone has them.
         """
         workers = 1
         from chipcompiler.engine.step import process as step_subprocess
@@ -768,7 +815,6 @@ class EngineFlow:
                 else self.run_step(step, rerun=rerun, observer=step_observer)
             )
             if sequential:
-                log_flow(workspace=self.workspace)
                 self.workspace.logger.log_section(f"{step.tool} - end step - {step.name}")
             return state
 
@@ -779,8 +825,6 @@ class EngineFlow:
             stops_flow=_stops_flow,
             interrupt=None if wave_observer is None else wave_observer.interrupt,
         )
-        if not sequential:
-            log_flow(workspace=self.workspace)
         return outcomes
 
     def run_step(
@@ -805,7 +849,12 @@ class EngineFlow:
         ledger = self.workspace.flow
 
         with ledger_lock(ledger):
-            if self._apply_checklist_gate(workspace_step) is not None:
+            blocked_by = self._apply_checklist_gate(workspace_step)
+            if blocked_by is not None:
+                # Reported like a step that failed: the run names it and why.
+                notify_step_completed(
+                    self, observer, workspace_step, StateEnum.Invalid, blocked_by, None
+                )
                 return StateEnum.Invalid
             persisted = None if rerun else self.get_step(workspace_step.name, workspace_step.tool)
             persisted_state = persisted.get("state") if persisted is not None else None
@@ -875,6 +924,7 @@ class EngineFlow:
         from chipcompiler.replay.completion import finalize as finalize_replay
         from chipcompiler.replay.completion import prepare as prepare_replay
 
+        log_since = LogMark.take(workspace_step.log.file)
         replay_attempt = None
         try:
             replay_attempt = prepare_replay(self.workspace, workspace_step)
@@ -893,17 +943,21 @@ class EngineFlow:
                 replay_attempt=replay_attempt,
             )
             step_error = execution.error
+            error_kind = execution.error_kind or FailureKind.TOOL_ERROR
             elapsed = execution.elapsed_seconds
             peak_memory_mb = execution.peak_memory_mb
             runtime = execution.runtime
             resources = getattr(execution, "resource_observation", None)
         except (Exception, SystemExit) as exc:
             step_error = record_tool_failure(self.workspace.logger, step_tag, exc)
+            error_kind = FailureKind.ENGINE_ERROR
             elapsed = time.time() - start_time
             peak_memory_mb = 0.0
             runtime = f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}"
             resources = None
 
+        # What the tool decided on its own, read before taking the ledger lock.
+        notices = log_notices(workspace_step.log.file, log_since)
         state = StateEnum.Imcomplete
         terminal_persisted = False
         checklist_current = False
@@ -931,6 +985,7 @@ class EngineFlow:
                         )
                         if state == StateEnum.Imcomplete:
                             step_error = f"{step_tag} did not produce the required outputs."
+                            error_kind = FailureKind.OUTPUTS_MISSING
 
                     if state == StateEnum.Imcomplete:
                         interrupted_stages += _finalize_interrupted_subflow(
@@ -944,6 +999,10 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
+                        failure=self._step_failure(
+                            workspace_step, error_kind, step_error, log_since
+                        ),
+                        notices=notices,
                     ):
                         raise RuntimeError(f"failed to persist terminal state for {step_tag}")
                     terminal_persisted = True
@@ -968,7 +1027,8 @@ class EngineFlow:
                         _refresh_qor_report(self.workspace, step_tag)
                 except (Exception, SystemExit) as exc:
                     failure_message = record_tool_failure(self.workspace.logger, step_tag, exc)
-                    step_error = step_error or failure_message
+                    if step_error is None:
+                        step_error, error_kind = failure_message, FailureKind.ENGINE_ERROR
                     state = StateEnum.Imcomplete
                     interrupted_stages += _finalize_interrupted_subflow(
                         workspace_step, runtime, peak_memory_mb
@@ -980,6 +1040,10 @@ class EngineFlow:
                         runtime=runtime,
                         peak_memory=peak_memory_mb,
                         clear_runtime_operation=True,
+                        failure=self._step_failure(
+                            workspace_step, error_kind, step_error, log_since
+                        ),
+                        notices=notices,
                     ):
                         raise RuntimeError(
                             f"failed to persist terminal state for {step_tag}"
@@ -1023,6 +1087,24 @@ class EngineFlow:
             peak_memory_mb,
         )
         return state
+
+    def _step_failure(
+        self,
+        workspace_step: WorkspaceStep,
+        kind: FailureKind,
+        error: str | None,
+        log_since: LogMark | None,
+    ) -> StepFailure | None:
+        """The ledger's failure record for a step that ended with *error*."""
+        if error is None:
+            return None
+        return step_failure(
+            kind,
+            error,
+            log_file=workspace_step.log.file,
+            workspace_dir=self.workspace.directory,
+            log_since=log_since,
+        )
 
     def init_db_engine_for_step(self, workspace_step: WorkspaceStep) -> bool:
         """Initialize the native DB engine from an explicitly selected step."""

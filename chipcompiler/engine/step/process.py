@@ -6,6 +6,7 @@ import os
 import time
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from chipcompiler.data import (
     LEC_STEP_TOOLS,
@@ -31,6 +32,7 @@ from chipcompiler.data.handshake import (
     write_request,
     write_response,
 )
+from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.data.types import AnalysisData
 from chipcompiler.engine import worker
 from chipcompiler.engine.resource_observation import new_attempt_id, start_observation
@@ -96,7 +98,13 @@ def execute_step_subprocess(
         write_request(request)
         clear_response(request.directory)
     except (OSError, ValueError) as exc:
-        return _result(start_time, 0.0, error=f"{step_tag} {REQ_FILE} was not written: {exc}")
+        return _result(
+            start_time,
+            0.0,
+            failure=_Failure(
+                FailureKind.ENGINE_ERROR, f"{step_tag} {REQ_FILE} was not written: {exc}"
+            ),
+        )
     payload = {
         "schema_version": PAYLOAD_SCHEMA_VERSION,
         "step_directory": str(request.directory),
@@ -125,13 +133,17 @@ def execute_step_subprocess(
                 cwd=str(workspace.directory),
             )
     except (OSError, RuntimeError) as exc:
-        return _result(start_time, 0.0, error=f"{step_tag} worker failed to start: {exc}")
+        return _result(
+            start_time,
+            0.0,
+            failure=_Failure(FailureKind.ENGINE_ERROR, f"{step_tag} worker failed to start: {exc}"),
+        )
 
     resource_observation = None
     resources = None
     start_memory_mb = 0.0
     peak_memory_mb = 0.0
-    step_error = None
+    failure: _Failure | None = None
     cancel_error = None
     emitted = 0
     returncode = None
@@ -176,7 +188,9 @@ def execute_step_subprocess(
             if cancel_error is not exc:
                 raise
             on_poll(worker.read_result(result_path))
-            step_error = f"{step_tag} cancelled: {str(exc) or type(exc).__name__}"
+            failure = _Failure(
+                FailureKind.CANCELLED, f"{step_tag} cancelled: {str(exc) or type(exc).__name__}"
+            )
     finally:
         try:
             if resources is not None:
@@ -186,38 +200,27 @@ def execute_step_subprocess(
 
     result = worker.read_result(result_path)
     _reload_subflow_state(workspace_step, result, attempt_id)
-    if step_error is None:
-        if not isinstance(result, dict):
-            step_error = f"{step_tag} worker exited with code {returncode}."
-        elif result.get("attempt_id") != attempt_id:
-            if returncode != 0:
-                step_error = f"{step_tag} worker exited with code {returncode}."
-            else:
-                step_error = f"{step_tag} worker result has a mismatched attempt id."
-        elif result.get("done") is not True:
-            step_error = f"{step_tag} worker exited with code {returncode}."
-        elif result.get("ok") is not True:
-            step_error = f"{step_tag} worker reported failure: {result.get('error')}"
-        elif returncode != 0:
-            step_error = f"{step_tag} worker exited with code {returncode}."
+    if failure is None:
+        failure = _worker_failure(step_tag, result, returncode, attempt_id)
     response = None
     if isinstance(result, dict) and result.get("attempt_id") == attempt_id:
         try:
             response = load_response(request.directory)
         except HandshakeError as exc:
-            step_error = step_error or f"{step_tag} {exc}"
+            failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
         if response is not None and response.attempt_id != attempt_id:
             response = None
-    if step_error is None and response is None:
-        step_error = f"{step_tag} worker did not publish {RSP_FILE} for this attempt."
-    if (
-        step_error is None
-        and response is not None
-        and response.status is not ResponseStatus.SUCCESS
-    ):
+    if failure is None and response is None:
+        failure = _Failure(
+            FailureKind.ENGINE_ERROR,
+            f"{step_tag} worker did not publish {RSP_FILE} for this attempt.",
+        )
+    if failure is None and response is not None and response.status is not ResponseStatus.SUCCESS:
         # The worker found the step's outputs incomplete; files left by an
         # earlier run must not pass the parent's own output check.
-        step_error = f"{step_tag} did not produce the required outputs."
+        failure = _Failure(
+            FailureKind.OUTPUTS_MISSING, f"{step_tag} did not produce the required outputs."
+        )
     if (
         response is not None
         and response.status is ResponseStatus.SUCCESS
@@ -225,13 +228,13 @@ def execute_step_subprocess(
         and result.get("done") is True
         and workspace_step.name == StepEnum.RCX.value
         and cancel_error is None
-        and (step_error is None or result.get("ok") is False)
+        and (failure is None or result.get("ok") is False)
     ):
         rcx_error = _restore_rcx_outputs(
             workspace_step, response.outputs.get(AnalysisData.PARASITICS, ())
         )
         if rcx_error is not None:
-            step_error = rcx_error
+            failure = _Failure(FailureKind.OUTPUTS_MISSING, rcx_error)
     if (
         isinstance(result, dict)
         and result.get("attempt_id") == attempt_id
@@ -248,11 +251,14 @@ def execute_step_subprocess(
                 raise ValueError("worker parameters are missing the chip identity")
             workspace.parameters = parameters
         except (OSError, ValueError) as exc:
-            step_error = step_error or f"{step_tag} worker parameters could not be reloaded: {exc}"
+            failure = failure or _Failure(
+                FailureKind.ENGINE_ERROR,
+                f"{step_tag} worker parameters could not be reloaded: {exc}",
+            )
     return _result(
         start_time,
         peak_memory_mb - start_memory_mb,
-        error=step_error,
+        failure=failure,
         resource_observation=resource_observation,
     )
 
@@ -289,17 +295,53 @@ def _restore_rcx_outputs(step: WorkspaceStep, spef: tuple[Path, ...]) -> str | N
     return None
 
 
+class _Failure(NamedTuple):
+    kind: FailureKind
+    message: str
+
+
+def _worker_failure(
+    step_tag: str, result: dict | None, returncode: int | None, attempt_id: str
+) -> _Failure | None:
+    """How the worker's own result and exit code say the step failed, if it did."""
+    # A negative exit code is the signal that killed the worker.
+    exit_kind = (
+        FailureKind.TOOL_CRASH
+        if returncode is not None and returncode < 0
+        else FailureKind.TOOL_ERROR
+    )
+    exited = _Failure(exit_kind, f"{step_tag} worker exited with code {returncode}.")
+    if not isinstance(result, dict):
+        return exited
+    if result.get("attempt_id") != attempt_id:
+        if returncode != 0:
+            return exited
+        return _Failure(
+            FailureKind.ENGINE_ERROR, f"{step_tag} worker result has a mismatched attempt id."
+        )
+    if result.get("done") is not True:
+        return exited
+    if result.get("ok") is not True:
+        return _Failure(
+            FailureKind.TOOL_ERROR, f"{step_tag} worker reported failure: {result.get('error')}"
+        )
+    if returncode != 0:
+        return exited
+    return None
+
+
 def _result(
     start_time: float,
     peak_memory_mb: float,
     *,
-    error: str | None,
+    failure: _Failure | None,
     resource_observation: dict | None = None,
 ) -> StepExecutionResult:
     peak_memory_mb = 0 if peak_memory_mb < 0 else round(peak_memory_mb, 3)
     elapsed = time.time() - start_time
     return StepExecutionResult(
-        error=error,
+        error=failure.message if failure is not None else None,
+        error_kind=failure.kind if failure is not None else None,
         elapsed_seconds=elapsed,
         peak_memory_mb=peak_memory_mb,
         runtime=f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}",

@@ -12,7 +12,6 @@ lock. Imported lazily by the run handler; keep module-level imports cheap.
 """
 
 import os
-import shlex
 from pathlib import Path
 
 from chipcompiler.cli.core.types import CommandResult
@@ -357,20 +356,34 @@ def _execute_workspace_run(
                     workspace=workspace_path,
                 )
             return run_failed("flow_failed", str(exc))
+    from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
+    from chipcompiler.cli.inspection.notices import run_notice_records
+
+    json_output = bool(getattr(command_input.output, "json", False))
     record = {
         "workspace_id": workspace_id or "default",
         "status": "success" if result.ok else "failed",
         "workspace": workspace_path,
         "executed_steps": list(result.executed),
         "no_op": result.ok and not result.executed,
+        **run_event_fields(workspace_path, outcome),
     }
-    if getattr(command_input.output, "json", False):
+    if json_output:
         from chipcompiler.cli.project.run_preflight import output_paths
 
         record["preflight"] = preflight
         record["output_paths"] = output_paths(engine_flow, list(result.executed))
+    notices = run_notice_records(engine_flow, (*result.executed, result.failed))
     if result.ok:
-        return CommandResult.ok([record] + warnings)
+        return CommandResult.ok([record] + warnings + notices)
     record["failed_step"] = result.failed
-    record["resume_cmd"] = f"ecc run --workspace {shlex.quote(workspace_id or 'default')} --resume"
-    return CommandResult.err([record] + warnings)
+    record.update(
+        run_failure_fields(
+            engine_flow.workspace.flow.data,
+            result.failed,
+            project=getattr(ctx, "project", None),
+            workspace=workspace_id,
+            json_output=json_output,
+        )
+    )
+    return CommandResult.err([record] + warnings + notices)

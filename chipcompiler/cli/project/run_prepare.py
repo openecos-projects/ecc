@@ -15,7 +15,9 @@ import sys
 from pathlib import Path
 
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.types import CommandResult
+from chipcompiler.cli.core.types import CommandResult, OutputMode
+from chipcompiler.cli.inspection.failure import run_event_fields, run_failure_fields
+from chipcompiler.cli.inspection.notices import run_notice_records
 
 
 def invalid_workspace_name(workspace_name: str) -> bool:
@@ -675,15 +677,20 @@ def execute_fresh_run(
                         preserve_cli_stdio(),
                         run_progress_event_sink(engine_flow, ctx, project, sys.stderr) as sink,
                     ):
-                        result = execute(engine_flow, plan, event_sink=sink)
+                        execution = execute(engine_flow, plan, event_sink=sink)
                 else:
-                    result = execute(engine_flow, plan)
+                    execution = execute(engine_flow, plan)
                 if outcome is not None:
                     outcome.record_execution(
-                        succeeded=result.succeeded, failed_step_error=result.failed_step_error
+                        succeeded=execution.succeeded,
+                        failed_step_error=execution.failed_step_error,
                     )
+            event_fields = run_event_fields(run_dir, outcome)
+            notices = run_notice_records(
+                engine_flow, (*execution.executed_steps, execution.failed_step)
+            )
 
-            if not result.succeeded:
+            if not execution.succeeded:
                 failure_records = [
                     {
                         "workspace_id": run_name,
@@ -691,9 +698,17 @@ def execute_fresh_run(
                         "workspace": run_dir,
                         "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
                         "log": disclosure_cmd("ecc log", project, ctx.run_id),
+                        **event_fields,
+                        **run_failure_fields(
+                            engine_flow.workspace.flow.data,
+                            execution.failed_step,
+                            project=project,
+                            workspace=ctx.run_id,
+                            json_output=ctx.output_mode is OutputMode.JSON,
+                        ),
                     }
                 ]
-                return CommandResult.err(warning_records + failure_records)
+                return CommandResult.err(warning_records + failure_records + notices)
         except Exception as exc:
             from chipcompiler.project.runtime_processes import RuntimeProcessError
 
@@ -735,9 +750,10 @@ def execute_fresh_run(
             "workspace": run_dir,
             "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
             "log_cmd": disclosure_cmd("ecc log", project, ctx.run_id),
+            **event_fields,
         }
     ]
-    return CommandResult.ok(warning_records + success_records)
+    return CommandResult.ok(warning_records + success_records + notices)
 
 
 def _repoint_generation_pointers(
