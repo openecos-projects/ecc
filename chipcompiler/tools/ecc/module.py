@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
+from chipcompiler.utility.gzip import uncompressed_path
 from chipcompiler.utility.path import PathArg, path_list, path_text
 from chipcompiler.utility.threads import resolve_thread_count
 
@@ -118,7 +119,10 @@ class ECCToolsModule:
         include_m2_pg_rail_blockage: bool = False,  # noqa: FBT001, FBT002
         include_m2_pg_rail_density: bool = True,  # noqa: FBT001, FBT002
         timing_model_only: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timing_metadata_only: bool = False,  # noqa: FBT001, FBT002
     ):
+        metadata_options = {"timing_metadata_only": True} if timing_metadata_only else {}
         return self.ecc.pydb(
             dm_inst_ptr,
             route_num_bins_x,
@@ -128,6 +132,7 @@ class ECCToolsModule:
             include_m2_pg_rail_blockage,
             include_m2_pg_rail_density,
             timing_model_only,
+            **metadata_options,
         )
 
     def _place_timing_config(
@@ -193,8 +198,11 @@ class ECCToolsModule:
                 "status": "skipped",
                 "reason": "no_rcx_config",
             }
-        if normalized_spef and self.ecc.spef_init(normalized_spef) is not True:
-            raise RuntimeError("ECC placement timing SPEF initialization failed")
+        if normalized_spef:
+            scratch_parent = Path(work_dir).parent if work_dir else None
+            with uncompressed_path(normalized_spef, directory=scratch_parent) as plain_spef:
+                if self.ecc.spef_init(plain_spef) is not True:
+                    raise RuntimeError("ECC placement timing SPEF initialization failed")
         config_dict = self._place_timing_config(
             config=config,
             work_dir=work_dir,
@@ -297,6 +305,11 @@ class ECCToolsModule:
             "candidate_count": len(candidates),
         }
 
+    def prepare_placement_metadata(self, inputs: dict[str, object]) -> dict[str, object]:
+        from chipcompiler.tools.ecc.placement_metadata import prepare_placement_metadata
+
+        return prepare_placement_metadata(self, inputs)
+
     def prepare_place_timing(self, inputs: dict[str, object]) -> dict[str, object]:
         """Initialize current-main iSTA for an ECC DreamPlace session."""
         if self._place_timing_active:
@@ -351,8 +364,8 @@ class ECCToolsModule:
 
     def update_sta_data_config(
         self, db_config: PathArg, output_dir: PathArg, lib_paths: list[PathArg], sdc_path: PathArg
-    ):
-        self.ecc.db_init(
+    ) -> bool:
+        return self.ecc.db_init(
             config_path=db_config,
             output_path=output_dir,
             lib_paths=path_list(lib_paths),
@@ -472,9 +485,9 @@ class ECCToolsModule:
         """init verilog for iLVS"""
         return self.ecc.lvs_verilog_init(verilog, top_module)
 
-    def def_save(self, def_path: PathArg):
+    def def_save(self, def_path: PathArg) -> bool:
         """save def file"""
-        self.ecc.def_save(def_name=def_path)
+        return self.ecc.def_save(def_name=def_path)
 
     def gds_save(self, output_path: PathArg, layer_map_path: PathArg) -> bool:
         """save gds file"""
@@ -488,11 +501,11 @@ class ECCToolsModule:
         """Save hard-macro placement commands in Tcl format."""
         return self.ecc.tcl_save(output_path)
 
-    def verilog_save(self, output_verilog, cell_names: set | None = None):
+    def verilog_save(self, output_verilog, cell_names: set | None = None) -> bool:
         """verilog save"""
         if cell_names is None:
             cell_names = set()
-        self.ecc.netlist_save(netlist_path=output_verilog, exclude_cell_names=cell_names)
+        return self.ecc.netlist_save(netlist_path=output_verilog, exclude_cell_names=cell_names)
 
     def json_save(self, path: PathArg):
         self.ecc.json_save(path=path)
@@ -592,7 +605,7 @@ class ECCToolsModule:
         """
         generate step feature
         """
-        self.ecc.feature_tool(json_path, step)
+        return self.ecc.feature_tool(json_path, step)
 
     def feature_eval_map(self, path: PathArg, bin_cnt_x: int, bin_cnt_y: int):
         return self.ecc.feature_eval_map(
@@ -619,11 +632,11 @@ class ECCToolsModule:
     def report_wirelength(self, path: PathArg = ""):
         return self.ecc.report_wirelength(path=path)
 
-    def report_summary(self, path: PathArg):
+    def report_summary(self, path: PathArg) -> bool:
         """
         generate step report
         """
-        self.ecc.report_db(path)
+        return self.ecc.report_db(path)
 
     def report_congestion(self, path: PathArg = ""):
         return self.ecc.report_congestion(path=path)
@@ -666,8 +679,14 @@ class ECCToolsModule:
     def run_cts(self, config: PathArg, output: PathArg) -> bool:
         return self.ecc.run_cts(config, output)
 
+    def cts_last_status(self) -> dict | None:
+        """Return the latest CTS status when the native binding exposes it."""
+        getter = getattr(self.ecc, "cts_last_status", None)
+        status = getter() if callable(getter) else None
+        return status if isinstance(status, dict) else None
+
     def report_cts(self, output: PathArg):
-        self.ecc.cts_report(output)
+        return self.ecc.cts_report(output)
 
     def feature_cts_timing(self) -> dict:
         """Return post-optimization CTS FastSTA timing aggregates."""
@@ -681,7 +700,7 @@ class ECCToolsModule:
         """
         generate cts map feature
         """
-        self.ecc.feature_cts_eval(json_path, map_grid_size)
+        return self.ecc.feature_cts_eval(json_path, map_grid_size)
 
     ########################################################################
     # DRC api

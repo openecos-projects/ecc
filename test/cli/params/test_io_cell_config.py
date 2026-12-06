@@ -8,6 +8,7 @@ import pytest
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data.pdk import get_pdk
 
 
 def test_io_cell_parameter_batch_round_trip(ready_project):
@@ -85,11 +86,13 @@ def test_io_cell_mode_updates_displayed_pdn_defaults_and_preserves_explicit_mesh
     ready_project, capsys, plain_records
 ):
     project = ["--project", str(ready_project)]
+    config = tomllib.loads((ready_project / "ecc.toml").read_text())
+    pdk = get_pdk("ics55", pdk_root=config["pdk"]["root"])
     mode_key = "floorplan.io_placer.mode"
     for mode in ("io_cell", "auto", "io_cell"):
         assert cli_main.run(["param", "set", mode_key, mode, *project]) == 0
         capsys.readouterr()
-        for name, value in pdn_defaults("ics55", mode).items():
+        for name, value in pdn_defaults(pdk, mode).items():
             key = f"floorplan.pdn_generator.{name}"
             assert cli_main.run(["param", "show", key, *project, "--plain"]) == 0
             record = plain_records(capsys.readouterr().out)[0]
@@ -99,7 +102,7 @@ def test_io_cell_mode_updates_displayed_pdn_defaults_and_preserves_explicit_mesh
                 "source": record["source"],
             } == {"value": value, "default": value, "source": "default"}
 
-    core = pdn_defaults("ics55", "auto")
+    core = pdn_defaults(pdk, "auto")
     for name, value in core.items():
         key = f"floorplan.pdn_generator.{name}"
         assert cli_main.run(["param", "set", key, json.dumps(value), *project]) == 0
@@ -113,12 +116,12 @@ def test_io_cell_mode_updates_displayed_pdn_defaults_and_preserves_explicit_mesh
         cli_main.run(["param", "unset", "floorplan.pdn_generator.stripe", *project, "--plain"]) == 0
     )
     record = plain_records(capsys.readouterr().out)[0]
-    assert ast.literal_eval(record["value"]) == pdn_defaults("ics55", "io_cell")["stripe"]
+    assert ast.literal_eval(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
     assert (
         cli_main.run(["param", "show", "floorplan.pdn_generator.stripe", *project, "--plain"]) == 0
     )
     record = plain_records(capsys.readouterr().out)[0]
-    assert ast.literal_eval(record["value"]) == pdn_defaults("ics55", "io_cell")["stripe"]
+    assert ast.literal_eval(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
 
 
 def test_project_mesh_uses_configured_pdk_root(

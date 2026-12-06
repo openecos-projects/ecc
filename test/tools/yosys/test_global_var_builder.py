@@ -183,7 +183,7 @@ def test_lists_are_emitted_as_tcl_lists_without_split(tmp_path):
 
 
 @pytest.mark.parametrize("library_source", ["pdk", "db", "both"])
-def test_h7ch_is_excluded_from_synthesis_but_preserved_for_backend(
+def test_hvt_is_excluded_from_synthesis_but_preserved_for_backend(
     tmp_path, minimal_ics55_pdk_factory, library_source
 ):
     workspace, step, _ = _build_workspace_and_step(tmp_path)
@@ -193,19 +193,19 @@ def test_h7ch_is_excluded_from_synthesis_but_preserved_for_backend(
 
     configs_dir = Path(yosys_builder.__file__).resolve().parents[1] / "ecc/configs"
     sta = tool_config(configs_dir, "sta_ecc.json", workspace.pdk)
-    h7ch_libs = [
+    hvt_libs = [
         _write_file(pdk_root / path.lstrip("/"))
         for corner in sta["liberty"]
         for path in corner["path"]
-        if Path(path).name.startswith("ics55_LLSC_H7CH_")
+        if Path(path).name.startswith("ICsprout55_9THVT_")
     ]
-    assert h7ch_libs
+    assert hvt_libs
     if library_source in ("pdk", "both"):
-        workspace.pdk.libs.extend(h7ch_libs)
+        workspace.pdk.libs.extend(hvt_libs)
     db_path = Path(workspace.config["db"])
     db = json.loads(db_path.read_text())
     if library_source in ("db", "both"):
-        db["INPUT"]["lib_path"].extend(str(path) for path in h7ch_libs)
+        db["INPUT"]["lib_path"].extend(str(path) for path in hvt_libs)
         db_path.write_text(json.dumps(db))
     backend_pdk = deepcopy(workspace.pdk)
 
@@ -309,3 +309,112 @@ def test_liberty_args_keep_paths_with_spaces_as_single_arguments(tmp_path):
         "-liberty",
         os.path.abspath(tmp_path / "lib" / "fast.lib"),
     ]
+
+
+def test_slang_extra_args_emits_list_and_validates_entries(tmp_path):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data={"frequency_max": 100})
+    baseline = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "set slang_extra_args [list ]" in baseline
+
+    workspace.parameters = Parameters(
+        data={
+            "frequency_max": 100,
+            "synthesis": {"slang_args": ["--allow-hierarchical-const", "-DFOO=1"]},
+        }
+    )
+    configured = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "--allow-hierarchical-const" in configured
+    assert "-DFOO=1" in configured
+
+
+@pytest.mark.parametrize(
+    "bad_slang_args",
+    [
+        "--allow-hierarchical-const",
+        [""],
+        ["   "],
+        ["--ok\n--bad"],
+        ["--top"],
+        ["--top=other"],
+        ["-f"],
+        ["-Fother.f"],
+        ["-C"],
+        ["-Cextra.f"],
+        ["--cmd-file"],
+        ["--cmd-file=extra.f"],
+    ],
+)
+def test_slang_extra_args_rejects_invalid_or_reserved_entries(tmp_path, bad_slang_args):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(
+        data={"frequency_max": 100, "synthesis": {"slang_args": bad_slang_args}}
+    )
+
+    with pytest.raises(ValueError):
+        yosys_builder.generate_global_var_tcl(workspace, step)
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_freq"),
+    [
+        ({"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0}, "100"),
+        ({"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0.0}, "100"),
+        ({"_flow": {"no_clock": True}}, "100"),
+        ({"_flow": {"no_clock": True}, "clock": "   ", "frequency_max": 250}, "250"),
+        ({"clock": "", "frequency_max": 0}, "100"),
+    ],
+)
+def test_clockless_synthesis_allows_zero_and_missing_frequency(tmp_path, params, expected_freq):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data=params)
+
+    content = yosys_builder.generate_global_var_tcl(workspace, step)
+
+    assert "set no_clock true" in content
+    assert f"set clk_freq_mhz {expected_freq}" in content
+    assert "expr {1000000.0 / $clk_freq_mhz}" in content
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": -5},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": False},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": True},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": float("nan")},
+        {"_flow": {"no_clock": True}, "clock": "", "frequency_max": float("inf")},
+        {"_flow": {"no_clock": True}, "clock": "clk", "frequency_max": 0},
+        {
+            "_flow": {"no_clock": True},
+            "clock": "",
+            "frequency_max": 0,
+            "sdc": {"primary_clocks": "create_clock -name core -period 10 [get_ports clk]"},
+        },
+        {"_flow": {"no_clock": False}, "clock": "", "frequency_max": 0},
+    ],
+)
+def test_clockless_synthesis_validates_invalid_frequency_and_retained_clock(tmp_path, params):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data=params)
+
+    with pytest.raises(ValueError, match="CLK_FREQ_MHZ must be positive number"):
+        yosys_builder.generate_global_var_tcl(workspace, step)
+
+
+def test_clockless_synthesis_respects_external_user_sdc_and_validates_flag(tmp_path):
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    user_sdc = _write_file(tmp_path / "user.sdc", "create_clock -period 10 [get_ports clk]\n")
+    workspace.pdk.sdc = user_sdc
+    workspace.parameters = Parameters(
+        data={"_flow": {"no_clock": True}, "clock": "", "frequency_max": 0}
+    )
+
+    with pytest.raises(ValueError, match="CLK_FREQ_MHZ must be positive number"):
+        yosys_builder.generate_global_var_tcl(workspace, step)
+
+    workspace.pdk.sdc = None
+    workspace.parameters = Parameters(data={"_flow": {"no_clock": "yes"}, "frequency_max": 100})
+
+    with pytest.raises(ValueError, match="no_clock must be a boolean"):
+        yosys_builder.generate_global_var_tcl(workspace, step)

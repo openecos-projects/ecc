@@ -137,14 +137,14 @@ def test_tool_disabled_flag_does_not_fulfill_enable_request():
 @pytest.mark.parametrize(
     "written,sites,status",
     [
-        (400, 1, "effective"),
+        (2, 1, "effective"),
         (0, 0, "effective"),
-        (400, 0, "inactive"),
+        (2, 0, "inactive"),
     ],
 )
 def test_padding_uses_sites_and_distinguishes_deliberate_zero(written, sites, status):
     report = _report(
-        "place.cell_padding_x",
+        "place.cell_padding_sites",
         written,
         {},
         {"cell_padding": {"padding_sites": sites, "geometry_apply_count": 1}},
@@ -154,13 +154,13 @@ def test_padding_uses_sites_and_distinguishes_deliberate_zero(written, sites, st
 
 
 def test_padding_capture_converts_before_database_scaling():
-    recorder = DreamplaceRecorder({"knob_id": "place.cell_padding_x", "value": 400})
+    recorder = DreamplaceRecorder({"knob_id": "place.cell_padding_sites", "value": 2})
     placedb = SimpleNamespace(site_width=200, cell_padding_x=0)
 
     def apply(db, _params):
         db.cell_padding_x = 200
 
-    _observe_cell_padding(recorder, apply, placedb, SimpleNamespace(cell_padding_x=400))
+    _observe_cell_padding(recorder, apply, placedb, SimpleNamespace(cell_padding_sites=2))
     assert recorder.probe["cell_padding"] == {"padding_sites": 1, "geometry_apply_count": 1}
 
 

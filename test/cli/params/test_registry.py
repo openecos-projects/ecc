@@ -40,7 +40,7 @@ REQUIRED_KEYS = [
     "cts.max_fanout",
     "place.target_density",
     "place.stop_overflow",
-    "place.cell_padding_x",
+    "place.cell_padding_sites",
     "place.routability_opt_flag",
     "route.bottom_layer",
     "route.top_layer",

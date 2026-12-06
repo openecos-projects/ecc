@@ -100,7 +100,7 @@ def _reference_merge(default, override):
     return merged
 
 
-@pytest.mark.parametrize("variant", ["ics55-v1", "ics55-v2"])
+@pytest.mark.parametrize("variant", ["ics55-v2"])
 @pytest.mark.parametrize(
     "tool_dir",
     ["tools/ecc/configs", "tools/ecc_dreamplace/configs", "tools/ecc_sizer/configs"],

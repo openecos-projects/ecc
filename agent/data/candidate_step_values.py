@@ -42,7 +42,7 @@ def knob_step_parameter(knob: CandidateKnob) -> ParamSchema:
     """The step-scoped parameter of the knob's target step that sets its DreamPlace key.
 
     Several parameters may set one DreamPlace field on different steps
-    (``place.cell_padding_x`` on placement, ``legalization.cell_padding_x``
+    (``place.cell_padding_sites`` on placement, ``legalization.cell_padding_sites``
     on legalization); the one declared for the target step is the knob's.
     """
     for schema in list_schemas():

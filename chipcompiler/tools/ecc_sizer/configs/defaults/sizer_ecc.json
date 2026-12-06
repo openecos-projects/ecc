@@ -1,7 +1,7 @@
 {
     "vt_suffixes": [],
     "hold_stage": {
-        "hold_margin": 0.04,
+        "hold_margin": 0.1,
         "rc_mode": "global_routing",
         "global_routing_rc": {},
         "placement_wire_rc": {

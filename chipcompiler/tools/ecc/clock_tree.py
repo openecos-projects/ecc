@@ -34,6 +34,37 @@ def clock_tree_stage_for_step(workspace, step_name: str) -> str | None:
     return step_name if step_name in CLOCK_TREE_STEPS else None
 
 
+def has_cts_clock_graph_api(ecc_module: object) -> bool:
+    getter = getattr(ecc_module, "clock_tree_graph", None)
+    native = getattr(ecc_module, "ecc", None)
+    return callable(getter) and (
+        native is None or callable(getattr(native, "cts_clock_graph", None))
+    )
+
+
+def capture_cts_clock_tree(workspace, ecc_module) -> dict | None:
+    """Capture the native CTS graph while its timing context is alive."""
+    if not has_cts_clock_graph_api(ecc_module):
+        workspace.logger.warning(
+            "Native CTS clock graph API is unavailable; geometry will keep topology only"
+        )
+        return None
+    try:
+        graph = ecc_module.clock_tree_graph()
+    except Exception as exc:
+        workspace.logger.warning(
+            "CTS clock graph capture failed; geometry will keep topology only: %s",
+            exc,
+        )
+        return None
+    if isinstance(graph, dict) and isinstance(graph.get("clocks"), list):
+        return graph
+    workspace.logger.warning(
+        "Native CTS clock graph API returned invalid data; geometry will keep topology only"
+    )
+    return None
+
+
 def _clock_tree_dir(workspace, step) -> Path:
     if step.directory is not None:
         return Path(step.directory) / "data" / "clock_tree"
