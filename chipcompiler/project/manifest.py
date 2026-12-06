@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.project.mpc import validate_manifest_mpc
+
 MANIFEST_FILENAME = "project.json"
 CONFIG_FILENAME = "ecc.toml"
 
@@ -205,42 +207,11 @@ def _normalize_workspace_entry(value: Any, index: int, project_dir: str) -> Mani
     )
 
 
-def _validate_mpc(value: Any) -> None:
-    """Mirror the GUI parser's mpc rules: null or a well-formed MPC record."""
-    if value is None:
-        return
-    source = _record(value)
-    if not source:
-        raise ManifestError("invalid project manifest: mpc must be an object or null")
-    resource_id = _optional_str(source.get("resource_id"))
-    if not resource_id.startswith("mpc:") or len(resource_id) == 4:
-        raise ManifestError("invalid project manifest: mpc.resource_id must be an MPC id")
-    for field_name in ("display_name", "installed_version", "path", "spec_path"):
-        if not _optional_str(source.get(field_name)):
-            raise ManifestError(f"invalid project manifest: mpc.{field_name} is required")
-    mpc_path = source["path"].rstrip("/")
-    if source["spec_path"] != f"{mpc_path}/spec/spec.json.in":
-        raise ManifestError(
-            "invalid project manifest: mpc.spec_path must reference spec/spec.json.in"
-        )
-    design = _record(source.get("design"))
-    index = design.get("index")
-    if (
-        not design
-        or isinstance(index, bool)  # a JSON boolean is not an index (True == 1 in Python)
-        or not isinstance(index, (int, float))
-        # The GUI accepts integral numbers (0.0). is_integer() applies to
-        # floats only: float(huge_int) raises OverflowError, and ints are
-        # integral by construction.
-        or (isinstance(index, float) and not index.is_integer())
-        or index < 0
-        or not _optional_str(design.get("design_name"))
-    ):
-        raise ManifestError(
-            "invalid project manifest: mpc.design requires a non-negative index and design_name"
-        )
-    if not isinstance(source.get("core_template"), dict):
-        raise ManifestError("invalid project manifest: mpc.core_template must be an object")
+def _validate_mpc(value: object) -> None:
+    try:
+        validate_manifest_mpc(value)
+    except ValueError as exc:
+        raise ManifestError(f"invalid project manifest: {exc}") from exc
 
 
 def load_manifest_in_dir(project_dir: str, root_fd: int) -> ProjectManifest:

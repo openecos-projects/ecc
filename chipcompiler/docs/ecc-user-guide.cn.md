@@ -324,9 +324,27 @@ schema_version=1 status=update_available current_version=0.1.0a12 ...
 
 ```bash
 ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--plain]
-# ECOS Studio 资源登记（可选，写入生成的 manifest）：
-#   --mpc-resource-id / --mpc-display-name / --mpc-version / --mpc-root / --mpc-design-index
 ```
+
+要在 `project.json` 中登记旧版 MPC 套件，请同时提供 `--mpc-resource-id`、
+`--mpc-display-name`、`--mpc-version`、`--mpc-root` 和 `--mpc-design-index`。
+设计索引用于从套件的 `spec/spec.json.in` 中选择设计。
+
+MPC66 用户宏可通过 `--mpc-interface mpc66-v1` 或
+`--mpc-contract-version mpc66_v1` 选择。可通过 `--mpc-uid`、`--mpc-cell`
+指定 UID 和单元名，也可在 `--mpc-macro-json PATH` 指定的文件中提供。
+设置 `--mpc-root` 后，相对宏文件路径以该目录为基准，且必须位于该目录内。
+省略宏文件路径时，ECC 依次查找 `macro.json` 和 `macro.json.in`。
+宏 JSON 可包含 `uid`、`cell` 和 `interface`，与命令行重复提供的字段必须一致。
+`--mpc-resource-id`、`--mpc-display-name` 和 `--mpc-version` 分别默认为
+`mpc:mpc-user-kit`、`MPC66 User Kit` 和 `v1`。
+
+```bash
+ecc init my-macro --mpc-interface mpc66-v1 --mpc-uid user-1 --mpc-cell my_macro
+```
+
+MPC66 项目的主时钟端口是 `clock`。接口包含两个单比特输入 `clock` 和 `reset`、
+一个 66 位输入 `io_in`，以及两个 66 位输出 `io_out` 和 `io_oe`。
 
 在 `NAME/` 下生成 `ecc.toml`、`project.json` 和 `timing_constraints_template.tcl`。不再创建空的 RTL 或 SDC 目录；workspace 由首个 `ecc run` 创建：
 

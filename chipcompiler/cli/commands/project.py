@@ -85,6 +85,11 @@ def init_cmd(
     mpc_version: Annotated[str | None, typer.Option("--mpc-version")] = None,
     mpc_root: Annotated[str | None, typer.Option("--mpc-root")] = None,
     mpc_design_index: Annotated[int | None, typer.Option("--mpc-design-index", min=0)] = None,
+    mpc_contract_version: Annotated[str | None, typer.Option("--mpc-contract-version")] = None,
+    mpc_interface: Annotated[str | None, typer.Option("--mpc-interface")] = None,
+    mpc_uid: Annotated[str | None, typer.Option("--mpc-uid")] = None,
+    mpc_cell: Annotated[str | None, typer.Option("--mpc-cell")] = None,
+    mpc_macro_json: Annotated[str | None, typer.Option("--mpc-macro-json")] = None,
     plain: PlainOption = False,
 ) -> None:
     command_input = InitInput(
@@ -98,6 +103,11 @@ def init_cmd(
         mpc_version=mpc_version,
         mpc_root=mpc_root,
         mpc_design_index=mpc_design_index,
+        mpc_contract_version=mpc_contract_version,
+        mpc_interface=mpc_interface,
+        mpc_uid=mpc_uid,
+        mpc_cell=mpc_cell,
+        mpc_macro_json=mpc_macro_json,
     )
     execute_command("init", command_input, project_handlers.init)
 

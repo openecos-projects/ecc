@@ -7,20 +7,19 @@ import os
 import shutil
 import stat
 import tempfile
-from copy import deepcopy
 from importlib.resources import files
 from pathlib import Path
 
 from chipcompiler.cli.core.inputs import InitInput
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.project.manifest_write import build_project_document
+from chipcompiler.project.mpc import MPC66_V1_CONTRACT_VERSION, MpcInitError, load_init_mpc
 
-from .timing_template import SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE
+from .timing_template import SDC_INPUT_FILENAME, render_timing_template
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
-_MAX_MPC_SPEC_BYTES = 16 * 1024 * 1024
 _DEFAULT_CLOCK_PORT = "clk"
 _DEFAULT_FREQUENCY_MHZ = 100.0
 _RENAMEAT2_UNSUPPORTED_ERRNOS = frozenset(
@@ -188,10 +187,16 @@ def _populate(
     target: Path,
     project_name: str,
     design_name: str,
-    mpc: dict | None,
+    mpc: dict[str, object] | None,
     example: str | None,
 ) -> None:
-    _write_file(staging / SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE)
+    clock = (
+        "clock"
+        if mpc and mpc.get("contract_version") == MPC66_V1_CONTRACT_VERSION
+        else _DEFAULT_CLOCK_PORT
+    )
+    timing = render_timing_template(clock, 1000 / _DEFAULT_FREQUENCY_MHZ)
+    _write_file(staging / SDC_INPUT_FILENAME, timing)
     top, rtl = design_name, []
     if example is not None:
         top, rtl = "gcd", ["rtl/gcd.v"]
@@ -203,7 +208,7 @@ def _populate(
     base_design = {
         "pdk": "ics55",
         "top_module": top,
-        "clock": _DEFAULT_CLOCK_PORT,
+        "clock": clock,
         "rtl_list": rtl,
         "origin_verilog": "",
         "sdc": SDC_INPUT_FILENAME,
@@ -263,82 +268,11 @@ skip_steps = {skip_steps}
 '''
 
 
-def _load_mpc(command_input: InitInput) -> dict | None:
-    values = (
-        command_input.mpc_resource_id,
-        command_input.mpc_display_name,
-        command_input.mpc_version,
-        command_input.mpc_root,
-        command_input.mpc_design_index,
-    )
-    if all(value is None for value in values):
-        return None
-    if any(value is None for value in values):
-        raise ProjectInitError(
-            "mpc_options_incomplete",
-            "All MPC options must be provided together",
-            command_input.name,
-        )
-    resource_id = str(command_input.mpc_resource_id).strip()
-    display_name = str(command_input.mpc_display_name).strip()
-    version = str(command_input.mpc_version).strip()
-    if (
-        not resource_id.startswith("mpc:")
-        or resource_id == "mpc:"
-        or not display_name
-        or not version
-    ):
-        raise ProjectInitError("mpc_invalid", "Invalid MPC identity", command_input.mpc_root or "")
-    root = Path(str(command_input.mpc_root)).expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise ProjectInitError("mpc_invalid", "MPC root is not a directory", root)
-    spec_path = (root / "spec" / "spec.json.in").resolve(strict=True)
-    if spec_path.parent.parent != root or not spec_path.is_file():
-        raise ProjectInitError("mpc_invalid", "MPC spec path escapes its root", spec_path)
-    if spec_path.stat().st_size > _MAX_MPC_SPEC_BYTES:
-        raise ProjectInitError("mpc_invalid", "MPC spec is too large", spec_path)
+def _load_mpc(command_input: InitInput) -> dict[str, object] | None:
     try:
-        spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ProjectInitError("mpc_invalid", f"Invalid MPC spec: {exc}", spec_path) from exc
-    if not isinstance(spec, dict) or not isinstance(spec.get("designs"), list):
-        raise ProjectInitError("mpc_invalid", "MPC spec must contain a designs array", spec_path)
-    designs = spec["designs"]
-    declared_count = spec.get("number")
-    if declared_count is not None and (
-        isinstance(declared_count, bool)
-        or not isinstance(declared_count, int)
-        or declared_count != len(designs)
-    ):
-        raise ProjectInitError("mpc_invalid", "MPC design count does not match", spec_path)
-    for key, expected in (("resource_id", resource_id), ("version", version)):
-        if key in spec and spec[key] != expected:
-            raise ProjectInitError("mpc_invalid", f"MPC spec {key} does not match", spec_path)
-    if command_input.mpc_design_index is None:
-        raise ProjectInitError("mpc_invalid", "MPC design index is required", spec_path)
-    index = command_input.mpc_design_index
-    if index >= len(designs) or not isinstance(designs[index], dict):
-        raise ProjectInitError("mpc_invalid", "MPC design index is invalid", spec_path)
-    design = designs[index]
-    core_template = design.get("core_template")
-    if not isinstance(core_template, dict):
-        raise ProjectInitError("mpc_invalid", "MPC design has no core_template object", spec_path)
-    design_name = design.get("design_name")
-    if not isinstance(design_name, str) or not design_name.strip():
-        design_name = f"Design {index + 1}"
-    design_snapshot: dict[str, object] = {"index": index, "design_name": design_name}
-    directory = design.get("directory")
-    if isinstance(directory, str) and directory.strip():
-        design_snapshot["directory"] = directory
-    return {
-        "resource_id": resource_id,
-        "display_name": display_name,
-        "installed_version": version,
-        "path": str(root),
-        "spec_path": str(spec_path),
-        "design": design_snapshot,
-        "core_template": deepcopy(core_template),
-    }
+        return load_init_mpc(command_input)
+    except MpcInitError as exc:
+        raise ProjectInitError(exc.code, str(exc), exc.path) from exc
 
 
 def _write_file(path: Path, content: str) -> None:

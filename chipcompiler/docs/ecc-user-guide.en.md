@@ -294,9 +294,28 @@ schema_version=1 status=update_available current_version=0.1.0a12 ...
 
 ```bash
 ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--plain]
-# ECOS Studio resource registration (optional, recorded into the generated manifest):
-#   --mpc-resource-id / --mpc-display-name / --mpc-version / --mpc-root / --mpc-design-index
 ```
+
+To register a legacy MPC kit in `project.json`, provide all five options together:
+`--mpc-resource-id`, `--mpc-display-name`, `--mpc-version`, `--mpc-root`, and
+`--mpc-design-index`. The index selects a design from the kit's `spec/spec.json.in`.
+
+For an MPC66 user macro, select `--mpc-interface mpc66-v1` or
+`--mpc-contract-version mpc66_v1`. You can add `--mpc-uid` and `--mpc-cell`, or supply
+their values in `--mpc-macro-json PATH`. With `--mpc-root`, relative macro paths
+resolve inside that root, and ECC looks for `macro.json` followed by `macro.json.in`
+when no explicit macro path is supplied. The macro JSON may contain `uid`, `cell`,
+and `interface`. Any values shared with the command line must agree.
+`--mpc-resource-id`, `--mpc-display-name`, and `--mpc-version` default to
+`mpc:mpc-user-kit`, `MPC66 User Kit`, and `v1`, respectively.
+
+```bash
+ecc init my-macro --mpc-interface mpc66-v1 --mpc-uid user-1 --mpc-cell my_macro
+```
+
+MPC66 projects use `clock` as their primary clock port. Their interface has two
+scalar inputs (`clock` and `reset`), a 66-bit input (`io_in`), and two 66-bit
+outputs (`io_out` and `io_oe`).
 
 Creates `ecc.toml`, `project.json`, and `timing_constraints_template.tcl` under `NAME/`. No empty RTL or SDC directories are created; the workspace is created by the first `ecc run`:
 
