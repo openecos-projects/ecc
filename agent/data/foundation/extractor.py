@@ -3026,15 +3026,15 @@ class FoundationExtractor:
             [stage for stage in stages if stage.name == StepEnum.CTS.value],
             "cts_ecc.json",
             {
-                "router_type": ("router_type",),
-                "cluster_type": ("cluster_type",),
                 "skew_bound": ("skew_bound",),
                 "max_buf_tran": ("max_buf_tran",),
+                "root_input_slew": ("root_input_slew",),
                 "max_sink_tran": ("max_sink_tran",),
                 "max_cap": ("max_cap",),
+                "max_fanout": ("max_fanout",),
+                "wire_width": ("wire_width",),
                 "routing_layer": ("routing_layer",),
                 "buffer_type": ("buffer_type",),
-                "root_buffer_type": ("root_buffer_type",),
             },
         )
         if cts:

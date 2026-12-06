@@ -1032,7 +1032,7 @@ Configuration file `cts_ecc.json`. Sub-phases: load data → run cts → save da
 | `max_cap` | `"0.15"` | 0.15 | Max buffer load capacitance (pF) |
 | `max_fanout` | `"32"` | 32 `*cts.max_fanout` | Max fanout of clock buffers |
 | `routing_layer` | `[4,5]` | [4,5] | Clock routing layer range (layer indices, MET4–MET5) |
-| `buffer_type` | `[]` | PDK → `[BUFX8H7L, BUFX12H7L, BUFX16H7L, BUFX20H7L]` | Candidate clock buffer cells (increasing drive strength) |
+| `buffer_type` | `[]` | PDK → `[BUFX8_9TLVT, BUFX12_9TLVT, BUFX16_9TLVT, BUFX24_9TLVT]` | Candidate clock buffer cells (increasing drive strength) |
 
 ## 8. routing (ecc-tools)
 

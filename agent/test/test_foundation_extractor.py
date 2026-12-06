@@ -5701,3 +5701,50 @@ def test_control_knobs_read_the_ledger_recorded_indexed_stage_directory(tmp_path
         "source": "effective_tool_flow_configs",
         "dreamplace": {"num_bins_x": 64, "random_seed": 17},
     }
+
+
+def test_control_knobs_extract_active_cts_keys_and_ignore_retired_keys(tmp_path: Path):
+    flow = {
+        "steps": [
+            {"name": "cts", "tool": "ecc", "directory": "05_cts_ecc"},
+        ]
+    }
+    config = tmp_path / "05_cts_ecc" / "config" / "cts_ecc.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps(
+            {
+                "skew_bound": "0.08",
+                "max_buf_tran": "0.5",
+                "root_input_slew": "0.0",
+                "max_sink_tran": "0.5",
+                "max_cap": "0.15",
+                "max_fanout": "32",
+                "wire_width": "0.14",
+                "routing_layer": [4, 5],
+                "buffer_type": ["BUFX8_9TLVT", "BUFX12_9TLVT"],
+                "router_type": "GOCA",
+                "cluster_type": "kmeans",
+                "root_buffer_type": "BUFX24_9TLVT",
+                "root_max_fanout": "8",
+            }
+        ),
+        encoding="utf-8",
+    )
+    extractor = FoundationExtractor(tmp_path, profile="iccd_full_v1")
+    stages = extractor._stage_infos(flow)
+
+    assert extractor._collect_control_knobs(stages) == {
+        "source": "effective_tool_flow_configs",
+        "cts": {
+            "skew_bound": "0.08",
+            "max_buf_tran": "0.5",
+            "root_input_slew": "0.0",
+            "max_sink_tran": "0.5",
+            "max_cap": "0.15",
+            "max_fanout": "32",
+            "wire_width": "0.14",
+            "routing_layer": [4, 5],
+            "buffer_type": ["BUFX8_9TLVT", "BUFX12_9TLVT"],
+        },
+    }
