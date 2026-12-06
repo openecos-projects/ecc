@@ -15,7 +15,7 @@ SCHEMAS = (
         "timing_opt.hold_margin",
         "sizer",
         ("hold_stage", "hold_margin"),
-        0.04,
+        0.1,
         applies="timing_optimization",
         description="Additional hold slack margin in ns for the Sizer hold-only pass.",
     ),

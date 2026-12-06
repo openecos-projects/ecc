@@ -171,6 +171,39 @@ def test_geometry_only_steps_persist_the_settings_their_mode_forces(
     }
 
 
+def test_geometry_only_modes_disable_midplace_repair_session(
+    tmp_path, monkeypatch, make_ics55_parameters
+) -> None:
+    from dreamplace.Params import Params
+    from dreamplace.Placer import create_session
+
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    monkeypatch.setattr(builder.ecc_builder, "build_step_config", lambda *_: None)
+    monkeypatch.setattr(
+        builder,
+        "prepare_diff_opt_drive_table",
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
+    )
+    modes = {
+        StepEnum.MACRO_PLACEMENT.value: DreamplaceRunMode.MACRO_PLACEMENT,
+        StepEnum.LEGALIZATION.value: DreamplaceRunMode.LEGALIZATION,
+        SkippableStepEnum.TIMING_OPT.value: DreamplaceRunMode.LEGALIZATION,
+    }
+    for name, mode in modes.items():
+        step = _step(workspace, tmp_path, name)
+        builder.write_step_config(workspace, step)
+        module = DreamplaceModule(
+            workspace, step, None, tmp_path / "input.def", tmp_path / "input.v", None, None
+        )
+        params = module._build_params(Params, mode=mode)
+        assert not params.repair_buffering_midplace_enable
+        assert not params.repair_buffering_enable
+        session = create_session(SimpleNamespace(params=params))
+        assert type(session).__name__ != "MidplaceRepairSession"
+
+
 def _forced_keys(mode: DreamplaceRunMode) -> set[str]:
     return {*GEOMETRY_ONLY_CONFIG, *MODE_FLAGS[mode]}
 
@@ -235,7 +268,8 @@ def test_legalization_values_reach_only_the_legalization_config(
 ) -> None:
     workspace = _workspace(tmp_path, make_ics55_parameters)
     legalization_values = {
-        "legalization.cell_padding_x": 400,
+        "legalization.cell_padding_sites": 2,
+        "legalization.single_side_cell_padding_flag": 0,
         "legalization.bndry_padding_x": 10,
         "legalization.bndry_padding_y": 20,
         "legalization.num_threads": 2,
@@ -267,3 +301,174 @@ def test_legalization_values_reach_only_the_legalization_config(
         },
     }
     assert json_read(workspace.config["dreamplace"]) == baseline
+
+
+def test_timing_opt_inner_legalization_defaults_cell_padding_sites_to_zero(
+    tmp_path, monkeypatch, make_ics55_parameters
+) -> None:
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    baseline = json_read(workspace.config["dreamplace"])
+    monkeypatch.setattr(builder.ecc_builder, "build_step_config", lambda *_: None)
+    legalization = _step(workspace, tmp_path, StepEnum.LEGALIZATION.value)
+    timing_opt = _step(workspace, tmp_path, SkippableStepEnum.TIMING_OPT.value)
+
+    builder.write_step_config(workspace, legalization)
+    builder.write_step_config(workspace, timing_opt)
+
+    assert {
+        StepEnum.LEGALIZATION.value: json_read(builder.step_config_path(workspace, legalization))[
+            "cell_padding_sites"
+        ],
+        SkippableStepEnum.TIMING_OPT.value: json_read(
+            builder.step_config_path(workspace, timing_opt)
+        )["cell_padding_sites"],
+    } == {
+        StepEnum.LEGALIZATION.value: baseline["cell_padding_sites"],
+        SkippableStepEnum.TIMING_OPT.value: 0,
+    }
+    assert json_read(workspace.config["dreamplace"]) == baseline
+
+
+def test_default_step_padding_modes_across_flow(
+    tmp_path, monkeypatch, make_ics55_parameters
+) -> None:
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    baseline = json_read(workspace.config["dreamplace"])
+    monkeypatch.setattr(builder.ecc_builder, "build_step_config", lambda *_: None)
+    monkeypatch.setattr(
+        builder,
+        "prepare_diff_opt_drive_table",
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
+    )
+
+    steps = {
+        name: _step(workspace, tmp_path, name)
+        for name in (
+            StepEnum.PLACEMENT.value,
+            SkippableStepEnum.DIFF_OPT.value,
+            StepEnum.DIFF_SIZING.value,
+            StepEnum.LEGALIZATION.value,
+            SkippableStepEnum.TIMING_OPT.value,
+        )
+    }
+    for step in steps.values():
+        builder.write_step_config(workspace, step)
+
+    keys = (
+        "cell_padding_sites",
+        "single_side_cell_padding_flag",
+        "detailed_place_flag",
+        "detailed_place_with_padding_flag",
+    )
+    resolved = {
+        name: {k: json_read(builder.step_config_path(workspace, step))[k] for k in keys}
+        for name, step in steps.items()
+    }
+    assert resolved == {
+        StepEnum.PLACEMENT.value: {
+            "cell_padding_sites": baseline["cell_padding_sites"],
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_flag": 1,
+            "detailed_place_with_padding_flag": 1,
+        },
+        SkippableStepEnum.DIFF_OPT.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+        StepEnum.DIFF_SIZING.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+        StepEnum.LEGALIZATION.value: {
+            "cell_padding_sites": baseline["cell_padding_sites"],
+            "single_side_cell_padding_flag": 1,
+            "detailed_place_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+        SkippableStepEnum.TIMING_OPT.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+    }
+
+
+def test_placement_single_side_padding_does_not_leak_into_sizing_or_timing_opt(
+    tmp_path, monkeypatch, make_ics55_parameters
+) -> None:
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    baseline_path = workspace.config["dreamplace"]
+    baseline = json_read(baseline_path)
+    baseline.update(
+        {
+            "cell_padding_sites": 1,
+            "single_side_cell_padding_flag": 1,
+            "detailed_place_with_padding_flag": 1,
+        }
+    )
+    assert builder.json_write(baseline_path, baseline)
+    monkeypatch.setattr(builder.ecc_builder, "build_step_config", lambda *_: None)
+    monkeypatch.setattr(
+        builder,
+        "prepare_diff_opt_drive_table",
+        lambda _workspace, _step, params: (
+            params | {"buffering_candidate_drive_strength_table": "generated.json"}
+        ),
+    )
+
+    steps = {
+        name: _step(workspace, tmp_path, name)
+        for name in (
+            StepEnum.PLACEMENT.value,
+            SkippableStepEnum.DIFF_OPT.value,
+            StepEnum.DIFF_SIZING.value,
+            StepEnum.LEGALIZATION.value,
+            SkippableStepEnum.TIMING_OPT.value,
+        )
+    }
+    for step in steps.values():
+        builder.write_step_config(workspace, step)
+
+    keys = (
+        "cell_padding_sites",
+        "single_side_cell_padding_flag",
+        "detailed_place_with_padding_flag",
+    )
+    resolved = {
+        name: {k: json_read(builder.step_config_path(workspace, step))[k] for k in keys}
+        for name, step in steps.items()
+    }
+    assert resolved == {
+        StepEnum.PLACEMENT.value: {
+            "cell_padding_sites": 1,
+            "single_side_cell_padding_flag": 1,
+            "detailed_place_with_padding_flag": 1,
+        },
+        SkippableStepEnum.DIFF_OPT.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+        StepEnum.DIFF_SIZING.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 0,
+            "detailed_place_with_padding_flag": 0,
+        },
+        StepEnum.LEGALIZATION.value: {
+            "cell_padding_sites": 1,
+            "single_side_cell_padding_flag": 1,
+            "detailed_place_with_padding_flag": 0,
+        },
+        SkippableStepEnum.TIMING_OPT.value: {
+            "cell_padding_sites": 0,
+            "single_side_cell_padding_flag": 1,
+            "detailed_place_with_padding_flag": 0,
+        },
+    }

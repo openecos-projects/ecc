@@ -110,7 +110,7 @@ def test_schema_defaults_match_template_values():
     }
     for schema in CONFIG_PARAM_SCHEMAS:
         target = schema.config_target
-        if target is None:
+        if target is None or schema.step_default:
             continue
         value = templates[target.config_key]
         for key in target.json_path:

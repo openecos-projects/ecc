@@ -151,7 +151,7 @@ Source: `_LEGACY_PARAM_REGISTRY` in [chipcompiler/data/parameter_schema.py](http
 | `cts.max_fanout` | int [1, 200] | 32 | auto-generated SDC `set_max_fanout` + cts `max_fanout` | Design and clock-tree maximum fanout constraint |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | Global placement target density |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | Global placement overflow convergence target |
-| `place.cell_padding_x` | int [0, 10000] (dbu) | 200 | dreamplace `cell_padding_x` | Cell padding in X (routing congestion relief) |
+| `place.cell_padding_sites` | int [0, 64] (sites) | 1 | dreamplace `cell_padding_sites` | Cell padding in X (routing congestion relief) |
 | `place.routability_opt_flag` | {0, 1} | 1 | dreamplace `routability_opt_flag` | Enable routability (congestion-driven) optimization during placement |
 | `route.bottom_layer` | MET1–MET5 | MET2 | route `RT.-bottom_routing_layer` + db `LayerSettings.routing_layer_1st` | Lowest routing layer |
 | `route.top_layer` | MET2–MET6 | MET5 | route `RT.-top_routing_layer` | Highest routing layer |
@@ -863,7 +863,7 @@ single metric. The parameter affects action ranking only, not the terminal STA
 evaluation after commit.
 
 `place.timing_coeff_growth_factor` multiplies both WNS/TNS coefficients at each
-GP density-weight update. The default `1.01` increases the coefficients;
+GP density-weight update. The default `1.0` disables growth; values like `1.01` increase the coefficients;
 `1.0` disables growth and `0.99` decays them. The factor must be
 positive and finite, and cumulative growth is capped at 1000 times the
 placement's starting WNS/TNS coefficients. Slew/cap and the outer norm weight
@@ -904,9 +904,9 @@ timing_metric_scope = "setup_plus_recovery"
 | `stop_overflow` | 0.1 `*place.stop_overflow` | Overflow convergence threshold; stop once met |
 | `overflow_reference_mode` | `initial` | Overflow normalization: `initial` freezes GP-entry area; `ordinary` preserves the original PR's area publication behavior, using published native + virtual area when available, otherwise PlaceDB area. Both exclude fillers; normalized overflow also feeds gamma and overflow-based scheduling |
 | `density_weight` | 8e-05 | Initial weight of the density term (starting point of auto-adjustment) |
-| `inflation_density_weight_scale` | 0.001 | Scale on the Xplace-style `||grad wirelength||_1 / ||grad density||_1` restart ratio after inflation; the default keeps the restarted density force small, `1.0` uses the normalized ratio directly, and `0.1` reproduces the historical DreamPlace restart scale |
+| `inflation_density_weight_scale` | 0.1 | Scale on the Xplace-style `||grad wirelength||_1 / ||grad density||_1` restart ratio after inflation; the default `0.1` reproduces the historical DreamPlace restart scale, `1.0` uses the normalized ratio directly, and smaller values (e.g. `0.001`) keep the restarted density force softer |
 | `inflation_filler_consumption_mode` | `filler_first` | How routability inflation consumes whitespace: `filler_first` shrinks filler before raising target density, `proportional` shrinks filler and other whitespace together, and `capacity_only` preserves filler until the placement-area limit |
-| `timing_coeff_growth_factor` | 1.01 `*place.timing_coeff_growth_factor` | Multiplier for both WNS/TNS coefficients at each GP density-weight update; 1.0 disables growth; skipped in `size_only` |
+| `timing_coeff_growth_factor` | 1.0 `*place.timing_coeff_growth_factor` | Multiplier for both WNS/TNS coefficients at each GP density-weight update; 1.0 disables growth; skipped in `size_only` |
 | `timing_grad_balance_target_ratio` | 0.01 `*place.timing_grad_balance_target_ratio` | Initial timing / wirelength gradient L1 norm ratio in direct-loss placement; 0.0 disables balancing |
 | `timing_grad_balance_reset_on_restart` | 0 `*place.timing_grad_balance_reset_on_restart` | Reinitialize the timing balance weight after inflation/GP restart; 1 reinitializes, 0 preserves the current weight |
 | `timing_aggregation_mode` | `smooth` `*place.timing_aggregation_mode` | AAT/RAT propagation aggregation: `hard` or `smooth` (LSE) |
@@ -959,7 +959,7 @@ precedence. Other DreamPlace-specific options are exposed as step-scoped
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `cell_padding_x` | 200 dbu `*place.cell_padding_x` | Cell padding in X (database units) |
+| `cell_padding_sites` | 1 site `*place.cell_padding_sites` | Cell padding in X (placement site widths) |
 | `bndry_padding_x/y` | 0 | Boundary padding |
 
 ### Macros
@@ -1003,16 +1003,16 @@ switch controls all timing behavior.
 
 ## 6. timing optimization (Sizer)
 
-Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs` (normally MAX/`ss_rcworst`); when `sta_ecc.json` declares a `MIN` corner, run a second Sizer invocation in `-hold_only` mode with that corner's FF Liberty; then legalize the resulting DEF/netlist with DreamPlace and publish the ECC artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The ECC-owned Sizer config supplies hold-pass controls, while the generated scripts carry the complete command line.
+Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs`; when `sta_ecc.json` declares a `MIN` corner, run DreamPlace timing-driven detailed placement (Timing-Driven DP) on the setup output to compact wirelength while protecting critical paths, then run a second dual-corner Sizer invocation in `-hold_only` mode loading both the primary corner (`-lib`) and `MIN` corner (`-minlib`), followed by geometry-only DreamPlace legalization (`legalize_flag=1`, `detailed_place_flag=0`) and ECC artifact publishing; when no `MIN` corner is declared, run DreamPlace timing-driven detailed placement directly after setup Sizer and publish the artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The ECC-owned Sizer config supplies hold-pass controls, while the generated scripts carry the complete command line.
 
-The final inner DreamPlace legalization uses `legalize_flag=1` and `detailed_place_flag=0` to protect the repaired hold timing.
+After the dual-corner hold pass, the final inner DreamPlace legalization keeps `legalize_flag=1` and `detailed_place_flag=0` to protect the repaired hold timing.
 
 
 `config/sizer_ecc.json` is owned by ECC and is independent of the Sizer repository's command-line defaults. Hold-pass controls are grouped under `hold_stage` so future hold-stage controls can be added without widening the config root:
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `hold_stage.hold_margin` | `0.04` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
+| `hold_stage.hold_margin` | `0.1` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
 | `hold_stage.rc_mode` | `global_routing` | Hold parasitic model: `global_routing` emits a complete per-layer/via `setRCFile`; `placement` is an explicit scalar-RC comparison mode. |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | Source corner label for the per-layer RC map. |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the CX55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC CX55 LEF. |
@@ -1024,15 +1024,15 @@ The final inner DreamPlace legalization uses `legalize_flag=1` and `detailed_pla
 |---|---|---|
 | `timing_optimization_sizer/script/<design>.env_file` | Sizer `submit/env_base_file` when present, otherwise `-num_vt 1`; plus PDK | Sizer environment: appends tech/cell LEFs (`-lef`), liberty files (`-lib`), and `<sizer-root>/src/sizer_os.tcl` (`-tclFile`) |
 | `timing_optimization_sizer/script/<design>.cmd_file` | workspace step + PDK | Sizer command: `-useOpenSTA`, top module, input `-def`/`-v`, `-sdc`, optional `-spef`, and staging output paths |
-| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `MIN` Liberty entries in `sta_ecc.json` | Optional FF/MIN `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
-| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization |
+| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `MIN` Liberty entries in `sta_ecc.json` | Optional dual-corner (`-lib` + `-minlib`) `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
+| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `-corner min`-scoped `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization (primary corner keeps Tech LEF unit RC) |
 | `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC-owned Sizer controls grouped under `hold_stage`; the selected RC mode and source are emitted in the hold scripts |
 
-| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer output | Snapshot consumed by the hold pass; legalization proceeds only after the hold pass writes its outputs |
+| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP output | Snapshot consumed by the hold pass; final legalization proceeds only after the hold pass writes its outputs |
 | `-min_route_layer` / `-max_route_layer` | `route.bottom_layer` / `route.top_layer` when set | Routing-layer limits passed directly to Sizer |
-| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer output | Staging artifacts consumed by the inner DreamPlace legalization; successful legalization is then saved as the Timing optimization step output |
+| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer output | Staging artifacts consumed by DreamPlace; successful final legalization is then saved as the Timing optimization step output |
 
-The FF hold pass uses only the `MIN` Liberty group from `sta_ecc.json` to repair hold after setup sizing. The default `global_routing` mode loads the complete per-layer/via RC map through `-setRCFile` before running GR in the configured routing-layer range; `placement` remains an explicit scalar-RC comparison mode. It is not final multi-corner signoff and is not equivalent to a `MIN/RCbest` SPEF evaluation. Final signoff still runs STA over the complete corner/SPEF combinations declared by `sta_ecc.json`.
+The dual-corner hold pass loads both the primary corner (`-lib`) and the `MIN` Liberty group from `sta_ecc.json` (`-minlib`) to repair hold after setup sizing without eroding setup margin. The default `global_routing` mode loads the per-layer/via RC map for the `min` corner through `-setRCFile` (while keeping Tech LEF unit RC on the primary corner) before running GR in the configured routing-layer range; `placement` remains an explicit scalar-RC comparison mode. It is not final multi-corner signoff and is not equivalent to a `MIN/RCbest` SPEF evaluation. Final signoff still runs STA over the complete corner/SPEF combinations declared by `sta_ecc.json`.
 
 
 The runtime root must contain `src/sizer_os.tcl`; ECC discovers it from `CHIPCOMPILER_ECC_SIZER_ROOT` or by walking upward from the `Sizer` binary on `PATH`. `ecc doctor` requires both this runtime root and the Sizer executable. Sizer is required by the complete `rtl2gds` chain; for a fresh or `--overwrite` `rtl2gds` target, `ecc run` also checks it during environment preflight and returns `env_not_ready` before creating the workspace if it is missing. Existing workspaces and `--workspace` reruns skip this preflight and can still fail while executing Timing optimization.
@@ -1320,18 +1320,19 @@ ecc param set placement:place.target_density VALUE
 ecc param set placement:place.num_threads VALUE
 ```
 
-Legalization takes its own `legalization.*` parameters, which set the same DreamPlace fields as the matching `place.*` parameters but only in the legalization step config; unset, it reads the workspace baseline value. Its forced fields (`run_modes.MODE_FLAGS`) are applied last; `detailed_place_flag` stays off to protect the repaired hold timing and is not settable.
+Legalization takes its own `legalization.*` parameters, which set the same DreamPlace fields as the matching `place.*` parameters but only in the legalization step config; unset, it reads its step default (such as `single_side_cell_padding_flag=1`) or the workspace baseline value. Its forced fields (`run_modes.MODE_FLAGS`) are applied last; `detailed_place_flag` stays off to protect the repaired hold timing and is not settable.
 
 | Parameter | Type / range | Default | Written to (config field) |
 |---|---|---|---|
-| `legalization.cell_padding_x` | int [0, 10000] (dbu) | 200 (sg13g2: 0) | dreamplace `cell_padding_x` |
+| `legalization.cell_padding_sites` | int [0, 64] (sites) | 1 (sg13g2: 0) | dreamplace `cell_padding_sites` |
+| `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_y` |
 | `legalization.num_threads` | int ≥ 1 | 8 | dreamplace `num_threads` |
 | `legalization.deterministic_flag` | {0, 1} | 1 | dreamplace `deterministic_flag` |
 
 ```bash
-ecc param set legalization:legalization.cell_padding_x 0
+ecc param set legalization:legalization.cell_padding_sites 0
 ecc run --set legalization:legalization.num_threads=4
 ```
 
@@ -1339,7 +1340,7 @@ These values do not reach timing_optimization's inner legalization.
 
 ### 15.5 timing optimization
 
-Sizer has an ECC-owned configuration for its FF/MIN hold-only pass. Its internal DreamPlace legalization resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline (§1.6) and has no settable DreamPlace parameters, and its routing-layer limits use `route.bottom_layer` / `route.top_layer` from §15.6. Sizer inputs, outputs, and generated scripts remain workflow-managed.
+Sizer has an ECC-owned configuration for its FF/MIN hold-only pass. Its internal DreamPlace legalization resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline (§1.6, with `cell_padding_sites` defaulted to `0`) and has no settable DreamPlace parameters, and its routing-layer limits use `route.bottom_layer` / `route.top_layer` from §15.6. Sizer inputs, outputs, and generated scripts remain workflow-managed.
 
 ```bash
 ecc param list --step timing_optimization
@@ -1347,7 +1348,7 @@ ecc param set timing_opt.hold_margin VALUE
 ecc param set timing_opt.hold_rc_mode global_routing
 ```
 
-`timing_opt.hold_margin` maps to `sizer_ecc.json`'s `hold_stage.hold_margin`, is in ns, defaults to `0.04`, and is emitted as `-hold_margin VALUE` in the generated `hold.cmd_file`. `timing_opt.hold_rc_mode` selects the `hold_stage` RC mode; `global_routing` also generates `hold.rc_file` and emits `-setRCFile`.
+`timing_opt.hold_margin` maps to `sizer_ecc.json`'s `hold_stage.hold_margin`, is in ns, defaults to `0.1`, and is emitted as `-hold_margin VALUE` in the generated `hold.cmd_file`. `timing_opt.hold_rc_mode` selects the `hold_stage` RC mode; `global_routing` also generates `hold.rc_file` and emits `-setRCFile`.
 
 
 ### 15.6 cts and routing

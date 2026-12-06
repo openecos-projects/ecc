@@ -88,7 +88,7 @@ def test_project_timing_validation_rejects_obsolete_keys(legacy_timing_project, 
 @pytest.mark.parametrize(
     "section, values, message",
     [
-        ("place", {"cell_padding_x": -1}, "place.cell_padding_x"),
+        ("place", {"cell_padding_sites": -1}, "place.cell_padding_sites"),
         ("other", {"unknown": 1}, "unknown parameter in ecc.toml: 'other.unknown'"),
         ("sdc", {"typo": "ignored?"}, "unknown parameter in ecc.toml: 'sdc.typo'"),
         ("sdc", {"clock_list": 100}, "unknown parameter in ecc.toml: 'sdc.clock_list'"),

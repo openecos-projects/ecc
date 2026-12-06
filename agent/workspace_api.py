@@ -76,7 +76,7 @@ def _parameter_unit(knob_id: str) -> str:
         )
     if knob_id.endswith("routability_opt"):
         return "boolean"
-    if knob_id.endswith("cell_padding_x"):
+    if knob_id.endswith("cell_padding_sites"):
         return "site"
     if knob_id.endswith("fanout"):
         return "fanout"
@@ -839,8 +839,6 @@ def _candidate_parameter_receipt(
     context["parameter_card_sha256"] = request.parameter_card_sha256
     requested_value = patch["value"]
     written_unit = unit
-    if knob_id == "place.cell_padding_x":
-        written_unit = "dbu"
     parent = parent or {}
     return build_parameter_application_receipt(
         receipt_id=f"parameter-receipt-{request.candidate_id}",

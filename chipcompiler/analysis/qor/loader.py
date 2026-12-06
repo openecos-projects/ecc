@@ -7,6 +7,7 @@ disk, and stale suffixes must not report obsolete metrics as current.
 """
 
 import dataclasses
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -16,6 +17,7 @@ from chipcompiler.analysis.qor.metrics_contract import index_metric_records
 from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.rtl2gds.builder import resolve_no_clock
 from chipcompiler.tools.ecc.power_artifacts import power_step_path
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
@@ -408,16 +410,36 @@ def _egr_overflow_grid(placement_payload: dict | None) -> tuple[int | None, int 
     return total, overflowed, source
 
 
+# Nominal 100 MHz (10 ns) timing budget used for clockless designs when
+# frequency_max is unset or 0, matching synthesis and virtual-clock defaults.
+_DEFAULT_NO_CLOCK_FREQUENCY_MHZ = 100.0
+
+
+def _is_no_clock_parameters(parameters: dict) -> bool:
+    raw_flow = parameters.get("_flow")
+    flow_config = raw_flow if isinstance(raw_flow, Mapping) else None
+    materials = parameters if ("clock" in parameters or "clock_port" in parameters) else None
+    try:
+        return resolve_no_clock(flow_config, materials=materials).enabled
+    except ValueError:
+        return False
+
+
 def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
     """Resolve (tclk_ns, profile, power_budget_uw) from flat parameters."""
     tclk_ns = None
     frequency_max = parameters.get("frequency_max")
+    no_clock_enabled = _is_no_clock_parameters(parameters)
     if frequency_max is not None:
         freq = finite_number(frequency_max)
         if freq is not None and freq > 0:
             tclk_ns = 1000.0 / float(freq)
+        elif no_clock_enabled and freq == 0:
+            tclk_ns = 1000.0 / _DEFAULT_NO_CLOCK_FREQUENCY_MHZ
         elif isinstance(frequency_max, (int, float)) and not isinstance(frequency_max, bool):
             warnings.append("frequency_max must be positive; timing quality is UNKNOWN")
+    elif no_clock_enabled:
+        tclk_ns = 1000.0 / _DEFAULT_NO_CLOCK_FREQUENCY_MHZ
 
     profile = parameters.get("qor_profile")
     if profile is None or profile == "":

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import JsonReadError, json_read, json_read_strict
@@ -151,7 +152,11 @@ def _sizer_env_template() -> Path | None:
     return submit_dir / "env_base_file"
 
 
-def _tech_text(workspace: Workspace, libs: Sequence[Path] | None = None) -> str:
+def _tech_text(
+    workspace: Workspace,
+    libs: Sequence[Path] | None = None,
+    min_libs: Sequence[Path] = (),
+) -> str:
     sizer_root = find_sizer_root()
     from rosettakit import cmdfile
 
@@ -163,6 +168,8 @@ def _tech_text(workspace: Workspace, libs: Sequence[Path] | None = None) -> str:
         workspace.pdk.libs if libs is None else libs,
         value_type=cmdfile.ValueType.PATH,
     )
+    if min_libs:
+        env.options("minlib", min_libs, value_type=cmdfile.ValueType.PATH)
 
     if sizer_root is not None:
         tcl_path = sizer_root / "src" / "sizer_os.tcl"
@@ -305,8 +312,9 @@ def sizer_hold_rc(step: EccStep) -> Path:
     return Path(script_dir) / SIZER_HOLD_RC_NAME
 
 
-def _hold_rc_text(workspace: Workspace) -> str:
+def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
     corner, layers, vias = _global_routing_rc(workspace)
+    corner_arg = f"-corner {corner_name} " if corner_name else ""
     lines = [f"# source corner: {corner}"]
     for name, value in layers.items():
         # CX55 Liberty declares pulling_resistance_unit as 1kohm and
@@ -315,13 +323,13 @@ def _hold_rc_text(workspace: Workspace) -> str:
         resistance_command = float(value["resistance_ohm_per_um"]) / 1000.0
         capacitance_command = float(value["capacitance_pf_per_um"])
         lines.append(
-            "set_layer_rc -layer "
+            f"set_layer_rc {corner_arg}-layer "
             f"{name} -resistance {resistance_command:.12g} "
             f"-capacitance {capacitance_command:.12g}"
         )
     for name, value in vias.items():
         resistance_command = float(value["resistance_ohm"]) / 1000.0
-        lines.append(f"set_layer_rc -via {name} -resistance {resistance_command:.12g}")
+        lines.append(f"set_layer_rc {corner_arg}-via {name} -resistance {resistance_command:.12g}")
     return "\n".join(lines) + "\n"
 
 
@@ -354,7 +362,7 @@ def sizer_setup_staging_verilog(step: EccStep) -> Path:
 
 
 def min_corner_libs(workspace: Workspace) -> list[Path]:
-    """Return the MIN/FF Liberty set declared by the final STA contract.
+    """Select the hold RC scenario, including its early macro models.
 
     Paths are consumed verbatim: workspace configuration already anchors
     sta_ecc.json liberty paths under the PDK root, the same contract every
@@ -362,10 +370,23 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     """
     config_path = workspace.config.get(StepEnum.STA.value)
     sta_config = json_read(config_path) if config_path else {}
-    for liberty in sta_config.get("liberty", []):
-        if str(liberty.get("corner", "")).upper() == "MIN":
-            return [Path(raw_path) for raw_path in liberty.get("path", [])]
-    return []
+    groups = sta_config.get("liberty", [])
+    if not any(group["corner"] == "MIN" for group in groups):
+        return []
+
+    if _hold_rc_mode(workspace) == "global_routing":
+        scenario = _global_routing_rc(workspace)[0]
+    else:
+        wire_rc = _placement_wire_rc(workspace)
+        scenario = wire_rc[0] if wire_rc is not None else ""
+    rc_corner = scenario.partition("/")[2]
+    liberty = select_liberty_group(groups, "MIN", rc_corner)
+    if liberty is None:
+        raise ValueError(f"No STA Liberty group for Sizer hold corner {scenario or 'MIN'}")
+
+    # OpenSTA remaps scene cells as libraries are read. Load explicit early
+    # models last so they override the base models in Sizer's min scene.
+    return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
 
 
 def _cmd_text(workspace: Workspace, step: EccStep) -> str:
@@ -447,14 +468,21 @@ def _hold_cmd_text(workspace: Workspace, step: EccStep) -> str:
         value_type=cmdfile.ValueType.PATH,
     )
     _append_route_layer_options(command, workspace)
-    hold_margin = 0.04
+    hold_margin = 0.1
+    dp_padding = 1 if step.name == SkippableStepEnum.TIMING_OPT.value else None
     hold_stage = _hold_stage_config(workspace)
     if hold_stage:
         configured = hold_stage.get("hold_margin", hold_margin)
         hold_margin = float(configured)
+        if "dp_padding" in hold_stage and hold_stage["dp_padding"] is not None:
+            dp_padding = int(hold_stage["dp_padding"])
     if hold_margin < 0:
         raise ValueError("sizer hold_margin must be non-negative")
     command.option("hold_margin", hold_margin)
+    if dp_padding is not None:
+        if dp_padding < 0:
+            raise ValueError("sizer dp_padding must be non-negative")
+        command.option("dp_padding", dp_padding)
     if rc_mode == "placement":
         _append_placement_wire_rc_options(command, workspace)
     command.flag("hold_only")
@@ -502,7 +530,7 @@ def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path])
     env_template = _sizer_env_template()
     _copy_or_seed_template(env_template, Path(env_path), "-num_vt 1\n")
     _append_text(Path(env_path), _vt_environment(workspace))
-    _append_text(Path(env_path), _tech_text(workspace, libs=libs))
+    _append_text(Path(env_path), _tech_text(workspace, min_libs=libs))
     Path(cmd_path).parent.mkdir(parents=True, exist_ok=True)
     rc_path = sizer_hold_rc(step)
     if _hold_rc_mode(workspace) == "global_routing":

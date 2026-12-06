@@ -70,7 +70,7 @@ def inspect_buffering(batch: Path, case: dict):
         "timing_cap_weight": profile["diff_buffering_coefficients"]["cap"],
         "timing_slew_weight": profile["diff_buffering_coefficients"]["slew"],
         "random_center_init_flag": 0,
-        "cell_padding_x": 0,
+        "cell_padding_sites": 0,
         "timing_grad_balance_weight": 1.0,
     }
     require({key: params[key] for key in expected} == expected, f"Wrong profile: {name}")

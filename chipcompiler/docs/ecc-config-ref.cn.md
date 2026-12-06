@@ -145,7 +145,7 @@ ecc workspace create experiment --project /path/to/project --no-step-subprocess
 | `cts.max_fanout` | int [1, 200] | 32 | 自动生成 SDC 的 `set_max_fanout` + cts `max_fanout` | 设计与时钟树最大扇出约束 |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | 全局布局目标密度 |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | 全局布局溢出收敛目标 |
-| `place.cell_padding_x` | int [0, 10000]（dbu） | 200 | dreamplace `cell_padding_x` | 单元 X 方向 padding（绕线拥塞缓解） |
+| `place.cell_padding_sites` | int [0, 64]（site 数） | 1 | dreamplace `cell_padding_sites` | 单元 X 方向 padding（绕线拥塞缓解） |
 | `place.routability_opt_flag` | {0, 1} | 1 | dreamplace `routability_opt_flag` | 布局阶段开启绕线拥塞驱动优化 |
 | `route.bottom_layer` | MET1–MET5 | MET2 | route `RT.-bottom_routing_layer` + db `LayerSettings.routing_layer_1st` | 绕线最低层 |
 | `route.top_layer` | MET2–MET6 | MET5 | route `RT.-top_routing_layer` | 绕线最高层 |
@@ -797,7 +797,7 @@ diff_sizing_optimization_flows = [
 单一指标求导。该参数只影响 action 排序分数，不改变最终提交后的真实 STA 评估。
 
 `place.timing_coeff_growth_factor` 控制每次 GP density-weight 更新时，WNS/TNS
-系数共同乘上的倍率，默认 `1.01`，逐次增长；设为 `1.0` 表示不增长，设为 `0.99` 则逐次衰减。
+系数共同乘上的倍率，默认 `1.0`（不增长）；设为大于 `1.0` 的值（如 `1.01`）逐次增长，设为 `0.99` 则逐次衰减。
 倍率必须为正的有限数值，累计增长最多为 placement 起始 WNS/TNS 系数的
 `1000` 倍；slew/cap 和 norm 外层权重沿用各自设置。
 窗口的继承模式读取增长后的实时系数，固定模式使用指定值；独立
@@ -830,9 +830,9 @@ timing_metric_scope = "setup_plus_recovery"
 | `stop_overflow` | 0.1 `*place.stop_overflow` | 溢出收敛阈值，达标即停 |
 | `overflow_reference_mode` | `initial` | overflow 面积归一化模式：`initial` 固定 GP 起始面积；`ordinary` 保留原 PR 的面积发布行为，有联合面积时使用 native + virtual，否则沿用 PlaceDB 面积。均不含 filler；归一化值也用于 gamma 和基于 overflow 的调度 |
 | `density_weight` | 8e-05 | 密度项初始权重（自动调整的起点） |
-| `inflation_density_weight_scale` | 0.001 | inflation 后按 Xplace 的 `||∇WL||₁ / ||∇density||₁` 重启密度权重时的倍率，默认让重启后的密度力保持较小；设为 `1.0` 直接使用归一化比例，设为 `0.1` 可复现 DreamPlace 历史重启比例 |
+| `inflation_density_weight_scale` | 0.1 | inflation 后按 Xplace 的 `||∇WL||₁ / ||∇density||₁` 重启密度权重时的倍率，默认 `0.1` 复现 DreamPlace 历史重启比例；设为 `1.0` 直接使用归一化比例，设为更小值（如 `0.001`）可让重启后的密度力更柔和 |
 | `inflation_filler_consumption_mode` | `filler_first` | routability inflation 消耗空白区域的方式：`filler_first` 先缩小 filler，filler 用尽后才提高 target density；`proportional` 按同一比例缩小 filler 和其他空白区域；`capacity_only` 保留 filler，直到达到布局区域容量上限 |
-| `timing_coeff_growth_factor` | 1.01 `*place.timing_coeff_growth_factor` | GP density-weight 更新时 WNS/TNS 系数的共同倍率；1.0 停止增长，`size_only` 不应用 |
+| `timing_coeff_growth_factor` | 1.0 `*place.timing_coeff_growth_factor` | GP density-weight 更新时 WNS/TNS 系数的共同倍率；1.0 停止增长，`size_only` 不应用 |
 | `timing_grad_balance_target_ratio` | 0.01 `*place.timing_grad_balance_target_ratio` | direct-loss placement 初始 timing / wirelength 梯度 L1 范数比例目标；0.0 关闭 |
 | `timing_grad_balance_reset_on_restart` | 0 `*place.timing_grad_balance_reset_on_restart` | inflation/GP restart 后是否重新初始化 timing balance 权重；1 表示重新初始化，0 表示保留当前权重 |
 | `timing_aggregation_mode` | `smooth` `*place.timing_aggregation_mode` | AAT/RAT 传播聚合方式：`hard` 或 `smooth`（LSE） |
@@ -884,7 +884,7 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `cell_padding_x` | 200 dbu `*place.cell_padding_x` | 单元 X 向 padding（数据库单位） |
+| `cell_padding_sites` | 1 site `*place.cell_padding_sites` | 单元 X 向 padding（placement site 宽度的倍数） |
 | `bndry_padding_x/y` | 0 | 边界 padding |
 
 ### 宏单元
@@ -927,16 +927,16 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 ## 6. timing optimization（Sizer）
 
-Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs`（通常为 MAX/`ss_rcworst`）运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，再用该 corner 的 FF Liberty 执行一次 `-hold_only` 修复；然后用 DreamPlace 对最终暂存 DEF/网表做合法化，最后发布 ECC 产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
+Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
 
-最后的内部 DreamPlace 合法化使用 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
+双 corner hold 修复之后的最后一次内部 DreamPlace 合法化保持 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
 
 
 `config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。hold 阶段配置统一放在 `hold_stage` 对象中，便于后续扩展其他 hold-stage 控制项：
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
-| `hold_stage.hold_margin` | `0.04` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
+| `hold_stage.hold_margin` | `0.1` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
 | `hold_stage.rc_mode` | `global_routing` | Hold 寄生模型：`global_routing` 生成完整的分层/via `setRCFile`；`placement` 是显式的 scalar-RC 对照模式。 |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | 分层 RC 映射的来源 corner 标签。 |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 CX55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 CX55 LEF 中，因此不写入默认 RC 文件。 |
@@ -948,14 +948,14 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs`（通常
 |---|---|---|
 | `timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
 | `timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
-| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `sta_ecc.json` 中的 `MIN` Liberty | 可选 FF/MIN `-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
-| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载 |
+| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
+| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
 | `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 管理的 Sizer 控制项，统一放在 `hold_stage` 下；所选 RC 模式及其来源会写入 hold 脚本 |
-| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续合法化 |
+| `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续最终合法化 |
 | `-min_route_layer` / `-max_route_layer` | 设置后取 `route.bottom_layer` / `route.top_layer` | 直接传给 Sizer 的布线层限制 |
-| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 合法化消费的暂存产物；合法化成功后保存为 Timing optimization 步骤输出 |
+| `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 消费的暂存产物；最终合法化成功后保存为 Timing optimization 步骤输出 |
 
-FF hold pass 只使用 `sta_ecc.json` 的 `MIN` Liberty 组，用于在 setup sizing 后提前修复 hold。默认 `global_routing` 模式通过 `-setRCFile` 加载完整的分层/via RC 映射，再在配置的布线层范围内执行 GR；`placement` 保留为显式 scalar-RC 对照模式。它不是最终 STA 的多 corner signoff，也不等价于 `MIN/RCbest` SPEF 评估。最终签核仍由 STA 按完整 `sta_ecc.json` 的 corner/SPEF 组合执行。
+双 corner hold pass 同时加载主 corner（`-lib`）与 `sta_ecc.json` 的 `MIN` Liberty 组（`-minlib`），在保护 setup 余量的前提下修复 hold。默认 `global_routing` 模式通过 `-setRCFile` 为 `min` corner 加载分层/via RC 映射（主 corner 保留 Tech LEF 单位 RC），再在配置的布线层范围内执行 GR；`placement` 保留为显式 scalar-RC 对照模式。它不是最终 STA 的多 corner signoff，也不等价于 `MIN/RCbest` SPEF 评估。最终签核仍由 STA 按完整 `sta_ecc.json` 的 corner/SPEF 组合执行。
 
 运行时根目录必须含 `src/sizer_os.tcl`；ECC 从 `CHIPCOMPILER_ECC_SIZER_ROOT`，或从 `PATH` 上的 `Sizer` 二进制逐级向上查找。`ecc doctor` 同时要求此 runtime root 与 Sizer 可执行文件。完整 `rtl2gds` 链需要 Sizer；对新建或 `--overwrite` 的 `rtl2gds` 目标，`ecc run` 环境预检也会检查它，缺失时会在创建 workspace 前以 `env_not_ready` 失败。已有 workspace 或 `--workspace` 重跑不执行该预检，仍可能在 Timing optimization 执行时失败。
 
@@ -1224,18 +1224,19 @@ ecc param set placement:place.target_density VALUE
 ecc param set placement:place.num_threads VALUE
 ```
 
-legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place.*` 参数写同一个 DreamPlace 字段，但只写入 legalization 的步骤配置；未设置时读取 workspace 基线值。强制项（`run_modes.MODE_FLAGS`）最后生效；`detailed_place_flag` 保持关闭以保护已修复的 hold 时序，不可设置。
+legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place.*` 参数写同一个 DreamPlace 字段，但只写入 legalization 的步骤配置；未设置时读取步骤自身默认值（如 `single_side_cell_padding_flag=1`）或 workspace 基线值。强制项（`run_modes.MODE_FLAGS`）最后生效；`detailed_place_flag` 保持关闭以保护已修复的 hold 时序，不可设置。
 
 | 参数 | 类型 / 范围 | 默认值 | 写入（配置字段） |
 |---|---|---|---|
-| `legalization.cell_padding_x` | int [0, 10000]（dbu） | 200（sg13g2：0） | dreamplace `cell_padding_x` |
+| `legalization.cell_padding_sites` | int [0, 64]（site 数） | 1（sg13g2：0） | dreamplace `cell_padding_sites` |
+| `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_y` |
 | `legalization.num_threads` | int ≥ 1 | 8 | dreamplace `num_threads` |
 | `legalization.deterministic_flag` | {0, 1} | 1 | dreamplace `deterministic_flag` |
 
 ```bash
-ecc param set legalization:legalization.cell_padding_x 0
+ecc param set legalization:legalization.cell_padding_sites 0
 ecc run --set legalization:legalization.num_threads=4
 ```
 
@@ -1243,7 +1244,7 @@ ecc run --set legalization:legalization.num_threads=4
 
 ### 15.5 timing optimization
 
-Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`，没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
+Sizer 的 FF/MIN hold-only pass 使用 ECC 自己维护的配置。其内部 DreamPlace 合法化由 workspace 基线（§1.6）解析出自己的 `<step dir>/config/dreamplace_ecc.json`（`cell_padding_sites` 默认置为 `0`），没有可设置的 DreamPlace 参数；布线层限制使用 §15.6 的 `route.bottom_layer` / `route.top_layer`；Sizer 的输入、输出和生成脚本仍由流程管理。
 
 ```bash
 ecc param list --step timing_optimization
@@ -1251,7 +1252,7 @@ ecc param set timing_opt.hold_margin VALUE
 ecc param set timing_opt.hold_rc_mode global_routing
 ```
 
-`timing_opt.hold_margin` 映射到 `sizer_ecc.json` 的 `hold_stage.hold_margin`，单位是 ns，默认值为 `0.04`，并会以 `-hold_margin VALUE` 写入生成的 `hold.cmd_file`。`timing_opt.hold_rc_mode` 选择 `hold_stage` RC 模式；`global_routing` 还会生成 `hold.rc_file` 并写入 `-setRCFile`。
+`timing_opt.hold_margin` 映射到 `sizer_ecc.json` 的 `hold_stage.hold_margin`，单位是 ns，默认值为 `0.1`，并会以 `-hold_margin VALUE` 写入生成的 `hold.cmd_file`。`timing_opt.hold_rc_mode` 选择 `hold_stage` RC 模式；`global_routing` 还会生成 `hold.rc_file` 并写入 `-setRCFile`。
 
 
 ### 15.6 cts 与 routing
