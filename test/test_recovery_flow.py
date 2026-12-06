@@ -86,6 +86,7 @@ def _seed_outputs(flow: EngineFlow, name: str, content: str = "old") -> Path:
     step = flow.get_workspace_step(name)
     assert step is not None
     output_dir = step.output.dir
+    assert output_dir is not None
     output_dir.mkdir(parents=True, exist_ok=True)
     sentinel = output_dir / f"{name}.def.gz"
     sentinel.write_text(content, encoding="utf-8")
@@ -134,8 +135,7 @@ class TestInterruptedRunRecovery:
             assert _state(flow, running) == StateEnum.Imcomplete.value
             # A killed run leaves nothing running behind.
             assert not any(
-                step.get("state") == StateEnum.Ongoing.value
-                for step in flow.workspace.flow.data["steps"]
+                step.get("state") == StateEnum.Ongoing.value for step in flow.workspace.flow.steps()
             )
             # Recovery consumes the marker so a second pass is a no-op.
             record = flow.get_step(running, "ecc")
