@@ -434,7 +434,8 @@ if {$keep_hierarchy == "false"} {
 chformal -remove
 
 share
-onehot
+# Skip the optional `onehot` pass: upstream Yosys OnehotPass miscompiles
+# multi-hot constant comparisons to constant 1 instead of 0 (issue #349).
 muxpack
 opt_demorgan
 

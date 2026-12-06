@@ -449,3 +449,13 @@ def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, mo
     assert sta_calls == []
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
+
+
+def test_default_yosys_synthesis_script_omits_buggy_onehot_pass():
+    script_path = Path(runner.__file__).resolve().parent / "scripts" / "yosys_synthesis.tcl"
+    active_commands = [
+        line.strip()
+        for line in script_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "onehot" not in active_commands
