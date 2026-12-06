@@ -8,10 +8,15 @@ from .signoff import ics55_v2_signoff_paths
 
 
 def _ics55_release(resolved_root: Path) -> str:
-    """Read the ICS55 data-format release from `<root>/VERSION`; absent means v1."""
+    """Use the ICS55 release marker or infer the release from the cell library."""
     version_path = resolved_root / "VERSION"
     if not version_path.is_file():
-        return "v1"
+        stdcell_dir = resolved_root / "IP" / "STD_cell"
+        if (stdcell_dir / "ICsprout55_SC9T_BASIC_SVT").is_dir():
+            return "v2"
+        if (stdcell_dir / "ics55_LLSC_H7C_V1p10C100").is_dir():
+            return "v1"
+        return "v2"
     marker = version_path.read_text(encoding="utf-8").strip()
     if marker in ("ics55-v1", "ics55-v2"):
         return marker.removeprefix("ics55-")

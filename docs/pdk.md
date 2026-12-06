@@ -9,9 +9,10 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
   precedence over it; for ICS55 the source-tree fallback is
   `<ecc checkout>/../pdk/icsprout55-pdk`. Install the extracted Liberty and GDS
   views in that tree or point `ECC_PDK_ROOT` at a populated installation.
-- ICS55 reads `<root>/VERSION`: a missing file means `v1`; the file must
-  otherwise contain exactly `ics55-v1` or `ics55-v2`, and any other value is a
-  hard error. `PDK.config_variant` is `f"{name}-{version}"` (e.g. `ics55-v2`).
+- ICS55 uses `<root>/VERSION` when present. The file must contain
+  `ics55-v1` or `ics55-v2`. With no marker, ECC checks for the 9T SVT directory
+  first, then the legacy H7C directory. It defaults to `v2` (9T) when neither
+  directory exists. `PDK.config_variant` is `f"{name}-{version}"` (e.g. `ics55-v2`).
 - An existing built-in PDK workspace without an external PDK config that never persisted a `[pdk] root` hard-errors on
   re-run (`pdk_root_not_persisted`) instead of silently re-resolving against
   whatever `ECC_PDK_ROOT` happens to be set to; rerun with `ecc run

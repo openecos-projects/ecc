@@ -9,6 +9,7 @@ from chipcompiler.params import (
     knob_id_for,
     list_schemas,
 )
+from chipcompiler.project.mpc import resolve_workspace_mpc_adapter
 from chipcompiler.rtl2gds import get_flow_builders, preset_flow
 from chipcompiler.rtl2gds.builder import BuiltStep
 from chipcompiler.utility.filelist import validate_filelist
@@ -166,12 +167,11 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
     mpc = spec.get("mpc")
     if mpc is not None:
         mpc = _mapping(mpc, "/mpc", issues)
-        _unknown_fields(mpc, {"resourceId", "version", "designId"}, "/mpc", issues)
-        for key in ("resourceId", "version", "designId"):
-            _required_string(mpc, key, f"/mpc/{key}", issues)
-        mpc_binding = _mapping(bindings.get("mpc"), "/bindings/mpc", issues)
-        if not isinstance(mpc_binding.get("template"), dict):
-            issues.append(_issue("mpc_binding_missing", "/bindings/mpc/template"))
+        adapter = resolve_workspace_mpc_adapter(mpc)
+        issues.extend(
+            _issue(issue.code, issue.path, **issue.details)
+            for issue in adapter.validate_workspace_spec(mpc, bindings.get("mpc"))
+        )
 
     if any(issue["severity"] == "error" for issue in issues):
         return {"issues": issues}

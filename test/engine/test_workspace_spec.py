@@ -917,3 +917,61 @@ def test_workspace_spec_update_retry_without_a_named_revision_is_replayed(
         )
     assert stale.value.code == "revision_conflict"
     assert read_engineering_snapshot(repeated.workspace) == after
+
+
+@pytest.mark.parametrize(
+    ("selector", "extras", "binding"),
+    [
+        ({"contractVersion": "mpc66_v1"}, {}, {}),
+        ({"interfaceName": "mpc66-v1"}, {"uid": "user", "cellName": "top$1"}, {}),
+        (
+            {"contractVersion": "mpc66_v1", "interfaceName": "mpc66-v1"},
+            {"designId": "custom"},
+            {"mpc": {"template": {}}},
+        ),
+    ],
+)
+def test_workspace_spec_mpc66_accepts_optional_design_and_template(selector, extras, binding):
+    payload, bindings = _shared_fixture("valid.json")
+    spec = payload["workspaceSpec"]
+    spec["mpc"] = {"resourceId": "mpc:user", "version": "v1"} | selector | extras
+
+    result = validate_workspace_spec(spec, bindings | binding)
+
+    assert result["issues"] == []
+    assert result["resolvedWorkspaceSpec"]["mpc"] == spec["mpc"]
+
+
+def test_workspace_spec_mpc66_validates_optional_fields():
+    payload, bindings = _shared_fixture("valid.json")
+    spec = payload["workspaceSpec"]
+    spec["mpc"] = {
+        "resourceId": "mpc:user",
+        "version": "v1",
+        "contractVersion": "mpc66_v1",
+        "interfaceName": "invalid",
+        "uid": "",
+        "cellName": "9top",
+    }
+    result = validate_workspace_spec(spec, bindings | {"mpc": {"template": []}})
+
+    assert {(issue["code"], issue["path"]) for issue in result["issues"]} == {
+        ("invalid_value", "/mpc/interfaceName"),
+        ("invalid_value", "/mpc/uid"),
+        ("invalid_value", "/mpc/cellName"),
+        ("invalid_type", "/bindings/mpc/template"),
+    }
+
+
+def test_workspace_spec_legacy_requires_design_and_template():
+    payload, bindings = _shared_fixture("valid.json")
+    spec = payload["workspaceSpec"]
+    spec["mpc"] = {"resourceId": "mpc:legacy", "version": "v1"}
+
+    result = validate_workspace_spec(spec, bindings)
+
+    assert {(issue["code"], issue["path"]) for issue in result["issues"]} == {
+        ("required", "/mpc/designId"),
+        ("invalid_type", "/bindings/mpc"),
+        ("mpc_binding_missing", "/bindings/mpc/template"),
+    }

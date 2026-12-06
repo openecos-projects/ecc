@@ -64,6 +64,11 @@ class InitInput:
     mpc_root: str | None = None
     mpc_design_index: int | None = None
     example: str | None = None
+    mpc_contract_version: str | None = None
+    mpc_interface: str | None = None
+    mpc_uid: str | None = None
+    mpc_cell: str | None = None
+    mpc_macro_json: str | None = None
 
 
 @dataclass(frozen=True)

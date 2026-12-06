@@ -735,3 +735,18 @@ def test_project_workspace_acquires_workspace_lock_before_manifest_lock(tmp_path
     )
 
     assert events == ["workspace:acquire", "manifest:acquire"]
+
+
+def test_project_manifest_keeps_mpc66_record_on_round_trip(tmp_path):
+    mpc = {
+        "contract_version": "mpc66_v1",
+        "interface_name": "mpc66-v1",
+        "resource_id": "mpc:user",
+        "display_name": "User Kit",
+        "installed_version": "v1",
+        "uid": "user",
+        "cell_name": "macro",
+    }
+    create_project_manifest(tmp_path, "Demo", "gcd", mpc=mpc)
+
+    assert load_project_manifest(tmp_path)["mpc"] == mpc

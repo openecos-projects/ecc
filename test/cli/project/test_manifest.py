@@ -542,3 +542,43 @@ def test_load_manifest_rejects_reversed_flow_range(tmp_path):
     (tmp_path / "project.json").write_text(json.dumps(document))
     with pytest.raises(ManifestError, match="reversed"):
         load_manifest(str(tmp_path))
+
+
+@pytest.mark.parametrize("explicit_contract", [{}, {"contract_version": "mpc66_v1"}])
+def test_load_manifest_accepts_mpc66_without_legacy_spec(tmp_path, explicit_contract):
+    mpc = {
+        **explicit_contract,
+        "interface_name": "mpc66-v1",
+        "resource_id": "mpc:kit",
+        "display_name": "MPC66",
+        "installed_version": "v1",
+        "uid": "user-1",
+        "cell_name": "top$1",
+    }
+    _write_manifest(tmp_path, _minimal_document(tmp_path, mpc=mpc))
+
+    assert load_manifest(str(tmp_path)).raw["mpc"] == mpc
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field"),
+    [
+        ({"uid": []}, "uid"),
+        ({"cell_name": "bad.cell"}, "cell_name"),
+        ({"interface_name": "other"}, "interface_name"),
+        ({"macro_path": 1}, "macro_path"),
+        ({"path": "/sdk", "macro_path": "../outside.json"}, "macro_path"),
+    ],
+)
+def test_load_manifest_rejects_invalid_mpc66_fields(tmp_path, overrides, field):
+    mpc = {
+        "contract_version": "mpc66_v1",
+        "interface_name": "mpc66-v1",
+        "resource_id": "mpc:kit",
+        "display_name": "MPC66",
+        "installed_version": "v1",
+    } | overrides
+    _write_manifest(tmp_path, _minimal_document(tmp_path, mpc=mpc))
+
+    with pytest.raises(ManifestError, match=rf"invalid project manifest: mpc\.{field}"):
+        load_manifest(str(tmp_path))
