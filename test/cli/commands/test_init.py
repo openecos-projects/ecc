@@ -181,5 +181,72 @@ class TestInit:
 
         assert rc == 0
         manifest = json.loads((project / "project.json").read_text())
+        assert manifest["base_design"]["clock"] == "clk"
+        assert manifest["mpc"]["contract_version"] == "legacy_spec_v0"
         assert manifest["mpc"]["design"] == {"index": 0, "design_name": "frame"}
         assert manifest["mpc"]["core_template"] == {"minimum_area": 100}
+
+    def test_init_mpc66_uses_interface_clock_and_macro_metadata(self, tmp_path):
+        kit = tmp_path / "kit"
+        kit.mkdir()
+        macro = kit / "custom.json"
+        macro.write_text(json.dumps({"cell": "top", "interface": "mpc66-v1"}))
+        project = tmp_path / "project"
+
+        assert (
+            cli_main.run(
+                [
+                    "init",
+                    str(project),
+                    "--mpc-contract-version",
+                    "mpc66_v1",
+                    "--mpc-interface",
+                    "mpc66-v1",
+                    "--mpc-root",
+                    str(kit),
+                    "--mpc-macro-json",
+                    "custom.json",
+                    "--mpc-uid",
+                    "user-1",
+                    "--mpc-cell",
+                    "top",
+                ]
+            )
+            == 0
+        )
+        manifest = json.loads((project / "project.json").read_text())
+        assert manifest["mpc"] == {
+            "contract_version": "mpc66_v1",
+            "interface_name": "mpc66-v1",
+            "resource_id": "mpc:mpc-user-kit",
+            "display_name": "MPC66 User Kit",
+            "installed_version": "v1",
+            "path": str(kit),
+            "macro_path": str(macro),
+            "uid": "user-1",
+            "cell_name": "top",
+        }
+        assert manifest["base_design"]["clock"] == "clock"
+        assert (
+            "create_clock -name CLK_clock -period 10 [get_ports clock]"
+            in (project / SDC_INPUT_FILENAME).read_text()
+        )
+
+    def test_init_mpc66_rejects_mixed_flags_without_publishing_project(self, tmp_path, capsys):
+        project = tmp_path / "project"
+        assert (
+            cli_main.run(
+                [
+                    "init",
+                    str(project),
+                    "--mpc-interface",
+                    "mpc66-v1",
+                    "--mpc-design-index",
+                    "0",
+                    "--plain",
+                ]
+            )
+            == 1
+        )
+        assert "mpc_invalid" in capsys.readouterr().out
+        assert not project.exists()

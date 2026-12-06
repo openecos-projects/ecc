@@ -56,16 +56,32 @@ def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
 def test_ics55_v1_excludes_flip_flops_missing_from_a_liberty_corner(tmp_path, cell):
     from chipcompiler.data.pdk import PDK_ICS55
 
+    (tmp_path / "VERSION").write_text("ics55-v1")
     pdk = PDK_ICS55(pdk_root=tmp_path)
 
     assert pdk.version == "v1"
     assert any(fnmatchcase(cell, pattern) for pattern in pdk.dont_use)
 
 
-def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_factory):
+def test_pdk_ics55_detects_7t_layout_without_marker(tmp_path, minimal_ics55_pdk_factory):
     from chipcompiler.data.pdk import PDK_ICS55
 
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v1")
+
+    pdk = PDK_ICS55(pdk_root=pdk_root)
+
+    (pdk_root / "VERSION").write_text("ics55-v1")
+    assert pdk.version == "v1"
+    assert pdk == PDK_ICS55(pdk_root=pdk_root)
+
+
+@pytest.mark.parametrize("marker", [None, "ics55-v2"])
+def test_pdk_ics55_resolves_9t_layout(tmp_path, minimal_ics55_pdk_factory, marker):
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55", release="v2")
+    if marker is None:
+        (pdk_root / "VERSION").unlink()
 
     pdk = PDK_ICS55(pdk_root=pdk_root)
 
@@ -490,3 +506,41 @@ def test_get_pdk_keeps_the_root_of_a_pdk_it_has_no_built_in_entry_for(tmp_path):
 
 def test_get_pdk_leaves_the_root_unset_when_no_root_was_resolved(tmp_path):
     assert get_pdk("my-asic", validate=False).root is None
+
+
+def test_pdk_ics55_defaults_to_v2_without_a_known_layout(tmp_path):
+    assert get_pdk("ics55", pdk_root=tmp_path, validate=False).version == "v2"
+
+
+@pytest.mark.parametrize(
+    ("marker", "expected"), [(None, "v2"), ("ics55-v1", "v1"), ("ics55-v2", "v2")]
+)
+def test_pdk_ics55_version_marker_overrides_both_layouts(
+    tmp_path, minimal_ics55_pdk_factory, marker, expected
+):
+    minimal_ics55_pdk_factory(tmp_path, release="v1")
+    minimal_ics55_pdk_factory(tmp_path, release="v2")
+    version = tmp_path / "VERSION"
+    if marker is None:
+        version.unlink()
+    else:
+        version.write_text(marker)
+
+    assert get_pdk("ics55", pdk_root=tmp_path).version == expected
+
+
+@pytest.mark.parametrize("release", ["v1", "v2"])
+def test_complete_ics55_pdk_available_uses_selected_layout(
+    tmp_path, minimal_ics55_pdk_factory, release
+):
+    from test.pdk_runtime import complete_ics55_pdk_available
+
+    minimal_ics55_pdk_factory(tmp_path, release=release)
+    if release == "v1":
+        (tmp_path / "VERSION").write_text("ics55-v1")
+    else:
+        (tmp_path / "VERSION").unlink()
+    assert complete_ics55_pdk_available(str(tmp_path))
+
+    get_pdk("ics55", pdk_root=tmp_path).libs[-1].unlink()
+    assert not complete_ics55_pdk_available(str(tmp_path))
