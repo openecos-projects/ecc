@@ -33,7 +33,7 @@ def test_legalization_params_follow_owner(tmp_path, owner, detailed_place_flag):
         config_path,
         {
             "macro_only": 1,
-            "cell_padding_x": 300,
+            "cell_padding_sites": 3,
             "detailed_place_flag": 0,
             "post_legalization_adaptive_padding_flag": 1,
         },
@@ -68,14 +68,14 @@ def test_legalization_params_follow_owner(tmp_path, owner, detailed_place_flag):
         "global_place_flag": params.global_place_flag,
         "legalize_flag": params.legalize_flag,
         "detailed_place_flag": params.detailed_place_flag,
-        "cell_padding_x": params.cell_padding_x,
+        "cell_padding_sites": params.cell_padding_sites,
         "post_legalization_adaptive_padding_flag": params.post_legalization_adaptive_padding_flag,
     } == {
         "macro_only": 0,
         "global_place_flag": 0,
         "legalize_flag": 1,
         "detailed_place_flag": detailed_place_flag,
-        "cell_padding_x": 300,
+        "cell_padding_sites": 3,
         "post_legalization_adaptive_padding_flag": 0,
     }
 
@@ -110,7 +110,7 @@ def test_geometry_legalization_preserves_configured_padding(
             Path(path).write_text("fixture")
 
         def run(self):
-            seen.append((self.params.detailed_place_flag, self.params.cell_padding_x))
+            seen.append((self.params.detailed_place_flag, self.params.cell_padding_sites))
             return {"hpwl": 1.0}
 
     module: Any = _module_for_owner(tmp_path, owner)
@@ -118,12 +118,12 @@ def test_geometry_legalization_preserves_configured_padding(
         dir_workspace=str(tmp_path),
         verilog_save=lambda **kwargs: Path(kwargs["output_verilog"]).write_text("fixture"),
     )
-    json_write(module.param_path, {"cell_padding_x": 999, "detailed_place_flag": 1})
+    json_write(module.param_path, {"cell_padding_sites": 4, "detailed_place_flag": 1})
     monkeypatch.setattr(params_module, "Params", FakeParams)
     monkeypatch.setattr(placer_module, "PlacementEngine", FakeEngine)
 
     assert module.run_legalization() is True
-    assert seen == [(0, 999)]
+    assert seen == [(0, 4)]
 
 
 def _module_for_owner(tmp_path, step_name: str) -> DreamplaceModule:
@@ -160,13 +160,14 @@ def _module_for_owner(tmp_path, step_name: str) -> DreamplaceModule:
         (DreamplaceRunMode.MACRO_PLACEMENT, StepEnum.MACRO_PLACEMENT.value, 0),
         (DreamplaceRunMode.LEGALIZATION, StepEnum.LEGALIZATION.value, 0),
         (DreamplaceRunMode.LEGALIZATION, SkippableStepEnum.TIMING_OPT.value, 0),
+        (DreamplaceRunMode.TIMING_DRIVEN_DP, SkippableStepEnum.TIMING_OPT.value, 1),
     ],
 )
 def test_detailed_place_default_respects_run_mode(
     tmp_path, dreamplace_default_config, mode, step_name, expected
 ):
     module: Any = _module_for_owner(tmp_path, step_name)
-    from dreamplace.flows.flow_config import resolve_flow_config
+    from dreamplace.flows.config.resolver import resolve_flow_config
 
     config = resolve_flow_config(dreamplace_default_config, explicit_keys=())
     json_write(module.param_path, config)
@@ -176,7 +177,7 @@ def test_detailed_place_default_respects_run_mode(
 
 def test_placement_respects_explicit_detailed_place_disable(tmp_path, dreamplace_default_config):
     module: Any = _module_for_owner(tmp_path, StepEnum.PLACEMENT.value)
-    from dreamplace.flows.flow_config import resolve_flow_config
+    from dreamplace.flows.config.resolver import resolve_flow_config
 
     config = resolve_flow_config(dreamplace_default_config, explicit_keys=())
     config["detailed_place_flag"] = 0
@@ -371,3 +372,99 @@ def test_legalize_layout_returns_engine_when_legalize_succeeds(tmp_path, monkeyp
         )
         is engine
     )
+
+
+def test_timing_driven_dp_params_and_log_isolation(tmp_path):
+    timing_opt = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
+    json_write(
+        timing_opt.param_path,
+        {
+            "cell_padding_sites": 0,
+            "detailed_place_flag": 0,
+            "with_sta": 0,
+            "timing_rc_mode": "placement",
+            "spef_input": "stale.spef",
+        },
+    )
+
+    params = timing_opt._build_params(FakeParams, mode=DreamplaceRunMode.TIMING_DRIVEN_DP)
+
+    assert {
+        "global_place_flag": params.global_place_flag,
+        "legalize_flag": params.legalize_flag,
+        "skip_legalize_if_legal_flag": params.skip_legalize_if_legal_flag,
+        "detailed_place_flag": params.detailed_place_flag,
+        "detailed_place_iters": params.detailed_place_iters,
+        "detailed_place_with_padding_flag": params.detailed_place_with_padding_flag,
+        "cell_padding_sites": params.cell_padding_sites,
+        "single_side_cell_padding_flag": params.single_side_cell_padding_flag,
+        "detailed_place_timing_weight_flag": params.detailed_place_timing_weight_flag,
+        "detailed_place_net_weight_max": params.detailed_place_net_weight_max,
+        "detailed_place_critical_max_disp_rows": params.detailed_place_critical_max_disp_rows,
+        "detailed_place_sequential_max_disp_rows": params.detailed_place_sequential_max_disp_rows,
+        "detailed_place_lock_clock_tree_flag": params.detailed_place_lock_clock_tree_flag,
+        "zero_clock_net_weight_flag": params.zero_clock_net_weight_flag,
+        "with_sta": params.with_sta,
+        "place_io_engine": params.place_io_engine,
+        "spef": params.design_inputs["spef"],
+        "rcx_config": params.design_inputs["rcx_config"],
+    } == {
+        "global_place_flag": 0,
+        "legalize_flag": 1,
+        "skip_legalize_if_legal_flag": 1,
+        "detailed_place_flag": 1,
+        "detailed_place_iters": 2,
+        "detailed_place_with_padding_flag": 1,
+        "cell_padding_sites": 1,
+        "single_side_cell_padding_flag": 1,
+        "detailed_place_timing_weight_flag": 1,
+        "detailed_place_net_weight_max": 4.0,
+        "detailed_place_critical_max_disp_rows": -1.0,
+        "detailed_place_sequential_max_disp_rows": 14.0,
+        "detailed_place_lock_clock_tree_flag": 1,
+        "zero_clock_net_weight_flag": 1,
+        "with_sta": 1,
+        "place_io_engine": "ecc",
+        "spef": "",
+        "rcx_config": "",
+    }
+    assert timing_opt._file_handler_path(mode=DreamplaceRunMode.TIMING_DRIVEN_DP) == str(
+        Path(timing_opt.result_dir) / "dreamplace_timing_dp.log"
+    )
+
+
+def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc_dreamplace import runner as dreamplace_runner
+    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
+
+    module: Any = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
+    closed = []
+    engine = SimpleNamespace(close=lambda: closed.append(True))
+    out_def = tmp_path / "sizer_setup.def.gz"
+
+    def fake_run_tdp(self) -> bool:
+        assert self.output_def == out_def
+        assert self.output_verilog is None
+        Path(self.output_def).write_text("tdp def\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(dreamplace_runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(
+        dreamplace_runner.ecc_runner,
+        "create_db_engine",
+        lambda *args, **kwargs: engine,
+    )
+    monkeypatch.setattr(DreamplaceModule, "run_timing_driven_dp", fake_run_tdp)
+
+    assert (
+        dreamplace_runner.refine_layout_timing_dp(
+            module.workspace,
+            module.step,
+            tmp_path / "sizer.def.gz",
+            tmp_path / "sizer.v.gz",
+            output_def=out_def,
+        )
+        is True
+    )
+    assert out_def.read_text(encoding="utf-8") == "tdp def\n"
+    assert closed == [True]

@@ -18,6 +18,7 @@ class DreamplaceRunMode(Enum):
     DIFF_SIZING = "diff_sizing"
     MACRO_PLACEMENT = "macro_placement"
     LEGALIZATION = "legalization"
+    TIMING_DRIVEN_DP = "timing_driven_dp"
 
 
 #: Timing-free placement settings of every mode other than the placement lanes.
@@ -36,6 +37,10 @@ GEOMETRY_ONLY_CONFIG: Final = {
     "pin2pin_net_weighting": 0,
     "timing_opt_enabled": 0,
     "inflation_s5b1_enabled": 0,
+    "repair_buffering_enable": False,
+    "repair_buffering_midplace_enable": False,
+    "macro_exclusion_field_flag": 0,
+    "d_metric_legalize_flag": 0,
     "routability_opt_flag": 0,
     "l_shape_routability_flag": 0,
     "adjust_gpugr_area_flag": 0,
@@ -66,8 +71,33 @@ MODE_FLAGS: Final = {
         "macro_only": 0,
         "global_place_flag": 0,
         "legalize_flag": 1,
+        "skip_legalize_if_legal_flag": 1,
         # Geometry-only legalization preserves the repaired hold timing.
         "detailed_place_flag": 0,
+        "detailed_place_with_padding_flag": 0,
+        "enable_fillers": 0,
+        "random_center_init_flag": 0,
+        "auto_adjust_bins": 1,
+        "post_legalization_adaptive_padding_flag": 0,
+    },
+    DreamplaceRunMode.TIMING_DRIVEN_DP: {
+        "macro_only": 0,
+        "global_place_flag": 0,
+        "legalize_flag": 1,
+        "skip_legalize_if_legal_flag": 1,
+        "detailed_place_flag": 1,
+        "detailed_place_iters": 2,
+        "detailed_place_with_padding_flag": 1,
+        "cell_padding_sites": 1,
+        "single_side_cell_padding_flag": 1,
+        "detailed_place_timing_weight_flag": 1,
+        "detailed_place_net_weight_max": 4.0,
+        "detailed_place_critical_max_disp_rows": -1.0,
+        "detailed_place_sequential_max_disp_rows": 14.0,
+        "detailed_place_lock_clock_tree_flag": 1,
+        "zero_clock_net_weight_flag": 1,
+        "detailed_place_zero_clock_net_weight_flag": 1,
+        "with_sta": 1,
         "enable_fillers": 0,
         "random_center_init_flag": 0,
         "auto_adjust_bins": 1,

@@ -61,7 +61,15 @@ def test_sizer_runner_invokes_generated_command_and_checks_outputs(tmp_path, mon
     assert Path(step.output.def_).read_text(encoding="utf-8") == "legal def\n"
     assert not Path(step.output.def_).read_text(encoding="utf-8").startswith("def\n")
     assert legalize_module.closed is True
-    assert len(legalize_module.seen) == 1
+    assert legalize_module.tdp_seen == []
+    assert legalize_module.seen == [
+        (
+            step,
+            sizer_builder.sizer_staging_def(step),
+            sizer_builder.sizer_staging_verilog(step),
+            True,
+        )
+    ]
     assert calls == [
         (
             [
@@ -77,6 +85,53 @@ def test_sizer_runner_invokes_generated_command_and_checks_outputs(tmp_path, mon
             False,
         )
     ]
+
+
+def test_sizer_runner_stops_before_hold_pass_when_timing_dp_fails(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc_sizer import builder as sizer_builder
+    from chipcompiler.tools.ecc_sizer import runner as sizer_runner
+
+    workspace = _workspace(tmp_path)
+    min_lib = tmp_path / "ff_rcbest.lib"
+    workspace.config[StepEnum.STA.value] = tmp_path / "sta_ecc.json"
+    workspace.config[StepEnum.STA.value].write_text(
+        json.dumps({"liberty": [{"corner": "MIN", "path": [str(min_lib)]}]}),
+        encoding="utf-8",
+    )
+    step: Any = sizer_builder.build_step(
+        workspace=workspace,
+        step_name=SkippableStepEnum.TIMING_OPT.value,
+        input_def=Path("input.def"),
+        input_verilog=Path("input.v"),
+    )
+    sizer_builder.build_step_space(step)
+    sizer_builder.build_step_config(workspace, step)
+
+    calls = []
+
+    def fake_run(command, cwd, stdout, stderr, check):
+        del cwd, stdout, stderr, check
+        calls.append(command)
+        _write_staging(step)
+        return SimpleNamespace(returncode=0)
+
+    legalize_module = _patch_success_legalize(monkeypatch, sizer_runner, step)
+    monkeypatch.setattr(sizer_runner, "refine_layout_timing_dp", lambda *args, **kwargs: False)
+    monkeypatch.setattr(sizer_runner, "get_sizer_command", lambda: ["/fake/sizer"])
+    monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
+    monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert sizer_runner.run_step(workspace, step) is False
+    assert len(calls) == 1
+    assert legalize_module.seen == []
+    assert _subflow_states(step) == {
+        "run sizer": StateEnum.Success.value,
+        "run legalization": StateEnum.Imcomplete.value,
+        "save data": StateEnum.Unstart.value,
+    }
+    assert not Path(step.output.def_).exists()
 
 
 def test_sizer_runner_runs_ff_hold_pass_before_legalization(tmp_path, monkeypatch):
@@ -132,6 +187,22 @@ def test_sizer_runner_runs_ff_hold_pass_before_legalization(tmp_path, monkeypatc
         str(step.script.sizer_hold_env),
         "-f",
         str(step.script.sizer_hold_cmd),
+    ]
+    assert legalize_module.tdp_seen == [
+        (
+            step,
+            sizer_builder.sizer_staging_def(step),
+            sizer_builder.sizer_staging_verilog(step),
+            sizer_builder.sizer_setup_staging_def(step),
+        )
+    ]
+    assert legalize_module.seen == [
+        (
+            step,
+            sizer_builder.sizer_staging_def(step),
+            sizer_builder.sizer_staging_verilog(step),
+            False,
+        )
     ]
     assert legalize_module.closed is True
 

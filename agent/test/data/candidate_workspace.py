@@ -66,7 +66,7 @@ def workspace(tmp_path: Path):
         {
             "target_density": 0.8,
             "stop_overflow": 0.1,
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "bndry_padding_x": 0,
             "bndry_padding_y": 0,
             "detailed_place_flag": 0,

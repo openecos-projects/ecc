@@ -136,7 +136,12 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
 
             with suspend_capture():
-                if is_clockless_synthesis(workspace):
+                if not workspace.parameters.data.get("run_analysis", True):
+                    logger.info(
+                        "Skipping synthesis STA for %s because flow.run_analysis is disabled",
+                        step.name or "synthesis",
+                    )
+                elif is_clockless_synthesis(workspace):
                     logger.info(
                         "Skipping synthesis STA for %s because the design has no clock",
                         step.name or "synthesis",

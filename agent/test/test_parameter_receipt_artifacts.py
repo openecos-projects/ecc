@@ -224,14 +224,14 @@ def test_cell_padding_receipt_preserves_surface_site_value(tmp_path: Path, monke
     workspace, materialization = _materialized_workspace(
         tmp_path,
         candidate_id="candidate-padding",
-        knob_id="place.cell_padding_x",
+        knob_id="place.cell_padding_sites",
         before=0,
         written=1,
     )
     request = SimpleNamespace(
         candidate_id="candidate-padding",
         target_step="placement",
-        patch=[{"knob_id": "place.cell_padding_x", "value": 1}],
+        patch=[{"knob_id": "place.cell_padding_sites", "value": 1}],
         context_sha256=HASH,
         parameter_card_sha256=HASH,
         seed=17,
@@ -242,8 +242,8 @@ def test_cell_padding_receipt_preserves_surface_site_value(tmp_path: Path, monke
     )
     _write_unknown_runtime_report(
         tmp_path / "analysis",
-        knob_id="place.cell_padding_x",
-        written_value=200,
+        knob_id="place.cell_padding_sites",
+        written_value=1,
     )
     receipt = _candidate_parameter_receipt(
         workspace,
@@ -252,9 +252,13 @@ def test_cell_padding_receipt_preserves_surface_site_value(tmp_path: Path, monke
         materialization,
         parent_flow_sha256="sha256:" + "0" * 64,
     )
-    assert receipt["requested"] == {"knob_id": "place.cell_padding_x", "value": 1, "unit": "site"}
-    assert receipt["materialization"]["written_value"] == 200
-    assert receipt["materialization"]["unit"] == "dbu"
+    assert receipt["requested"] == {
+        "knob_id": "place.cell_padding_sites",
+        "value": 1,
+        "unit": "site",
+    }
+    assert receipt["materialization"]["written_value"] == 1
+    assert receipt["materialization"]["unit"] == "site"
 
 
 def test_candidate_parameter_receipt_rejects_incomplete_materialization(tmp_path: Path) -> None:
