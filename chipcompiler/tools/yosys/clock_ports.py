@@ -7,42 +7,12 @@ at synthesis instead of in the first tool that needs the clock.
 
 import difflib
 import re
-import zlib
 from pathlib import Path
 
 from chipcompiler.data import Workspace
 from chipcompiler.data.workspace.sdc import is_generated_sdc
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
-from chipcompiler.utility.gzip import open_text_maybe_gzip, read_text_maybe_gzip
-
-
-def output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
-    """Return an error if *netlist* is empty, unreadable, or lacks the top module.
-
-    Streams line-by-line so multi-gigabyte netlists do not need to be loaded
-    into memory just to verify that Yosys emitted a usable top module.
-    """
-    top = workspace.design.top_module or workspace.design.name
-    pattern = (
-        re.compile(rf"^\s*module\s+\\?{re.escape(top)}(?:\s*[#(;]|\s*$)")
-        if top
-        else re.compile(r"^\s*module\s+\S+")
-    )
-    saw_content = False
-    try:
-        with open_text_maybe_gzip(netlist, errors="replace") as stream:
-            for line in stream:
-                if line.strip():
-                    saw_content = True
-                if pattern.match(line):
-                    return None
-    except (OSError, EOFError, zlib.error) as exc:
-        return f"output netlist {netlist} could not be read: {exc}"
-    if not saw_content:
-        return f"output netlist {netlist} is empty"
-    if top:
-        return f"output netlist {netlist} does not define top module {top!r}"
-    return f"output netlist {netlist} does not define any module"
+from chipcompiler.utility.gzip import read_text_maybe_gzip
 
 
 def missing_clock_ports(workspace: Workspace, netlist: str | Path) -> list[str]:

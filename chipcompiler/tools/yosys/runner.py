@@ -1,12 +1,15 @@
 #!/usr/bin/env python
 import logging
 import os
+import re
 import subprocess
+import zlib
+from pathlib import Path
 
 from chipcompiler.data import StateEnum, Workspace, YosysStep
 from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
-from chipcompiler.tools.yosys.clock_ports import missing_clock_ports, output_netlist_error
+from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
 from chipcompiler.tools.yosys.metrics import build_step_metrics
 from chipcompiler.tools.yosys.subflow import YosysSubFlow
 from chipcompiler.tools.yosys.utility import (
@@ -14,9 +17,51 @@ from chipcompiler.tools.yosys.utility import (
     check_yosys_version,
     get_yosys_runtime,
 )
+from chipcompiler.utility.gzip import compress_file_to_gzip, open_text_maybe_gzip
 from chipcompiler.utility.path import require_path
 
 logger = logging.getLogger(__name__)
+
+
+def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
+    """Stream-compress a plain .gz.tmp netlist emitted by Yosys into its final .gz path."""
+    if not netlist:
+        return
+    target = Path(netlist)
+    if target.suffix != ".gz":
+        return
+    staged = Path(f"{target}.tmp")
+    if staged.is_file():
+        compress_file_to_gzip(staged, target)
+
+
+def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
+    """Return an error if *netlist* is empty, unreadable, or lacks the top module.
+
+    Streams line-by-line so multi-gigabyte netlists do not need to be loaded
+    into memory just to verify that Yosys emitted a usable top module.
+    """
+    top = workspace.design.top_module or workspace.design.name
+    pattern = (
+        re.compile(rf"^\s*module\s+\\?{re.escape(top)}(?:\s*[#(;]|\s*$)")
+        if top
+        else re.compile(r"^\s*module\s+\S+")
+    )
+    saw_content = False
+    try:
+        with open_text_maybe_gzip(netlist, errors="replace") as stream:
+            for line in stream:
+                if line.strip():
+                    saw_content = True
+                if pattern.match(line):
+                    return None
+    except (OSError, EOFError, zlib.error) as exc:
+        return f"output netlist {netlist} could not be read: {exc}"
+    if not saw_content:
+        return f"output netlist {netlist} is empty"
+    if top:
+        return f"output netlist {netlist} does not define top module {top!r}"
+    return f"output netlist {netlist} does not define any module"
 
 
 def _run_ecc_synthesis_sta(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
@@ -122,10 +167,13 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 stderr=subprocess.STDOUT,
             )
 
+        _finalize_gzip_netlist(step.output.verilog)
+        _finalize_gzip_netlist(step.output.sim_verilog)
+
         golden_path = step.output.golden_verilog or ""
         golden_exists = not golden_path or os.path.exists(golden_path)
         if os.path.exists(step.output.verilog or "") and golden_exists:
-            netlist_error = output_netlist_error(workspace, step.output.verilog or "")
+            netlist_error = _output_netlist_error(workspace, step.output.verilog or "")
             if netlist_error:
                 with open(log_path, "a") as log_file:
                     log_file.write(f"ERROR: {netlist_error}\n")

@@ -516,3 +516,52 @@ def test_run_step_rejects_netlist_missing_top_module(tmp_path, monkeypatch):
     assert runner.run_step(workspace=workspace, step=step) is False
     assert updates == [("run yosys", StateEnum.Invalid)]
     assert "does not define top module 'top'" in log_file.read_text()
+
+
+def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monkeypatch):
+    import gzip
+
+    workspace, step, _output_file, golden_file, _log_file = _build_workspace_and_step(tmp_path)
+    gz_output = tmp_path / "output.v.gz"
+    gz_sim = tmp_path / "output_sim.v.gz"
+    step.output.verilog = gz_output
+    step.output.sim_verilog = gz_sim
+    updates = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    class FakeChecklist:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def check(self):
+            return None
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        Path(f"{gz_output}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
+        Path(f"{gz_sim}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
+        golden_file.write_text("module top(); endmodule\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: True)
+
+    assert runner.run_step(workspace=workspace, step=step) is True
+    assert ("run yosys", StateEnum.Success) in updates
+    assert not Path(f"{gz_output}.tmp").exists()
+    assert not Path(f"{gz_sim}.tmp").exists()
+    with gzip.open(gz_output, "rt", encoding="utf-8") as fh:
+        assert fh.read() == "module top(); endmodule\n"
+    with gzip.open(gz_sim, "rt", encoding="utf-8") as fh:
+        assert fh.read() == "module top(); endmodule\n"

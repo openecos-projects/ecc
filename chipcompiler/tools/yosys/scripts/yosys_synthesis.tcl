@@ -635,8 +635,18 @@ opt_clean -purge
 #     NAND4X1P4H7L_D_Y_NOR2X0P5H7R_A_Y_ICGX0P5H7R_E/E
 autoname
 
+# Write plain Verilog when the target ends in .gz so runner.py can stream-compress
+# it in bounded chunks, avoiding Yosys's 2 GiB gzip_ostream overflow (issue #350).
+proc write_verilog_safe {target_path} {
+    if {[string match "*.gz" $target_path]} {
+        write_verilog -attr2comment -noexpr -nohex -nodec "${target_path}.tmp"
+    } else {
+        write_verilog -attr2comment -noexpr -nohex -nodec $target_path
+    }
+}
+
 # write synthesized design for netlist simulation without splitting module ports
-write_verilog -attr2comment -noexpr -nohex -nodec ${final_netlist_sim_file}
+write_verilog_safe ${final_netlist_sim_file}
 
 # splitting nets resolves unwanted compound assign statements in netlist (assign {..} = {..}
 splitnets -format _ -ports
@@ -661,6 +671,6 @@ tee -q -o "${synth_stat_json}" stat -json -top $top_design {*}$liberty_args
 tee -q -o "${synth_check_rpt}" check -mapped
 
 # write synthesized design
-write_verilog -attr2comment -noexpr -nohex -nodec ${final_netlist_file}
+write_verilog_safe ${final_netlist_file}
 
 replay_logical final_netlist
