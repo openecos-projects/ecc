@@ -449,3 +449,70 @@ def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, mo
     assert sta_calls == []
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
+
+
+def test_run_step_rejects_empty_gzip_output_netlist(tmp_path, monkeypatch):
+    import gzip
+
+    workspace, step, _output_file, golden_file, log_file = _build_workspace_and_step(tmp_path)
+    gz_output = tmp_path / "output.v.gz"
+    step.output.verilog = gz_output
+    updates = []
+    after_synthesis = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        with gzip.open(gz_output, "wt", encoding="utf-8") as fh:
+            fh.write("")
+        golden_file.write_text("module top(); endmodule\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        runner, "_run_ecc_synthesis_sta", lambda **kwargs: after_synthesis.append("sta")
+    )
+    monkeypatch.setattr(
+        runner, "build_step_metrics", lambda **kwargs: after_synthesis.append("metrics")
+    )
+
+    assert runner.run_step(workspace=workspace, step=step) is False
+    assert updates == [("run yosys", StateEnum.Invalid)]
+    assert after_synthesis == []
+    assert "is empty" in log_file.read_text()
+
+
+def test_run_step_rejects_netlist_missing_top_module(tmp_path, monkeypatch):
+    workspace, step, output_file, golden_file, log_file = _build_workspace_and_step(tmp_path)
+    updates = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        output_file.write_text("module other(); endmodule\n")
+        golden_file.write_text("module top(); endmodule\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+
+    assert runner.run_step(workspace=workspace, step=step) is False
+    assert updates == [("run yosys", StateEnum.Invalid)]
+    assert "does not define top module 'top'" in log_file.read_text()

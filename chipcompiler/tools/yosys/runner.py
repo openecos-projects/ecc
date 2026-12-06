@@ -6,7 +6,7 @@ import subprocess
 from chipcompiler.data import StateEnum, Workspace, YosysStep
 from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
-from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
+from chipcompiler.tools.yosys.clock_ports import missing_clock_ports, output_netlist_error
 from chipcompiler.tools.yosys.metrics import build_step_metrics
 from chipcompiler.tools.yosys.subflow import YosysSubFlow
 from chipcompiler.tools.yosys.utility import (
@@ -125,6 +125,14 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         golden_path = step.output.golden_verilog or ""
         golden_exists = not golden_path or os.path.exists(golden_path)
         if os.path.exists(step.output.verilog or "") and golden_exists:
+            netlist_error = output_netlist_error(workspace, step.output.verilog or "")
+            if netlist_error:
+                with open(log_path, "a") as log_file:
+                    log_file.write(f"ERROR: {netlist_error}\n")
+                sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+                logger.error("%s", netlist_error)
+                return False
+
             clock_problems = missing_clock_ports(workspace, step.output.verilog or "")
             if clock_problems:
                 with open(log_path, "a") as log_file:
