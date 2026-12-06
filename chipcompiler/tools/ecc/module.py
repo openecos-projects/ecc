@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
+from chipcompiler.utility.gzip import uncompressed_path
 from chipcompiler.utility.path import PathArg, path_list, path_text
 from chipcompiler.utility.threads import resolve_thread_count
 
@@ -118,7 +119,10 @@ class ECCToolsModule:
         include_m2_pg_rail_blockage: bool = False,  # noqa: FBT001, FBT002
         include_m2_pg_rail_density: bool = True,  # noqa: FBT001, FBT002
         timing_model_only: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timing_metadata_only: bool = False,  # noqa: FBT001, FBT002
     ):
+        metadata_options = {"timing_metadata_only": True} if timing_metadata_only else {}
         return self.ecc.pydb(
             dm_inst_ptr,
             route_num_bins_x,
@@ -128,6 +132,7 @@ class ECCToolsModule:
             include_m2_pg_rail_blockage,
             include_m2_pg_rail_density,
             timing_model_only,
+            **metadata_options,
         )
 
     def _place_timing_config(
@@ -193,8 +198,11 @@ class ECCToolsModule:
                 "status": "skipped",
                 "reason": "no_rcx_config",
             }
-        if normalized_spef and self.ecc.spef_init(normalized_spef) is not True:
-            raise RuntimeError("ECC placement timing SPEF initialization failed")
+        if normalized_spef:
+            scratch_parent = Path(work_dir).parent if work_dir else None
+            with uncompressed_path(normalized_spef, directory=scratch_parent) as plain_spef:
+                if self.ecc.spef_init(plain_spef) is not True:
+                    raise RuntimeError("ECC placement timing SPEF initialization failed")
         config_dict = self._place_timing_config(
             config=config,
             work_dir=work_dir,
@@ -296,6 +304,11 @@ class ECCToolsModule:
             "spef_path": str(selected),
             "candidate_count": len(candidates),
         }
+
+    def prepare_placement_metadata(self, inputs: dict[str, object]) -> dict[str, object]:
+        from chipcompiler.tools.ecc.placement_metadata import prepare_placement_metadata
+
+        return prepare_placement_metadata(self, inputs)
 
     def prepare_place_timing(self, inputs: dict[str, object]) -> dict[str, object]:
         """Initialize current-main iSTA for an ECC DreamPlace session."""

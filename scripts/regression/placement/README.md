@@ -40,7 +40,7 @@ openroad_bin=/home/zhaoxueyan/code/OpenROAD/build/bin/openroad
 传给 `--profile`。策略来自所选 JSON；报告和校验不会写死 sizing 轮数、
 fixed 权重数值、GP 平衡比例、growth factor 或 hard/smooth 模式。
 这份初始 preset 是 ordinary、direct_loss、S10B0、fixed 500/5/1/1、
-GP ratio 0.2、smooth tau 2 ps、padding 200、density 0.4。
+GP ratio 0.2、smooth tau 2 ps、padding 1 site、density 0.4。
 
 目前这个入口要求 `flow_kind=placement`、`timing_opt_enabled=1`，并使用
 timing_opt 的 terminal 报告检查最终实体化和合法化。窗口没有触发时会记录

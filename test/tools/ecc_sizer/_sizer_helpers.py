@@ -72,6 +72,7 @@ class FakeLegalizeModule:
     def __init__(self):
         self.closed = False
         self.seen = []
+        self.tdp_seen = []
 
     def close(self):
         self.closed = True
@@ -97,14 +98,32 @@ def _fake_sizer_run(step: EccStep):
 
 
 def _patch_success_legalize(monkeypatch, sizer_runner, step: EccStep, ecc=None):
+    import shutil
+
     from chipcompiler.tools.ecc_sizer import builder as sizer_builder
 
     legalize_module = ecc or FakeLegalizeModule()
     seen = []
+    tdp_seen = []
 
-    def fake_legalize(workspace, owner_step, input_def, input_verilog):
+    def fake_refine_tdp(workspace, owner_step, input_def, input_verilog, *, output_def):
         del workspace
-        seen.append((owner_step, Path(input_def), Path(input_verilog)))
+        tdp_seen.append((owner_step, Path(input_def), Path(input_verilog), Path(output_def)))
+        assert owner_step is step
+        Path(output_def).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(input_def, output_def)
+        return True
+
+    def fake_legalize(
+        workspace,
+        owner_step,
+        input_def,
+        input_verilog,
+        *,
+        timing_driven_dp: bool = False,
+    ):
+        del workspace
+        seen.append((owner_step, Path(input_def), Path(input_verilog), timing_driven_dp))
         assert owner_step is step
         assert Path(input_def) == sizer_builder.sizer_staging_def(step)
         assert Path(input_verilog) == sizer_builder.sizer_staging_verilog(step)
@@ -120,7 +139,9 @@ def _patch_success_legalize(monkeypatch, sizer_runner, step: EccStep, ecc=None):
             Path(step.output.geometry_manifest).write_text("schema=ecc.geometry.v1\n")
         return True
 
+    monkeypatch.setattr(sizer_runner, "refine_layout_timing_dp", fake_refine_tdp)
     monkeypatch.setattr(sizer_runner, "legalize_layout", fake_legalize)
     monkeypatch.setattr(sizer_runner.ecc_runner, "save_data", fake_save)
     legalize_module.seen = seen
+    legalize_module.tdp_seen = tdp_seen
     return legalize_module

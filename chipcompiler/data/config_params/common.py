@@ -89,6 +89,8 @@ class ParamSchema:
     # Fork the PDK-effective default out to every config target at each refresh,
     # for parameters whose shipped tool template is empty or ICS55-only.
     fork: bool = False
+    # Step-scoped parameter whose default overrides the shared tool template at its step.
+    step_default: bool = False
     # ``applies`` parsed once (declaration order); see :attr:`steps`.
     _steps: tuple[str, ...] = field(init=False, repr=False, compare=False)
 

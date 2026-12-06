@@ -405,3 +405,47 @@ def test_run_step_skips_synthesis_sta_when_flow_no_clock_is_enabled(tmp_path, mo
     assert sta_calls == []
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
+
+
+def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, monkeypatch):
+    workspace, step, output_file, golden_file, _log_file = _build_workspace_and_step(tmp_path)
+    step.name = "synthesis"
+    workspace.parameters.data = {
+        "run_analysis": False,
+        "sdc": {},
+    }
+    updates = []
+    sta_calls = []
+
+    class FakeSubFlow:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def update_step(self, step_name, state, runtime="", memory=0, info=None):
+            updates.append((step_name, state))
+
+    class FakeChecklist:
+        def __init__(self, workspace, workspace_step):
+            pass
+
+        def check(self):
+            return None
+
+    def fake_run(cmd, cwd, env, stdout, stderr):
+        output_file.write_text("module top(); endmodule\n")
+        golden_file.write_text("module top(); endmodule\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
+    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
+    monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
+    monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: sta_calls.append(kwargs))
+
+    assert runner.run_step(workspace=workspace, step=step) is True
+    assert sta_calls == []
+    assert ("run yosys", StateEnum.Success) in updates
+    assert ("analysis", StateEnum.Success) in updates

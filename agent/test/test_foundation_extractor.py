@@ -219,7 +219,7 @@ def _make_workspace(
             "max_fanout": 20,
             "target_density": 0.3,
             "target_overflow": 0.1,
-            "cell_padding_x": 600,
+            "cell_padding_sites": 3,
             "routability_opt_flag": 1,
             "bottom_layer": "MET2",
             "top_layer": "MET5",
@@ -2663,7 +2663,7 @@ def test_iccd_full_v1_design_id_is_stable_across_variant_parameters(tmp_path: Pa
     params_b = load_workspace_config(ws_b)
     params_b["target_density"] = 0.66
     params_b["target_overflow"] = 0.06
-    params_b["cell_padding_x"] = 800
+    params_b["cell_padding_sites"] = 4
     assert save_workspace_config(ws_b, params_b)
     flow_b = json.loads((ws_b / "home" / "flow.json").read_text(encoding="utf-8"))
     flow_b["steps"][1]["runtime"] = "0:0:42"

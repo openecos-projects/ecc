@@ -106,6 +106,8 @@ def workspace_param_value(
         if stored is not _MISSING:
             return stored
     default = workspace_param_default(workspace, schema)
+    if schema.step_default:
+        return default
     if schema.maps_to is not None:
         return _parameter_target_value(workspace.parameters.data, schema.maps_to, default)
     if schema.config_target is not None:

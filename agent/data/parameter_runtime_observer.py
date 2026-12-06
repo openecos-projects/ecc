@@ -18,7 +18,7 @@ DREAMPLACE_KNOBS = frozenset(
     {
         "place.target_density",
         "place.target_overflow",
-        "place.cell_padding_x",
+        "place.cell_padding_sites",
         "place.routability_opt",
         "place.density_weight",
     }
@@ -119,7 +119,7 @@ def _capture_dreamplace(patch: dict[str, Any]) -> Iterator[DreamplaceRecorder]:
     with _OBSERVATION_LOCK, ExitStack() as stack:
         _patch_method(stack, PlacementEngine, "run", partial(_observe_placement_run, recorder))
         _patch_method(stack, PlacementEngine, "place", partial(_observe_placement_call, recorder))
-        if patch["knob_id"] == "place.cell_padding_x":
+        if patch["knob_id"] == "place.cell_padding_sites":
             _patch_method(
                 stack, MacroPlaceDB, "_apply_cell_padding", partial(_observe_cell_padding, recorder)
             )
@@ -287,7 +287,7 @@ def _build_dreamplace_report(patch, engine, ppa, probe, *, engine_succeeded):
                 actual, status, reason = threshold, "effective", None
             else:
                 status, reason = "inactive", "Final overflow did not fall below the threshold."
-    elif knob_id == "place.cell_padding_x":
+    elif knob_id == "place.cell_padding_sites":
         padding = probe.get("cell_padding", {})
         observation = {
             "padding_sites": padding.get("padding_sites"),

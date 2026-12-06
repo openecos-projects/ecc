@@ -28,6 +28,7 @@ from agent.workspace_api import (
 )
 from chipcompiler.data import OriginDesign, StateEnum
 from chipcompiler.data.parameter import load_parameter, save_parameter
+from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.step_parameters import set_step_value
 from chipcompiler.data.workspace.config import save_workspace_config
@@ -1153,6 +1154,7 @@ class _EccApi:
             config={"dreamplace": root / "config" / "dreamplace.json"},
             parameters=load_parameter(root / "home" / "params.toml"),
             design=OriginDesign(name="gcd"),
+            pdk=PDK(name="ics55"),
             flow=SimpleNamespace(
                 data=json.loads(flow_path.read_text(encoding="utf-8")), path=flow_path
             ),
