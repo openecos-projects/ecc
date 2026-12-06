@@ -443,7 +443,9 @@ opt -fast -purge
 #===========================================================
 # Generic synthesis (fine)
 #===========================================================
-synth -run fine:
+# Skip intermediate abc -fast inside synth: this script runs techmap, dfflibmap,
+# and the configured technology-mapping abc pass right below.
+synth -noabc -run fine:
 
 # Preserve RTL tri-state semantics before simplemap lowers muxes to gate
 # primitives. The resulting $_TBUF_ cells are mapped to the target library
