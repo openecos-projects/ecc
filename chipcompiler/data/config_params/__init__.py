@@ -47,4 +47,6 @@ def validate_config_registry() -> list[str]:
             schema.type.startswith("list[")
         ):
             errors.append(f"element targets need a list parameter: {schema.param}")
+        if schema.step_default and not schema.steps:
+            errors.append(f"step_default requires a step-scoped parameter: {schema.param}")
     return errors

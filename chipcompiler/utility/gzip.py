@@ -1,7 +1,29 @@
 #!/usr/bin/env python
 import gzip
 import os
+import shutil
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from chipcompiler.utility.path import PathArg
+
+
+@contextmanager
+def uncompressed_path(path: PathArg, directory: PathArg | None = None) -> Iterator[PathArg]:
+    """Expose gzip input to plain-file readers, removing the temporary copy on exit."""
+    source_path = Path(path)
+    if source_path.suffix != ".gz":
+        yield path
+        return
+    if directory is not None:
+        Path(directory).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ecc-gunzip-", dir=directory) as scratch:
+        target = Path(scratch) / source_path.stem
+        with gzip.open(source_path, "rb") as source, target.open("wb") as output:
+            shutil.copyfileobj(source, output)
+        yield os.fspath(target)
 
 
 def read_text_maybe_gzip(

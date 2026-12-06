@@ -260,16 +260,21 @@ def _run_placement_mode(
 
     if ecc_module is None:
         return False
-    ecc_module.feature_placement_map(json_path=step.feature.map or "")
 
     sub_flow.update_step(
         step_name=run_stage,
         state=StateEnum.Success,
     )
 
+    # Persist committed DEF/Verilog/DB artifacts before feature_placement_map:
+    # native placement-map evaluation runs EarlyRouter (runERT), which clears
+    # existing + ROUTED regular-net wire lists on the in-memory IdbDesign.
     reslut = ecc_runner.save_data(
         workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
     )
+
+    if reslut:
+        ecc_module.feature_placement_map(json_path=step.feature.map or "")
 
     sub_flow.update_step(
         step_name=EccSubFlowEnum.save_data.value,
@@ -331,13 +336,12 @@ def run_legalization(
     return reslut
 
 
-def legalize_layout(
+def _prepare_inner_db_engine(
     workspace: Workspace,
     owner_step: EccStep,
     input_def: Path | None,
     input_verilog: Path | None,
 ) -> ECCToolsModule | None:
-    """Legalize a layout for an owning step without owning that step's subflow."""
     import logging
 
     logger = logging.getLogger(__name__)
@@ -371,6 +375,91 @@ def legalize_layout(
             "Failed to rebuild ECC database for inner legalization of %s",
             owner_step.name,
         )
+        return None
+    return ecc_module
+
+
+def refine_layout_timing_dp(
+    workspace: Workspace,
+    owner_step: EccStep,
+    input_def: Path | None,
+    input_verilog: Path | None,
+    *,
+    output_def: Path,
+) -> bool:
+    """Legalize and run timing-driven detailed placement into *output_def*."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
+    if ecc_module is None:
+        return False
+
+    output_path = Path(output_def)
+    output_path.unlink(missing_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dreamplace_module = DreamplaceModule(
+            workspace=workspace,
+            step=owner_step,
+            ecc_module=ecc_module,
+            input_def=input_def,
+            input_verilog=input_verilog,
+            output_def=output_path,
+            output_verilog=None,
+        )
+        if not dreamplace_module.run_timing_driven_dp() or not output_path.is_file():
+            logger.error("DreamPlace timing-driven DP failed for %s", owner_step.name)
+            output_path.unlink(missing_ok=True)
+            return False
+        return True
+    finally:
+        ecc_module.close()
+
+
+def legalize_layout(
+    workspace: Workspace,
+    owner_step: EccStep,
+    input_def: Path | None,
+    input_verilog: Path | None,
+    *,
+    timing_driven_dp: bool = False,
+) -> ECCToolsModule | None:
+    """Legalize a layout for an owning step without owning that step's subflow."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    if timing_driven_dp:
+        workdir = owner_step.data.workdir_for(owner_step.name)
+        if workdir is None:
+            logger.error("Missing workdir for inner timing-driven DP of %s", owner_step.name)
+            return None
+        tdp_def = Path(workdir) / "dreamplace_timing_dp.def.gz"
+        try:
+            if not refine_layout_timing_dp(
+                workspace,
+                owner_step,
+                input_def,
+                input_verilog,
+                output_def=tdp_def,
+            ):
+                return None
+            load_step = replace(
+                owner_step,
+                input=StepInput(def_=tdp_def, verilog=input_verilog, db=None),
+            )
+            ecc_module = ecc_runner.create_db_engine(workspace, load_step)
+            if ecc_module is None:
+                logger.error(
+                    "Failed to reload ECC database after timing-driven DP of %s",
+                    owner_step.name,
+                )
+            return ecc_module
+        finally:
+            tdp_def.unlink(missing_ok=True)
+
+    ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
+    if ecc_module is None:
         return None
 
     keep_engine = False
