@@ -152,3 +152,46 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         manifest = json.loads((root / pointer["manifest"]).read_text())
         assert manifest["frames"]
         assert ("shared_geometry" in manifest) is snapshot
+
+
+@pytest.mark.parametrize("skip", [False, True], ids=["default", "skip-display"])
+def test_display_policy_keeps_geometry_and_feature_extraction(tmp_path, native_snapshot, skip):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"skip_display_plots": skip}),
+    )
+    step = build_step(workspace, StepEnum.ROUTING.value, None, None)
+    build_step_space(step)
+    assert runner.save_data(workspace, step, native_snapshot)
+    assert step.output.geometry_manifest is not None
+    assert step.output.geometry_manifest.is_file()
+    assert native_snapshot.geometry_snapshot_save.call_args.kwargs["thumbnail_path"] == (
+        None if skip else step.output.image
+    )
+    native_snapshot.feature_step.assert_called_once_with(
+        step=step.name, json_path=step.feature.step
+    )
+    native_snapshot.report_summary.assert_called_once_with(path=step.report.db)
+
+
+def test_harden_layout_omits_thumbnail_only(tmp_path, native_snapshot):
+    from chipcompiler.tools.ecc.harden_layout import save_harden_layout
+
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"skip_display_plots": True}),
+    )
+    step = build_step(workspace, StepEnum.HARDEN.value, None, None)
+    build_step_space(step)
+    if step.output.image is not None:
+        step.output.image.write_text("stale thumbnail")
+    save_harden_layout(workspace, step, native_snapshot)
+    native_snapshot.geometry_snapshot_save.assert_called_once_with(
+        output_dir=step.output.geometry,
+        thumbnail_path=None,
+    )
+    assert step.output.geometry_manifest is not None
+    assert step.output.geometry_manifest.is_file()
+    assert step.output.image is None or not step.output.image.exists()

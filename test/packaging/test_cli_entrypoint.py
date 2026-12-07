@@ -10,6 +10,8 @@ class TestPackaging:
         with open(pyproject, "rb") as f:
             data = tomllib.load(f)
         assert data["project"]["scripts"]["ecc"] == "chipcompiler.cli.main:main"
+        assert data["project"]["scripts"]["ecc-mcp"] == "ecc_agent.main:main"
+        assert "ecc_agent" in data["tool"]["uv"]["build-backend"]["module-name"]
         assert "ecc-agent-rpc" not in data["project"]["scripts"]
 
     def test_pyinstaller_spec_filters_payloads_before_analysis(self):
@@ -25,6 +27,9 @@ class TestPackaging:
 
         assert datas_filter_index < analysis_index
         assert binaries_filter_index < analysis_index
+        collect_index = source.index('"ecc_agent", exclude_datas=["**/AGENTS.md"]')
+        assert collect_index < min(datas_filter_index, binaries_filter_index)
+        assert source.index("hiddenimports.extend(agent_hiddenimports)") < analysis_index
 
     def test_pyinstaller_spec_has_one_cli_executable(self):
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))

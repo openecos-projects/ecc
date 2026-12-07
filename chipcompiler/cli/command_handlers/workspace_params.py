@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 
+from chipcompiler.cli.command_handlers.param_step_values import parameter_metadata
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
@@ -454,7 +455,12 @@ def _list_row(
         )
         status = "workspace" if edited else "base"
     if ctx.output_mode != OutputMode.PLAIN:
-        return _record(ctx, _key(schema, step if qualified else None), value, status)
+        record = _record(ctx, _key(schema, step if qualified else None), value, status)
+        if ctx.output_mode == OutputMode.JSON:
+            record.update(parameter_metadata(schema, value, pdk))
+            record["default"] = workspace_param_default(workspace, schema)
+            record["source"] = status
+        return record
     record = _line_record(
         ctx, schema, value, workspace_param_default(workspace, schema), status, pdk
     )

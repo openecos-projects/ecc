@@ -20,6 +20,16 @@ def geometry_snapshot_requested(workspace) -> bool:
     return workspace_param_value(workspace, schema) is True
 
 
+def skip_display_plots_requested(workspace) -> bool:
+    """Return whether the workspace suppresses display-only outputs."""
+    from chipcompiler.data.parameter_schema import lookup_schema
+    from chipcompiler.data.workspace.parameters import workspace_param_value
+
+    schema = lookup_schema("flow.skip_display_plots")
+    assert schema is not None
+    return workspace_param_value(workspace, schema) is True
+
+
 def clock_tree_requested(workspace) -> bool:
     """Clock-tree visualization is opt-in and requires geometry snapshots."""
     from chipcompiler.data.parameter_schema import lookup_schema

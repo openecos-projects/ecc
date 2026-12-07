@@ -752,3 +752,57 @@ def test_without_source_a_fork_still_opens_its_parameters(
     out = capsys.readouterr().out
     assert "workspace id: source-1" in out
     assert "record: param_edit\n  status: cancelled" in out
+
+
+def test_mcp_candidate_fork_applies_headless_default_and_rolls_back_bad_patch(completed_source):
+    import sys
+
+    from ecc_agent.mcp.registry import ToolError
+    from ecc_agent.policy import PolicyTier
+    from ecc_agent.tools.local_mutate import LocalMutate
+    from ecc_agent.tools.local_read import LocalRead
+    from ecc_agent.tools.runner import EccSubprocessRunner
+
+    project, source, _steps = completed_source
+    before = read_engineering_snapshot_from_directory(source)
+    runner = EccSubprocessRunner(
+        (sys.executable, "-m", "chipcompiler.cli.main"),
+        Path(__file__).resolve().parents[3],
+    )
+    read = LocalRead(project, runner, {"ecc_fe": None, "chipgeom_probe_cli": None})
+    writer = LocalMutate(read, PolicyTier.CANDIDATE)
+
+    writer.candidate_create(
+        {
+            "workspaceId": "source",
+            "candidateId": "cand_plots_off",
+            "from": "sta",
+            "sets": ["sta.max_paths=17"],
+        }
+    )
+    target = load_workspace(project / "cand_plots_off")
+    assert target is not None
+    assert target.parameters.data["skip_display_plots"] is True
+    assert target.parameters.data["sta_max_paths"] == 17
+    metadata = read.param_list({"workspaceId": "cand_plots_off", "all": True})
+    assert isinstance(metadata, list)
+    assert (
+        next(row for row in metadata if row["param"] == "flow.skip_display_plots")["current_value"]
+        is True
+    )
+
+    with pytest.raises(ToolError, match="rolled back"):
+        writer.candidate_create(
+            {
+                "workspaceId": "source",
+                "candidateId": "cand_bad_patch",
+                "from": "sta",
+                "sets": ["sta.max_paths=bogus"],
+            }
+        )
+    assert not (project / "cand_bad_patch").exists()
+    assert [entry["workspace_id"] for entry in load_project_manifest(project)["workspaces"]] == [
+        "source",
+        "cand_plots_off",
+    ]
+    assert read_engineering_snapshot_from_directory(source) == before

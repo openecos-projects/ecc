@@ -13,6 +13,7 @@ from chipcompiler.data import (
     WorkspaceStep,
     workspace_config_key_path,
 )
+from chipcompiler.data.flow.options import skip_display_plots_requested
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
 from chipcompiler.data.workspace.macro_location import (
     clear_ifp_macro_placement_provenance,
@@ -78,8 +79,6 @@ from chipcompiler.utility.path import path_text
 from .gds_provenance import provenance_path, record_filler_provenance
 from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
 from .spef_io import resolve_corner_spef, supports_gzip_spef
-
-ECCToolsPlot: type | None = None
 
 _GEOMETRY_SNAPSHOT_STEPS = frozenset(
     {
@@ -471,7 +470,7 @@ def _save_geometry_snapshot(
         return True
     if not ecc_module.geometry_snapshot_save(
         output_dir=geometry_dir,
-        thumbnail_path=step.output.image,
+        thumbnail_path=None if skip_display_plots_requested(workspace) else step.output.image,
         include_drc=step.name == StepEnum.DRC.value,
         clock_tree_stage=clock_tree_stage_for_step(workspace, step.name),
         clock_tree_graph=clock_tree_graph,

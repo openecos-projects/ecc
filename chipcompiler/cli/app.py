@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import Annotated
 
 import typer
+from typer.core import TyperGroup
 
 from chipcompiler.cli.commands.check_update import register_check_update_command
 from chipcompiler.cli.commands.chipview import register_chipview_commands
@@ -22,6 +23,7 @@ from chipcompiler.cli.commands.fe import register_fe_command
 from chipcompiler.cli.commands.flow import flow_app
 from chipcompiler.cli.commands.gds_view import register_gds_view_commands
 from chipcompiler.cli.commands.macro import macro_app
+from chipcompiler.cli.commands.mcp import register_mcp_command
 from chipcompiler.cli.commands.param import param_app
 from chipcompiler.cli.commands.pdk import pdk_app
 from chipcompiler.cli.commands.process import process_app
@@ -99,6 +101,7 @@ app.add_typer(reproducible_app, name="reproducible")
 app.add_typer(sweep_app, name="sweep")
 app.add_typer(explore_app, name="explore")
 app.add_typer(diagnose_app, name="diagnose")
+register_mcp_command(app)
 
 
 def invoke_typer_app(argv: Sequence[str]) -> int:
@@ -111,6 +114,9 @@ def invoke_typer_app(argv: Sequence[str]) -> int:
 
         return step_worker_main()
     command = typer.main.get_command(app)
+    if isinstance(command, TyperGroup):
+        # Typer adds standalone commands before subgroups regardless of registration order.
+        command.add_command(command.commands.pop("mcp"), "mcp")
     # Shell completion requests carry their arguments in env vars, not argv.
     if not argv and "_ECC_COMPLETE" not in os.environ:
         typer.echo(command.get_help(typer.Context(command, info_name="ecc")), err=True)

@@ -90,6 +90,7 @@
         root = ./.;
         fileset = unions [
           ./README.md
+          ./ecc_agent
           ./chipcompiler
           ./docs/examples/gcd/gcd.v
           ./pyproject.toml
@@ -124,13 +125,16 @@
       nativeBuildInputs = [ makeWrapper ];
 
       postFixup = ''
-        wrapProgram "$out/bin/ecc" \
-          --set CHIPCOMPILER_OSS_CAD_DIR "${yosysWithSlang}" \
-          --set CHIPCOMPILER_KEPLER_FORMAL_ROOT "${keplerFormal}" \
-          --prefix PATH : "${yosysWithSlang}/bin"
+        for command in ecc ecc-mcp; do
+          wrapProgram "$out/bin/$command" \
+            --set CHIPCOMPILER_OSS_CAD_DIR "${yosysWithSlang}" \
+            --set CHIPCOMPILER_KEPLER_FORMAL_ROOT "${keplerFormal}" \
+            --prefix PATH : "${yosysWithSlang}/bin"
+        done
       '';
 
       pythonImportsCheck = [
+        "ecc_agent"
         "chipcompiler"
         "chipcompiler.replay"
         "chipcompiler.engine"
