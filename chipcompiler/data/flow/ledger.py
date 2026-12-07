@@ -145,12 +145,13 @@ def save_ledger(flow) -> bool:
 
 def reset_step_record(record: FlowStepEntry) -> None:
     """Mark one ledger step Unstart, clearing the results of its last run."""
-    from chipcompiler.data.step.results import replace_step_results
-
-    replace_step_results(
-        cast("dict[str, object]", record),
-        {"state": StateEnum.Unstart.value, "runtime": "", "peak memory (mb)": 0},
-    )
+    record["state"] = StateEnum.Unstart.value
+    record["runtime"] = ""
+    record["peak memory (mb)"] = 0
+    record.pop("resource_observation", None)
+    record.pop("checklist_waiver", None)
+    record.pop("failure", None)
+    record.pop("notices", None)
 
 
 def _reset_stale_steps(

@@ -4,7 +4,6 @@ import pytest
 
 from chipcompiler.data.step.causes import Cause, recognize_cause
 from chipcompiler.data.step.failure import FailureKind, step_failure
-from chipcompiler.diagnostics.model import make_action
 from chipcompiler.utility.tool_log import leveled_lines
 
 APPLY_FIX = (
@@ -36,12 +35,6 @@ SIZER_CRASH = [
 ]
 
 
-MEMORY_ACTIONS = [
-    make_action("reduce_parallelism", "Reduce the number of parallel steps"),
-    make_action("resume", "Resume the flow", cli_command="ecc run --resume"),
-]
-
-
 def _cause(lines, message="synthesis(yosys) worker reported failure"):
     return recognize_cause(message, lines, list(leveled_lines(lines)))
 
@@ -58,15 +51,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "design.top is `gcd_wrong`, but the RTL defines no module of that name; "
                 "it defines gcd, GcdUnitCtrlRTL. Set it with ecc project set design.top "
                 f"<module>; {APPLY_FIX}.",
-                facts={"top": "gcd_wrong", "candidates": ["gcd", "GcdUnitCtrlRTL"]},
-                actions=[
-                    make_action(
-                        "set_design_top",
-                        "Set the design top module",
-                        ui_target="open_config",
-                        cli_command="ecc project set design.top <module>",
-                    )
-                ],
             ),
         ),
         (
@@ -77,14 +61,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 FailureKind.INPUT_ERROR,
                 "The RTL has an error at gcd.v:24: syntax error, unexpected TOK_WIRE, "
                 f"expecting ';'. Fix the source file; {APPLY_FIX}.",
-                facts={"file": "/w/origin/gcd.v", "line": 24},
-                actions=[
-                    make_action(
-                        "open_source",
-                        "Open RTL source",
-                        params={"file": "/w/origin/gcd.v", "line": 24},
-                    )
-                ],
             ),
         ),
         (
@@ -98,16 +74,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "Check the ports that create_clock and the other commands of the timing file "
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
                 f"{APPLY_FIX}.",
-                facts={"port": "clock_x"},
-                actions=[
-                    make_action(
-                        "edit_timing_constraints",
-                        "Edit timing constraints",
-                        ui_target="open_config",
-                        cli_command="ecc project show",
-                    )
-                ],
-                confidence="likely",
             ),
         ),
         (
@@ -120,12 +86,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "No earlier step of the flow produces def, and the project does not declare "
                 "it. Declare it in [design] of ecc.toml, or run a range that starts at a step "
                 "that produces it.",
-                facts={"missing_input": "def"},
-                actions=[
-                    make_action(
-                        "inspect_inputs", "Inspect design inputs", cli_command="ecc project show"
-                    )
-                ],
             ),
         ),
         (
@@ -137,10 +97,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 FailureKind.MISSING_TOOL,
                 "The step's tool is not installed or not found. ecc doctor shows what is "
                 "missing and how to point ECC at it.",
-                facts={"error": "executable not found"},
-                actions=[
-                    make_action("run_doctor", "Check tool availability", cli_command="ecc doctor")
-                ],
             ),
         ),
         (
@@ -154,8 +110,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "fewer steps at once ([flow] max_parallel_steps in ecc.toml). A person or "
                 "another program can also have killed it (kill -9, a job time limit, a "
                 "container memory limit): then run the step again.",
-                confidence="unknown",
-                actions=MEMORY_ACTIONS,
             ),
         ),
         (
@@ -167,8 +121,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 FailureKind.TOOL_CRASH,
                 "The step ran out of memory: free memory, or run fewer steps at once "
                 "([flow] max_parallel_steps in ecc.toml).",
-                facts={"memory_error": "std::bad_alloc"},
-                actions=MEMORY_ACTIONS,
             ),
         ),
         (
@@ -181,19 +133,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "source of the design defines (did you mean `GcdUnitCtrlRTL`?). Add the "
                 "file that defines it with ecc project add design.rtl <file>, or correct "
                 f"the name; {APPLY_FIX}.",
-                facts={
-                    "missing_module": "GcdUnitDpathRTL",
-                    "cell": "dpath",
-                    "parent_module": "gcd",
-                },
-                actions=[
-                    make_action(
-                        "add_rtl",
-                        "Add the missing RTL source",
-                        ui_target="open_config",
-                        cli_command="ecc project add design.rtl <file>",
-                    )
-                ],
             ),
         ),
         (
@@ -207,8 +146,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 FailureKind.TOOL_CRASH,
                 "The step ran out of memory: free memory, or run fewer steps at once "
                 "([flow] max_parallel_steps in ecc.toml).",
-                facts={"memory_error": "std::bad_alloc"},
-                actions=MEMORY_ACTIONS,
             ),
         ),
         (
@@ -225,15 +162,6 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "Check the ports that create_clock and the other commands of the timing file "
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
                 f"{APPLY_FIX}.",
-                facts={"port": "clock_x"},
-                actions=[
-                    make_action(
-                        "edit_timing_constraints",
-                        "Edit timing constraints",
-                        ui_target="open_config",
-                        cli_command="ecc project show",
-                    )
-                ],
             ),
         ),
     ],
