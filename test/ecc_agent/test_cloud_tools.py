@@ -2,12 +2,12 @@ import io
 import json
 from copy import deepcopy
 from email.message import Message
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.error import HTTPError, URLError
 
 import pytest
 
-from ecc_agent.cloud.client import CloudClient
+from ecc_agent.cloud.client import CloudClient, CloudHTTPError
 from ecc_agent.cloud.tools import CloudTools
 from ecc_agent.mcp.registry import ToolError
 from ecc_agent.policy import OutputBudgeter, PolicyTier
@@ -265,12 +265,12 @@ def test_http_headers_base_path_and_response_redaction(monkeypatch):
     opener = Mock()
     opener.open.return_value = io.BytesIO(b'{"message":"private ecc_pat_private error"}')
     monkeypatch.setattr(client, "_opener", opener)
-    assert client.request("PATCH", "/api/params", query={"q": "a+b"}, body={"sets": []}) == {
+    assert client.request("PUT", "/api/params", query={"q": "a+b"}, body={"sets": []}) == {
         "message": "private [redacted] error",
     }
     request = opener.open.call_args.args[0]
     assert request.full_url == "https://example.test/eda/api/params?q=a%2Bb"
-    assert request.method == "PATCH"
+    assert request.method == "PUT"
     assert request.get_header("Authorization") == "Bearer ecc_pat_private"
     assert request.get_header("Accept") == "application/json"
     assert json.loads(request.data) == {"sets": []}
@@ -291,4 +291,267 @@ def test_http_failures_do_not_leak_credentials(monkeypatch, status):
     monkeypatch.setattr(client, "_opener", opener)
     with pytest.raises(ToolError) as caught:
         client.request("GET", "/api/auth/me")
+    assert "ecc_pat_private" not in str(caught.value)
+
+
+def test_cloud_files_list_search_read_and_put(cloud):
+    tools, client = cloud
+    client.request.side_effect = [
+        {"files": ["ecc.toml", "rtl/a.v", "rtl/b.v"]},
+        {"matches": [{"path": "rtl/a.v", "line": 2, "text": "needle", "column": 1}]},
+        {"content": "one\nneedle\nthree\n"},
+        {"content": "needle\n"},
+        {"files": ["rtl/a.v"]},
+    ]
+    args = {**_PROJECT, "path": "rtl/a.v"}
+    assert tools.file_list({**_PROJECT, "prefix": "rtl/", "maxResults": 1}) == {
+        "files": ["rtl/a.v"],
+        "truncated": True,
+    }
+    assert tools.file_list({**_PROJECT, "query": "needle"}) == {
+        "matches": [{"path": "rtl/a.v", "line": 2, "text": "needle"}],
+        "truncated": False,
+    }
+    assert tools.file_read({**args, "startLine": 2, "maxLines": 1, "maxBytes": 3}) == {
+        "path": "rtl/a.v",
+        "startLine": 2,
+        "endLine": 2,
+        "totalLines": 3,
+        "truncated": True,
+        "content": "nee",
+    }
+    assert tools.file_patch({**args, "oldText": "needle", "newText": "thread"}) == {
+        "path": "rtl/a.v",
+        "ok": True,
+        "totalLines": 1,
+        "replacements": 1,
+    }
+    assert client.request.call_args_list == [
+        call("GET", _BASE + "/files"),
+        call("GET", _BASE + "/files/search", query={"q": "needle"}),
+        call("GET", _BASE + "/files/content", query={"path": "rtl/a.v"}),
+        call("GET", _BASE + "/files/content", query={"path": "rtl/a.v"}, require_unredacted=True),
+        call("PUT", _BASE + "/files/content", body={"path": "rtl/a.v", "content": "thread\n"}),
+    ]
+    with pytest.raises(ToolError, match="protected"):
+        tools.file_patch({**args, "path": "project.json", "content": ""})
+
+
+def test_cloud_sim_run_and_waveform(cloud):
+    tools, client = cloud
+    base = _BASE + "/simulations"
+    runs = {"runs": [{"id": "recent", "hasWaveform": False}, {"id": "sim", "hasWaveform": True}]}
+    client.request.side_effect = [
+        {"files": ["rtl/source.v", "rtl/bench.sv", "rtl/pins.svh", "other.v"]},
+        {"id": "sim"},
+        runs,
+        {"id": "sim", "stdout": "done"},
+        runs,
+        {
+            "timescale": "1ns",
+            "endTime": 10,
+            "truncated": False,
+            "signals": [
+                {"id": "a", "fullPath": "tb.clk", "width": 1, "kind": "wire"},
+                {"id": "b", "fullPath": "tb.data", "width": 2, "kind": "wire"},
+            ],
+            "changesBySignalId": {
+                "a": [{"time": 1, "value": "1"}],
+                "b": [{"time": 0, "value": "00"}, {"time": 7, "value": "xz"}],
+            },
+        },
+    ]
+    assert tools.sim_run({**_PROJECT, "testbench": "rtl/bench.sv", "topModule": "bench"}) == {
+        "id": "sim"
+    }
+    assert tools.sim_run({**_PROJECT, "action": "list"}) == runs
+    assert tools.sim_run({**_PROJECT, "action": "detail", "simId": "sim"})["stdout"] == "done"
+    result = tools.waveform_inspect(
+        {
+            **_PROJECT,
+            "signals": ["clk", "data"],
+            "startTime": 3,
+            "focusAnomalies": True,
+            "maxSignals": 1,
+            "maxTransitions": 1,
+        }
+    )
+    assert result["signals"][0]["name"] == "tb.data"
+    assert result["timeRange"] == {"start": 3, "end": 10}
+    assert result["anomalies"] == [
+        {"signal": "tb.data", "xCount": 1, "zCount": 1, "firstAnomalyTime": 7}
+    ]
+    assert client.request.call_args_list == [
+        call("GET", _BASE + "/files"),
+        call(
+            "POST",
+            base,
+            body={"rtlFiles": ["rtl/source.v"], "testbench": "rtl/bench.sv", "topModule": "bench"},
+        ),
+        call("GET", base),
+        call("GET", base + "/sim"),
+        call("GET", base),
+        call("GET", base + "/sim/waveform", query={"maxSignals": 256, "maxTransitions": 200000}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "args", "endpoint", "params"),
+    [
+        ("search", {"pinName": "a"}, "/search", {"q": "a"}),
+        ("point", {"point": [-1, 4], "radius": 5}, "/hit-test", {"x": -1, "y": 4, "radius": 5}),
+        ("net", {"netName": "clock"}, "/net-shapes", {"net": "clock"}),
+        ("lvs", {}, "/lvs", None),
+        ("timing", {}, "/timing", None),
+        ("antenna", {}, "/antenna", None),
+    ],
+)
+def test_cloud_geometry_queries(cloud, query, args, endpoint, params):
+    tools, client = cloud
+    tools.geometry_probe({**_WS, **args, "query": query})
+    options = {"query": params} if params else {}
+    client.request.assert_called_once_with("GET", _WORKSPACE + "/layout" + endpoint, **options)
+
+
+def test_cloud_layout_summary_and_maps(cloud):
+    tools, client = cloud
+    base = _WORKSPACE + "/layout"
+    client.request.side_effect = [
+        [{"step": "cts"}],
+        {"layers": []},
+        {"categories": []},
+        {"mesh": []},
+    ]
+    assert tools.geometry_probe(_WS) == {"snapshots": [{"step": "cts"}], "meta": {"layers": []}}
+    assert tools.geometry_probe({**_WS, "query": "maps", "mapKind": "density"}) == {
+        "maps": {"categories": []},
+        "data": {"mesh": []},
+    }
+    assert client.request.call_args_list == [
+        call("GET", base + "/snapshots"),
+        call("GET", base + "/meta"),
+        call("GET", base + "/maps"),
+        call("GET", base + "/maps/data", query={"kind": "density"}),
+    ]
+
+
+def test_cloud_structured_log_modes(cloud):
+    tools, client = cloud
+    diag = {
+        "flow": {
+            "steps": [
+                {
+                    "stepId": "cts",
+                    "state": "failed",
+                    "errorExcerpt": "failed",
+                    "notices": ["notice"],
+                },
+                {"stepId": "sta", "state": "succeeded", "notices": ["notice"]},
+            ]
+        }
+    }
+    client.request.side_effect = [diag, diag, {"content": "normal\nerror: no clocks\n"}]
+    assert tools.read_log({**_WS, "events": True, "level": "error", "stepId": "cts"}) == [
+        {
+            "type": "step.finished",
+            "level": "error",
+            "step": "cts",
+            "status": "failed",
+            "excerpt": "failed",
+        },
+    ]
+    result = tools.read_log({**_WS, "stepId": "cts", "errorsOnly": True})
+    assert result[-1] == {"step": "cts", "level": "error", "text": "error: no clocks"}
+    assert client.request.call_args_list == [
+        call("GET", _WORKSPACE + "/diagnostics"),
+        call("GET", _WORKSPACE + "/diagnostics"),
+        call("GET", _WORKSPACE + "/steps/cts/log", query={"maxBytes": 16384}),
+    ]
+
+
+def test_cloud_geometry_uses_snapshot_and_map_catalog_on_strict_servers(cloud):
+    tools, client = cloud
+    base = _WORKSPACE + "/layout"
+    snapshots = {"snapshots": [{"stepId": "placement"}, {"stepId": "routing"}]}
+    meta = {"layers": [{"layerId": 7}]}
+    catalog = {
+        "categories": [
+            {"stepId": "placement", "categoryId": "density_map", "items": [{"file": "cells.csv"}]},
+        ]
+    }
+    client.request.side_effect = [
+        snapshots,
+        CloudHTTPError(400),
+        meta,
+        CloudHTTPError(400),
+        snapshots,
+        meta,
+        {"hits": []},
+        CloudHTTPError(400),
+        snapshots,
+        {"items": []},
+        catalog,
+        CloudHTTPError(400),
+        {"cells": []},
+    ]
+    assert tools.geometry_probe(_WS) == {"snapshots": snapshots, "meta": meta}
+    assert tools.geometry_probe({**_WS, "query": "point", "point": [2, 3]}) == {"hits": []}
+    assert tools.geometry_probe({**_WS, "query": "search", "name": "ck"}) == {"items": []}
+    assert tools.geometry_probe({**_WS, "query": "maps", "mapKind": "density_map"}) == {
+        "maps": catalog,
+        "data": {"cells": []},
+    }
+    assert call("GET", base + "/meta", query={"step": "routing"}) in client.request.call_args_list
+    assert (
+        call(
+            "GET",
+            base + "/hit-test",
+            query={
+                "step": "routing",
+                "x": 2,
+                "y": 3,
+                "tolerance": 0,
+                "layers": "7",
+            },
+        )
+        in client.request.call_args_list
+    )
+    assert call("GET", base + "/search", query={"q": "ck", "step": "routing"}) in (
+        client.request.call_args_list
+    )
+    client.request.assert_called_with(
+        "GET",
+        base + "/maps/data",
+        query={"step": "placement", "category": "density_map", "item": "cells.csv"},
+    )
+
+
+def test_cloud_full_patch_rejects_binary_and_can_create_text(cloud):
+    tools, client = cloud
+    args = {**_PROJECT, "path": "rtl/a.v", "content": "module a; endmodule\n"}
+    client.request.return_value = {"content": "a\0b"}
+    with pytest.raises(ToolError, match="Binary"):
+        tools.file_patch(args)
+    client.request.assert_called_once_with(
+        "GET",
+        _BASE + "/files/content",
+        query={"path": "rtl/a.v"},
+        require_unredacted=False,
+    )
+    client.request.side_effect = [CloudHTTPError(404), {}]
+    assert tools.file_patch(args)["ok"] is True
+    client.request.assert_called_with(
+        "PUT",
+        _BASE + "/files/content",
+        body={"path": "rtl/a.v", "content": args["content"]},
+    )
+
+
+def test_http_exact_edit_rejects_redacted_content(monkeypatch):
+    client = CloudClient("https://example.test/eda", "ecc_pat_private")
+    opener = Mock()
+    opener.open.return_value = io.BytesIO(b'{"content":"ecc_pat_private"}')
+    monkeypatch.setattr(client, "_opener", opener)
+    with pytest.raises(ToolError, match="redacted text") as caught:
+        client.request("GET", "/api/files/content", require_unredacted=True)
     assert "ecc_pat_private" not in str(caught.value)

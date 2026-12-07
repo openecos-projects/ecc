@@ -35,6 +35,17 @@ class PathGuard:
             raise ValueError(f"Path escapes the allowed root: {path}")
         return resolved
 
+    def resolve_unlinked(self, path: Path | str) -> Path:
+        candidate = self.allowed_root / path
+        if ".." in candidate.parts or not candidate.is_relative_to(self.allowed_root):
+            raise ValueError(f"Path escapes the allowed root or contains traversal: {path}")
+        current = self.allowed_root
+        for part in candidate.relative_to(self.allowed_root).parts:
+            current /= part
+            if current.is_symlink():
+                raise ValueError(f"Symbolic links are not allowed: {path}")
+        return self.resolve(candidate)
+
     @staticmethod
     def workspace_id(name: str) -> str:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name) is None:
