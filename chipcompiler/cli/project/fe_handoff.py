@@ -5,9 +5,8 @@ file, ``handoff.json``. That file is all this module reads of ECC-FE: the
 sources and headers it lists are copied below ``rtl/`` and a filelist that
 carries its include directories, defines and parameter overrides is written
 beside them. Timing constraints it names become the project's ``design.sdc``
-when they are a timing input ECC reads. The project takes the clock port and
-the frequency of the design from the manifest, and a design the frontend
-found to have no clock is set up to run without one.
+when they are a timing input ECC reads. A design the frontend found to have
+no clock is set up to run without one.
 """
 
 import hashlib
@@ -307,85 +306,55 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         if timing:
             design["sdc"] = str(timing[0][1].relative_to(root))
 
-        try:
-            lines = [
-                f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
-                *(
-                    "+incdir+"
-                    + format_filelist_path(os.path.relpath(directory, rtl_root), for_incdir=True)
-                    for directory in include_dirs
-                ),
-                *(f"+define+{define}" for define in handoff.defines),
-                *(f"-G {parameter}" for parameter in handoff.parameters),
-                *(
-                    format_filelist_path(os.path.relpath(destination, rtl_root))
-                    for _, destination in sources
-                ),
-            ]
-        except ValueError as exc:
-            raise RtlImportError("filelist_invalid", str(exc), str(handoff.path)) from exc
+    rtl_root = root / "rtl"
+    rtl_root.mkdir(exist_ok=True)
+    inputs = handoff.files + handoff.headers
+    # An include directory above the inputs keeps its place: the layout starts there.
+    holding = [
+        directory
+        for directory in handoff.incdirs
+        if any(directory in path.parents for path in inputs)
+    ]
+    base = Path(os.path.commonpath([*(path.parent for path in inputs), *holding]))
 
-        staged_filelist = stage_root / "filelist"
-        try:
-            staged_filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        except OSError as exc:
-            raise RtlImportError("rtl_copy_failed", str(exc), str(filelist)) from exc
-        staged_files = [*staged_input_targets, *timing, (staged_filelist, filelist)]
+    def target(path: Path) -> Path:
+        return contained_target(rtl_root / path.relative_to(base), rtl_root, path)
 
-        tx.ensure_targets(
-            [(handoff.path, filelist), *copied, *timing],
-            force=force,
-            directories=include_dirs,
-        )
-        tx.prepare_config(design)
+    filelist = contained_target(rtl_root / FILELIST_NAME, rtl_root, handoff.path)
+    copied = [(path, target(path)) for path in inputs]
+    timing, warnings = _timing_input(root, handoff.sdc)
+    ensure_targets_available([(handoff.path, filelist), *copied, *timing], force=force)
+    include_dirs = [
+        target(directory)
+        for directory in handoff.incdirs
+        if directory == base or base in directory.parents
+    ]
 
-        setup = _ClockSetup()
-        final_design: dict[str, object] = dict(design)
+    for source, destination in [*copied, *timing]:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    for directory in include_dirs:
+        directory.mkdir(parents=True, exist_ok=True)
+    sources = copied[: len(handoff.files)]
+    lines = [
+        f"# Imported from an ECC-FE handoff ({handoff.generator}, run {handoff.run}).",
+        *(f"+incdir+{os.path.relpath(directory, rtl_root)}" for directory in include_dirs),
+        *(f"+define+{define}" for define in handoff.defines),
+        *(f"-G {parameter}" for parameter in handoff.parameters),
+        *(os.path.relpath(destination, rtl_root) for _, destination in sources),
+    ]
+    filelist.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        def prepare_locked(root_fd: int, cfg_stage_dir: Path) -> LockedRegistrationPlan:
-            nonlocal setup, final_design
-            try:
-                project = load_manifest_in_dir(str(root), root_fd)
-            except ManifestError as exc:
-                raise RtlImportError("invalid_project_manifest", str(exc), str(root)) from exc
-            planned_design: dict[str, object] = dict(design)
-            previous = project.raw.get(HANDOFF_TIMING_KEY)
-            setup = _clock_setup(
-                root,
-                _project_config_in_dir(project, root_fd=root_fd),
-                handoff,
-                planned_design,
-                previous if isinstance(previous, dict) else {},
-                root_fd=root_fd,
-            )
-            final_design = planned_design
-            managed_files: tuple[tuple[Path, Path], ...] = ()
-            if setup.template is not None:
-                staged_template = cfg_stage_dir / SDC_INPUT_FILENAME
-                staged_template.write_text(setup.template[1], encoding="utf-8")
-                managed_files = ((staged_template, root / SDC_INPUT_FILENAME),)
-            return LockedRegistrationPlan(
-                design=planned_design,
-                flow=setup.flow,
-                handoff_timing=setup.managed,
-                managed_files=managed_files,
-            )
-
-        tx.register(
-            design,
-            rtl_entries,
-            origin_filelist=str(filelist.relative_to(root)),
-            staged_files=staged_files,
-            extra_dirs=include_dirs,
-            preserve_mode_targets=(filelist,),
-            prepare_locked=prepare_locked,
-            force=force,
-        )
-
-        cfg = _project_config_in_dir(
-            load_manifest_in_dir(str(root), tx.root_fd), root_fd=tx.root_fd
-        )
-        clock_warnings = _clock_warnings(cfg, handoff, compare_frequency=not timing)
+    rtl_entries = [str(destination.relative_to(root)) for _, destination in sources]
+    design: dict[str, object] = {"rtl": [str(filelist.relative_to(root))], "top": handoff.top}
+    if handoff.clock_port:
+        design["clock_port"] = handoff.clock_port
+    if timing:
+        design["sdc"] = str(timing[0][1].relative_to(root))
+    register_rtl(root, design, rtl_entries, origin_filelist=str(filelist.relative_to(root)))
+    no_clock, setup_warnings = False, []
+    if handoff.clock_port_source == "none" and not timing:
+        no_clock, setup_warnings = _set_up_without_clock(root, handoff)
     result = {
         "project": str(root),
         "status": "rtl_imported",
@@ -394,23 +363,65 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         "include_dirs": [str(item.relative_to(root)) for item in include_dirs] or None,
         "top": handoff.top,
         "clock_port": handoff.clock_port,
-        # The frequency the project runs at: the timing input's when it has one.
-        "frequency_mhz": cfg.design_frequency_mhz or None,
-        **({"no_clock": True} if setup.no_clock else {}),
-        "sdc": final_design.get("sdc"),
+        **({"no_clock": True} if no_clock else {}),
+        "sdc": design.get("sdc"),
         "handoff": str(handoff.path),
         "frontend": handoff.generator,
     }
-    return [*warnings, *setup.warnings, *clock_warnings, result]
+    return [*warnings, *setup_warnings, *_clock_warnings(root, handoff), result]
 
 
-def _project_config_in_dir(project: ProjectManifest, *, root_fd: int) -> ProjectConfig:
-    cfg = load_project_config_in_dir(str(Path(project.project_dir) / CONFIG_FILENAME), root_fd)
-    fill_missing_from_base(
-        cfg, assemble_config(project, None), project.project_dir, root_fd=root_fd
+def _set_up_without_clock(root: Path, handoff: Handoff) -> tuple[bool, list[dict]]:
+    """Set the project up for a design the frontend found to have no clock.
+
+    ``ecc init`` points ``design.sdc`` at a template whose primary clock is
+    ``clk``. While that file is unedited it is dropped, so the project runs in
+    no-clock mode. An edited timing input is the user's: it is kept, and a
+    warning says why the project still has a clock. Like ``ecc project set``,
+    the edit skips full project validation: an import may come before
+    ``ecc pdk set-root``.
+    """
+    from chipcompiler.cli.project.project_application import (
+        ProjectApplicationError,
+        apply_project,
     )
-    return cfg
+    from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
+    from chipcompiler.project.manifest import ManifestError
 
+    cfg = load_project_config(str(root / CONFIG_FILENAME))
+    unsets: tuple[str, ...] = ()
+    if cfg.design_sdc:
+        try:
+            unedited = (root / cfg.design_sdc).read_text(encoding="utf-8") == SDC_INPUT_TEMPLATE
+        except OSError:
+            unedited = False
+        if not unedited:
+            return False, [
+                warning_record(
+                    "fe_handoff_clockless_timing_input",
+                    timing_input=cfg.design_sdc,
+                    constrained_port=cfg.design_clock_port,
+                    reason="the frontend found no clock in the design, but the timing input "
+                    "declares one; to run without a clock, unset design.sdc",
+                )
+            ]
+        unsets = ("design.sdc",)
+    sets = ["flow.no_clock=true"]
+    if handoff.frequency_mhz is not None:
+        sets.append(f"design.frequency_mhz={handoff.frequency_mhz}")
+    try:
+        apply_project(
+            root, sets=tuple(sets), unsets=unsets, add_rtl=(), remove_rtl=(), validate=False
+        )
+    except (ManifestError, ProjectApplicationError) as exc:
+        return False, [
+            warning_record(
+                "fe_handoff_no_clock_not_set",
+                reason=f"the frontend found no clock in the design, but the project could not "
+                f"be set up without one ({exc}); set flow.no_clock = true and unset design.sdc",
+            )
+        ]
+    return True, []
 
 @dataclass
 class _ClockSetup:
@@ -561,7 +572,7 @@ def _timing_input(
     return [(staged_copy, destination)], []
 
 
-def _clock_warnings(cfg, handoff: Handoff, *, compare_frequency: bool) -> list[dict]:
+def _clock_warnings(root: Path, handoff: Handoff) -> list[dict]:
     """Warn when the project's clock may not be the design's.
 
     A project whose ``design.sdc`` timing input declares the primary clock
@@ -569,37 +580,22 @@ def _clock_warnings(cfg, handoff: Handoff, *, compare_frequency: bool) -> list[d
     The frequency is not compared with a timing input that came with the
     handoff: those constraints are the frontend's own statement.
     """
+    cfg = load_project_config(str(root / CONFIG_FILENAME))
     if cfg._timing_input_error:
         return []
     if handoff.clock_port:
-        found = []
-        if cfg.design_clock_port != handoff.clock_port:
-            found.append(
-                warning_record(
-                    "clock_port_mismatch",
-                    clock_port=handoff.clock_port,
-                    constrained_port=cfg.design_clock_port,
-                    timing_input=cfg.design_sdc,
-                    reason="the timing input declares the primary clock on another port "
-                    "than the clock of the imported design; edit its primary_clocks",
-                )
+        if cfg.design_clock_port == handoff.clock_port:
+            return []
+        return [
+            warning_record(
+                "clock_port_mismatch",
+                clock_port=handoff.clock_port,
+                constrained_port=cfg.design_clock_port,
+                timing_input=cfg.design_sdc,
+                reason="the timing input declares the primary clock on another port "
+                "than the clock of the imported design; edit its primary_clocks",
             )
-        if (
-            compare_frequency
-            and handoff.frequency_mhz is not None
-            and not math.isclose(cfg.design_frequency_mhz, handoff.frequency_mhz, rel_tol=1e-6)
-        ):
-            found.append(
-                warning_record(
-                    "fe_handoff_frequency_mismatch",
-                    frequency_mhz=handoff.frequency_mhz,
-                    constrained_frequency_mhz=cfg.design_frequency_mhz,
-                    timing_input=cfg.design_sdc,
-                    reason="the timing input declares the primary clock at another frequency "
-                    "than the frontend ran the design at; edit -period in its primary_clocks",
-                )
-            )
-        return found
+        ]
     if handoff.clock_port_source is None and cfg.design_clock_port:
         return [
             warning_record(
