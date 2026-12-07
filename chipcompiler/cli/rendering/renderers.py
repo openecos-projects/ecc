@@ -239,7 +239,7 @@ def _render_log_plain(
     if not records:
         return
 
-    if "line_no" in records[0]:
+    if any("line_no" in record for record in records) or "failure_kind" in records[0]:
         render_log_records_plain(records)
         return
 

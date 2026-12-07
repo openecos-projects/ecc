@@ -17,6 +17,13 @@ YOSYS_TOP = [
     "ERROR: Module `gcd_wrong' not found!",
     "ERROR: TCL interpreter returned an error: Yosys command produced an error",
 ]
+YOSYS_MODULE = [
+    "Generating RTLIL representation for module `\\gcd'.",
+    "Generating RTLIL representation for module `\\GcdUnitCtrlRTL'.",
+    "8.1. Executing HIERARCHY pass (managing design hierarchy).",
+    "ERROR: Module `\\GcdUnitDpathRTL' referenced in module `\\gcd' in cell `\\dpath' "
+    "is not part of the design.",
+]
 YOSYS_SYNTAX = [
     "Parsing SystemVerilog input from `/w/origin/gcd.v' to AST representation.",
     "/w/origin/gcd.v:24: ERROR: syntax error, unexpected TOK_WIRE, expecting ';'",
@@ -96,11 +103,36 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             ["[INFO   ] iteration 900"],
             "placement(dreamplace) worker exited with code -9.",
             Cause(
+                "step.killed",
+                FailureKind.TOOL_CRASH,
+                "The step's process was killed (SIGKILL) and nothing says why. Most often "
+                "the system's out-of-memory killer does this: then free memory, or run "
+                "fewer steps at once ([flow] max_parallel_steps in ecc.toml). A person or "
+                "another program can also have killed it (kill -9, a job time limit, a "
+                "container memory limit): then run the step again.",
+            ),
+        ),
+        (
+            # Killed after the tool said what was wrong: that is the cause.
+            ["placing", "terminate called after throwing an instance of 'std::bad_alloc'"],
+            "placement(dreamplace) worker exited with code -9.",
+            Cause(
                 "resource.out_of_memory",
                 FailureKind.TOOL_CRASH,
-                "The step was killed (SIGKILL), most often by the system's out-of-memory "
-                "killer. Free memory, or run fewer steps at once ([flow] max_parallel_steps "
-                "in ecc.toml).",
+                "The step ran out of memory: free memory, or run fewer steps at once "
+                "([flow] max_parallel_steps in ecc.toml).",
+            ),
+        ),
+        (
+            YOSYS_MODULE,
+            "worker reported failure",
+            Cause(
+                "synthesis.module_not_found",
+                FailureKind.INPUT_ERROR,
+                "Module `gcd` instantiates `GcdUnitDpathRTL` (cell `dpath`), which no RTL "
+                "source of the design defines (did you mean `GcdUnitCtrlRTL`?). Add the "
+                "file that defines it with ecc project add design.rtl <file>, or correct "
+                f"the name; {APPLY_FIX}.",
             ),
         ),
         (
@@ -112,7 +144,7 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             Cause(
                 "resource.out_of_memory",
                 FailureKind.TOOL_CRASH,
-                "The step ran out of memory. Free memory, or run fewer steps at once "
+                "The step ran out of memory: free memory, or run fewer steps at once "
                 "([flow] max_parallel_steps in ecc.toml).",
             ),
         ),
@@ -162,7 +194,7 @@ PORT_WARNING = "[WARNING STA-0366] port 'scan_en' not found."
         (
             [PORT_WARNING, "iteration 9"],
             "x worker exited with code -9.",
-            "resource.out_of_memory",
+            "step.killed",
         ),
         (
             [PORT_WARNING, "terminate called after throwing an instance of 'std::bad_alloc'"],

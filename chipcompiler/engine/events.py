@@ -34,12 +34,16 @@ reads. The events:
   "source"}``;
 * ``step.notice``: a decision the step's tool made on its own, such as
   ignoring a setting, as the step's ledger record keeps it
-  (``chipcompiler.data.step.notices``): ``data.code``; ``level`` is ``warning``;
+  (``chipcompiler.data.step.notices``): ``data.code``, ``data.param`` and
+  ``data.values``; ``level`` is ``warning``, or ``info`` when the setting was
+  at its default;
 * ``run.finished``: ``data.status`` (``succeeded``, ``failed``,
   ``cancelled`` or ``interrupted``), ``executed_steps``, ``failed_steps`` and
-  ``error`` when the run stopped on an exception.
+  ``error`` (the engine's own error text) when the run stopped on one; the
+  message names the first failed step with the kind and summary of its
+  failure record, as its ``step.finished`` does.
 
-``level`` is ``info``, ``warning`` (an advisory step that did not pass) or
+``level`` is ``info``, ``warning`` (an advisory step that did not pass, a notice) or
 ``error``. Writing the log never fails a run: when the file cannot be written
 the run goes on and logs one warning.
 """
@@ -225,9 +229,9 @@ class RunEventLog:
             self._emit(
                 "step.notice",
                 f"{_tag(step)}: {notice.get('message')}",
-                level="warning",
+                level=str(notice.get("level") or "warning"),
                 step=step,
-                data={"code": notice.get("code")},
+                data={key: notice[key] for key in ("code", "param", "values") if key in notice},
             )
 
     def _report_progress(self) -> None:
@@ -270,10 +274,16 @@ class RunEventLog:
         else:
             status = "interrupted"
         message = f"run {status}"
-        if self._failed:
-            message += f" at {self._failed[0]}"
-        if error:
-            message += f": {error}"
+        failed = self._failed[0] if self._failed else None
+        failure = self._ledger_failure(failed)
+        if failure is not None:
+            # What the step recorded says why; the engine's error only says that it failed.
+            message += f" at {failed} ({failure.get('kind')}): {failure.get('summary')}"
+        else:
+            if failed:
+                message += f" at {failed}"
+            if error:
+                message += f": {error.removeprefix(f'{failed}: ')}"
         data: dict[str, Any] = {
             "status": status,
             "executed_steps": self._executed,
@@ -340,6 +350,15 @@ class RunEventLog:
             ),
             {},
         )
+
+    def _ledger_failure(self, name: str | None) -> dict | None:
+        """The failure record of the step called *name*, when it has one."""
+        if name is None:
+            return None
+        for record in self._ledger_steps():
+            if record.get("name") == name and isinstance(record.get("failure"), dict):
+                return record["failure"]
+        return None
 
     def _relative(self, path: str | None) -> str | None:
         if not path:

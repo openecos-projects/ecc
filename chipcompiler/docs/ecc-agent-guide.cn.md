@@ -38,11 +38,11 @@ ecc run --workspace NAME --only STEP --force --json
 
 | `failure_kind` | 含义 | 怎么做 |
 |---|---|---|
-| `input_error` | 设计输入或设置写错（顶层模块名拼错、RTL 错误、时序文件里的端口名不存在） | 在项目里改正（`ecc project set …`、RTL 或时序文件），然后 `ecc workspace refresh NAME`，再 `ecc run --workspace NAME`。不刷新就续跑只会重复失败：workspace 一直使用创建时的输入。 |
+| `input_error` | 设计输入或设置写错（顶层模块名拼错、引用的模块没有任何 RTL 文件定义、RTL 错误、时序文件里的端口名不存在） | 在项目里改正（`ecc project set …`、RTL 或时序文件），然后 `ecc workspace refresh NAME`，再 `ecc run --workspace NAME`。不刷新就续跑只会重复失败：workspace 一直使用创建时的输入。 |
 | `missing_tool` | 步骤所需工具没有安装 | 运行 `ecc doctor --json`，把缺什么告诉用户。不要重试。 |
 | `gate_blocked` | 前面某一步的检查单拦住了这一步 | 运行 `ecc report checklist --workspace NAME`，按前一步被阻塞的检查项修正。 |
 | `cancelled`、`interrupted` | 停下来的是运行，不是设计有问题 | `resume_cmd` 会原样重跑该步骤。 |
-| `tool_error`、`tool_crash`、`outputs_missing` | 工具失败，原因未被识别 | 读证据（第 4 节）。`resource.out_of_memory` 表示内存不足：腾出内存，或调小 `[flow] max_parallel_steps`。否则把原因、证据以及你打算改的参数告诉用户。 |
+| `tool_error`、`tool_crash`、`outputs_missing` | 工具失败，原因未被识别 | 读证据（第 4 节）。`resource.out_of_memory` 表示内存不足：腾出内存，或调小 `[flow] max_parallel_steps`。`step.killed` 表示步骤进程被杀，但没有信息说明是谁杀的；内存不足只是可能的原因，改并行度之前先告诉用户。否则把原因、证据以及你打算改的参数告诉用户。 |
 | `engine_error` | ECC 自身无法运行或记录该步骤 | 连同原因一起报告；这不是设计问题。 |
 
 能省下运行次数的规则：
@@ -59,7 +59,7 @@ ecc run --workspace NAME --only STEP --force --json
 
 ```bash
 ecc status --workspace NAME --json                      # 每个步骤的状态、失败记录、提醒
-ecc log STEP --errors --json --limit 20                 # 步骤日志里带行号的错误、崩溃和警告行
+ecc log STEP --errors --json --limit 20                 # 失败步骤先给记录的原因，再给步骤日志里带行号的错误、崩溃和警告行
 ecc log --events --json --level warning                 # 最近一次运行里出错或需要注意的事件
 ecc log STEP --events --json --type step.finished,step.notice
 ecc log --events --json --run-id ID --limit 5           # 某次运行的最后几条事件
@@ -70,7 +70,7 @@ ecc diagnose run --workspace NAME --json                # 流程、检查单、Q
 
 ## 5. 步骤成功了也可能需要注意
 
-- 运行记录之后的 `kind=warning` 记录是提醒：步骤的工具自行做出的决定，例如 `place.target_density_ignored`（`place.target_density` 低于设计利用率，DreamPlace 改按利用率布局）。记录里有 `step`、`warning` 里的代码，`reason` 说明发生了什么、该改什么。`ecc status` 在每个步骤上用 `notices` 列出提醒代码。
+- 运行记录之后的 `kind=warning` 记录是提醒：步骤的工具自行做出的决定，例如 `place.target_density_ignored`（`place.target_density` 低于设计利用率，DreamPlace 改按利用率布局）。记录里有 `steps`（提醒内容相同的步骤合成一条）、`warning` 里的代码，`reason` 说明发生了什么、该改什么。设置保持默认值时不会有这条记录：没有什么要改。`ecc status` 在每个步骤上用 `notices` 列出提醒代码。
 - `ecc log --events --json --type step.metrics` 给出每个完成步骤的指标，`--type step.parameters` 给出不是默认值的参数。
 - 宣布流程完成之前先看签核状态：必需门禁失败时 `ecc signoff check` 退出码为 6，无法判断时为 7；必需门禁失败时 `ecc diagnose run` 退出码为 6。
 

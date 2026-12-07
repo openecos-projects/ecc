@@ -649,7 +649,7 @@ class TestWorkspaceRun:
             {
                 "kind": "warning",
                 "warning": "placement.notice",
-                "step": "placement",
+                "steps": '["placement"]',
                 "reason": "ignored",
             }
         ]

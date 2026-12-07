@@ -38,11 +38,11 @@ Act on `failure_kind`; when there is a `failure_code`, follow its `hint` first. 
 
 | `failure_kind` | What it means | What to do |
 |---|---|---|
-| `input_error` | a design input or setting is wrong (a misspelled top module, an RTL error, a port the timing file names) | Fix it in the project (`ecc project set …`, the RTL or timing file), then `ecc workspace refresh NAME` and `ecc run --workspace NAME`. Resuming without the refresh repeats the failure: a workspace keeps the inputs it was created with. |
+| `input_error` | a design input or setting is wrong (a misspelled top module, a module no RTL file defines, an RTL error, a port the timing file names) | Fix it in the project (`ecc project set …`, the RTL or timing file), then `ecc workspace refresh NAME` and `ecc run --workspace NAME`. Resuming without the refresh repeats the failure: a workspace keeps the inputs it was created with. |
 | `missing_tool` | the step's tool is not installed | Run `ecc doctor --json` and tell the person what is missing. Do not retry. |
 | `gate_blocked` | the checklist of an earlier step blocks this one | Run `ecc report checklist --workspace NAME` and fix what the earlier step's blocked items say. |
 | `cancelled`, `interrupted` | the run was stopped, not the design | `resume_cmd` runs the step again as it was. |
-| `tool_error`, `tool_crash`, `outputs_missing` | the tool failed without a recognized cause | Read the evidence (section 4). `resource.out_of_memory`: free memory or lower `[flow] max_parallel_steps`. Otherwise report the reason and evidence to the person, with the parameter you would change. |
+| `tool_error`, `tool_crash`, `outputs_missing` | the tool failed without a recognized cause | Read the evidence (section 4). `resource.out_of_memory`: free memory or lower `[flow] max_parallel_steps`. `step.killed`: the step's process was killed and nothing says by whom; out of memory is likely, not certain, so tell the person before you change the parallelism. Otherwise report the reason and evidence to the person, with the parameter you would change. |
 | `engine_error` | ECC itself could not run or record the step | Report it with the reason; it is not a design problem. |
 
 Rules that save runs:
@@ -59,7 +59,7 @@ Step logs run to thousands of lines. Ask for the part you need:
 
 ```bash
 ecc status --workspace NAME --json                      # every step: status, failure, notices
-ecc log STEP --errors --json --limit 20                 # the step log's error, crash and warning lines, numbered
+ecc log STEP --errors --json --limit 20                 # the recorded reason of a failed step, then the step log's error, crash and warning lines, numbered
 ecc log --events --json --level warning                 # what went wrong or needs attention in the latest run
 ecc log STEP --events --json --type step.finished,step.notice
 ecc log --events --json --run-id ID --limit 5           # the last events of one run
@@ -70,7 +70,7 @@ Read a whole log (`ecc log STEP`) only when these do not explain the failure, an
 
 ## 5. A step can succeed and still need attention
 
-- `kind=warning` records after a run record are notices: decisions a step's tool made on its own, such as `place.target_density_ignored` (DreamPlace placed at the design utilization instead of a lower `place.target_density`). The record gives `step`, the code in `warning`, and in `reason` what happened and what to change. `ecc status` lists each step's notice codes as `notices`.
+- `kind=warning` records after a run record are notices: decisions a step's tool made on its own, such as `place.target_density_ignored` (DreamPlace placed at the design utilization instead of a lower `place.target_density`). The record gives `steps` (steps whose notices say the same share one record), the code in `warning`, and in `reason` what happened and what to change. A setting left at its default produces no such record: nothing needs changing. `ecc status` lists each step's notice codes as `notices`.
 - `ecc log --events --json --type step.metrics` gives each finished step's metrics, and `--type step.parameters` the parameters that did not come from the defaults.
 - Check the signoff state before you call a flow done: `ecc signoff check` exits 6 when a required gate failed and 7 when one is unknown; `ecc diagnose run` exits 6 when a required gate failed.
 

@@ -781,24 +781,28 @@ TEXT 输出以 `failed step:`、`reason:`、`at:` 行显示同样的内容。在
 | `code` | 类型 | 识别依据 | 提示内容 |
 |---|---|---|---|
 | `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | RTL 里最接近的模块名，或 RTL 定义了哪些模块 |
+| `synthesis.module_not_found` | `input_error` | Yosys ``ERROR: Module `X' referenced in module `Y' in cell `Z' is not part of the design.`` | 哪个模块的哪个单元引用了它；RTL 里名字最接近的模块；把定义它的文件加进 `design.rtl`，或改正名字 |
 | `synthesis.rtl_error` | `input_error` | Yosys `<文件>:<行>: ERROR: …` | Yosys 报告的文件和行（语法错误时可能是出错位置的下一行） |
 | `timing.port_not_found` | `input_error` | 综合阶段的时钟检查 `ERROR: clock target 'X' of the timing constraints is not a port …`，或 `[ERROR STA-nnnn] port 'X' not found.`；如果只是 `[WARNING STA-nnnn] …`，且工具随后崩溃、没有其他错误，则是可能的原因 | 检查时序文件（`design.sdc`）里写的端口名 |
 | `step.input_missing` | `input_error` | `… cannot run: missing …` | 在 `[design]` 里声明该输入，或让运行范围从能产出它的步骤开始 |
 | `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
-| `resource.out_of_memory` | `tool_crash` | 内存不足的报错（`std::bad_alloc`、`MemoryError`、`Cannot allocate memory`、`out of memory`），或步骤进程被 SIGKILL 杀死（退出码 -9，多半是系统的内存不足保护） | 腾出内存，或调小 `[flow] max_parallel_steps` |
+| `resource.out_of_memory` | `tool_crash` | 内存不足的报错（`std::bad_alloc`、`MemoryError`、`Cannot allocate memory`、`out of memory`） | 腾出内存，或调小 `[flow] max_parallel_steps` |
+| `step.killed` | `tool_crash` | 步骤进程被 SIGKILL 杀死（退出码 -9），且没有内存不足的报错说明原因。代码只说 ECC 观察到的事实：没有信息能说明是谁发的信号 | 多半是系统的内存不足保护（那就腾出内存，或调小 `[flow] max_parallel_steps`）；也可能是人或别的程序杀的（`kill -9`、作业时限、容器内存上限），那就重跑该步骤 |
 | `checklist.prerequisite_blocked` | `gate_blocked` | 检查单门禁拦下了该步骤 | 前面那一步被阻塞的检查项；`ecc report checklist` 查看原因 |
 
 在项目里修正的设计输入（`ecc project set …`、改过的 RTL 或时序文件）不会自动进入已有的 workspace：它一直使用创建时复制的输入，直到 `ecc workspace refresh NAME` 按 `ecc.toml` 重建它（§8.5），之后再运行即可。新建的 workspace 会直接使用修正后的输入。
 
 下一步怎么做取决于失败类型。`cancelled` 或 `interrupted` 之后，`ecc run --workspace NAME --resume` 会原样重跑该步骤，`ecc diagnose run` 的 `next_actions` 给出的就是这条命令。`missing_tool` 时 `next_actions` 是 `ecc doctor`。其他类型原样重跑只会再失败一次：先看原因和提示（以及 `ecc log STEP`，此时 `next_actions` 只有这一条），修正问题后，再执行失败运行输出里的 `resume_cmd`（设计输入的问题先执行 `ecc workspace refresh`）。
 
-**工具忽略了的设置。** 步骤可能成功了，但它的工具自行改掉了某个设置。ECC 从步骤日志里识别这类决定，记在该步骤的账本记录里（`notices`，每项为 `{"code", "message"}`）。`ecc run` 把本次运行过的步骤的这些提醒报告为警告记录：`kind=warning warning=<code> step=<step> reason=<说明>`（TEXT 为 `warning: <step>: <说明>`）；`ecc status` 在每个步骤上给出 `notices`（提醒代码列表，`--json` 另有 `notice_details`）。目前能识别的一种：
+**工具忽略了的设置。** 步骤可能成功了，但它的工具自行改掉了某个设置。ECC 从步骤日志里识别这类决定，记在该步骤的账本记录里（`notices`，每项为 `{"code", "message", "level", "param", "values"}`）。提醒分两级：设置是有人选的（项目、workspace 或本次运行）却没生效，是 `warning`；设置本来就是默认值，是 `info`，不需要做什么。`ecc run` 把本次运行过的步骤的 `warning` 提醒报告为警告记录：`kind=warning warning=<code> steps=<steps> reason=<说明>`（TEXT 为 `warning: <steps>: <说明>`），提醒内容相同的步骤合成一条。`ecc status` 在每个步骤上给出 `notices`（`warning` 提醒的代码列表；`--json` 另有 `notice_details`，其中也包含 `info` 提醒）。目前能识别的一种：
 
 ```console
-$ ecc run --from synthesis --to placement --set placement:place.target_density=0.4 --plain
+$ ecc run --from synthesis --to timing_optimization --set placement:place.target_density=0.3 --plain
 ...
-kind=warning warning=place.target_density_ignored step=placement reason="place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; set place.target_density to at least 0.511 to choose the density."
+kind=warning warning=place.target_density_ignored steps="[\"placement\"]" reason="place.target_density 0.3 is below the design utilization 0.571, so DreamPlace placed at 0.571 instead; set place.target_density to at least 0.571 to choose the density."
 ```
+
+placement 之后还会再布局的步骤（`diff_sizing`、`legalization`、`timing_optimization`）用的是默认密度，设计更密时 DreamPlace 同样会改掉它：这些提醒是 `info`，运行不为它们打印警告。`place.target_density` 保持默认值时，运行完全不打印这条警告；事件流里仍有 `info` 级的 `step.notice` 事件。
 
 **运行事件流。** 带 run id 登记的运行（有 `project.json` 的项目里每次 `ecc run` 都是；`--run-id` 指定 id，否则由 ECC 生成）会边运行边把事件追加到 workspace 的 `log/<run_id>.events.jsonl`，每行一个 JSON 对象。运行结果记录在 `run_id` 和 `events` 字段里给出该文件。每个事件都有 `schema_version`、`seq`、`time`、`run_id`、`event`、`level`（`info` / `warning` / `error`）和 `message`（给人看的一行文字）；步骤事件另有 `step`/`tool`，有数据时另有 `data`：
 
@@ -812,14 +816,14 @@ kind=warning warning=place.target_density_ignored step=placement reason="place.t
 | `step.progress` | 步骤运行期间每 30 秒一条：`elapsed_s`、`line`（步骤日志最后一行）；DreamPlace 布局另有 `iteration`、`hpwl`、`overflow` |
 | `step.metrics` | 步骤成功后：`metrics`，每项为 `{"id", "value", "unit"}`（来自该步骤的 `analysis/qor_metrics.json`）；消息里列出该步骤自己测得的指标 |
 | `step.parameters` | 步骤用到了非默认参数时：`parameters`，每项为 `{"param", "value", "default", "source"}`（来自该步骤的 `params.json`） |
-| `step.notice` | 步骤的工具自行做出的决定（`level` 为 `warning`）：`code`。`place.target_density_ignored`：`place.target_density` 低于设计利用率，DreamPlace 忽略了它，按利用率布局 |
-| `run.finished` | `status`（`succeeded` / `failed` / `cancelled` / `interrupted`）、`executed_steps`、`failed_steps`；运行因异常停止时另有 `error` |
+| `step.notice` | 步骤的工具自行做出的决定（`level` 为 `warning`；设置是默认值时为 `info`）：`code`、`param`、`values`。`place.target_density_ignored`：`place.target_density` 低于设计利用率，DreamPlace 忽略了它，按利用率布局 |
+| `run.finished` | `status`（`succeeded` / `failed` / `cancelled` / `interrupted`）、`executed_steps`、`failed_steps`；运行因引擎自身的错误停止时另有 `error`（引擎的原始错误文本）。`message` 写出第一个失败步骤及其失败记录里的类别和原因 |
 
 ```console
 $ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
 {"event":"step.started","level":"info","message":"synthesis (yosys) started"}
-{"event":"step.finished","level":"error","message":"synthesis (yosys) failed (tool_error): ERROR: Module `gcd_wrong' not found!"}
-{"event":"run.finished","level":"error","message":"run failed at synthesis"}
+{"event":"step.finished","level":"error","message":"synthesis (yosys) failed (input_error): ERROR: Module `gcd_wrong' not found!"}
+{"event":"run.finished","level":"error","message":"run failed at synthesis (input_error): ERROR: Module `gcd_wrong' not found!"}
 ```
 
 运行过程中可以跟读该文件（`tail -f`）。写事件流永远不会让运行失败：写不了时运行照常继续，只记一条警告。
@@ -912,7 +916,7 @@ ecc log [STEP] --events [--run-id ID] [--type TYPES] [--level LEVEL] [--limit N]
 
 不带 STEP 列出全部日志文件（run 级 flow 日志 + 各步骤日志，含尾部预览）；带 STEP 打印该步骤日志内容（TEXT 模式高亮错误行与警告行，识别方式见 §5.4）。
 
-`ecc log STEP --errors` 只保留该步骤日志里的错误、崩溃和警告行，每行带行号，默认只给最后 50 行（`--limit N` 改数量）；没有这类行时报 `log_status: no_errors`。识别规则同 §5.4，适合快速查看，也适合不该通读几千行日志的 Agent。不加 `--errors` 的 `ecc log STEP` 仍显示完整日志。
+`ecc log STEP --errors` 只保留该步骤日志里的错误、崩溃和警告行，每行带行号，默认只给最后 50 行（`--limit N` 改数量）；没有这类行时报 `log_status: no_errors`。步骤失败时，输出的第一条是 ECC 记录的失败原因（`failure_kind`、`reason`、`reason_log`，识别出原因时还有 `failure_code`/`hint`，同 `ecc status`；TEXT 为 `reason:`、`at:`、`hint:`）：原因不一定是日志里的某一行，比如工具抛出了异常而没有打印错误。识别规则同 §5.4，适合快速查看，也适合不该通读几千行日志的 Agent。不加 `--errors` 的 `ecc log STEP` 仍显示完整日志。
 
 `ecc log --events` 显示 workspace 最近一次运行（或 `--run-id ID` 指定的运行）的事件流（§5.4）。带 STEP 时只保留该步骤的事件；`--type` 保留指定的事件类型（逗号分隔，如 `step.finished,step.notice`），`--level` 保留不低于 `info`、`warning` 或 `error` 的事件，`--limit N` 保留最后 N 条。`--json` 按原样给出每个事件（含 `data`）；`--plain` 和 TEXT 给出其平铺字段。没有事件流的 workspace 报 `log_status: no_events`，未知的 `--run-id` 报错误 `run_not_found`。
 

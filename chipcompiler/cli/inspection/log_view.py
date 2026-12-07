@@ -2,8 +2,18 @@ import enum
 import re
 import sys
 
-from chipcompiler.cli.rendering.pretty import BLUE, BOLD, CYAN, DIM, RED, RESET, YELLOW, style
-from chipcompiler.cli.rendering.render import _plain_value
+from chipcompiler.cli.rendering.pretty import (
+    BLUE,
+    BOLD,
+    CYAN,
+    DIM,
+    RED,
+    RESET,
+    YELLOW,
+    _render_failure,
+    style,
+)
+from chipcompiler.cli.rendering.render import _plain_value, render_plain
 from chipcompiler.utility.tool_log import EXCEPTION_RE, TRACEBACK_HEADER, LineLevel, line_level
 
 
@@ -166,15 +176,20 @@ def render_log_pretty(
 
 
 def render_log_matches_pretty(records: list[dict], file=None, *, color: bool = True) -> None:
-    """``ecc log STEP --errors``: the matching lines with their line numbers."""
+    """``ecc log STEP --errors``: the recorded reason of a failed step, then the
+    matching lines with their line numbers."""
     target = file or sys.stdout
     first = records[0]
     target.write(
         f"{style('[log]', BOLD, enabled=color)} step={first['step']} errors and warnings\n"
     )
-    width = max(len(str(record["line_no"])) for record in records)
-    source = None
+    lines = [record for record in records if "line_no" in record]
     for record in records:
+        if "line_no" not in record:
+            _render_failure(target, record, color, indent="  ")
+    width = max((len(str(record["line_no"])) for record in lines), default=0)
+    source = None
+    for record in lines:
         if record["source"] != source:
             source = record["source"]
             target.write(f"  {style('source:', DIM, enabled=color)} {source}\n")
@@ -223,9 +238,13 @@ def render_log_plain(
 
 
 def render_log_records_plain(records, file=None) -> None:
+    """Log lines in their fixed fields; any other record (a failure record) as it is."""
     target = file or sys.stdout
     for rec in records:
-        _render_plain_record(rec, target)
+        if "line_no" in rec:
+            _render_plain_record(rec, target)
+        else:
+            render_plain((rec,), file=target)
 
 
 def tail_lines_for_log(path: str, max_lines: int = 10) -> list[str]:

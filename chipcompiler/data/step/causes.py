@@ -7,6 +7,8 @@ design does not have is an ``input_error``. An unrecognized failure keeps its
 observed kind and has no code. The codes:
 
 * ``synthesis.top_not_found``: ``design.top`` names no module of the RTL;
+* ``synthesis.module_not_found``: the RTL instantiates a module that no RTL
+  source of the design defines;
 * ``synthesis.rtl_error``: the RTL does not parse or elaborate (Yosys reports
   ``<file>:<line>: ERROR: ...``);
 * ``timing.port_not_found``: the timing constraints name a port the design
@@ -15,9 +17,11 @@ observed kind and has no code. The codes:
 * ``step.input_missing``: no earlier step produces an input of the step and
   the project does not declare it;
 * ``tool.not_found``: the step's tool is not installed or not found;
-* ``resource.out_of_memory``: the step ran out of memory: its tool reported
-  it (``std::bad_alloc``, ``MemoryError``, ...) or the step was killed with
-  SIGKILL, most often by the system's out-of-memory killer.
+* ``resource.out_of_memory``: the step ran out of memory and its tool said so
+  (``std::bad_alloc``, ``MemoryError``, ...);
+* ``step.killed``: the step's process was killed with SIGKILL and nothing says
+  why: the system's out-of-memory killer most often, or a person or another
+  program. The code says what ECC observed; the hint names the likely cause.
 
 The rules read only the step log and ECC's failure message, so they apply to
 whichever step the failure happened in. They read the errors the log ends with:
@@ -100,6 +104,29 @@ def _top_not_found(evidence: _Evidence) -> Cause | None:
         FailureKind.INPUT_ERROR,
         f"design.top is `{top}`, but the RTL defines no module of that name{guess} "
         f"Set it with ecc project set design.top <module>; {_APPLY_FIX}.",
+    )
+
+
+_MODULE_NOT_FOUND = re.compile(
+    r"ERROR: Module `\\?([^']+)' referenced in module `\\?([^']+)' in cell `\\?([^']+)' "
+    r"is not part of the design"
+)
+
+
+def _module_not_found(evidence: _Evidence) -> Cause | None:
+    match = next(filter(None, map(_MODULE_NOT_FOUND.search, evidence.errors())), None)
+    if match is None:
+        return None
+    missing, parent, cell = match.groups()
+    modules = dict.fromkeys(_RTLIL_MODULE.findall("\n".join(evidence.lines)))
+    closest = difflib.get_close_matches(missing, [name for name in modules if name != missing], n=1)
+    guess = f" (did you mean `{closest[0]}`?)" if closest else ""
+    return Cause(
+        "synthesis.module_not_found",
+        FailureKind.INPUT_ERROR,
+        f"Module `{parent}` instantiates `{missing}` (cell `{cell}`), which no RTL source of "
+        f"the design defines{guess}. Add the file that defines it with ecc project add "
+        f"design.rtl <file>, or correct the name; {_APPLY_FIX}.",
     )
 
 
@@ -190,31 +217,43 @@ _OUT_OF_MEMORY = re.compile(
 )
 
 
+_FREE_MEMORY = "free memory, or run fewer steps at once ([flow] max_parallel_steps in ecc.toml)"
+
+
 def _out_of_memory(evidence: _Evidence) -> Cause | None:
-    killed = was_killed(evidence.message)
-    reported = any(map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors()]))
-    if not killed and not reported:
+    if not any(map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors()])):
         return None
-    how = (
-        "was killed (SIGKILL), most often by the system's out-of-memory killer"
-        if killed
-        else "ran out of memory"
-    )
     return Cause(
         "resource.out_of_memory",
         FailureKind.TOOL_CRASH,
-        f"The step {how}. Free memory, or run fewer steps at once "
-        "([flow] max_parallel_steps in ecc.toml).",
+        f"The step ran out of memory: {_FREE_MEMORY}.",
+    )
+
+
+def _killed(evidence: _Evidence) -> Cause | None:
+    # Nothing in the log or the exit code says who sent the signal, so the code
+    # names what ECC observed and the hint the causes worth checking.
+    if not was_killed(evidence.message):
+        return None
+    return Cause(
+        "step.killed",
+        FailureKind.TOOL_CRASH,
+        "The step's process was killed (SIGKILL) and nothing says why. Most often the "
+        f"system's out-of-memory killer does this: then {_FREE_MEMORY}. A person or "
+        "another program can also have killed it (kill -9, a job time limit, a container "
+        "memory limit): then run the step again.",
     )
 
 
 #: In order: certain causes first.
 _RULES: tuple[Callable[[_Evidence], Cause | None], ...] = (
     _top_not_found,
+    _module_not_found,
     _rtl_error,
     _port_not_found,
     _input_missing,
     _tool_not_found,
     _out_of_memory,
+    _killed,
     _port_warning_before_crash,
 )

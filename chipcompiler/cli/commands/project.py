@@ -257,7 +257,8 @@ def log_cmd(
         typer.Option(
             "--errors",
             help="Only the error, crash and warning lines of STEP's log, with their line "
-            f"numbers (the last {DEFAULT_ERROR_LINES} unless --limit)",
+            f"numbers (the last {DEFAULT_ERROR_LINES} unless --limit); for a failed step, "
+            "first the reason ECC recorded",
         ),
     ] = False,
     events: Annotated[

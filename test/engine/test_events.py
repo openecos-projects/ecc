@@ -134,7 +134,7 @@ def test_a_failed_run_is_recorded_step_by_step(tmp_path, monkeypatch):
             "seq": 8,
             "event": "run.finished",
             "level": "error",
-            "message": "run failed at floorplan",
+            "message": "run failed at floorplan (tool_error): ERROR: Module `top' not found!",
             "data": {
                 "status": "failed",
                 "executed_steps": ["synthesis"],

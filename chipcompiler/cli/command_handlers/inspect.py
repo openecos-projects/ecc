@@ -285,7 +285,10 @@ def log(command_input: LogInput, ctx: CommandContext) -> CommandResult:
             ]
         )
     if command_input.errors:
-        all_records = error_lines(all_records, command_input.limit)
+        # The reason ECC recorded comes first: it is not always a line of the log.
+        all_records = _recorded_failure(run_dir, step_token, ctx, inspect_cmd) + error_lines(
+            all_records, command_input.limit
+        )
         if not all_records:
             return CommandResult.ok(
                 [
@@ -300,6 +303,22 @@ def log(command_input: LogInput, ctx: CommandContext) -> CommandResult:
         all_records = all_records[-command_input.limit :]
 
     return CommandResult.ok(all_records)
+
+
+def _recorded_failure(
+    run_dir: str, step_token: str, ctx: CommandContext, inspect_cmd: str
+) -> list[dict]:
+    """The failure record of a failed step, as the first record of ``ecc log STEP --errors``."""
+    from chipcompiler.cli.inspection.discovery import _safe_steps, read_flow_json
+    from chipcompiler.cli.inspection.failure import failure_fields
+
+    flow_data = read_flow_json(run_dir)
+    steps = _safe_steps(flow_data) if isinstance(flow_data, dict) else []
+    record = next((step for step in steps if step.get("name") == step_token), None)
+    fields = failure_fields(record, json_output=ctx.output_mode is OutputMode.JSON)
+    if not fields:
+        return []
+    return [{"step": step_token, **fields, "inspect_cmd": inspect_cmd}]
 
 
 def _log_events(command_input: LogInput, ctx: CommandContext, run_dir: str) -> CommandResult:

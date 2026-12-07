@@ -82,6 +82,7 @@ from chipcompiler.engine.step.execution import (
     record_tool_failure,
 )
 from chipcompiler.engine.wave import run_wave
+from chipcompiler.params.evidence import is_untouched_default
 from chipcompiler.utility import file_digest
 from chipcompiler.utility.tool_log import LogMark
 
@@ -957,7 +958,13 @@ class EngineFlow:
             resources = None
 
         # What the tool decided on its own, read before taking the ledger lock.
-        notices = log_notices(workspace_step.log.file, log_since)
+        notices = log_notices(
+            workspace_step.log.file,
+            log_since,
+            is_default=lambda param, value: is_untouched_default(
+                self.workspace, param, workspace_step.name, value
+            ),
+        )
         state = StateEnum.Imcomplete
         terminal_persisted = False
         checklist_current = False
