@@ -16,6 +16,7 @@ from chipcompiler.tools.yosys.utility import (
     check_slang_support,
     check_yosys_version,
     get_yosys_runtime,
+    yosys_temp_env,
 )
 from chipcompiler.utility.compressed_io import compress_file_atomic
 from chipcompiler.utility.gzip import open_text_maybe_gzip
@@ -103,7 +104,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
     log_path = step.log.file or ""
 
-    yosys_cmd, yosys_env = get_yosys_runtime()
+    yosys_cmd, runtime_env = get_yosys_runtime()
     if not yosys_cmd:
         sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
         error_msg = "Error: yosys is not available (bundled runtime or PATH)."
@@ -132,7 +133,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
 
         cmd = yosys_cmd + ["yosys_synthesis.tcl"]
 
-        with open_step_log(log_path) as log_file:
+        with open_step_log(log_path) as log_file, yosys_temp_env(runtime_env) as yosys_env:
             version_ok, _yosys_version, version_error = check_yosys_version(
                 yosys_cmd=yosys_cmd,
                 yosys_env=yosys_env,

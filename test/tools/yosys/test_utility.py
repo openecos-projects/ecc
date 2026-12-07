@@ -3,7 +3,35 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from chipcompiler.tools.yosys import utility
+
+
+@pytest.mark.skipif(os.name != "posix", reason="short ABC scratch paths are POSIX-specific")
+def test_yosys_temp_env_isolates_long_tmpdir():
+    original = {"TMPDIR": "/tmp/" + "a" * 43, "TMP": "/tmp", "CUSTOM": "keep"}
+    caller_env = original.copy()
+    process_env = os.environ.copy()
+    with utility.yosys_temp_env(caller_env) as env:
+        short_dir = env["TMPDIR"]
+        assert Path(short_dir).parent == Path("/tmp")
+        assert Path(short_dir).name.startswith("ey-")
+        assert len(short_dir) <= 32
+        assert Path(short_dir).is_dir()
+        assert env == {**original, "TMPDIR": short_dir, "TMP": short_dir, "TEMP": short_dir}
+        assert caller_env == original
+        assert os.environ == process_env
+    assert not Path(short_dir).exists()
+    assert caller_env == original
+    assert os.environ == process_env
+
+
+def test_yosys_temp_env_preserves_tmpdir_at_length_limit():
+    original = {"TMPDIR": "/tmp/" + "a" * 27, "TMP": "/some/other/path"}
+    with utility.yosys_temp_env(original) as env:
+        assert env == original
+        assert env is not original
 
 
 def _create_oss_cad_tree(base_dir: Path) -> tuple[Path, Path]:
