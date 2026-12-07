@@ -8,7 +8,10 @@ Establish the pre-CTS timing context and the post-CTS clock topology.
 2. Check clock roots, sinks, buffers, insertion delay, and skew.
 3. Inspect transition and fanout checks in each relevant clock domain.
 4. Verify that the timing report uses propagated clocks as intended.
-5. Read the CTS log for exclusions or failed optimization passes.
+5. For a failed step, call `ecc_read_log` with its exact `stepId` and
+   `errorsOnly=true`. In a separate call use `events=true`, `level="warning"`
+   for structured warning and error events. Batch both reads in one turn when
+   the step is known. These modes are mutually exclusive.
 
 ## Diagnose hold violations
 

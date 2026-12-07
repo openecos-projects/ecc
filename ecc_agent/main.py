@@ -15,7 +15,7 @@ from .mcp.protocol import serve
 from .mcp.registry import Arguments, Registry, ToolHandler
 from .mcp.server import Server
 from .playbooks import load_playbooks
-from .policy import OutputBudgeter, parse_policy
+from .policy import OutputBudgeter, json_text, parse_policy
 from .tools.local_mutate import LocalMutate
 from .tools.local_read import LocalRead
 from .tools.runner import EccSubprocessRunner, discover_optional_tools, resolve_ecc_bin
@@ -151,7 +151,13 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
         sweep = LocalSweep(writer)
 
         def local_capabilities(_args: Arguments) -> object:
-            return capabilities
+            if len(json_text(capabilities).encode("utf-8")) <= budget.max_bytes:
+                return capabilities
+            # tools/list serves the full schemas independently of the tool output budget.
+            return {
+                **capabilities,
+                "tools": [{"name": spec.name, "description": spec.description} for spec in specs],
+            }
 
         local_aliases: dict[str, ToolHandler] = {
             "capabilities": local_capabilities,

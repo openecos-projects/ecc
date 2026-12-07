@@ -4,13 +4,15 @@ Start with the project selected for the macro and verify the adapter binding.
 
 ## Verify metadata and RTL
 
-1. Read `ecc_project_info` and inspect the MPC record.
-2. Call `ecc_mpc_validate` and resolve each reported issue.
-3. In local mode, supply `rtl` if the top module is in a separate source.
+1. In local stdio mode, call `ecc_mpc_validate` with `{}` first. It reads the
+   active project's declaration. In cloud mode, pass the selected `projectId`
+   from `ecc_list_projects` to validate the project's attached RTL.
+2. Inspect the MPC record in `ecc_project_info` alongside the validation issues.
+3. If local discovery missed the top, retry with its project-relative `rtl` path.
 4. Check that `macro.json` or `macro.json.in` identifies the expected top and UID.
 5. If available, run `ecc_fe_check` for frontend validation.
 
-The interface has five signal ports.
+The top must expose exactly these five ports, with the names and directions shown.
 
 - `clock` and `reset` are scalar inputs.
 - `io_in` is an input with packed range `[65:0]`.

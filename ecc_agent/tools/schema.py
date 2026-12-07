@@ -1,307 +1,354 @@
 """The tool contract shared by local and cloud adapters."""
 
-from dataclasses import dataclass
-from typing import Any
-
 from ecc_agent.policy import PolicyTier
 
-_STRING = {"type": "string", "minLength": 1}
-_TEXT = {"type": "string"}
-_BOOL = {"type": "boolean"}
-_COUNT = {"type": "integer", "minimum": 1}
-_OFFSET = {"type": "integer", "minimum": 0}
-_STRINGS = {"type": "array", "items": _STRING}
-_NUMBER = {"type": "number"}
-_PROJECT = {"projectId": _STRING}
-_WORKSPACE = {**_PROJECT, "workspaceId": _STRING}
-_RANGE = {"from": _STRING, "to": _STRING}
-_RUN = {**_RANGE, "only": _STRING, "resume": _BOOL, "force": _BOOL}
+from .contract import OFFSET, STRING, STRINGS, TEXT, coordinates, count, field, flag, string
+from .contract import ToolSpec as ToolSpec
+from .contract import tool as tool
+
+_PROJECT = {
+    "projectId": string(
+        'Optional project selector. Omit (or pass ".") for the active local project; '
+        "in cloud mode pass a project ID from ecc_list_projects."
+    ),
+}
+_WORKSPACE = {
+    **_PROJECT,
+    "workspaceId": string('Exact workspace ID (e.g., "baseline" or an ID from ecc_project_info).'),
+}
+_RANGE = {
+    "from": string("First flow step in the selected range."),
+    "to": string("Last flow step in the selected range."),
+}
+_ONLY = string("Run a single named step.")
+_RUN = {
+    **_RANGE,
+    "only": _ONLY,
+    "resume": flag("Resume from existing step results."),
+    "force": flag("Force the requested steps to rerun."),
+}
 _REPORT = {"enum": ["overview", "step", "signoff"]}
 _ACTION = {"enum": ["show", "set", "remove", "import"]}
+_STEP = string("Step ID from ecc_workspace_status.")
+_SETS = field(STRINGS, "Parameter overrides as key=value strings from ecc_param_list.")
+_SKIP_PLOTS = flag("Set true to skip display plots on exploratory candidates (default true).")
+_CANDIDATE = string("Exact candidate ID returned by candidate or sweep creation.")
+_REVISION = count("Require the destination workspace to match this revision.")
+_BYTES = count("Maximum bytes of text to return.")
+_PATH = string("Project-relative source path from ecc_file_list.")
+_RTL_FILES = (
+    "rtlFiles lists design RTL sources only (do not include testbench); "
+    "omit rtlFiles to auto-discover under rtl/."
+)
+_PARAMS = {
+    **_WORKSPACE,
+    "step": string("Filter parameters by flow step."),
+    "all": flag("Include defaults when listing parameters."),
+}
 DEFAULT_SWEEP_OBJECTIVES = ("wns", "tns", "area", "drc")
 _SWEEP_VARIANT = {
     "type": "object",
-    "properties": {"suffix": _TEXT, "label": _TEXT, "sets": _STRINGS},
+    "properties": {
+        "suffix": field(TEXT, "Unique ID suffix (defaults to v1, v2, etc.)."),
+        "label": field(TEXT, "Display label for this candidate."),
+        "sets": _SETS,
+    },
     "required": ["sets"],
     "additionalProperties": False,
 }
 
 
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    description: str
-    input_schema: dict[str, Any]
-    required_policy: PolicyTier = PolicyTier.READ_ONLY
-
-    def policy_for(self, args: dict[str, Any]) -> PolicyTier:
-        if self.name == "ecc_macro_manage" and args["action"] != "show":
-            return PolicyTier.WORKSPACE_WRITE
-        if self.name == "ecc_sim_run" and args.get("action") in ("list", "detail"):
-            return PolicyTier.READ_ONLY
-        if self.name == "ecc_fe_check" and args.get("action") == "run":
-            return PolicyTier.CANDIDATE
-        return self.required_policy
-
-    def describe(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-        }
-
-
-def tool(
-    name: str,
-    description: str,
-    properties: dict[str, Any] | None = None,
-    *,
-    required: tuple[str, ...] = (),
-    policy: PolicyTier = PolicyTier.READ_ONLY,
-) -> ToolSpec:
-    return ToolSpec(
-        "ecc_" + name,
-        description,
-        {
-            "type": "object",
-            "properties": properties or {},
-            "required": list(required),
-            "additionalProperties": False,
-        },
-        policy,
-    )
-
-
 CANONICAL_TOOLS = (
-    tool("capabilities", "Discover ECC runtime capabilities."),
-    tool("list_projects", "List available projects."),
-    tool("project_info", "Read project metadata and workspace declarations.", _PROJECT),
-    tool("workspace_status", "Read workspace flow status.", _WORKSPACE, required=("workspaceId",)),
+    tool("capabilities", "Discover runtime capabilities before choosing tools for this session."),
+    tool("list_projects", "List accessible projects to obtain an exact cloud project ID."),
+    tool(
+        "project_info",
+        "Read design metadata and discover exact workspace IDs for subsequent calls.",
+        _PROJECT,
+    ),
+    tool(
+        "workspace_status",
+        "Read workspace flow status to identify failed or pending steps.",
+        _WORKSPACE,
+        required=("workspaceId",),
+    ),
     tool(
         "diagnose",
-        "Summarize workspace failures, QoR, and next actions.",
+        "Triage failures and QoR with bounded findings, critical paths, and DRC hotspots.",
         {
             **_WORKSPACE,
-            "includeMpc": _BOOL,
-            "maxFindings": _COUNT,
-            "maxCriticalPaths": _COUNT,
-            "maxDrcHotspots": _COUNT,
+            "includeMpc": flag("Include MPC validation in the diagnosis."),
+            "maxFindings": count("Cap returned findings, e.g. 5 for triage."),
+            "maxCriticalPaths": count("Cap reported critical paths, e.g. 3 for timing triage."),
+            "maxDrcHotspots": count("Cap reported DRC hotspots, e.g. 5 for signoff triage."),
         },
         required=("workspaceId",),
     ),
     tool(
         "read_report",
-        "Read a workspace overview, a step report, or signoff readiness.",
-        {**_WORKSPACE, "stepId": _STRING, "report": _REPORT},
-        required=("workspaceId",),
-    ),
-    tool(
-        "read_log",
-        "Read a step log or search workspace logs.",
+        "Inspect overview or signoff readiness, or request a single step by stepId.",
         {
             **_WORKSPACE,
-            "stepId": _STRING,
-            "query": _STRING,
-            "offset": _OFFSET,
-            "maxBytes": _COUNT,
-            "errorsOnly": _BOOL,
-            "events": _BOOL,
-            "level": {"enum": ["warning", "error", "info"]},
+            "stepId": _STEP,
+            "report": field(_REPORT, "Use step with stepId, signoff for readiness, or overview."),
         },
         required=("workspaceId",),
     ),
     tool(
-        "param_list",
-        "List effective workspace parameters or the global catalog.",
-        {**_WORKSPACE, "step": _STRING, "all": _BOOL},
+        "read_log",
+        "Read a step log, search workspace logs, or isolate structured failures and events.",
+        {
+            **_WORKSPACE,
+            "stepId": _STEP,
+            "query": string("Text to search for across workspace logs."),
+            "offset": field(OFFSET, "Starting byte offset in the log."),
+            "maxBytes": _BYTES,
+            "errorsOnly": flag("Return failure evidence for stepId. Use separately from events."),
+            "events": flag("Return structured events, optionally filtered by level or stepId."),
+            "level": field(
+                {"enum": ["warning", "error", "info"]}, "Minimum severity when events=true."
+            ),
+        },
+        required=("workspaceId",),
     ),
-    tool(
-        "param_diff",
-        "Read workspace overrides and their baseline values.",
-        {**_WORKSPACE, "step": _STRING, "all": _BOOL},
-    ),
+    tool("param_list", "Look up supported parameter keys before setting overrides.", _PARAMS),
+    tool("param_diff", "Inspect overrides and baseline values before selecting keys.", _PARAMS),
     tool(
         "mpc_validate",
-        "Validate the project's MPC metadata and mpc66-v1 RTL interface.",
-        {**_PROJECT, "rtl": _STRING},
+        "Validate MPC metadata and the five-port mpc66-v1 RTL contract. Start locally with {}.",
+        {
+            **_PROJECT,
+            "rtl": string("Local project-relative RTL source containing the top module."),
+        },
     ),
     tool(
         "compare_workspaces",
-        "Compare committed evidence for two workspaces.",
-        {**_WORKSPACE, "otherWorkspaceId": _STRING},
+        "Compare committed evidence for workspaceId (baseline) and otherWorkspaceId (candidate).",
+        {
+            **_WORKSPACE,
+            "otherWorkspaceId": string(
+                "Exact ID of the comparison workspace, usually the candidate."
+            ),
+        },
         required=("workspaceId", "otherWorkspaceId"),
     ),
     tool(
         "candidate_create",
-        "Fork a baseline into a candidate with optional parameter overrides.",
+        "Fork workspaceId with overrides. Use the returned candidate ID to run and compare.",
         {
             **_WORKSPACE,
             **_RANGE,
-            "candidateId": _STRING,
-            "sets": _STRINGS,
-            "skipDisplayPlots": _BOOL,
-            "label": _STRING,
+            "candidateId": string("Omit to generate an ID, or start with cand_ or ecc_cand_."),
+            "sets": _SETS,
+            "skipDisplayPlots": _SKIP_PLOTS,
+            "label": string("Display label for the new candidate."),
         },
         required=("workspaceId",),
         policy=PolicyTier.CANDIDATE,
     ),
     tool(
         "sweep_create",
-        "Fork two to six candidates with distinct parameter overrides and optionally run them.",
+        "Fork variants from the exact source workspaceId using prefix for candidate IDs. "
+        "Set skipDisplayPlots=true for speed and runImmediately=false to create without running.",
         {
             **_WORKSPACE,
             **_RANGE,
-            "prefix": _STRING,
-            "variants": {"type": "array", "items": _SWEEP_VARIANT, "minItems": 2, "maxItems": 6},
-            "skipDisplayPlots": _BOOL,
-            "runImmediately": _BOOL,
+            "prefix": string("Start with cand_ or ecc_cand_, e.g. cand_setup."),
+            "variants": {
+                "type": "array",
+                "items": _SWEEP_VARIANT,
+                "minItems": 2,
+                "maxItems": 6,
+                "description": "2-6 variants with sets, optional unique suffix, and label.",
+            },
+            "skipDisplayPlots": _SKIP_PLOTS,
+            "runImmediately": flag("Set false to create without running (default)."),
         },
         required=("workspaceId", "prefix", "variants"),
         policy=PolicyTier.CANDIDATE,
     ),
     tool(
         "sweep_compare",
-        "Compare candidates against a baseline and identify the Pareto frontier.",
+        "Rank candidates against the baseline. Review the Pareto frontier before adoption.",
         {
             **_WORKSPACE,
-            "candidateIds": {**_STRINGS, "minItems": 1, "maxItems": 12},
+            "candidateIds": {
+                **STRINGS,
+                "minItems": 1,
+                "maxItems": 12,
+                "description": "Exact IDs of candidates to compare against workspaceId.",
+            },
             "objectives": {
                 "type": "array",
                 "items": {"enum": [*DEFAULT_SWEEP_OBJECTIVES, "wirelength"]},
+                "description": "Metrics used to compute Pareto dominance.",
             },
         },
         required=("workspaceId", "candidateIds"),
     ),
     tool(
         "candidate_run",
-        "Run or resume an existing candidate workspace.",
-        {**_PROJECT, **_RUN, "candidateId": _STRING},
+        "Run an existing candidate. Poll the returned cloud jobId with ecc_job_status.",
+        {**_PROJECT, **_RUN, "candidateId": _CANDIDATE},
         required=("candidateId",),
         policy=PolicyTier.CANDIDATE,
     ),
     tool(
         "job_status",
-        "Read a cloud job or local candidate workspace status.",
-        {**_WORKSPACE, "jobId": _STRING, "tail": _BOOL, "maxBytes": _COUNT},
+        "Poll a cloud run by jobId or inspect a local candidate by workspaceId.",
+        {
+            **_WORKSPACE,
+            "jobId": string("Cloud job ID returned by ecc_candidate_run."),
+            "tail": flag("Include a bounded cloud job log tail."),
+            "maxBytes": _BYTES,
+        },
     ),
     tool(
         "candidate_adopt",
-        "Apply selected candidate overrides to its source workspace.",
+        "dryRun=true previews the exact parameter patch without mutating baseline. "
+        "Apply selected overrides after human confirmation.",
         {
             **_WORKSPACE,
-            "candidateId": _STRING,
-            "keys": _STRINGS,
-            "includeDisplayParams": _BOOL,
-            "dryRun": _BOOL,
-            "expectedRevision": _COUNT,
-            "reason": _TEXT,
+            "candidateId": _CANDIDATE,
+            "keys": field(STRINGS, "Only adopt these exact parameter keys from the reviewed diff."),
+            "includeDisplayParams": flag(
+                "Include display-only overrides in the patch (default false)."
+            ),
+            "dryRun": flag(
+                "Set true to preview the exact parameter patch without mutating baseline."
+            ),
+            "expectedRevision": _REVISION,
+            "reason": field(TEXT, "Reason for adopting the reviewed changes."),
         },
         required=("workspaceId", "candidateId"),
         policy=PolicyTier.WORKSPACE_WRITE,
     ),
     tool(
         "param_apply",
-        "Apply a batch of workspace parameter changes.",
+        "Set or unset workspace parameter overrides in one batch, optionally guarded by revision.",
         {
             **_WORKSPACE,
-            "sets": _STRINGS,
-            "unsets": _STRINGS,
-            "step": _STRING,
-            "expectedRevision": _COUNT,
+            "sets": _SETS,
+            "unsets": field(STRINGS, "Parameter keys whose workspace overrides should be removed."),
+            "step": string("Scope the parameter changes to this step."),
+            "expectedRevision": _REVISION,
         },
         required=("workspaceId",),
         policy=PolicyTier.WORKSPACE_WRITE,
     ),
     tool(
         "macro_manage",
-        "Show, set, remove, or import workspace macro placements.",
+        "Use action='show' under read-only policy. Mutations require workspace-write.",
         {
             **_WORKSPACE,
-            "action": _ACTION,
-            "instance": _STRING,
-            "x": {"type": "number"},
-            "y": {"type": "number"},
-            "orientation": _STRING,
-            "path": _STRING,
-            "content": _TEXT,
-            "expectedRevision": _COUNT,
-            "commitStepOutput": _BOOL,
+            "action": field(
+                _ACTION, "Use show to inspect, set or remove one instance, or import placements."
+            ),
+            "instance": string("Exact macro instance name for set or remove."),
+            "x": field({"type": "number"}, "Placement X coordinate for set."),
+            "y": field({"type": "number"}, "Placement Y coordinate for set."),
+            "orientation": string("Macro orientation for set."),
+            "path": string("Local project-relative placement Tcl file for import."),
+            "content": field(TEXT, "Placement Tcl for import. Required in cloud mode."),
+            "expectedRevision": _REVISION,
+            "commitStepOutput": flag("Commit the imported placement as step output."),
         },
         required=("workspaceId", "action"),
     ),
     tool(
         "file_list",
-        "List project source files or search their text.",
-        {**_PROJECT, "prefix": _STRING, "query": _STRING, "maxResults": _COUNT},
+        "Find project-relative paths by prefix or search source text before reading a file.",
+        {
+            **_PROJECT,
+            "prefix": string("Filter by project-relative path prefix, e.g. rtl/."),
+            "query": string("Text to search for in project files."),
+            "maxResults": count("Maximum number of results to return."),
+        },
     ),
     tool(
         "file_read",
-        "Read a bounded line range from a project source file.",
-        {**_PROJECT, "path": _STRING, "startLine": _COUNT, "maxLines": _COUNT, "maxBytes": _COUNT},
+        "Read numbered source ranges to locate RTL, testbenches, or exact text for edits.",
+        {
+            **_PROJECT,
+            "path": _PATH,
+            "startLine": count("First line to read, starting at 1."),
+            "maxLines": count("Maximum number of lines to return."),
+            "maxBytes": _BYTES,
+        },
         required=("path",),
     ),
     tool(
         "file_patch",
-        "Replace a project text file or apply an exact text edit.",
+        "Pass oldText and newText for an exact edit, or content for a full file replacement.",
         {
             **_PROJECT,
-            "path": _STRING,
-            "oldText": _TEXT,
-            "newText": _TEXT,
-            "replaceAll": _BOOL,
-            "content": _TEXT,
+            "path": _PATH,
+            "oldText": field(
+                TEXT, "Exact non-empty source excerpt to match, including whitespace."
+            ),
+            "newText": field(TEXT, "Replacement for oldText. Use an empty string to delete it."),
+            "replaceAll": flag("Replace every occurrence when oldText has multiple matches."),
+            "content": field(
+                TEXT, "Complete replacement file text. Omit oldText and newText in this mode."
+            ),
         },
         required=("path",),
         policy=PolicyTier.WORKSPACE_WRITE,
     ),
     tool(
         "sim_run",
-        "Run RTL simulation, list saved runs, or read run details.",
+        "Run RTL simulation, list saved runs, or inspect a run by simId. " + _RTL_FILES,
         {
             **_PROJECT,
-            "action": {"enum": ["run", "list", "detail"]},
-            "simId": _STRING,
-            "rtlFiles": _STRINGS,
-            "testbench": _STRING,
-            "topModule": _STRING,
-            "timeoutSec": _COUNT,
+            "action": field(
+                {"enum": ["run", "list", "detail"]},
+                "Run by default. List and detail are read-only.",
+            ),
+            "simId": string("Simulation ID from ecc_sim_run."),
+            "rtlFiles": field(STRINGS, _RTL_FILES),
+            "testbench": string("Project-relative testbench file. Supply it only here."),
+            "topModule": string("Simulation root module name, usually the testbench module."),
+            "timeoutSec": count("Simulation time budget in seconds."),
         },
         policy=PolicyTier.CANDIDATE,
     ),
     tool(
         "waveform_inspect",
-        "Inspect VCD transitions and X/Z values in a selected time range.",
+        "Inspect VCD by simId. Bound signals and transitions when tracing X/Z values.",
         {
             **_PROJECT,
-            "simId": _STRING,
-            "vcdPath": _STRING,
-            "signals": _STRINGS,
-            "startTime": _OFFSET,
-            "endTime": _OFFSET,
-            "maxSignals": _COUNT,
-            "maxTransitions": _COUNT,
-            "focusAnomalies": _BOOL,
+            "simId": string("Simulation ID from ecc_sim_run."),
+            "vcdPath": string("Local project-relative VCD path as an alternative to simId."),
+            "signals": field(STRINGS, "Substrings of hierarchical signal names to inspect."),
+            "startTime": field(OFFSET, "First VCD tick in the inspection window."),
+            "endTime": field(OFFSET, "Last VCD tick in the inspection window."),
+            "maxSignals": count("Cap the number of matching signals returned."),
+            "maxTransitions": count("Cap total transitions returned across selected signals."),
+            "focusAnomalies": flag("Show signals with X or Z values in the window first."),
         },
     ),
     tool(
         "geometry_probe",
-        "Inspect saved layout geometry and signoff summaries.",
+        "Probe saved layout geometry. Begin with a summary for the target workspace.",
         {
             **_WORKSPACE,
-            "manifestPath": _STRING,
+            "manifestPath": string(
+                "Local manifest path relative to project, or omit and use workspaceId."
+            ),
             "query": {
-                "enum": ["summary", "search", "maps", "lvs", "timing", "antenna", "point", "net"]
+                "enum": ["summary", "search", "maps", "lvs", "timing", "antenna", "point", "net"],
+                "description": "Start with summary, then select a focused layout query.",
             },
-            "name": _STRING,
-            "netName": _STRING,
-            "instanceName": _STRING,
-            "pinName": _STRING,
-            "layer": _OFFSET,
-            "bbox": {"type": "array", "items": _NUMBER, "minItems": 4, "maxItems": 4},
-            "point": {"type": "array", "items": _NUMBER, "minItems": 2, "maxItems": 2},
-            "radius": _OFFSET,
-            "nearest": _BOOL,
-            "mapKind": _STRING,
+            "name": string("Layout object name to search for."),
+            "netName": string("Net name for a connectivity lookup."),
+            "instanceName": string("Instance name to locate."),
+            "pinName": string("Pin name to locate."),
+            "layer": field(OFFSET, "Numeric layout layer ID."),
+            "bbox": coordinates(4, "Integer layout bounds [xmin, ymin, xmax, ymax]."),
+            "point": coordinates(2, "Integer layout coordinates [x, y]."),
+            "radius": field(OFFSET, "Search radius around point."),
+            "nearest": flag("Request the nearest layout object."),
+            "mapKind": string("Cloud map kind for a maps query."),
         },
     ),
 )
@@ -315,15 +362,15 @@ FE_CHECK = tool(
             "enum": ["check", "status", "qor", "coverage", "handoff", "run"],
             "default": "check",
         },
-        "workspaceDir": _STRING,
-        "step": _STRING,
+        "workspaceDir": STRING,
+        "step": STRING,
         **_RANGE,
-        "only": _STRING,
+        "only": _ONLY,
     },
 )
 GEOM_PROBE = tool(
     "geom_probe",
     "Inspect a saved geometry manifest.",
-    {"path": _STRING},
+    {"path": STRING},
     required=("path",),
 )
