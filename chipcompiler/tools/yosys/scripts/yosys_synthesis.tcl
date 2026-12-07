@@ -443,9 +443,29 @@ opt -fast -purge
 #===========================================================
 # Generic synthesis (fine)
 #===========================================================
-# Skip intermediate abc -fast inside synth: this script runs techmap, dfflibmap,
-# and the configured technology-mapping abc pass right below.
-synth -noabc -run fine:
+# Yosys's `abc` inside `synth -run fine:` partitions unmapped $_DFFE_* cells
+# by {clk, en, arst, srst} domain and spawns one yosys-abc process per domain.
+# On small/medium designs this is fast and helps pre-mapping simplification;
+# on large designs with hundreds of enable domains (e.g. cva6: 1,522 domains)
+# it can spend >400s before dfflibmap. Skip intermediate abc when coarse FF
+# count is high, since dedicated dfflibmap + technology-mapping abc follow.
+set fine_ff_count_rpt "${tmp_dir}/fine_ff_count.rpt"
+tee -q -o "${fine_ff_count_rpt}" select -count t:\$*dff*
+set fine_ff_count 0
+if {[file exists "${fine_ff_count_rpt}"]} {
+  set fine_ff_fh [open "${fine_ff_count_rpt}" r]
+  set fine_ff_txt [read $fine_ff_fh]
+  close $fine_ff_fh
+  if {[regexp {([0-9]+)\s+objects} $fine_ff_txt -> parsed_ff_count]} {
+    set fine_ff_count $parsed_ff_count
+  }
+}
+if {$fine_ff_count >= 256} {
+  log "Skipping intermediate abc in synth -run fine: (${fine_ff_count} coarse FF cells >= 256)"
+  synth -noabc -run fine:
+} else {
+  synth -run fine:
+}
 
 # Preserve RTL tri-state semantics before simplemap lowers muxes to gate
 # primitives. The resulting $_TBUF_ cells are mapped to the target library
