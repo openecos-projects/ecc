@@ -3,6 +3,9 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 MIN_YOSYS_VERSION: tuple[int, ...] = (0, 67)
@@ -111,6 +114,30 @@ def get_yosys_runtime() -> tuple[list[str], dict[str, str]]:
     if oss_path is not None:
         env = _build_oss_cad_env(oss_path=oss_path, base_env=env)
     return command, env
+
+
+@contextmanager
+def yosys_temp_env(
+    yosys_env: dict[str, str], *, max_tmpdir_len: int = 32
+) -> Iterator[dict[str, str]]:
+    """Use a short scratch path when needed for ABC on POSIX.
+
+    With a long TMPDIR, Yosys 0.70+16's yosys-abc -s can hang after writing
+    output.blif, leaving Yosys waiting for YOSYS_ABC_DONE.
+    """
+    env = yosys_env.copy()
+    tmpdir = env.get("TMPDIR") or env.get("TMP") or env.get("TEMP") or tempfile.gettempdir()
+    if (
+        os.name == "posix"
+        and len(tmpdir) > max_tmpdir_len
+        and os.path.isdir("/tmp")
+        and os.access("/tmp", os.W_OK | os.X_OK)
+    ):
+        with tempfile.TemporaryDirectory(prefix="ey-", dir="/tmp") as short_dir:
+            env.update(TMPDIR=short_dir, TMP=short_dir, TEMP=short_dir)
+            yield env
+    else:
+        yield env
 
 
 def check_slang_support(
