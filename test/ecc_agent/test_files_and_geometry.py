@@ -191,6 +191,9 @@ def test_diagnose_enriches_failure_notices_no_clock_and_events(agent, project):
         "findings": ["failed"],
         "no_clock": True,
         "no_clock_source": "config",
+        "noClock": True,
+        "noClockBudgetNs": 10.0,
+        "noClockBudgetSource": "default_100mhz",
         "stepFailures": [
             {
                 "step": "cts",
@@ -249,4 +252,7 @@ def test_diagnose_uses_persisted_no_clock_when_status_omits_it(agent, project):
         "stepFailures": [],
         "notices": [],
         "no_clock": True,
+        "noClock": True,
+        "noClockBudgetNs": 10.0,
+        "noClockBudgetSource": "default_100mhz",
     }

@@ -20,3 +20,7 @@
    `ecc_candidate_create` and `ecc_candidate_run` where a flow baseline exists.
    Review synthesis and place-and-route results with `ecc_diagnose` and inspect
    failed steps with `ecc_read_log` using `errorsOnly` or `events`.
+
+## Clockless (`flow.no_clock`) and Frontend Review Handoff
+- For pure combinational designs without a clock port, enable `flow.no_clock=true` and set `design.frequency_mhz` as the virtual-clock input-to-output delay budget (default `100 MHz` = `10 ns`); skipped `cts` and clock-tree steps are expected and not failures.
+- When `ecc_fe_check` is advertised locally, use `action="qor"` / `"coverage"` to inspect source-line review findings and simulation coverage, and `action="handoff"` to confirm `clock_port_source` (`"declared"`, `"inferred"`, or `"none"`) before backend runs.

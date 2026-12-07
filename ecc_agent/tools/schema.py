@@ -39,6 +39,8 @@ class ToolSpec:
             return PolicyTier.WORKSPACE_WRITE
         if self.name == "ecc_sim_run" and args.get("action") in ("list", "detail"):
             return PolicyTier.READ_ONLY
+        if self.name == "ecc_fe_check" and args.get("action") == "run":
+            return PolicyTier.CANDIDATE
         return self.required_policy
 
     def describe(self) -> dict[str, Any]:
@@ -304,7 +306,21 @@ CANONICAL_TOOLS = (
     ),
 )
 
-FE_CHECK = tool("fe_check", "Validate RTL inputs with ECC-FE.", _PROJECT)
+FE_CHECK = tool(
+    "fe_check",
+    "Check, inspect, or run the local ECC-FE frontend flow.",
+    {
+        **_PROJECT,
+        "action": {
+            "enum": ["check", "status", "qor", "coverage", "handoff", "run"],
+            "default": "check",
+        },
+        "workspaceDir": _STRING,
+        "step": _STRING,
+        **_RANGE,
+        "only": _STRING,
+    },
+)
 GEOM_PROBE = tool(
     "geom_probe",
     "Inspect a saved geometry manifest.",
