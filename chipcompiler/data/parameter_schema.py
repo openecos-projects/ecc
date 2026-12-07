@@ -197,6 +197,21 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="false",
     ),
     ParamSchema(
+        param="flow.skip_display_plots",
+        group="flow",
+        name="skip_display_plots",
+        type="bool",
+        default=False,
+        applies="all",
+        description=(
+            "Skip display-only layout thumbnails and plot generation while keeping "
+            "QoR metrics and checklists"
+        ),
+        maps_to="skip_display_plots",
+        example="true",
+        output_only=True,
+    ),
+    ParamSchema(
         param="geometry.snapshot",
         group="geometry",
         name="snapshot",

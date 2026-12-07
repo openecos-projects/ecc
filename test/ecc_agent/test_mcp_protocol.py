@@ -1,0 +1,133 @@
+import io
+import json
+
+import pytest
+
+from ecc_agent import MCP_PROTOCOL_VERSIONS
+from ecc_agent.mcp.protocol import serve
+from ecc_agent.mcp.registry import Registry
+from ecc_agent.mcp.server import Server
+from ecc_agent.playbooks import load_playbooks
+from ecc_agent.policy import OutputBudgeter, PolicyTier
+from ecc_agent.tools.schema import CANONICAL_TOOLS, tool
+
+
+def _request(method, params=None, request_id: int | str | None = 1):
+    data = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        data["params"] = params
+    if request_id is not None:
+        data["id"] = request_id
+    return data
+
+
+def _exchange(server, *requests, framed=False):
+    source = io.BytesIO()
+    for request in requests:
+        body = request if isinstance(request, bytes) else json.dumps(request).encode()
+        if framed:
+            source.write(f"Content-Length: {len(body)}\r\n\r\n".encode())
+        source.write(body if framed else body + b"\n")
+    source.seek(0)
+    output = io.BytesIO()
+    serve(source, output, server.dispatch)
+    output.seek(0)
+    if not framed:
+        return list(map(json.loads, output.readlines()))
+    responses = []
+    while header := output.readline():
+        size = int(header.split(b":", 1)[1])
+        assert output.readline() == b"\r\n"
+        responses.append(json.loads(output.read(size)))
+    return responses
+
+
+@pytest.fixture
+def server():
+    resources, prompts = load_playbooks()
+    specs = (
+        next(spec for spec in CANONICAL_TOOLS if spec.name == "ecc_macro_manage"),
+        tool("large", "Generate sample output"),
+    )
+    tools = [
+        (specs[0], lambda args: {"action": args["action"]}),
+        (specs[1], lambda args: "工程" * 10000),
+    ]
+    return Server(Registry(tools, resources, prompts, PolicyTier.READ_ONLY, OutputBudgeter(1024)))
+
+
+@pytest.mark.parametrize("framed", [False, True], ids=["newline", "content-length"])
+def test_lifecycle_and_playbook_discovery(server, framed):
+    responses = _exchange(
+        server,
+        _request("initialize", {"protocolVersion": "2024-11-05"}),
+        _request("notifications/initialized", request_id=None),
+        _request("ping"),
+        _request("tools/list"),
+        _request("resources/list"),
+        _request("resources/read", {"uri": "ecc://playbooks/setup_and_pdk"}),
+        _request("prompts/list"),
+        _request("prompts/get", {"name": "playbook_setup_and_pdk"}),
+        framed=framed,
+    )
+    init, ping, tools, resources, read, prompts, prompt = [row["result"] for row in responses]
+    assert init["protocolVersion"] == "2024-11-05"
+    assert init["capabilities"] == {"tools": {}, "resources": {}, "prompts": {}}
+    assert ping == {}
+    assert [item["name"] for item in tools["tools"]] == ["ecc_macro_manage", "ecc_large"]
+    assert len(resources["resources"]) == len(prompts["prompts"]) == 8
+    assert json.loads(read["contents"][0]["text"])["truncated"]
+    assert prompt["messages"][0]["content"]["text"].startswith("# Set up a project")
+
+
+def test_errors_notifications_and_policy(server):
+    requests = [
+        b"{",
+        3,
+        _request("initialize", {"protocolVersion": "unknown"}),
+        _request("unsupported"),
+        _request("tools/call", {"name": "missing"}),
+        _request("tools/call", {"name": "ecc_macro_manage", "arguments": {"action": "set"}}),
+        _request(
+            "tools/call",
+            {
+                "name": "ecc_macro_manage",
+                "arguments": {
+                    "action": "set",
+                    "workspaceId": "default",
+                },
+            },
+        ),
+        _request(
+            "tools/call",
+            {
+                "name": "ecc_macro_manage",
+                "arguments": {
+                    "action": "show",
+                    "workspaceId": "default",
+                },
+            },
+        ),
+        _request("tools/call", {"name": "ecc_large"}),
+        _request("unsupported", request_id=None),
+    ]
+    results = _exchange(server, *requests)
+    assert [row["error"]["code"] for row in results if "error" in row] == [
+        -32700,
+        -32600,
+        -32601,
+        -32602,
+        -32602,
+    ]
+    assert results[2]["result"]["protocolVersion"] == MCP_PROTOCOL_VERSIONS[0]
+    denied, allowed, large = [row["result"] for row in results[-3:]]
+    assert denied["isError"] and "workspace-write" in denied["content"][0]["text"]
+    assert allowed["isError"] is False
+    assert json.loads(large["content"][0]["text"])["truncated"]
+
+
+def test_batch_omits_notifications(server):
+    (response,) = _exchange(
+        server, [_request("ping", request_id=None), _request("ping", request_id="ping")]
+    )
+    assert response == [{"jsonrpc": "2.0", "id": "ping", "result": {}}]

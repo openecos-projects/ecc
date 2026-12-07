@@ -53,6 +53,7 @@ def test_root_help_lists_doc_right_after_version(capsys):
         if (match := re.match(r"^│ (\w[\w-]*)  +\S", line))
     ]
     assert order[:5] == ["version", "doc", "defview", "chipview", "gdsview"]
+    assert order[-2:] == ["diagnose", "mcp"]
 
 
 def test_root_version_returns_single_line(capsys):
@@ -510,3 +511,36 @@ def test_signoff_check_help_documents_exit_codes():
 
     assert "6 = a required gate failed" in " ".join(result.output.split())
     assert "7 = a required gate is unknown" in " ".join(result.output.split())
+
+
+def test_mcp_passthrough_uses_stdio_flags(monkeypatch):
+    args = []
+
+    def capture(argv):
+        args.extend(argv)
+        return 7
+
+    monkeypatch.setattr("ecc_agent.main.run_mcp", capture)
+    assert cli_main.run(["mcp", "--probe-tools", "--policy", "read-only"]) == 7
+    assert args == ["--probe-tools", "--policy", "read-only"]
+
+
+def test_param_catalog_json_has_typed_metadata(tmp_path, capsys):
+    assert cli_main.run(["param", "list", "--all", "--json", "--project", str(tmp_path)]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    fanout = next(row for row in rows if row["param"] == "cts.max_fanout")
+    assert {
+        "param",
+        "group",
+        "type",
+        "default",
+        "range",
+        "choices",
+        "unit",
+        "applies",
+        "step_scoped",
+        "description",
+        "current_value",
+        "source",
+    } <= fanout.keys()
+    assert isinstance(fanout["range"], list)

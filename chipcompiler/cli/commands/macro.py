@@ -19,6 +19,7 @@ from chipcompiler.cli.core.invocation import CommandHandler, CommandInputT, exec
 from chipcompiler.cli.core.options import (
     CommandIdOption,
     ExpectedRevisionOption,
+    JsonOption,
     NoWaitOption,
     PlainOption,
     ProjectOption,
@@ -52,6 +53,7 @@ def set_cmd(
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Set one macro instance placement.
 
@@ -73,7 +75,7 @@ def set_cmd(
     ```
     """
     command_input = MacroSetInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         instance=instance,
         x=x,
@@ -91,6 +93,7 @@ def remove_cmd(
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Remove one macro instance placement.
 
@@ -102,7 +105,7 @@ def remove_cmd(
     ```
     """
     command_input = MacroRemoveInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         instance=instance,
         workspace=workspace,
@@ -132,6 +135,7 @@ def import_cmd(
         ),
     ] = False,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Import a macro_location.tcl file as the manual macro placements.
 
@@ -158,7 +162,7 @@ def import_cmd(
     ```
     """
     command_input = MacroImportInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         path=path,
         workspace=workspace,
@@ -176,6 +180,7 @@ def show_cmd(
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Show the manual macro placements and the generated Tcl path.
 
@@ -185,7 +190,7 @@ def show_cmd(
     ```
     """
     command_input = MacroShowInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         workspace=workspace,
     )

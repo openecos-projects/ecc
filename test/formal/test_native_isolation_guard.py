@@ -148,7 +148,7 @@ def _scan_paths(paths, root=_ROOT):
 
 def _production_sources():
     completed = subprocess.run(
-        ["git", "ls-files", "--", "*.py"],
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py"],
         cwd=_ROOT,
         check=True,
         capture_output=True,
@@ -157,8 +157,8 @@ def _production_sources():
     return [
         _ROOT / relative
         for relative in completed.stdout.splitlines()
-        if not relative.startswith("test/")
-        and not relative.startswith("agent/test/")
+        if (_ROOT / relative).is_file()
+        and not relative.startswith("test/")
         and not relative.startswith("chipcompiler/thirdparty/")
     ]
 
@@ -240,7 +240,7 @@ def test_guard_rejects_parent_backtrack_initialization(tmp_path):
 def test_guard_resolves_agent_import_aliases(tmp_path):
     _write(
         tmp_path,
-        "agent/workspace_api.py",
+        "ecc_agent/workspace_api.py",
         "from chipcompiler.engine.step.chain import (\n"
         "    init_db_engine_for_workspace_step as _init_db,\n"
         ")\n"
@@ -250,7 +250,7 @@ def test_guard_resolves_agent_import_aliases(tmp_path):
 
     assert _unexpected(_scan(tmp_path)) == [
         NativeCall(
-            "agent.workspace_api",
+            "ecc_agent.workspace_api",
             "candidate",
             "init_db_engine_for_workspace_step",
             5,

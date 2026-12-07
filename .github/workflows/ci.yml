@@ -18,7 +18,7 @@ on:
   pull_request:
     paths:
       - 'chipcompiler/**'
-      - 'agent/**'
+      - 'ecc_agent/**'
       - 'test/**'
       - 'scripts/**'
       - 'docs/examples/**'
@@ -248,9 +248,6 @@ jobs:
 
       - name: Pytest
         run: uv run --no-sync pytest test/ -v --basetemp=pytest-tmp --cov=chipcompiler --cov-report=
-
-      - name: Pytest (agent)
-        run: uv run --no-sync pytest agent/test -v --basetemp=pytest-agent-tmp
 
       - name: Prune test fixture symlinks before log upload
         if: failure()
@@ -830,10 +827,10 @@ jobs:
           build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check chipcompiler test agent scripts/ci_queue
+        run: uv run --no-sync ruff format --check chipcompiler test ecc_agent scripts/ci_queue
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent scripts/ci_queue
+        run: uv run --no-sync ruff check --output-format=github chipcompiler test ecc_agent scripts/ci_queue
 
       - name: Basedpyright
         run: |

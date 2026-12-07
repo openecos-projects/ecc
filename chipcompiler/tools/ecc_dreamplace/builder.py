@@ -13,6 +13,7 @@ from chipcompiler.data import (
     WorkspaceStep,
     build_workspace_config_paths,
 )
+from chipcompiler.data.flow.options import skip_display_plots_requested
 from chipcompiler.data.step_parameters import step_parameter_view
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc_dreamplace.parameter_overrides import (
@@ -458,6 +459,8 @@ def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     mode = step_geometry_mode(step.name)
     if mode is not None:
         params = force_mode_config(params, mode)
+    if "plot_flag" not in explicit_keys and skip_display_plots_requested(workspace):
+        params["plot_flag"] = 0
     params = _set_step_fields(params, step)
 
     config_path = step_config_path(workspace, step)
