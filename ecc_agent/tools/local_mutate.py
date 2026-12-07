@@ -37,7 +37,7 @@ class LocalMutate:
     def sim_run(self, args: Arguments) -> object:
         return local_sim.sim_run(PathGuard(self.read.project(args).path), args)
 
-    def candidate_create(self, args: Arguments) -> object:
+    def candidate_create(self, args: Arguments, *, pin_revision: bool = False) -> Arguments:
         project = self.read.project(args)
         source = args["workspaceId"]
         project.workspace(source)
@@ -46,14 +46,7 @@ class LocalMutate:
         )
         if not is_candidate_workspace(candidate) and self.policy == PolicyTier.CANDIDATE:
             raise ToolError("Use a cand_ or ecc_cand_ prefix for a new candidate")
-        target_path = project.path / candidate
-        target = project.guard.resolve(target_path)
-        if (
-            target_path.is_symlink()
-            or target.exists()
-            or any(entry["workspace_id"] == candidate for entry in project.workspaces)
-        ):
-            raise ToolError("Candidate workspace already exists")
+        self.ensure_candidate_available(project, candidate)
         sets = list(args.get("sets", []))
         if not any(value.split("=", 1)[0].strip() == _SKIP_PLOTS for value in sets):
             sets.append(f"{_SKIP_PLOTS}={json_text(args.get('skipDisplayPlots', True))}")
@@ -69,25 +62,17 @@ class LocalMutate:
         )
         try:
             registered = self.read.project(args)
-            changes = self._apply(registered, {"workspaceId": candidate, "sets": sets})
-        except ToolError as exc:
+            patch = {"workspaceId": candidate, "sets": sets}
+            if pin_revision:
+                patch["expectedRevision"] = created[0]["workspace_revision"]
+            changes = self._apply(registered, patch)
+        except (OSError, ValueError) as exc:
             # The fork committed before the patch. Remove only the revision
             # created here, so an intervening edit or run keeps its workspace.
             revision = created[0]["workspace_revision"]
             try:
-                self.runner.run(
-                    "workspace",
-                    "delete",
-                    *project.cli_args(),
-                    "--delete-directory",
-                    "--no-wait",
-                    f"--expected-revision={revision}",
-                    "--plain",
-                    "--",
-                    candidate,
-                    plain=True,
-                )
-            except ToolError as cleanup:
+                self.delete_candidate(project, candidate, revision)
+            except (OSError, ValueError) as cleanup:
                 raise ToolError(
                     f"Candidate {candidate} remains after parameter failure: {exc}. {cleanup}"
                 ) from cleanup
@@ -97,7 +82,32 @@ class LocalMutate:
             result["label"] = args["label"]
         return result
 
-    def candidate_run(self, args: Arguments) -> object:
+    @staticmethod
+    def ensure_candidate_available(project: LocalProject, candidate: str) -> None:
+        target_path = project.path / candidate
+        target = project.guard.resolve(target_path)
+        if (
+            target_path.is_symlink()
+            or target.exists()
+            or any(entry["workspace_id"] == candidate for entry in project.workspaces)
+        ):
+            raise ToolError("Candidate workspace already exists")
+
+    def delete_candidate(self, project: LocalProject, candidate: str, revision: int) -> None:
+        self.runner.run(
+            "workspace",
+            "delete",
+            *project.cli_args(),
+            "--delete-directory",
+            "--no-wait",
+            f"--expected-revision={revision}",
+            "--plain",
+            "--",
+            candidate,
+            plain=True,
+        )
+
+    def candidate_run(self, args: Arguments) -> Arguments:
         project = self.read.project(args)
         candidate = args["candidateId"]
         self._candidate(project, candidate)

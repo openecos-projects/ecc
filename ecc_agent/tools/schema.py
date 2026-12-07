@@ -18,6 +18,13 @@ _RANGE = {"from": _STRING, "to": _STRING}
 _RUN = {**_RANGE, "only": _STRING, "resume": _BOOL, "force": _BOOL}
 _REPORT = {"enum": ["overview", "step", "signoff"]}
 _ACTION = {"enum": ["show", "set", "remove", "import"]}
+DEFAULT_SWEEP_OBJECTIVES = ("wns", "tns", "area", "drc")
+_SWEEP_VARIANT = {
+    "type": "object",
+    "properties": {"suffix": _TEXT, "label": _TEXT, "sets": _STRINGS},
+    "required": ["sets"],
+    "additionalProperties": False,
+}
 
 
 @dataclass(frozen=True)
@@ -135,6 +142,33 @@ CANONICAL_TOOLS = (
         },
         required=("workspaceId",),
         policy=PolicyTier.CANDIDATE,
+    ),
+    tool(
+        "sweep_create",
+        "Fork two to six candidates with distinct parameter overrides and optionally run them.",
+        {
+            **_WORKSPACE,
+            **_RANGE,
+            "prefix": _STRING,
+            "variants": {"type": "array", "items": _SWEEP_VARIANT, "minItems": 2, "maxItems": 6},
+            "skipDisplayPlots": _BOOL,
+            "runImmediately": _BOOL,
+        },
+        required=("workspaceId", "prefix", "variants"),
+        policy=PolicyTier.CANDIDATE,
+    ),
+    tool(
+        "sweep_compare",
+        "Compare candidates against a baseline and identify the Pareto frontier.",
+        {
+            **_WORKSPACE,
+            "candidateIds": {**_STRINGS, "minItems": 1, "maxItems": 12},
+            "objectives": {
+                "type": "array",
+                "items": {"enum": [*DEFAULT_SWEEP_OBJECTIVES, "wirelength"]},
+            },
+        },
+        required=("workspaceId", "candidateIds"),
     ),
     tool(
         "candidate_run",

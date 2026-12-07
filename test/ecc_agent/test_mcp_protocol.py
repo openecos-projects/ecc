@@ -147,7 +147,7 @@ def test_canonical_tools_and_simulation_schema():
         server, _request("initialize", {"protocolVersion": "2024-11-05"}), _request("tools/list")
     )
     listed_tools = {tool["name"] for tool in listed["result"]["tools"]}
-    assert len(listed_tools) == 23
+    assert len(listed_tools) == 25
     assert {
         "ecc_file_list",
         "ecc_file_read",
@@ -155,6 +155,8 @@ def test_canonical_tools_and_simulation_schema():
         "ecc_sim_run",
         "ecc_waveform_inspect",
         "ecc_geometry_probe",
+        "ecc_sweep_create",
+        "ecc_sweep_compare",
     } <= listed_tools
     assert "ecc://playbooks/rtl_sim_and_waveform" in registry.resources
     assert "playbook_rtl_sim_and_waveform" in registry.prompts
@@ -175,3 +177,33 @@ def test_canonical_tools_and_simulation_schema():
     )
     assert [row["result"]["isError"] for row in responses[:5]] == [False, False, True, True, False]
     assert [row["error"]["code"] for row in responses[5:]] == [-32602, -32602]
+
+
+@pytest.mark.parametrize(
+    ("variants", "invalid_argument"),
+    [
+        ([{"sets": []}], "variants"),
+        ([{"sets": []}] * 7, "variants"),
+        ([{"sets": []}, "variant"], "variants[1]"),
+        ([{"sets": []}, {"label": "missing sets"}], "variants[1]"),
+        ([{"sets": [], "unknown": True}, {"sets": []}], "variants[0]"),
+        ([{"sets": []}, {"sets": [42]}], "variants[1].sets[0]"),
+        ([{"sets": []}, {"sets": ["cts.max_fanout=12"], "suffix": "cts"}], None),
+    ],
+)
+def test_sweep_schema_validates_nested_object_arrays(variants, invalid_argument):
+    spec = next(spec for spec in CANONICAL_TOOLS if spec.name == "ecc_sweep_create")
+    server = Server(Registry([(spec, dict)], [], [], PolicyTier.CANDIDATE, OutputBudgeter(16384)))
+    args = {"workspaceId": "base", "prefix": "cand_sweep", "variants": variants}
+    _, response = _exchange(
+        server,
+        _request("initialize", {"protocolVersion": "2024-11-05"}),
+        _request("tools/call", {"name": spec.name, "arguments": args}),
+    )
+    if invalid_argument is None:
+        assert json.loads(response["result"]["content"][0]["text"]) == args
+    else:
+        assert response["error"] == {
+            "code": -32602,
+            "message": f"Invalid argument: {invalid_argument}",
+        }
