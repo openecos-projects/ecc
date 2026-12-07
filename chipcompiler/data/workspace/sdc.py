@@ -20,8 +20,8 @@ _GENERATED_MARKER = "# ECC-generated SDC file"
 
 #: The clock a design without one is timed against; it has no source.
 NO_CLOCK_VIRTUAL_CLOCK = "VCLK"
-#: The frequency a design without a clock is synthesized and timed for when
-#: the project sets none: 10 ns from every input to every output.
+#: The frequency a design without a clock is synthesized, timed and scored
+#: for when the project sets none: 10 ns from every input to every output.
 NO_CLOCK_FREQUENCY_MHZ = 100
 
 
