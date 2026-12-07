@@ -66,13 +66,13 @@ def test_an_ignored_default_is_information_and_asks_for_nothing(tmp_path):
     (notice,) = log_notices(log, is_default=is_default)
 
     assert asked == [("place.target_density", 0.4)]
-    assert (notice["level"], notice["message"]) == (
+    assert (notice.get("level"), notice["message"]) == (
         "info",
         "place.target_density 0.4 (the default) is below the design utilization 0.557, so "
         "DreamPlace placed at 0.557 instead.",
     )
     (chosen,) = log_notices(log, is_default=lambda _param, _value: False)
-    assert chosen["level"] == "warning"
+    assert chosen.get("level") == "warning"
 
 
 def test_a_run_reports_one_notice_for_the_steps_that_say_the_same():
