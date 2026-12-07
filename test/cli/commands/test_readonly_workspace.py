@@ -34,12 +34,13 @@ class TestWorkspaceSelection:
         assert record["status"] == "missing"
         assert record["workspace"] == str(tmp_path / "w")
 
-    def test_log_rejects_legacy_run_id_option(self, tmp_path, capsys):
+    def test_log_rejects_run_id_as_a_workspace_selector(self, tmp_path, capsys):
+        # --run-id once selected a workspace; now it selects a run's --events.
         rc = cli_main.run(["log", "--run-id", "r", "--workspace", "w", "--plain"])
 
         captured = capsys.readouterr()
         assert rc == 2
-        assert "No such option: --run-id" in captured.err
+        assert "select --events" in captured.err
         assert captured.out == ""
 
     def test_config_resolves_workspace_inside_project(

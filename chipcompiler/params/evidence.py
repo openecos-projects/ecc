@@ -1,8 +1,9 @@
 """Per-step record of the parameters that fed a step, for tracing and review.
 
 ``params.json`` sits beside ``req.json``/``rsp.json`` in the step directory. It
-is evidence only: nothing reads it back, so the worker's inputs stay
-``req.json``-only and the format can evolve freely.
+is evidence only: no step reads it as input, so the worker's inputs stay
+``req.json``-only. The run event log reports its non-default entries
+(``chipcompiler.engine.step.outcome``).
 """
 
 import logging
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.config_params.common import ParamSchema
-from chipcompiler.data.parameter_schema import list_schemas
+from chipcompiler.data.parameter_schema import list_schemas, lookup_schema
 from chipcompiler.data.step_parameters import is_step_scoped, step_key
 from chipcompiler.data.workspace import step_config_keys
 from chipcompiler.data.workspace.config_overrides import config_path_for_key
@@ -47,6 +48,26 @@ def _source(parameters: Mapping[str, object], schema: ParamSchema, step: str | N
         if isinstance(source, str):
             return source
     return "default"
+
+
+def is_untouched_default(workspace: Any, param: str, step: str | None, value: object) -> bool:
+    """Whether *value*, which a tool used for *param* at *step*, is the default nobody set.
+
+    Both must hold: no layer set the parameter, and the value is the default.
+    False for an unknown parameter or parameters that cannot be read: asking
+    never fails a step.
+    """
+    try:
+        schema = lookup_schema(param)
+        if schema is None:
+            return False
+        scope = step if is_step_scoped(schema) else None
+        if _source(workspace.parameters.data, schema, scope) != "default":
+            return False
+        return bool(workspace_param_default(workspace, schema) == value)
+    except Exception as exc:
+        logger.debug("default of %s not resolved: %s", param, exc)
+        return False
 
 
 def _config_values(

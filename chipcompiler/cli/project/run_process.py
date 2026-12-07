@@ -24,6 +24,7 @@ from chipcompiler.project.runtime_processes import (
 
 @dataclass
 class RunOutcome:
+    run_id: str | None = None
     succeeded: bool = False
     error: dict[str, str] | None = None
 
@@ -96,7 +97,7 @@ def managed_run_process(
         log_descriptor = run_log
         close_log = False
     cancel_event = threading.Event()
-    outcome = RunOutcome()
+    outcome = RunOutcome(run_id=run_id)
     interrupted = False
     returned = False
     result_write_error = None

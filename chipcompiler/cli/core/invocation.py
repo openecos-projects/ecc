@@ -256,6 +256,7 @@ def build_context(command_input: CommandInput) -> CommandContext:
         run_dir=run_dir,
         run_id=run_id,
         output_mode=mode,
+        verbose=command_input.output.verbose,
         config_error=config_error,
         config=cfg,
         project_state=project_state,

@@ -228,7 +228,7 @@ Responsibilities:
 | `ecc check-update` | Compare the installed build against the latest nightly release and point to the ecos-installer pages; every status exits 0 (`--plain` supported) |
 | `ecc run` | Execute the configured flow (`--preset` overrides `[flow] preset` for one run) |
 | `ecc status` | Summarize run and step state |
-| `ecc log` | Show available logs or complete step log content |
+| `ecc log` | Show available logs or complete step log content; on request only a step log's error and warning lines (`--errors`) or the run event log (`--events`) |
 | `ecc config` | Show the resolved project or step configuration |
 | `ecc param` | List, inspect, set, unset, and diff parameter overrides |
 | `ecc macro` | Manage manual macro placement (`macro_location.tcl`): `set`, `remove`, `import`, `show` |
