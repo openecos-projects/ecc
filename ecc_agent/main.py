@@ -26,6 +26,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ecc-mcp", description=__doc__)
     parser.add_argument("--mode", choices=("local", "cloud"), default="local")
     parser.add_argument(
+        "--transport", choices=("stdio", "http"), default="stdio", help="Client config transport"
+    )
+    parser.add_argument(
         "--policy",
         choices=("read-only", "candidate", "workspace-write"),
         default="read-only",
@@ -41,6 +44,24 @@ def _parser() -> argparse.ArgumentParser:
     output.add_argument("--probe-tools", action="store_true", help="Print capabilities and exit")
     output.add_argument("--print-client-config", choices=("claude-code", "codex", "cursor"))
     return parser
+
+
+def _http_client_config(args: argparse.Namespace) -> str:
+    url = f"{args.cloud_url}/api/mcp"
+    if args.print_client_config == "codex":
+        return "\n".join(
+            [
+                "[mcp_servers.ecc_cloud]",
+                f"url = {json.dumps(url, ensure_ascii=False)}",
+                f"bearer_token_env_var = {json.dumps(args.token_env, ensure_ascii=False)}",
+            ]
+        )
+    config = {
+        "type": "http",
+        "url": url,
+        "headers": {"Authorization": f"Bearer ${{{args.token_env}}}"},
+    }
+    return json.dumps({"mcpServers": {"ecc-cloud": config}}, indent=2)
 
 
 def _client_config(args: argparse.Namespace) -> str:
@@ -145,6 +166,8 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
 def run_mcp(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.transport == "http" and (args.mode != "cloud" or not args.print_client_config):
+        parser.error("--transport http requires --mode cloud and --print-client-config")
     try:
         if args.max_output_bytes < 1024:
             raise ValueError("--max-output-bytes must be at least 1024")
@@ -157,7 +180,8 @@ def run_mcp(argv: Sequence[str] | None = None) -> int:
             if not args.project.is_dir():
                 raise ValueError("--project must be an existing directory")
         if args.print_client_config:
-            print(_client_config(args))
+            formatter = _http_client_config if args.transport == "http" else _client_config
+            print(formatter(args))
             return 0
         summary, registry = _discover(args, probe=args.probe_tools)
     except (OSError, ValueError) as exc:
