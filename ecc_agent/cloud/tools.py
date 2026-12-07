@@ -1,11 +1,23 @@
 """Map the common tools to ECC Cloud HTTP endpoints."""
 
+import re
+from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from ecc_agent.mcp.registry import Arguments, ToolError
 from ecc_agent.policy import PathGuard, PolicyTier, is_candidate_record
+from ecc_agent.tools.diagnostics import log_mode, step_events
+from ecc_agent.tools.source_text import (
+    RTL_SUFFIXES,
+    patch_input,
+    patch_result,
+    patched_text,
+    source_path,
+    text_slice,
+)
 
-from .client import CloudClient
+from . import geometry, waveform
+from .client import CloudClient, CloudHTTPError
 
 
 def _pick(args: Arguments, *keys: str) -> Arguments:
@@ -102,6 +114,8 @@ class CloudTools:
 
     def read_log(self, args: Arguments) -> object:
         base = _workspace(args)
+        if mode := log_mode(args):
+            return self._log_evidence(base, mode, args)
         if "query" in args:
             return self.client.request("GET", base + "/logs/search", query={"q": args["query"]})
         if "stepId" not in args:
@@ -111,6 +125,25 @@ class CloudTools:
             base + "/steps/" + _segment(args["stepId"]) + "/log",
             query={"offset": args.get("offset", 0), "maxBytes": args.get("maxBytes", 16384)},
         )
+
+    def _log_evidence(self, base: str, mode: str, args: Arguments) -> object:
+        diagnostics = self.client.request("GET", base + "/diagnostics")
+        steps = diagnostics.get("flow", {}).get("steps", [])
+        events = step_events(steps, args)
+        if mode == "events":
+            return events
+        step = args["stepId"]
+        options = _pick(args, "offset", "maxBytes")
+        options.setdefault("maxBytes", 16384)
+        log = self.client.request("GET", base + "/steps/" + _segment(step) + "/log", query=options)
+        excerpt = (log or {}).get("content", "")
+        failures = [event for event in events if event["level"] == "error"]
+        lines = [
+            {"step": step, "level": "error", "text": line[:400]}
+            for line in excerpt.splitlines()
+            if re.search(r"\b(error|failed|failure|fatal|crash|panic)\b", line, re.IGNORECASE)
+        ]
+        return (failures + lines[-30:])[:30]
 
     def param_list(self, args: Arguments) -> object:
         return self._params(args, "params")
@@ -219,6 +252,90 @@ class CloudTools:
             if revision is not None:
                 body.setdefault("expectedRevision", revision)
         return self.client.request("PUT", path, body=body)
+
+    def file_list(self, args: Arguments) -> object:
+        base = _project(args) + "/files"
+        prefix = args.get("prefix", "")
+        limit = min(args.get("maxResults", 100), 1000)
+        if "query" in args:
+            response = self.client.request("GET", base + "/search", query={"q": args["query"]})
+            matches = [
+                _pick(row, "path", "line", "text")
+                for row in response["matches"]
+                if row["path"].startswith(prefix)
+            ]
+            return {
+                "matches": matches[:limit],
+                "truncated": response.get("truncated", False) or len(matches) > limit,
+            }
+        response = self.client.request("GET", base)
+        files = [path for path in response["files"] if path.startswith(prefix)]
+        return {"files": files[:limit], "truncated": len(files) > limit}
+
+    def file_read(self, args: Arguments) -> object:
+        path = source_path(args["path"])
+        data = self.client.request("GET", _project(args) + "/files/content", query={"path": path})
+        return text_slice(path, data["content"], args)
+
+    def file_patch(self, args: Arguments) -> object:
+        path, full = patch_input(args)
+        endpoint = _project(args) + "/files/content"
+        try:
+            current = self.client.request(
+                "GET", endpoint, query={"path": path}, require_unredacted=not full
+            )["content"]
+        except CloudHTTPError as exc:
+            if not full or exc.status != 404:
+                raise
+            current = ""
+        content, count = patched_text(args, current)
+        self.client.request("PUT", endpoint, body={"path": path, "content": content})
+        return patch_result(path, content, count)
+
+    def sim_run(self, args: Arguments) -> object:
+        base = _project(args) + "/simulations"
+        action = args.get("action", "run")
+        if action == "list":
+            return self.client.request("GET", base)
+        if action == "detail":
+            if not args.get("simId"):
+                raise ToolError("simId is required for simulation detail")
+            return self.client.request("GET", base + "/" + _segment(args["simId"]))
+        body = _pick(args, "rtlFiles", "testbench", "topModule", "timeoutSec")
+        if "rtlFiles" not in body:
+            data = self.client.request("GET", _project(args) + "/files")
+            body["rtlFiles"] = [
+                path
+                for path in data["files"]
+                if path.startswith("rtl/")
+                and PurePosixPath(path).suffix.lower() in RTL_SUFFIXES
+                and path != body.get("testbench")
+            ]
+        return self.client.request("POST", base, body=body)
+
+    def waveform_inspect(self, args: Arguments) -> object:
+        if "vcdPath" in args:
+            raise ToolError("Cloud waveform inspection uses a simulation ID")
+        base = _project(args) + "/simulations"
+        sim_id = args.get("simId")
+        if sim_id is None:
+            runs = self.client.request("GET", base)["runs"]
+            sim_id = next(
+                (row.get("id") or row["simId"] for row in runs if row.get("hasWaveform")), None
+            )
+            if sim_id is None:
+                raise ToolError("No saved simulation waveform")
+        return waveform.waveform_inspect(
+            self.client,
+            base + "/" + _segment(sim_id) + "/waveform",
+            sim_id,
+            args,
+        )
+
+    def geometry_probe(self, args: Arguments) -> object:
+        if not args.get("workspaceId"):
+            raise ToolError("workspaceId is required for cloud geometry")
+        return geometry.geometry_probe(self.client, _workspace(args) + "/layout", args)
 
 
 def _macro_placements(content: str) -> list[Arguments]:

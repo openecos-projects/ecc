@@ -83,3 +83,23 @@ def test_output_budget_counts_utf8_and_json_escaping():
     assert result["max_bytes"] == 1024
     assert result["data"].startswith('{"value":')
     assert "�" not in result["data"]
+
+
+def test_simulation_and_file_edit_policy_at_dispatch():
+    from ecc_agent.mcp.registry import Registry
+    from ecc_agent.tools.schema import CANONICAL_TOOLS
+
+    specs = {spec.name: spec for spec in CANONICAL_TOOLS}
+    bindings = [(specs[name], lambda args: args) for name in ("ecc_sim_run", "ecc_file_patch")]
+    cases = [
+        ("ecc_sim_run", {"action": "list"}, PolicyTier.READ_ONLY),
+        ("ecc_sim_run", {"action": "detail", "simId": "sim"}, PolicyTier.READ_ONLY),
+        ("ecc_sim_run", {"action": "run"}, PolicyTier.CANDIDATE),
+        ("ecc_sim_run", {}, PolicyTier.CANDIDATE),
+        ("ecc_file_patch", {"path": "rtl/a.v", "content": "test"}, PolicyTier.WORKSPACE_WRITE),
+    ]
+    for policy in PolicyTier:
+        registry = Registry(bindings, [], [], policy, OutputBudgeter())
+        assert [registry.call(name, args)["isError"] for name, args, _ in cases] == [
+            policy < minimum for _, _, minimum in cases
+        ]

@@ -151,14 +151,15 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
         def local_capabilities(_args: Arguments) -> object:
             return capabilities
 
+        local_aliases: dict[str, ToolHandler] = {
+            "capabilities": local_capabilities,
+            "job_status": reader.workspace_status,
+        }
         for spec in specs:
             name = spec.name.removeprefix("ecc_")
-            if name == "capabilities":
-                handler = local_capabilities
-            elif name == "job_status":
-                handler = reader.workspace_status
-            else:
-                handler = getattr(reader, name, None) or getattr(writer, name)
+            handler = (
+                local_aliases.get(name) or getattr(reader, name, None) or getattr(writer, name)
+            )
             bindings.append((spec, handler))
     return capabilities, Registry(bindings, resources, prompts, policy, budget)
 

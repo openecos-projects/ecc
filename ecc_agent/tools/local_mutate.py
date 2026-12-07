@@ -1,10 +1,11 @@
-"""Local candidate and workspace changes routed through the ECC CLI."""
+"""Local mutations for candidate runs, project files, and workspace configuration."""
 
 import uuid
 
 from ecc_agent.mcp.registry import Arguments, ToolError
 from ecc_agent.policy import PathGuard, PolicyTier, is_candidate_workspace, json_text, read_object
 
+from . import local_files, local_sim
 from .local_project import LocalProject
 from .local_read import LocalRead, import_macro_content
 
@@ -29,6 +30,12 @@ class LocalMutate:
         self.read = read
         self.runner = read.runner
         self.policy = policy
+
+    def file_patch(self, args: Arguments) -> object:
+        return local_files.file_patch(PathGuard(self.read.project(args).path), args)
+
+    def sim_run(self, args: Arguments) -> object:
+        return local_sim.sim_run(PathGuard(self.read.project(args).path), args)
 
     def candidate_create(self, args: Arguments) -> object:
         project = self.read.project(args)

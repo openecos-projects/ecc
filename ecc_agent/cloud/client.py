@@ -10,6 +10,12 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from ecc_agent.mcp.registry import ToolError
 
 
+class CloudHTTPError(ToolError):
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"Cloud request failed with HTTP {status}")
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Redirects can forward an Authorization header to a different host.
@@ -54,7 +60,9 @@ class CloudClient:
         *,
         query: dict[str, Any] | None = None,
         body: object = None,
+        require_unredacted: bool = False,
     ) -> Any:
+        """Send a JSON request, including PUT updates, without forwarding redirects."""
         data = None if body is None else json.dumps(body, allow_nan=False).encode("utf-8")
         headers = {"Accept": "application/json", "Authorization": f"Bearer {self._token}"}
         if data is not None:
@@ -66,9 +74,13 @@ class CloudClient:
                 raw = response.read(16 * 1024 * 1024 + 1)
                 if len(raw) > 16 * 1024 * 1024:
                     raise ToolError("Cloud response exceeds the HTTP read limit")
-                return self._redact(json.loads(raw)) if raw else None
+                value = json.loads(raw) if raw else None
+                redacted = self._redact(value)
         except HTTPError as exc:
             with exc:
-                raise ToolError(f"Cloud request failed with HTTP {exc.code}") from None
+                raise CloudHTTPError(exc.code) from None
         except (URLError, OSError, HTTPException, ValueError):
             raise ToolError("Cloud request failed or returned invalid JSON") from None
+        if require_unredacted and redacted != value:
+            raise ToolError("Cloud response contains redacted text and cannot be used for an edit")
+        return redacted

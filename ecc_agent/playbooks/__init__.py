@@ -1,4 +1,4 @@
-"""Packaged engineering playbooks exposed as resources and prompts."""
+"""Expose each packaged numbered playbook as both a resource and a prompt."""
 
 from importlib.resources import files
 
