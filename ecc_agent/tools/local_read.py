@@ -8,6 +8,8 @@ from typing import Any, BinaryIO
 from ecc_agent.mcp.registry import Arguments, ToolError
 from ecc_agent.policy import PathGuard
 
+from . import local_files, local_geometry, local_sim
+from .diagnostics import enrich_diagnosis, log_mode
 from .local_project import LocalProject
 from .mpc import validate_mpc
 from .runner import EccSubprocessRunner
@@ -56,13 +58,17 @@ class LocalRead:
         return self.runner.run("status", *self.project(args).cli_args(workspace), "--json")
 
     def diagnose(self, args: Arguments) -> object:
+        project = self.project(args)
+        workspace_id = args["workspaceId"]
+        project_args = project.cli_args(workspace_id)
         result = self.runner.run(
             "diagnose",
             "run",
-            *self.project(args).cli_args(args["workspaceId"]),
+            *project_args,
             "--json",
             accepted=(0, 6),
         )
+        enrich_diagnosis(result, self.runner, project_args, project.workspace(workspace_id))
         if args.get("includeMpc") is True:
             result["mpc"] = self.mpc_validate(args)
         for key, limit in (
@@ -88,14 +94,21 @@ class LocalRead:
 
     def read_log(self, args: Arguments) -> object:
         project = self.project(args)
-        workspace = project.workspace(args["workspaceId"])
-        guard = PathGuard(workspace)
         step = args.get("stepId")
         query = args.get("query")
-        if not step and not query:
-            raise ToolError("Provide stepId or query")
         if step is not None and re.fullmatch(r"[A-Za-z0-9_.@-]+", step) is None:
             raise ToolError("Invalid step ID")
+        if mode := log_mode(args):
+            options = [f"--{mode}", "--json", "--limit", "30"]
+            if "level" in args:
+                options.extend(("--level", args["level"]))
+            selection = ["--", step] if step is not None else []
+            return self.runner.run(
+                "log", *project.cli_args(args["workspaceId"]), *options, *selection
+            )
+        if not step and not query:
+            raise ToolError("Provide stepId or query")
+        guard = PathGuard(project.workspace(args["workspaceId"]))
         # Discover log paths with the CLI, then read just the requested byte range.
         listed = self.runner.run("log", *project.cli_args(args["workspaceId"]), "--json")
         matches = []
@@ -170,6 +183,20 @@ class LocalRead:
         assert probe is not None
         path = PathGuard(self.root).resolve(args["path"])
         return self.runner.run("--manifest", str(path), "--json", command=(probe,))
+
+    def file_list(self, args: Arguments) -> object:
+        return local_files.file_list(PathGuard(self.project(args).path), args)
+
+    def file_read(self, args: Arguments) -> object:
+        return local_files.file_read(PathGuard(self.project(args).path), args)
+
+    def waveform_inspect(self, args: Arguments) -> object:
+        return local_sim.waveform_inspect(PathGuard(self.project(args).path), args)
+
+    def geometry_probe(self, args: Arguments) -> object:
+        if probe := self.optional_tools.get("chipgeom_probe_cli"):
+            return local_geometry.geometry_probe(self.project(args), self.runner, probe, args)
+        return {"available": False, "reason": "chipgeom-probe-cli not found on PATH"}
 
 
 def _matching_lines(stream: BinaryIO, query: str, limit: int) -> str:

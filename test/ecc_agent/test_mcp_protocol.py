@@ -75,7 +75,7 @@ def test_lifecycle_and_playbook_discovery(server, framed):
     assert init["capabilities"] == {"tools": {}, "resources": {}, "prompts": {}}
     assert ping == {}
     assert [item["name"] for item in tools["tools"]] == ["ecc_macro_manage", "ecc_large"]
-    assert len(resources["resources"]) == len(prompts["prompts"]) == 8
+    assert len(resources["resources"]) == len(prompts["prompts"]) == 9
     assert json.loads(read["contents"][0]["text"])["truncated"]
     assert prompt["messages"][0]["content"]["text"].startswith("# Set up a project")
 
@@ -131,3 +131,47 @@ def test_batch_omits_notifications(server):
         server, [_request("ping", request_id=None), _request("ping", request_id="ping")]
     )
     assert response == [{"jsonrpc": "2.0", "id": "ping", "result": {}}]
+
+
+def test_canonical_tools_and_simulation_schema():
+    resources, prompts = load_playbooks()
+    registry = Registry(
+        [(spec, lambda args: args) for spec in CANONICAL_TOOLS],
+        resources,
+        prompts,
+        PolicyTier.READ_ONLY,
+        OutputBudgeter(16384),
+    )
+    server = Server(registry)
+    _, listed = _exchange(
+        server, _request("initialize", {"protocolVersion": "2024-11-05"}), _request("tools/list")
+    )
+    listed_tools = {tool["name"] for tool in listed["result"]["tools"]}
+    assert len(listed_tools) == 23
+    assert {
+        "ecc_file_list",
+        "ecc_file_read",
+        "ecc_file_patch",
+        "ecc_sim_run",
+        "ecc_waveform_inspect",
+        "ecc_geometry_probe",
+    } <= listed_tools
+    assert "ecc://playbooks/rtl_sim_and_waveform" in registry.resources
+    assert "playbook_rtl_sim_and_waveform" in registry.prompts
+    responses = _exchange(
+        server,
+        *[
+            _request("tools/call", {"name": name, "arguments": args})
+            for name, args in [
+                ("ecc_sim_run", {"action": "list"}),
+                ("ecc_sim_run", {"action": "detail", "simId": "sample"}),
+                ("ecc_sim_run", {}),
+                ("ecc_file_patch", {"path": "rtl/a.v", "content": ""}),
+                ("ecc_geometry_probe", {"point": [-1, 0.5]}),
+                ("ecc_geometry_probe", {"bbox": [0, 0, 1, True]}),
+                ("ecc_geometry_probe", {"point": [1]}),
+            ]
+        ],
+    )
+    assert [row["result"]["isError"] for row in responses[:5]] == [False, False, True, True, False]
+    assert [row["error"]["code"] for row in responses[5:]] == [-32602, -32602]

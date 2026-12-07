@@ -47,9 +47,11 @@ def _validate_value(name: str, value: Any, schema: dict[str, Any]) -> None:
     elif kind == "integer":
         valid = type(value) is int and value >= schema.get("minimum", 0)
     elif kind == "number":
-        valid = type(value) in (int, float) and math.isfinite(value)
+        valid = type(value) is int or (type(value) is float and math.isfinite(value))
     elif kind == "array":
-        valid = isinstance(value, list)
+        valid = isinstance(value, list) and (
+            schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value))
+        )
         if valid:
             for item in value:
                 _validate_value(name, item, schema["items"])

@@ -11,6 +11,7 @@ _BOOL = {"type": "boolean"}
 _COUNT = {"type": "integer", "minimum": 1}
 _OFFSET = {"type": "integer", "minimum": 0}
 _STRINGS = {"type": "array", "items": _STRING}
+_NUMBER = {"type": "number"}
 _PROJECT = {"projectId": _STRING}
 _WORKSPACE = {**_PROJECT, "workspaceId": _STRING}
 _RANGE = {"from": _STRING, "to": _STRING}
@@ -29,6 +30,8 @@ class ToolSpec:
     def policy_for(self, args: dict[str, Any]) -> PolicyTier:
         if self.name == "ecc_macro_manage" and args["action"] != "show":
             return PolicyTier.WORKSPACE_WRITE
+        if self.name == "ecc_sim_run" and args.get("action") in ("list", "detail"):
+            return PolicyTier.READ_ONLY
         return self.required_policy
 
     def describe(self) -> dict[str, Any]:
@@ -86,7 +89,16 @@ CANONICAL_TOOLS = (
     tool(
         "read_log",
         "Read a step log or search workspace logs.",
-        {**_WORKSPACE, "stepId": _STRING, "query": _STRING, "offset": _OFFSET, "maxBytes": _COUNT},
+        {
+            **_WORKSPACE,
+            "stepId": _STRING,
+            "query": _STRING,
+            "offset": _OFFSET,
+            "maxBytes": _COUNT,
+            "errorsOnly": _BOOL,
+            "events": _BOOL,
+            "level": {"enum": ["warning", "error", "info"]},
+        },
         required=("workspaceId",),
     ),
     tool(
@@ -180,6 +192,81 @@ CANONICAL_TOOLS = (
             "commitStepOutput": _BOOL,
         },
         required=("workspaceId", "action"),
+    ),
+    tool(
+        "file_list",
+        "List project source files or search their text.",
+        {**_PROJECT, "prefix": _STRING, "query": _STRING, "maxResults": _COUNT},
+    ),
+    tool(
+        "file_read",
+        "Read a bounded line range from a project source file.",
+        {**_PROJECT, "path": _STRING, "startLine": _COUNT, "maxLines": _COUNT, "maxBytes": _COUNT},
+        required=("path",),
+    ),
+    tool(
+        "file_patch",
+        "Replace a project text file or apply an exact text edit.",
+        {
+            **_PROJECT,
+            "path": _STRING,
+            "oldText": _TEXT,
+            "newText": _TEXT,
+            "replaceAll": _BOOL,
+            "content": _TEXT,
+        },
+        required=("path",),
+        policy=PolicyTier.WORKSPACE_WRITE,
+    ),
+    tool(
+        "sim_run",
+        "Run RTL simulation, list saved runs, or read run details.",
+        {
+            **_PROJECT,
+            "action": {"enum": ["run", "list", "detail"]},
+            "simId": _STRING,
+            "rtlFiles": _STRINGS,
+            "testbench": _STRING,
+            "topModule": _STRING,
+            "timeoutSec": _COUNT,
+        },
+        policy=PolicyTier.CANDIDATE,
+    ),
+    tool(
+        "waveform_inspect",
+        "Inspect VCD transitions and X/Z values in a selected time range.",
+        {
+            **_PROJECT,
+            "simId": _STRING,
+            "vcdPath": _STRING,
+            "signals": _STRINGS,
+            "startTime": _OFFSET,
+            "endTime": _OFFSET,
+            "maxSignals": _COUNT,
+            "maxTransitions": _COUNT,
+            "focusAnomalies": _BOOL,
+        },
+    ),
+    tool(
+        "geometry_probe",
+        "Inspect saved layout geometry and signoff summaries.",
+        {
+            **_WORKSPACE,
+            "manifestPath": _STRING,
+            "query": {
+                "enum": ["summary", "search", "maps", "lvs", "timing", "antenna", "point", "net"]
+            },
+            "name": _STRING,
+            "netName": _STRING,
+            "instanceName": _STRING,
+            "pinName": _STRING,
+            "layer": _OFFSET,
+            "bbox": {"type": "array", "items": _NUMBER, "minItems": 4, "maxItems": 4},
+            "point": {"type": "array", "items": _NUMBER, "minItems": 2, "maxItems": 2},
+            "radius": _OFFSET,
+            "nearest": _BOOL,
+            "mapKind": _STRING,
+        },
     ),
 )
 
