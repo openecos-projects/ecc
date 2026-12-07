@@ -21,9 +21,19 @@ class StepExecutionResult:
     resource_observation: dict | None = None
     #: What kind of failure ``error`` is; a tool error when not given.
     error_kind: FailureKind | None = None
-    substage: str | None = None
-    structured_error: dict[str, object] | None = None
-    publication_degraded: bool = False
+
+
+def get_process_rss_mb(pid: int) -> float:
+    rss_mb = 0.0
+    try:
+        with open(f"/proc/{pid}/status") as status:
+            for line in status:
+                if line.startswith("VmRSS:"):
+                    rss_mb = int(line.split()[1]) / 1024
+                    break
+    except (OSError, ValueError):
+        pass
+    return rss_mb
 
 
 def _execute_in_worker(

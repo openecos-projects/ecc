@@ -262,8 +262,6 @@ def execute_step_subprocess(
         start_time,
         peak_memory_mb - start_memory_mb,
         failure=failure,
-        response=response if cancel_error is None else None,
-        publication_degraded=not result or result.get("publication_degraded") is not False,
         resource_observation=resource_observation,
     )
 
@@ -354,8 +352,6 @@ def _result(
     return StepExecutionResult(
         publication_degraded=publication_degraded,
         error=failure.message if failure is not None else None,
-        substage=response.substage if response else None,
-        structured_error=response.structured_error if response else None,
         error_kind=failure.kind if failure is not None else None,
         elapsed_seconds=elapsed,
         peak_memory_mb=peak_memory_mb,
