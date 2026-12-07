@@ -3,6 +3,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
+
+import pytest
 
 from chipcompiler.data import LogPaths, ScriptPaths, StateEnum, StepInput, YosysData, YosysOutput
 from chipcompiler.tools.yosys import runner
@@ -40,7 +43,7 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
     monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
     workspace, step, output_file, golden_file, _ = _build_workspace_and_step(tmp_path)
-    runtime_env = {"PATH": "/opt/yosys/bin", "CUSTOM_ENV": "1"}
+    runtime_env = {"PATH": "/opt/yosys/bin", "CUSTOM_ENV": "1", "TMPDIR": "/tmp"}
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
@@ -67,7 +70,7 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
             {
                 "yosys_cmd": list(yosys_cmd),
                 "cwd": cwd_dir,
-                "env": yosys_env,
+                "env": yosys_env.copy(),
             }
         )
         return True
@@ -112,11 +115,37 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     assert len(run_calls) == 1
     assert run_calls[0]["cmd"] == ["yosys", "yosys_synthesis.tcl"]
     assert run_calls[0]["cwd"] == str(step.script.dir)
-    assert run_calls[0]["env"] == runtime_env
-    assert int(run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]) > 0
+    offset = run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]
+    assert int(offset) > 0
+    assert run_calls[0]["env"] == {**runtime_env, "ECC_REPLAY_OFFSET_NS": offset}
     assert sta_calls == [({"workspace": workspace, "step": step, "ecc_module": None}, None)]
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
+
+
+@pytest.mark.skipif(os.name != "posix", reason="short ABC scratch paths are POSIX-specific")
+def test_run_step_shortens_inherited_tmpdir_for_yosys(tmp_path, monkeypatch):
+    workspace, step, *_ = _build_workspace_and_step(tmp_path)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / ("a" * 48)))
+    monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], os.environ.copy()))
+    monkeypatch.setattr(runner, "YosysSubFlow", Mock())
+    calls = []
+
+    def fake_run(cmd, *, env, **kwargs):
+        short_dir = env["TMPDIR"]
+        assert short_dir == env["TMP"] == env["TEMP"]
+        assert short_dir.startswith("/tmp/ey-") and len(short_dir) <= 32
+        assert Path(short_dir).is_dir()
+        calls.append((cmd[-1], short_dir))
+        if cmd[-1] == "yosys_synthesis.tcl":
+            raise OSError("synthesis launch failed")
+        return SimpleNamespace(stdout=b"Yosys 0.70+16", returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner.run_step(workspace, step) is False
+    short_dir = calls[0][1]
+    assert calls == [(arg, short_dir) for arg in ("-V", "help read_slang", "yosys_synthesis.tcl")]
+    assert not Path(short_dir).exists()
 
 
 def test_run_step_keeps_synthesis_success_when_sta_report_fails(tmp_path, monkeypatch):
