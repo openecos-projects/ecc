@@ -159,6 +159,11 @@ class TestExplicitEmptyStaysExplicit:
         assert cli_main.run(["check", "--project", str(project_dir), "--plain"]) == 0
         checked = manifest_stubs.records()[0]
         assert (checked["no_clock"], checked["no_clock_source"]) == ("true", "inferred")
+        # The virtual clock budget: one period of the project's frequency.
+        assert (checked["no_clock_budget_ns"], checked["no_clock_budget_source"]) == (
+            "10.0",
+            "design.frequency_mhz",
+        )
 
         assert cli_main.run(["run", "--project", str(project_dir), "--plain"]) == 0
         created = flow_mocks.capture["create_kwargs"]

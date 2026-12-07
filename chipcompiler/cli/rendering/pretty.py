@@ -151,9 +151,22 @@ def render_check(records, file=None, *, color=True):
     target.write(f"  project: {r.get('project', '')}\n")
     target.write(f"  status: {status_style(r.get('status', ''), color=color)}\n")
     target.write(f"  config: {r.get('config', '')}\n")
+    if r.get("no_clock"):
+        budget = (
+            f", budget {r['no_clock_budget_ns']:g} ns ({r['no_clock_budget_source']})"
+            if "no_clock_budget_ns" in r
+            else ""
+        )
+        target.write(f"  no clock: {r.get('no_clock_source', '')}{budget}\n")
     _render_disclosure_fields(target, r, color, skip=("config",))
 
     for r in records[1:]:
+        if r.get("kind") == "warning":
+            message = r.get("reason") or r.get("warning") or ""
+            target.write(
+                f"  {style('warning', YELLOW if color else None, enabled=color)}: {message}\n"
+            )
+            continue
         label = r.get("check", "")
         st = r.get("status", "")
         target.write(f"  {label}: {status_style(st, color=color)}\n")

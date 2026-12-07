@@ -43,6 +43,14 @@ def netlist(tmp_path):
                 "top module 'gcd'; closest ports: clk"
             ],
         ),
+        (
+            {"primary_clocks": "create_clock -name CLK_clk -period 10 [get_ports zz]"},
+            [
+                "clock target 'zz' of the timing constraints is not a port of top module "
+                "'gcd'; for a design without a clock, set flow.no_clock = true and unset "
+                "design.sdc"
+            ],
+        ),
         # Pins are not checked: a get_pins clock, or a hierarchical legacy row.
         ({"primary_clocks": "create_clock -name CLK_q -period 10 [get_pins u_div/q_reg/Q]"}, []),
         ({"clock_list": "u_div/q_reg/Q TYP:100"}, []),

@@ -10,6 +10,7 @@ from chipcompiler.cli.rendering.pretty import (
     RESET,
     YELLOW,
     display_key,
+    render_check,
     render_header,
     status_style,
     style,
@@ -507,3 +508,41 @@ class TestSharedColorPolicy:
         assert log_view.RED is pretty.RED
         assert log_view.CYAN is pretty.CYAN
         assert log_view.RESET is pretty.RESET
+
+
+def test_check_shows_the_no_clock_budget_and_its_warnings():
+    out = StringIO()
+
+    render_check(
+        [
+            {
+                "project": "dec",
+                "status": "checked",
+                "config": "ecc.toml",
+                "no_clock": True,
+                "no_clock_source": "explicit",
+                "no_clock_budget_ns": 10.0,
+                "no_clock_budget_source": "default",
+            },
+            {"check": "rtl", "status": "pass", "path": "dec.v"},
+            {
+                "kind": "warning",
+                "warning": "config_layer_diverged",
+                "reason": "ecc.toml values override different project.json base values",
+            },
+        ],
+        out,
+        color=False,
+    )
+
+    assert out.getvalue() == (
+        "[check]\n"
+        "  project: dec\n"
+        "  status: checked\n"
+        "  config: ecc.toml\n"
+        "  no clock: explicit, budget 10 ns (default)\n"
+        "  rtl: pass\n"
+        "    path: dec.v\n"
+        "  warning: ecc.toml values override different project.json base values\n"
+        "\n"
+    )

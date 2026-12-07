@@ -1,5 +1,6 @@
 import hashlib
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -194,6 +195,87 @@ def test_import_warns_when_the_timing_input_constrains_another_port(tmp_path):
         "timing_input": SDC_INPUT_FILENAME,
         "reason": "the timing input declares the primary clock on another port "
         "than the clock of the imported design; edit its primary_clocks",
+    }
+
+
+def _template_project(root: Path, timing: str = SDC_INPUT_TEMPLATE) -> Path:
+    """A project as ``ecc init`` leaves it, before ``ecc pdk set-root``: the timing
+    template, and a project.json complete enough for ``ecc project set``."""
+    project = _project(root, _TOML + f'sdc = "{SDC_INPUT_FILENAME}"\n')
+    (project / SDC_INPUT_FILENAME).write_text(timing, encoding="utf-8")
+    manifest = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    manifest["root_path"] = str(project.resolve())
+    (project / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return project
+
+
+def test_import_sets_up_a_design_the_frontend_found_without_a_clock(tmp_path):
+    project = _template_project(tmp_path / "project")
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        design__clock_port=None,
+        design__clock_port_source="none",
+    )
+
+    (result,) = import_fe_handoff(str(project), str(manifest))
+
+    # The unedited template's `clk` goes; the frontend's frequency is the budget.
+    assert result["no_clock"] is True
+    config = tomllib.loads((project / "ecc.toml").read_text())
+    assert config["design"] == {
+        "name": "demo",
+        "top": "core",
+        "rtl": ["rtl/design.f"],
+        "frequency_mhz": 50.0,
+    }
+    assert config["flow"] == {"no_clock": True}
+
+
+def test_import_keeps_an_edited_timing_input_of_a_design_without_a_clock(tmp_path):
+    project = _template_project(
+        tmp_path / "project", SDC_INPUT_TEMPLATE.replace("-period 10", "-period 5")
+    )
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        design__clock_port=None,
+        design__clock_port_source="none",
+    )
+
+    warning, result = import_fe_handoff(str(project), str(manifest))
+
+    assert warning == {
+        "kind": "warning",
+        "warning": "fe_handoff_clockless_timing_input",
+        "timing_input": SDC_INPUT_FILENAME,
+        "constrained_port": "clk",
+        "reason": "the frontend found no clock in the design, but the timing input "
+        "declares one; to run without a clock, unset design.sdc",
+    }
+    assert "no_clock" not in result
+    assert "no_clock" not in (project / "ecc.toml").read_text()
+
+
+def test_import_warns_when_the_frontend_could_not_tell_the_clock(tmp_path):
+    project = _template_project(tmp_path / "project")
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        design__clock_port=None,
+        design__clock_port_source=None,
+    )
+
+    warning, _result = import_fe_handoff(str(project), str(manifest))
+
+    assert warning == {
+        "kind": "warning",
+        "warning": "fe_handoff_clock_unknown",
+        "constrained_port": "clk",
+        "timing_input": SDC_INPUT_FILENAME,
+        "reason": "the frontend could not tell the clock of the design; check that the "
+        "timing input's clock is a port of the top module, or, for a design "
+        "without a clock, set flow.no_clock = true and unset design.sdc",
     }
 
 

@@ -84,6 +84,13 @@ def test_degraded_steps_are_warnings(tmp_path):
     }
 
 
+def test_a_design_without_a_clock_misses_no_clock_tree(tmp_path):
+    # no_clock skips cts like the test above, but there is no clock to build a tree for.
+    cfg = _config(tmp_path, "no_clock = true\n")
+
+    assert selection_warnings(cfg, None) == []
+
+
 def test_written_selection_keeps_the_rest_of_ecc_toml(tmp_path):
     config_path = tmp_path / "ecc.toml"
     config_path.write_text(

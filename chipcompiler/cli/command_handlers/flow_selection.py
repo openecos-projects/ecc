@@ -336,7 +336,11 @@ def _selection_records(
 ) -> tuple[Record, list[Record]]:
     """What writing *plan* changes in ecc.toml [flow], and its warnings."""
     from chipcompiler.cli.project.design_inputs import validate_entry_inputs
-    from chipcompiler.cli.project.flow_selection import mismatched_workspaces
+    from chipcompiler.cli.project.flow_selection import (
+        degraded_step_warnings,
+        effective_no_clock,
+        mismatched_workspaces,
+    )
 
     order = [step.name for step in plan.steps]
     was_skipped, now_skipped = set(previous.skip_steps), set(plan.skip_steps)
@@ -353,17 +357,7 @@ def _selection_records(
         "inserted": [name for name in chosen.insert_steps if name not in was_inserted],
         "removed": [name for name in previous.insert_steps if name not in now_inserted],
     }
-    records: list[Record] = []
-    records.extend(
-        warning_record(
-            "flow_step_degraded",
-            step=violation.step,
-            missing=list(violation.missing_names),
-            fixes=list(violation.fixes),
-            reason=violation.message(),
-        )
-        for violation in plan.warnings
-    )
+    records: list[Record] = degraded_step_warnings(plan, no_clock=effective_no_clock(cfg, None))
     entry = plan.enabled_steps[0]
     records.extend(
         warning_record("flow_input_missing", step=entry, reason=reason)
