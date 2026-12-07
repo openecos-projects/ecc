@@ -15,6 +15,7 @@ from ecc_agent.tools.source_text import (
     source_path,
     text_slice,
 )
+from ecc_agent.tools.sweep import comparison_ids, sweep_targets
 
 from . import geometry, waveform
 from .client import CloudClient, CloudHTTPError
@@ -175,6 +176,22 @@ class CloudTools:
                 raise ToolError("Use a cand_ or ecc_cand_ prefix for a new candidate")
         body.setdefault("skipDisplayPlots", True)
         return self.client.request("POST", _workspace(args) + "/candidates", body=body)
+
+    def sweep_create(self, args: Arguments) -> object:
+        sweep_targets(args, self.policy)
+        body = {
+            **_pick(args, "prefix", "variants", "from", "to"),
+            "aiCandidate": True,
+            "skipDisplayPlots": args.get("skipDisplayPlots", True),
+            "runImmediately": args.get("runImmediately", False),
+        }
+        return self.client.request("POST", _workspace(args) + "/sweep", body=body)
+
+    def sweep_compare(self, args: Arguments) -> object:
+        query = {"candidates": ",".join(comparison_ids(args))}
+        if objectives := args.get("objectives"):
+            query["objectives"] = ",".join(objectives)
+        return self.client.request("GET", _workspace(args) + "/sweep-compare", query=query)
 
     def candidate_run(self, args: Arguments) -> object:
         path = _workspace(args, "candidateId")

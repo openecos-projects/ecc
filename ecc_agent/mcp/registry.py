@@ -53,10 +53,28 @@ def _validate_value(name: str, value: Any, schema: dict[str, Any]) -> None:
             schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value))
         )
         if valid:
-            for item in value:
-                _validate_value(name, item, schema["items"])
+            for index, item in enumerate(value):
+                _validate_value(f"{name}[{index}]", item, schema["items"])
+    elif kind == "object":
+        if not isinstance(value, dict):
+            raise RpcError(-32602, f"Invalid argument: {name}")
+        _validate_object(name, value, schema)
     if not valid:
         raise RpcError(-32602, f"Invalid argument: {name}")
+
+
+def _validate_object(name: str, value: Arguments, schema: dict[str, Any]) -> None:
+    properties = schema.get("properties", {})
+    missing = set(schema.get("required", ())) - value.keys()
+    unknown = value.keys() - properties.keys()
+    if missing or (schema.get("additionalProperties") is False and unknown):
+        message = (
+            f"Invalid argument: {name}" if name else "Tool arguments do not match the input schema"
+        )
+        raise RpcError(-32602, message)
+    for key, item in value.items():
+        if key in properties:
+            _validate_value(f"{name}.{key}" if name else key, item, properties[key])
 
 
 class Registry:
@@ -78,12 +96,7 @@ class Registry:
         if name not in self.tools:
             raise RpcError(-32602, "Unknown tool")
         spec, handler = self.tools[name]
-        properties = spec.input_schema["properties"]
-        missing = spec.input_schema["required"]
-        if any(key not in args for key in missing) or args.keys() - properties.keys():
-            raise RpcError(-32602, "Tool arguments do not match the input schema")
-        for key, value in args.items():
-            _validate_value(key, value, properties[key])
+        _validate_object("", args, spec.input_schema)
         try:
             required = spec.policy_for(args)
             if self.policy < required:

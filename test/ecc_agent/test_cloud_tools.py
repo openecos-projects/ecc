@@ -17,6 +17,8 @@ _PROJECT = {"projectId": "proj alpha"}
 _WS = {**_PROJECT, "workspaceId": "base"}
 _BASE = "/api/projects/proj%20alpha"
 _WORKSPACE = _BASE + "/workspaces/base"
+_VARIANTS = [{"sets": ["cts.max_fanout=12"]}, {"suffix": "low", "label": "Low", "sets": []}]
+_SWEEP = {**_WS, "prefix": "cand_sweep", "variants": _VARIANTS}
 
 
 @pytest.fixture
@@ -96,6 +98,58 @@ def test_all_canonical_tools_have_a_cloud_handler(cloud):
             },
         ),
         (
+            "sweep_create",
+            _SWEEP,
+            "POST",
+            _WORKSPACE + "/sweep",
+            {
+                "body": {
+                    "prefix": "cand_sweep",
+                    "variants": _VARIANTS,
+                    "aiCandidate": True,
+                    "skipDisplayPlots": True,
+                    "runImmediately": False,
+                }
+            },
+        ),
+        (
+            "sweep_create",
+            {
+                **_SWEEP,
+                "from": "cts",
+                "to": "sta",
+                "runImmediately": True,
+                "skipDisplayPlots": False,
+            },
+            "POST",
+            _WORKSPACE + "/sweep",
+            {
+                "body": {
+                    "prefix": "cand_sweep",
+                    "variants": _VARIANTS,
+                    "from": "cts",
+                    "to": "sta",
+                    "aiCandidate": True,
+                    "skipDisplayPlots": False,
+                    "runImmediately": True,
+                }
+            },
+        ),
+        (
+            "sweep_compare",
+            {**_WS, "candidateIds": ["cand_a", "cand_b"], "objectives": ["wns", "wirelength"]},
+            "GET",
+            _WORKSPACE + "/sweep-compare",
+            {"query": {"candidates": "cand_a,cand_b", "objectives": "wns,wirelength"}},
+        ),
+        (
+            "sweep_compare",
+            {**_WS, "candidateIds": ["cand_a"]},
+            "GET",
+            _WORKSPACE + "/sweep-compare",
+            {"query": {"candidates": "cand_a"}},
+        ),
+        (
             "candidate_adopt",
             {**_WS, "candidateId": "cand_x", "dryRun": True},
             "POST",
@@ -116,6 +170,26 @@ def test_stage_two_routes(cloud, name, args, method, path, options):
     tools, client = cloud
     getattr(tools, name)(args)
     client.request.assert_called_once_with(method, path, **options)
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "error"),
+    [
+        ("sweep_create", {**_SWEEP, "prefix": "sweep"}, "cand_"),
+        ("sweep_create", {**_SWEEP, "variants": _VARIANTS[:1]}, "two to six"),
+        (
+            "sweep_create",
+            {**_SWEEP, "variants": [{"sets": []}, {"suffix": "v1", "sets": []}]},
+            "Duplicate target",
+        ),
+        ("sweep_compare", {**_WS, "candidateIds": ["../base"]}, "Invalid workspace ID"),
+    ],
+)
+def test_cloud_sweep_validation_precedes_http(cloud, method, args, error):
+    tools, client = cloud
+    with pytest.raises(ValueError, match=error):
+        getattr(tools, method)(args)
+    client.request.assert_not_called()
 
 
 def test_cloud_candidate_policy_and_job_polling(cloud):

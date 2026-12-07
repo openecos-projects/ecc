@@ -20,6 +20,7 @@ from .tools.local_mutate import LocalMutate
 from .tools.local_read import LocalRead
 from .tools.runner import EccSubprocessRunner, discover_optional_tools, resolve_ecc_bin
 from .tools.schema import CANONICAL_TOOLS, FE_CHECK, GEOM_PROBE, ToolSpec
+from .tools.sweep import LocalSweep
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -147,6 +148,7 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
     else:
         reader = LocalRead(args.project, EccSubprocessRunner(command, Path.cwd()), optional)
         writer = LocalMutate(reader, policy)
+        sweep = LocalSweep(writer)
 
         def local_capabilities(_args: Arguments) -> object:
             return capabilities
@@ -154,6 +156,8 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
         local_aliases: dict[str, ToolHandler] = {
             "capabilities": local_capabilities,
             "job_status": reader.workspace_status,
+            "sweep_create": sweep.sweep_create,
+            "sweep_compare": sweep.sweep_compare,
         }
         for spec in specs:
             name = spec.name.removeprefix("ecc_")
