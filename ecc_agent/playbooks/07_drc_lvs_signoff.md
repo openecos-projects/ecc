@@ -5,13 +5,16 @@ Start from the workspace revision intended for export.
 ## Inspect completion and signoff
 
 1. Call `ecc_workspace_status` for the target workspace.
-2. Read the signoff report with `ecc_read_report` and `report=signoff`.
+2. Inspect readiness with `ecc_read_report` and `report="signoff"`. Batch it
+   with status using the same exact workspace ID.
 3. Identify the latest committed routing and physical verification steps.
 4. Read the DRC and LVS step reports and the relevant logs.
 5. Record the PDK, deck, top cell, and input artifact revisions.
 
 ## Triage DRC and LVS findings
 
+- Call `ecc_diagnose` with `maxDrcHotspots=5` and `maxFindings=5` for an
+  initial sample. Use the step report for total counts and the full rule breakdown.
 - Group DRC findings by rule, layer, and physical region.
 - Inspect repeatable hotspots and distinguish isolated violations.
 - Check that LVS used the intended layout, source netlist, and cell mapping.

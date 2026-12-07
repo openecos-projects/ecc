@@ -25,8 +25,8 @@ def frontend(tmp_path, monkeypatch):
     run = Mock()
     monkeypatch.setattr("ecc_agent.tools.runner.subprocess.run", run)
 
-    def registry(policy="read-only"):
-        args = _parser().parse_args(["--project", str(tmp_path), "--policy", policy])
+    def registry(policy="read-only", *options):
+        args = _parser().parse_args(["--project", str(tmp_path), "--policy", policy, *options])
         return _discover(args)[1]
 
     return registry, run
@@ -283,6 +283,7 @@ def test_clockless_budget_from_workspace_or_cli(tmp_path, source):
     ]
 
     result = LocalRead(tmp_path, runner, {}).diagnose({"workspaceId": "w"})
+    assert isinstance(result, dict)
     assert (result["noClock"], result["noClockBudgetNs"], result["noClockBudgetSource"]) == (
         True,
         4.0,
@@ -294,11 +295,21 @@ def test_canonical_capability_contract(frontend):
     registry, _ = frontend
     error, capabilities = _call(registry(), "ecc_capabilities", {})
     assert not error
-    tools = [tool for tool in capabilities["tools"] if tool["name"] != "ecc_fe_check"]
+    error, full = _call(
+        registry("read-only", "--max-output-bytes", "32768"), "ecc_capabilities", {}
+    )
+    assert not error
+    assert capabilities == {
+        **full,
+        "tools": [
+            {"name": row["name"], "description": row["description"]} for row in full["tools"]
+        ],
+    }
+    tools = [tool for tool in full["tools"] if tool["name"] != "ecc_fe_check"]
     assert len(tools) == 25
     # The published ECC/ECC Web tool descriptions form a compatibility contract.
     assert hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest() == (
-        "d9fc3f4fdb93348d4ec40b9940fe444fb092e468f6750860182243da3727295f"
+        "11d02f88d255aa7b6a53c629b3e5afafc798181b3e380ed29d97cd0b0315a17d"
     )
     assert len(capabilities["playbooks"]) == len(registry().prompts) == 9
     playbook = registry().resources["ecc://playbooks/rtl_sim_and_waveform"]

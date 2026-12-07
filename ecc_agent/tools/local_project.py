@@ -17,7 +17,10 @@ class LocalProject:
             project_id = "."
         self.path = self.guard.resolve(project_id)
         if not self.path.is_dir():
-            raise ToolError("Project directory does not exist")
+            raise ToolError(
+                "Project directory does not exist. "
+                'Omit projectId (or pass ".") for the active local project.'
+            )
         self.manifest_path = self.guard.resolve(self.path / "project.json")
         self.config_path = self.guard.resolve(self.path / "ecc.toml")
         self.manifest = read_object(self.manifest_path) if self.manifest_path.is_file() else {}

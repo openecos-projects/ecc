@@ -110,8 +110,11 @@ def local_sweep(tmp_path, monkeypatch):
         _, registry = _discover(
             _parser().parse_args(["--project", str(tmp_path), "--policy", policy])
         )
+        assert registry is not None
         result = registry.call(name, args)
-        return result["isError"], json.loads(result["content"][0]["text"])
+        content = result["content"]
+        assert isinstance(content, list)
+        return result["isError"], json.loads(content[0]["text"])
 
     return manifest, run, call
 

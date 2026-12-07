@@ -4,14 +4,14 @@ Use the read-only policy while identifying inputs and checking installed tools.
 
 ## Establish the project
 
-1. Call `ecc_capabilities` to identify the runtime and policy.
-2. Call `ecc_list_projects` and select the intended project.
-3. Call `ecc_project_info` and record its design top and workspace IDs.
-4. Inspect the declared RTL, filelist, constraints, and PDK family.
-5. Check that the project root is inside the MCP local containment root.
-
-A local project selector can be relative to `--project`. In cloud mode, use the
-project ID returned by the API.
+1. In local stdio mode, omit `projectId` (or pass `"."`) for the active project.
+   Call `ecc_project_info` with `{}`. In cloud mode, call `ecc_list_projects`
+   first, then pass the selected project ID to `ecc_project_info`.
+2. Copy the exact workspace ID from the project record. Use `baseline` only
+   when it is the declared ID. Never guess placeholder project or workspace IDs.
+3. Batch independent reads in one turn to conserve `maxTurns`. For example,
+   request `ecc_capabilities` alongside the first project lookup.
+4. Inspect the design top, RTL, filelist, constraints, and PDK family.
 
 ## Check the process kit
 

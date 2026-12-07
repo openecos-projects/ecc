@@ -1,42 +1,39 @@
 # Explore and adopt a candidate
 
-Use the candidate policy for experiments and workspace-write for adoption.
+Use candidate policy for experiments. Adoption, including a dry run, requires
+workspace-write.
 
-## Record the baseline
+## Establish the comparison
 
-1. Read `ecc_workspace_status` and `ecc_diagnose` for the source workspace.
-2. Use `ecc_param_list` to check that each proposed override is valid.
-3. Select the earliest affected step and the last step needed for comparison.
-4. Record the baseline revision and metrics that determine success.
+1. Copy the exact source `workspaceId` from `ecc_project_info` or the task.
+   Omit `projectId` locally. In cloud mode use the ID from `ecc_list_projects`.
+2. Batch independent reads in one turn to conserve `maxTurns`. Request
+   `ecc_workspace_status`, bounded `ecc_diagnose`, and `ecc_param_list`
+   together. Record the baseline revision, target metric, and valid override keys.
+3. Choose `from` at the earliest affected step and `to` at the stage whose
+   metrics will decide the comparison. Use the same range for each candidate.
 
-## Create and run the experiment
+## Create and run
 
-- Call `ecc_candidate_create` with the source workspace and proposed `sets`.
-- Supply `from` and `to` if a bounded range is sufficient.
-- By default the candidate suppresses display plots to reduce run time.
-- Call `ecc_candidate_run` on the returned candidate ID.
-- In cloud mode, poll `ecc_job_status` with the job ID and request a log tail as needed.
-- In local mode, read status using the candidate workspace ID.
+- For one candidate, call `ecc_candidate_create` with the source and `sets`.
+  For a sweep, call `ecc_sweep_create` with the source, a prefix such as
+  `cand_setup`, and two to six variants. Give each variant a `sets` array of
+  `key=value` strings. Reuse the candidate IDs in the response.
+- Pass `skipDisplayPlots=true` for faster sweeps. Set `runImmediately=true`
+  for a short sweep that should run now, or `false` to create without running.
+- For long cloud runs, submit each candidate via `ecc_candidate_run`. It
+  returns a `jobId` immediately. Poll `ecc_job_status` with that ID across
+  turns so the run can outlast the five-minute SSE deadline. Locally,
+  `ecc_job_status` takes the candidate's `workspaceId`.
 
-## Compare and adopt
+## Compare, preview, then confirm
 
-- Read the candidate's committed reports and compare workspaces.
-- Check timing, physical violations, area, and completeness of the chosen range.
-- Review the proposal with `ecc_candidate_adopt` and `dryRun=true`.
-- Select only the reviewed parameter keys and pin `expectedRevision` when available.
-- Apply the accepted patch and rerun the source workspace from its affected step.
-
-## Sweep multiple variants
-
-1. Call `ecc_sweep_create` with the baseline workspace, a `cand_` or `ecc_cand_`
-   prefix, and two to six variants with `sets` arrays. Use `runImmediately=true`
-   or run each returned candidate over the same step range.
-2. Call `ecc_sweep_compare` with the baseline and candidate IDs. Review the
-   Pareto frontier, statuses, metric deltas, and parameter differences.
-3. Select a candidate and preview its parameter patch with
-   `ecc_candidate_adopt` and `dryRun=true`. Obtain human confirmation before
-   applying the reviewed patch.
-
-Keep the candidate ID, parameter patch, and comparison evidence with the
-decision. Display-only overrides are excluded from adoption unless requested
-through `includeDisplayParams`.
+1. After runs finish, use `ecc_compare_workspaces` for a pair or
+   `ecc_sweep_compare` with the source and returned `candidateIds` for a sweep.
+   Check completion, WNS, area, and DRC at matching stages before selecting a winner.
+2. Call `ecc_candidate_adopt` with the original source as `workspaceId`, the
+   chosen `candidateId`, and `dryRun=true`. Review the exact sets and unsets.
+   Limit `keys` to intended overrides. Display-only changes are excluded by default.
+3. Present the comparison and patch for human confirmation. After approval,
+   apply the reviewed keys with the source's `expectedRevision` when available,
+   then rerun the affected baseline steps to verify the result.

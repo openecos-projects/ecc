@@ -5,7 +5,9 @@ Use the placement reports and saved geometry to locate the limiting regions.
 ## Read the baseline
 
 1. Call `ecc_workspace_status` for the baseline.
-2. Read placement, legalization, and routing reports where available.
+2. Probe saved geometry with `ecc_geometry_probe` and `query="summary"` first.
+   Use the exact workspace ID. Read placement, legalization, and routing
+   reports for the stage represented by the snapshot.
 3. Check cell density, overflow, utilization, and legality.
 4. Inspect routing layer demand and capacity around the largest hotspots.
 5. Record timing and wirelength evidence from comparable stages.
@@ -16,13 +18,14 @@ Use the placement reports and saved geometry to locate the limiting regions.
 - Review blockages and padding around high-demand regions.
 - Check that layer restrictions match the intended routing strategy.
 - Review whether density hotspots persist after legalization.
-- Use the optional geometry probe on saved layout when available.
+- Use the summary's layer IDs and a hotspot coordinate for a focused point query.
 
 ## Test a focused change
 
 - Look up supported parameter names and ranges with `ecc_param_list`.
 - Fork from the earliest affected step and set one placement or congestion knob.
-- Use `ecc_candidate_run` to execute the relevant range.
+- Set `skipDisplayPlots=true` when creating exploratory candidates or sweeps.
+  Use `ecc_candidate_run` to execute the relevant range.
 - Inspect congestion, timing, and legality in the candidate.
 - Compare equivalent stages with `ecc_compare_workspaces`.
 
