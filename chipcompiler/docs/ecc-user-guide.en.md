@@ -1026,10 +1026,19 @@ without it, the project's `design.sdc` stays as it was, and the import warns
 with `fe_handoff_sdc_not_imported`. Put its commands into the five fields of
 the project's timing input.
 
-A project whose `design.sdc` timing input declares the primary clock takes
-the clock port from there. When that port is not the clock of the imported
-design, the import warns with `clock_port_mismatch`; edit `primary_clocks`
-in the timing input.
+The import writes the clock port and the frequency of the manifest into
+`[design]`, and its record gives the frequency the project runs at
+(`frequency_mhz`). A project whose `design.sdc` timing input declares the
+primary clock takes both from there instead:
+
+- While that file is still the unedited `ecc init` template, the import
+  rewrites its `primary_clocks` for the handed-off clock: the port, and the
+  period `1000 / frequency_mhz`.
+- An edited timing input is kept. When its clock port or its frequency is not
+  the design's, the import warns with `clock_port_mismatch` or
+  `fe_handoff_frequency_mismatch`; edit `primary_clocks` in the timing input.
+- The frequency is not compared with a timing input that came with the
+  handoff.
 
 The command writes `design.rtl` in `ecc.toml` and updates
 `project.json.base_design.rtl_list` plus the origin input metadata. Verify the

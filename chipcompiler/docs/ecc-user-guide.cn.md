@@ -1082,9 +1082,16 @@ ECC 不读取完整的 SDC/Tcl 脚本，因此不会转换这类文件：设计�
 `design.sdc` 保持不变，并给出 `fe_handoff_sdc_not_imported` 警告；请把其中的
 命令填入项目时序输入的五个字段。
 
-如果项目的 `design.sdc` 时序输入声明了主时钟，时钟端口以它为准。它与导入
-设计的时钟端口不一致时，导入会给出 `clock_port_mismatch` 警告；请修改
-时序输入里的 `primary_clocks`。
+导入会把清单里的时钟端口和频率写入 `[design]`，并在结果里给出项目实际采用的
+频率（`frequency_mhz`）。如果项目的 `design.sdc` 时序输入声明了主时钟，端口和
+频率都以它为准：
+
+- 该文件仍是未改动的 `ecc init` 模板时，导入会按交接的时钟改写其中的
+  `primary_clocks`：端口，以及周期 `1000 / frequency_mhz`。
+- 改动过的时序输入会保留。它的时钟端口或频率与设计不一致时，导入给出
+  `clock_port_mismatch` 或 `fe_handoff_frequency_mismatch` 警告；请修改时序输入里
+  的 `primary_clocks`。
+- 时序输入是随交接清单一起导入的，则不比较频率。
 
 该命令会写入 `ecc.toml` 的 `design.rtl`，并更新
 `project.json.base_design.rtl_list` 及源输入元数据。创建 Workspace 前建议先
