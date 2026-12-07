@@ -71,7 +71,6 @@ build-backend.module-name = [ "agent", "chipcompiler" ]
 build-backend.module-root = ""
 build-backend.source-exclude = [
   "/scripts/**",
-  "chipcompiler/thirdparty/ecc-tools/src/third_party/BST-DME/**"
 ]
 build-backend.wheel-exclude = [
   "chipcompiler/thirdparty/**",

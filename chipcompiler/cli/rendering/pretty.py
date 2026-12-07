@@ -151,9 +151,22 @@ def render_check(records, file=None, *, color=True):
     target.write(f"  project: {r.get('project', '')}\n")
     target.write(f"  status: {status_style(r.get('status', ''), color=color)}\n")
     target.write(f"  config: {r.get('config', '')}\n")
+    if r.get("no_clock"):
+        budget = (
+            f", budget {r['no_clock_budget_ns']:g} ns ({r['no_clock_budget_source']})"
+            if "no_clock_budget_ns" in r
+            else ""
+        )
+        target.write(f"  no clock: {r.get('no_clock_source', '')}{budget}\n")
     _render_disclosure_fields(target, r, color, skip=("config",))
 
     for r in records[1:]:
+        if r.get("kind") == "warning":
+            message = r.get("reason") or r.get("warning") or ""
+            target.write(
+                f"  {style('warning', YELLOW if color else None, enabled=color)}: {message}\n"
+            )
+            continue
         label = r.get("check", "")
         st = r.get("status", "")
         target.write(f"  {label}: {status_style(st, color=color)}\n")
@@ -175,10 +188,18 @@ def render_run_summary(records, file=None, *, color=True):
     target.write(f"{render_header(tag, color=color)}\n")
     for warning in (rec for rec in records if rec.get("kind") == "warning"):
         message = warning.get("reason") or warning.get("warning") or ""
+        if warning.get("steps"):
+            message = f"{', '.join(warning['steps'])}: {message}"
+        elif warning.get("step"):
+            message = f"{warning['step']}: {message}"
         target.write(f"  {style('warning', YELLOW if color else None, enabled=color)}: {message}\n")
     target.write(f"  workspace id: {r.get('workspace_id', '')}\n")
     target.write(f"  status: {status_style(st, color=color)}\n")
     target.write(f"  workspace: {r.get('workspace', '')}\n")
+    if r.get("failed_step"):
+        kind = f" ({r['failure_kind']})" if r.get("failure_kind") else ""
+        target.write(f"  failed step: {r['failed_step']}{kind}\n")
+    _render_failure(target, r, color, indent="  ")
     _render_disclosure_fields(target, r, color)
     target.write("\n")
 
@@ -223,6 +244,10 @@ def render_status(records, file=None, *, color=True):
             if r.get("stale_from"):
                 label = style("stale from:", DIM, enabled=color) if color else "stale from:"
                 target.write(f"      {label} {', '.join(r['stale_from'])}\n")
+            _render_failure(target, r, color, indent="      ")
+            for code in r.get("notices") or []:
+                label = style("notice:", YELLOW, enabled=color) if color else "notice:"
+                target.write(f"      {label} {code}\n")
             _render_step_disclosure(target, r, color)
 
     target.write("\n")
@@ -324,6 +349,14 @@ def _render_disclosure_fields(target, record, color, *, skip=()):
             continue
         label = display_key(key)
         target.write(render_field(label, value, color=color, dim_label=True) + "\n")
+
+
+def _render_failure(target, record, color, *, indent):
+    """Why a step failed: the reason and where the step log shows it."""
+    for key, label in (("reason", "reason:"), ("reason_log", "at:"), ("hint", "hint:")):
+        if record.get(key):
+            shown = style(label, RED if key == "reason" else DIM, enabled=color) if color else label
+            target.write(f"{indent}{shown} {record[key]}\n")
 
 
 def _render_step_disclosure(target, record, color, indent="      "):

@@ -162,9 +162,10 @@ Commands:
 ecc doc config              # full configuration reference (rendered)
 ecc doc ug --lang cn        # this guide, Chinese edition
 ecc doc config --plain      # raw markdown, byte-for-byte
+ecc doc agent --plain       # the guide for coding agents that drive ecc
 ```
 
-- Topics: `config` (config reference), `ug` (user guide), `tutorial`; `--lang` selects `en` (default) or `cn`.
+- Topics: `config` (config reference), `ug` (user guide), `tutorial`, `agent` (for coding agents: output modes, what to do per failure kind, log queries, commands that discard work); `--lang` selects `en` (default) or `cn`.
 - On a terminal the rendered guide opens in a pager with highlighting (`$PAGER`, falling back to `less`/`more`; `LESS=FRX` is defaulted when unset so colors survive `less`). When piped it prints in full without colors.
 - Invalid topic/language values are rejected by argument validation (exit 2).
 - Default output keeps the rendered unicode layout even when piped; `--plain` prints the raw markdown unchanged (script-friendly).
@@ -465,6 +466,9 @@ ecc run [OPTIONS]
   --overwrite        overwrite an existing run (only deletes genuine ECC run directories, with safety checks)
   --set KEY=VALUE    parameter override, repeatable (e.g. --set placement:place.target_density=0.65), recorded in the run provenance
   --plain            key=value output for scripting
+  --json             the records as a JSON array; a failed run carries its whole failure record (§5.4)
+  -v, --verbose      terminal progress also shows each finished stage of a step and, for a failed step,
+                     the step-log lines around the error (§5.4)
 ```
 
 Automation options (used by ECOS Studio and CI drivers; optional for interactive use): `--expected-revision N` fails with `revision_conflict` (exit 21) when the workspace revision moved, `--command-id TEXT` stamps the mutation for idempotency/audit (a command repeated with the same id and the same arguments returns the first result without applying the change again; a different request under that id is `idempotency_conflict`; `--expected-revision` is part of the request only when it is given), `--no-wait` never blocks on a busy workspace (other mutation errors instead of waiting), `--run-id`/`--runtime-id` name the registered run process, and `--log-file PATH` redirects the whole run's stdout/stderr into a restricted-mode run log owned before preflight. The same revision/wait flags recur on other mutating commands (`param apply`, `macro import`, `workspace …`); `signoff export` accepts `--expected-revision` and `--no-wait`, but not `--command-id`. Runs registered this way are controlled with `ecc process` (§6.5).
@@ -664,6 +668,106 @@ $ ecc run --workspace a/b     # a relative path is invalid; use a simple name or
 | `env_not_ready` | the preflight of a fresh/`--overwrite` target finds a required tool missing | fix per the `ecc doctor` output |
 | `config_error` other than `step_input_missing` | `ecc.toml`/manifest parameter validation failed | use `ecc check` to see the offending fields |
 
+### 5.4 When a step fails, and the run event log
+
+When a step does not finish, ECC records why in the step's ledger record (`home/flow.json` and the step's `state.json`). `ecc run`, `ecc status` and `ecc diagnose run` all report it from there:
+
+| Field | Meaning |
+|---|---|
+| `failed_step` | the first step that did not finish (`ecc run` only) |
+| `failure_kind` | `tool_error`: the tool reported a failure; `tool_crash`: the tool was killed by a signal (SIGSEGV, SIGABRT, …); `outputs_missing`: the tool finished but did not write the step outputs; `cancelled`: the run was cancelled while the step ran; `interrupted`: the ECC process stopped before the step finished (recorded when the run is reaped, §6.5); `engine_error`: ECC itself could not run or record the step; `input_error`: a design input or setting is wrong; `missing_tool`: the step's tool is not installed (these two only with a recognized cause, below); `gate_blocked`: the step did not run because the checklist of a step before it is blocked (the step keeps its state) |
+| `reason` | one line saying why: the first of the errors the step log ends with, or what ECC observed. When that error may not be the reason, it follows as `Possible reason: …` |
+| `reason_log` | where `reason` is, relative to the workspace: `<step log>:<line>`, or only `<step log>` when no log line is the reason |
+| `failure_code`, `hint` | when ECC recognizes the cause: its stable code, and what to do about it (table below) |
+| `log_cmd` | the command that shows the step log |
+| `resume_cmd` | the command that runs the flow again from the failed step (`ecc run` only) |
+
+```console
+$ ecc run --plain        # design.top misspelled in ecc.toml
+workspace_id=default status=failed ... failed_step=synthesis failure_kind=tool_error reason="ERROR: Module `gcd_wrong' not found!" reason_log=01_synthesis_yosys/log/synthesis.log:78 log_cmd="ecc log synthesis --workspace default" resume_cmd="ecc run --workspace default --resume"
+```
+
+TEXT output shows the same as `failed step:`, `reason:` and `at:` lines. On a terminal, the progress also shows it right under the failed step, with the evidence lines and their line numbers:
+
+```console
+> synthesis (yosys)
+✗ synthesis (yosys) incomplete 0:00:02
+  log: 01_synthesis_yosys/log/synthesis.log
+  inspect: ecc log synthesis --workspace default
+  reason: ERROR: Module `gcd_wrong' not found! (tool_error)
+    78 ERROR ERROR: Module `gcd_wrong' not found!
+    79 ERROR ERROR: TCL interpreter returned an error: Yosys command produced an error
+```
+
+`ecc run -v` adds a `· <stage> <state> <runtime>` line for each finished stage of a step and, under a failed step, up to 50 step-log lines around the last error (`ecc log STEP` shows the whole log). `--json` (on `run` and `status`) adds `failure`, the whole record:
+
+```json
+"failure": {
+  "kind": "tool_error",
+  "summary": "ERROR: Module `gcd_wrong' not found!",
+  "message": "synthesis(yosys) worker reported failure: step synthesis reported failure",
+  "log": "01_synthesis_yosys/log/synthesis.log",
+  "evidence": [
+    {"line": 78, "level": "error", "text": "ERROR: Module `gcd_wrong' not found!"},
+    {"line": 79, "level": "error", "text": "ERROR: TCL interpreter returned an error: Yosys command produced an error"}
+  ]
+}
+```
+
+Only the errors the step log ends with explain a failure: tools also print errors they recover from, and messages repeated ten times or more are left out. `summary` is the first of these errors, and `evidence` keeps the first one and the last two distinct others (`level` `error` or `crash`). When the step was killed, did not write its outputs, or failed in ECC itself, `summary` says that first and gives the error as a possible reason. Lines of an earlier attempt are not used. For a crash it also keeps the two warnings before it that most likely explain it, such as `[WARNING STA-0366] port 'clock_x' not found.` before a Sizer SIGSEGV. A log that does not end with an error contributes its last three lines instead, after any errors the tool went on after (`level` `context`, or `warning`). Each line is at most 300 characters. Error and warning lines are recognized in the formats the integrated tools print — Yosys `ERROR:`/`Warning:`, OpenSTA-style `[ERROR XXX-nnnn]`/`[WARNING XXX-nnnn]`, the ECC-Tools `Error`/`Warn` tags, Python logging and tracebacks, `file:line: error`, crash signals — after removing terminal colors; a line that merely contains the word "error" (`"error": null`, `0 errors`) is not one. `ecc log STEP` highlights the same lines (§7).
+
+Recognized causes. For these, the record also has `code` and `hint` (`failure_code`/`hint` in the run and status records; a `hint:` line in TEXT output), and the kind of the cause replaces the kind ECC observed. A cause that is only likely keeps the kind ECC observed, and its `hint` starts with `Likely cause, not certain:`.
+
+| `code` | kind | Recognized from | Hint |
+|---|---|---|---|
+| `synthesis.top_not_found` | `input_error` | Yosys ``ERROR: Module `X' not found!`` | the closest module name of the RTL, or the modules it defines |
+| `synthesis.module_not_found` | `input_error` | Yosys ``ERROR: Module `X' referenced in module `Y' in cell `Z' is not part of the design.`` | the module that instantiates it and the cell; the closest module name of the RTL; add the file to `design.rtl` or correct the name |
+| `synthesis.rtl_error` | `input_error` | Yosys `<file>:<line>: ERROR: …` | the file and line Yosys reports (for a syntax error it can be the line after the mistake) |
+| `timing.port_not_found` | `input_error` | the synthesis check `ERROR: clock target 'X' of the timing constraints is not a port …`, or `[ERROR STA-nnnn] port 'X' not found.`; with `[WARNING STA-nnnn] …` before a crash without another error, a likely cause | check the ports the timing file (`design.sdc`) names |
+| `step.input_missing` | `input_error` | `… cannot run: missing …` | declare the input in `[design]`, or start the range at a step that produces it |
+| `tool.not_found` | `missing_tool` | `… executable not found …` | `ecc doctor` |
+| `resource.out_of_memory` | `tool_crash` | an out-of-memory message (`std::bad_alloc`, `MemoryError`, `Cannot allocate memory`, `out of memory`) | free memory, or lower `[flow] max_parallel_steps` |
+| `step.killed` | `tool_crash` | the step worker exited with SIGKILL (code -9) and no out-of-memory message says why. The code says what ECC observed: nothing tells who sent the signal | most often the system's out-of-memory killer (then free memory, or lower `[flow] max_parallel_steps`); a person or another program can also have killed it (`kill -9`, a job time limit, a container memory limit): then run the step again |
+| `checklist.prerequisite_blocked` | `gate_blocked` | the checklist gate kept the step from running | the blocked items of the earlier step; `ecc report checklist` shows why |
+
+A design input fixed in the project (`ecc project set …`, an edited RTL or timing file) does not reach an existing workspace by itself: the workspace keeps the inputs it was created with until `ecc workspace refresh NAME` rebuilds it from `ecc.toml` (§8.5); then run it again. A new workspace takes the fixed inputs directly.
+
+What to do next depends on the kind. After `cancelled` or `interrupted`, `ecc run --workspace NAME --resume` runs the step again as it was, and that is the `next_actions` of `ecc diagnose run`. After `missing_tool`, `next_actions` is `ecc doctor`. For any other kind, rerunning unchanged fails again: read the reason and hint (and `ecc log STEP`, the only `next_actions` then), fix the cause, then run the `resume_cmd` that the failed run printed (after `ecc workspace refresh` for a design input).
+
+**Settings a tool ignored.** A step can succeed while its tool overrides a setting on its own; ECC recognizes such decisions in the step log and keeps them in the step's ledger record (`notices`, each `{"code", "message", "level", "param", "values"}`). A notice is a `warning` when somebody chose the setting (in the project, the workspace or the run) and it did not take effect, and `info` when the setting was at its default, which asks for nothing. `ecc run` reports the warnings of the steps it ran as warning records, `kind=warning warning=<code> steps=<steps> reason=<message>` (TEXT: `warning: <steps>: <message>`): steps whose notices say the same share one record. `ecc status` gives each step's warning codes as `notices` (`--json` adds `notice_details`, with the `info` notices too). The one recognized so far:
+
+```console
+$ ecc run --from synthesis --to timing_optimization --set placement:place.target_density=0.3 --plain
+...
+kind=warning warning=place.target_density_ignored steps="[\"placement\"]" reason="place.target_density 0.3 is below the design utilization 0.571, so DreamPlace placed at 0.571 instead; set place.target_density to at least 0.571 to choose the density."
+```
+
+The steps after placement that place again (`diff_sizing`, `legalization`, `timing_optimization`) run at the default density, which DreamPlace replaces in the same way when the design is denser: their notices are `info`, and the run prints no warning for them. With `place.target_density` left at its default the run prints no such warning at all; the event log keeps the `step.notice` events at level `info`.
+
+**Run event log.** A run registered with a run id (every `ecc run` of a project with a `project.json`; `--run-id` names it, otherwise ECC picks one) appends its events to `log/<run_id>.events.jsonl` in the workspace as they happen, one JSON object per line. The run record names the file in `run_id` and `events`. Each event has `schema_version`, `seq`, `time`, `run_id`, `event`, `level` (`info` / `warning` / `error`) and `message` (one line to show a person), plus `step`/`tool` on step events and `data` when there is any:
+
+| `event` | `data` |
+|---|---|
+| `run.started` | `intent`, `steps`, `ecc_version`, `pid` |
+| `step.started` | `log`: the step log, relative to the workspace |
+| `stage.updated` | the stage that started or finished inside the step: `name`, `state`, `runtime`, `peak memory (mb)` |
+| `step.skipped` | `status` |
+| `step.finished` | `status`, `runtime`, `peak_memory_mb`, `checklist_status`, and `failure` (the record above) for a step that did not finish; `level` is `warning` for an advisory step that did not pass |
+| `step.progress` | every 30 seconds while a step runs: `elapsed_s`, `line` (the last line of the step log); for a DreamPlace placement also `iteration`, `hpwl`, `overflow` |
+| `step.metrics` | after a step that succeeded: `metrics`, each `{"id", "value", "unit"}` (the step's `analysis/qor_metrics.json`); the message names the metrics the step itself measured |
+| `step.parameters` | after a step that used parameters not at their defaults: `parameters`, each `{"param", "value", "default", "source"}` (from the step's `params.json`) |
+| `step.notice` | a decision the step's tool made on its own (`level` `warning`, or `info` when the setting was at its default): `code`, `param`, `values`. `place.target_density_ignored`: DreamPlace ignored a `place.target_density` below the design utilization and placed at the utilization |
+| `run.finished` | `status` (`succeeded` / `failed` / `cancelled` / `interrupted`), `executed_steps`, `failed_steps`, and `error` (the engine's own error text) when the run stopped on one; the message names the first failed step with the kind and reason of its failure record |
+
+```console
+$ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
+{"event":"step.started","level":"info","message":"synthesis (yosys) started"}
+{"event":"step.finished","level":"error","message":"synthesis (yosys) failed (input_error): ERROR: Module `gcd_wrong' not found!"}
+{"event":"run.finished","level":"error","message":"run failed at synthesis (input_error): ERROR: Module `gcd_wrong' not found!"}
+```
+
+The file can be followed while the run goes (`tail -f`). Writing it never fails a run: when it cannot be written, the run goes on and logs one warning.
+
 ## 6. status — show run and step status
 
 ```bash
@@ -673,7 +777,9 @@ ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 `status` is the lightweight progress check; for the full per-step evidence
 report use `ecc report step` (§12.4). `--workspace` is the name of an existing
 managed workspace and may be combined with `--project`. `--json` emits the
-step records as a JSON record array.
+step records as a JSON record array. A step that did not finish carries
+`failure_kind`, `reason` and `reason_log` (TEXT shows `reason:` and `at:` under
+the step); `--json` adds the whole `failure` record (§5.4).
 
 ```console
 $ ecc status
@@ -737,10 +843,31 @@ rc=22
 ## 7. log — view logs
 
 ```bash
-ecc log [STEP] [--project DIR] [--workspace NAME] [--plain]
+ecc log [STEP] [--project DIR] [--workspace NAME] [--plain|--json]
+ecc log STEP --errors [--limit N]
+ecc log [STEP] --events [--run-id ID] [--type TYPES] [--level LEVEL] [--limit N]
 ```
 
-Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights ERROR/WARNING lines). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
+Without STEP it lists all log files (the run-level flow log plus each step's log, with tail previews); with STEP it prints that step's log content (TEXT mode highlights the error and warning lines, recognized as in §5.4).
+
+`ecc log STEP --errors` keeps only the error, crash and warning lines of the step log, each with its line number, and by default the last 50 of them (`--limit N` for another number); without such lines it reports `log_status: no_errors`. For a failed step it starts with the reason ECC recorded (`failure_kind`, `reason`, `reason_log`, and `failure_code`/`hint` for a recognized cause, as in `ecc status`; TEXT: `reason:`, `at:`, `hint:`): the reason is not always a line of the log, for example when the tool raised an exception instead of printing an error. The lines are the ones recognized in §5.4, so it fits a quick look, or an agent that should not read a log of thousands of lines. `ecc log STEP` without `--errors` still shows the whole log.
+
+`ecc log --events` shows the run event log (§5.4) of the latest run of the workspace, or of `--run-id ID`. With STEP it keeps that step's events; `--type` keeps the given event types (comma-separated, e.g. `step.finished,step.notice`), `--level` the events at or above `info`, `warning` or `error`, and `--limit N` the last N. `--json` gives each event as written, `data` included; `--plain` and TEXT give its flat fields. A workspace without an event log reports `log_status: no_events`, an unknown `--run-id` the error `run_not_found`.
+
+```console
+$ ecc log synthesis --errors
+[log] step=synthesis errors and warnings
+  source: 01_synthesis_yosys/log/synthesis.log
+  78 error ERROR: Module `gdc' not found!
+  79 error ERROR: TCL interpreter returned an error: Yosys command produced an error
+  inspect: ecc log synthesis --workspace default
+
+$ ecc log --events --level warning
+[events] log/f942f8be-4226-47c0-a45d-c641affd122f.events.jsonl
+  11:18:55 warning step.notice      placement (dreamplace): place.target_density 0.4 is below the design utilization 0.511, so DreamPlace placed at 0.511 instead; ...
+```
+
+The run log (`log/<design>.<time>`) has one line per event, `<time> <LEVEL> <message>`: the workspace and its parameters when the workspace is loaded, then for each step run alone `== <tool> - begin step - <step> ==`, `[STEP] … worker started`, `[RESULT] … state=… runtime=… mem=…` and `== … end step … ==` (steps that run in parallel only have the `[STEP]`/`[RESULT]` lines), and one table of the step states when the run ends. `DEBUG` lines are notes for troubleshooting that are normal, such as a step without metrics. Warnings and errors are also written to stderr as `WARNING: <message>`. The structured record of a run is its event log (§5.4). STEP accepts a step name (`synthesis`) or an alias (`synth`); a step that has not run yet (no log file) reports `log status: missing`, and a misspelled name reports `unknown_step`.
 
 ```console
 $ ecc log

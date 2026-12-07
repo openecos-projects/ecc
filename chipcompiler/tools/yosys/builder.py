@@ -25,7 +25,7 @@ from chipcompiler.data import (
     YosysStep,
 )
 from chipcompiler.data.step import new_step_directory
-from chipcompiler.data.workspace.sdc import is_generated_sdc
+from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ, is_generated_sdc
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.rtl2gds.builder import resolve_no_clock
 from chipcompiler.utility import json_read
@@ -180,9 +180,6 @@ def _slang_extra_args(workspace: Workspace) -> list[str]:
     return extra_args
 
 
-_DEFAULT_NO_CLOCK_ABC_FREQ_MHZ = 100
-
-
 def _has_retained_clock(workspace: Workspace, params: Mapping[str, object]) -> bool:
     """Return True when the workspace or parameters retain a clock definition."""
     if (
@@ -217,7 +214,7 @@ def _resolve_clk_freq_mhz(workspace: Workspace, *, clockless: bool) -> int | flo
     freq_mhz = workspace.parameters.data.get("frequency_max")
     if freq_mhz is None:
         if clockless:
-            return _DEFAULT_NO_CLOCK_ABC_FREQ_MHZ
+            return NO_CLOCK_FREQUENCY_MHZ
         raise ValueError("CLK_FREQ_MHZ (Frequency max [MHz]) not set")
     if (
         isinstance(freq_mhz, bool)
@@ -228,7 +225,7 @@ def _resolve_clk_freq_mhz(workspace: Workspace, *, clockless: bool) -> int | flo
         raise ValueError(f"CLK_FREQ_MHZ must be positive number, got {freq_mhz}")
     if freq_mhz == 0:
         if clockless:
-            return _DEFAULT_NO_CLOCK_ABC_FREQ_MHZ
+            return NO_CLOCK_FREQUENCY_MHZ
         raise ValueError(f"CLK_FREQ_MHZ must be positive number, got {freq_mhz}")
     return int(freq_mhz) if isinstance(freq_mhz, float) and freq_mhz.is_integer() else freq_mhz
 

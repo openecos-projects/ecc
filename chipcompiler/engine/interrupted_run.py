@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from chipcompiler.data import StateEnum
+from chipcompiler.data.step.failure import FailureKind, step_failure
 from chipcompiler.utility import json_read, json_write
 
 
@@ -46,6 +47,12 @@ def recover_interrupted_run(
         if not eligible:
             continue
         step["state"] = StateEnum.Imcomplete.value
+        step["failure"] = step_failure(
+            FailureKind.INTERRUPTED,
+            "the ECC run executing this step stopped before the step finished",
+            log_file=None,
+            workspace_dir=workspace_dir,
+        )
         info.pop("execution", None)
         info.pop("runtime_operation", None)
         recovered.append(str(step.get("name", "")))

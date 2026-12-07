@@ -305,7 +305,7 @@ The file must cover every hard macro in the design — `post_floorplan` fails wi
 
 Workspace creation reads the five-field input file selected by `[design].sdc` and generates the corner constraint sets in `origin/pre_CTS/` and `origin/post_CTS/`. The default timing entry points to the pre-CTS TYP/TYPICAL Tcl. CTS and earlier steps select pre-CTS constraints; later steps select post-CTS constraints, with final STA using each configured corner. Complete SDC/Tcl files are no longer accepted: convert their design-specific constraints to the five fields below first. ECC recognizes generated corner scripts by the first-line `# ECC-generated SDC file` marker.
 
-The generated Tcl includes the input file's `primary_clocks` commands, together with the scenario's IO constraints, OCV derates, setup/hold uncertainty, transition limits, and fanout constraints. After loading the design, Python emits only the IO rules selected by the actual iDB's IO-cell presence; no companion `timing_io.tcl` or Tcl branch selects the IO mode. Initial files contain an explicit preparation error until the design is loaded; timing preparation replaces them with complete constraints before execution. For the same corner, pre-CTS and post-CTS rules are identical except that post-CTS adds `set_propagated_clock [all_clocks]`.
+The generated Tcl includes the input file's `primary_clocks` commands, together with the scenario's IO constraints, OCV derates, setup/hold uncertainty, transition limits, and fanout constraints. After loading the design, Python emits only the IO rules selected by the actual iDB's IO-cell presence; no companion `timing_io.tcl` or Tcl branch selects the IO mode. Initial files contain an explicit preparation error until the design is loaded; timing preparation replaces them with complete constraints before execution. For the same corner, pre-CTS and post-CTS rules are identical except that post-CTS adds `set_propagated_clock [all_clocks]` (not for a design without a clock, see 1.8).
 
 ### 1.7 Five user-written timing inputs
 
@@ -365,6 +365,24 @@ timing_exceptions = '''
 - Creation copies the input file unchanged into `origin/` and stores the parsed values in the workspace's `home/params.toml`. Edit the project input file and create a new workspace to use new constraints; `--resume` does not re-import them. The copied input is data, not a timing-tool entry point.
 - To migrate old `[params.sdc]` settings, convert `clock_list` rows to `create_clock` commands and rename the four remaining keys to the names above. Remove that table from `ecc.toml` and set `design.sdc` to the standalone file. `ecc param set sdc.*` is no longer an input interface. Obsolete project parameters are rejected by creation, `ecc check`, and `--resume`; this does not change the workspace's frozen timing inputs.
 - Existing workspaces created with a complete SDC/Tcl retain that frozen file. Their phase wrappers source it unchanged, then remove propagated clocks before/at CTS or enable them after CTS. This compatibility does not allow complete SDC inputs for new projects/workspaces.
+
+### 1.8 Designs without a clock (`flow.no_clock`)
+
+A combinational design has no clock port. Run it with `flow.no_clock = true`. ECC also infers no-clock when the project names no clock: no `design.sdc` and an empty `design.clock_port`. The timing template of `ecc init` declares a clock on `clk`, so a project made with it needs both:
+
+```bash
+ecc project set flow.no_clock true
+ecc project unset design.sdc
+```
+
+`ecc rtl import --from-fe` does this itself when ECC-FE reports that the design has no clock (`clock_port_source: "none"` in the handoff manifest) and `design.sdc` is still the unedited template. An edited timing input is kept, with a warning.
+
+In no-clock mode:
+
+- The flow skips `preplace`, `diff_opt`, `diff_sizing`, `cts` and `timing_optimization`. The steps after CTS run without a clock tree; that is expected and is not reported as degraded.
+- `design.frequency_mhz` is the delay budget of the design: every path from an input to an output must fit one period, so 100 MHz is 10 ns. Without it, ECC uses 100 MHz. `ecc check` reports the budget and its source (`no_clock_budget_ns`, `no_clock_budget_source`).
+- Synthesis takes its ABC delay target from that frequency.
+- The generated constraints time the design against a virtual clock: `create_clock -name VCLK -period <1000 / frequency>` without a source, with `set_input_delay 0` and `set_output_delay 0` against it on all inputs and outputs. STA reports setup and hold for the input-to-output paths, and its checklist passes or fails on them. A virtual clock has no tree, so post-CTS constraints do not propagate it.
 
 ## 2. Shared configuration: db_ecc.json
 
@@ -1032,7 +1050,7 @@ Configuration file `cts_ecc.json`. Sub-phases: load data → run cts → save da
 | `max_cap` | `"0.15"` | 0.15 | Max buffer load capacitance (pF) |
 | `max_fanout` | `"32"` | 32 `*cts.max_fanout` | Max fanout of clock buffers |
 | `routing_layer` | `[4,5]` | [4,5] | Clock routing layer range (layer indices, MET4–MET5) |
-| `buffer_type` | `[]` | PDK → `[BUFX8H7L, BUFX12H7L, BUFX16H7L, BUFX20H7L]` | Candidate clock buffer cells (increasing drive strength) |
+| `buffer_type` | `[]` | PDK → `[BUFX8_9TLVT, BUFX12_9TLVT, BUFX16_9TLVT, BUFX24_9TLVT]` | Candidate clock buffer cells (increasing drive strength) |
 
 ## 8. routing (ecc-tools)
 

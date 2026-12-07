@@ -131,6 +131,11 @@ def init_api_runtime_log(
     return resolved
 
 
+#: Each log file belongs to one workspace, so its lines need not name it.
+FILE_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+CONSOLE_FORMAT = "%(levelname)s: %(message)s"
+
+
 def _logger_key(name: str, log_dir: str | Path | None) -> str:
     if not log_dir:
         return name
@@ -147,11 +152,16 @@ class Logger:
         log_dir: str | Path | None = None,
         max_bytes: int = 10 * 1024 * 1024,  # 10MB
         backup_count: int = 5,
-        level: int = logging.INFO,
+        level: int = logging.DEBUG,
         console_level: int | None = None,
         file_level: int | None = None,
-        fmt: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        fmt: str = FILE_FORMAT,
     ):
+        """A logger writing *fmt* lines to the log file and short lines to stderr.
+
+        The file keeps every level from *level* up, debug notes included; the
+        console shows warnings and errors unless *console_level* says otherwise.
+        """
         self.logger = logging.getLogger(_logger_key(name, log_dir))
         self.logger.setLevel(level)
         self.logger.propagate = False
@@ -162,7 +172,7 @@ class Logger:
             # A command's stdout carries its records (--plain, --json), so
             # console diagnostics go to stderr.
             console_handler = logging.StreamHandler(sys.stderr)
-            console_handler.setFormatter(formatter)
+            console_handler.setFormatter(logging.Formatter(CONSOLE_FORMAT))
             console_handler.setLevel(logging.WARNING if console_level is None else console_level)
             self.logger.addHandler(console_handler)
 
@@ -200,15 +210,9 @@ class Logger:
     def log_separator(self, max_len=60):
         self.logger.info("#" * max_len)
 
-    def log_section(self, section: str, max_len=60):
-        if len(section) >= max_len:
-            section = section[:max_len]
-        self.logger.info("")
-        self.logger.info("#" * max_len)
-        padding = (max_len - len(section)) // 2
-        self.logger.info(" " * padding + section + " " * padding)
-        self.logger.info("#" * max_len)
-        self.logger.info("")
+    def log_section(self, section: str):
+        """One line that opens a part of the log."""
+        self.logger.info("== %s ==", section)
 
 
 def create_logger(
@@ -217,10 +221,10 @@ def create_logger(
     log_dir: str | Path | None = None,
     max_bytes: int = 10 * 1024 * 1024,  # 10MB
     backup_count: int = 5,
-    level: int = logging.INFO,
+    level: int = logging.DEBUG,
     console_level: int | None = None,
     file_level: int | None = None,
-    fmt: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    fmt: str = FILE_FORMAT,
 ) -> Logger:
     if log_file is not None and os.path.exists(log_file):
         return Logger(

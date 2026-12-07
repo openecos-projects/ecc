@@ -220,9 +220,8 @@ def test_wave_steps_skip_the_step_sections_and_sequential_steps_keep_them(resume
         "ecc - begin step - harden",
         "ecc - end step - harden",
     ]
-    # the flow log is refreshed after each sequential step and once per wave
-    waves = [["drc", "antenna_check", "post_route_lec", "rcx"], ["sta", "power_analysis"]]
-    assert len(resumed.flushed) == len(waves) + len(["emir", "harden"])
+    # one table of the step states closes the run in the workspace log
+    assert len(resumed.flushed) == 1
 
 
 def test_wave_steps_share_one_wave_observer(resumed):

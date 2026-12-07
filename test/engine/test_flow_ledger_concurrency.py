@@ -40,7 +40,9 @@ def _on_disk(flow: EngineFlow) -> list[dict[str, Any]]:
 
 
 def _step(name) -> Any:
-    return SimpleNamespace(name=name, tool="ecc", feature=SimpleNamespace(step=None))
+    return SimpleNamespace(
+        name=name, tool="ecc", feature=SimpleNamespace(step=None), log=SimpleNamespace(file=None)
+    )
 
 
 def _finished(*_args, **_kwargs):

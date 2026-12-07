@@ -17,6 +17,7 @@ from chipcompiler.analysis.qor.metrics_contract import index_metric_records
 from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
 from chipcompiler.rtl2gds.builder import resolve_no_clock
 from chipcompiler.tools.ecc.power_artifacts import power_step_path
 from chipcompiler.tools.ecc.sta_qor import (
@@ -410,11 +411,6 @@ def _egr_overflow_grid(placement_payload: dict | None) -> tuple[int | None, int 
     return total, overflowed, source
 
 
-# Nominal 100 MHz (10 ns) timing budget used for clockless designs when
-# frequency_max is unset or 0, matching synthesis and virtual-clock defaults.
-_DEFAULT_NO_CLOCK_FREQUENCY_MHZ = 100.0
-
-
 def _is_no_clock_parameters(parameters: dict) -> bool:
     raw_flow = parameters.get("_flow")
     flow_config = raw_flow if isinstance(raw_flow, Mapping) else None
@@ -435,11 +431,11 @@ def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
         if freq is not None and freq > 0:
             tclk_ns = 1000.0 / float(freq)
         elif no_clock_enabled and freq == 0:
-            tclk_ns = 1000.0 / _DEFAULT_NO_CLOCK_FREQUENCY_MHZ
+            tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
         elif isinstance(frequency_max, (int, float)) and not isinstance(frequency_max, bool):
             warnings.append("frequency_max must be positive; timing quality is UNKNOWN")
     elif no_clock_enabled:
-        tclk_ns = 1000.0 / _DEFAULT_NO_CLOCK_FREQUENCY_MHZ
+        tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
 
     profile = parameters.get("qor_profile")
     if profile is None or profile == "":
