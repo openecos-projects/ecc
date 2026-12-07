@@ -10,7 +10,7 @@ from dataclasses import replace
 from functools import cache
 
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.types import CommandContext
+from chipcompiler.cli.core.types import CommandContext, OutputMode
 from chipcompiler.cli.project.config import ProjectConfig
 from chipcompiler.cli.project.flow_selection import project_preset_step_names
 from chipcompiler.cli.project.params import placement_overrides, project_placement_parameters
@@ -144,6 +144,8 @@ def list_record(
         record["choices"] = ", ".join(choices)
     if s.unit is not None:
         record["unit"] = s.unit
+    if ctx.output_mode == OutputMode.JSON:
+        record.update(parameter_metadata(s, rp.value, pdk))
     return record
 
 
@@ -162,3 +164,18 @@ def config_target_str(target) -> str:
 
 def pdk_target_str(target: str) -> str:
     return f"pdk.overrides:{target}"
+
+
+def parameter_metadata(schema, value: object, pdk: str | None) -> dict[str, object]:
+    """Typed catalog metadata shared by project and workspace JSON rows."""
+    return {
+        "group": schema.group,
+        "type": schema.type,
+        "range": schema.range,
+        "choices": schema.choices_for(pdk),
+        "unit": schema.unit,
+        "applies": schema.applies,
+        "step_scoped": is_step_scoped(schema),
+        "description": schema.description,
+        "current_value": value,
+    }

@@ -6,6 +6,7 @@ from pathlib import Path
 from chipcompiler.cli.command_handlers.param_step_values import (
     config_target_str,
     maps_to_str,
+    parameter_metadata,
     pdk_target_str,
     placement_record_resolver,
     project_list_records,
@@ -85,11 +86,16 @@ def _parameter_flow_error(schema, ctx: CommandContext) -> CommandResult | None:
 def param_list(args, ctx: CommandContext) -> CommandResult:
     if (
         bool(getattr(args, "all", False))
-        and ctx.output_mode == OutputMode.PLAIN
+        and (
+            ctx.output_mode == OutputMode.PLAIN
+            or (ctx.output_mode == OutputMode.JSON and ctx.config is None)
+        )
         and getattr(args, "workspace", None) is None
         and getattr(args, "step", None) is None
     ):
-        return CommandResult.ok(_parameter_catalog_records())
+        return CommandResult.ok(
+            _parameter_catalog_records(json_output=ctx.output_mode == OutputMode.JSON)
+        )
     if getattr(args, "workspace", None) is not None:
         from chipcompiler.cli.command_handlers import workspace_params
 
@@ -137,7 +143,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     return CommandResult.ok(records)
 
 
-def _parameter_catalog_records() -> list[dict[str, object]]:
+def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
     for schema in sorted(list_schemas(), key=lambda item: item.param):
         record: dict[str, object] = {
@@ -162,6 +168,9 @@ def _parameter_catalog_records() -> list[dict[str, object]]:
             record["unit"] = schema.unit
         if schema.description:
             record["description"] = schema.description
+        if json_output:
+            record.update(parameter_metadata(schema, schema.default, None))
+            record.update(param=schema.param, default=schema.default, source="default")
         records.append(record)
     return records
 
