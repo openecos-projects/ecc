@@ -8,8 +8,8 @@ from typing import Any, BinaryIO
 from ecc_agent.mcp.registry import Arguments, ToolError
 from ecc_agent.policy import PathGuard
 
-from . import local_files, local_geometry, local_sim
-from .diagnostics import enrich_diagnosis, log_mode
+from . import local_fe, local_files, local_geometry, local_sim
+from .diagnostics import clock_settings, enrich_diagnosis, log_mode, read_clock_config
 from .local_project import LocalProject
 from .mpc import validate_mpc
 from .runner import EccSubprocessRunner
@@ -47,9 +47,13 @@ class LocalRead:
 
     def project_info(self, args: Arguments) -> object:
         project = self.project(args)
+        no_clock, _ = read_clock_config(project.config_path)
         if project.manifest:
+            if no_clock is True or clock_settings(project.manifest)[0] is True:
+                return {**project.manifest, "noClock": True}
             return project.manifest
-        return self.runner.run("config", *project.cli_args(), "--plain", plain=True)
+        config = self.runner.run("config", *project.cli_args(), "--plain", plain=True)
+        return {"config": config, "noClock": True} if no_clock is True else config
 
     def workspace_status(self, args: Arguments) -> object:
         workspace = args.get("workspaceId") or args.get("jobId")
@@ -68,7 +72,9 @@ class LocalRead:
             "--json",
             accepted=(0, 6),
         )
-        enrich_diagnosis(result, self.runner, project_args, project.workspace(workspace_id))
+        enrich_diagnosis(
+            result, self.runner, project_args, project.workspace(workspace_id), project.config_path
+        )
         if args.get("includeMpc") is True:
             result["mpc"] = self.mpc_validate(args)
         for key, limit in (
@@ -176,7 +182,7 @@ class LocalRead:
     def fe_check(self, args: Arguments) -> object:
         fe = self.optional_tools["ecc_fe"]
         assert fe is not None
-        return self.runner.run("check", *self.project(args).cli_args(), "--json", command=(fe,))
+        return local_fe.call_fe(self.project(args), self.runner, fe, args)
 
     def geom_probe(self, args: Arguments) -> object:
         probe = self.optional_tools["chipgeom_probe_cli"]

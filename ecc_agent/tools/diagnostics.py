@@ -1,5 +1,6 @@
 """Normalize structured step failure and notice evidence for MCP."""
 
+import re
 import tomllib
 from collections.abc import Iterable
 from contextlib import suppress
@@ -11,6 +12,78 @@ from ecc_agent.policy import PathGuard
 from .runner import EccSubprocessRunner
 
 _LEVEL = {"info": 0, "warning": 1, "error": 2}
+_CLOCK_FIX = re.compile(
+    r"\b(?:fix|add|define|enable|repair|rebuild)\b.*"
+    r"\b(?:missing clock|clock port|clock[-_ ]tree|cts)\b"
+    r"|\b(?:run|rerun)\s+(?:cts|clock[-_ ]tree)\b"
+    r"|\becc\s+run\b.*--(?:step|only|from|to)[= ]+(?:cts|clock[-_ ]tree)\b"
+    r"|\bmissing (?:clock[-_ ]tree|cts)\b",
+    re.IGNORECASE,
+)
+
+
+def clock_settings(data: Arguments) -> tuple[bool | None, float | None]:
+    flow, design = data.get("flow"), data.get("design")
+    no_clock = flow.get("no_clock") if isinstance(flow, dict) else None
+    if no_clock is None:
+        no_clock = data.get("no_clock", data.get("noClock"))
+    frequency = design.get("frequency_mhz") if isinstance(design, dict) else None
+    if frequency is None:
+        frequency = data.get("design.frequency_mhz", data.get("frequency_mhz"))
+    return (
+        no_clock if isinstance(no_clock, bool) else None,
+        float(frequency)
+        if isinstance(frequency, (int, float))
+        and not isinstance(frequency, bool)
+        and 1e-6 <= frequency <= 10000
+        else None,
+    )
+
+
+def read_clock_config(path: Path) -> tuple[bool | None, float | None]:
+    with suppress(OSError, ValueError), path.open("rb") as stream:
+        return clock_settings(tomllib.load(stream))
+    return None, None
+
+
+def _add_clockless_fields(
+    result: Arguments,
+    status_settings: list[tuple[bool | None, float | None]],
+    workspace: Path,
+    project_config: Path,
+) -> None:
+    settings = [clock_settings(result), *status_settings]
+    guard = PathGuard(workspace)
+    for relative in ("home/params.toml", "params.toml"):
+        with suppress(ValueError):
+            settings.append(read_clock_config(guard.resolve_unlinked(relative)))
+    settings.append(read_clock_config(project_config))
+    no_clock = next((enabled for enabled, _ in settings if enabled is not None), None)
+    if no_clock is None:
+        return
+    result.setdefault("no_clock", no_clock)
+    if not no_clock:
+        return
+
+    frequency = next((freq for _, freq in settings if freq is not None), None)
+    budget = result.get("no_clock_budget_ns")
+    if frequency is not None:
+        budget = 1000.0 / frequency
+        source = "design.frequency_mhz"
+    elif result.get("no_clock_budget_source") == "design.frequency_mhz" and (
+        isinstance(budget, (int, float)) and not isinstance(budget, bool) and 0.1 <= budget <= 1e9
+    ):
+        source = "design.frequency_mhz"
+    else:
+        budget, source = 10.0, "default_100mhz"
+    result.update(noClock=True, noClockBudgetNs=round(budget, 3), noClockBudgetSource=source)
+    for key in ("next_actions", "nextActions"):
+        if isinstance(actions := result.get(key), list):
+            result[key] = [
+                action
+                for action in actions
+                if not isinstance(action, str) or not _CLOCK_FIX.search(action)
+            ]
 
 
 def log_mode(args: Arguments) -> str | None:
@@ -55,7 +128,9 @@ def enrich_diagnosis(
     runner: EccSubprocessRunner,
     project_args: list[str],
     workspace: Path,
+    project_config: Path,
 ) -> None:
+    status_settings = []
     with suppress(OSError, ValueError):
         status = runner.run("status", *project_args, "--json")
         rows = status if isinstance(status, list) else []
@@ -66,6 +141,7 @@ def enrich_diagnosis(
         for row in rows:
             if not isinstance(row, dict):
                 continue
+            status_settings.append(clock_settings(row))
             step = row.get("step") or row.get("stepId") or row.get("name")
             if step and (failure := failure_record(row)):
                 failures.append({"step": step, **failure})
@@ -76,14 +152,7 @@ def enrich_diagnosis(
                     result.setdefault(key, value)
         result.setdefault("stepFailures", failures)
         result.setdefault("notices", notices)
-    if "no_clock" not in result:
-        # Status may omit the workspace's persisted effective flow policy.
-        with suppress(OSError, ValueError):
-            config = PathGuard(workspace).resolve_unlinked("home/params.toml")
-            with config.open("rb") as stream:
-                flow = tomllib.load(stream).get("flow")
-            if isinstance(flow, dict) and isinstance(flow.get("no_clock"), bool):
-                result["no_clock"] = flow["no_clock"]
+    _add_clockless_fields(result, status_settings, workspace, project_config)
     with suppress(OSError, ValueError):
         events = runner.run(
             "log", *project_args, "--events", "--json", "--level", "warning", "--limit", "20"
