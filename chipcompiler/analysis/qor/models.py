@@ -1,4 +1,4 @@
-"""Typed records for the ECC-QoR draft 3 analysis report.
+"""Typed records for schema-v3 ECC QoR reports.
 
 Physical design quality (``Qphys``), physical signoff feasibility, and
 measurement evidence completeness are three distinct semantic domains;
@@ -10,7 +10,8 @@ explicit ``UNKNOWN`` state, never zero.
 import dataclasses
 
 SCHEMA_VERSION = 3
-SCORING_ENGINE = "qor-v3"
+SCORING_ENGINE = "qor-v4"
+SUPPORTED_SCORING_ENGINES = ("qor-v3", "qor-v4")
 
 
 def to_dict(value):
@@ -148,7 +149,7 @@ class InflationView:
 
     ``i_route``/``i_total`` require place→route net compatibility; while
     the toolchain emits no net mapping they stay UNKNOWN and QI falls
-    back to ``i_place`` (same-netlist, EXACT) with downgraded evidence.
+    back to routed signal inflation or same-netlist placement inflation.
     """
 
     i_place: float | None
@@ -189,6 +190,9 @@ class QorAnalysis:
     config_warnings: list
     # Published-only observability features (never scored); additive to report contract.
     supplementary_features: list = dataclasses.field(default_factory=list)
+
+    calibration_preset: str = "default"
+    interim_summary: ScalarSummary | None = None
 
     def to_dict(self) -> dict:
         result = to_dict(self)

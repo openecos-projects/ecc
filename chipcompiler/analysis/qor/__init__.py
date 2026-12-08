@@ -1,4 +1,4 @@
-"""ECC-QoR draft 3 analysis engine.
+"""ECC QoR workspace analysis and reporting.
 
 Single source of truth for QoR scoring: build a workspace-level
 analysis from the per-step analysis artifacts, emit the versioned
@@ -23,7 +23,7 @@ from chipcompiler.analysis.qor.models import (
     PowerObservation,
     QorAnalysis,
 )
-from chipcompiler.analysis.qor.scoring import evaluate_scalar_summary
+from chipcompiler.analysis.qor.scoring import evaluate_interim_summary, evaluate_scalar_summary
 from chipcompiler.utility.json import json_write
 
 REPORT_FILENAME = "qor_report.json"
@@ -51,6 +51,8 @@ def build_qor_analysis(workspace) -> QorAnalysis:
         evidence=evidence,
         qor_record=dimensions,
         scalar_summary=scalar,
+        interim_summary=evaluate_interim_summary(feasibility, dimensions, inputs.profile),
+        calibration_preset=inputs.calibration_preset,
         diagnoses=diagnoses,
         inflation=InflationView(
             i_place=bundle.i_place,

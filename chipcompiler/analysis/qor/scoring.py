@@ -58,6 +58,18 @@ def evaluate_scalar_summary(feasibility, dimensions, profile: str) -> ScalarSumm
     if feasibility.status in ("NOT_VERIFIED", "UNKNOWN"):
         return ScalarSummary(score=None, status="NOT_RATED", profile=profile, weights=weights)
 
+    return _projection(dimensions, profile)
+
+
+def evaluate_interim_summary(feasibility, dimensions, profile: str) -> ScalarSummary | None:
+    if feasibility.status not in ("UNKNOWN", "NOT_VERIFIED"):
+        return None
+    summary = _projection(dimensions, profile)
+    return summary if summary.score is not None else None
+
+
+def _projection(dimensions, profile: str) -> ScalarSummary:
+    weights = PROFILES.get(profile, PROFILES[_BALANCED])
     evaluated = {
         key: dimension.value for key, dimension in dimensions.items() if dimension.value is not None
     }
@@ -72,11 +84,19 @@ def evaluate_scalar_summary(feasibility, dimensions, profile: str) -> ScalarSumm
     used_weight = sum(weights[key] for key in evaluated)
     if used_weight <= 0:
         return ScalarSummary(score=None, status="NOT_RATED", profile=profile, weights=weights)
-    score = sum(weights[key] * value for key, value in evaluated.items()) / used_weight
+    weighted_mean = sum(weights[key] * value for key, value in evaluated.items()) / used_weight
+    score = min(100.0, 0.80 * weighted_mean + 0.20 * min(evaluated.values()))
     coverage = min(used_weight / sum(weights.values()), 1.0)
+    status = _status(score)
+    if any(evaluated.get(key, 100) < 40 for key in ("timing", "interconnect")):
+        status = "RED"
+    elif min(evaluated.values()) < 60 and status in ("GREEN", "YELLOW"):
+        status = "ORANGE"
+    elif coverage < 0.70 and status == "GREEN":
+        status = "YELLOW"
     return ScalarSummary(
         score=score,
-        status=_status(score),
+        status=status,
         profile=profile,
         weights=weights,
         coverage=coverage,

@@ -14,24 +14,24 @@ def _dimensions(inputs):
 
 class TestTimingQuality:
     def test_positive_margins_differentiate(self):
-        # +50ps of a 1ns clock (5% guardband) reaches full credit.
+        # +50ps of a 1ns clock (5% guardband) receives 90 points.
         _, dims = _dimensions(
             make_inputs({"sta_setup_wns": make_metric("sta_setup_wns", 0.05)}, tclk_ns=1.0)
         )
-        assert dims["timing"].value == pytest.approx(100.0)
+        assert dims["timing"].value == pytest.approx(90.0)
 
     def test_small_positive_margin_is_partial(self):
         _, dims = _dimensions(
             make_inputs({"sta_setup_wns": make_metric("sta_setup_wns", 0.025)}, tclk_ns=1.0)
         )
-        assert dims["timing"].value == pytest.approx(75.0)
+        assert dims["timing"].value == pytest.approx(70.0)
 
     def test_zero_slack_is_fifty(self):
         _, dims = _dimensions(
             make_inputs({"sta_setup_wns": make_metric("sta_setup_wns", 0.0)}, tclk_ns=1.0)
         )
         assert dims["timing"].value == pytest.approx(50.0)
-        assert dims["timing"].state == "WATCH"
+        assert dims["timing"].state == "FAIL"
 
     def test_negative_slack_scores_below_fifty_and_fails(self):
         _, dims = _dimensions(
@@ -68,7 +68,10 @@ class TestInterconnectQuality:
     def test_congestion_multiplier_applies(self):
         metrics = gcd_metrics()
         metrics["place_rudy_utilization_max"].value = 2.0  # S_cong >= 1 -> zero credit
-        _, dims = _dimensions(make_inputs(metrics, tclk_ns=20.0))
+        metrics.pop("route_wirelength")
+        _, dims = _dimensions(
+            make_inputs(metrics, flow_states={"placement": "Success"}, tclk_ns=20.0)
+        )
         assert dims["interconnect"].value == pytest.approx(0.0)
 
 
@@ -113,7 +116,15 @@ class TestPowerQuality:
 
     def test_budget_operating_points(self):
         metrics = gcd_metrics()
-        for total, expected in ((0.0, 100.0), (500.0, 50.0), (1000.0, 0.0), (1500.0, 0.0)):
+        for total, expected in (
+            (0.0, 100.0),
+            (700.0, 100.0),
+            (850.0, 80.0),
+            (1000.0, 60.0),
+            (1150.0, 30.0),
+            (1300.0, 0.0),
+            (1500.0, 0.0),
+        ):
             inputs = make_inputs(metrics, power_budget_uw=1000.0, power_total_uw=total)
             bundle = compute_features(inputs)
             dims = evaluate_dimensions(bundle, inputs)
@@ -122,17 +133,16 @@ class TestPowerQuality:
 
 class TestRobustnessQuality:
     def test_spec_reference_value(self):
-        # QR = 100*(1 - [0.5*0 + 0.5*(2.358/20)]) = 94.105 (spec §12.1).
         _, dims = _dimensions(make_inputs(gcd_metrics(), corners=gcd_corners(), tclk_ns=20.0))
-        assert dims["robustness"].value == pytest.approx(94.105, abs=0.01)
+        assert dims["robustness"].value == pytest.approx(82.763, abs=0.01)
 
     def test_missing_pvt_renormalizes_to_cts_weight(self):
         metrics = gcd_metrics()
+        metrics.pop("rcx_worst_coupling_capacitance_ff")
         metrics["clock_path_max_buffer"].value = 5
         metrics["clock_path_min_buffer"].value = 1
         _, dims = _dimensions(make_inputs(metrics, tclk_ns=20.0))
-        # imbalance = (5-1)/5 = 0.8; the single contributor renormalizes to w=1.
-        assert dims["robustness"].value == pytest.approx(20.0)
+        assert dims["robustness"].value == pytest.approx(40.0)
 
     def test_single_corner_uses_zero_pvt_fallback(self):
         metrics = gcd_metrics()
@@ -145,12 +155,13 @@ class TestRobustnessQuality:
                 tclk_ns=20.0,
             )
         )
-        assert dims["robustness"].value == pytest.approx(60.0)
+        assert dims["robustness"].value == pytest.approx(68.4)
 
     def test_missing_both_contributors_is_unknown(self):
         metrics = gcd_metrics()
         del metrics["clock_path_max_buffer"]
         del metrics["clock_path_min_buffer"]
+        del metrics["rcx_worst_coupling_capacitance_ff"]
         _, dims = _dimensions(make_inputs(metrics))
         assert dims["robustness"].value is None
         assert dims["robustness"].state == "UNKNOWN"
@@ -172,15 +183,15 @@ class TestCalibrationContainment:
 
 
 class TestScoreBounds:
-    def test_inverted_cts_buffer_counts_are_unknown(self):
+    def test_inverted_cts_counts_preserve_independent_pvt_and_si(self):
         # Reproducer for the >100 composite: min_buffer > max_buffer used to
         # yield a negative imbalance and a robustness score above 100.
         metrics = gcd_metrics()
         metrics["clock_path_max_buffer"].value = 4
         metrics["clock_path_min_buffer"].value = 50
         _, dims = _dimensions(make_inputs(metrics, corners=gcd_corners(), tclk_ns=20.0))
-        assert dims["robustness"].value is None
-        assert dims["robustness"].state == "UNKNOWN"
+        assert dims["robustness"].value == pytest.approx(71.272, abs=0.001)
+        assert dims["robustness"].state == "WATCH"
 
     def test_every_dimension_is_clamped_to_unit_scale(self, monkeypatch):
         from chipcompiler.analysis.qor import dimensions as dims_mod
@@ -213,7 +224,7 @@ class TestScoreBounds:
 
 
 class TestPublishedOnlyFeaturesDoNotMoveScores:
-    """TNS / FEP / hold margin / EGR GCell fraction are published, never scored."""
+    """Endpoint counts and hold TNS are published without a dimension penalty."""
 
     def test_scores_and_states_ignore_published_only_inputs(self):
         base_metrics = gcd_metrics()
@@ -223,7 +234,6 @@ class TestPublishedOnlyFeaturesDoNotMoveScores:
         for metric_id, value in (
             ("sta_setup_tns", -1000.0),
             ("sta_hold_tns", -1000.0),
-            ("sta_hold_wns", -0.5),
             ("sta_setup_violation_count", 9999),
             ("sta_hold_violation_count", 9999),
         ):
@@ -233,8 +243,6 @@ class TestPublishedOnlyFeaturesDoNotMoveScores:
                 stressed,
                 tclk_ns=1.0,
                 corners=gcd_corners(),
-                egr_gcell_count=100,
-                egr_overflowed_gcell_count=100,
             )
         )
         for key, dimension in base.items():

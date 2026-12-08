@@ -1476,3 +1476,45 @@ def test_timing_optimization_hold_repair_passes_when_min_liberty_is_declared(tmp
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
 
     assert items["quality.timing_opt.hold_repair"]["state"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("voltage", "evaluated", "violations", "expected"),
+    [
+        ("0.95", 1, 0, ("pass", "pass")),
+        ("0.94", 10, 2, ("warning", "warning")),
+        (None, 0, 0, ("unavailable", "unavailable")),
+        (None, None, None, ("unavailable", "unavailable")),
+    ],
+)
+def test_emir_backfill_matches_saved_advisories(tmp_path, voltage, evaluated, violations, expected):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    workspace.flow.data = {
+        "schema_version": 3,
+        "steps": [
+            {"name": "emir", "tool": "ecc", "state": "Success", **step_fields("emir", "ecc")}
+        ],
+    }
+    step = WorkspaceStep(name="emir", directory=tmp_path / "emir_ecc")
+    report = tmp_path / "emir_ecc/report"
+    report.mkdir(parents=True)
+    if voltage is not None:
+        (report / "ir.rpt").write_text(f"{voltage} 1 VDD (0,0) M1\n")
+    if evaluated is not None:
+        (report / "em_summary.csv").write_text(
+            "violations,evaluated,applicable,coverage_percent\n"
+            + f"{violations},{evaluated},{evaluated},100\n"
+        )
+    home = rebuild_home_checklist(workspace, persist=False)
+    assert refresh_step_checklist(workspace, step)
+    for items in (home["checklist"], step.checklist.checklist):
+        by_id = {i["id"]: i for i in items}
+        for key, state in zip(("qor.emir.ir_drop", "qor.emir.em_clean"), expected, strict=True):
+            item = by_id[key]
+            assert (
+                item["state"],
+                item["owner"],
+                item["policy"],
+                item["category"],
+                item["blocked"],
+            ) == (state, "qor", "warn", "quality", False)

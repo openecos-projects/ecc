@@ -250,15 +250,15 @@ class TestBuildQorReport:
     def test_clean_workspace_rates_continuous_quality(self, tmp_path):
         # This fixture carries signoff-passing metrics only: timing is the
         # sole evaluated quality coordinate. WS=+0.05ns of a 20ns clock
-        # reaches the 1ns guardband, so QT = 52.5 and the projection is
+        # falls below the 1ns guardband, so the blended QT = 56.5 and the projection is
         # RED — honest, since no area/interconnect/robustness evidence
         # exists and weights renormalize over {timing} alone.
         report = build_qor_report(_make_workspace(tmp_path))
         assert report.feasibility.status == "PASS"
         by_key = {dim.key: dim for dim in report.dimension_scores}
-        assert by_key["timing"].value == pytest.approx(52.5)
-        assert by_key["timing"].state == "WATCH"
-        assert report.overall_score == pytest.approx(52.5)
+        assert by_key["timing"].value == pytest.approx(56.5)
+        assert by_key["timing"].state == "FAIL"
+        assert report.overall_score == pytest.approx(56.5)
         assert report.scalar_summary.status == "RED"
         # Only timing is evaluated (weight 0.30): the band is provisional.
         assert report.scalar_summary.coverage == pytest.approx(0.30)

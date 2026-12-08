@@ -4,6 +4,25 @@ Epistemic classification strings come from the spec's seven tiers; they
 are audit metadata attached to every feature record, not code structure.
 """
 
+from chipcompiler.analysis.qor.loader import QorInputs
+from chipcompiler.analysis.qor.models import FeatureRecord, SourceArtifact
+
+
+def metric_artifacts(inputs: QorInputs, metric_ids: list[str]) -> list[SourceArtifact]:
+    artifacts = []
+    for metric_id in metric_ids:
+        record = inputs.metrics.get(metric_id)
+        if record is None:
+            continue
+        artifacts.append(
+            SourceArtifact(
+                metric=metric_id,
+                path=inputs.source_path(metric_id),
+                selector=f"/metrics[id={metric_id}]/value",
+            )
+        )
+    return artifacts
+
 
 def _feature(formula, classification, semantic_class, inputs, unit="ratio"):
     return {
@@ -16,6 +35,100 @@ def _feature(formula, classification, semantic_class, inputs, unit="ratio"):
 
 
 FEATURE_REGISTRY = {
+    "F_STA_HOLD_HEADROOM": _feature(
+        "sta_hold_wns", "DERIVED_ENGINEERING_FEATURE", "hold", ["sta_hold_wns"], "ns"
+    ),
+    "F_STA_DRV_PENALTY": _feature(
+        "capped DRV penalty from violation count and net population",
+        "DERIVED_ENGINEERING_FEATURE",
+        "drv_penalty",
+        [
+            "sta_max_transition_violation_count",
+            "sta_max_capacitance_violation_count",
+            "sta_max_fanout_violation_count",
+        ],
+        "ratio",
+    ),
+    "F_PL_CORE_EGR_OVERFLOW_FRAC": _feature(
+        "overflowed GCells / sampled GCells",
+        "DERIVED_ENGINEERING_FEATURE",
+        "fraction",
+        ["place_congestion_egr_overflow_total"],
+        "ratio",
+    ),
+    "F_RT_I_SIGNAL": _feature(
+        "route_signal_wirelength / place_hpwl",
+        "DERIVED_ENGINEERING_FEATURE",
+        "i_signal",
+        ["place_hpwl"],
+        "ratio",
+    ),
+    "F_RT_VIA_PER_PIN": _feature(
+        "route_via_count / route_pin_count",
+        "DERIVED_ENGINEERING_FEATURE",
+        "via_per_pin",
+        ["route_via_count"],
+        "ratio",
+    ),
+    "F_RT_LA_OVERFLOW": _feature(
+        "route_la_total_overflow",
+        "DERIVED_ENGINEERING_FEATURE",
+        "la",
+        ["route_la_total_overflow"],
+        "count",
+    ),
+    "F_RT_DR_VIOLATIONS": _feature(
+        "route_dr_total_violation_count",
+        "DERIVED_ENGINEERING_FEATURE",
+        "dr",
+        ["route_dr_total_violation_count"],
+        "count",
+    ),
+    "F_AREA_STD_UTIL": _feature(
+        "prefiller_std_cell_area / (core_area - macro_area)",
+        "DERIVED_ENGINEERING_FEATURE",
+        "std_cell_utilization",
+        [],
+        "ratio",
+    ),
+    "F_AREA_BACKEND_GROWTH": _feature(
+        "prefiller_std_cell_area / init_std_cell_area",
+        "DERIVED_ENGINEERING_FEATURE",
+        "area_growth",
+        [],
+        "ratio",
+    ),
+    "F_CTS_SKEW_RATIO": _feature(
+        "clock_skew_ns / Tclk",
+        "DERIVED_ENGINEERING_FEATURE",
+        "clock_skew_ratio",
+        ["cts_worst_optimized_skew_ns"],
+        "ratio",
+    ),
+    "F_STA_PVT_SETUP_SPREAD": _feature(
+        "(max_setup_ws - min_setup_ws) / (Tclk - min_setup_ws)",
+        "DERIVED_ENGINEERING_FEATURE",
+        "pvt_setup_spread",
+        ["sta_setup_wns"],
+        "ratio",
+    ),
+    "F_STA_PVT_HOLD_SPREAD": _feature(
+        "max_hold_ws - min_hold_ws",
+        "DERIVED_ENGINEERING_FEATURE",
+        "pvt_hold_spread_ns",
+        ["sta_hold_wns"],
+        "ns",
+    ),
+    "F_EMIR_IR_DROP_PCT": _feature(
+        "max(VDD drop, VSS bounce) / nominal voltage",
+        "DERIVED_ENGINEERING_FEATURE",
+        "emir_ir_drop_pct",
+        [],
+        "ratio",
+    ),
+    "F_EMIR_EM_VIOLATIONS": _feature(
+        "em_summary.violations", "DERIVED_ENGINEERING_FEATURE", "emir_em_violations", [], "count"
+    ),
     "F_SYN_LEAK_FRAC": _feature(
         "synthesis_power_leakage_uw / (synthesis_power_dynamic_uw + synthesis_power_leakage_uw)",
         "EXACT_TRANSFORMATION",
@@ -107,7 +220,7 @@ FEATURE_REGISTRY = {
         ["sta_setup_wns", "sta_hold_wns"],
     ),
     "S_CONG": _feature(
-        "max(RUDYmax/tau_rudy, EGRmax/tau_egr_max, EGRtotal/tau_egr_total)",
+        "Effective congestion from normalized placement overflow, RUDY and routed overflow",
         "CALIBRATED_HEURISTIC",
         "congestion_severity_index",
         [
@@ -201,8 +314,6 @@ def make_record(
     input_metric_ids=None,
 ):
     """Build a FeatureRecord from the registry entry."""
-    from chipcompiler.analysis.qor.models import FeatureRecord
-
     entry = FEATURE_REGISTRY.get(feature_id) or SUPPLEMENTARY_FEATURE_REGISTRY[feature_id]
     return FeatureRecord(
         feature_id=feature_id,

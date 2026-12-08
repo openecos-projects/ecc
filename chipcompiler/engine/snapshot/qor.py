@@ -1,7 +1,8 @@
-"""Bounded QoR v3 facts embedded in an Engineering Snapshot."""
+"""Bounded QoR report facts embedded in an Engineering Snapshot."""
 
 from typing import Any
 
+from chipcompiler.analysis.qor.models import SCORING_ENGINE, SUPPORTED_SCORING_ENGINES
 from chipcompiler.analysis.qor.schema import (
     CONFIDENCES,
     DIMENSION_KEYS,
@@ -75,9 +76,19 @@ def build_qor_snapshot_extension(analysis: Any, artifacts: list[dict[str, Any]])
     inflation = JsonObject(report.get("inflation"))
     power = JsonObject(report.get("power"))
 
+    optional = {}
+    preset = report.get("calibration_preset")
+    if isinstance(preset, str) and preset.strip():
+        optional["calibrationPreset"] = _text(preset)
+    interim = report.get("interim_summary")
+    if isinstance(interim, dict):
+        optional["interimScore"] = finite_number(interim.get("score"))
+        optional["interimStatus"] = _text(interim.get("status"), "NOT_RATED")
+    engine = report.get("scoring_engine")
     return {
+        **optional,
         "schemaVersion": QOR_SNAPSHOT_EXTENSION_SCHEMA_VERSION,
-        "scoringEngine": "qor-v3",
+        "scoringEngine": engine if engine in SUPPORTED_SCORING_ENGINES else SCORING_ENGINE,
         "status": "available",
         "score": finite_number(summary.get("score")),
         "scalarStatus": _text(summary.get("status"), "NOT_RATED"),
@@ -116,7 +127,7 @@ def unavailable_qor_snapshot_extension(reason: str) -> dict[str, Any]:
     """Return an explicit unavailable extension without inventing QoR values."""
     return {
         "schemaVersion": QOR_SNAPSHOT_EXTENSION_SCHEMA_VERSION,
-        "scoringEngine": "qor-v3",
+        "scoringEngine": SCORING_ENGINE,
         "status": "unavailable",
         "reason": _text(reason, "QoR analysis unavailable"),
         "score": None,
@@ -148,6 +159,7 @@ def validate_qor_snapshot_extension(value: object) -> bool:
     """Validate the bounded, path-free QoR extension fail-closed."""
     if not isinstance(value, dict):
         return False
+    value = JsonObject(value)
     status = value.get("status")
     required = {
         "schemaVersion",
@@ -166,10 +178,19 @@ def validate_qor_snapshot_extension(value: object) -> bool:
     }
     if status == "unavailable":
         required.add("reason")
+    optional = (
+        {"interimScore", "interimStatus", "calibrationPreset"} if status == "available" else set()
+    )
     if (
-        set(value) != required
+        not required <= set(value) <= required | optional
+        or (
+            "interimScore" in value
+            and not _bounded_number(value["interimScore"], 0, 100, nullable=True)
+        )
+        or ("interimStatus" in value and value["interimStatus"] not in SCALAR_STATUSES)
+        or ("calibrationPreset" in value and not _bounded_text(value["calibrationPreset"]))
         or value.get("schemaVersion") != QOR_SNAPSHOT_EXTENSION_SCHEMA_VERSION
-        or value.get("scoringEngine") != "qor-v3"
+        or value.get("scoringEngine") not in SUPPORTED_SCORING_ENGINES
         or status not in {"available", "unavailable"}
         or not _bounded_text(
             value.get("profile"),
@@ -361,6 +382,7 @@ def _bounded_strings(value: object, maximum: int) -> bool:
 def _diagnosis(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {"diagnosisId": "unknown", "state": "UNKNOWN", "severity": None}
+    value = JsonObject(value)
     interventions = []
     for item in value.get("interventions", [])[:_MAX_INTERVENTIONS]:
         if not isinstance(item, dict):

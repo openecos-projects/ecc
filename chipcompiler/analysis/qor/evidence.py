@@ -111,6 +111,14 @@ def _consistency(inputs, bundle):
         if rwl is not None and hpwl is not None:
             checks.append(rwl >= hpwl)
 
+    elif bundle.i_signal is not None and inputs.layout_route is not None:
+        # Routed signal nets are a subset of routed nets even after CTS changes
+        # the placement population. Their length can be checked within one stage.
+        signal = inputs.layout_route.route_signal_wirelength
+        total = inputs.value("route_wirelength")
+        if signal is not None and total is not None:
+            checks.append(signal <= total)
+
     # C2: (WS >= 0) <=> (NVP == 0) under one scope — both metrics come
     # from the same STA payload over the same configured corners.
     ws_record = inputs.metrics.get("sta_setup_wns")

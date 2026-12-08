@@ -1,6 +1,6 @@
 # ECC QoR 参考手册（质量评分 · 可行性门禁 · 证据与诊断）
 
-本文整理 ECC 当前 QoR 方案（**ECC-QoR V3**，报告 `schema_version: 3`），面向使用 ECC CLI 与 ECOS Studio 的工程师：分数怎么算、报告怎么读、参数怎么配、诊断怎么用。全部公式、阈值与默认值均与当前实现一致。
+本文整理 ECC 当前 QoR 方案（**ECC-QoR V4**，报告 `schema_version: 3`），面向使用 ECC CLI 与 ECOS Studio 的工程师：分数怎么算、报告怎么读、参数怎么配、诊断怎么用。全部公式、阈值与默认值均与当前实现一致。
 
 - 命令用法与安装 → [ECC CLI 用户指南](ecc-user-guide.cn.md)；从零上手 → [入门教程](ecc-tutorial.cn.md)
 - 每步工具配置参数 → [ECC Flow 工具配置参考](ecc-config-ref.cn.md)
@@ -10,7 +10,7 @@
 
 ```mermaid
 graph LR
-    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V3 引擎<br/>（唯一计算方）"]
+    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V4 引擎<br/>（唯一计算方）"]
     B --> C["home/qor_report.json<br/>每步成功后自动刷新"]
     C --> D["ECOS Studio<br/>（渲染方：五维分解/门禁/诊断）"]
     B --> E["ecc report qor<br/>文本报告 → signoff/*.txt"]
@@ -18,7 +18,7 @@ graph LR
 
 三条设计原则，理解了它们就读懂了全部输出：
 
-1. **质量 ≠ 可行性 ≠ 证据**（§2）。五个质量分数再高，只要一条物理签核门禁失败，总分恒为 0；证据不全则不给分（NOT_RATED），而不是编造一个分数。
+1. **质量 ≠ 可行性 ≠ 证据**（§2）。五个质量分数再高，只要一条阻断性物理签核门禁失败，最终总分即为 0。可行性尚未验证时，最终评分为 NOT_RATED，此时可用进度分了解当前结果。
 2. **相对基准，跨设计可比**（§3）。布线质量按"相对几何下界（HPWL）的膨胀率"评分，而不是绝对线长阈值——大设计的 50000 µm 布线与小设计的 3000 µm 可以直接比较。
 3. **缺数据 = 显式 UNKNOWN**（§2.3）。"测得 0"（如 DRC 违规数为 0，是好消息）与"没测到"（步骤没跑/报告损坏，是未知）严格区分，后者绝不折算成 0 分。
 
@@ -40,37 +40,9 @@ ecc report qor -o /tmp/qor.txt        # 自定义输出路径
 
 `--plain` 摘要字段：`overall_score`（总分或 null）、`qor_status`（GREEN/YELLOW/ORANGE/RED/FAIL/NOT_RATED）、`gate_status`（可行性状态）、`dimensions[]`（各维度 score/state）。
 
-### 1.2 文本报告样例（gcd 参考数值）
+### 1.2 阅读报告
 
-```
-==============================================================================
-  ECC QoR ANALYSIS REPORT - Design: gcd
-  Workspace: ~/ecc-demo/gcd/ws_0001
-==============================================================================
-  FEASIBILITY STATUS : PASS [All 10 Physical Signoff Gates Clean]
-  EVIDENCE STATE     : HIGH [Integrity: 100.0%, Coverage: 100.0%, Consistency: 100.0%]
-  QoR COMPOSITE      : 99.0 / 100 (Status: GREEN (provisional), Profile: balanced, Coverage: 85.0%)
-------------------------------------------------------------------------------
-  [PHYSICAL QoR RECORD BREAKDOWN]
-    Timing Quality (Q_T)      : 100.0 / 100 [OPPORTUNITY] (WS: +16.622ns, WNS: 0ns)
-    Interconnect Quality (Q_I): 100.0 / 100 [PASS] (I_place: 1.213 (INCOMPATIBLE route side), S_cong: 0.00)
-    Area Efficiency (Q_A)     : 100.0 / 100 [PASS] (Core Util: 52.0%)
-    Power Quality (Q_P)       : — / 100 [UNKNOWN] (No budget declared)
-    Robustness (Q_R)          : 94.1 / 100 [PASS] (CTS Imbal: 0.0, PVT Spread: 2.36ns)
-------------------------------------------------------------------------------
-  [PRIMARY DIAGNOSES]
-    (No active feasibility blockers detected)
-
-  [WATCH & OPPORTUNITY DIAGNOSES]
-  [OPPORTUNITY] diag.timing.over_provisioned (Severity: 0.79, Confidence: HIGH)
-       Timing margin (+16.622ns) exceeds the over-provisioning threshold (4ns); the design appears over-constrained.
-------------------------------------------------------------------------------
-  [PRIORITIZED INTERVENTION HYPOTHESES]
-    1. [Tier 3 (Opportunity)] Intervention hypothesis: downsize drive strengths to recover power and area correlated with the excess margin.
-==============================================================================
-```
-
-读法：**FEASIBILITY** 是能不能造（§5）；**EVIDENCE** 是数据可不可信（§6）；**QoR COMPOSITE** 是综合分与状态色（§4）；五维 BREAKDOWN 是质量分解（§3）；DIAGNOSES 是确定性问题定位，INTERVENTIONS 是排好序的干预假设（§7）。
+先看 `feasibility.status`，确认能否给出最终分数。再查看已评估维度中的最低分及其特征来源（§3），结合诊断选择要验证的干预措施（§7）。§4.4 给出了 balanced 档案的计算示例。
 
 ## 2. 三层语义：质量、可行性、证据
 
@@ -80,26 +52,26 @@ ecc report qor -o /tmp/qor.txt        # 自定义输出路径
 Qphys = (Q_T, Q_I, Q_A, Q_P, Q_R)，每维 ∈ [0, 100] 或 null（显式 UNKNOWN）
 ```
 
-| 维度 | 名称 | 评什么 | 输入 |
-|---|---|---|---|
-| Q_T | 时序质量 | 有符号最差裕量相对 guardband 的位置 | `sta_setup_wns`（跨 corner 最小值，有符号）、`frequency_max` |
-| Q_I | 互连质量 | 布线线长相对 HPWL 几何下界的膨胀率 × 拥塞惩罚 | `place_hpwl`、`place_grwl`、`route_wirelength`、拥塞代理 |
-| Q_A | 面积质量 | 已布局 core 利用率落在目标区间的程度 | `core_utilization` |
-| Q_P | 功耗质量 | 签核总功耗相对申报预算的剩余比例 | `qor_power_budget_w`、STA 功耗 |
-| Q_P 未申报预算时恒为 null | | | |
+| 维度 | 主要依据 |
+|---|---|
+| 时序 | 有符号 setup/hold 裕量、setup TNS、电气违规数 |
+| 互连 | 线长膨胀、布局拥塞、布线溢出与违规、每引脚过孔数 |
+| 面积 | 填充前核心逻辑利用率、后端面积增长 |
+| 功耗 | 总功耗相对预算或基线的比例 |
+| 鲁棒性 | 时钟分布、跨角裕量极差、IR/EM 与耦合 |
 
-某维无法评估（步骤没跑到、数据缺失、无预算）时该维为 null 并标 `UNKNOWN`，**不折算为 0**，也不偷偷参与总分（见 §4.1 权重重归一）。
+证据不足的维度为 UNKNOWN，计算总分时略去其权重。
 
-### 2.2 物理可行性 Feasibility（七条签核门禁）
+### 2.2 物理可行性 Feasibility
 
-可行性回答"这个版图能不能签核出货"，由 7 条零容忍门禁归约（详见 §5）：
+可行性回答"这个版图能不能签核出货"，由适用的阻断门禁归约（详见 §5）：
 
 ```
-PHYSICAL_FAIL（任一门禁 failed）≻ UNKNOWN（证据损坏）≻ NOT_VERIFIED（步骤未执行）≻ PASS
+PHYSICAL_FAIL（任一阻断门禁 failed）≻ UNKNOWN（证据损坏）≻ NOT_VERIFIED（步骤未执行）≻ PASS
 ```
 
 - **PHYSICAL_FAIL ⇒ 总分恒为 0**：不可制造的设计不能靠面积/功耗高分掩盖。
-- **未验证 ≠ 失败**：某签核步骤没跑成功 → `NOT_VERIFIED`；步骤成功但证据缺失/损坏（如 hold 报告缺失——ECC 的 hold STA 输出是可选的）→ `UNKNOWN`。两者都只是不给分（NOT_RATED），都不是失败。
+- **未验证 ≠ 失败**：某签核步骤没跑成功 → `NOT_VERIFIED`；步骤成功但证据缺失/损坏（如 hold 报告缺失——ECC 的 hold STA 输出是可选的）→ `UNKNOWN`。两者均不给出最终分（NOT_RATED），都不是失败。
 
 ### 2.3 缺失数据三态
 
@@ -107,102 +79,59 @@ PHYSICAL_FAIL（任一门禁 failed）≻ UNKNOWN（证据损坏）≻ NOT_VERIF
 |---|---|---|
 | 测得 0 | 物理量被成功测量且为 0，高置信证据 | `drc_count = 0`、`egr_total = 0` |
 | UNKNOWN | 步骤执行了但报告缺失/损坏/不可解析 | qor_metrics.json 缺失 → 相关维度 null |
-| NOT_APPLICABLE | 前置步骤被有意省略或结构前提不满足 | 未申报功耗预算的 Q_P；网络群体不兼容时的跨阶段比值 |
+| NOT_APPLICABLE | 前置步骤被有意省略或结构前提不满足 | 预算和基线均缺失的 Q_P；网络群体不兼容时的跨阶段比值 |
 
 ## 3. 五维怎么算
 
-以下公式中的默认阈值都是**校准的工程经验值**（CALIBRATED_HEURISTIC / USER_PROJECT_CONSTRAINT），不是物理定律，当前未开放为用户参数。
+以下公式采用默认校准。clip(x) 把 x 限制在 [0, 1] 内。成本函数 C(x; a,b) = clip((b−x)/(b−a)) 在 x ≤ a 时为 1，到 b 时线性降至 0。
 
-### 3.1 Q_T 时序质量
+### 3.1 时序质量（Q_T）
 
-前提：理解 **WS 与 WNS 的区别**（ECC 修正了行业惯用的语义混淆）：
+取 `sta_setup_wns` 的有符号最差 setup 裕量 WS，时钟周期 T 必须为正，单位 ns。钳位后的 WNS = min(0, WS)。WS ≥ 0 时按 (WS/T, 分数) 三点 (0, 50)、(0.05, 90)、(0.10, 100) 分段线性插值，之后保持 100。WS < 0 时令 w = max(0, 1 − |WS|/(0.20T))。有 setup TNS 时 setup 分为 50·(0.7w + 0.3/(1 + ln(1 + |TNS|/T)))，缺失 TNS 时为 50w。
 
-- **WS（Signed Worst Slack，有符号最差裕量）**：关键路径的代数裕量，可正可负（如 +16.622 ns 或 −0.25 ns）。ECC 的 `sta_setup_wns` 指标虽然名字带 "wns"，携带的实际是**有符号 WS**（跨 corner 取最小值，不钳位）。
-- **WNS = min(0, WS)**：仅用于门禁与违规诊断，**绝不作为连续质量输入**——钳位后 +5 ps 与 +2 ns 无法区分。
+hold 直接使用物理时间，与 T 无关。按 (−0.20 ns, 0)、(0 ns, 50)、(+0.05 ns, 100) 插值，两端截断。缺少 hold 时仅用 setup 分。两种裕量均非负时按 setup 75%、hold 25% 加权，只要一方为负就取较低分。最后乘以 1 − P_drv。令 D 为转换时间、电容、扇出违规数之和，P_drv = min(0.30, 0.04·ln(1+D) + 0.5D/max(100, 网络数))，缺少网络数时分母取 100。没有正违规数时惩罚为零。负裕量或维度分低于 60 为 FAIL。setup 或 hold 余量偏小或维度分低于 80 为 WATCH。通过这些检查后，setup WS 超过 0.20T 为 OPPORTUNITY。
 
-$$
-Q_T=\begin{cases}50\cdot\max\!\big(0,\;1-|WS|/\tau_{fail}\big) & WS<0\\[4pt]50+50\cdot\min\!\big(WS/\tau_{gb},\;1\big) & WS\ge 0\end{cases}
-$$
+### 3.2 互连质量（Q_I）
 
-- 参数：τ_gb = 0.05·T_clk（guardband）、τ_fail = 0.20·T_clk；T_clk = 1000 / `frequency_max`（MHz→ns）。`frequency_max` 缺失或非法 → Q_T = null。
-- 性质：WS = 0 处连续（两侧极限都是 50）；正裕量连续分化（+5 ps≈55 分，guardband 满分 100）；负裕量线性降到 0。
-- 维度状态（TimingState）：`WS<0 → FAIL`；`0≤WS<τ_gb → WATCH`；`τ_gb≤WS≤τ_over → PASS`；`WS>τ_over → OPPORTUNITY`（过约束，τ_over = 0.20·T_clk，提示可以缩驱动换面积/功耗）。
-- 频率指标 `sta_frequency_mhz` 与 Q_T 解耦，仅作诊断特征展示。
+布局阶段使用 GRWL/HPWL。网络集合兼容时，RWL/HPWL = (GRWL/HPWL)·(RWL/GRWL)。分母缺失或非正时该比值未知。CTS 会改变网络总数；`F_RT_I_SIGNAL` 仅比较信号线长膨胀，可排除时钟树新增网络的影响。
 
-### 3.2 Q_I 互连质量
+EGR 优先使用仅覆盖核心区的测量；缺少核心区数据时使用布局阶段的整体统计。设 N 为核心区 GCell 数，严重度 S 取下列可用项的最大值，全部缺失时取 0。
 
-**膨胀率分解**（相对 HPWL 几何下界；HPWL ≤ RSMT 是可证明的下界）：
-
-$$
-I_{total}=\frac{RWL}{HPWL}=\underbrace{\frac{GRWL}{HPWL}}_{I_{place}}\times\underbrace{\frac{RWL}{GRWL}}_{I_{route}}
-$$
-
-- `I_place`（全局布线实现开销）：网格离散化、层约束、绕行；
-- `I_route`（详细布线膨胀）：引脚接入、换层过孔、DRC 避让；
-- 分母为 0/缺失时比值严格为 UNKNOWN，**禁止 ε 填充**（会破坏恒等式）。
-
-**跨阶段兼容性（当前实现的降级路径）**：`I_route`/`I_total` 的分子分母来自不同阶段（placement → routing），CTS 会在两阶段之间插入时钟树网络。当前工具链没有输出网络级映射，因此：
-
-- CTS 插入了缓冲（或计数未知）→ placement→routing 判 `INCOMPATIBLE`，`I_route`/`I_total` 严格 UNKNOWN；
-- Q_I 退化为按 `I_place`（place 阶段内部，同一网表，`EXACT_COMPATIBLE`）评分，报告中如实标注 `INCOMPATIBLE route side`；
-- 待工具链输出网络映射后启用完整 `I_total` 路径（届时同一设计 Q_I 会变化，见 §4.4 示例）。
-
-**评分**（单边单调成本校准 ψ_cost，越接近下界越好、不惩罚接近下界的设计）：
-
-$$
-Q_I=100\cdot\psi_{cost}(I;\;\tau_{pref}{=}1.25,\;\tau_{fail}{=}1.75)\cdot\big(1-\min(1,S_{cong})\big)
-$$
-
-- I ≤ 1.25 满分；1.25–1.75 线性降到 0；≥ 1.75 为 0（无拥塞时）。
-- 拥塞严重度（取最大项归一）：
-
-$$
-S_{cong}=\max\Big(\frac{RUDY_{max}}{1.0},\;\frac{EGR_{max}}{20},\;\frac{EGR_{total}}{100}\Big)
-$$
-
-- 拥塞项是策略性惩罚：S_cong ≥ 1 时 Q_I 直接归 0。拥塞详情同时在诊断里独立呈现（`diag.place.congestion`，§7）。
-
-### 3.3 Q_A 面积质量
-
-已布局 core 利用率 `core_utilization` 的双侧目标区间校准（欠利用=浪费硅面积，过利用=布通风险）：
-
-$$
-Q_A=100\cdot\psi_{target}(U_{core};\;0.45,\;0.70,\;1.00)
-$$
-
-- U ∈ [0.45, 0.70] 满分；U < 0.45 按 U/0.45 线性降分；U ∈ (0.70, 1.00] 按 (1.00−U)/0.30 线性降到 0。例如 U=0.85 得 50 分，U=0.925 得 25 分。
-- 连续面积评分与签核门禁相互独立。Q_A 较低或为 0 本身不会使 `feasibility.status` 变为 `PHYSICAL_FAIL`；如果配置了 MPC 最小/最大面积 checklist 门禁，面积超限仍然可以阻止签核包导出。
-- 注意用的是**已布局 core 利用率**，不是布图规划密度（synthesis 面积 / core 面积，后者只是早期可行性指标 `F_PLAN_DENSITY`，不参与评分）。
-
-### 3.4 Q_P 功耗质量
-
-只在显式申报功耗预算时计分（策略性预算消耗评估）：
-
-$$
-Q_P=100\cdot\mathrm{clamp}\Big(\frac{P_{budget}-P_{total}}{P_{budget}},\;0,\;1\Big)
-$$
-
-| 工作点 | Q_P |
+| 项目 | 对 S 的贡献 |
 |---|---|
-| P_total = 0 | 100.0 |
-| P_total = 0.5·P_budget | 50.0 |
-| P_total ≥ P_budget | 0.0（钳位） |
-| 未申报预算 | null（UNKNOWN，排除出总分） |
+| S_rudy | clip(RUDY_max) |
+| S_frac（溢出范围） | clip(发生溢出的核心区 GCell 比例 / 0.02) |
+| S_vol（溢出总量） | clip(EGR_total / max(50, 0.03N))，缺少 N 时为 clip(EGR_total/100) |
+| 0.6·S_peak（加权峰值） | 0.6·clip((EGR_max − 2)/20) |
 
-- P_total 取独立 `power_analysis` 步骤中 iPW 的总签核功耗（dynamic + leakage，单位 µW）；该结果不可得时回退综合后 post-synthesis STA 功耗估计（报告 `power.source_kind` 标明 `signoff` / `synthesis`）。
-- 预算单位是**瓦**：`qor_power_budget_w = 0.5` 即 0.5 W（§8）。
+布线前 Q_I = 100·C(膨胀率; 1.25, 1.75)·(1−S)。布线后优先使用兼容的总膨胀率，其次用信号布线长度 / 布局 HPWL，再其次用布局膨胀率及布局校准区间。对 Q_wl、Q_cong 和 Q_via 按下表求加权平均，分母取可用项的权重之和。
 
-### 3.5 Q_R 鲁棒性质量
+| 分项 | 权重 | 分数 |
+|---|---:|---|
+| 线长 | 0.55 | 100·C(膨胀率; 1.25, 1.85) |
+| 拥塞 | 0.30 | 100·(1−有效严重度) |
+| 过孔负担 | 0.15 | 100·C(`F_RT_VIA_PER_PIN`; 2.5, 5.0)，即过孔数除以正的引脚数，为无量纲比值 |
 
-结构时钟树不平衡 + 多 corner PVT 离散度，等权聚合：
+有层分配溢出量 LA 时，有效严重度取 clip(LA/max(50, 0.02N)) 与历史严重度的较大值，缺 N 时分母取 100。若 LA = 0 且详细布线违规数 DR 为 0 或缺失，历史严重度为 min(0.15, 0.35S)，其余情况为 0.5S。缺少 LA 时，DR = 0 则用 min(0.25, 0.5S)，否则用 S。加权分再乘以 1 − P_dr，DR 为正时 P_dr = min(0.80, 0.20 + 0.15·ln(1+DR))，其余情况惩罚为零。
 
-$$
-Q_R=100\cdot\Big(1-\big[0.5\cdot F_{CTS\_IMBAL}+0.5\cdot\min(1,\Delta_{PVT})\big]\Big)
-$$
+### 3.3 面积质量（Q_A）
 
-- `F_CTS_BUF_IMBAL = (B_max − B_min) / B_max`（时钟沉端路径缓冲深度不对称，hold 风险代理）；
-- Δ_PVT = max(Δ_setup, Δ_hold) / T_clk，其中 Δ 为各 corner WS 的极差（现场从逐 corner `qor_summary.json` 归约）；
-- 某贡献量缺失时**权重在可用项中重归一**（只有 PVT 数据 → w_PVT=1.0；两者皆缺 → Q_R = null）。
+利用率取填充前标准单元逻辑面积 /（核心面积 − 宏单元面积），缺少对应版图数据时使用报告中的核心利用率。该计算排除 IO 焊盘和填充单元的干扰。下限 L 默认为 0.45，当焊盘面积大于核心面积，或有焊盘且裸片面积大于核心面积的 2.5 倍时，自动放宽到 0.30。Q_util 从利用率 0 时的 0 分线性升至 L 时的 100 分，至 0.75 保持满分，再线性降至 0.95 时的 0 分。有相对于初始标准单元逻辑面积的后端面积增长倍数时，Q_grow = 100·C(增长倍数; 1.10, 1.50)，Q_A = 0.60 Q_util + 0.40 Q_grow。否则只取 Q_util。
+
+### 3.4 功耗质量（Q_P）
+
+用总功耗（动态功耗 + 漏电功耗）除以正的申报预算，两者需使用相同单位（`qor_power_budget_w` 单位为瓦）。缺少预算时可使用 `power_baseline` 作为参考。两种参考均缺失或总功耗未知时 Q_P 为 null。功耗不超过参考值的 70% 得 100 分，之后线性降至 100% 时的 60 分，再降至 130% 时的 0 分，超过 130% 仍为 0 分。报告记录功耗来源（签核测量或综合估计）。
+
+### 3.5 鲁棒性质量（Q_R）
+
+按下表对可用项重新归一加权；全部缺失时 Q_R 为 null。
+
+| 分项 | 权重 | 分数 |
+|---|---:|---|
+| CTS | 0.30 | 优先取 100·C(skew/T; 0.02, 0.10)。缺失时取 100·(1−clip(不平衡度))，不平衡度 = max(0, B_max−B_min−1)/max(4, B_max)。 |
+| PVT | 0.30 | 对可用的 setup 和 hold 跨角极差分取平均。setup 用 100·C((max WS−min WS)/(T−min WS); 0.50, 0.85)，分母为最慢路径延迟，仅改变周期不会改变该比值。hold 用 100·C(max hold−min hold; 0.10, 0.35)，单位 ns。 |
+| IR/EM | 0.25 | EMIR 压降占电源电压的比例得分为 100·C(压降比例; 0.02, 0.10)。EM 违规数 E 为正时再乘以 1−min(0.50, 0.15·ln(1+E))。 |
+| SI | 0.15 | RCX 耦合电容占总电容的比例得分为 100·C(比例; 0.45, 0.75)。 |
 
 ### 3.6 维度状态映射
 
@@ -216,10 +145,12 @@ $$
 Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否决不变量）
           = null（NOT_RATED）            若 Feasibility ∈ {NOT_VERIFIED, UNKNOWN}
           = null（NOT_RATED）            若 PASS 但没有任何可评估维度
-          = Σ(w_d · Q_d) / Σ(w_d)        其余情况——只在"已评估维度"上归一
+          = 0.80 · Σ(w_d · Q_d) / Σ(w_d) + 0.20 · min(Q_d)        其余情况——只在"已评估维度"上归一
 ```
 
-**权重重归一**是本方案的关键语义：Q_P 为 null（无预算）时，其余维度权重按和归一，满分设计照样得 100——不会像旧方案那样因缺功耗数据被封顶在 75 分。
+**权重重归一**是本方案的关键语义：Q_P 为 null（缺少功耗参考值）时，其余维度权重按和归一，满分设计照样得 100——不会像旧方案那样因缺功耗数据被封顶在 75 分。
+
+覆盖率 `coverage` 为已评估维度的原始权重之和。覆盖率小于 1 时，`band_provisional` 为 true，状态色仅反映已评估维度。
 
 ### 4.2 设计意图档案（profile）
 
@@ -234,20 +165,13 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 ### 4.3 状态色
 
-`GREEN ≥90` / `YELLOW ≥75` / `ORANGE ≥60` / `RED <60`；门禁失败 → `FAIL`（分数 0）；未评级 → `NOT_RATED`（分数 null）。ECOS Studio Home 的 pass/fail 线是 60 分，恰与 RED 边界重合。
+`GREEN ≥90` / `YELLOW ≥75` / `ORANGE ≥60` / `RED <60`；阻断门禁失败 → `FAIL`（分数 0）；未评级 → `NOT_RATED`（分数 null）。ECOS Studio Home 的 pass/fail 线是 60 分，恰与 RED 边界重合。
 
-### 4.4 完整算例（gcd 参考夹具）
+任一已评估维度低于 60，状态色最高为 ORANGE；时序或互连低于 40，状态色为 RED；已评估权重覆盖率低于 0.70，最高为 YELLOW。同时满足多个条件时取最严格的上限。数值总分仍由加权平均与最低维度分混合得到。
 
-输入：T_clk = 20 ns（frequency_max = 50 MHz）、WS = +16.622 ns、HPWL = 3143.52 µm、GRWL = 3812.00 µm、RWL = 4315.53 µm、U_core = 0.52、B_max = B_min = 4、Δ_setup = 2.358 ns、Δ_hold = 0.174 ns、无功耗预算。
+### 4.4 计算示例
 
-| 维度 | 当前实现（I_place 降级路径） | 完整 I_total 路径（工具链支持后） |
-|---|---|---|
-| Q_T | WS = 16.622 ≥ τ_gb = 1.0 → **100.0**（OPPORTUNITY） | 同左 |
-| Q_I | I_place = 3812/3143.52 = **1.213** ≤ 1.25 → **100.0** | I_total = 4315.53/3143.52 = 1.373 → ψ_cost = (1.75−1.373)/0.5 = 0.754 → **75.4** |
-| Q_A | 0.52 ∈ [0.45, 0.70] → **100.0** | 同左 |
-| Q_P | 无预算 → **null** | 同左 |
-| Q_R | 0.5·0 + 0.5·(2.358/20) = 0.1179 → **94.1** | 同左 |
-| 总分 | (0.30+0.25+0.15)·100 + 0.15·94.105，除以 0.85 → **98.96 GREEN** | 77.97/0.85 → **91.7 GREEN** |
+若可行性为 PASS，采用 balanced 权重，各维分数为 (100, 100, 100, null, 50)，则覆盖率为 0.85，加权平均为 77.5/0.85 = 91.18。总分为 0.80·91.18 + 0.20·50 = 82.94。鲁棒性仅 50 分，状态色最高为 ORANGE。若可行性为 NOT_VERIFIED 或 UNKNOWN，`scalar_summary` 的分数仍为 null，状态为 NOT_RATED；可选的 `interim_summary` 可根据已评估维度给出进度分。阻断性物理签核失败时最终分数仍为 0。
 
 ## 5. 可行性门禁（11 条）
 
@@ -308,9 +232,10 @@ I_E = 100 × E_integrity × E_coverage × E_consistency（乘性合成，故意�
 | 签核门禁违规 | `diag.signoff.<gate_id>` | 对应门禁 failed | 0.80 + 0.20·µ（µ 为归一化违规幅度） |
 | 质量瓶颈 | `diag.quality.<dimension>` | 维度分 < 80 | (100 − Q_d)/100 |
 | 时序过约束 | `diag.timing.over_provisioned` | WS > 0.20·T_clk | (WS − τ_over)/(T_clk − τ_over) |
-| 布局拥塞 | `diag.place.congestion` | S_cong > 0 | min(1, S_cong) |
+| 布局拥塞 | `diag.place.congestion` | 布线前 S_cong > 0.25，布线后 S_cong > 0.15 | min(1, S_cong) |
+| 布线拥塞 | `diag.route.congestion` | `route_la_total_overflow > 0` 或 `route_dr_total_violation_count > 0` | 0.79 |
 
-µ 的归一基准：时序类 |WS|/τ_fail；DRC count/100；LVS count/50；Harden missing/3；NVP 无端点总数数据，任意违规取满带（evidence-limited，已知限制）。
+µ 的归一基准：建立时间裕量取 `|WS| / (0.20 · T_clk)`，保持时间裕量取 `|WS_hold| / 0.20 ns`（与时钟周期无关）；DRC count/100；LVS count/50；Harden missing/3；NVP 无端点总数数据，任意违规取满带（evidence-limited，已知限制）。
 
 干预假设按三层字典序排序输出：
 
@@ -318,7 +243,9 @@ I_E = 100 × E_integrity × E_coverage × E_consistency（乘性合成，故意�
 2. **Tier 2（质量瓶颈）**：按瓶颈严重度降序，先于优化机会；
 3. **Tier 3（优化机会）**：过约束裕量的降驱动/缩尺寸建议。
 
-示例干预与公开参数旋钮（`parameter_knob` 字段）：互连瓶颈 → `route.bottom_layer` / `route.top_layer` 或 `place.routability_opt_flag`（需试跑重布线验证）；面积 → floorplan 利用率目标；鲁棒性 → cts 平衡与多 corner skew 目标。这些仍是待验证假设；`route.dr_search_depth` 不是公开的 `ecc param` 键。
+示例干预与公开参数旋钮（`parameter_knob` 字段）：互连瓶颈 → `route.bottom_layer` / `route.top_layer` 或 `place.route_area_adjust_stop_ratio`（需试跑重布线验证）；面积 → floorplan 利用率目标；鲁棒性 → cts 平衡与多 corner skew 目标。这些仍是待验证假设；`route.dr_search_depth` 不是公开的 `ecc param` 键。
+
+每个 DRV 门禁的违规幅度取 clip(违规数 / max(20, 0.01·布线网络数))，网络数未知时分母取 20。非负 hold 裕量小于 0.05 ns（默认值）、漏电占总功耗超过 40%、IR 压降超过 5% 时分别触发 WATCH 诊断。相同的干预建议去重后输出。EMIR 清单项 `qor.emir.ir_drop` 和 `qor.emir.em_clean` 均采用 `policy="warn"`。EMIR 步骤成功后，电压偏差超过 5% 或已评估的 EM 违规数为正时触发警告，缺少测量时该项标记为不可用。
 
 ## 8. 用户可配置参数
 
@@ -327,7 +254,9 @@ QoR 读取工作区参数（`<workspace>/home/params.toml` 的 `[params]` 表，
 | 参数 | 取值 | 作用 | 缺省 |
 |---|---|---|---|
 | `qor_profile` | `balanced` / `timing_critical` / `low_power` / `area_optimized` | 总分权重档案（§4.2） | `balanced` |
-| `qor_power_budget_w` | 正数，单位**瓦**（如 `0.5`） | 申报功耗预算，激活 Q_P（§3.4） | 不声明 → Q_P = null |
+| `qor_power_budget_w` | 正数，单位**瓦**（如 `0.5`） | 申报功耗预算，激活 Q_P（§3.4） | 基线回退见 §3.4 |
+| `qor_power_baseline_w` | 正数，单位瓦 | 缺预算时的可选功耗参考 | 未声明 |
+| `qor_calibration_preset` | `default` / `aggressive` / `conservative` | 阈值预设，记录到 `calibration_preset` | `default` |
 | `frequency_max` | 正数，MHz | 目标频率 → T_clk = 1000/frequency_max，Q_T/Q_R 及 guardband 的基准 | 综合已有参数（见 [配置参考](ecc-config-ref.cn.md)） |
 
 设置方式（当前版本，参数为工作区局部）：
@@ -343,7 +272,7 @@ qor_power_budget_w = 0.5
 - 物理范围之外的指标输入（如 `core_utilization` 不在 `(0, 1]`、计数/面积/线长为负）会被丢弃：该指标变为 UNKNOWN（不参与评分）并生成 `CONFIG WARNING`。
 - 若单步 `qor_metrics.json` 对同一指标 id 给出两条数值不同的记录，该指标判为 UNKNOWN（对应门禁不通过验证）并写入 `config_warnings`；数值相同的重复记录则接受。各步 runner（`QorMetrics`）对单指标采用同一规则。
 - `qor_profile` / `qor_power_budget_w` 已纳入 `ecc param` 参数表（`qor.profile`、`qor.power_budget_w`；仅用于分析，设置后不作废任何步骤）。功耗预算为 0 或未设置时功耗维度不参与评分。
-- 评分阈值（τ_I_pref=1.25 等）当前为引擎常量，未开放配置；如需工艺校准请向工具链维护者反馈。
+- 可选的校准预设用于选择阈值组，profile 单独决定维度权重。
 
 ## 9. 数据来源与指标目录
 
@@ -380,7 +309,7 @@ STA：`sta_setup/hold_wns`（有符号 WS）、`sta_setup/hold_tns`、`sta_setup
 | F_PLAN_DENSITY | synthesis_cell_area / core_area | DERIVED_ENGINEERING |
 | F_PL_I_PLACE | GRWL / HPWL | DERIVED_ENGINEERING |
 | F_PL_CONG_CONC | EGR_max / EGR_total | DERIVED_ENGINEERING |
-| F_CTS_BUF_IMBAL | (B_max − B_min) / B_max | DERIVED_ENGINEERING |
+| F_CTS_BUF_IMBAL | (B_max−B_min) / B_max | DERIVED_ENGINEERING |
 | F_RT_I_ROUTE | RWL / GRWL | DERIVED_ENGINEERING（需 MAPPED 兼容） |
 | F_RT_I_TOTAL | RWL / HPWL | DERIVED_ENGINEERING（需 MAPPED 兼容） |
 | F_RT_VIA_DENSITY | via_count / RWL | DERIVED_ENGINEERING |
@@ -388,9 +317,13 @@ STA：`sta_setup/hold_wns`（有符号 WS）、`sta_setup/hold_tns`、`sta_setup
 | F_STA_HEADROOM | WS / T_clk | DERIVED_ENGINEERING |
 | F_STA_FREQ_MARGIN | (F_max − F_target) / F_target | DERIVED_ENGINEERING（仅诊断） |
 | F_STA_PVT_SETUP/HOLD/MAX_DISP | 各 corner WS 极差 / T_clk | EMPIRICAL_STATISTICAL |
-| S_CONG | max(RUDY/1, EGR_max/20, EGR_total/100) | CALIBRATED_HEURISTIC |
+| F_STA_PVT_SETUP_SPREAD | (max WS − min WS) / (T − min WS) | DERIVED_ENGINEERING |
+| F_STA_PVT_HOLD_SPREAD | max hold WS − min hold WS (ns) | DERIVED_ENGINEERING |
+| F_RT_I_SIGNAL | 信号布线长度 / 布局 HPWL（§3.2） | DERIVED_ENGINEERING |
+| F_RT_VIA_PER_PIN | 过孔数 / 引脚数 | DERIVED_ENGINEERING |
+| S_CONG | 核心区溢出范围、总量、衰减后峰值与 RUDY 的最大值（§3.2） | CALIBRATED_HEURISTIC |
 
-每个特征记录携带：值（或 null）、公式串、认识论分类、状态、输入指标 id、溯源工件（path + selector）、兼容性契约、解释文本——从顶层诊断可直接回溯到原始报告 selector。
+可通过特征记录中的原始指标和工件 selector 追溯诊断依据。
 
 ### 9.4 步骤证据与展示契约
 
@@ -401,7 +334,7 @@ QoR 相关文件分工如下，GUI 只消费 ECC 已经得出的结论，不重�
 | `<step_dir>/analysis/qor_metrics.json` | 各步骤；schema 3 | 原始指标记录、单位和 provenance。步骤分析必需。 |
 | `<step_dir>/analysis/qor_summary.json` | 各步骤；**schema 4**（当前写入版本） | 步骤级 QoR 结论：`analysis_revision`、`analysis_status`（`valid` / `incomplete`）、`quality_status`（`pass` / `blocked` / `incomplete`）、`gates[]`、`missing_metrics[]`。步骤分析必需。 |
 | `<step_dir>/analysis/qor_hotspots.json` | 各步骤；schema 3 | 可选的热点索引；缺失不表示步骤失败。 |
-| `<workspace>/home/qor_report.json` | ECC QoR 引擎；schema 3，`scoring_engine: "qor-v3"` | 工作区评分与七条 feasibility gate 的**唯一权威**。GUI 不重新计分。 |
+| `<workspace>/home/qor_report.json` | ECC QoR 引擎；schema 3，`scoring_engine: "qor-v4"` | 工作区评分与feasibility gate 的**唯一权威**。GUI 不重新计分。 |
 | `sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA 时序工具；timing schema 1 形状 | 逐 corner setup/hold 原始摘要，供 workspace QoR 归约；文件名与步骤级 `analysis/qor_summary.json` 相同但契约不同。 |
 | `sta_ecc/analysis/sta_timing_issues.json` | STA；schema 1 | STA 步骤分析的必需证据，用于展示 timing issue 明细。 |
 | `<workspace>/home/checklist.json` | signoff checklist；schema 3 | 工作区签核检查的聚合权威。`requirements_status` 区分 `none`（没有要求）与 `present`（有要求）；`status` 为 `ready` / `attention` / `blocked`。 |
@@ -423,7 +356,8 @@ Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required
 ```json
 {
   "schema_version": 3,
-  "scoring_engine": "qor-v3",
+  "scoring_engine": "qor-v4",
+  "calibration_preset": "default",
   "design": "gcd",
   "workspace": "/home/user/ecc-demo/gcd/ws_0001",
   "timestamp": "2026-09-09T12:34:56.789012+00:00",
@@ -446,12 +380,12 @@ Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required
                "integrity": 1.0, "coverage": 1.0, "consistency": 1.0},
   "qor_record": {
     "timing":       {"key": "timing",       "value": 100.0, "state": "OPPORTUNITY", "features": ["…F_STA_HEADROOM 记录…"]},
-    "interconnect": {"key": "interconnect", "value": 100.0, "state": "PASS",        "features": ["…六个特征记录…"]},
+    "interconnect": {"key": "interconnect", "value": 100.0, "state": "PASS",        "features": ["…"]},
     "area":         {"key": "area",         "value": 100.0, "state": "PASS",        "features": ["…F_PLAN_DENSITY…"]},
     "power":        {"key": "power",        "value": null,  "state": "UNKNOWN",     "features": ["…F_PWR_LEAK_FRAC…"]},
-    "robustness":   {"key": "robustness",   "value": 94.1,  "state": "PASS",        "features": ["…四个特征记录…"]}
+    "robustness":   {"key": "robustness",   "value": 50.0,  "state": "FAIL",        "features": ["…"]}
   },
-  "scalar_summary": {"score": 98.96, "status": "GREEN", "profile": "balanced",
+  "scalar_summary": {"score": 82.94, "status": "ORANGE", "profile": "balanced", "coverage": 0.85, "band_provisional": true,
                      "weights": {"timing": 0.30, "interconnect": 0.25, "area": 0.15,
                                  "power": 0.15, "robustness": 0.15}},
   "diagnoses": ["…§7 结构的诊断记录…"],
@@ -469,57 +403,30 @@ Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required
 
 字段速查：`feasibility`（门禁）、`evidence`（证据）、`qor_record`（五维 + 特征明细）、`scalar_summary`（总分/状态/权重）、`diagnoses`（诊断 + 干预）、`inflation`（膨胀分解与兼容状态）、`power`（功耗观测与来源）、`flow_steps`（写报告时的步骤状态快照）、`config_warnings`（参数降级告警）。
 
+| 工作区报告 | Snapshot 扩展（schemaVersion 1） | 含义 |
+|---|---|---|
+| `scalar_summary.score`、`.status` | `score`、`scalarStatus` | 受可行性门禁约束的最终评分 |
+| `interim_summary.score`、`.status` | `interimScore`、`interimStatus` | 签核尚未验证且至少有一个可评估维度时，可选的进度分与状态 |
+| `calibration_preset` | `calibrationPreset` | 该次运行使用的可选阈值预设 |
+
 ### 10.2 ECOS Studio 的消费方式（硬切语义）
 
-- Studio **不重复计分**：评分/状态/门禁只认 `home/qor_report.json`（校验 `schema_version: 3` 与 `scoring_engine: "qor-v3"`）。
-- Engineering Snapshot 同样遵守：其 `qorAssessment` 节只承载数据（校验后的指标记录 + Success 步摘要），分数只经同一次 qor-v3 分析投影到 `qorSnapshotExtension`。旧 Snapshot 打分器（`engine/qor_scoring.py`）已删除。
+- Studio **不重复计分**：评分/状态/门禁只认 `home/qor_report.json`（校验 `schema_version: 3` 及受支持的评分引擎，见 §11）。
+- Engineering Snapshot 同样遵守：其 `qorAssessment` 节只承载数据（校验后的指标记录 + Success 步摘要），分数只经同一次工作区评分投影到 `qorSnapshotExtension`。旧 Snapshot 打分器（`engine/qor_scoring.py`）已删除。
 - **陈旧检测**：报告内 `flow_steps` 快照与当前 `home/flow.json` 不一致（如手改/重跑后报告未刷新）→ 视同无报告，一律 **NOT_RATED**——宁可缺分，不可错分。重跑任意一步即恢复。
 - 逐步指标明细、跨 workspace 指标对比、趋势与回归检测仍读各步 `qor_metrics.json`，仅作数据展示，不产生分数。
 
-## 11. 与旧评分方案的区别（迁移说明）
+## 11. 从 V3 迁移到 V4
 
-| 维度 | 旧方案（V3 之前） | 当前方案（V3） |
-|---|---|---|
-| 阈值 | 绝对值（如 route_wirelength fail=6000 µm），只对标 GCD 量级，跨设计不可比 | 相对膨胀率（I = 实际/几何下界），跨设计可比 |
-| 缺维 | 权重不归一，缺功耗维时满分只有 75 | 已评估维度权重归一，满分恒 100 |
-| 可行性 | 无否决，DRC 失败可被平均分掩盖 | PHYSICAL_FAIL ⇒ 总分 ≡ 0 |
-| 正裕量 | slack ≥ 0 一律 100 分 | WS 连续分化 + 过约束识别（OPPORTUNITY） |
-| 缺数据 | "没测到"与"测得 0"不可区分 | 三态语义 + null 维度 |
-| 时序计权 | WNS/TNS/frequency/NVP 四指标等权重复计 | 一个连续 Q_T；WNS/TNS/NVP 仅门禁与诊断 |
-| 计分一致性 | GUI 与 CLI 各自维护一份计分实现，阈值表三份，可能漂移 | ECC 单一实现，GUI 只渲染报告 |
+工作区报告继续使用 `schema_version: 3`，写入端用 `scoring_engine: "qor-v4"` 标识新算法。读取端同时接受 `"qor-v3"` 和 `"qor-v4"`，展示记录中的分数。比较历史结果时应按引擎、profile 和校准预设分组，或在相同设置下重新生成两份报告。相同工件在两版算法下可能因时序裕量、布线证据或最低分维度而得到不同分数。
 
-迁移影响（升级时须知）：
+可选的 `calibration_preset` 取值为 `default`、`aggressive` 或 `conservative`。读取旧记录时允许缺少预设和 `interim_summary`。Snapshot 的 `qorSnapshotExtension` 使用 `schemaVersion: 1`，可选字段为 `interimScore`、`interimStatus`、`calibrationPreset`。进度分与最终签核评分应分别展示。
 
-1. **分数刻度与颜色语义变化**：旧 75 分（当时的"满分"）在新刻度下属 YELLOW；GREEN 线从 40 提到 90。对比历史趋势时注意刻度切换点。
-2. **存量 workspace 置空**：升级前完成、没有 `qor_report.json` 的 workspace 显示 NOT_RATED，**重跑任意一步（或整体重跑）即恢复评分**。
-3. 报告字段 `scoring_engine: "qor-v3"` 可用于程序化辨识新评分。
-4. **旧 Snapshot 计分路径已移除**：`engine/qor_scoring.py` 与旧 `qorAssessment.score` 已删除——Snapshot 消费方从 `qorSnapshotExtension` 读分数；`qorAssessment` 保留为纯数据的指标/步骤透传。
+## 12. 排查评分问题
 
-## 12. 常见问题
-
-**Q：分数是 NOT_RATED / 显示 "—"，为什么？**
-任一情形：无 `home/qor_report.json`（升级前完成的旧 workspace）；报告陈旧（`flow_steps` 与 flow.json 不一致）；可行性为 NOT_VERIFIED（某门禁依赖的步骤没跑成功）/ UNKNOWN（步骤成功但证据缺失或损坏，如 hold 报告缺失——ECC 的 hold STA 输出是可选的）；所有维度都不可评估。重跑相关步骤（补出对应证据）即可闭合。
-
-**Q：维度分都不低，总分却是 0 / FAIL？**
-可行性否决：七条门禁有任一 failed（最常见是 setup/hold slack < 0 或 DRC/LVS 计数非 0）。看报告 `PRIMARY DIAGNOSES` 的 Tier 1 项。
-
-**Q：Q_P 为什么是 "— / UNKNOWN"？**
-没有申报功耗预算。在 `home/params.toml` 的 `[params]` 加 `qor_power_budget_w = <瓦>` 并重跑。
-
-**Q：Q_I 显示 "I_place …（INCOMPATIBLE route side）" 是什么意思？**
-当前工具链在 CTS 后没有网络级映射，placement→routing 线长比值按规范判不兼容、严格 UNKNOWN；Q_I 退化为 place 阶段内部的 I_place 评分（§3.2）。这不是错误，是保守降级。
-
-**Q：时序 100 分但状态是 OPPORTUNITY，需要处理吗？**
-WS 超过 0.20·T_clk 的过约束提示：设计可能过度缓冲，可尝试缩驱动强度回收面积/漏功（见干预假设 Tier 3）。是否行动取决于项目余量策略。
-
-**Q：WS 和 WNS 到底哪个是真的？**
-两个都是真的：`ws_ns` 是有符号最差裕量（连续质量与裕量分析用）；`wns_ns = min(0, ws_ns)` 是钳位负裕量（门禁与违规幅度用）。ECC 指标名 `sta_setup_wns` 历史上借用 wns 缩写，携带的是有符号值。
-
-**Q：阈值（1.25/1.75、0.45/0.70 等）能改吗？**
-当前是引擎常量，未开放为用户参数。它们是校准的工程默认值，随版本演进可能调整；对特定工艺的校准需求请反馈给工具链维护者。
-
-**Q：`ecc report qor` 和 `home/qor_report.json` 数值会不一致吗？**
-正常不会：报告每步成功后自动刷新，CLI 每次现算。若你手改了产物文件或正在并发跑 flow，两者可能短暂不一致；flow 走完后以重跑的 `ecc report qor` 为准，且（未使用 `-o` 重定向输出时）会同步刷新 `home/qor_report.json`。
+- 显示 NOT_RATED 时，检查报告是否陈旧、可行性门禁是否已验证（§5），以及是否至少有一个已测维度。重跑对应步骤可刷新证据。
+- 状态色低于预期时，先检查最低分维度和覆盖率，再检查加权平均（§4）。
+- 功耗分未知时，检查总功耗、预算和可选的基线（§3.4）。
 
 ## 13. 自动化实验与证据边界
 
