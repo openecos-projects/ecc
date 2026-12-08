@@ -160,6 +160,10 @@ def reproducible_report(
         typer.echo(f"files: {result['file_count']} total_bytes={result['total_bytes']}")
         typer.echo(f"fingerprint: {result['file_fingerprint']}")
         typer.echo(f"verification: {result['verification']['status']}")
+        typer.echo(
+            f"inputs: {len(result.get('inputs', {}))} "
+            f"design_inputs: {len(result.get('design_inputs', {}))}"
+        )
         runtime = result.get("runtime", {})
         typer.echo(
             f"ecc: {runtime.get('ecc', 'unknown')} "
