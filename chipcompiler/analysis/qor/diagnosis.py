@@ -224,7 +224,7 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
                     supporting_metrics=[support] if support else [],
                     interpretation=(
                         f"Timing margin (+{ws:g}ns) exceeds the over-provisioning threshold "
-                        f"({over:g}ns); the design appears over-constrained."
+                        f"({over:g}ns); the timing target is loose for this design."
                     ),
                     affected_dimensions=["timing", "area", "power"],
                     interventions=[

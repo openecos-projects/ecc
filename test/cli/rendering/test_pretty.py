@@ -11,6 +11,7 @@ from chipcompiler.cli.rendering.pretty import (
     YELLOW,
     display_key,
     render_check,
+    render_generic_block,
     render_header,
     status_style,
     style,
@@ -544,5 +545,66 @@ def test_check_shows_the_no_clock_budget_and_its_warnings():
         "  rtl: pass\n"
         "    path: dec.v\n"
         "  warning: ecc.toml values override different project.json base values\n"
+        "\n"
+    )
+
+
+def test_check_puts_the_inspect_command_of_a_check_below_it():
+    out = StringIO()
+
+    render_check(
+        [
+            {
+                "project": "cnt",
+                "status": "checked",
+                "config": "ecc.toml",
+                "inspect_cmd": "ecc status",
+            },
+            {"check": "rtl", "status": "pass", "path": "rtl/design.f", "inspect": "ecc check"},
+        ],
+        out,
+        color=False,
+    )
+
+    assert out.getvalue() == (
+        "[check]\n"
+        "  project: cnt\n"
+        "  status: checked\n"
+        "  config: ecc.toml\n"
+        "  inspect: ecc status\n"
+        "  rtl: pass\n"
+        "    path: rtl/design.f\n"
+        "    inspect: ecc check\n"
+        "\n"
+    )
+
+
+def test_a_generic_block_shows_values_without_python_literals():
+    out = StringIO()
+
+    render_generic_block(
+        [
+            {
+                "status": "rtl_imported",
+                "rtl": ["rtl/a.v", "rtl/b.v"],
+                "include_dirs": None,
+                "no_clock": True,
+                "frequency_mhz": 100.0,
+                "counts": {"passed": 2, "blocked": 0},
+                "empty": [],
+            }
+        ],
+        out,
+        color=False,
+    )
+
+    assert out.getvalue() == (
+        "[status]\n"
+        "  status: rtl_imported\n"
+        "  rtl: rtl/a.v, rtl/b.v\n"
+        "  no clock: true\n"
+        "  frequency mhz: 100.0\n"
+        '  counts: {"passed": 2, "blocked": 0}\n'
+        "  empty: []\n"
         "\n"
     )

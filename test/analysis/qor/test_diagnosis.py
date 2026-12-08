@@ -58,6 +58,8 @@ class TestQualityAndOpportunityDiagnoses:
         # (16.622 - 4.0) / (20.0 - 4.0) = 0.789 (spec eq. 57).
         assert over.severity == pytest.approx(0.789, abs=0.001)
         assert over.interventions[0].tier == "TIER_3_OPPORTUNITY"
+        # A large margin means a loose target, not a tight constraint.
+        assert over.interpretation.endswith("the timing target is loose for this design.")
 
     def test_bottleneck_below_threshold_reports_watch(self):
         metrics = gcd_metrics()

@@ -156,9 +156,13 @@ def _interconnect_note(analysis):
     if inflation.i_total is not None:
         i_text = f"I_total: {_fmt(inflation.i_total, 3)}"
     elif inflation.i_place is not None:
-        i_text = (
-            f"I_place: {_fmt(inflation.i_place, 3)} ({inflation.compatibility_status} route side)"
+        # Without a net mapping the score rests on the placement side alone.
+        route = (
+            "placement side only: route nets are not matched to placement nets"
+            if inflation.compatibility_status == "INCOMPATIBLE"
+            else f"{inflation.compatibility_status} route side"
         )
+        i_text = f"I_place: {_fmt(inflation.i_place, 3)} ({route})"
     else:
         return "(I: —)"
     congestion = (
