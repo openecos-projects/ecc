@@ -11,6 +11,8 @@ Start with the project selected for the macro and verify the adapter binding.
 3. If local discovery missed the top, retry with its project-relative `rtl` path.
 4. Check that `macro.json` or `macro.json.in` identifies the expected top and UID.
 5. If available, run `ecc_fe_check` for frontend validation.
+   Pre-check adapter `overrides` with `ecc_fastcheck` for sub-second slang/verilator syntax and lint feedback.
+   Review the `ecc_file_patch` diff with `dryRun=true` and reuse its `baseSha256` to apply.
 
 The top must expose exactly these five ports, with the names and directions shown.
 

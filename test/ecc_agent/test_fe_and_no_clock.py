@@ -306,10 +306,10 @@ def test_canonical_capability_contract(frontend):
         ],
     }
     tools = [tool for tool in full["tools"] if tool["name"] != "ecc_fe_check"]
-    assert len(tools) == 25
+    assert len(tools) == 26
     # The published ECC/ECC Web tool descriptions form a compatibility contract.
     assert hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest() == (
-        "11d02f88d255aa7b6a53c629b3e5afafc798181b3e380ed29d97cd0b0315a17d"
+        "72db168cddf2a555fe6810b4574e1f2f700c54cf8c68ed944b0b3d95611401cf"
     )
     assert len(capabilities["playbooks"]) == len(registry().prompts) == 9
     playbook = registry().resources["ecc://playbooks/rtl_sim_and_waveform"]

@@ -95,7 +95,7 @@ class OutputBudgeter:
             raise ValueError("max_bytes must be at least 1024")
         self.max_bytes = max_bytes
 
-    def _fits_wire_budget(self, text: str) -> bool:
+    def fits_wire_budget(self, text: str) -> bool:
         response = {
             "jsonrpc": "2.0",
             "id": "0" * 36,  # Reserve space for a hyphenated UUID.
@@ -106,7 +106,7 @@ class OutputBudgeter:
     def encode(self, value: object) -> str:
         serialized = json_text(value)
         raw = serialized.encode("utf-8")
-        if len(raw) <= self.max_bytes and self._fits_wire_budget(serialized):
+        if len(raw) <= self.max_bytes and self.fits_wire_budget(serialized):
             return serialized
         result = {
             "truncated": True,
@@ -119,7 +119,7 @@ class OutputBudgeter:
         while lo < hi:
             mid = (lo + hi + 1) // 2
             result["data"] = raw[:mid].decode("utf-8", errors="ignore")
-            if self._fits_wire_budget(json_text(result)):
+            if self.fits_wire_budget(json_text(result)):
                 lo = mid
             else:
                 hi = mid - 1

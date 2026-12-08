@@ -2,7 +2,18 @@
 
 from ecc_agent.policy import PolicyTier
 
-from .contract import OFFSET, STRING, STRINGS, TEXT, coordinates, count, field, flag, string
+from .contract import (
+    FASTCHECK_INPUTS,
+    OFFSET,
+    STRING,
+    STRINGS,
+    TEXT,
+    coordinates,
+    count,
+    field,
+    flag,
+    string,
+)
 from .contract import ToolSpec as ToolSpec
 from .contract import tool as tool
 
@@ -283,6 +294,10 @@ CANONICAL_TOOLS = (
         {
             **_PROJECT,
             "path": _PATH,
+            "baseSha256": string(
+                "Expected SHA-256 hex digest before editing. Reject stale writes."
+            ),
+            "dryRun": flag("Preview the unified diff and baseSha256 without writing."),
             "oldText": field(
                 TEXT, "Exact non-empty source excerpt to match, including whitespace."
             ),
@@ -350,6 +365,12 @@ CANONICAL_TOOLS = (
             "nearest": flag("Request the nearest layout object."),
             "mapKind": string("Cloud map kind for a maps query."),
         },
+    ),
+    tool(
+        "fastcheck",
+        "Run sub-second slang/verilator syntax and lint checks. Pass candidate RTL as overrides "
+        "before applying a diff.",
+        {**_PROJECT, **FASTCHECK_INPUTS},
     ),
 )
 

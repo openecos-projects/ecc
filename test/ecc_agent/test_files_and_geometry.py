@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from unittest.mock import Mock, call
@@ -52,7 +53,7 @@ def test_file_list_and_case_insensitive_search(agent):
     }
 
 
-def test_line_and_utf8_slicing(agent):
+def test_line_and_utf8_slicing(agent, project):
     assert agent.file_read({"path": "rtl/top.sv", "startLine": 2, "maxLines": 1}) == {
         "path": "rtl/top.sv",
         "startLine": 2,
@@ -60,6 +61,7 @@ def test_line_and_utf8_slicing(agent):
         "totalLines": 3,
         "truncated": True,
         "content": "INPUT a,\r\n",
+        "contentSha256": hashlib.sha256((project / "rtl/top.sv").read_bytes()).hexdigest(),
     }
     assert agent.file_read({"path": "rtl/top.sv", "maxBytes": 2})["content"] == "m"
 
@@ -76,10 +78,15 @@ def test_file_patch_exact_and_full_content(writer, project):
     path = project / "rtl/top.sv"
     path.chmod(0o640)
     args = {"path": "rtl/top.sv", "oldText": "INPUT a,\r\n", "newText": "input aa,\r\n"}
+    before = path.read_bytes()
     assert writer.file_patch(args) == {
         "path": "rtl/top.sv",
         "ok": True,
         "replacements": 1,
+        "addedLines": 1,
+        "removedLines": 1,
+        "baseSha256": hashlib.sha256(before).hexdigest(),
+        "nextSha256": hashlib.sha256(before.replace(b"INPUT a,", b"input aa,")).hexdigest(),
         "totalLines": 3,
     }
     assert path.read_bytes().decode() == "módulo\r\ninput aa,\r\ninput b\r\n"

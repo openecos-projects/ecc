@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from copy import deepcopy
@@ -393,12 +394,17 @@ def test_cloud_files_list_search_read_and_put(cloud):
         "totalLines": 3,
         "truncated": True,
         "content": "nee",
+        "contentSha256": hashlib.sha256(b"one\nneedle\nthree\n").hexdigest(),
     }
     assert tools.file_patch({**args, "oldText": "needle", "newText": "thread"}) == {
         "path": "rtl/a.v",
         "ok": True,
         "totalLines": 1,
         "replacements": 1,
+        "addedLines": 1,
+        "removedLines": 1,
+        "baseSha256": hashlib.sha256(b"needle\n").hexdigest(),
+        "nextSha256": hashlib.sha256(b"thread\n").hexdigest(),
     }
     assert client.request.call_args_list == [
         call("GET", _BASE + "/files"),
@@ -610,7 +616,7 @@ def test_cloud_full_patch_rejects_binary_and_can_create_text(cloud):
         "GET",
         _BASE + "/files/content",
         query={"path": "rtl/a.v"},
-        require_unredacted=False,
+        require_unredacted=True,
     )
     client.request.side_effect = [CloudHTTPError(404), {}]
     assert tools.file_patch(args)["ok"] is True
@@ -629,3 +635,24 @@ def test_http_exact_edit_rejects_redacted_content(monkeypatch):
     with pytest.raises(ToolError, match="redacted text") as caught:
         client.request("GET", "/api/files/content", require_unredacted=True)
     assert "ecc_pat_private" not in str(caught.value)
+
+
+def test_cloud_fastcheck_and_guarded_patch_preview(cloud):
+    tools, client = cloud
+    options = {
+        "rtlFiles": ["a.v"],
+        "topModule": "top",
+        "engines": ["slang"],
+        "overrides": [{"path": "a.v", "content": "module top; endmodule"}],
+    }
+    assert tools.fastcheck({**_PROJECT, **options}) == client.request.return_value
+    client.request.assert_called_once_with("POST", _BASE + "/fastcheck", body=options)
+    client.request.return_value = {"content": ""}
+    patch = {
+        "path": "a.v",
+        "content": "new",
+        "dryRun": True,
+        "baseSha256": hashlib.sha256(b"").hexdigest(),
+    }
+    assert tools.file_patch({**_PROJECT, **patch})["dryRun"]
+    client.request.assert_called_with("PUT", _BASE + "/files/content", body=patch)
