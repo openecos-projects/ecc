@@ -48,10 +48,9 @@ if {[info exists no_clock] && $no_clock eq "true"} {
 #   DELAY N   — maximize frequency
 #   AREA N    — minimize area
 #   BALANCE N — balanced PPA
-set synth_strategy "DELAY 4"
-if {[info exists env(YOSYS_SYNTH_STRATEGY)]} {
-  # TODO: Move this to global_var.tcl
-  set synth_strategy $::env(YOSYS_SYNTH_STRATEGY)
+# Prefer synth_strategy from global_var.tcl; fall back to legacy env var or default.
+if {![info exists synth_strategy] || $synth_strategy eq ""} {
+  set synth_strategy [expr {[info exists ::env(YOSYS_SYNTH_STRATEGY)] ? $::env(YOSYS_SYNTH_STRATEGY) : "DELAY 4"}]
 }
 
 set strategy_parts [split $synth_strategy]

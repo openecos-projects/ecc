@@ -431,7 +431,7 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 直接失败，错误信息会给出同工艺角的已修正库。已创建 workspace 的 DB 库列表不会自动
 移除此前默认加载的 IO 库。
 
-另有环境变量 `YOSYS_SYNTH_STRATEGY`（如 `DELAY 4` / `AREA N` / `BALANCE N`）控制综合策略方向，默认 `DELAY 4`（提频优先）。
+可通过 `synthesis.strategy` 参数（默认 `DELAY 4`，可选 `DELAY 0`–`11`、`AREA 0`–`8`、`BALANCE 0`–`7`）经 `global_var.tcl` 控制 Yosys/ABC 综合策略；未显式设置该参数时，仍兼容回退读取环境变量 `YOSYS_SYNTH_STRATEGY`。
 
 ## 4. floorplan（ecc-tools）
 
