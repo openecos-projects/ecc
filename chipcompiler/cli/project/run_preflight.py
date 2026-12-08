@@ -73,6 +73,7 @@ def whitespace_path_problem(cfg, flow_config, path: str) -> str | None:
     if not any(char.isspace() for char in path):
         return None
     from chipcompiler.cli.project.flow_selection import project_flow_plan
+    from chipcompiler.data.types import ToolName
 
     try:
         plan = project_flow_plan(cfg, flow_config)
@@ -81,7 +82,7 @@ def whitespace_path_problem(cfg, flow_config, path: str) -> str | None:
         return None
     if plan is None:
         return None
-    steps = [step.name for step in plan.steps if step.enabled and step.tool == "sizer"]
+    steps = [step.name for step in plan.steps if step.enabled and step.tool == ToolName.SIZER.value]
     if not steps:
         return None
     return (
