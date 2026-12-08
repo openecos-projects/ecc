@@ -10,7 +10,7 @@ from chipcompiler.cli.core.inputs import (
     WorkspaceImportInput,
 )
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.records import error_record, manifest_error_record
+from chipcompiler.cli.core.records import error_record, manifest_error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.project.manifest import CONFIG_FILENAME
 
@@ -195,6 +195,14 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
 
     records.extend(selection_warnings(cfg, entry_flow_config))
     records.extend(entry_warnings)
+    # A warning, not a failure: a workspace at an absolute path elsewhere can
+    # still run the flow of a project whose own directory has a space.
+    checked_path = ctx.run_dir if ctx.run_id is not None else ctx.project_dir
+    path_problem = run_preflight.whitespace_path_problem(cfg, entry_flow_config, checked_path)
+    if path_problem:
+        records.append(
+            warning_record("workspace_path_whitespace", path=checked_path, reason=path_problem)
+        )
 
     return CommandResult.ok(records)
 
@@ -1039,6 +1047,20 @@ def _run_project(
     # probe set from the selected chain, so a missing tool fails fast
     # instead of surfacing mid-creation.
     if fresh_target:
+        from chipcompiler.cli.project.run_preflight import whitespace_path_problem
+
+        path_problem = whitespace_path_problem(cfg, flow_config, run_dir)
+        if path_problem:
+            return CommandResult.err(
+                [
+                    error_record(
+                        "workspace_path_whitespace",
+                        workspace_id=run_name,
+                        workspace=run_dir,
+                        reason=path_problem,
+                    )
+                ]
+            )
         if flow_config_selects_steps(flow_config):
             preflight = _preflight_flow_range(flow_config, project, cfg)
         elif effective_preset:
