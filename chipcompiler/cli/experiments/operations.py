@@ -39,6 +39,8 @@ from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 
 SCHEMA_VERSION = 1
 _SWEEP_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+# The name becomes one directory; a path component holds 255 bytes.
+_MAX_SWEEP_NAME_LENGTH = 200
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -542,6 +544,11 @@ def sweep_root(project: Path, name: str) -> Path:
         raise ValueError(
             f"invalid sweep name: {name!r} "
             "(use letters, digits, '_', '-' or '.'; it must not start with '.')"
+        )
+    if len(name) > _MAX_SWEEP_NAME_LENGTH:
+        raise ValueError(
+            f"invalid sweep name: {len(name)} characters long "
+            f"(at most {_MAX_SWEEP_NAME_LENGTH} are allowed)"
         )
     return project / "experiments" / name
 

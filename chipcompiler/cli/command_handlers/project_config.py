@@ -98,7 +98,7 @@ def project_baseline(args, ctx: CommandContext) -> CommandResult:
 
     try:
         select_qor_baseline(ctx.project_dir, args.workspace_id, args.reason)
-    except (ProjectApplicationError, ManifestError) as exc:
+    except (ProjectApplicationError, ManifestError, OSError) as exc:
         return CommandResult.err([error_record("project_baseline_failed", reason=str(exc))])
     return CommandResult.ok(
         [{"project": "baseline", "status": "selected", "workspace": args.workspace_id}]

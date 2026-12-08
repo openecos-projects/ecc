@@ -442,7 +442,9 @@ def render_param_set_text(records, file=None):
     r = records[0]
     status = r.get("status", "")
     if status == "set":
-        print(f"  set {r['param']} = {r['value']} (ecc.toml)", file=target)
+        # A workspace-scope value goes to that workspace's home/params.toml.
+        where = f"workspace {r['workspace']}" if r.get("source") == "workspace" else "ecc.toml"
+        print(f"  set {r['param']} = {r['value']} ({where})", file=target)
     elif status == "no_override":
         print(f"  {r['param']}: no override to remove", file=target)
     elif status == "unset":

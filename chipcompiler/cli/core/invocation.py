@@ -63,7 +63,10 @@ def _resolve_manifest_workspace(
     that also works on the project itself: with no selector and no active
     workspace it gets no workspace id instead of a selection error.
     """
-    from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+    from chipcompiler.cli.project.run_prepare import (
+        invalid_workspace_name,
+        invalid_workspace_selection,
+    )
     from chipcompiler.project.manifest import load_manifest
 
     manifest = load_manifest(project_dir)
@@ -100,7 +103,7 @@ def _resolve_manifest_workspace(
         return (
             os.path.join(project_dir, "default"),
             None,
-            f"invalid_workspace: {workspace_name!r} is not a single workspace name",
+            invalid_workspace_selection(workspace_name),
         )
 
     match = manifest.find_workspace(workspace_name)
@@ -204,11 +207,14 @@ def build_context(command_input: CommandInput) -> CommandContext:
             project_state = "invalid_workspace"
 
     if project_state != "invalid_workspace" and workspace_name is not None:
-        from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+        from chipcompiler.cli.project.run_prepare import (
+            invalid_workspace_name,
+            invalid_workspace_selection,
+        )
 
         if invalid_workspace_name(workspace_name):
             run_dir, run_id = os.path.join(project_dir, "default"), None
-            manifest_error = f"invalid_workspace: {workspace_name!r} is not a single workspace name"
+            manifest_error = invalid_workspace_selection(workspace_name)
             project_state = "invalid_workspace"
         else:
             run_dir, run_id = (

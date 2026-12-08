@@ -65,7 +65,10 @@ def fork(
     import shutil
     import uuid
 
-    from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+    from chipcompiler.cli.project.run_prepare import (
+        invalid_workspace_name,
+        invalid_workspace_reason,
+    )
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot
     from chipcompiler.engine.workspace.derive import derive_workspace
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
@@ -74,7 +77,15 @@ def fork(
     from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
 
     if invalid_workspace_name(target_id):
-        return CommandResult.err([error_record("invalid_workspace", workspace_id=target_id)])
+        return CommandResult.err(
+            [
+                error_record(
+                    "invalid_workspace",
+                    workspace_id=target_id,
+                    reason=invalid_workspace_reason(target_id),
+                )
+            ]
+        )
     project = Path(ctx.project_dir).resolve()
     target = project / target_id
     target_existed = target.exists()
