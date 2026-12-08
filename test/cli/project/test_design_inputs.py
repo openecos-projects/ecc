@@ -50,3 +50,15 @@ def test_flow_run_key_is_rejected_as_unsupported(tmp_path):
     errors = validate_project_config(load_project_config(str(config_path)))
 
     assert "unsupported_flow_run: [flow].run is not supported ('default')" in errors
+
+
+def test_checker_entry_requires_physical_inputs_and_power_parasitics(tmp_path):
+    cfg = _config(tmp_path)
+    for step, fields in (
+        ("antenna_check", ("def", "netlist")),
+        ("emir", ("def", "netlist")),
+        ("power_analysis", ("def", "netlist", "spef")),
+    ):
+        assert validate_entry_inputs(cfg, step) == [
+            f"step_input_missing: {step} requires design.{field}" for field in fields
+        ]

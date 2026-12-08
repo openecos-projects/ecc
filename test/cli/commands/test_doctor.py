@@ -559,10 +559,6 @@ class TestRunPreflight:
             lambda flow, **kwargs: ["placement"],
         )
         monkeypatch.setattr(
-            "chipcompiler.engine.rerun.bounded_resume_names",
-            lambda flow, through: ["placement"],
-        )
-        monkeypatch.setattr(
             "chipcompiler.engine.rerun.run_resume",
             lambda flow, **kwargs: StepRunResult(ok=True, executed=("placement",)),
         )
@@ -589,3 +585,25 @@ def _capture_preset(seen):
         return ("ecc-tools",)
 
     return fake
+
+
+def test_missing_all_cell_gds_fails_doctor_check_and_verify(
+    tmp_path, capsys, monkeypatch, minimal_ics55_pdk_factory, create_cli_project
+):
+    import json
+
+    root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    project = create_cli_project(pdk_root=root)
+    missing = sorted(root.rglob("*.gds"))
+    for path in missing:
+        path.unlink()
+    monkeypatch.setattr(env_probe, "ALL_COMPONENTS", ("pdk",))
+    monkeypatch.setattr(env_probe, "probe_environment", real_probe_environment)
+    for command in (["doctor"], ["check"], ["pdk", "verify"]):
+        assert cli_main.run([*command, "--project", project, "--json"]) == 1
+        output = capsys.readouterr().out
+        assert all(str(path.relative_to(root)) in output for path in missing)
+        if command == ["pdk", "verify"]:
+            assert sorted(json.loads(output)[-1]["missing_files"]) == [
+                str(path.relative_to(root)) for path in missing
+            ]

@@ -250,18 +250,21 @@ def _execute_workspace_run(
                 if not engine_flow.has_init():
                     return run_failed("missing_flow")
 
+                through = command_input.to_step
+                if (
+                    command_input.from_step is None
+                    and command_input.only is None
+                    and through is None
+                ):
+                    through = reconcile_result.target[-1] if reconcile_result.target else None
                 try:
                     selected = rerun.selected_step_names(
                         engine_flow,
                         from_step=command_input.from_step,
-                        through=command_input.to_step,
+                        through=through,
                         only=command_input.only,
                         force=command_input.force,
                     )
-                    if command_input.from_step is None and command_input.only is None:
-                        target_names = reconcile_result.target
-                        if target_names:
-                            selected = rerun.bounded_resume_names(engine_flow, target_names[-1])
                 except ValueError as exc:
                     return run_failed("unknown_step", str(exc))
 
@@ -323,20 +326,13 @@ def _execute_workspace_run(
                                 command_input.from_step,
                                 through=command_input.to_step,
                             )
-                        elif reconcile_result.target:
-                            result = run_with_step_progress(
-                                rerun.run_resume,
-                                engine_flow,
-                                ctx,
-                                getattr(ctx, "project", None),
-                                through=reconcile_result.target[-1],
-                            )
                         else:
                             result = run_with_step_progress(
                                 rerun.run_resume,
                                 engine_flow,
                                 ctx,
                                 getattr(ctx, "project", None),
+                                through=through,
                             )
                 except ValueError as exc:
                     return run_failed("step_unavailable", str(exc))

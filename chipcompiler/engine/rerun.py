@@ -62,26 +62,16 @@ def selected_step_names(
         if last < first:
             raise ValueError(f"step '{through}' is before '{from_step}'")
         return [step["name"] for step in steps[first : last + 1]]
-    for index, step in enumerate(steps):
+    last = _through_index(flow, through) + 1 if through is not None else len(steps)
+    for index, step in enumerate(steps[:last]):
         if not is_finished_step_state(step.get("state")):
-            return [step["name"] for step in steps[index:] if not is_skipped_record(step)]
+            return [row["name"] for row in steps[index:last] if not is_skipped_record(row)]
     return []
 
 
 def bounded_resume_names(flow: "EngineFlow", through: str) -> list[str]:
     """The default-resume selection bounded to the reconciled target's end."""
-    steps = flow.workspace.flow.data.get("steps", [])
-    last_index = _through_index(flow, through)
-    for index, step in enumerate(steps):
-        if not is_finished_step_state(step.get("state")):
-            if index > last_index:
-                return []
-            return [
-                step["name"]
-                for step in steps[index : last_index + 1]
-                if not is_skipped_record(step)
-            ]
-    return []
+    return selected_step_names(flow, through=through)
 
 
 def run_resume(
@@ -96,16 +86,12 @@ def run_resume(
     persisted ledger wider than the target is neither re-executed nor
     invalidated past it.
     """
-    for step in flow.workspace.flow.data.get("steps", []):
-        if not is_finished_step_state(step.get("state")):
-            return run_from(
-                flow,
-                step["name"],
-                through=through,
-                event_sink=event_sink,
-                preserve_skipped=True,
-            )
-    return StepRunResult(ok=True, executed=())
+    selected = selected_step_names(flow, through=through)
+    if not selected:
+        return StepRunResult(ok=True, executed=())
+    return run_from(
+        flow, selected[0], through=through, event_sink=event_sink, preserve_skipped=True
+    )
 
 
 def run_from(
@@ -216,6 +202,8 @@ def validate_step_selection(
     if only is not None:
         _step_name_index(step_names, only)
         return
+    if through is not None and from_step is None:
+        _through_name_index(step_names, through)
     if from_step is not None:
         first = _step_name_index(step_names, from_step)
         if through is not None:

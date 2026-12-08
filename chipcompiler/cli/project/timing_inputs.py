@@ -121,7 +121,15 @@ def shadowed_clock_warnings(
             "timing_inputs_override_design",
             keys=shadowed,
             reason=f"{source_label} supplies the primary clock target "
-            "and frequency, and [design] clock_port/frequency_mhz are not used",
+            f"and frequency, overriding {', '.join(shadowed)}",
             timing_input=sdc_source,
         )
     ]
+
+
+def declared_clock_warnings(cfg: "ProjectConfig | None") -> list[dict]:
+    if cfg is None:
+        return []
+    return shadowed_clock_warnings(
+        cfg.config_path, tuple(cfg._explicit_keys.union(cfg.params_overrides)), cfg=cfg
+    )

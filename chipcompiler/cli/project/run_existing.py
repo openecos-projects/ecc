@@ -130,14 +130,13 @@ def half_range_error(from_step: str, *, fresh_target: bool) -> CommandResult:
 
 def selector_error(command_input) -> CommandResult | None:
     """Validate mutually exclusive CLI run selectors and range-pair rules."""
-    range_requested = command_input.from_step is not None or command_input.to_step is not None
-    if command_input.to_step is not None and command_input.from_step is None:
-        return CommandResult.err([{"kind": "error", "error": "flow_range_requires_pair"}])
     if (
-        range_requested
-        and command_input.from_step is not None
-        and command_input.to_step is not None
+        command_input.to_step is not None
+        and command_input.from_step is None
+        and not command_input.resume
     ):
+        return CommandResult.err([{"kind": "error", "error": "flow_range_requires_pair"}])
+    if command_input.from_step is not None and command_input.to_step is not None:
         if any(
             (
                 command_input.resume,
@@ -185,7 +184,11 @@ def run_existing_workspace(
 
     if cli_overrides:
         return rejected_run_overrides(run_name, run_dir)
-    if command_input.from_step is not None or command_input.only is not None:
+    if (
+        command_input.from_step is not None
+        or command_input.only is not None
+        or command_input.to_step is not None
+    ):
         from chipcompiler.cli.project.run_workspace import execute_workspace_run
 
         return execute_workspace_run(

@@ -69,26 +69,37 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     return "", "unbound"
 
 
-def _contents_problem(cfg, root: str) -> str | None:
-    """Name on one line what the PDK at *root* lacks for the project; None when ready.
+def _contents_record(cfg, root: str, name: str) -> dict:
+    from chipcompiler.cli.project.config import resolve_pdk_overrides
+    from chipcompiler.cli.project.run_preflight import pdk_problem_for_project
+    from chipcompiler.data.pdk import get_pdk
 
-    Beyond the files every flow needs, the steps of the project's flow target
-    decide what else the PDK must provide, as they do for `ecc run`.
-    """
-    from chipcompiler.cli.project import run_preflight
-    from chipcompiler.cli.project.config import (
-        _validate_pdk_contents,
-        infer_pdk_name,
-        resolve_pdk_overrides,
-    )
+    overrides = resolve_pdk_overrides(cfg) if cfg else {}
+    views = None
+    try:
+        views = get_pdk(name, root, overrides=overrides, validate=False)
+        views.validate(overrides)
+        problem = pdk_problem_for_project(cfg) if cfg else None
+    except (OSError, ValueError) as exc:
+        problem = str(exc)
 
-    if cfg is None:
-        problem = _validate_pdk_contents(infer_pdk_name(root), root)
-    else:
-        problem = _validate_pdk_contents(
-            cfg.pdk_name, root, resolve_pdk_overrides(cfg)
-        ) or run_preflight.pdk_problem_for_project(cfg)
-    return problem.replace("\n", " ") if problem else None
+    record = {
+        "pdk": "contents",
+        "status": "incomplete" if problem else "pass",
+        "reason": problem.replace("\n", " ") if problem else None,
+        "tech_lef_path": str(views.tech) if views and views.tech else None,
+        "lef_paths": [str(path) for path in views.lefs] if views else [],
+        "lib_paths": [str(path) for path in views.libs] if views else [],
+        "gds_paths": [str(path) for path in views.gds] if views else [],
+        "missing_files": [os.path.relpath(path, root) for path in views.missing_files(overrides)]
+        if views
+        else [],
+    }
+    if not os.path.isdir(root):
+        record.update(
+            status="missing", reason=f"{root} does not exist", set_root="ecc pdk set-root <path>"
+        )
+    return record
 
 
 def set_root(command_input, ctx: CommandContext) -> CommandResult:
@@ -140,26 +151,20 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
 
     cfg = load_project_config(config_path)
     if cfg is not None:
-        problem = _contents_problem(cfg, path)
-        if problem:
-            records.append(
-                {
-                    "pdk": "contents",
-                    "status": "incomplete",
-                    "reason": problem,
-                    "hint": (
-                        "populate the PDK root (e.g. `make unzip`), or override the missing "
-                        "path(s) under [pdk.overrides] in ecc.toml"
-                    ),
-                }
+        contents = _contents_record(cfg, path, cfg.pdk_name)
+        if contents["status"] != "pass":
+            contents["hint"] = (
+                "populate the PDK root (e.g. `make unzip`), or override the missing "
+                "path(s) under [pdk.overrides] in ecc.toml"
             )
+            records.append(contents)
     return CommandResult.ok(records)
 
 
 def show(command_input, ctx: CommandContext) -> CommandResult:
     from chipcompiler.cli.project.config import load_run_config
 
-    if ctx.config_error:
+    if ctx.config_error and command_input.root is None:
         from chipcompiler.cli.core.output import disclosure_cmd
 
         return CommandResult.err(
@@ -171,8 +176,12 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
                 )
             ]
         )
-    cfg = ctx.config if ctx.config is not None else load_run_config(ctx.project_dir)
-    root, source = _resolve_root_source(cfg, ctx.project_dir)
+    if command_input.root is not None:
+        cfg = None
+        root, source = str(Path(command_input.root).expanduser().resolve()), "--root"
+    else:
+        cfg = ctx.config if ctx.config is not None else load_run_config(ctx.project_dir)
+        root, source = _resolve_root_source(cfg, ctx.project_dir)
     if not root:
         return CommandResult.err(
             [
@@ -189,7 +198,9 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
 
     from chipcompiler.cli.project.config import infer_pdk_name
 
-    pdk_name = infer_pdk_name(root) if cfg is None else cfg.pdk_name
+    pdk_name = command_input.pdk or (infer_pdk_name(root) if cfg is None else cfg.pdk_name)
+    if cfg is not None and pdk_name != cfg.pdk_name:
+        cfg = None
     records: list[dict[str, object]] = [
         {
             "pdk": "show",
@@ -200,24 +211,7 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
             "set_root": "ecc pdk set-root <path>",
         }
     ]
-    if os.path.isdir(root):
-        problem = _contents_problem(cfg, root)
-        records.append(
-            {
-                "pdk": "contents",
-                "status": "pass" if problem is None else "incomplete",
-                "reason": problem,
-            }
-        )
-    else:
-        records.append(
-            {
-                "pdk": "contents",
-                "status": "missing",
-                "reason": f"{root} does not exist",
-                "set_root": "ecc pdk set-root <path>",
-            }
-        )
+    records.append(_contents_record(cfg, root, pdk_name))
     return CommandResult.ok(records)
 
 

@@ -219,7 +219,7 @@ class TestEffectiveConfigValidation:
         reasons = "\n".join(r.get("reason", "") for r in manifest_stubs.records())
         assert "design.top is required" in reasons
         assert "design.clock_port is required" not in reasons
-        assert "PDK tech LEF is missing" in reasons
+        assert "PDK tech LEF not found" in reasons
 
     def test_manifest_only_check_validates_every_rtl_source(
         self, tmp_path, capsys, minimal_ics55_pdk_factory, manifest_stubs

@@ -515,7 +515,7 @@ ecc run [OPTIONS]
   --workspace TEXT   创建、选择或续跑 workspace 名称或绝对路径
   --resume           从第一个非成功步骤继续
   --from TEXT        从一个步骤重跑，或与 --to 配对创建范围 workspace
-  --to TEXT          有界范围的包含式终点（必须与 --from 同用）
+  --to TEXT          有界范围的包含式终点（与 --from 或 --resume 同用）
   --only TEXT        只运行一个已持久化步骤
   --force            强制重跑已成功的 --only 步骤
   --preset TEXT      本次运行的 flow preset 覆盖（不写回 ecc.toml），如 --preset syn_sta
@@ -612,7 +612,7 @@ ecc run --workspace cts-only --from cts --to cts      # 新建范围 workspace�
 ecc run --workspace cts-route --from cts --to routing # 同上；两端都接受别名
 ```
 
-新建范围 workspace 时只校验**入口步骤**所需的设计输入：Synthesis 要 `rtl`；post_route_lec 要 `netlist` + `golden_netlist`；pre_floorplan 要 `netlist`；macro_placement、post_floorplan、preplace、place、diff_sizing、CTS、legalization、Timing optimization、route、filler、RCX、drc、lvs 和 Harden 要 `def` + `netlist`；sta 还要 `spef`；`sdc` 声明了才校验。`antenna_check`、power_analysis 与 emir 当前没有入口输入校验，依赖上游链式产物，因此这类范围应从更早的有效检查点开始。缺输入时按 `step_input_missing` 报错：
+新建范围 workspace 时只校验**入口步骤**所需的设计输入：Synthesis 要 `rtl`；post_route_lec 要 `netlist` + `golden_netlist`；pre_floorplan 要 `netlist`；macro_placement、post_floorplan、preplace、place、diff_sizing、CTS、legalization、Timing optimization、route、filler、RCX、drc、lvs 和 Harden 要 `def` + `netlist`；sta 还要 `spef`；`sdc` 声明了才校验。antenna_check 与 emir 需要 `def` 和 `netlist`，emir 还依赖上游电网和功耗数据。power_analysis 需要 `def`、`netlist` 和 `spef`。缺输入时按 `step_input_missing` 报错：
 
 ```console
 $ ecc run --from cts --to routing          # 新建范围但缺 def/netlist
@@ -639,7 +639,7 @@ ecc run --project "$PROJECT" --workspace floorplan-2-place-route \
 ### 5.2 workspace 模式（调试/复跑）
 
 ```bash
-ecc run [--workspace NAME] [--resume | --from STEP [--to STEP] | --only STEP [--force]]
+ecc run [--workspace NAME] [--resume [--to STEP] | --from STEP [--to STEP] | --only STEP [--force]]
 ```
 
 - `--resume`：从第一个非成功的步骤继续（不给选择器时的默认行为）；
@@ -1679,6 +1679,7 @@ ecc pdk set-root ~/pdk/icsprout55-pdk   # 接入已就绪的 PDK checkout
 ecc pdk show                             # 查看生效 root 与来源（ecc.toml / 环境变量 / 仓库默认）及内容校验
 ecc pdk show --json                      # 同上，JSON 记录数组
 ecc pdk verify                           # 只读校验解析出的 PDK 内容，不修改配置
+ecc pdk verify --root ./pdk --pdk ics55 --json
 ecc pdk unset                            # 清空 root，回落环境变量 / 仓库默认
 ecc pdk set-root /bad/path               # → [error] invalid_pdk_path（目录不存在）
 ```

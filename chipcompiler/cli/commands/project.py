@@ -144,7 +144,7 @@ def run_cmd(
         str | None,
         typer.Option(
             "--to",
-            help="Inclusive final step of a bounded range; requires --from",
+            help="Inclusive final step for --from or --resume",
             autocompletion=complete_flow_step,
         ),
     ] = None,

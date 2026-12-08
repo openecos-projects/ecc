@@ -39,6 +39,8 @@ _PHYSICAL_STEPS = frozenset(
         "routing",
         "filler",
         "rcx",
+        "antenna_check",
+        "emir",
         "drc",
         "lvs",
         "harden",
@@ -55,7 +57,7 @@ def required_inputs_for_step(step: str) -> tuple[str, ...]:
         return ("netlist", "golden_netlist")
     if canonical == "pre_floorplan":
         return ("netlist",)
-    if canonical == "sta":
+    if canonical in {"sta", "power_analysis"}:
         return ("def", "netlist", "spef")
     if canonical in _PHYSICAL_STEPS:
         return ("def", "netlist")

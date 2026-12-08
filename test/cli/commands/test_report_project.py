@@ -222,14 +222,16 @@ def test_sta_keeps_setup_and_hold_counts_separate(matrix_project, capsys, counts
     assert checker["violation_count"] is None
 
 
-@pytest.mark.parametrize("step", ["rcx", "power_analysis"])
-def test_other_checkers_do_not_invent_violation_counts(matrix_project, capsys, step):
+@pytest.mark.parametrize(
+    "step,availability", [("rcx", "not_applicable"), ("power_analysis", "missing")]
+)
+def test_other_checkers_do_not_invent_violation_counts(matrix_project, capsys, step, availability):
     project, add = matrix_project
     add("trial", 80, steps=[{"name": step, "tool": "ecc", "state": "Success"}])
 
     checker = _run(project, capsys)["workspaces"][0]["steps"][0]["checker"]
 
-    assert checker["availability"] == "not_applicable"
+    assert checker["availability"] == availability
     assert checker["has_violations"] is None
     assert checker["violation_count"] is None
 
@@ -572,3 +574,57 @@ def test_project_compares_persisted_v3_and_v4_without_promoting_interim_score(
     assert [
         (row["workspace_id"], row["qor"]["score"]) for row in _run(project, capsys)["workspaces"]
     ] == [("legacy", 75), ("partial", None)]
+
+
+@pytest.mark.parametrize(
+    "step,metrics,verdict,violated",
+    [
+        (
+            "antenna_check",
+            {
+                "antenna_violation_count": (3, "count"),
+                "antenna_signal_net_count": (4, "count"),
+                "antenna_gate_pin_count": (8, "count"),
+            },
+            "violated",
+            True,
+        ),
+        (
+            "emir",
+            {"emir_ir_drop_ratio": (0.06, "ratio"), "emir_em_violation_count": (0, "count")},
+            "violated",
+            True,
+        ),
+        (
+            "power_analysis",
+            {"power_analysis_dynamic_uw": (2.5, "uW"), "power_analysis_leakage_uw": (1.2, "uW")},
+            "measured",
+            None,
+        ),
+    ],
+)
+def test_checker_analysis_evidence(matrix_project, capsys, step, metrics, verdict, violated):
+    project, add = matrix_project
+    root, _ = add("trial", 80, steps=[{"name": step, "tool": "ecc", "state": "Success"}])
+    path, payload = _metric_file(root, step, {})
+    payload["metrics"] = [
+        {"id": key, "value": value, "unit": unit} for key, (value, unit) in metrics.items()
+    ]
+    path.write_text(json.dumps(payload))
+    checker = _run(project, capsys)["workspaces"][0]["steps"][0]["checker"]
+    assert checker["availability"] == "available"
+    assert checker["verdict"] == verdict
+    assert checker["has_violations"] is violated
+    assert bool(checker.get("advisory")) == (step != "power_analysis")
+
+
+def test_antenna_without_gate_coverage_is_unverified(matrix_project, capsys):
+    project, add = matrix_project
+    root, _ = add("trial", 80, steps=[{"name": "antenna_check", "tool": "ecc", "state": "Success"}])
+    _metric_file(
+        root,
+        "antenna_check",
+        {"antenna_violation_count": 0, "antenna_gate_pin_count": 0, "antenna_signal_net_count": 5},
+    )
+    checker = _run(project, capsys)["workspaces"][0]["steps"][0]["checker"]
+    assert (checker["availability"], checker["has_violations"]) == ("not_verified", None)

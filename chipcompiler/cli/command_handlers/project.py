@@ -99,6 +99,9 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
             ]
         )
 
+    from chipcompiler.cli.project.timing_inputs import declared_clock_warnings
+
+    clock_warnings = declared_clock_warnings(cfg)
     errors = effective_config.validate_effective(
         ctx, cfg, fresh=False, flow_config=entry_flow_config
     )
@@ -119,6 +122,7 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
                 }
                 for err in errors
             ]
+            + clock_warnings
         )
 
     workspace_display = "default"
@@ -194,6 +198,7 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
     from chipcompiler.cli.project.flow_selection import selection_warnings
 
     records.extend(selection_warnings(cfg, entry_flow_config))
+    records.extend(clock_warnings)
     records.extend(entry_warnings)
     # A warning, not a failure: a workspace at an absolute path elsewhere can
     # still run the flow of a project whose own directory has a space.
@@ -1008,6 +1013,9 @@ def _run_project(
             workspace_registered=workspace_registered,
             execute_flow=execute_flow,
         )
+    from chipcompiler.cli.project.timing_inputs import declared_clock_warnings
+
+    clock_warnings = declared_clock_warnings(cfg) if fresh_target else []
     errors = effective_config.validate_effective(
         ctx,
         cfg,
@@ -1030,6 +1038,7 @@ def _run_project(
                 }
                 for err in errors
             ]
+            + clock_warnings
         )
 
     protected = (project_dir, os.path.join(project_dir, "runs"))
@@ -1076,10 +1085,12 @@ def _run_project(
         else:
             preflight = None
         if preflight is not None:
-            return preflight
+            return CommandResult(
+                records=(*preflight.records, *clock_warnings), exit_code=preflight.exit_code
+            )
         from chipcompiler.cli.project.flow_selection import selection_warnings
 
-        warning_records = [*warning_records, *selection_warnings(cfg, flow_config)]
+        warning_records = [*warning_records, *clock_warnings, *selection_warnings(cfg, flow_config)]
 
     # The selector path executes steps. `workspace create` on an existing
     # target must not reach it: it reports the workspace instead (#393, #442).

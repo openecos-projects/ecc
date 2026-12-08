@@ -235,3 +235,37 @@ def test_no_clock_does_not_relax_the_primary_clock_requirement(tmp_path, flow_mo
 
     assert "primary_clocks requires an uncommented create_clock" in capsys.readouterr().out
     assert flow_mocks.capture["create_kwargs"] is None
+
+
+@pytest.mark.parametrize("command", ["check", "run"])
+@pytest.mark.parametrize("frequency,expected_rc", [(80, 0), (123, 1)])
+def test_preflight_reports_shadowed_timing_inputs(
+    tmp_path,
+    capsys,
+    flow_mocks,
+    create_cli_project,
+    minimal_ics55_pdk_factory,
+    command,
+    frequency,
+    expected_rc,
+):
+    from pathlib import Path
+
+    project = Path(create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk")))
+    path, _ = _timing_file(
+        project, primary_clocks="create_clock -name CLK -period 12.5 [get_ports clk]\n"
+    )
+    config = project / "ecc.toml"
+    config.write_text(
+        config.read_text().replace("[design]", f'[design]\nsdc = "{path.name}"')
+        + f"\n[params.design]\nfrequency_mhz = {frequency}\n"
+    )
+    assert cli_main.run([command, "--project", str(project), "--json"]) == expected_rc
+    records = json.loads(capsys.readouterr().out)
+    warning = next(row for row in records if row.get("warning") == "timing_inputs_override_design")
+    assert warning["keys"] == ["design.clock_port", "design.frequency_mhz"]
+    if expected_rc:
+        assert any("fixed at 80 MHz" in row.get("reason", "") for row in records)
+        assert cli_main.run([command, "--project", str(project)]) == expected_rc
+        text = capsys.readouterr().out
+        assert "fixed at 80 MHz" in text and "supplies the primary clock" in text

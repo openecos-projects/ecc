@@ -153,7 +153,8 @@ def render_check(records, file=None, *, color=True):
         target.write(f"{render_header('check', color=color)}\n")
         for r in records:
             reason = r.get("reason", r.get("error", ""))
-            target.write(f"  {status_style('fail', color=color)} {reason}\n")
+            status = "warning" if r.get("kind") == "warning" else "fail"
+            target.write(f"  {status_style(status, color=color)} {reason}\n")
             if r.get("inspect"):
                 target.write(
                     render_field("inspect", r["inspect"], color=color, dim_label=True) + "\n"

@@ -48,6 +48,28 @@ PROJECT_FIELDS = (
 _FIELD_INDEX = {field.key: field for field in PROJECT_FIELDS}
 
 
+def declaration_errors(data: dict) -> list[str]:
+    """Validate the shape before the parser extracts typed project values."""
+    tables = {"project", "design", "pdk", "flow", "params", "macros"}
+    errors = []
+    for name, table in data.items():
+        if name not in tables:
+            errors.append(f"unknown table [{name}]; valid tables: {', '.join(sorted(tables))}")
+            continue
+        if name not in {"design", "pdk", "flow"}:
+            continue
+        if not isinstance(table, dict):
+            errors.append(f"[{name}] must be a table")
+            continue
+        keys = {
+            field.key.split(".")[1] for field in PROJECT_FIELDS if field.key.startswith(name + ".")
+        }
+        for key in sorted(table.keys() - keys):
+            if (name, key) != ("flow", "run"):  # Dedicated legacy diagnostic.
+                errors.append(f"unknown key {name}.{key}; valid keys: {', '.join(sorted(keys))}")
+    return errors
+
+
 def lookup_project_field(key: str) -> ProjectField | None:
     return _FIELD_INDEX.get(key)
 

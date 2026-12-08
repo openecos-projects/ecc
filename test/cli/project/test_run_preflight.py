@@ -234,3 +234,16 @@ def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exi
     issues = real_config_issues(workspace, steps)
 
     assert (issues, sorted(workspace.directory.glob("*/config/dreamplace_ecc.json"))) == ([], [])
+
+
+@pytest.mark.parametrize("step", ["harden", "drc", "lvs", "antenna_check"])
+def test_preflight_requires_gds_for_layout_consumers(tmp_path, step):
+    from chipcompiler.data.pdk import PDK
+
+    view = tmp_path / "cells"
+    view.touch()
+    pdk = PDK(root=tmp_path, tech=view, lefs=[view], libs=[view], sdc=view, mapping_file=view)
+    assert real_pdk_issues(pdk, ["synthesis"]) == []
+    assert [issue["component"] for issue in real_pdk_issues(pdk, [step])] == ["pdk-gds"]
+    pdk.gds = [view]
+    assert real_pdk_issues(pdk, [step]) == []

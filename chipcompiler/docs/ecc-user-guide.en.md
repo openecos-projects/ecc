@@ -459,7 +459,7 @@ ecc run [OPTIONS]
   --workspace TEXT   create, select, or resume a workspace name or absolute path
   --resume           continue from the first non-successful step
   --from TEXT        re-execute from a step, or pair with --to for a new range workspace
-  --to TEXT          inclusive final step for a bounded range (requires --from)
+  --to TEXT          inclusive final step with --from or --resume
   --only TEXT        run exactly one persisted step
   --force            re-execute an already successful --only step
   --preset TEXT      flow preset override for this run only (not written back to ecc.toml), e.g. --preset syn_sta
@@ -552,7 +552,7 @@ ecc run --workspace cts-only --from cts --to cts      # new range workspace (ali
 ecc run --workspace cts-route --from cts --to routing # same; both ends accept aliases
 ```
 
-When creating a range workspace, only the design inputs required by the **entry step** are validated: Synthesis needs `rtl`; post_route_lec needs `netlist` + `golden_netlist`; pre_floorplan needs `netlist`; macro_placement, post_floorplan, preplace, place, diff_sizing, CTS, legalization, Timing optimization, route, filler, RCX, drc, lvs, and Harden need `def` + `netlist`; sta additionally needs `spef`; `sdc` is validated only when declared. `antenna_check`, power_analysis, and emir currently have no entry-input contract and rely on chained upstream artifacts, so begin such a range at an earlier validated checkpoint. Missing inputs report `step_input_missing`:
+When creating a range workspace, only the design inputs required by the **entry step** are validated: Synthesis needs `rtl`; post_route_lec needs `netlist` + `golden_netlist`; pre_floorplan needs `netlist`; macro_placement, post_floorplan, preplace, place, diff_sizing, CTS, legalization, Timing optimization, route, filler, RCX, drc, lvs, and Harden need `def` + `netlist`; sta additionally needs `spef`; `sdc` is validated only when declared. `antenna_check` and `emir` require `def` and `netlist`. EMIR also consumes upstream grid and power data. `power_analysis` requires `def`, `netlist`, and `spef`. Missing inputs report `step_input_missing`:
 
 ```console
 $ ecc run --from cts --to routing          # new range but def/netlist are missing
@@ -579,7 +579,7 @@ ecc run --project "$PROJECT" --workspace floorplan-2-place-route \
 ### 5.2 Workspace mode (debugging / re-runs)
 
 ```bash
-ecc run [--workspace NAME] [--resume | --from STEP [--to STEP] | --only STEP [--force]]
+ecc run [--workspace NAME] [--resume [--to STEP] | --from STEP [--to STEP] | --only STEP [--force]]
 ```
 
 - `--resume`: continue from the first non-successful step (the default when no selector is given);
@@ -1721,6 +1721,7 @@ ecc pdk set-root ~/pdk/icsprout55-pdk   # wire in a ready PDK checkout
 ecc pdk show                             # effective root, its source (ecc.toml / env / repo default), contents check
 ecc pdk show --json                      # same, as a JSON record array
 ecc pdk verify                           # verify the resolved PDK contents without changing configuration
+ecc pdk verify --root ./pdk --pdk ics55 --json
 ecc pdk unset                            # clear root; falls back to env vars / repo default
 ecc pdk set-root /bad/path               # -> [error] invalid_pdk_path (not a directory)
 ```

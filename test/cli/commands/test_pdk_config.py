@@ -1,5 +1,8 @@
+import json
 import os
 from typing import Any
+
+import pytest
 
 from chipcompiler.cli import main as cli_main
 
@@ -96,16 +99,9 @@ class TestPdkSetRoot:
 
 class TestPdkShow:
     def test_show_reports_ecc_toml_source(
-        self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
+        self, tmp_path, capsys, minimal_ics55_pdk_factory, create_cli_project, plain_records
     ):
-        project_dir = create_cli_project(pdk_root=str(tmp_path / "pdk-a"))
-        (tmp_path / "pdk-a").mkdir()
-        ((tmp_path / "pdk-a") / "VERSION").write_text("ics55-v2\n")
-        monkeypatch.setattr(
-            "chipcompiler.cli.project.config._validate_pdk_contents",
-            lambda name, root, overrides=None: None,
-        )
-
+        project_dir = create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk-a"))
         rc = cli_main.run(["pdk", "show", "--project", project_dir, "--plain"])
 
         data = plain_records(capsys.readouterr().out)
@@ -342,3 +338,45 @@ def test_pdk_set_root_preserves_crlf_line_endings(tmp_path, capsys):
     written = toml_path.read_bytes()
     assert f'root = "{pdk_dir}"\r\n'.encode() in written
     assert b"\n" not in written.replace(b"\r\n", b"")
+
+
+@pytest.mark.parametrize(
+    "field,index", [("lefs", 1), ("lefs", 2), ("libs", 1), ("libs", 2), ("gds", 0), ("gds", -1)]
+)
+@pytest.mark.parametrize("release", ["v1", "v2"])
+def test_verify_root_reports_expected_views(tmp_path, capsys, field, index, release):
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    (tmp_path / "VERSION").write_text(f"ics55-{release}")
+    views = PDK_ICS55(tmp_path)
+    for path in [views.tech, *views.lefs, *views.libs, *views.gds]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    command = ["pdk", "verify", "--root", str(tmp_path), "--pdk", "ics55", "--json"]
+    assert cli_main.run(command) == 0
+    expected = {
+        "pdk": "verify",
+        "status": "pass",
+        "reason": None,
+        "tech_lef_path": str(views.tech),
+        "lef_paths": list(map(str, views.lefs)),
+        "lib_paths": list(map(str, views.libs)),
+        "gds_paths": list(map(str, views.gds)),
+        "missing_files": [],
+    }
+    assert json.loads(capsys.readouterr().out)[-1] == expected
+    missing = getattr(views, field)[index]
+    missing.unlink()
+    relative = str(missing.relative_to(tmp_path))
+    with pytest.raises(ValueError) as error:
+        views.validate()
+    assert relative in str(error.value)
+    assert cli_main.run(command) == 1
+    record = json.loads(capsys.readouterr().out)[-1]
+    assert relative in record["reason"]
+    assert record == {
+        **expected,
+        "status": "incomplete",
+        "reason": record["reason"],
+        "missing_files": [relative],
+    }

@@ -718,7 +718,7 @@ ecc run --project "$PROJECT" --workspace floorplan-2-place-route \
 
 这会将 DEF/网表复制到新 workspace 的 `origin/`，从 placement 运行至 routing，不会重新运行 post-floorplan；`placement`、`routing` 是新建范围时可用的别名。`ecc project set` 修改的是项目级 `ecc.toml`，也会影响之后新建的 workspace。若这两个字段原来没有设置，在新 workspace 创建后执行 `ecc project unset design.def --project "$PROJECT"` 和 `ecc project unset design.netlist --project "$PROJECT"` 可恢复原先的项目入口。
 
-入口文件按首步要求校验：Synthesis 要 `rtl`；post_route_lec 要 `netlist` 和 `golden_netlist`；pre_floorplan 要 `netlist`；macro_placement、post_floorplan、preplace、place、diff_sizing、CTS、legalization、timing optimization、route、filler、RCX、DRC、LVS 和 Harden 要 `def` 和 `netlist`；STA 要 `def`、`netlist`、`spef`；`sdc` 可选。antenna_check、power_analysis 与 emir 没有入口输入契约，依赖上游链式产物，因此这类范围应从更早的有效检查点开始。缺什么会明确报错：
+入口文件按首步要求校验：Synthesis 要 `rtl`；post_route_lec 要 `netlist` 和 `golden_netlist`；pre_floorplan 要 `netlist`；macro_placement、post_floorplan、preplace、place、diff_sizing、CTS、legalization、timing optimization、route、filler、RCX、DRC、LVS 和 Harden 要 `def` 和 `netlist`；STA 要 `def`、`netlist`、`spef`；`sdc` 可选。antenna_check 与 emir 需要 `def` 和 `netlist`，emir 还依赖上游电网和功耗数据。power_analysis 需要 `def`、`netlist` 和 `spef`。缺什么会明确报错：
 
 ```console
 $ ecc run --from cts --to routing

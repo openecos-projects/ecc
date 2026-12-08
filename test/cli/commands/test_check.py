@@ -677,3 +677,25 @@ class TestCheckWorkspaceDisplay:
         records = plain_records(capsys.readouterr().out)
         assert records[0]["status"] == "checked"
         assert records[0]["workspace"] == "ws_b"
+
+
+def test_check_reports_all_declaration_errors(create_cli_project, capsys):
+    import json
+    from pathlib import Path
+
+    project = Path(create_cli_project())
+    (project / "ecc.toml").write_text(
+        "[desgin]\n[param]\n[macro]\n[macros]\n[project]\n"
+        '[design]\nclock="clk"\nrtl="top.v"\nfrequency_mhz=false\n'
+        '[pdk]\npath="."\n[flow]\nskip=[]\n'
+    )
+    assert cli_main.run(["check", "--project", str(project), "--json"]) == 1
+    reasons = [row["reason"] for row in json.loads(capsys.readouterr().out)]
+    for table in ("desgin", "param", "macro"):
+        assert any(
+            reason.startswith(f"unknown table [{table}]; valid tables:") for reason in reasons
+        )
+    for key in ("design.clock", "pdk.path", "flow.skip"):
+        assert any(reason.startswith(f"unknown key {key}; valid keys:") for reason in reasons)
+    assert "design.frequency_mhz must be a number" in reasons
+    assert "design.rtl must be a list of strings" in reasons

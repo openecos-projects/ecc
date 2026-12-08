@@ -102,13 +102,13 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                     root=root,
                 )
             )
-        if step_id.lower() == "rcx":
+        if step_id.lower() in {"rcx", "antenna_check"}:
             artifacts.append(
                 _artifact_ref(
                     step_dir / "feature" / f"{step_id}.step.json",
                     workspace_id=workspace_id,
                     step_id=step_id,
-                    kind="rcx_feature_facts",
+                    kind=f"{step_id.lower()}_feature_facts",
                     root=root,
                 )
             )
@@ -158,6 +158,11 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
             if tool_id.lower() in LEC_STEP_TOOLS
             else (f"{step_id}.db.rpt", f"{step_id}.rpt")
         )
+        if step_id == "emir":
+            report_dir = step_dir / "report"
+            report_names += ("ir_drop.json", "ir.rpt", "em_summary.csv", "supply_coverage.rpt")
+            if not _has_symlink(report_dir, root):
+                report_names += tuple(sorted(path.name for path in report_dir.glob("*.ir.worst")))
         for report_name in report_names:
             artifacts.append(
                 _artifact_ref(

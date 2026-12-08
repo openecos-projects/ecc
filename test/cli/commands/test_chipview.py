@@ -40,7 +40,7 @@ def _manifest(geometry: Path) -> None:
 
 def _workspace(tmp_path: Path, *, step: str = "routing") -> Path:
     workspace = tmp_path / "workspace"
-    step_dir = workspace / "routing_ecc" / "output"
+    step_dir = workspace / f"{step}_ecc" / "output"
     _manifest(step_dir / "geometry")
     (workspace / "home").mkdir(parents=True)
     (workspace / "home" / "flow.json").write_text(
@@ -159,3 +159,50 @@ def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, 
     manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
     assert calls[0][0][:3] == [str(viewer), "--manifest", str(manifest)]
     assert calls[0][0][-2:] == ["--mode", "view"]
+
+
+@pytest.mark.parametrize(
+    "step,sidecars",
+    [
+        (
+            "drc",
+            {"--drc-data": "output/geometry/check.bin", "--drc-statis": "analysis/drc_statis.csv"},
+        ),
+        (
+            "antenna_check",
+            {
+                "--antenna-data": "feature/antenna_check.step.json",
+                "--antenna-statis": "analysis/antenna_statis.csv",
+            },
+        ),
+        ("lvs", {"--lvs-data": "feature/lvs.step.json"}),
+        ("sta", {"--sta-feature-dir": "feature"}),
+    ],
+)
+def test_chipview_launches_with_step_sidecars(tmp_path, monkeypatch, step, sidecars):
+    workspace = _workspace(tmp_path, step=step)
+    root = workspace / f"{step}_ecc"
+    for flag, relative in sidecars.items():
+        path = root / relative
+        if flag == "--sta-feature-dir":
+            path.mkdir()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+    if step == "drc":
+        with (root / "output/geometry/geometry.manifest").open("a") as stream:
+            stream.write("drc=check.bin\n")
+    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (Path("viewer"), "test"))
+    monkeypatch.setattr(chipview, "_require_display", lambda: None)
+    calls = []
+
+    def launch(viewer, args, directory):
+        calls.append(args)
+        return {}
+
+    monkeypatch.setattr(chipview, "_launch_viewer", launch)
+    assert chipview.chipview(_input(step), _context(workspace)).exit_code == 0
+    (args,) = calls
+    assert {flag: args[args.index(flag) + 1] for flag in sidecars} == {
+        flag: str(root / relative) for flag, relative in sidecars.items()
+    }

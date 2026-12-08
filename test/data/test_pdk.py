@@ -38,7 +38,7 @@ def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
     invalid_root.mkdir(parents=True, exist_ok=True)
     (invalid_root / "VERSION").write_text("ics55-v2\n")
 
-    with pytest.raises(ValueError, match="PDK tech LEF is missing"):
+    with pytest.raises(ValueError, match="PDK tech LEF not found"):
         get_pdk("ics55", pdk_root=str(invalid_root))
 
 
@@ -84,6 +84,14 @@ def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_
             / "ICsprout55_SC9T_BASIC_HVT"
             / "liberty"
             / "ICsprout55_9THVT_ss_v1p08_125c_basic_nldm.lib",
+        ],
+        gds=[
+            stdcell_dir / f"ICsprout55_SC9T_BASIC_{vt}" / "gds" / f"ICsprout55_9T{vt}_basic.gds"
+            for vt in ("SVT", "LVT", "HVT")
+        ]
+        + [
+            resolved_root / "IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds",
+            resolved_root / "IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds",
         ],
         corners=[
             {"name": "TYPICAL", "temperature": [25], "spef_file": "./TYP.spef"},
@@ -191,7 +199,7 @@ def test_get_pdk_sg13g2_raises_on_missing_pdk_files(tmp_path, monkeypatch):
     invalid_root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("ECC_PDK_ROOT", str(invalid_root))
 
-    with pytest.raises(ValueError, match="PDK tech LEF is missing"):
+    with pytest.raises(ValueError, match="PDK tech LEF not found"):
         get_pdk("sg13g2")
 
 
@@ -402,6 +410,7 @@ def test_pdk_ics55_detects_versioned_gds_paths(tmp_path, minimal_ics55_pdk_facto
     rel_paths = [
         "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/gds/ICsprout55_9TSVT_basic.gds",
         "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/gds/ICsprout55_9TLVT_basic.gds",
+        "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT/gds/ICsprout55_9THVT_basic.gds",
         "IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds",
         "IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds",
     ]

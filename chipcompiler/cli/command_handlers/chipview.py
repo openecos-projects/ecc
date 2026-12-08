@@ -144,7 +144,7 @@ def _manifest_failure(manifest: Path, reason: str) -> CommandResult:
     )
 
 
-def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> None:
+def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str, str]:
     if not manifest.is_file():
         raise CommandError.from_result(_manifest_failure(manifest, "geometry manifest is missing"))
     try:
@@ -201,6 +201,8 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> None:
             raise CommandError.from_result(
                 _manifest_failure(manifest, f"manifest {key} file does not exist: {candidate}")
             )
+
+    return values
 
 
 def _viewer_candidates(env: dict[str, str]) -> list[tuple[Path, str]]:
@@ -363,7 +365,7 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     workspace = Path(workspace_dir)
     resolved = _resolve_step_geometry(workspace, command_input.step)
     manifest = resolved["manifest"]
-    _validate_manifest(
+    manifest_values = _validate_manifest(
         manifest,
         require_drc=resolved["name"].lower().startswith("drc"),
     )
@@ -374,10 +376,32 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     _require_display()
 
     args = ["--manifest", str(manifest), "--mode", "view"]
-    if resolved["drc_statis"].is_file() and resolved["name"].lower().startswith("drc"):
-        args.extend(["--drc-statis", str(resolved["drc_statis"])])
-    if resolved["map_root"].is_dir():
-        args.extend(["--map-root", str(resolved["map_root"])])
+    step_dir = resolved["directory"]
+    features = resolved["map_root"]
+    name = resolved["name"].lower()
+    sidecars = []
+    if name.startswith("drc"):
+        sidecars.extend(
+            [
+                ("--drc-data", manifest.parent / manifest_values["drc"]),
+                ("--drc-statis", resolved["drc_statis"]),
+            ]
+        )
+    elif name == "antenna_check":
+        for filename in ("antenna_check.step.json", "antennaCheck.step.json"):
+            if (features / filename).is_file():
+                sidecars.append(("--antenna-data", features / filename))
+                break
+        sidecars.append(("--antenna-statis", step_dir / "analysis" / "antenna_statis.csv"))
+    elif name == "lvs":
+        sidecars.append(("--lvs-data", features / "lvs.step.json"))
+    for flag, path in sidecars:
+        if path.is_file() and path.resolve().is_relative_to(step_dir.resolve()):
+            args.extend([flag, str(path)])
+    if features.is_dir():
+        args.extend(["--map-root", str(features)])
+        if name == "sta":
+            args.extend(["--sta-feature-dir", str(features)])
 
     launch = _launch_viewer(viewer, args, workspace)
     return CommandResult.ok(

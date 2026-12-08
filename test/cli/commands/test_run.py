@@ -383,15 +383,12 @@ class TestWorkspaceRun:
         def selected_step_names(flow, *, from_step=None, through=None, only=None, force=False):
             if seen.selected_error is not None:
                 raise seen.selected_error
+            seen.bounded_through = through
             seen.selected = {"from_step": from_step, "only": only, "force": force}
             if only is not None:
                 return [] if not force else [only]
             if from_step is not None:
                 return [from_step, "cts"]
-            return ["placement", "cts"]
-
-        def bounded_resume_names(flow, through):
-            seen.bounded_through = through
             return ["placement", "cts"]
 
         def run_only(flow, name, *, force=False, event_sink=None):
@@ -407,6 +404,7 @@ class TestWorkspaceRun:
             return seen.result
 
         def run_resume(flow, *, through=None, event_sink=None):
+            seen.resume_through = through
             seen.resume = True
             seen.max_parallel_steps.append(flow.max_parallel_steps)
             seen.event_sinks.append(event_sink)
@@ -419,7 +417,6 @@ class TestWorkspaceRun:
         monkeypatch.setattr("chipcompiler.data.load_workspace", fake_load_workspace)
         monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
         monkeypatch.setattr("chipcompiler.engine.rerun.selected_step_names", selected_step_names)
-        monkeypatch.setattr("chipcompiler.engine.rerun.bounded_resume_names", bounded_resume_names)
         monkeypatch.setattr("chipcompiler.engine.rerun.run_only", run_only)
         monkeypatch.setattr("chipcompiler.engine.rerun.run_from", run_from)
         monkeypatch.setattr("chipcompiler.engine.rerun.run_resume", run_resume)
@@ -474,6 +471,24 @@ class TestWorkspaceRun:
         assert workspace_mocks.bounded_through == "harden"
         assert workspace_mocks.executable == {"placement", "cts"}
         assert workspace_mocks.resume is True
+
+    def test_resume_through_selected_step(self, workspace_mocks):
+        assert (
+            cli_main.run(
+                [
+                    "run",
+                    "--project",
+                    workspace_mocks.project,
+                    "--workspace",
+                    "workspace",
+                    "--resume",
+                    "--to",
+                    "cts",
+                ]
+            )
+            == 0
+        )
+        assert workspace_mocks.bounded_through == workspace_mocks.resume_through == "cts"
 
     def test_from_step_wiring(self, workspace_mocks):
         rc = cli_main.run(

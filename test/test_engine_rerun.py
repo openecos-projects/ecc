@@ -435,6 +435,15 @@ class TestRunResume:
         assert result.executed == ("placement", "cts")
         assert calls == [("placement", True), ("cts", True)]
 
+    @pytest.mark.parametrize("through,executed", [("synthesis", ()), ("placement", ("placement",))])
+    def test_bounded_resume_stops_at_requested_step(self, monkeypatch, tmp_path, through, executed):
+        flow = _make_run_flow(
+            tmp_path, [("synthesis", "Success"), ("placement", "Incomplete"), ("cts", "Unstart")]
+        )
+        calls = _fake_execution(flow, monkeypatch)
+        assert rerun.run_resume(flow, through=through).executed == executed
+        assert calls == [(step, True) for step in executed]
+
     def test_all_success_is_noop(self, monkeypatch, tmp_path):
         flow = _make_run_flow(tmp_path, [("placement", "Success")])
         calls = _fake_execution(flow, monkeypatch)

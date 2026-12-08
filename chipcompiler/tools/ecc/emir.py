@@ -3,19 +3,22 @@
 import shlex
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.analysis.qor.emir import read_emir_report
+from chipcompiler.data import EccStep, StateEnum, StepEnum, StepMetrics, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
 from chipcompiler.tools.ecc.emir_artifacts import (
+    EMIR_REPORTER_DIRECTORY,
     discard_ir_snapshot,
     publish_emir_reports,
     publish_ir_snapshot,
 )
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
-from chipcompiler.utility import json_read
+from chipcompiler.utility import json_read, json_write
 
 #: The packaged placeholder technology file the workspace injects when none is
 #: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
@@ -120,8 +123,21 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
             )
         except Exception as error:
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Success)
-    return True
+    facts = read_emir_report(workspace.directory, step.data.steps["emir"] / EMIR_REPORTER_DIRECTORY)
+    measurements = {
+        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
+        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
+    }
+    saved = (
+        step.feature.step is not None
+        and json_write(step.feature.step, {"emir": measurements})
+        and runner.save_step_metrics(workspace, step, StepMetrics(data=measurements))
+    )
+    return finalize_save_stage(
+        sub_flow,
+        saved=saved,
+        on_saved=lambda: runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+    )
 
 
 def _typical_spef_path(workspace: Workspace, step: EccStep, runner) -> str:

@@ -4,6 +4,7 @@
 from dataclasses import asdict, fields
 from pathlib import Path
 
+_PDK_GDS_STEPS = frozenset({"harden", "gds", "drc", "lvs", "antenna_check"})
 _PDK_MAPPING_STEPS = frozenset({"filler", "harden"})
 _PDK_SDC_STEPS = frozenset({"sta", "power_analysis", "harden"})
 
@@ -104,6 +105,13 @@ def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
         issues.append(_issue("pdk", root, str(exc)))
 
     selected = set(step_names)
+    if selected & _PDK_GDS_STEPS and not pdk.gds:
+        from chipcompiler.tools.ecc.gds_merge import derive_gds_from_lefs
+
+        if not derive_gds_from_lefs(pdk.lefs):
+            issues.append(
+                _issue("pdk-gds", root, "Configure pdk.overrides.gds with the cell GDS files.")
+            )
     mapping_steps = sorted(selected & _PDK_MAPPING_STEPS)
     if mapping_steps:
         mapping_file = getattr(pdk, "mapping_file", None)

@@ -69,11 +69,15 @@ def show_cmd(
 @pdk_app.command("verify", help="Verify the resolved PDK contents without changing configuration")
 def verify_cmd(
     *,
+    root: Annotated[str | None, typer.Option(help="Verify this PDK directory directly")] = None,
+    pdk: Annotated[str | None, typer.Option(help="PDK family name")] = None,
     project: ProjectOption = None,
     plain: PlainOption = False,
     json_output: JsonOption = False,
 ) -> None:
     command_input = PdkShowInput(
+        root=root,
+        pdk=pdk,
         output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
     )

@@ -6,10 +6,18 @@ from chipcompiler.cli.core.output import flow_step_status
 from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
 from chipcompiler.data import LEC_STEP_TOOLS
 from chipcompiler.data.step import STEP_TOOLS, StepDirectories, recorded_step_directory
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 from chipcompiler.engine.snapshot.limits import CHECKLIST_READ_MAX_BYTES
 
-_VIOLATION_METRICS = {
+_CHECKER_METRICS = {
     "drc": ("drc_count",),
+    "antenna_check": (
+        "antenna_violation_count",
+        "antenna_signal_net_count",
+        "antenna_gate_pin_count",
+    ),
+    "emir": ("emir_ir_drop_ratio", "emir_em_violation_count"),
+    "power_analysis": ("power_analysis_dynamic_uw", "power_analysis_leakage_uw"),
     "lvs": ("lvs_count",),
     "sta": ("sta_setup_violation_count", "sta_hold_violation_count"),
 }
@@ -24,6 +32,8 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
         "counts": {},
         "source": None,
     }
+    if step["name"] in ADVISORY_FLOW_STEPS:
+        record["advisory"] = True
     if flow_step_status(step["state"]) != "success":
         return record
     name, tool = step["name"], step["tool"]
@@ -36,7 +46,7 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
         if "directory" in step
         else StepDirectories.at(root).name(name)
     )
-    metric_ids = _VIOLATION_METRICS.get(name)
+    metric_ids = _CHECKER_METRICS.get(name)
     if metric_ids is None:
         if tool in LEC_STEP_TOOLS:
             return _lec_evidence(root, step_root, name, design, record)
@@ -67,7 +77,7 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
     ):
         record["availability"] = "invalid"
         return record
-    counts = {}
+    values = {}
     for metric_id in metric_ids:
         if metric_id in integrity.get("invalid_metric_source_ids", []):
             record["availability"] = "invalid"
@@ -89,18 +99,42 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
             or not isinstance(value, (int, float))
             or (isinstance(value, float) and not isfinite(value))
             or value < 0
-            or int(value) != value
+            or (metric.get("unit") == "count" and int(value) != value)
         ):
             record["availability"] = "invalid"
             return record
-        counts[metric_id] = int(value)
+        values[metric_id] = value
+    counts = {
+        key: int(value) for key, value in values.items() if METRIC_REGISTRY[key][0] == "count"
+    }
     record["counts"] = counts
-    if not counts:
-        record["availability"] = "missing_count"
+    if name in {"emir", "power_analysis"}:
+        record["measurements"] = values
+    if not values:
+        record["availability"] = (
+            "missing_measurement" if name in {"emir", "power_analysis"} else "missing_count"
+        )
         return record
-    complete = len(counts) == len(metric_ids)
-    violated = any(count > 0 for count in counts.values())
+    complete = len(values) == len(metric_ids)
     record["availability"] = "available" if complete else "partial"
+    if name == "power_analysis":
+        record["verdict"] = "measured"
+        return record
+    if name == "antenna_check":
+        violations = counts.get("antenna_violation_count")
+        covered = bool(
+            counts.get("antenna_gate_pin_count") and counts.get("antenna_signal_net_count")
+        )
+        if not covered and not violations:
+            record["availability"] = "not_verified"
+            return record
+        record["violation_count"] = violations
+        violated = bool(violations)
+    else:
+        violated = (
+            any(count > 0 for count in counts.values())
+            or values.get("emir_ir_drop_ratio", 0) > 0.05
+        )
     record["has_violations"] = True if violated else False if complete else None
     record["verdict"] = "violated" if violated else "clean" if complete else "unknown"
     if len(metric_ids) == 1:
