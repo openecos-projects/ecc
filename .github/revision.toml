@@ -7,14 +7,15 @@ version = "2026-10-14"
 sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 
 [sizer]
+# branch: feat/midplace-resyn
 repo = "openecos-projects/ecc-sizer"
 workflow = "ci.yml"
-run_id = 46617818164
-git_commit = "0103e5a9bcdc9b2ecf0e5eb648d07dd1ae055729"
+run_id = 48007262688
+git_commit = "0f67733ff90b085839c3a46c6d6579255f1a4d87"
 artifact = "ecc-sizer-linux-x64"
 archive = "ecc-sizer-linux-x64.tar.gz"
 root_marker = "src/sizer_os.tcl"
-sha256 = "c2951a9edec4fce4aecbb6e893c9f30777ef6e506d6dbb20581c7251cf9501b2"
+sha256 = "34d66f44bb6568e6904759f386e73efc58a9cd2ff0ce83729e3c32255b8f6be5"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
