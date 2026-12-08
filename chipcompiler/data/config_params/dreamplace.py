@@ -52,6 +52,38 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
     "buffering_continuous_steps": "number of steps in the standalone buffering optimizer",
     "buffering_fixed_buffer_master": "physical buffer master used for Segment buffering",
     "buffering_segment_count_timing_backend": "timing implementation for Segment buffering",
+    "coarse_gp_only_flag": (
+        "whether to run pure-wirelength coarse global placement only and stop at "
+        "coarse_gp_stop_overflow without legalization or detailed placement for "
+        "external mid-placement optimization"
+    ),
+    "coarse_gp_stop_overflow": (
+        "target overflow threshold in (0, 1) when coarse_gp_only_flag is enabled"
+    ),
+    "midplace_resyn_enable": (
+        "enable two-phase placement with external mid-placement Sizer HFN/sizing and "
+        "diagnostic-gated ABC critical-cone resynthesis"
+    ),
+    "midplace_coarse_stop_overflow": (
+        "overflow threshold in (0, 1) where Phase-1 coarse global placement pauses "
+        "before invoking mid-placement Sizer"
+    ),
+    "midplace_resyn_force": (
+        "bypass the mid-placement diagnostic gate and force ABC critical-cone "
+        "resynthesis during Phase-2 Sizer"
+    ),
+    "midplace_resyn_max_utilization": (
+        "maximum projected standard-cell core utilization in (0, 1] allowed for "
+        "mid-placement ABC critical-cone resynthesis"
+    ),
+    "midplace_resyn_max_util_delta": (
+        "maximum single-shot standard-cell core utilization increase in (0, 1] "
+        "allowed for mid-placement ABC critical-cone resynthesis"
+    ),
+    "midplace_resyn_area_weight": (
+        "area-delay Pareto balance weight (>= 0) for mid-placement ABC critical-cone "
+        "resynthesis; 0 selects pure minimum-delay mapping, larger values favor compact area"
+    ),
     "density_weight": "initial weight of density cost",
     "cell_model_schema": "cell timing model schema; null uses the existing flow default",
     "piecewise_gradient_mode": "piecewise cell gradient, linear6_ste | native_piecewise",
@@ -253,6 +285,14 @@ SCHEMAS = (
     _place("buffering_continuous_steps", 120),
     _place("buffering_fixed_buffer_master", ""),
     _place("buffering_segment_count_timing_backend", "cpp_cuda_segment_transfer_explicit_autograd"),
+    _place("coarse_gp_only_flag", 0, type="int"),
+    _place("coarse_gp_stop_overflow", 0.1, type="float"),
+    _place("midplace_resyn_enable", default=False, type="bool"),
+    _place("midplace_coarse_stop_overflow", 0.1, type="float"),
+    _place("midplace_resyn_force", default=False, type="bool"),
+    _place("midplace_resyn_max_utilization", 0.92, type="float"),
+    _place("midplace_resyn_max_util_delta", 0.12, type="float"),
+    _place("midplace_resyn_area_weight", 1.5, type="float"),
     _place("density_weight", 0.00008),
     _place("cell_model_schema", "main_id_arc_offset_piecewise_linear", type="str"),
     _place(

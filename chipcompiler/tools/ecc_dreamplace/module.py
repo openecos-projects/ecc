@@ -52,7 +52,13 @@ class DreamplaceModule:
         self.param_path = step_config_path(workspace, step)
         self.result_dir = str(step.data.workdir_for(step.name))
 
-    def _build_params(self, params_cls, *, mode: DreamplaceRunMode):
+    def _build_params(
+        self,
+        params_cls,
+        *,
+        mode: DreamplaceRunMode,
+        stop_overflow: float | None = None,
+    ):
         if not self.param_path.is_file():
             raise FileNotFoundError(f"DreamPlace step config is missing: {self.param_path}")
         with open(self.param_path, encoding="utf-8") as f_reader:
@@ -92,6 +98,9 @@ class DreamplaceModule:
         # above must not override the stages this mode runs.
         for name, value in MODE_FLAGS.get(mode, {}).items():
             setattr(params, name, value)
+        if mode is DreamplaceRunMode.COARSE_GP and stop_overflow is not None:
+            params.coarse_gp_stop_overflow = float(stop_overflow)
+            params.stop_overflow = float(stop_overflow)
 
         if mode in (
             DreamplaceRunMode.DIFF_OPT,
@@ -213,6 +222,7 @@ class DreamplaceModule:
     def _log_path(self, *, mode: DreamplaceRunMode) -> str:
         log_name = {
             DreamplaceRunMode.PLACEMENT: "dreamplace_placement.log",
+            DreamplaceRunMode.COARSE_GP: "dreamplace_coarse_gp.log",
             DreamplaceRunMode.DIFF_OPT: "dreamplace_diff_opt.log",
             DreamplaceRunMode.DIFF_SIZING: "dreamplace_diff_sizing.log",
             DreamplaceRunMode.MACRO_PLACEMENT: "dreamplace_macro_placement.log",
@@ -222,7 +232,11 @@ class DreamplaceModule:
         return os.path.join(self.result_dir, log_name)
 
     def _file_handler_path(self, *, mode: DreamplaceRunMode) -> str:
-        if mode in (DreamplaceRunMode.MACRO_PLACEMENT, DreamplaceRunMode.TIMING_DRIVEN_DP):
+        if mode in (
+            DreamplaceRunMode.COARSE_GP,
+            DreamplaceRunMode.MACRO_PLACEMENT,
+            DreamplaceRunMode.TIMING_DRIVEN_DP,
+        ):
             return self._log_path(mode=mode)
         if mode is DreamplaceRunMode.LEGALIZATION and self.step.name != StepEnum.LEGALIZATION.value:
             return self._log_path(mode=mode)
@@ -262,12 +276,17 @@ class DreamplaceModule:
                 if handler not in root_logger.handlers:
                     root_logger.addHandler(handler)
 
-    def _run(self, *, mode: DreamplaceRunMode) -> bool:
+    def _run(
+        self,
+        *,
+        mode: DreamplaceRunMode,
+        stop_overflow: float | None = None,
+    ) -> bool:
         from dreamplace.Params import Params
         from dreamplace.Placer import PlacementEngine
 
         with self._configure_root_logging(mode=mode):
-            params = self._build_params(Params, mode=mode)
+            params = self._build_params(Params, mode=mode, stop_overflow=stop_overflow)
 
             capture = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
             if capture:
@@ -331,6 +350,9 @@ class DreamplaceModule:
 
     def run_placement(self) -> bool:
         return self._run(mode=DreamplaceRunMode.PLACEMENT)
+
+    def run_coarse_gp(self, *, stop_overflow: float | None = None) -> bool:
+        return self._run(mode=DreamplaceRunMode.COARSE_GP, stop_overflow=stop_overflow)
 
     def run_diff_opt(self) -> bool:
         return self._run(mode=DreamplaceRunMode.DIFF_OPT)

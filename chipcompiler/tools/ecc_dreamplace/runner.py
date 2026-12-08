@@ -34,6 +34,19 @@ def _placement_backend(workspace: Workspace, step: EccStep) -> str:
     return str(json_read(config_path).get("place_io_engine", "ieda") or "ieda").lower()
 
 
+def _midplace_resyn_options(workspace: Workspace, step: EccStep) -> dict:
+    config_path = effective_config_path(workspace, step)
+    raw = json_read(config_path) if config_path is not None else {}
+    return {
+        "enable": bool(raw.get("midplace_resyn_enable", False)),
+        "coarse_stop_overflow": float(raw.get("midplace_coarse_stop_overflow", 0.10)),
+        "resyn_force": bool(raw.get("midplace_resyn_force", False)),
+        "resyn_max_utilization": float(raw.get("midplace_resyn_max_utilization", 0.92)),
+        "resyn_max_util_delta": float(raw.get("midplace_resyn_max_util_delta", 0.12)),
+        "resyn_area_weight": float(raw.get("midplace_resyn_area_weight", 1.5)),
+    }
+
+
 def _is_final_placement(step: EccStep) -> bool:
     """Whether placement is the final step of the flow, as its req.json says."""
     return step.directory is not None and load_request(Path(step.directory)).final_step
@@ -199,12 +212,74 @@ def _run_placement_mode(
 
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+    placement_input_def = step.input.def_
+    placement_input_verilog = step.input.verilog
+    if mode is DreamplaceRunMode.PLACEMENT and backend == "ecc":
+        midplace_opts = _midplace_resyn_options(workspace, step)
+        if midplace_opts["enable"]:
+            from chipcompiler.tools.ecc_sizer.runner import run_midplace_sizer
+
+            workdir = step.data.workdir_for(step.name)
+            if workdir is None:
+                sub_flow.update_step(step_name=run_stage, state=StateEnum.Imcomplete)
+                return False
+            midplace_dir = Path(workdir) / "midplace"
+            midplace_dir.mkdir(parents=True, exist_ok=True)
+            coarse_def = midplace_dir / "01_coarse_gp.def"
+            coarse_v = midplace_dir / "01_coarse_gp.v"
+            midplace_def = midplace_dir / "02_midplace.def"
+            midplace_v = midplace_dir / "02_midplace.v"
+
+            coarse_module = DreamplaceModule(
+                workspace=workspace,
+                step=step,
+                ecc_module=ecc_module,
+                input_def=step.input.def_,
+                input_verilog=step.input.verilog,
+                output_def=coarse_def,
+                output_verilog=coarse_v,
+            )
+            if not coarse_module.run_coarse_gp(stop_overflow=midplace_opts["coarse_stop_overflow"]):
+                sub_flow.update_step(step_name=run_stage, state=StateEnum.Imcomplete)
+                return False
+
+            if not run_midplace_sizer(
+                workspace,
+                step,
+                workdir=midplace_dir,
+                input_def=coarse_def,
+                input_verilog=coarse_v,
+                output_def=midplace_def,
+                output_verilog=midplace_v,
+                resyn_enable=True,
+                resyn_force=midplace_opts["resyn_force"],
+                resyn_max_util=midplace_opts["resyn_max_utilization"],
+                resyn_max_util_delta=midplace_opts["resyn_max_util_delta"],
+                resyn_area_weight=midplace_opts["resyn_area_weight"],
+            ):
+                sub_flow.update_step(step_name=run_stage, state=StateEnum.Imcomplete)
+                return False
+
+            if ecc_module is None:
+                return False
+            ecc_module.close()
+            midplace_load_step = replace(
+                step,
+                input=StepInput(def_=str(midplace_def), verilog=str(midplace_v), db=None),
+            )
+            ecc_module = ecc_runner.create_db_engine(workspace, midplace_load_step)
+            if ecc_module is None:
+                sub_flow.update_step(step_name=run_stage, state=StateEnum.Imcomplete)
+                return False
+            placement_input_def = str(midplace_def)
+            placement_input_verilog = str(midplace_v)
+
     dreamplace_module = DreamplaceModule(
         workspace=workspace,
         step=step,
         ecc_module=None if openroad_backend else ecc_module,
-        input_def=step.input.def_,
-        input_verilog=step.input.verilog,
+        input_def=placement_input_def,
+        input_verilog=placement_input_verilog,
         output_def=step.output.def_,
         output_verilog=step.output.verilog,
     )
