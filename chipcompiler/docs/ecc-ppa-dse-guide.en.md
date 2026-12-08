@@ -1204,7 +1204,8 @@ parameters. New-project defaults are not the baseline.
 | macro_placement / post_floorplan / preplace / placement / diff_sizing | `design.def` + `design.netlist` | Matching checkpoint from the preceding stage |
 | cts / legalization / timing_optimization / routing / filler / lvs / drc / harden | `design.def` + `design.netlist` | Matching completed preceding checkpoint |
 | sta | Both above + `design.spef` | Real RCX and matching design; early placement is not equivalent |
-| antenna_check / power_analysis / emir | No entry-input contract | Start from an earlier validated checkpoint; these steps rely on chained upstream artifacts |
+| antenna_check / emir | `def`, `netlist` | EMIR also consumes upstream power and grid data |
+| power_analysis | `def`, `netlist`, `spef` | Requires extracted parasitics |
 
 An explicitly declared SDC is also validated. Macro models and physical libraries
 must remain complete. Do not combine an arbitrary DEF with another candidate's

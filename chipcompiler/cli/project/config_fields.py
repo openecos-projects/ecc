@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 FREQUENCY_ERROR = "design.frequency_mhz must be greater than 0"
+FREQUENCY_TYPE_ERROR = "design.frequency_mhz must be a number"
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,27 @@ PROJECT_FIELDS = (
 _FIELD_INDEX = {field.key: field for field in PROJECT_FIELDS}
 
 
+def declaration_errors(data: dict) -> list[str]:
+    """Validate the shape before the parser extracts typed project values."""
+    tables = {"project", "design", "pdk", "flow", "params", "macros"}
+    errors = []
+    for name, table in data.items():
+        if name not in tables:
+            errors.append(f"unknown table [{name}]; valid tables: {', '.join(sorted(tables))}")
+            continue
+        if name not in {"design", "pdk", "flow"}:
+            continue
+        if not isinstance(table, dict):
+            continue
+        keys = {
+            field.key.split(".")[1] for field in PROJECT_FIELDS if field.key.startswith(name + ".")
+        }
+        for key in sorted(table.keys() - keys):
+            if (name, key) != ("flow", "run"):  # Dedicated legacy diagnostic.
+                errors.append(f"unknown key {name}.{key}; valid keys: {', '.join(sorted(keys))}")
+    return errors
+
+
 def lookup_project_field(key: str) -> ProjectField | None:
     return _FIELD_INDEX.get(key)
 
@@ -75,7 +97,9 @@ def project_field_type_errors(data: dict) -> dict[str, str]:
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 errors[field.key] = f"{field.key} must be an array of strings"
         elif field.type == "float":
-            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+            if type(value) not in (int, float):
+                errors[field.key] = FREQUENCY_TYPE_ERROR
+            elif not isfinite(value) or value < 0:
                 errors[field.key] = FREQUENCY_ERROR
         elif not isinstance(value, str):
             errors[field.key] = f"{field.key} must be a string"

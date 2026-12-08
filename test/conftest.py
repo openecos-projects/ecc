@@ -66,6 +66,12 @@ def create_minimal_ics55_pdk(root):
         lib_path.parent.mkdir(parents=True, exist_ok=True)
         lib_path.write_text("library(test) { }\n")
 
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    for path in PDK_ICS55(root).gds:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
     return root
 
 

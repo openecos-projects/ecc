@@ -12,7 +12,12 @@ from chipcompiler.data.pdk import BUILTIN_PDK_NAMES
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
-from .config_fields import FREQUENCY_ERROR, project_field_type_errors
+from .config_fields import (
+    FREQUENCY_ERROR,
+    FREQUENCY_TYPE_ERROR,
+    declaration_errors,
+    project_field_type_errors,
+)
 from .timing_inputs import resolve_timing_input_metadata
 
 #: PDK names `pdk.name` accepts: the built-in profiles of chipcompiler.data.pdk.
@@ -77,6 +82,7 @@ class ProjectConfig:
     # ("project.json" / "ecc.toml"); None when never resolved.
     _skip_steps_source: str | None = field(default=None, init=False, repr=False)
     _toml_error: str | None = field(default=None, init=False, repr=False)
+    _declaration_errors: list[str] = field(default_factory=list, init=False, repr=False)
     _field_type_errors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _param_errors: list[str] = field(default_factory=list, init=False, repr=False)
     _timing_input_error: str | None = field(default=None, init=False, repr=False)
@@ -204,17 +210,13 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
 
     project_dir = os.path.dirname(os.path.abspath(config_path))
 
+    errors = declaration_errors(data)
     raw_frequency = design.get("frequency_mhz", 0)
-    try:
-        # bool is an int subclass, but a Boolean is not a clock frequency.
-        freq = 0.0 if isinstance(raw_frequency, bool) else float(raw_frequency)
-    except (TypeError, ValueError):
-        freq = 0.0
-
+    if isinstance(raw_frequency, bool) or not isinstance(raw_frequency, (int, float)):
+        raw_frequency = 0
     rtl_raw = design.get("rtl", [])
-    if not isinstance(rtl_raw, list):
+    if not isinstance(rtl_raw, list) or not all(isinstance(path, str) for path in rtl_raw):
         rtl_raw = []
-    design_rtl = [v for v in rtl_raw if isinstance(v, str)]
 
     def _str(val, default=""):
         return val if isinstance(val, str) else default
@@ -235,14 +237,14 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
     cfg = ProjectConfig(
         design_name=_str(design.get("name", "")),
         design_top=_str(design.get("top", "")),
-        design_rtl=design_rtl,
+        design_rtl=rtl_raw,
         design_netlist=_str(design.get("netlist", "")),
         design_golden_netlist=_str(design.get("golden_netlist", "")),
         design_def=_str(design.get("def", "")),
         design_sdc=_str(design.get("sdc", "")),
         design_spef=_str(design.get("spef", "")),
         design_clock_port=_str(design.get("clock_port", "")),
-        design_frequency_mhz=freq,
+        design_frequency_mhz=float(raw_frequency),
         pdk_name=_str(pdk.get("name", "")),
         pdk_root=_str(pdk.get("root", "")),
         pdk_overrides=pdk_overrides,
@@ -255,6 +257,7 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
         config_path=config_path,
         project_dir=project_dir,
     )
+    cfg._declaration_errors = errors
     cfg._clock_material = design.get("clock_port", "")
     cfg._field_type_errors = project_field_type_errors(data)
 
@@ -346,9 +349,12 @@ def validate_project_config(
 
     project_timing_fields = {"design.sdc", "design.clock_port", "design.frequency_mhz"}
     errors = [
-        problem
-        for key, problem in cfg._field_type_errors.items()
-        if validate_timing_input or key not in project_timing_fields
+        *cfg._declaration_errors,
+        *(
+            problem
+            for key, problem in cfg._field_type_errors.items()
+            if validate_timing_input or key not in project_timing_fields
+        ),
     ]
 
     for pe in cfg._pdk_config_errors:
@@ -395,8 +401,9 @@ def validate_project_config(
                 errors.append("design.clock_port is required")
             if (
                 requires_timing
-                and (not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0)
+                and FREQUENCY_TYPE_ERROR not in errors
                 and FREQUENCY_ERROR not in errors
+                and (not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0)
             ):
                 errors.append(FREQUENCY_ERROR)
     if not cfg.pdk_name:

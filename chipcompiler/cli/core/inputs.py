@@ -211,6 +211,8 @@ class PdkSetRootInput:
 class PdkShowInput:
     output: OutputOptions
     project: ProjectOptions = ProjectOptions()
+    root: str | None = None
+    pdk: str | None = None
 
 
 @dataclass(frozen=True)

@@ -268,11 +268,17 @@ def test_no_clock_timing_validation(tmp_path, no_clock, clock, frequency, expect
     assert _timing_errors(cfg) == expected
 
 
-@pytest.mark.parametrize("frequency", [-1, 0, "nan", "inf", "-inf", "true", '"fast"', "[]"])
+@pytest.mark.parametrize("frequency", [-1, 0, "nan", "inf", "-inf"])
 def test_retained_clock_requires_a_positive_finite_numeric_frequency(tmp_path, frequency):
     cfg = _load_config(tmp_path, clock='"clk"', frequency=frequency)
 
     assert _timing_errors(cfg) == ["design.frequency_mhz must be greater than 0"]
+
+
+@pytest.mark.parametrize("frequency", ["true", '"fast"', "[]"])
+def test_retained_clock_rejects_non_numeric_frequency(tmp_path, frequency):
+    cfg = _load_config(tmp_path, clock='"clk"', frequency=frequency)
+    assert _timing_errors(cfg) == ["design.frequency_mhz must be a number"]
 
 
 def test_to_parameters_trims_nonempty_clock_and_normalizes_whitespace(tmp_path):
@@ -395,7 +401,7 @@ def test_effective_config_carries_no_clock_without_losing_inserts(tmp_path, mani
     [
         ('no_clock = "yes"', 'clock_port = ""', "frequency_mhz = 0", "no_clock must be a boolean"),
         ("", 'clock_port = ["clk"]', "frequency_mhz = 100", "clock material must be a string"),
-        ("", 'clock_port = "clk"', "frequency_mhz = true", "frequency_mhz must be greater than 0"),
+        ("", 'clock_port = "clk"', "frequency_mhz = true", "frequency_mhz must be a number"),
     ],
 )
 def test_invalid_project_values_fail_before_workspace_creation(

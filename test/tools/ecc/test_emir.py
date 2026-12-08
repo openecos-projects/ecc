@@ -498,3 +498,19 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "pass"
+
+
+def test_completed_emir_saves_measured_qor(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.9 1.0 pin net\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    assert runner.run_step(workspace, step, module)
+    payload = json_read(step.analysis.qor_metrics)
+    assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
+        "emir_ir_drop_ratio": 0.1,
+        "emir_em_violation_count": 1,
+    }

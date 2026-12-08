@@ -48,6 +48,20 @@ from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import dict_to_str, json_read, json_write
 
 QOR_METRIC_MAP = {
+    "emir_ir_drop_ratio": {
+        "name": "emir_ir_drop_ratio",
+        "display_name": "Worst voltage deviation",
+        "unit": "ratio",
+        "dimension": "power_integrity",
+        "polarity": "lower_is_better",
+    },
+    "emir_em_violation_count": {
+        "name": "emir_em_violation_count",
+        "display_name": "Evaluated EM violations",
+        "unit": "count",
+        "dimension": "power_integrity",
+        "polarity": "lower_is_better",
+    },
     "Cell area": {
         "name": "synthesis_cell_area",
         "display_name": "Synthesis Cell Area",
@@ -2123,7 +2137,10 @@ def _metric_feature_source(
     feature_path = None
     selector = ""
 
-    if metric_id.startswith("power_analysis_"):
+    if metric_id.startswith("emir_"):
+        feature_path = getattr(step.feature, "step", None)
+        selector = f"/emir/{metric_id}"
+    elif metric_id.startswith("power_analysis_"):
         feature_dir = getattr(step.feature, "dir", None)
         feature_path = (
             Path(feature_dir) / f"{StepEnum.POWER_ANALYSIS.value}.step.json"

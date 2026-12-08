@@ -49,6 +49,8 @@ METRIC_REGISTRY = {
     "rcx_worst_coupling_capacitance_ff": ("fF", "lower_is_better"),
     "drc_count": ("count", "lower_is_better"),
     "lvs_count": ("count", "lower_is_better"),
+    "emir_ir_drop_ratio": ("ratio", "lower_is_better"),
+    "emir_em_violation_count": ("count", "lower_is_better"),
     "antenna_violation_count": ("count", "lower_is_better"),
     "antenna_signal_net_count": ("count", "trend_only"),
     "antenna_gate_pin_count": ("count", "trend_only"),

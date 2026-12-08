@@ -1044,7 +1044,8 @@ PDK/资源/override、SDC 及完整固定参数；这里不把新项目的默认
 | macro_placement / post_floorplan / preplace / placement / diff_sizing | `design.def` + `design.netlist` | 相应前一步的配套物理检查点 |
 | cts / legalization / timing_optimization / routing / filler / lvs / drc / harden | `design.def` + `design.netlist` | 相应前一步完成的配套检查点 |
 | sta | 上述两项 + `design.spef` | 真实 RCX 与对应设计；不是早期 placement 的替代输入 |
-| antenna_check / power_analysis / emir | 无入口输入契约 | 从更早的有效检查点开始；依赖上游链式产物 |
+| antenna_check / emir | `def`、`netlist` | EMIR 还需要上游功耗和电网数据 |
+| power_analysis | `def`、`netlist`、`spef` | 需要提取的寄生参数 |
 
 SDC 显式声明时也会校验；其他宏模型/物理库资源同样需完整。不能把任意 DEF 与另一候选
 网表拼在一起，或给 CTS 输入仅综合网表。输入应对应同一个 owner step、候选和完成状态。
