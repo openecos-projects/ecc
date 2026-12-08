@@ -554,7 +554,7 @@ def _hold_cmd_text(workspace: Workspace, step: EccStep) -> str:
         value_type=cmdfile.ValueType.PATH,
     )
     _append_route_layer_options(command, workspace)
-    hold_margin = 0.1
+    hold_margin = 0.05
     dp_padding = 1 if step.name == SkippableStepEnum.TIMING_OPT.value else None
     hold_stage = _hold_stage_config(workspace)
     if hold_stage:

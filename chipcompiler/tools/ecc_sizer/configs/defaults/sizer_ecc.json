@@ -7,7 +7,7 @@
         "global_routing_rc": {}
     },
     "hold_stage": {
-        "hold_margin": 0.1,
+        "hold_margin": 0.05,
         "rc_mode": "global_routing",
         "global_routing_rc": {},
         "placement_wire_rc": {

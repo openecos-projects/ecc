@@ -390,7 +390,7 @@ workspace param 修改输出的 `from_step/invalidated_steps` 及持久化 flow 
 | `cts.skew_bound` | 当前 schema 为 str，物理量 ns | CTS skew/面积/功耗折中 | CTS |
 | `cts.max_fanout` | int，当前范围 1–200 | 时钟树结构 | CTS；还可能影响自动 SDC，需要看 invalidation |
 | `cts.routing_layer`、`cts.buffer_type` | JSON 列表 | 工艺允许的时钟层与缓冲单元 | CTS |
-| `timing_opt.hold_margin` | float，当前默认 0.1 ns；工具拒绝负值 | Sizer hold-only 预留裕量 | timing_optimization |
+| `timing_opt.hold_margin` | float，当前默认 0.05 ns；工具拒绝负值 | Sizer hold-only 预留裕量 | timing_optimization |
 | `route.bottom_layer`、`route.top_layer` | 工艺层字符串 | 路由容量、RC、via/线长 | workspace 级（不带步骤的键）；从读取其目标配置的最早步骤开始失效（`route.bottom_layer`：pre_floorplan；`route.top_layer`：macro_placement/placement），并可能影响 Sizer；以 invalidation 为准 |
 | `macro.placements` / `ecc macro` | 合法宏位置/方向 | 宏通道和关键线长 | macro_placement |
 
