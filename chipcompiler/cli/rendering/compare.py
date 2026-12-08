@@ -28,6 +28,18 @@ def render_compare_run_text(records: tuple[dict, ...], file=None, *, color: bool
             if metric["reasons"]:
                 value += f" ({', '.join(metric['reasons'])})"
             print(render_field(label, value), file=target)
+        feasibility = record["qor"].get("feasibility")
+        if feasibility and (
+            feasibility.get("baseline") is not None or feasibility.get("current") is not None
+        ):
+            print(
+                render_field(
+                    "QoR feasibility",
+                    f"{feasibility['baseline']} -> {feasibility['current']}; "
+                    f"{feasibility['trend']}",
+                ),
+                file=target,
+            )
         score = record["qor"]["score"]
         print(
             render_field(
@@ -35,6 +47,16 @@ def render_compare_run_text(records: tuple[dict, ...], file=None, *, color: bool
             ),
             file=target,
         )
+        for dim in record["qor"].get("dimensions", []):
+            if dim["baseline"] is None and dim["current"] is None:
+                continue
+            print(
+                render_field(
+                    f"QoR {dim['dimension']}",
+                    f"{dim['baseline']} -> {dim['current']}; delta={dim['delta']}; {dim['trend']}",
+                ),
+                file=target,
+            )
         for section in ("steps", "parameter_changes", "configuration_changes", "artifacts"):
             changes = [item for item in record[section] if item["change"] != "unchanged"]
             print(render_field(f"{section} changed", len(changes)), file=target)
