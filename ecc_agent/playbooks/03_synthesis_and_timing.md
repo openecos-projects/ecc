@@ -18,7 +18,9 @@ Use committed reports to establish the starting point before changing constraint
 - Verify units and intended input and output delays.
 - Review unconstrained endpoints and exceptions against the design intent.
 - Record worst slack, total negative slack, and violating path counts per corner.
-- Read representative path startpoints, endpoints, and delay components.
+- Read `staAttribution` alongside the path endpoints. Use `logicLevels`,
+  `cellDelayNs`, `netDelayNs`, and `bottleneckCategory` to choose RTL or
+  synthesis changes for deep logic, or placement density and floorplan tuning for net delay.
 - Compare results at the same flow stage and timing corner.
 
 ## Evaluate a change

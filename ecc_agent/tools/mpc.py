@@ -47,6 +47,10 @@ def _ports(header: str, body: str) -> dict[str, tuple[str, str]]:
     return result
 
 
+def matches_mpc_ports(header: str, body: str) -> bool:
+    return re.search(r"\bparameter\b", body) is None and _ports(header, body) == _PORTS
+
+
 def _valid_rtl(path: Path, top: str) -> bool:
     text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", path.read_text(encoding="utf-8"), flags=re.S)
     declaration = re.search(
@@ -57,7 +61,7 @@ def _valid_rtl(path: Path, top: str) -> bool:
     if declaration is None:
         return False
     header, body = declaration.groups()
-    return re.search(r"\bparameter\b", body) is None and _ports(header, body) == _PORTS
+    return matches_mpc_ports(header, body)
 
 
 def validate_mpc(project: LocalProject, rtl: str | None = None) -> dict[str, object]:

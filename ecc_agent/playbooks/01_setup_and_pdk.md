@@ -15,6 +15,10 @@ Use the read-only policy while identifying inputs and checking installed tools.
    Run `ecc_fastcheck` for sub-second slang/verilator syntax and lint checks, using `overrides` for unsaved RTL.
    Preview edits with `ecc_file_patch(dryRun=true)` and apply with the returned `baseSha256`.
 
+For raw RTL, call `ecc_project_configure(action='discover')`, check the suggested
+top and sources with `ecc_fastcheck`, then use workspace-write policy and
+`ecc_project_configure(action='configure')` to prepare the baseline.
+
 ## Check the process kit
 
 - Verify the selected library family, release, and available timing corners.

@@ -23,7 +23,8 @@ workspace-write.
   for a short sweep that should run now, or `false` to create without running.
 - For long cloud runs, submit each candidate via `ecc_candidate_run`. It
   returns a `jobId` immediately. Poll `ecc_job_status` with that ID across
-  turns so the run can outlast the five-minute SSE deadline. Locally,
+  turns. Omit `jobId` and supply `workspaceId` to resolve its newest active
+  job or, if idle, its most recently completed job. Locally,
   `ecc_job_status` takes the candidate's `workspaceId`.
 
 ## Compare, preview, then confirm

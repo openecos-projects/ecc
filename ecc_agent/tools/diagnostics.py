@@ -1,13 +1,17 @@
 """Normalize structured step failure and notice evidence for MCP."""
 
+import heapq
+import json
+import math
 import re
+import sys
 import tomllib
 from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
 from ecc_agent.mcp.registry import Arguments, ToolError
-from ecc_agent.policy import PathGuard
+from ecc_agent.policy import OutputBudgeter, PathGuard, json_text
 
 from .runner import EccSubprocessRunner
 
@@ -20,6 +24,142 @@ _CLOCK_FIX = re.compile(
     r"|\bmissing (?:clock[-_ ]tree|cts)\b",
     re.IGNORECASE,
 )
+
+
+_HINTS = {
+    "logic_dominated": "Review logic depth, pipelining, synthesis mapping and target frequency.",
+    "interconnect_dominated": "Review place.target_density, floorplan.core_util and macro spacing.",
+    "clock_skew": "Inspect launch and capture clock latency and CTS balance.",
+    "hold_violation": "Inspect short data paths and clock skew before hold repair.",
+    "unknown": "Inspect the full path report for delay components.",
+}
+
+
+def _number(value: object) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and -sys.float_info.max <= value <= sys.float_info.max
+    ):
+        return float(value)
+    return None
+
+
+def _attribute(path: Arguments) -> Arguments:
+    stages = path.get("stages") or path.get("dominant_stages") or path.get("dominantStages") or []
+    delays: dict[str, float | None] = {"cell": 0.0, "net": 0.0}
+    has_arcs = False
+    levels = 0
+    fanouts = []
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        kind = str(stage.get("kind", "")).removesuffix("_arc")
+        delay = _number(stage.get("incremental_delay_ns", stage.get("incrementalDelayNs")))
+        if kind == "cell":
+            levels += 1
+        if kind in delays:
+            has_arcs = True
+            total = delays[kind]
+            delays[kind] = total + delay if total is not None and delay is not None else None
+        if (fanout := _number(stage.get("fanout"))) is not None:
+            fanouts.append(fanout)
+    cell = _number(path.get("cellDelayNs", path.get("cell_delay_ns")))
+    net = _number(path.get("netDelayNs", path.get("net_delay_ns")))
+    if has_arcs:
+        cell = _number(delays["cell"]) if cell is None else cell
+        net = _number(delays["net"]) if net is None else net
+    ratio = net / (cell + net) if cell is not None and net is not None and cell + net > 0 else None
+    slack = _number(path.get("slack_ns", path.get("slackNs")))
+    skew = _number(path.get("clock_network_delay_delta_ns", path.get("clockNetworkDelayDeltaNs")))
+    check = path.get("analysis_type") or path.get("analysisType") or path.get("check_type")
+    if check == "hold" and slack is not None and slack < 0:
+        category = "hold_violation"
+    elif (
+        check == "setup" and slack is not None and slack < 0 and skew is not None and skew <= slack
+    ):
+        category = "clock_skew"
+    elif ratio is None or ratio == 0.5:
+        category = "unknown"
+    else:
+        category = "interconnect_dominated" if ratio > 0.5 else "logic_dominated"
+    return {
+        "pathId": str(
+            path.get("issue_id")
+            or path.get("issueId")
+            or path.get("path_id")
+            or path.get("pathId")
+            or path.get("end_point")
+            or ""
+        )[:100],
+        "logicLevels": _number(path.get("logicLevels")) if not stages else levels,
+        "cellDelayNs": cell,
+        "netDelayNs": net,
+        "netDelayRatio": round(ratio, 3) if ratio is not None else None,
+        "maxFanout": max(fanouts, default=_number(path.get("maxFanout"))),
+        "bottleneckCategory": category,
+        "hint": _HINTS[category],
+    }
+
+
+def attach_sta_attribution(
+    result: Arguments, *, workspace: Path | None = None, limit: int = 5
+) -> None:
+    sta = (result.get("qor") or {}).get("sta") or {}
+    paths = result.get("criticalPaths") or sta.get("criticalPaths")
+    rows = extract_sta_attribution(workspace) if workspace is not None else []
+    rows = rows or _summarize_paths(paths)
+    if rows:
+        result.setdefault("staAttribution", rows[:limit])
+        if isinstance(paths, list) and not OutputBudgeter(16384).fits_wire_budget(
+            json_text(result)
+        ):
+            for path in paths:
+                if isinstance(path, dict):
+                    for key in ("stages", "dominant_stages", "dominantStages"):
+                        if isinstance(path.get(key), list):
+                            path["stageCount"] = len(path.pop(key))
+
+
+def _summarize_paths(paths: object) -> list[Arguments]:
+    return (
+        [_attribute(p) for p in paths[:5] if isinstance(p, dict)] if isinstance(paths, list) else []
+    )
+
+
+def _slack(path: Arguments) -> float:
+    slack = _number(path.get("slack_ns", path.get("slackNs")))
+    return slack if slack is not None else math.inf
+
+
+def extract_sta_attribution(workspace_path: Path) -> list[Arguments]:
+    guard = PathGuard(workspace_path)
+    for pattern in (
+        "*/analysis/sta_timing_issues.json",
+        "*/sta_timing_issues.json",
+        "*/feature/**/timing_paths.json",
+        "*/analysis/timing_paths.json",
+        "*/analysis/timing_summary.json",
+        "*/timing_paths.json",
+        "*/timing_summary.json",
+    ):
+        candidates = []
+        for file in sorted(workspace_path.glob(pattern)):
+            try:
+                file = guard.resolve_unlinked(file)
+                if not file.is_file() or file.stat().st_size > 16 * 1024 * 1024:
+                    continue
+                data = json.loads(file.read_bytes())
+            except (ValueError, OSError):
+                continue
+            if isinstance(data, dict):
+                data = data.get("issues", data.get("paths", data.get("criticalPaths", [])))
+            if isinstance(data, list):
+                candidates.extend(p for p in data if isinstance(p, dict))
+                candidates = heapq.nsmallest(5, candidates, key=_slack)
+        if candidates:
+            return _summarize_paths(candidates)
+    return []
 
 
 def clock_settings(data: Arguments) -> tuple[bool | None, float | None]:
@@ -161,6 +301,8 @@ def enrich_diagnosis(
             records = [row for row in events if isinstance(row, dict) and "log_status" not in row]
             if records:
                 result.setdefault("warningEvents", records)
+
+    attach_sta_attribution(result, workspace=workspace)
 
 
 def step_events(rows: Iterable[Arguments], args: Arguments) -> list[Arguments]:
