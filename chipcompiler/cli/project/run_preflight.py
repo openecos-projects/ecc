@@ -63,6 +63,34 @@ def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
     return failure["reason"] if failure else None
 
 
+def whitespace_path_problem(cfg, flow_config, path: str) -> str | None:
+    """Say why a workspace at *path* cannot run the project's flow; None when it can.
+
+    Sizer reads its inputs from a command file whose values cannot hold
+    whitespace, so a flow with a Sizer step needs a workspace path without any.
+    A flow without such a step (``syn_sta``) runs in any directory.
+    """
+    if not any(char.isspace() for char in path):
+        return None
+    from chipcompiler.cli.project.flow_selection import project_flow_plan
+    from chipcompiler.data.types import ToolName
+
+    try:
+        plan = project_flow_plan(cfg, flow_config)
+    except ValueError:
+        # Config validation reports an invalid step policy.
+        return None
+    if plan is None:
+        return None
+    steps = [step.name for step in plan.steps if step.enabled and step.tool == ToolName.SIZER.value]
+    if not steps:
+        return None
+    return (
+        f"the path contains whitespace, which Sizer ({', '.join(steps)}) cannot read: {path}; "
+        "use a project directory and a workspace name without spaces"
+    )
+
+
 def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
     """Validate PDK files and step-specific PDK resources without mutating state."""
     if pdk is None:
