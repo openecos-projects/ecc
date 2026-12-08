@@ -1,5 +1,7 @@
 # ECC QoR 参考手册（质量评分 · 可行性门禁 · 证据与诊断）
 
+下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
+
 本文整理 ECC 当前 QoR 方案（**ECC-QoR V4**，报告 `schema_version: 3`），面向使用 ECC CLI 与 ECOS Studio 的工程师：分数怎么算、报告怎么读、参数怎么配、诊断怎么用。全部公式、阈值与默认值均与当前实现一致。
 
 - 命令用法与安装 → [ECC CLI 用户指南](ecc-user-guide.cn.md)；从零上手 → [入门教程](ecc-tutorial.cn.md)
@@ -281,8 +283,8 @@ qor_power_budget_w = 0.5
 | 来源 | 路径 | 用途 |
 |---|---|---|
 | 逐步指标 | `<step_dir>/analysis/qor_metrics.json`（schema_version 3，由各步骤产出，**保持不变**） | 指标值与溯源 |
-| 逐 corner 时序 | `sta_ecc/feature/<corner>/Cworst/qor_summary.json` | 有符号 setup/hold WS、TNS、NVP；PVT 离散度 |
-| 功耗 | `power_analysis_ecc/feature/power_analysis.step.json`（读取 `power_summary`；兼容回退 `power_summary.json`，再回退 `synthesis_yosys/feature/post_synthesis/power_summary.json`） | P_total |
+| 逐 corner 时序 | `NN_sta_ecc/feature/<corner>/Cworst/qor_summary.json` | 有符号 setup/hold WS、TNS、NVP；PVT 离散度 |
+| 功耗 | `NN_power_analysis_ecc/feature/power_analysis.step.json`（读取 `power_summary`；兼容回退 `power_summary.json`，再回退 `NN_synthesis_yosys/feature/post_synthesis/power_summary.json`） | P_total |
 | 步骤状态 | `home/flow.json` | 只有状态为 `Success` 的步骤参与分析（invalidation 后的陈旧产物不计分） |
 | 参数 | `home/params.toml` | profile / 预算 / 频率 |
 
@@ -335,8 +337,8 @@ QoR 相关文件分工如下，GUI 只消费 ECC 已经得出的结论，不重�
 | `<step_dir>/analysis/qor_summary.json` | 各步骤；**schema 4**（当前写入版本） | 步骤级 QoR 结论：`analysis_revision`、`analysis_status`（`valid` / `incomplete`）、`quality_status`（`pass` / `blocked` / `incomplete`）、`gates[]`、`missing_metrics[]`。步骤分析必需。 |
 | `<step_dir>/analysis/qor_hotspots.json` | 各步骤；schema 3 | 可选的热点索引；缺失不表示步骤失败。 |
 | `<workspace>/home/qor_report.json` | ECC QoR 引擎；schema 3，`scoring_engine: "qor-v4"` | 工作区评分与feasibility gate 的**唯一权威**。GUI 不重新计分。 |
-| `sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA 时序工具；timing schema 1 形状 | 逐 corner setup/hold 原始摘要，供 workspace QoR 归约；文件名与步骤级 `analysis/qor_summary.json` 相同但契约不同。 |
-| `sta_ecc/analysis/sta_timing_issues.json` | STA；schema 1 | STA 步骤分析的必需证据，用于展示 timing issue 明细。 |
+| `NN_sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA 时序工具；timing schema 1 形状 | 逐 corner setup/hold 原始摘要，供 workspace QoR 归约；文件名与步骤级 `analysis/qor_summary.json` 相同但契约不同。 |
+| `NN_sta_ecc/analysis/sta_timing_issues.json` | STA；schema 1 | STA 步骤分析的必需证据，用于展示 timing issue 明细。 |
 | `<workspace>/home/checklist.json` | signoff checklist；schema 3 | 工作区签核检查的聚合权威。`requirements_status` 区分 `none`（没有要求）与 `present`（有要求）；`status` 为 `ready` / `attention` / `blocked`。 |
 | `<step_dir>/checklist.json` | 步骤完成时刷新；schema 3 | 该步骤的证据快照。聚合时优先使用它，只有快照缺失时才从 `qor_summary.json` 回填 QoR gate 项。 |
 | `<workspace>/home/flow.json` | flow 引擎 | 只保存 compact `checklist_status`：`status`、`blocked`、`failed_items`、`summary`、`requirements_status`、`revision`、`updated_at`、`source`。不再复制完整 checklist items。 只有成功的步骤其 `status` 才会是 `passed`；失败或被取消的步骤，清单就绪时为 `unknown`，有项被拦下时为 `blocked`。 |
@@ -347,7 +349,7 @@ QoR 相关文件分工如下，GUI 只消费 ECC 已经得出的结论，不重�
 - `quality_status: blocked` 表示当前 gate 明确失败；`incomplete` 表示 gate 因证据不可用而无法判定。
 - `gates[].state` 只使用 `pass` / `failed` / `unavailable`；旧 schema 3 的 `status` / `hard_gates` 仅作兼容读取。
 
-Engineering Snapshot v6 的 artifact index 为每个分析文件携带 `required` 标志；GUI 按该标志决定缺失是否导致步骤 `incomplete`。QoR metrics/summary、STA timing issues 为必需，hotspot 索引为可选。对没有 QoR 工件、只发布 checklist/report 的步骤，Antenna Check 与 EMIR 是 advisory，Post-route LEC 是 required evidence。
+Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required` 标志；GUI 按该标志决定缺失是否导致步骤 `incomplete`。QoR metrics/summary、STA timing issues 为必需，hotspot 索引为可选。对没有 QoR 工件、只发布 checklist/report 的步骤，Antenna Check 与 EMIR 是 advisory，Post-route LEC 是 required evidence。
 
 ## 10. JSON 报告契约（home/qor_report.json）
 

@@ -4,7 +4,7 @@ This guide is for coding agents (Codex, Claude Code, and the like) that drive `e
 
 ## 1. Read records, not text
 
-- Add `--json` to the commands that accept it: `run`, `status`, `log`, `check`, `doctor`, `diagnose run`. Each command prints a JSON array of records on stdout. `--plain` prints the same records one per line as `key=value`; the default TEXT output is for people.
+- Use `--json` with `run`, `status`, `log`, `check` and `doctor` for an array of records, or `--plain` for one `key=value` record per line. `ecc diagnose run --json` returns a single diagnostic object.
 - stdout carries only records; diagnostics go to stderr. Do not parse stderr.
 - The exit code is part of the answer (§1): `0` success, `1` business failure with an error record (`kind=error`, `error=<code>`), `2` a usage error (fix the command line, do not retry it), `6`/`7` a quality gate failed or is unknown, `20` the workspace is busy, `21` a revision conflict, `22` a stale run process.
 - A record with `kind=warning` is a warning that does not change the exit code; read it anyway (section 5).
@@ -14,11 +14,11 @@ This guide is for coding agents (Codex, Claude Code, and the like) that drive `e
 ```bash
 ecc run --json                                    # a fresh project: create `default` and run the preset
 ecc run --workspace NAME --json                   # resume an existing workspace
-ecc run --from STEP --to STEP --json              # a new workspace for a range
+ecc run --workspace NEW_NAME --from STEP --to STEP --json              # a new workspace for a range
 ecc run --workspace NAME --only STEP --force --json
 ```
 
-`ecc run` returns when the run ends. The run record has `status` (`success` or `failed`), `executed_steps`, `run_id` and `events`, the run event log relative to the workspace (§5.4). To follow a long run from another process, pass your own `--run-id <uuid>` so you know the event log in advance, then read it with `ecc log --events --json` (section 4).
+`ecc run` returns when the run ends. The run record has `status` (`success` or `failed`), `executed_steps`, `run_id` and `events`, the run event log relative to the workspace (§5.4). To follow a long run from another process, pass your own `--run-id <uuid>` so you know the event log in advance, then read it with `ecc log --workspace NAME --events --json` (section 4).
 
 ## 3. When a run fails
 
@@ -59,10 +59,10 @@ Step logs run to thousands of lines. Ask for the part you need:
 
 ```bash
 ecc status --workspace NAME --json                      # every step: status, failure, notices
-ecc log STEP --errors --json --limit 20                 # the recorded reason of a failed step, then the step log's error, crash and warning lines, numbered
-ecc log --events --json --level warning                 # what went wrong or needs attention in the latest run
-ecc log STEP --events --json --type step.finished,step.notice
-ecc log --events --json --run-id ID --limit 5           # the last events of one run
+ecc log STEP --workspace NAME --errors --json --limit 20                 # the recorded reason of a failed step, then the step log's error, crash and warning lines, numbered
+ecc log --workspace NAME --events --json --level warning                 # what went wrong or needs attention in the latest run
+ecc log STEP --workspace NAME --events --json --type step.finished,step.notice
+ecc log --workspace NAME --events --json --run-id ID --limit 5           # the last events of one run
 ecc diagnose run --workspace NAME --json                # flow, checklist and QoR state, with next_actions
 ```
 
@@ -71,7 +71,7 @@ Read a whole log (`ecc log STEP`) only when these do not explain the failure, an
 ## 5. A step can succeed and still need attention
 
 - `kind=warning` records after a run record are notices: decisions a step's tool made on its own, such as `place.target_density_ignored` (DreamPlace placed at the design utilization instead of a lower `place.target_density`). The record gives `steps` (steps whose notices say the same share one record), the code in `warning`, and in `reason` what happened and what to change. A setting left at its default produces no such record: nothing needs changing. `ecc status` lists each step's notice codes as `notices`.
-- `ecc log --events --json --type step.metrics` gives each finished step's metrics, and `--type step.parameters` the parameters that did not come from the defaults.
+- `ecc log --workspace NAME --events --json --type step.metrics` gives each finished step's metrics, and `--type step.parameters` the parameters that did not come from the defaults.
 - Check the signoff state before you call a flow done: `ecc signoff check` exits 6 when a required gate failed and 7 when one is unknown; `ecc diagnose run` exits 6 when a required gate failed.
 
 ## 6. Commands that change or delete things
@@ -79,7 +79,7 @@ Read a whole log (`ecc log STEP`) only when these do not explain the failure, an
 Ask the person before you run a command that discards work:
 
 - `ecc run --overwrite` deletes and rebuilds the workspace;
-- `ecc workspace delete` and `ecc workspace reset` remove a workspace or its results;
+- `ecc workspace delete NAME` removes the registration; add `--delete-directory` to delete its files. `ecc workspace reset-flow NAME` clears run artifacts and resets flow state for a fresh run;
 - `ecc workspace refresh` replaces a workspace's inputs, configuration, state and artifacts; with `--force` it also discards edited step configurations.
 
 `ecc project set`, `ecc param set` and `ecc run` change the project or a workspace without discarding results; say what you changed. While a workspace runs, other mutating commands on it wait for the run; with `--no-wait` they return `workspace_busy` (exit 20) instead. Do not stop a run to get past it.

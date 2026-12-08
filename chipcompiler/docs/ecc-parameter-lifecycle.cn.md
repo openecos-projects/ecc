@@ -15,8 +15,11 @@
 | --- | --- | --- |
 | 1 | `ecc run --set key=value`（可重复） | 仅新建 run |
 | 2 | `ecc.toml` `[params.*]` | 仅新建 run |
-| 3 | `project.json` `base_design.frequency_mhz`（仅设计时钟频率；manifest 不再携带其它参数） | manifest 工程 |
-| 4 | schema 默认值（`chipcompiler/data/config_params/`、legacy 注册表模板） | 始终 |
+| 3 | `ecc.toml` `[design] frequency_mhz` | 显式设计频率 |
+| 4 | `project.json` `base_design.frequency_mhz`（仅设计时钟频率；manifest 不再携带其它参数） | manifest 工程 |
+| 5 | schema 默认值（`chipcompiler/data/config_params/`、legacy 注册表模板） | 始终 |
+
+外部时序文件中的主时钟声明决定生成约束时使用的时钟。该声明优先时，ECC 会提示被覆盖的时钟设置。
 
 manifest 基础层是"地板"而不是"覆盖"：`ecc.toml` 与 `--set` 的值叠加在
 它之上，因此已声明的 base 值只输给更高层、只赢过 schema 默认。早于
@@ -140,7 +143,7 @@ renderer 可见的快照投影。
 
 Studio 创建 Workspace 时，Flow Setup 可设置 `sta.max_parallel_corners`，
 可选范围为 1 到有效 signoff corner 组合数，默认 1。组合数来自 ECC 参数目录和
-项目预设，不在 GUI 固定（标准 ICS55 配置为 13），并兼容旧运行时声明的上限。
+项目预设，不在 GUI 固定（随 ECC 提供的 ICS55 配置为 5），并兼容旧运行时声明的上限。
 ECC CLI 接受正整数，实际调度上限受生成 STA JSON 的 signoff 组合数约束，
 signoff 缩减时不会启动多余 worker。它是 STA 直配参数：经过 ECC CLI 参数校验后，
 覆盖记录写入 `home/params.toml`，配置刷新将其重放到 STA JSON 的

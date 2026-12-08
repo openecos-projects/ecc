@@ -1,5 +1,7 @@
 # 开发指南
 
+下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
+
 ECOS Chip Compiler 的开发环境搭建与工作流，含 `ecc` CLI 的扩展开发方式。代码路径均相对 `ecc/` 子模块根目录。
 
 ## 安装
@@ -287,10 +289,12 @@ chipcompiler/cli/inspection/      # 只读探查逻辑
   ├── step_view.py                # `ecc report step` 的逐步骤查看记录
   ├── env_probe.py                # doctor/run 预检的环境探查（ProbeResult 体系）
   └── tool_versions.py            # ecc version 的环境工具版本（yosys/sizer/klayout）
-chipcompiler/cli/project/         # config.py（ecc.toml 解析校验）/ config_fields.py（`ecc project` 的项目声明 schema）/ params.py（参数注册表）/ toml_edit.py（TOML 定点改写）/ workspace_params.py（workspace 局部覆盖记录）/ manifest.py（项目形态分类）/ manifest_write.py（project.json 状态写回）/ workspace_registration.py（外部 workspace 登记）/ workspace_location.py（显式路径规范化校验）/ effective_config.py / pdk_root_fallback.py（PDK root 环境变量回退警告）/ spec_drift.py（workspace_spec_drift 披露）/ design_inputs.py（`[design]` 输入声明）/ config_params/（直配参数 schema）/ run_*.py（run 目标解析与分发）
+chipcompiler/cli/project/         # ecc.toml 与 manifest 解析、PDK 和时序输入、workspace 选择及运行调度
+chipcompiler/params/              # 参数注册表接口、目标、覆盖记录与参数证据
+chipcompiler/data/config_params/  # 步骤及 PDK 参数定义
 chipcompiler/cli/rendering/       # 输出渲染（render / renderers / pretty / progress）
 chipcompiler/engine/signoff/      # 签核收集器 + 设计/checklist 报告（包，见下文）
-chipcompiler/analysis/qor/ # QoR v3 唯一分析、评分与报告契约
+chipcompiler/analysis/qor/ # QoR V4 唯一分析、评分与报告契约
 chipcompiler/analysis/qor/report.py # CLI QoR facade，委托 analysis.qor
 ```
 
@@ -386,7 +390,7 @@ chipcompiler/analysis/qor/report.py # CLI QoR facade，委托 analysis.qor
 
    PLAIN 无需任何定制。
 
-5. **补测试**。测试放置按所有权边界（见 [../CLAUDE.md](../CLAUDE.md) 第 5 节）；CLI 特有约定：
+5. **补测试**。测试放置按所有权边界（见 [AGENTS.md](../AGENTS.md) 的 “Test Structure and Fixtures”）；CLI 特有约定：
 
    - 命令行为 → `test/cli/commands/test_<command>.py`；param → `test/cli/params/`；只读探查 → `test/cli/inspect/`；渲染 → `test/cli/rendering/`。
    - 测试直接调 Python 入口而非子进程：
@@ -425,7 +429,7 @@ config_param(
 
 项目 run 创建时，非默认 `config_target` 会以结构化 `config_overrides` 存入 `home/params.toml`；每次刷新 workspace 配置后由 `data.workspace.config_overrides` 重放。PDK 路径 schema 在 `config_params/pdk.py`，写入 `[pdk.overrides]`；`pdk.root` 始终使用 `ecc pdk set-root`。不得将 workspace 的输入、输出、临时、生成产物或 STA 多 corner liberty 路径暴露为 CLI 参数。
 
-`test/data/test_config_coverage.py` 中的覆盖清单会把每个 JSON 模板字段与唯一一个直配 schema、旧映射或受保护路径清单比对；模板变化时必须同步更新该清单。解析仍在 `params.py`，外科手术式 TOML 编辑在 `cli/project/toml_edit.py`，命令测试仍放在 `test/cli/params/`。
+`test/data/test_config_coverage.py` 中的覆盖清单会把每个 JSON 模板字段与唯一一个直配 schema、旧映射或受保护路径清单比对；模板变化时必须同步更新该清单。参数解析位于 `chipcompiler/data/parameter_schema.py`，外科手术式 TOML 编辑在 `cli/project/toml_edit.py`，命令测试仍放在 `test/cli/params/`。
 
 #### 扩展 `ecc run`
 
@@ -454,7 +458,7 @@ config_param(
 #### 扩展报告（`ecc report summary/qor/checklist/step`）
 
 - **设计总结**：`ecc report summary` 调用 `chipcompiler.engine.signoff.generate_text_report`。其实现按职责分模块（`report.py` 编排 / `report_data.py` 数据契约 / `report_extract.py` 解析器+workspace 收集 / `report_sections.py` 分区抽取 / `report_timing.py` timing 链 / `report_text.py` 格式化），全部经包 `__init__` 对外暴露。新增报告分区时，在 `report_sections.py`（或 timing 链）增加 `_extract_<family>(q)`，并在 `report.py` 编排处注册。
-- `analysis/qor/`：QoR v3 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
+- `analysis/qor/`：QoR V4 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
 - `analysis/qor/report.py`：CLI `ecc report qor` facade，委托 `analysis.qor`，不拥有第二套评分实现。
 - `engine/snapshot/metrics.py`：Snapshot `qorAssessment` 收集器——只做合法指标记录与 Success 步摘要的透传，不计分。分数只经 `analysis/qor/` 的 `qorSnapshotExtension` 进入 Snapshot（旧 `qor_scoring.py` 打分器已删除）。
 - `engine/signoff/report_checklist.py`：只读渲染 `home/checklist.json`（不合法时报 unavailable，绝不回写文件）。
@@ -530,22 +534,22 @@ Harden 绕过 emir，因此 advisory 步骤失败不会导致后续步骤缺少�
 
 `antenna_check` 调用 iMJ 的 `init_mj → check_antenna → destroy_mj`，只检查，
 不插入二极管、不自动修复。原生报告为
-`antenna_check_ecc/data/mj/antenna_checker/antenna_check.rpt`，原样复制到
-`antenna_check_ecc/report/antenna_check.rpt`。发现违例、原生调用失败或未生成本次报告均不阻断后续 flow；
+`NN_antenna_check_ecc/data/mj/antenna_checker/antenna_check.rpt`，原样复制到
+`NN_antenna_check_ecc/report/antenna_check.rpt`。发现违例、原生调用失败或未生成本次报告均不阻断后续 flow；
 调用失败仍保留 `Incomplete` 执行状态。antenna_check 和 emir 在首页及步骤 checklist 中
 均作为非阻断的 attention 项，执行成功后仍提示人工审阅报告和检查覆盖。步骤 `Success` 只表示执行和报告输出完成，不表示
 天线检查通过：LEF 缺少天线规则或引脚 gate-area 信息时可能没有实际检查覆盖。
 请结合原生日志查看报告。不需要单独的天线检查 JSON 配置。
 
-EMIR 使用 `power_analysis_ecc/data/pw/power_reporter/instance_power.tsv` 和 `filler`
+EMIR 使用 `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv` 和 `filler`
 物理数据库。运行前，通过 `ecc param set emir.technology_file_path /绝对路径/process.tech`
 或 `ecc.toml` 的 `[emir]` 配置真实工艺文件。此值会在创建或刷新工作区时写入
 `config/emir_ecc.json`；仅修改生成的 JSON 不会持久保留。
 默认空值只是占位，未填写时该步骤会停止。
-电源激励使用 iFP 输出的 `post_floorplan_ecc/data/fp/pdn_generator/power.ploc`，
+电源激励使用 iFP 输出的 `NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`，
 通过 `ploc_file_path` 传入，不同时启用 `add_ploc_from_top_def`。这些是电源条带
-交点上的理想电源假设，不代表实际封装或 pad。原生结果输出到 `emir_ecc/data/emir/`；
-保存成功后，`data/emir/emir_reporter/` 下的全部报告会发布到 `emir_ecc/report/`，
+交点上的理想电源假设，不代表实际封装或 pad。原生结果输出到 `NN_emir_ecc/data/emir/`；
+保存成功后，`data/emir/emir_reporter/` 下的全部报告会发布到 `NN_emir_ecc/report/`，
 GUI 从该目录读取并展示步骤报告；发布失败只记录告警，不改变保存结果。
 
 每个 workspace 都会从打包的 `chipcompiler/tools/ecc/configs/defaults/` 复制出
@@ -577,7 +581,7 @@ insert_steps = ["lec@synthesis"]
 
 ### 报告
 
-`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR v3 引擎。生产 Snapshot v2 的 `qorAssessment` 仅为当前 GUI 兼容保留，不是 v3 工程结论的第二来源。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
+`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V4 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
 
 ```bash
 uv run ecc report qor --project gcd
@@ -753,7 +757,7 @@ Python 层调试可直接调同一 CLI 模块：
 
 ## 仓库约定
 
-贡献者约定不在此重复：见 [../CLAUDE.md](../CLAUDE.md)（行为准则、测试放置、模块体积、避坑清单）与 [review-guidelines.md](review-guidelines.md)（评审标准）。
+贡献者约定不在此重复：见 [AGENTS.md](../AGENTS.md)（行为准则、测试放置、模块体积、避坑清单）与 [review-guidelines.md](review-guidelines.md)（评审标准）。
 
 ## 相关文档
 

@@ -406,14 +406,14 @@ default/
 ├── home/               # flow.json（步骤状态）+ params.toml + checklist.json
 ├── origin/             # 冻结的 RTL + 时序输入，以及 pre_CTS/、post_CTS/ 脚本
 ├── config/             # 各步骤实际生效的配置（ecc config <step> 查看）
-├── synthesis_yosys/    # 每步子目录内含 log/ script/ output/ report/ 等分类
-├── lec@synthesis_kepler_formal/   # 插入的 RTL vs 网表 SEC 检查
-├── pre_floorplan_ecc/
-├── macro_placement_dreamplace/
-├── post_floorplan_ecc/
+├── 01_synthesis_yosys/    # 每步子目录内含 log/ script/ output/ report/ 等分类
+├── 02_lec@synthesis_kepler_formal/   # 插入的 RTL vs 网表 SEC 检查
+├── 03_pre_floorplan_ecc/
+├── 04_macro_placement_dreamplace/
+├── 05_post_floorplan_ecc/
 ├── ...
-├── post_route_lec_kepler_formal/   # LEC 等价性检查（output/<design>_post_route_lec_result.json）
-├── harden_ecc/
+├── 17_post_route_lec_kepler_formal/   # LEC 等价性检查（output/<design>_post_route_lec_result.json）
+├── 22_harden_ecc/
 │   └── output/
 │       ├── gcd_harden.gds     # 最终版图
 │       ├── gcd_harden.lef     # 抽象 LEF（供上层集成做布线阻挡）
@@ -425,7 +425,7 @@ default/
 Harden 交付物（真实产物）：
 
 ```console
-$ ls -la default/harden_ecc/output/
+$ ls -la default/22_harden_ecc/output/
 gcd_harden.gds    7.3 KB   # GDSII 版图
 gcd_harden.lef     14 KB   # 抽象 LEF
 gcd_harden.lib    7.7 KB   # 时序 LIB
@@ -544,7 +544,7 @@ $ ecc report summary
 
 ### 5.4 QoR 总分：ecc report qor
 
-运行 ECC-QoR V3，输出五个质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、七条可行性门禁和证据完整度。标量总分使用当前 profile，并在可评估维度上重新归一化；因此未声明功耗预算时 `power` 为未知，不会拉低其余维度。任一可行性门禁失败都使总分为 0 / `FAIL`；门禁未执行或证据损坏则为 `NOT_RATED`。参考设计的代表性精简输出如下：
+运行 ECC-QoR V4，输出五个质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁和证据完整度。标量总分取可评估维度按 profile 加权归一化后的均值的 80%，再加上最低维度分的 20%；因此未声明功耗预算且没有基线参考时 `power` 为未知，不会拉低其余维度。任一阻断性门禁失败都使总分为 0 / `FAIL`；门禁未执行或证据损坏则为 `NOT_RATED`。下面是示意性的精简输出：
 
 ```console
 $ ecc report qor
@@ -554,7 +554,7 @@ $ ecc report qor
   bytes: ...
   view: cat default/signoff/gcd_qor_report.txt
   design: gcd
-  overall score: 99.0
+  overall score: 98.0
   qor status: GREEN
   gate status: PASS
   dimensions: [{'dimension': 'timing', 'score': 100.0, 'state': 'OPPORTUNITY', 'features': ...},
@@ -567,8 +567,8 @@ $ ecc report qor
 
 怎么读这个结果：
 
-- `gate status: PASS` 表示七条物理签核门禁全部干净；高质量分不能掩盖 DRC、LVS、时序或 Harden 交付物失败；
-- `power: UNKNOWN` 表示未声明 `qor_power_budget_w`；在 balanced profile 中，它的权重会分配到可评估维度，不按零分处理；
+- `gate status: PASS` 表示所有适用的阻断性门禁均已通过；高质量分不能掩盖 DRC、LVS、时序或 Harden 交付物失败；
+- `power: UNKNOWN` 表示缺少功耗测量或有效的预算／基线参考；在 balanced profile 中，它的权重会分配到可评估维度，不按零分处理；
 - 报告文件还包含证据指数、五维说明、确定性诊断和按优先级排列的干预假设。全部公式与 JSON 契约见 [QoR 参考手册](ecc-qor-ref.cn.md)。
 
 ### 5.5 签核清单：ecc report checklist
@@ -615,7 +615,7 @@ Chip Viewer，请从 ECOS Studio AppImage 的内置终端运行：
 ecc chipview --workspace default --step filler
 ```
 
-命令读取 `filler_ecc/output/geometry/geometry.manifest` 及其 sidecar 文件，
+命令读取 `13_filler_ecc/output/geometry/geometry.manifest` 及其 sidecar 文件，
 不会读取 filler GDS，也不会生成 PNG。AppImage 内置终端会设置
 `ECOS_CHIP_VIEWER_BIN`，指向 AppImage 内的 `chip-viewer-native`；开发环境
 可以显式把该变量设置为可执行 Viewer 路径。若步骤快照、Viewer 或 Linux
@@ -708,7 +708,8 @@ ecc run --workspace pnr --from prefloorplan --to routing  # 从 pre-floorplan �
 
 ```bash
 PROJECT=~/projects/benchmark/gcd
-SOURCE="$PROJECT/2/post_floorplan_ecc/output"
+STEP_DIR=$(python3 -c 'import json,sys; print(next(s["directory"] for s in json.load(sys.stdin)["steps"] if s["name"] == "post_floorplan"))' < "$PROJECT/2/home/flow.json")
+SOURCE="$PROJECT/2/$STEP_DIR/output"
 
 ecc project set design.def "$SOURCE/gcd_post_floorplan.def.gz" --project "$PROJECT"
 ecc project set design.netlist "$SOURCE/gcd_post_floorplan.v.gz" --project "$PROJECT"

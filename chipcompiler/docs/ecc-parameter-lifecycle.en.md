@@ -16,8 +16,11 @@ one value per key wins through this precedence (highest first):
 | --- | --- | --- |
 | 1 | `ecc run --set key=value` (repeatable) | fresh runs only |
 | 2 | `ecc.toml` `[params.*]` | fresh runs only |
-| 3 | `project.json` `base_design.frequency_mhz` (the design clock frequency only; the manifest carries no other parameters) | manifest projects |
-| 4 | schema defaults (`chipcompiler/data/config_params/`, legacy registry templates) | always |
+| 3 | `ecc.toml` `[design] frequency_mhz` | explicit design frequency |
+| 4 | `project.json` `base_design.frequency_mhz` (the design clock frequency only; the manifest carries no other parameters) | manifest projects |
+| 5 | schema defaults (`chipcompiler/data/config_params/`, legacy registry templates) | always |
+
+A supplied external timing file supplies the primary clock for timing generation. ECC reports shadowed clock settings when that declaration takes precedence.
 
 The manifest base layer is a floor, not an override: `ecc.toml` and `--set`
 values are merged over it, so a declared base value loses to any higher
@@ -167,7 +170,7 @@ the renderer-facing Snapshot projection.
 Studio's Workspace Flow Setup exposes `sta.max_parallel_corners`, with choices
 from 1 to the effective signoff corner combination count and default 1. The count
 comes from ECC's parameter catalog and project presets, rather than a fixed GUI
-limit (the standard ICS55 configuration has 13 combinations). Older runtimes'
+limit (the shipped ICS55 profiles select 5 combinations). Older runtimes'
 catalog limits are also respected. ECC CLI accepts positive integers and caps
 actual dispatch at the generated STA JSON's signoff combination count, so reducing
 the signoff set cannot launch unnecessary workers. This direct parameter follows ECC CLI validation,

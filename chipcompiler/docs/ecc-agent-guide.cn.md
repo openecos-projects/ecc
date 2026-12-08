@@ -4,7 +4,7 @@
 
 ## 1. 读记录，不读文本
 
-- 支持 `--json` 的命令都加上它：`run`、`status`、`log`、`check`、`doctor`、`diagnose run`。命令在 stdout 输出一个 JSON 记录数组。`--plain` 把同样的记录按 `key=value` 每行一条输出；默认的 TEXT 输出是给人看的。
+- `run`、`status`、`log`、`check`、`doctor` 的 `--json` 输出是记录数组，`--plain` 把记录按 `key=value` 每行一条输出。`ecc diagnose run --json` 返回单个诊断对象。
 - stdout 只有记录，诊断信息在 stderr。不要解析 stderr。
 - 退出码也是结果的一部分（§1）：`0` 成功；`1` 业务失败，带错误记录（`kind=error`、`error=<code>`）；`2` 用法错误（改命令行，不要重试）；`6`/`7` 质量门禁失败或无法判断；`20` workspace 正忙；`21` revision 冲突；`22` 运行进程已失效。
 - `kind=warning` 的记录是不改变退出码的警告，也要读（第 5 节）。
@@ -14,11 +14,11 @@
 ```bash
 ecc run --json                                    # 新项目：创建 `default` 并按 preset 运行
 ecc run --workspace NAME --json                   # 续跑已有 workspace
-ecc run --from STEP --to STEP --json              # 为一个范围新建 workspace
+ecc run --workspace NEW_NAME --from STEP --to STEP --json              # 为一个范围新建 workspace
 ecc run --workspace NAME --only STEP --force --json
 ```
 
-`ecc run` 在运行结束后返回。运行记录有 `status`（`success` 或 `failed`）、`executed_steps`、`run_id` 和 `events`（运行事件流，相对 workspace 的路径，§5.4）。要在另一个进程里跟踪长时间的运行，就自己传 `--run-id <uuid>`，事先知道事件流文件，再用 `ecc log --events --json` 读取（第 4 节）。
+`ecc run` 在运行结束后返回。运行记录有 `status`（`success` 或 `failed`）、`executed_steps`、`run_id` 和 `events`（运行事件流，相对 workspace 的路径，§5.4）。要在另一个进程里跟踪长时间的运行，就自己传 `--run-id <uuid>`，事先知道事件流文件，再用 `ecc log --workspace NAME --events --json` 读取（第 4 节）。
 
 ## 3. 运行失败时
 
@@ -59,10 +59,10 @@ ecc run --workspace NAME --only STEP --force --json
 
 ```bash
 ecc status --workspace NAME --json                      # 每个步骤的状态、失败记录、提醒
-ecc log STEP --errors --json --limit 20                 # 失败步骤先给记录的原因，再给步骤日志里带行号的错误、崩溃和警告行
-ecc log --events --json --level warning                 # 最近一次运行里出错或需要注意的事件
-ecc log STEP --events --json --type step.finished,step.notice
-ecc log --events --json --run-id ID --limit 5           # 某次运行的最后几条事件
+ecc log STEP --workspace NAME --errors --json --limit 20                 # 失败步骤先给记录的原因，再给步骤日志里带行号的错误、崩溃和警告行
+ecc log --workspace NAME --events --json --level warning                 # 最近一次运行里出错或需要注意的事件
+ecc log STEP --workspace NAME --events --json --type step.finished,step.notice
+ecc log --workspace NAME --events --json --run-id ID --limit 5           # 某次运行的最后几条事件
 ecc diagnose run --workspace NAME --json                # 流程、检查单、QoR 状态，附 next_actions
 ```
 
@@ -71,7 +71,7 @@ ecc diagnose run --workspace NAME --json                # 流程、检查单、Q
 ## 5. 步骤成功了也可能需要注意
 
 - 运行记录之后的 `kind=warning` 记录是提醒：步骤的工具自行做出的决定，例如 `place.target_density_ignored`（`place.target_density` 低于设计利用率，DreamPlace 改按利用率布局）。记录里有 `steps`（提醒内容相同的步骤合成一条）、`warning` 里的代码，`reason` 说明发生了什么、该改什么。设置保持默认值时不会有这条记录：没有什么要改。`ecc status` 在每个步骤上用 `notices` 列出提醒代码。
-- `ecc log --events --json --type step.metrics` 给出每个完成步骤的指标，`--type step.parameters` 给出不是默认值的参数。
+- `ecc log --workspace NAME --events --json --type step.metrics` 给出每个完成步骤的指标，`--type step.parameters` 给出不是默认值的参数。
 - 宣布流程完成之前先看签核状态：必需门禁失败时 `ecc signoff check` 退出码为 6，无法判断时为 7；必需门禁失败时 `ecc diagnose run` 退出码为 6。
 
 ## 6. 会修改或删除内容的命令
@@ -79,7 +79,7 @@ ecc diagnose run --workspace NAME --json                # 流程、检查单、Q
 执行会丢弃成果的命令前，先问用户：
 
 - `ecc run --overwrite` 删除并重建 workspace；
-- `ecc workspace delete` 和 `ecc workspace reset` 删除 workspace 或其结果；
+- `ecc workspace delete NAME` 移除工作区登记，加 `--delete-directory` 会删除其目录。`ecc workspace reset-flow NAME` 清理运行产物并重置流程状态，以便从头运行；
 - `ecc workspace refresh` 替换 workspace 的输入、配置、状态和产物；加 `--force` 时还会丢弃被改过的步骤配置。
 
 `ecc project set`、`ecc param set` 和 `ecc run` 修改项目或 workspace，但不丢弃结果；要说明你改了什么。workspace 正在运行时，针对它的其他修改命令会等待运行结束；加 `--no-wait` 时则直接返回 `workspace_busy`（退出码 20）。不要为了绕过它而停止运行。

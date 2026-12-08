@@ -27,7 +27,7 @@ workspace_dir = "./gcd_workspace"
 input_verilog = "./docs/examples/gcd/gcd.v"
 
 # Load PDK and design parameters
-# ICS55 PDK will be automatically downloaded after git submodule update --init --recursive
+# Set ECC_PDK_ROOT to an extracted ICS55 PDK with its Liberty and GDS views.
 pdk = get_pdk("ics55")
 parameters = get_design_parameters("ics55", "gcd")
 ```
@@ -48,8 +48,7 @@ workspace = create_workspace(
 # workspace = load_workspace(directory=workspace_dir)
 ```
 
-The workspace will be created from scratch, the structure is as follows. This
-is the single-source workspace produced by the call above: `create_workspace`
+After adding the steps and calling `create_step_workspaces()` below, the single-source workspace has the following layout. `create_workspace`
 copies the RTL basename into `origin/` and does not create an implicit
 `origin/rtl/` directory. This is separate from the project source layout
 created by `ecc init`, which still includes `<project>/rtl/`.
@@ -60,7 +59,7 @@ gcd_workspace/
 │   ├── flow.json          # Flow state file
 │   ├── params.toml        # Workspace configuration (parameters, flow target)
 │   └── checklist.json     # Checklist state
-├── cts_ecc                # CTS step workspace
+├── 06_cts_ecc                # CTS step workspace
 │   ├── analysis    # Analysis files extract from metrics
 │   ├── data        # Data files that generated during the step
 │   ├── feature     # Metrics feature files
@@ -69,33 +68,34 @@ gcd_workspace/
 │   ├── report      # Reports generated during the step
 │   └── script      # Step scripts
 ├── config/                # Workspace-level tool configuration files
-├── filler_ecc
+├── 09_filler_ecc
 │   ...
 │   └── script
-├── legalization_dreamplace
+├── 07_legalization_dreamplace
 │   ...
 │   └── script
 ├── log
 │   └── gcd.xxxx-01-22_16-05-25 # Global log file
-├── macro_placement_dreamplace
+├── 03_macro_placement_dreamplace
 │   ...
 │   └── script
 ├── origin
-│   ├── gcd.sdc            # Constraint file
+│   ├── pre_CTS/
+│   ├── post_CTS/
 │   └── gcd.v              # RTL source file
-├── placement_dreamplace
+├── 05_placement_dreamplace
 │   ...
 │   └── script
-├── post_floorplan_ecc
+├── 04_post_floorplan_ecc
 │   ...
 │   └── script
-├── pre_floorplan_ecc
+├── 02_pre_floorplan_ecc
 │   ...
 │   └── script
-├── routing_ecc
+├── 08_routing_ecc
 │   ...
 │   └── script
-└── synthesis_yosys
+└── 01_synthesis_yosys
     ...
     └── script
 ```
@@ -120,7 +120,8 @@ if not engine_flow.has_init():
 
 # Create step workspaces and run
 engine_flow.create_step_workspaces()
-engine_flow.run_steps()
+if not engine_flow.run_steps():
+    raise SystemExit(1)
 ```
 
 The flow we defined is:
@@ -218,7 +219,8 @@ gcd_workspace_with_filelist/
 ├── origin/
 │   ├── filelist.f        # Copied filelist
 │   ├── gcd.v             # RTL source file referenced by the filelist
-│   └── gcd.sdc           # Constraint file
+│   ├── pre_CTS/
+│   └── post_CTS/
 └── ...
 ```
 
