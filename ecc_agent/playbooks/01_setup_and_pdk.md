@@ -12,6 +12,8 @@ Use the read-only policy while identifying inputs and checking installed tools.
 3. Batch independent reads in one turn to conserve `maxTurns`. For example,
    request `ecc_capabilities` alongside the first project lookup.
 4. Inspect the design top, RTL, filelist, constraints, and PDK family.
+   Run `ecc_fastcheck` for sub-second slang/verilator syntax and lint checks, using `overrides` for unsaved RTL.
+   Preview edits with `ecc_file_patch(dryRun=true)` and apply with the returned `baseSha256`.
 
 ## Check the process kit
 

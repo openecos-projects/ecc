@@ -1,5 +1,6 @@
 """List, read, and atomically edit guarded project text files."""
 
+import fcntl
 import os
 import stat
 import tempfile
@@ -12,9 +13,9 @@ from ecc_agent.policy import PathGuard
 from .source_text import (
     MAX_TEXT_BYTES,
     TEXT_SUFFIXES,
+    checked_digest,
     patch_input,
-    patch_result,
-    patched_text,
+    prepare_patch,
     source_path,
     text_slice,
     validate_text,
@@ -95,15 +96,32 @@ def file_read(guard: PathGuard, args: Arguments) -> Arguments:
 def file_patch(guard: PathGuard, args: Arguments) -> Arguments:
     path, full = patch_input(args)
     destination = guard.resolve_unlinked(path)
-    exists = destination.exists()
-    current = read_text(destination) if exists or not full else ""
-    content, replacements = patched_text(args, current)
-    mode = stat.S_IMODE(destination.stat().st_mode) if exists else None
-    write_atomic(guard, destination, content, mode=mode)
-    return patch_result(path, content, replacements)
+    # Atomic replacement changes the inode. Lock its stable parent so concurrent
+    # MCP writers cannot both validate the same base before replacing the file.
+    directory = os.open(destination.parent, os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        destination = guard.resolve_unlinked(path)
+        exists = destination.exists()
+        current = read_text(destination) if exists or not full else ""
+        content, result = prepare_patch(path, args, current)
+        if args.get("dryRun"):
+            return result
+        mode = stat.S_IMODE(destination.stat().st_mode) if exists else None
+        write_atomic(guard, destination, content, mode=mode, expected=args.get("baseSha256"))
+        return result
+    finally:
+        os.close(directory)
 
 
-def write_atomic(guard: PathGuard, path: Path, content: str, *, mode: int | None = None) -> None:
+def write_atomic(
+    guard: PathGuard,
+    path: Path,
+    content: str,
+    *,
+    mode: int | None = None,
+    expected: str | None = None,
+) -> None:
     destination = guard.resolve_unlinked(path)
     descriptor, name = tempfile.mkstemp(dir=destination.parent)
     staged = Path(name)
@@ -112,6 +130,9 @@ def write_atomic(guard: PathGuard, path: Path, content: str, *, mode: int | None
             stream.write(content.encode("utf-8"))
         if mode is not None:
             staged.chmod(mode)
-        os.replace(staged, guard.resolve_unlinked(destination))
+        destination = guard.resolve_unlinked(destination)
+        if expected is not None:
+            checked_digest(read_text(destination) if destination.exists() else "", expected)
+        os.replace(staged, destination)
     finally:
         staged.unlink(missing_ok=True)

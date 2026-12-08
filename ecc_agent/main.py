@@ -16,6 +16,7 @@ from .mcp.registry import Arguments, Registry, ToolHandler
 from .mcp.server import Server
 from .playbooks import load_playbooks
 from .policy import OutputBudgeter, json_text, parse_policy
+from .tools.local_fastcheck import fastcheck
 from .tools.local_mutate import LocalMutate
 from .tools.local_read import LocalRead
 from .tools.runner import EccSubprocessRunner, discover_optional_tools, resolve_ecc_bin
@@ -162,6 +163,7 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
         local_aliases: dict[str, ToolHandler] = {
             "capabilities": local_capabilities,
             "job_status": reader.workspace_status,
+            "fastcheck": lambda args: fastcheck(reader.project(args), args),
             "sweep_create": sweep.sweep_create,
             "sweep_compare": sweep.sweep_compare,
         }
