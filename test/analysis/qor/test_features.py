@@ -100,7 +100,7 @@ def test_tns_fep_and_hold_margin_features_are_published():
     assert published["F_STA_SETUP_FEP"].value == 12
     assert published["F_STA_SETUP_FEP"].state == "FAIL"
     assert published["F_STA_HOLD_FEP"].state == "PASS"
-    assert published["F_STA_HOLD_HEADROOM"].value == pytest.approx(-0.025)
+    assert published["F_STA_HOLD_HEADROOM"].value == pytest.approx(-0.05)
     assert published["F_STA_HOLD_HEADROOM"].state == "FAIL"
     assert published["F_STA_TEFF_NS"].value == pytest.approx(2.2)
     assert published["F_STA_TEFF_NS"].state == "FAIL"

@@ -34,6 +34,7 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_diagnostics,
     read_antenna_check,
 )
+from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
 from chipcompiler.tools.ecc.gds_merge import (
     harden_gds_merge_item,
     reconcile_harden_gds_merge_items,
@@ -835,6 +836,8 @@ def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
     items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
+    if step.name == StepEnum.EMIR.value:
+        items.extend(emir_checklist_items(workspace, _step_directory(step)))
     if step.name in ADVISORY_FLOW_STEPS:
         items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
@@ -1065,6 +1068,9 @@ def rebuild_home_checklist(
                 gate_ids=gate_ids,
             )
         )
+    emir = StepEnum.EMIR.value
+    if emir in directories.by_step and directories.name(emir) not in loaded_step_checklists:
+        items.extend(emir_checklist_items(workspace, directories.path(emir)))
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
     items.extend(_package_items(resource_issues))

@@ -121,3 +121,38 @@ def test_trigger_features_limit():
 
     extension["diagnoses"] = [_diagnosis(["t"] * (_MAX_TRIGGER_FEATURES + 1))]
     assert not validate_qor_snapshot_extension(extension)
+
+
+def test_optional_progress_fields_are_available_only_and_fail_closed():
+    from chipcompiler.engine.snapshot.qor import unavailable_qor_snapshot_extension
+
+    available = _valid_extension()
+    for score in (None, 0, 100):
+        assert validate_qor_snapshot_extension(
+            dict(
+                available,
+                interimScore=score,
+                interimStatus="YELLOW",
+                calibrationPreset="aggressive",
+            )
+        )
+    for extra in (
+        {"interimScore": True},
+        {"interimScore": -1},
+        {"interimScore": 101},
+        {"interimScore": float("nan")},
+        {"interimStatus": "yellow"},
+        {"calibrationPreset": ""},
+        {"unknown": None},
+    ):
+        assert not validate_qor_snapshot_extension(available | extra)
+    unavailable = unavailable_qor_snapshot_extension("missing")
+    assert unavailable["scoringEngine"] == "qor-v4"
+    assert validate_qor_snapshot_extension(unavailable)
+    assert not validate_qor_snapshot_extension(dict(unavailable, interimScore=None))
+    for engine in ("qor-v3", "qor-v4", "unknown"):
+        projected = build_qor_snapshot_extension({"scoring_engine": engine}, [])
+        assert projected["scoringEngine"] == ("qor-v4" if engine == "unknown" else engine)
+        assert validate_qor_snapshot_extension(dict(available, scoringEngine=engine)) == (
+            engine != "unknown"
+        )

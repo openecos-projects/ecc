@@ -556,3 +556,19 @@ def test_unregistered_step_fails_the_project_matrix(matrix_project, capsys):
 
     with pytest.raises(ValueError, match="no flow policy registered"):
         _run(project, capsys)
+
+
+def test_project_compares_persisted_v3_and_v4_without_promoting_interim_score(
+    matrix_project, capsys
+):
+    project, add = matrix_project
+    root, legacy = add("legacy", 75)
+    legacy["scoring_engine"] = "qor-v3"
+    del legacy["interim_summary"], legacy["calibration_preset"]
+    (root / "home/qor_report.json").write_text(json.dumps(legacy))
+    root, partial = add("partial", None)
+    partial["interim_summary"] = dict(partial["scalar_summary"], score=99, status="YELLOW")
+    (root / "home/qor_report.json").write_text(json.dumps(partial))
+    assert [
+        (row["workspace_id"], row["qor"]["score"]) for row in _run(project, capsys)["workspaces"]
+    ] == [("legacy", 75), ("partial", None)]

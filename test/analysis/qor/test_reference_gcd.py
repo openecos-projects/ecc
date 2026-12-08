@@ -217,11 +217,10 @@ class TestReferenceGcd:
         assert analysis.qor_record["power"].value is None
 
     def test_qr_spec_value(self, analysis):
-        assert analysis.qor_record["robustness"].value == pytest.approx(94.105, abs=0.01)
+        assert analysis.qor_record["robustness"].value == pytest.approx(78.454, abs=0.01)
 
     def test_scalar_summary_ladder_value(self, analysis):
-        # (0.30*100 + 0.25*100 + 0.15*100 + 0.15*94.105) / 0.85 = 98.96.
-        assert analysis.scalar_summary.score == pytest.approx(98.96, abs=0.01)
+        assert analysis.scalar_summary.score == pytest.approx(92.649, abs=0.01)
         assert analysis.scalar_summary.status == "GREEN"
 
     def test_over_provision_diagnosis_present(self, analysis):
@@ -238,7 +237,7 @@ class TestReferenceGcd:
         with open(destination) as f:
             payload = json.load(f)
         assert payload["schema_version"] == 3
-        assert payload["scoring_engine"] == "qor-v3"
+        assert payload["scoring_engine"] == "qor-v4"
         assert validate_report(payload) == []
         assert payload["flow_steps"]["sta"] == "Success"
 

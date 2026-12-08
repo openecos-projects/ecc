@@ -9,10 +9,8 @@ signoff gate violations always outrank quality bottlenecks
 from chipcompiler.analysis.qor import interventions as iv
 from chipcompiler.analysis.qor.calibration import (
     HARDEN_DELIVERABLE_COUNT,
-    OVER_PROVISION_FRACTION,
     TAU_DRC_REF,
     TAU_LVS_REF,
-    TIMING_FAIL_FRACTION,
     clamp01,
 )
 from chipcompiler.analysis.qor.gate_catalog import gate_repair_owner
@@ -32,8 +30,11 @@ def build_diagnoses(feasibility, dimensions, bundle, inputs) -> list:
             if dimension.value is not None and dimension.value < BOTTLENECK_THRESHOLD:
                 diagnoses.append(_bottleneck_diagnosis(dimension))
         diagnoses.extend(_opportunity_diagnoses(bundle, inputs))
-        if bundle.congestion_severity is not None and bundle.congestion_severity > 0:
+        if bundle.congestion_severity is not None and bundle.congestion_severity > (
+            0.15 if bundle.post_route else 0.25
+        ):
             diagnoses.append(_congestion_diagnosis(bundle))
+    diagnoses.extend(_advisories(bundle, inputs))
     return sorted(diagnoses, key=lambda d: (-d.severity, d.diagnosis_id))
 
 
@@ -54,8 +55,10 @@ def _gate_magnitude(gate, inputs):
     value = inputs.value(gate.metrics[0]) if gate.metrics else None
     if value is None:
         return 1.0
-    if gate.id in ("GATE_SETUP_SLACK", "GATE_HOLD_SLACK"):
-        scale = TIMING_FAIL_FRACTION * inputs.tclk_ns if inputs.tclk_ns else None
+    if gate.id == "GATE_HOLD_SLACK":
+        return max(clamp01(abs(value) / inputs.calibration.hold_fail_ns), 1e-9)
+    if gate.id == "GATE_SETUP_SLACK":
+        scale = inputs.calibration.timing_fail_fraction * inputs.tclk_ns if inputs.tclk_ns else None
         if not scale:
             return 1.0
         return max(clamp01(abs(value) / scale), 1e-9)
@@ -63,6 +66,9 @@ def _gate_magnitude(gate, inputs):
         # Per-endpoint normalization needs the endpoint population, which
         # the artifacts do not carry; any violation counts as full band.
         return 1.0
+    if gate.id in ("GATE_MAX_TRANSITION", "GATE_MAX_CAPACITANCE", "GATE_MAX_FANOUT"):
+        nets = inputs.layout_route.route_net_count if inputs.layout_route else None
+        return clamp01(value / max(20.0, 0.01 * (nets or 0)))
     if gate.id == "GATE_DRC":
         return max(clamp01(value / TAU_DRC_REF), 1e-9)
     if gate.id == "GATE_LVS":
@@ -207,7 +213,7 @@ _DIMENSION_KNOBS = {
         "hypothesis": (
             "evaluate routability-driven placement correlated with congestion reduction."
         ),
-        "knob": "place.routability_opt",
+        "knob": "place.route_area_adjust_stop_ratio",
         "validation": (
             "Requires a trial placement and reroute to confirm congestion and wirelength."
         ),
@@ -233,7 +239,7 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
     ws = inputs.value("sta_setup_wns")
     tclk = inputs.tclk_ns
     if ws is not None and tclk:
-        over = OVER_PROVISION_FRACTION * tclk
+        over = inputs.calibration.over_provision_fraction * tclk
         if ws > over:
             severity = clamp01((ws - over) / (tclk - over))
             support = _supporting(inputs, "sta_setup_wns", "ns")
@@ -296,3 +302,79 @@ def _congestion_diagnosis(bundle) -> Diagnosis:
         intervention_confidence="LOW",
         validation_required=validation,
     )
+
+
+def _advisories(bundle, inputs) -> list[Diagnosis]:
+    hold = inputs.value("sta_hold_wns")
+    leak = bundle.features["F_PWR_LEAK_FRAC"].value
+    watches = (
+        (
+            not inputs.sta_setup_only
+            and hold is not None
+            and 0 <= hold < inputs.calibration.hold_guardband_ns,
+            "diag.sta.hold_margin_thin",
+            "timing",
+            "F_STA_HOLD_HEADROOM",
+            "Hold slack is below the calibrated margin.",
+            0.2,
+        ),
+        (
+            leak is not None and leak > 0.4,
+            "diag.power.leakage_high",
+            "power",
+            "F_PWR_LEAK_FRAC",
+            "Leakage exceeds 40% of measured power.",
+            0.3,
+        ),
+        (
+            bundle.emir_ir_drop_pct is not None and bundle.emir_ir_drop_pct > 0.05,
+            "diag.emir.ir_drop_elevated",
+            "robustness",
+            "F_EMIR_IR_DROP_PCT",
+            "Power-grid voltage deviation exceeds 5%.",
+            0.4,
+        ),
+    )
+    diagnoses = [
+        Diagnosis(key, "WATCH", severity, "HIGH", [feature], [], message, [dimension], [], "LOW")
+        for active, key, dimension, feature, message, severity in watches
+        if active
+    ]
+    overflow = inputs.value("route_la_total_overflow")
+    violations = inputs.value("route_dr_total_violation_count")
+    if (overflow or 0) > 0 or (violations or 0) > 0:
+        validation = (
+            "Rerun placement and routing to confirm zero layer-assignment overflow "
+            "and detailed-route violations."
+        )
+        diagnoses.append(
+            Diagnosis(
+                diagnosis_id="diag.route.congestion",
+                state="WATCH",
+                severity=0.79,
+                diagnosis_confidence="HIGH",
+                trigger_features=["F_RT_DR_VIOLATIONS" if violations else "F_RT_LA_OVERFLOW"],
+                supporting_metrics=[
+                    metric
+                    for key in ("route_la_total_overflow", "route_dr_total_violation_count")
+                    if (metric := _supporting(inputs, key)) is not None and metric.value is not None
+                ],
+                interpretation=(
+                    "Routing reports layer-assignment overflow or detailed-route violations."
+                ),
+                affected_dimensions=["interconnect"],
+                interventions=[
+                    iv.make(
+                        "Intervention hypothesis: adjust the placement area adjustment stop ratio "
+                        "to evaluate its effect on routing congestion.",
+                        iv.TIER_2,
+                        confidence="MEDIUM",
+                        parameter_knob="place.route_area_adjust_stop_ratio",
+                        validation_procedure=validation,
+                    )
+                ],
+                intervention_confidence="MEDIUM",
+                validation_required=validation,
+            )
+        )
+    return diagnoses

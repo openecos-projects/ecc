@@ -128,9 +128,11 @@ class TestQualityAndOpportunityDiagnoses:
 class TestInterventionKnobs:
     def test_dimension_knobs_are_public_parameters(self):
         from chipcompiler.analysis.qor.diagnosis import _DIMENSION_KNOBS
-        from chipcompiler.data.param_keys import AGENT_KNOB_MAP
+        from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
+
+        parameters = {schema.param for schema in CONFIG_PARAM_SCHEMAS}
 
         for dimension, entry in _DIMENSION_KNOBS.items():
             knob = entry.get("knob")
             if knob is not None:
-                assert knob in AGENT_KNOB_MAP, f"{dimension} suggests non-public knob {knob}"
+                assert knob in parameters, f"{dimension} suggests non-public knob {knob}"

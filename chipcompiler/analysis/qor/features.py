@@ -8,23 +8,23 @@ UNKNOWN unless net compatibility is EXACT (D-C ladder).
 """
 
 import dataclasses
+from math import log1p
 
 from chipcompiler.analysis.qor import feature_registry
+from chipcompiler.analysis.qor.artifacts import LayoutRouteFacts
 from chipcompiler.analysis.qor.calibration import (
     ROBUSTNESS_CONTRIBUTOR_WATCH,
-    TAU_EGR_MAX_FAIL,
-    TAU_EGR_TOTAL_FAIL,
-    TAU_I_FAIL,
-    TAU_I_PREF,
-    TAU_RUDY_FAIL,
 )
 from chipcompiler.analysis.qor.compatibility import EXACT_COMPATIBLE, Compatibility
-from chipcompiler.analysis.qor.models import SourceArtifact
+from chipcompiler.analysis.qor.congestion import congestion_severity
+from chipcompiler.analysis.qor.loader import QorInputs
+from chipcompiler.analysis.qor.models import FeatureRecord, SourceArtifact
+from chipcompiler.analysis.qor.supplementary import supplementary_features
 
 
 @dataclasses.dataclass
 class FeatureBundle:
-    features: dict  # feature id -> FeatureRecord
+    features: dict[str, FeatureRecord]
     # Raw scalars reused by dimension/evaluation layers.
     i_place: float | None = None
     i_route: float | None = None
@@ -33,37 +33,35 @@ class FeatureBundle:
     cts_imbalance: float | None = None
     pvt_setup_disp: float | None = None
     pvt_hold_disp: float | None = None
-    compatibility: "Compatibility | None" = None
+    compatibility: Compatibility | None = None
     # Published-only observability features; kept separate from ``features`` so no
     # dimension, evidence, or diagnosis consumer reads them.
     supplementary: dict = dataclasses.field(default_factory=dict)
+
+    place_congestion_severity: float | None = None
+    i_signal: float | None = None
+    via_per_pin: float | None = None
+    std_cell_utilization: float | None = None
+    area_growth: float | None = None
+    clock_skew_ratio: float | None = None
+    pvt_setup_spread: float | None = None
+    pvt_hold_spread_ns: float | None = None
+    drv_penalty: float | None = None
+    emir_ir_drop_pct: float | None = None
+    emir_em_violations: float | None = None
+    pad_limited: bool = False
+    post_route: bool = False
 
     def records(self) -> list:
         return list(self.features.values())
 
 
-def _ratio(numerator, denominator):
+def _ratio(numerator: float | None, denominator: float | None) -> float | None:
     if numerator is None or denominator is None:
         return None
     if denominator <= 0:
         return None
     return numerator / denominator
-
-
-def _artifacts(inputs, metric_ids):
-    artifacts = []
-    for metric_id in metric_ids:
-        record = inputs.metrics.get(metric_id)
-        if record is None:
-            continue
-        artifacts.append(
-            SourceArtifact(
-                metric=metric_id,
-                path=inputs.source_path(metric_id),
-                selector=f"/metrics[id={metric_id}]/value",
-            )
-        )
-    return artifacts
 
 
 def _record(
@@ -75,32 +73,38 @@ def _record(
     interpretation="",
     compatibility=None,
     input_metric_ids=None,
+    *,
+    source_paths: tuple[str | None, ...] = (),
 ):
     metric_ids = (
         input_metric_ids or feature_registry.FEATURE_REGISTRY[feature_id]["input_metric_ids"]
+    )
+    artifacts = feature_registry.metric_artifacts(inputs, metric_ids)
+    artifacts.extend(
+        SourceArtifact(feature_id, path, "") for path in dict.fromkeys(source_paths) if path
     )
     bundle_features[feature_id] = feature_registry.make_record(
         feature_id,
         value,
         state,
-        _artifacts(inputs, metric_ids),
+        artifacts,
         interpretation=interpretation,
         compatibility=compatibility,
         input_metric_ids=metric_ids,
     )
 
 
-def _inflation_state(value):
+def _inflation_state(value, preferred, fail):
     if value is None:
         return "UNKNOWN"
-    if value <= TAU_I_PREF:
+    if value <= preferred:
         return "PASS"
-    if value < TAU_I_FAIL:
+    if value < fail:
         return "WATCH"
     return "FAIL"
 
 
-def compute_features(inputs) -> FeatureBundle:
+def compute_features(inputs: QorInputs) -> FeatureBundle:
     from chipcompiler.analysis.qor.compatibility import evaluate_route_compatibility
 
     f: dict = {}
@@ -118,9 +122,13 @@ def compute_features(inputs) -> FeatureBundle:
     )
 
     power_metric_ids = ("power_analysis_dynamic_uw", "power_analysis_leakage_uw")
-    power_records = [inputs.metrics.get(metric_id) for metric_id in power_metric_ids]
-    if all(record is not None and record.step == "power_analysis" for record in power_records):
-        dynamic, leak = (record.value for record in power_records)
+    power_values = [
+        record.value
+        for metric_id in power_metric_ids
+        if (record := inputs.metrics.get(metric_id)) and record.step == "power_analysis"
+    ]
+    if len(power_values) == 2:
+        dynamic, leak = power_values
         power_leak_frac = _ratio(leak, dynamic + leak)
     else:
         power_metric_ids = None
@@ -153,7 +161,9 @@ def compute_features(inputs) -> FeatureBundle:
         inputs,
         "F_PL_I_PLACE",
         i_place,
-        _inflation_state(i_place),
+        _inflation_state(
+            i_place, inputs.calibration.tau_i_pref, inputs.calibration.tau_i_place_fail
+        ),
         "Global-routing realization overhead relative to the HPWL baseline.",
     )
 
@@ -204,7 +214,11 @@ def compute_features(inputs) -> FeatureBundle:
         inputs,
         "F_RT_I_ROUTE",
         i_route,
-        _inflation_state(i_route) if route_wl is not None else "UNKNOWN",
+        _inflation_state(
+            i_route, inputs.calibration.tau_i_pref, inputs.calibration.tau_i_route_fail
+        )
+        if route_wl is not None
+        else "UNKNOWN",
         "Detailed-routing inflation relative to global routing." + route_note,
         compatibility=compatibility.to_contract(),
     )
@@ -213,7 +227,11 @@ def compute_features(inputs) -> FeatureBundle:
         inputs,
         "F_RT_I_TOTAL",
         i_total,
-        _inflation_state(i_total) if route_wl is not None else "UNKNOWN",
+        _inflation_state(
+            i_total, inputs.calibration.tau_i_pref, inputs.calibration.tau_i_route_fail
+        )
+        if route_wl is not None
+        else "UNKNOWN",
         "Total realized interconnect inflation over the HPWL baseline." + route_note,
         compatibility=compatibility.to_contract(),
     )
@@ -241,23 +259,6 @@ def compute_features(inputs) -> FeatureBundle:
         "Parasitic lateral coupling share; crosstalk susceptibility indicator.",
     )
 
-    congestion = None
-    severity_terms = []
-    rudy = inputs.value("place_rudy_utilization_max")
-    lut_rudy = inputs.value("place_lutrudy_utilization_max")
-    egr_max = inputs.value("place_congestion_egr_overflow_max")
-    egr_total = inputs.value("place_congestion_egr_overflow_total")
-    if rudy is not None:
-        severity_terms.append(rudy / TAU_RUDY_FAIL)
-    if lut_rudy is not None:
-        severity_terms.append(lut_rudy / TAU_RUDY_FAIL)
-    if egr_max is not None:
-        severity_terms.append(egr_max / TAU_EGR_MAX_FAIL)
-    if egr_total is not None:
-        severity_terms.append(egr_total / TAU_EGR_TOTAL_FAIL)
-    if severity_terms:
-        congestion = max(severity_terms)
-
     tclk = inputs.tclk_ns
     ws = inputs.value("sta_setup_wns")
     headroom = _ratio(ws, tclk) if tclk else None
@@ -266,7 +267,7 @@ def compute_features(inputs) -> FeatureBundle:
         inputs,
         "F_STA_HEADROOM",
         headroom,
-        _headroom_state(ws, tclk),
+        _headroom_state(ws, tclk, inputs.calibration),
         "Normalized signed setup slack headroom.",
     )
 
@@ -317,184 +318,139 @@ def compute_features(inputs) -> FeatureBundle:
         "Maximum combined timing sensitivity across PVT corners.",
     )
 
-    return FeatureBundle(
+    bundle = FeatureBundle(
         features=f,
-        supplementary=_supplementary_features(inputs),
+        supplementary=supplementary_features(inputs),
         i_place=i_place,
         i_route=i_route,
         i_total=i_total,
-        congestion_severity=congestion,
         cts_imbalance=imbalance,
         pvt_setup_disp=pvt_setup,
         pvt_hold_disp=pvt_hold,
         compatibility=compatibility,
     )
 
+    _physical_features(bundle, inputs)
+    bundle.supplementary["F_STA_HOLD_HEADROOM"] = bundle.features["F_STA_HOLD_HEADROOM"]
+    return bundle
 
-def _add_supplementary_feature(
-    out: dict,
-    inputs,
-    feature_id: str,
-    value,
-    state: str,
-    interpretation: str,
-    artifacts: list | None = None,
-    *,
-    none_state: str = "UNKNOWN",
-) -> None:
-    entry = feature_registry.SUPPLEMENTARY_FEATURE_REGISTRY[feature_id]
-    metric_ids = list(entry["input_metric_ids"])
-    resolved_state = state if value is not None else none_state
-    out[feature_id] = feature_registry.make_record(
-        feature_id,
-        value,
-        resolved_state,
-        _artifacts(inputs, metric_ids) if artifacts is None else artifacts,
-        interpretation=interpretation,
-        input_metric_ids=metric_ids,
+def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
+    layout = inputs.layout_route or LayoutRouteFacts()
+    bundle.i_signal = _ratio(layout.route_signal_wirelength, inputs.value("place_hpwl"))
+    bundle.via_per_pin = _ratio(inputs.value("route_via_count"), layout.route_pin_count)
+    la = inputs.value("route_la_total_overflow")
+    dr = inputs.value("route_dr_total_violation_count")
+    bundle.post_route = (
+        bundle.i_total is not None
+        or bundle.i_signal is not None
+        or (
+            inputs.value("route_wirelength") is not None
+            and (inputs.step_state("routing") == "Success" or la is not None)
+        )
     )
-
-
-def _slack_feature_state(value) -> str:
-    return "PASS" if value is not None and value >= 0 else "FAIL"
-
-
-def _supplementary_features(inputs) -> dict:
-    """Features published in the report for observability without changing scores or gates."""
-    out: dict = {}
-    total, overflowed = inputs.egr_gcell_count, inputs.egr_overflowed_gcell_count
-    fraction = _ratio(overflowed, total)
-    artifacts = []
-    if fraction is not None and inputs.egr_grid_source_path:
-        artifacts = [
-            SourceArtifact(
-                metric="place_congestion_egr_overflow_total",
-                path=inputs.egr_grid_source_path,
-                selector=(
-                    "/details[id=place_map_metrics]/summary"
-                    "/maps[group=congestion,metric=egr,direction=union]"
-                ),
-            )
-        ]
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_PL_EGR_OVERFLOW_GCELL_FRAC",
-        fraction,
-        "PASS",
-        "Share of global-route GCells with overflow; size-normalized congestion indicator.",
-        artifacts=artifacts,
+    fraction, bundle.place_congestion_severity, bundle.congestion_severity = congestion_severity(
+        inputs, post_route=bundle.post_route
     )
-
-    tclk = inputs.tclk_ns
-    setup_tns = inputs.value("sta_setup_tns")
-    hold_tns = inputs.value("sta_hold_tns")
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_SETUP_TNS",
-        setup_tns,
-        _slack_feature_state(setup_tns),
-        "Signed setup total negative slack (ns).",
-    )
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_HOLD_TNS",
-        hold_tns,
-        _slack_feature_state(hold_tns),
-        "Signed hold total negative slack (ns).",
-    )
-    tns_norm = setup_tns / tclk if setup_tns is not None and tclk and tclk > 0 else None
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_SETUP_TNS_NORM",
-        tns_norm,
-        _slack_feature_state(tns_norm),
-        "Setup TNS in clock periods; comparable across designs and clock targets.",
-    )
-    for feature_id, metric_id, label in (
-        ("F_STA_SETUP_FEP", "sta_setup_violation_count", "setup"),
-        ("F_STA_HOLD_FEP", "sta_hold_violation_count", "hold"),
+    if layout.core_area is not None and layout.macro_area is not None:
+        bundle.std_cell_utilization = _ratio(
+            layout.prefiller_std_cell_area, layout.core_area - layout.macro_area
+        )
+    bundle.pad_limited = layout.pad_limited
+    bundle.area_growth = _ratio(layout.prefiller_std_cell_area, layout.init_std_cell_area)
+    if inputs.clock_skew:
+        bundle.clock_skew_ratio = _ratio(inputs.clock_skew.clock_skew_ns, inputs.tclk_ns)
+    setup = [c.setup_ws for c in inputs.corners]
+    holds = [c.hold_ws for c in inputs.corners if c.hold_ws is not None]
+    if setup and inputs.tclk_ns:
+        bundle.pvt_setup_spread = _ratio(max(setup) - min(setup), inputs.tclk_ns - min(setup))
+    if len(holds) >= 2 and not inputs.sta_setup_only:
+        bundle.pvt_hold_spread_ns = max(holds) - min(holds)
+    hold = None if inputs.sta_setup_only else inputs.value("sta_hold_wns")
+    drv_counts = [
+        value
+        for key in feature_registry.FEATURE_REGISTRY["F_STA_DRV_PENALTY"]["input_metric_ids"]
+        if (value := inputs.value(key)) is not None
+    ]
+    if drv_counts:
+        drv = max(0.0, sum(drv_counts))
+        bundle.drv_penalty = min(
+            inputs.calibration.drv_penalty_cap,
+            0.04 * log1p(drv) + 0.5 * drv / max(100.0, layout.route_net_count or 100.0),
+        )
+    if inputs.emir:
+        bundle.emir_ir_drop_pct = inputs.emir.max_ir_drop_pct
+        bundle.emir_em_violations = inputs.emir.em_violations
+    core_source = inputs.core_egr.source_path if inputs.core_egr else inputs.egr_grid_source_path
+    skew_source = inputs.clock_skew.source_path if inputs.clock_skew else None
+    for feature_id, value, paths in (
+        ("F_STA_HOLD_HEADROOM", hold, ()),
+        ("F_STA_DRV_PENALTY", bundle.drv_penalty, (layout.route_db_source_path,)),
+        ("F_PL_CORE_EGR_OVERFLOW_FRAC", fraction, (core_source,)),
+        ("F_RT_I_SIGNAL", bundle.i_signal, (layout.route_db_source_path,)),
+        ("F_RT_VIA_PER_PIN", bundle.via_per_pin, (layout.route_db_source_path,)),
+        ("F_RT_LA_OVERFLOW", la, ()),
+        ("F_RT_DR_VIOLATIONS", dr, ()),
+        ("F_AREA_STD_UTIL", bundle.std_cell_utilization, (layout.prefiller_source_path,)),
+        (
+            "F_AREA_BACKEND_GROWTH",
+            bundle.area_growth,
+            (layout.prefiller_source_path, layout.init_source_path),
+        ),
+        ("F_CTS_SKEW_RATIO", bundle.clock_skew_ratio, (skew_source,)),
+        ("F_STA_PVT_SETUP_SPREAD", bundle.pvt_setup_spread, ()),
+        ("F_STA_PVT_HOLD_SPREAD", bundle.pvt_hold_spread_ns, ()),
+        (
+            "F_EMIR_IR_DROP_PCT",
+            bundle.emir_ir_drop_pct,
+            (inputs.emir.ir_source_path if inputs.emir else None,),
+        ),
+        (
+            "F_EMIR_EM_VIOLATIONS",
+            bundle.emir_em_violations,
+            (inputs.emir.em_source_path if inputs.emir else None,),
+        ),
     ):
-        count = inputs.value(metric_id)
-        _add_supplementary_feature(
-            out,
+        state = "UNKNOWN" if value is None else "PASS"
+        if feature_id == "F_STA_HOLD_HEADROOM" and value is not None:
+            state = _slack_state(value, inputs.calibration.hold_guardband_ns)
+        elif (
+            (
+                feature_id
+                in (
+                    "F_EMIR_EM_VIOLATIONS",
+                    "F_RT_DR_VIOLATIONS",
+                    "F_RT_LA_OVERFLOW",
+                    "F_STA_DRV_PENALTY",
+                )
+                and value
+            )
+            or feature_id == "F_EMIR_IR_DROP_PCT"
+            and value is not None
+            and value > 0.05
+        ):
+            state = "WATCH"
+        _record(
+            bundle.features,
             inputs,
             feature_id,
-            count,
-            "PASS" if count == 0 else "FAIL",
-            f"Failing {label} endpoint count; the endpoint population is not "
-            "emitted, so no fraction is derived.",
+            value,
+            state,
+            source_paths=paths if value is not None else (),
         )
-    hold_ws = inputs.value("sta_hold_wns")
-    hold_headroom = _ratio(hold_ws, tclk) if tclk and hold_ws is not None else None
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_HOLD_HEADROOM",
-        hold_headroom,
-        _slack_feature_state(hold_headroom),
-        "Signed worst hold slack in clock periods.",
-    )
-    setup_ws = inputs.value("sta_setup_wns")
-    # Effective clock period stays finite for negative slack where Fmax can diverge.
-    raw_teff = (tclk - setup_ws) if tclk and tclk > 0 and setup_ws is not None else None
-    teff = raw_teff if raw_teff is not None and raw_teff > 0 else None
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_TEFF_NS",
-        teff,
-        _slack_feature_state(setup_ws),
-        "Effective clock period (Tclk - setup WS) in nanoseconds.",
-    )
-    setup_fep = inputs.value("sta_setup_violation_count")
-    # Average violation depth separates slack-wall failures from isolated outlier paths.
-    avd = (
-        abs(setup_tns) / setup_fep
-        if setup_tns is not None and setup_fep is not None and setup_fep > 0
-        else None
-    )
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_STA_AVD_NS",
-        avd,
-        "FAIL",
-        "Average setup violation depth (|TNS| / NVP) in nanoseconds.",
-        none_state="NOT_APPLICABLE" if setup_fep == 0 else "UNKNOWN",
-    )
-    cts_area_overhead = _ratio(inputs.value("cts_buffer_area"), inputs.value("synthesis_cell_area"))
-    _add_supplementary_feature(
-        out,
-        inputs,
-        "F_CTS_AREA_OVERHEAD",
-        cts_area_overhead,
-        "PASS" if cts_area_overhead is not None and cts_area_overhead <= 0.15 else "WATCH",
-        "Clock buffer silicon area relative to synthesized logic cell area.",
-    )
-    return out
 
 
-def _headroom_state(ws, tclk):
+def _slack_state(slack: float, guardband: float) -> str:
+    if slack < 0:
+        return "FAIL"
+    return "WATCH" if slack < guardband else "PASS"
+
+
+def _headroom_state(ws, tclk, cfg):
     if ws is None or not tclk:
         return "UNKNOWN"
-    from chipcompiler.analysis.qor.calibration import (
-        GUARDBAND_FRACTION,
-        OVER_PROVISION_FRACTION,
-    )
-
-    guardband = GUARDBAND_FRACTION * tclk
-    over_provision = OVER_PROVISION_FRACTION * tclk
-    if ws < 0:
-        return "FAIL"
-    if ws < guardband:
-        return "WATCH"
-    if ws > over_provision:
-        return "OPPORTUNITY"
-    return "PASS"
+    guardband = cfg.guardband_fraction * tclk
+    over_provision = cfg.over_provision_fraction * tclk
+    return "OPPORTUNITY" if ws > over_provision else _slack_state(ws, guardband)
 
 
 def _cts_transformed(inputs) -> bool:

@@ -53,6 +53,14 @@ def render(analysis, inputs=None) -> str:
         f"  QoR COMPOSITE      : {_fmt(summary.score)} / 100 "
         f"(Status: {summary.status}{provisional}, Profile: {summary.profile}{coverage})"
     )
+    if analysis.calibration_preset != "default":
+        lines.append(f"  Calibration        : {analysis.calibration_preset}")
+    if analysis.interim_summary is not None:
+        interim = analysis.interim_summary
+        lines.append(
+            f"  INTERIM PROGRESS   : {_fmt(interim.score)} / 100 ({interim.status}, "
+            f"Coverage: {_fmt(_pct(interim.coverage))}%)"
+        )
     for warning in analysis.config_warnings:
         lines.append(f"  CONFIG WARNING     : {warning}")
     lines.append("-" * WIDTH)
@@ -75,7 +83,7 @@ def render(analysis, inputs=None) -> str:
     watches = [d for d in analysis.diagnoses if d.state != "FAIL"]
 
     lines.append("  [PRIMARY DIAGNOSES]")
-    if not blockers:
+    if not any(gate.blocks_tapeout and gate.state == "failed" for gate in feasibility.gates):
         lines.append("    (No active feasibility blockers detected)")
     for diagnosis in blockers:
         lines.append(
@@ -155,6 +163,8 @@ def _interconnect_note(analysis):
     inflation = analysis.inflation
     if inflation.i_total is not None:
         i_text = f"I_total: {_fmt(inflation.i_total, 3)}"
+    elif (signal := _feature_value(analysis, "interconnect", "F_RT_I_SIGNAL")) is not None:
+        i_text = f"I_signal: {_fmt(signal, 3)}"
     elif inflation.i_place is not None:
         # Without a net mapping the score rests on the placement side alone.
         route = (
@@ -173,7 +183,21 @@ def _interconnect_note(analysis):
     return f"({i_text}, {congestion})"
 
 
+def _feature_value(analysis, dimension, key):
+    return next(
+        (f.value for f in analysis.qor_record[dimension].features if f.feature_id == key), None
+    )
+
+
 def _area_note(analysis, inputs):
+    util = _feature_value(analysis, "area", "F_AREA_STD_UTIL")
+    if util is not None:
+        tag = (
+            ", pad-limited"
+            if inputs and inputs.layout_route and inputs.layout_route.pad_limited
+            else ""
+        )
+        return f"(Std-cell utilization: {util:.1%}{tag})"
     if inputs is None:
         return ""
     utilization = inputs.value("core_utilization")
@@ -212,16 +236,21 @@ def _power_note(analysis, inputs):
 
 
 def _robustness_note(analysis, inputs):
-    if inputs is None:
-        return ""
     parts = []
+    for feature, label in (
+        ("F_CTS_SKEW_RATIO", "Clock skew / period"),
+        ("F_EMIR_IR_DROP_PCT", "IR drop"),
+    ):
+        value = _feature_value(analysis, "robustness", feature)
+        if value is not None:
+            parts.append(f"{label}: {value:.2%}")
     imbalance = None
     for feature in analysis.qor_record["robustness"].features:
         if feature.feature_id == "F_CTS_BUF_IMBAL":
             imbalance = feature.value
     if imbalance is not None:
         parts.append(f"CTS Imbal: {_fmt(imbalance, 1)}")
-    if inputs.corners:
+    if inputs and inputs.corners:
         spread = max(c.setup_ws for c in inputs.corners) - min(c.setup_ws for c in inputs.corners)
         parts.append(f"PVT Spread: {spread:.2f}ns")
     return f"({', '.join(parts)})" if parts else ""

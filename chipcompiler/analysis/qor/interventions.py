@@ -44,4 +44,7 @@ def prioritize(diagnoses) -> list:
                 )
             )
     decorated.sort(key=lambda item: item[:3])
-    return [item[3] for item in decorated]
+    unique = {}
+    for _, _, _, item in decorated:
+        unique.setdefault((item.tier, item.hypothesis, item.parameter_knob), item)
+    return list(unique.values())

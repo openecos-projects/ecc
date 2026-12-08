@@ -18,6 +18,7 @@ are engineering defaults, not physical laws; every consumer must present
 them as calibrated policy.
 """
 
+from dataclasses import dataclass
 from math import isfinite
 
 
@@ -65,16 +66,105 @@ def clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+@dataclass(frozen=True)
+class CalibrationConfig:
+    guardband_fraction: float = 0.05
+    timing_full_fraction: float = 0.10
+    timing_fail_fraction: float = 0.20
+    over_provision_fraction: float = 0.20
+    hold_guardband_ns: float = 0.05
+    hold_fail_ns: float = 0.20
+    drv_penalty_cap: float = 0.30
+    tau_i_pref: float = 1.25
+    tau_i_place_fail: float = 1.75
+    tau_i_route_fail: float = 1.85
+    tau_cong_frac_fail: float = 0.02
+    tau_cong_vol_per_gcell: float = 0.03
+    tau_cong_vol_floor: float = 50.0
+    tau_egr_peak_knee: float = 2.0
+    tau_egr_peak_span: float = 20.0
+    tau_la_per_gcell: float = 0.02
+    tau_la_floor: float = 50.0
+    tau_via_per_pin_pref: float = 2.5
+    tau_via_per_pin_fail: float = 5.0
+    hist_egr_cap_clean_route: float = 0.15
+    hist_egr_scale_clean_route: float = 0.35
+    dr_penalty_cap: float = 0.80
+    tau_area_min: float = 0.45
+    tau_area_min_pad_limited: float = 0.30
+    tau_area_max: float = 0.75
+    tau_area_hard_max: float = 0.95
+    tau_area_growth_pref: float = 1.10
+    tau_area_growth_fail: float = 1.50
+    power_pref_ratio: float = 0.70
+    power_budget_score: float = 60.0
+    power_fail_ratio: float = 1.30
+    tau_skew_pref: float = 0.02
+    tau_skew_fail: float = 0.10
+    tau_pvt_setup_pref: float = 0.50
+    tau_pvt_setup_fail: float = 0.85
+    tau_pvt_hold_pref_ns: float = 0.10
+    tau_pvt_hold_fail_ns: float = 0.35
+    tau_ir_drop_pref: float = 0.02
+    tau_ir_drop_fail: float = 0.10
+    tau_si_cpl_pref: float = 0.45
+    tau_si_cpl_fail: float = 0.75
+
+
+CALIBRATION_PRESETS = {
+    "default": CalibrationConfig(),
+    "aggressive": CalibrationConfig(
+        guardband_fraction=0.08,
+        timing_full_fraction=0.15,
+        tau_i_pref=1.20,
+        tau_i_route_fail=1.70,
+        tau_cong_frac_fail=0.01,
+        tau_area_max=0.70,
+        tau_area_hard_max=0.90,
+        tau_ir_drop_pref=0.015,
+        tau_ir_drop_fail=0.06,
+        tau_skew_pref=0.015,
+        tau_skew_fail=0.08,
+    ),
+    "conservative": CalibrationConfig(
+        guardband_fraction=0.03,
+        timing_full_fraction=0.08,
+        tau_i_pref=1.30,
+        tau_i_route_fail=2.0,
+        tau_cong_frac_fail=0.04,
+        tau_area_min=0.35,
+        tau_area_max=0.80,
+        tau_area_hard_max=0.98,
+        tau_ir_drop_pref=0.03,
+        tau_ir_drop_fail=0.12,
+        tau_skew_pref=0.03,
+        tau_skew_fail=0.12,
+    ),
+}
+
+
+def resolve_calibration(preset_name: str | None) -> tuple[str, CalibrationConfig, str | None]:
+    if preset_name is None:
+        preset_name = "default"
+    if isinstance(preset_name, str) and preset_name in CALIBRATION_PRESETS:
+        return preset_name, CALIBRATION_PRESETS[preset_name], None
+    return (
+        "default",
+        CALIBRATION_PRESETS["default"],
+        f"unknown calibration preset {preset_name!r}; using 'default'",
+    )
+
+
 # --- Default calibration constants (spec §8) ---------------------------------
 
 # Interconnect inflation (I_total, and I_place under the D-C ladder).
-TAU_I_PREF = 1.25
-TAU_I_FAIL = 1.75
+TAU_I_PREF = CALIBRATION_PRESETS["default"].tau_i_pref
+TAU_I_FAIL = CALIBRATION_PRESETS["default"].tau_i_place_fail
 
 # Placed core utilization target interval and physical upper bound.
-TAU_AREA_MIN = 0.45
-TAU_AREA_MAX = 0.70
-TAU_AREA_HARD_MAX = 1.0
+TAU_AREA_MIN = CALIBRATION_PRESETS["default"].tau_area_min
+TAU_AREA_MAX = CALIBRATION_PRESETS["default"].tau_area_max
+TAU_AREA_HARD_MAX = CALIBRATION_PRESETS["default"].tau_area_hard_max
 
 # Robustness: structural clock imbalance vs multi-corner PVT dispersion.
 W_CTS_IMBALANCE = 0.5
@@ -86,9 +176,9 @@ TAU_EGR_MAX_FAIL = 20.0
 TAU_EGR_TOTAL_FAIL = 100.0
 
 # Timing fractions of Tclk (USER_PROJECT_CONSTRAINT / CALIBRATED_HEURISTIC).
-GUARDBAND_FRACTION = 0.05
-TIMING_FAIL_FRACTION = 0.20
-OVER_PROVISION_FRACTION = 0.20
+GUARDBAND_FRACTION = CALIBRATION_PRESETS["default"].guardband_fraction
+TIMING_FAIL_FRACTION = CALIBRATION_PRESETS["default"].timing_fail_fraction
+OVER_PROVISION_FRACTION = CALIBRATION_PRESETS["default"].over_provision_fraction
 
 # Signoff-gate severity normalization references (spec eq. 52-54).
 TAU_DRC_REF = 100.0

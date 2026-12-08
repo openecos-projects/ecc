@@ -1,6 +1,6 @@
 # ECC QoR Reference (Quality Scoring · Feasibility Gates · Evidence & Diagnosis)
 
-This manual documents ECC's current QoR scheme (**ECC-QoR V3**, report `schema_version: 3`) for engineers using the ECC CLI and ECOS Studio: how scores are computed, how to read the report, which parameters apply, and how to use the diagnoses. All formulas, thresholds, and defaults match the current implementation.
+This manual documents ECC's current QoR scheme (**ECC-QoR V4**, report `schema_version: 3`) for engineers using the ECC CLI and ECOS Studio: how scores are computed, how to read the report, which parameters apply, and how to use the diagnoses. All formulas, thresholds, and defaults match the current implementation.
 
 - Command usage and installation → [ECC CLI User Guide](ecc-user-guide.en.md); first run from zero → [Tutorial](ecc-tutorial.en.md)
 - Per-step tool configuration → [ECC Flow Tool Configuration Reference](ecc-config-ref.en.md)
@@ -10,7 +10,7 @@ This manual documents ECC's current QoR scheme (**ECC-QoR V3**, report `schema_v
 
 ```mermaid
 graph LR
-    A["Per-step artifacts<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V3 engine<br/>(single scorer)"]
+    A["Per-step artifacts<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V4 engine<br/>(single scorer)"]
     B --> C["home/qor_report.json<br/>auto-refreshed after each step"]
     C --> D["ECOS Studio<br/>(renderer: 5-dim breakdown / gates / diagnoses)"]
     B --> E["ecc report qor<br/>text report → signoff/*.txt"]
@@ -18,7 +18,7 @@ graph LR
 
 Three design principles explain every line of the output:
 
-1. **Quality ≠ Feasibility ≠ Evidence** (§2). However high the five quality scores are, a single failed physical signoff gate pins the composite to 0; incomplete evidence yields no score at all (NOT_RATED) rather than a fabricated number.
+1. **Quality ≠ Feasibility ≠ Evidence** (§2). However high the five quality scores are, a failed blocking gate pins the final composite to 0. Unverified feasibility withholds the final score (NOT_RATED), while an interim score can show progress.
 2. **Relative baselines, comparable across designs** (§3). Interconnect quality is scored as inflation relative to the HPWL geometric lower bound — not against absolute wirelength thresholds — so a 50,000 µm route on a large design compares directly with a 3,000 µm route on a small one.
 3. **Missing data is explicitly UNKNOWN** (§2.3). "Measured zero" (e.g., DRC count = 0 — good news) and "not measured" (stage skipped / report corrupt — unknown) are strictly distinguished; the latter never becomes a zero score.
 
@@ -40,37 +40,9 @@ ecc report qor -o /tmp/qor.txt        # custom output path
 
 `--plain` summary fields: `overall_score` (composite or null), `qor_status` (GREEN/YELLOW/ORANGE/RED/FAIL/NOT_RATED), `gate_status` (feasibility status), `dimensions[]` (per-dimension score/state).
 
-### 1.2 Text report sample (gcd reference numbers)
+### 1.2 Reading a report
 
-```
-==============================================================================
-  ECC QoR ANALYSIS REPORT - Design: gcd
-  Workspace: ~/ecc-demo/gcd/ws_0001
-==============================================================================
-  FEASIBILITY STATUS : PASS [All 10 Physical Signoff Gates Clean]
-  EVIDENCE STATE     : HIGH [Integrity: 100.0%, Coverage: 100.0%, Consistency: 100.0%]
-  QoR COMPOSITE      : 99.0 / 100 (Status: GREEN (provisional), Profile: balanced, Coverage: 85.0%)
-------------------------------------------------------------------------------
-  [PHYSICAL QoR RECORD BREAKDOWN]
-    Timing Quality (Q_T)      : 100.0 / 100 [OPPORTUNITY] (WS: +16.622ns, WNS: 0ns)
-    Interconnect Quality (Q_I): 100.0 / 100 [PASS] (I_place: 1.213 (INCOMPATIBLE route side), S_cong: 0.00)
-    Area Efficiency (Q_A)     : 100.0 / 100 [PASS] (Core Util: 52.0%)
-    Power Quality (Q_P)       : — / 100 [UNKNOWN] (No budget declared)
-    Robustness (Q_R)          : 94.1 / 100 [PASS] (CTS Imbal: 0.0, PVT Spread: 2.36ns)
-------------------------------------------------------------------------------
-  [PRIMARY DIAGNOSES]
-    (No active feasibility blockers detected)
-
-  [WATCH & OPPORTUNITY DIAGNOSES]
-  [OPPORTUNITY] diag.timing.over_provisioned (Severity: 0.79, Confidence: HIGH)
-       Timing margin (+16.622ns) exceeds the over-provisioning threshold (4ns); the design appears over-constrained.
-------------------------------------------------------------------------------
-  [PRIORITIZED INTERVENTION HYPOTHESES]
-    1. [Tier 3 (Opportunity)] Intervention hypothesis: downsize drive strengths to recover power and area correlated with the excess margin.
-==============================================================================
-```
-
-How to read it: **FEASIBILITY** answers "can it be manufactured" (§5); **EVIDENCE** answers "can the data be trusted" (§6); **QoR COMPOSITE** is the profile-weighted score and status color (§4); the BREAKDOWN is the quality decomposition (§3); DIAGNOSES are deterministic observations and INTERVENTIONS are prioritized hypotheses (§7).
+Start with `feasibility.status` to see whether the final score is available. Inspect the lowest evaluated dimension and its source features (§3), then follow its diagnoses and suggested trials (§7). Section 4.4 shows a balanced-profile calculation.
 
 ## 2. Three Semantic Layers: Quality, Feasibility, Evidence
 
@@ -80,26 +52,26 @@ How to read it: **FEASIBILITY** answers "can it be manufactured" (§5); **EVIDEN
 Qphys = (Q_T, Q_I, Q_A, Q_P, Q_R), each ∈ [0, 100] or null (explicit UNKNOWN)
 ```
 
-| Dimension | Name | What it evaluates | Inputs |
-|---|---|---|---|
-| Q_T | Timing quality | Position of the signed worst slack relative to the guardband | `sta_setup_wns` (cross-corner minimum, signed), `frequency_max` |
-| Q_I | Interconnect quality | Wirelength inflation over the HPWL geometric lower bound × congestion penalty | `place_hpwl`, `place_grwl`, `route_wirelength`, congestion proxies |
-| Q_A | Area quality | Placed core utilization within its target interval | `core_utilization` |
-| Q_P | Power quality | Remaining fraction of the declared power budget | `qor_power_budget_w`, STA power |
-| Q_P is null whenever no budget is declared | | | |
+| Dimension | Principal evidence |
+|---|---|
+| Timing | Signed setup and hold slack, setup TNS and electrical violations |
+| Interconnect | Wirelength inflation, placement congestion, routing overflow, violations and vias per pin |
+| Area | Pre-filler core logic utilization and backend area growth |
+| Power | Total power relative to a budget or baseline |
+| Robustness | Clock distribution, corner spread, IR/EM and coupling |
 
-When a dimension cannot be evaluated (stage not run, data missing, no budget) it is null with state `UNKNOWN` — **never folded into a zero** — and it silently drops out of the composite via weight re-normalization (§4.1).
+A dimension with insufficient inputs is UNKNOWN and its weight is omitted.
 
-### 2.2 Physical Feasibility (seven signoff gates)
+### 2.2 Physical Feasibility
 
-Feasibility answers "can this layout be signed off", reduced from ten zero-tolerance gates (details in §5):
+Feasibility answers "can this layout be signed off", reduced from the applicable blocking gates (details in §5):
 
 ```
-PHYSICAL_FAIL (any gate failed) ≻ UNKNOWN (corrupt evidence) ≻ NOT_VERIFIED (stage not executed) ≻ PASS
+PHYSICAL_FAIL (a blocking gate failed) ≻ UNKNOWN (corrupt evidence) ≻ NOT_VERIFIED (stage not executed) ≻ PASS
 ```
 
 - **PHYSICAL_FAIL ⇒ composite is pinned to 0**: excellent area or power can never mask an unmanufacturable chip.
-- **Unverified ≠ failed**: a signoff stage that did not run successfully → `NOT_VERIFIED`; a stage that ran but whose evidence is missing or corrupt (e.g., no hold report — ECC's hold STA output is optional) → `UNKNOWN`. Both merely withhold the score (NOT_RATED); neither is a failure.
+- **Unverified ≠ failed**: a signoff stage that did not run successfully → `NOT_VERIFIED`; a stage that ran but whose evidence is missing or corrupt (e.g., no hold report — ECC's hold STA output is optional) → `UNKNOWN`. Both withhold the final score (NOT_RATED); neither is a failure.
 
 ### 2.3 Missing-data trichotomy
 
@@ -107,102 +79,59 @@ PHYSICAL_FAIL (any gate failed) ≻ UNKNOWN (corrupt evidence) ≻ NOT_VERIFIED 
 |---|---|---|
 | Measured zero | The quantity was measured and equals zero — high-confidence evidence | `drc_count = 0`, `egr_total = 0` |
 | UNKNOWN | The stage ran but its report is missing/corrupt/unparseable | missing qor_metrics.json → affected dimensions null; a gate metric whose evidence artifact (its `source.path`, e.g. `feature/lvs.step.json`) was deleted or is newer than the cached `qor_metrics.json` (stale cache) → that gate UNKNOWN |
-| NOT_APPLICABLE | A prerequisite stage was intentionally omitted or a structural precondition fails | Q_P with no budget; cross-stage ratios with incompatible net populations |
+| NOT_APPLICABLE | A prerequisite stage was intentionally omitted or a structural precondition fails | Q_P with neither budget nor baseline; cross-stage ratios with incompatible net populations |
 
 ## 3. How Each Dimension Is Computed
 
-The default thresholds below are **calibrated engineering values** (CALIBRATED_HEURISTIC / USER_PROJECT_CONSTRAINT), not physical laws, and are not user-facing parameters today.
+The equations below use the default calibration. `clip(x)` clamps to [0, 1]. The cost function `C(x; a,b) = clip((b−x)/(b−a))` gives full credit through a and falls linearly to zero at b.
 
-### 3.1 Q_T — Timing Quality
+### 3.1 Timing quality (Q_T)
 
-Prerequisite: understand **WS vs. WNS** (ECC corrects a long-standing industry naming confusion):
+Use signed worst setup slack WS from `sta_setup_wns` and a positive clock period T in ns. WNS = min(0, WS) is the clamped violation. For WS ≥ 0 interpolate linearly through (WS/T, score) = (0, 50), (0.05, 90), (0.10, 100), then hold at 100. For WS < 0 let w = max(0, 1 − |WS|/(0.20T)). With setup TNS, setup scores 50·(0.7w + 0.3/(1 + ln(1 + |TNS|/T))). Without TNS it scores 50w.
 
-- **WS (Signed Worst Slack)**: the algebraic slack of the critical path, positive or negative (e.g., +16.622 ns or −0.25 ns). Although ECC's metric id `sta_setup_wns` carries the "wns" suffix, its runtime value is the **signed WS** (cross-corner minimum, never clamped).
-- **WNS = min(0, WS)**: used only for gating and violation diagnostics, **never as a continuous quality input** — after clamping, +5 ps and +2 ns are indistinguishable.
+Hold uses physical nanoseconds at every clock frequency. Interpolate through (−0.20 ns, 0), (0 ns, 50), (+0.05 ns, 100), clipping at the endpoints. Use setup alone when hold is unavailable. With both measured, use 75% setup and 25% hold if both slacks are nonnegative, otherwise take the lower score. Multiply by 1 − P_drv. For D transition, capacitance and fanout violations in total, P_drv = min(0.30, 0.04·ln(1+D) + 0.5D/max(100, net count)). Use 100 for an absent net count. Without a positive count the penalty is zero. Setup WS above 0.20T can indicate an over-provisioning opportunity. A negative slack or score below 60 yields FAIL. Thin setup or hold margin, or a score below 80, yields WATCH before checking for OPPORTUNITY.
 
-$$
-Q_T=\begin{cases}50\cdot\max\!\big(0,\;1-|WS|/\tau_{fail}\big) & WS<0\\[4pt]50+50\cdot\min\!\big(WS/\tau_{gb},\;1\big) & WS\ge 0\end{cases}
-$$
+### 3.2 Interconnect quality (Q_I)
 
-- Parameters: τ_gb = 0.05·T_clk (guardband) and τ_fail = 0.20·T_clk; T_clk = 1000 / `frequency_max` (MHz→ns). Missing/invalid `frequency_max` → Q_T = null.
-- Properties: continuous at WS = 0 (both one-sided limits are 50); positive margins are continuously differentiated (+5 ps ≈ 55, full 100 at the guardband); negative margins decay linearly to 0.
-- Dimension state (TimingState): `WS<0 → FAIL`; `0≤WS<τ_gb → WATCH`; `τ_gb≤WS≤τ_over → PASS`; `WS>τ_over → OPPORTUNITY` (over-constrained; τ_over = 0.20·T_clk — a hint to trade margin for area/power).
-- The frequency metric `sta_frequency_mhz` is decoupled from Q_T and appears only as a diagnostic feature.
+Within placement, inflation is GRWL/HPWL. Across compatible net populations, RWL/HPWL = (GRWL/HPWL)·(RWL/GRWL). A missing or nonpositive denominator leaves the ratio unknown. CTS can change the total net population. `F_RT_I_SIGNAL` measures signal wirelength inflation, excluding clock-tree additions from the comparison.
 
-### 3.2 Q_I — Interconnect Quality
+Use core-only EGR statistics when available and placement-wide measurements otherwise. With N core GCells, severity S is the maximum of available terms below (zero when none are available).
 
-**Inflation decomposition** (relative to the HPWL geometric lower bound; HPWL ≤ RSMT is a proven bound):
-
-$$
-I_{total}=\frac{RWL}{HPWL}=\underbrace{\frac{GRWL}{HPWL}}_{I_{place}}\times\underbrace{\frac{RWL}{GRWL}}_{I_{route}}
-$$
-
-- `I_place` (global-routing realization overhead): grid discretization, layer constraints, detours;
-- `I_route` (detailed-routing inflation): pin access, via transitions, DRC avoidance;
-- With a zero/missing denominator the ratio is strictly UNKNOWN — **epsilon padding is prohibited** (it would break the algebraic identity).
-
-**Cross-stage compatibility (current degraded path)**: `I_route`/`I_total` divide quantities from different stages (placement → routing), and CTS inserts clock-tree nets between them. The toolchain does not yet emit a net-level mapping, therefore:
-
-- CTS inserted buffers (or its counts are unknown) → placement→routing is `INCOMPATIBLE` and `I_route`/`I_total` are strictly UNKNOWN;
-- Q_I degrades to scoring `I_place` (intra-placement, one netlist, `EXACT_COMPATIBLE`), and the report states `INCOMPATIBLE route side` explicitly;
-- Once the toolchain emits net mappings, the full `I_total` path activates (the same design's Q_I will then change — see the worked example in §4.4).
-
-**Scoring** (one-sided monotone cost calibration ψ_cost — closer to the bound is better; approaching the bound is never penalized):
-
-$$
-Q_I=100\cdot\psi_{cost}(I;\;\tau_{pref}{=}1.25,\;\tau_{fail}{=}1.75)\cdot\big(1-\min(1,S_{cong})\big)
-$$
-
-- I ≤ 1.25 scores full marks; 1.25–1.75 decays linearly to 0; ≥ 1.75 is 0 (without congestion).
-- Congestion severity (max of normalized terms):
-
-$$
-S_{cong}=\max\Big(\frac{RUDY_{max}}{1.0},\;\frac{EGR_{max}}{20},\;\frac{EGR_{total}}{100}\Big)
-$$
-
-- The congestion factor is a policy penalty: S_cong ≥ 1 drives Q_I to 0. Congestion detail is also surfaced independently as a diagnosis (`diag.place.congestion`, §7).
-
-### 3.3 Q_A — Area Quality
-
-Two-sided target-interval calibration of the placed core utilization `core_utilization` (under-utilization wastes silicon; over-utilization risks routability):
-
-$$
-Q_A=100\cdot\psi_{target}(U_{core};\;0.45,\;0.70,\;1.00)
-$$
-
-- U ∈ [0.45, 0.70] scores full marks; U < 0.45 decays as U/0.45; U ∈ (0.70, 1.00] decays as (1.00−U)/0.30 to 0. For example, U=0.85 receives 50 points and U=0.925 receives 25 points.
-- The continuous area score is independent from signoff gating. A low or zero Q_A does not by itself make `feasibility.status` `PHYSICAL_FAIL`; MPC minimum/maximum-area checklist gates can still block signoff export when configured.
-- Note this is the **placed** core utilization, not the planning density (synthesis area / core area — that is an early indicator `F_PLAN_DENSITY` and is never scored).
-
-### 3.4 Q_P — Power Quality
-
-Scored only when a power budget is explicitly declared (policy-level budget-consumption assessment):
-
-$$
-Q_P=100\cdot\mathrm{clamp}\Big(\frac{P_{budget}-P_{total}}{P_{budget}},\;0,\;1\Big)
-$$
-
-| Operating point | Q_P |
+| Term | Contribution to S |
 |---|---|
-| P_total = 0 | 100.0 |
-| P_total = 0.5·P_budget | 50.0 |
-| P_total ≥ P_budget | 0.0 (clamped) |
-| No budget declared | null (UNKNOWN, excluded from the composite) |
+| S_rudy | clip(RUDY_max) |
+| S_frac (overflow footprint) | clip(overflowing core GCell fraction / 0.02) |
+| S_vol (overflow volume) | clip(EGR_total / max(50, 0.03N)), or clip(EGR_total/100) without N |
+| 0.6·S_peak (weighted peak) | 0.6·clip((EGR_max − 2)/20) |
 
-- P_total is the total iPW signoff power (dynamic + leakage, µW) from the dedicated `power_analysis` step; when that result is unavailable it falls back to the post-synthesis STA estimate (the report's `power.source_kind` says `signoff` / `synthesis`).
-- The budget unit is **watts**: `qor_power_budget_w = 0.5` means 0.5 W (§8).
+Before routing, Q_I = 100·C(inflation; 1.25, 1.75)·(1−S). After routing, use compatible total inflation, then signal-only routed length / placement HPWL, then placement inflation with its placement calibration, in order of availability. Blend Q_wl, Q_cong and Q_via, dividing by the sum of the available weights.
 
-### 3.5 Q_R — Robustness Quality
+| Component | Weight | Score |
+|---|---:|---|
+| Wirelength | 0.55 | 100·C(inflation; 1.25, 1.85) |
+| Congestion | 0.30 | 100·(1−effective severity) |
+| Via burden | 0.15 | 100·C(`F_RT_VIA_PER_PIN`; 2.5, 5.0), dimensionless via count / positive pin count |
 
-Structural clock-tree imbalance + multi-corner PVT dispersion, equal weights:
+For measured layer-assignment overflow LA, use the larger of clip(LA/max(50, 0.02N)) and historical severity (use 100 as denominator without N). Historical severity is min(0.15, 0.35S) when LA = 0 and the detailed-routing violation count DR is zero or unavailable, otherwise 0.5S. Without LA, use min(0.25, 0.5S) when DR = 0, otherwise S. Multiply the blend by 1 − P_dr, where positive DR gives P_dr = min(0.80, 0.20 + 0.15·ln(1+DR)), otherwise zero.
 
-$$
-Q_R=100\cdot\Big(1-\big[0.5\cdot F_{CTS\_IMBAL}+0.5\cdot\min(1,\Delta_{PVT})\big]\Big)
-$$
+### 3.3 Area quality (Q_A)
 
-- `F_CTS_BUF_IMBAL = (B_max − B_min) / B_max` (clock sink path buffer-depth asymmetry; hold-risk proxy);
-- Δ_PVT = max(Δ_setup, Δ_hold) / T_clk, where Δ is the cross-corner range of WS (reduced on the fly from the per-corner `qor_summary.json` files);
-- Missing contributors **re-normalize over the available ones** (PVT only → w_PVT = 1.0; neither → Q_R = null).
+Measure pre-filler standard-cell logic area / (core area − macro area). If layout facts are unavailable, use the reported core utilization. Excluding IO pads, macros and filler keeps the numerator and usable placement area comparable. Let L = 0.45, relaxed to 0.30 when pad area exceeds core area, or pads are present and die area exceeds 2.5 times core area. Q_util rises linearly from 0 at zero utilization to 100 at L, stays at 100 through 0.75, then falls linearly to zero at 0.95. With backend area growth relative to initial standard-cell logic area, Q_grow = 100·C(growth; 1.10, 1.50) and Q_A = 0.60 Q_util + 0.40 Q_grow. Otherwise use Q_util alone.
+
+### 3.4 Power quality (Q_P)
+
+Divide total power (dynamic + leakage) by the positive declared budget, using consistent units (`qor_power_budget_w` is in watts). An optional `power_baseline` supplies a reference when the budget is absent. With neither reference or with missing total power, Q_P is null. Score 100 through 70% of the reference, interpolate to 60 at 100%, then to zero at 130%. Above 130% the score stays zero. The report identifies the power measurement source (signoff or synthesis estimate).
+
+### 3.5 Robustness quality (Q_R)
+
+Average the available contributors with the weights below. With none available, Q_R is null.
+
+| Contributor | Weight | Score |
+|---|---:|---|
+| CTS | 0.30 | Prefer 100·C(skew/T; 0.02, 0.10). Otherwise use 100·(1−clip(imbalance)), with scoring imbalance = max(0, B_max−B_min−1)/max(4, B_max). |
+| PVT | 0.30 | Average available setup and hold spread scores. Setup uses 100·C((max WS−min WS)/(T−min WS); 0.50, 0.85). The denominator is worst path delay, so a period change alone leaves the ratio invariant. Hold uses 100·C(max hold−min hold in ns; 0.10, 0.35). |
+| IR/EM | 0.25 | EMIR drop as a supply fraction scores 100·C(drop; 0.02, 0.10). For positive EM violations E multiply by 1−min(0.50, 0.15·ln(1+E)). |
+| SI | 0.15 | RCX coupling capacitance / total capacitance scores 100·C(fraction; 0.45, 0.75). |
 
 ### 3.6 Dimension state mapping
 
@@ -216,10 +145,10 @@ Quality coordinate → display state (timing excepted; it uses the TimingState o
 Q_summary = 0.0                          if Feasibility = PHYSICAL_FAIL (veto invariant)
           = null (NOT_RATED)             if Feasibility ∈ {NOT_VERIFIED, UNKNOWN}
           = null (NOT_RATED)             if PASS but no dimension is evaluable
-          = Σ(w_d · Q_d) / Σ(w_d)        otherwise — normalized over evaluated dimensions only
+          = 0.80 · Σ(w_d · Q_d) / Σ(w_d) + 0.20 · min(Q_d)        otherwise — normalized over evaluated dimensions only
 ```
 
-**Weight re-normalization** is the key semantic: when Q_P is null (no budget), the remaining weights re-normalize so a perfect design still scores 100 — unlike the legacy scheme, where a missing power dimension silently capped the score at 75.
+**Weight re-normalization** is the key semantic: when Q_P is null (no power reference), the remaining weights re-normalize so a perfect design still scores 100 — unlike the legacy scheme, where a missing power dimension silently capped the score at 75.
 
 **Coverage and provisional band**: re-normalization means missing evidence can raise the composite (a weak dimension that is not measured no longer drags the mean down). The composite number is unchanged, but `scalar_summary.coverage` (sum of the profile weights of the evaluated dimensions, 0–1) is published, and when `coverage < 1` the report sets `scalar_summary.band_provisional: true` and the text report shows `Status: GREEN (provisional)` plus `Coverage: 85.0%`. Read a provisional band as "at best this band, for the evaluated dimensions only". Both fields are `null`/`false` for `FAIL` and `NOT_RATED`; they are optional in `qor_report.json` (schema_version stays 3).
 
@@ -236,20 +165,13 @@ Four preset weight profiles (selected with the `qor_profile` parameter, §8):
 
 ### 4.3 Status colors
 
-`GREEN ≥90` / `YELLOW ≥75` / `ORANGE ≥60` / `RED <60`; a failed gate → `FAIL` (score 0); unevaluated → `NOT_RATED` (score null). ECOS Studio's Home pass/fail line is 60, coinciding exactly with the RED boundary.
+`GREEN ≥90` / `YELLOW ≥75` / `ORANGE ≥60` / `RED <60`; a failed blocking gate → `FAIL` (score 0); unevaluated → `NOT_RATED` (score null). ECOS Studio's Home pass/fail line is 60, coinciding exactly with the RED boundary.
 
-### 4.4 Worked example (gcd reference fixture)
+Cap the band at ORANGE if any evaluated dimension is below 60, at RED if timing or interconnect is below 40, and at YELLOW if evaluated weight coverage is below 0.70. Apply the most restrictive cap to the status. The numerical score still includes the weak-link blend.
 
-Inputs: T_clk = 20 ns (frequency_max = 50 MHz), WS = +16.622 ns, HPWL = 3143.52 µm, GRWL = 3812.00 µm, RWL = 4315.53 µm, U_core = 0.52, B_max = B_min = 4, Δ_setup = 2.358 ns, Δ_hold = 0.174 ns, no power budget.
+### 4.4 Worked example
 
-| Dimension | Current implementation (I_place degraded path) | Full I_total path (once the toolchain supports it) |
-|---|---|---|
-| Q_T | WS = 16.622 ≥ τ_gb = 1.0 → **100.0** (OPPORTUNITY) | same |
-| Q_I | I_place = 3812/3143.52 = **1.213** ≤ 1.25 → **100.0** | I_total = 4315.53/3143.52 = 1.373 → ψ_cost = (1.75−1.373)/0.5 = 0.754 → **75.4** |
-| Q_A | 0.52 ∈ [0.45, 0.70] → **100.0** | same |
-| Q_P | no budget → **null** | same |
-| Q_R | 0.5·0 + 0.5·(2.358/20) = 0.1179 → **94.1** | same |
-| Composite | (0.30+0.25+0.15)·100 + 0.15·94.105 over 0.85 → **98.96 GREEN** | 77.97/0.85 → **91.7 GREEN** |
+With PASS feasibility, balanced weights and scores (100, 100, 100, null, 50), coverage is 0.85 and the weighted mean is 77.5/0.85 = 91.18. The reported score is 0.80·91.18 + 0.20·50 = 82.94. Robustness at 50 caps the band at ORANGE. With NOT_VERIFIED or UNKNOWN feasibility, `scalar_summary` stays null-scored and NOT_RATED. Optional `interim_summary` can show progress from evaluated dimensions. A blocking physical failure still forces the final score to zero.
 
 ## 5. Feasibility Gates (11)
 
@@ -310,9 +232,10 @@ Severities are closed-form; Tier 1 is always ≥ 0.80, strictly outranking quali
 | Signoff gate violation | `diag.signoff.<gate_id>` | corresponding gate failed | 0.80 + 0.20·µ (µ = normalized violation magnitude) |
 | Quality bottleneck | `diag.quality.<dimension>` | dimension score < 80 | (100 − Q_d)/100 |
 | Timing over-provisioning | `diag.timing.over_provisioned` | WS > 0.20·T_clk | (WS − τ_over)/(T_clk − τ_over) |
-| Placement congestion | `diag.place.congestion` | S_cong > 0 | min(1, S_cong) |
+| Placement congestion | `diag.place.congestion` | S_cong > 0.25 (pre-route) or S_cong > 0.15 (post-route) | min(1, S_cong) |
+| Routing congestion | `diag.route.congestion` | `route_la_total_overflow > 0` or `route_dr_total_violation_count > 0` | 0.79 |
 
-Normalization bases for µ: timing |WS|/τ_fail; DRC count/100; LVS count/50; Harden missing/3; NVP has no endpoint population in the artifacts, so any violation takes the full band (a known evidence-limited simplification).
+Normalization bases for µ: setup slack `|WS| / (0.20 · T_clk)` and hold slack `|WS_hold| / 0.20 ns` (independent of clock period); DRC count/100; LVS count/50; Harden missing/3; NVP has no endpoint population in the artifacts, so any violation takes the full band (a known evidence-limited simplification).
 
 Intervention hypotheses are ordered by a three-tier lexicographic policy:
 
@@ -320,7 +243,9 @@ Intervention hypotheses are ordered by a three-tier lexicographic policy:
 2. **Tier 2 (quality limiters/bottlenecks)**: descending bottleneck severity, ahead of optimization opportunities;
 3. **Tier 3 (optimization opportunities)**: downsizing suggestions for over-provisioned margins.
 
-Example interventions and public parameter knobs (the `parameter_knob` field): interconnect bottleneck → `route.bottom_layer` / `route.top_layer` or `place.routability_opt_flag` (requires a trial reroute); area → floorplan utilization targets; robustness → cts balancing and multi-corner skew targets. These are hypotheses; `route.dr_search_depth` is not a public `ecc param` key.
+Example interventions and public parameter knobs (the `parameter_knob` field): interconnect bottleneck → `route.bottom_layer` / `route.top_layer` or `place.route_area_adjust_stop_ratio` (requires a trial reroute); area → floorplan utilization targets; robustness → cts balancing and multi-corner skew targets. These are hypotheses; `route.dr_search_depth` is not a public `ecc param` key.
+
+For each DRV gate, magnitude is clip(count / max(20, 0.01·route net count)), with denominator 20 when the population is unknown. Nonnegative hold slack below 0.05 ns (default), leakage above 40% of total power, and IR drop above 5% produce WATCH diagnoses. Repeated intervention hypotheses are deduplicated. EMIR checklist items `qor.emir.ir_drop` and `qor.emir.em_clean` use `policy="warn"`. After a successful EMIR step, voltage deviation above 5% or a positive evaluated EM violation count produces a warning. Missing measurements yield an unavailable item.
 
 ## 8. User-Configurable Parameters
 
@@ -329,7 +254,9 @@ QoR reads workspace parameters (the `[params]` table of `<workspace>/home/params
 | Parameter | Values | Effect | Default |
 |---|---|---|---|
 | `qor_profile` | `balanced` / `timing_critical` / `low_power` / `area_optimized` | composite weight profile (§4.2) | `balanced` |
-| `qor_power_budget_w` | positive number, **watts** (e.g., `0.5`) | declares the power budget, activating Q_P (§3.4) | undeclared → Q_P = null |
+| `qor_power_budget_w` | positive number, **watts** (e.g., `0.5`) | declares the power budget, activating Q_P (§3.4) | see baseline fallback in §3.4 |
+| `qor_power_baseline_w` | positive watts | optional power reference when budget is absent | undeclared |
+| `qor_calibration_preset` | `default` / `aggressive` / `conservative` | threshold set, recorded as `calibration_preset` | `default` |
 | `frequency_max` | positive, MHz | target frequency → T_clk = 1000/frequency_max, the basis for Q_T/Q_R and the guardbands | existing synthesis parameter (see the [configuration reference](ecc-config-ref.en.md)) |
 
 How to set them (current version; the parameters are workspace-local):
@@ -348,7 +275,7 @@ qor_power_budget_w = 0.5
   (`qor.profile`, `qor.power_budget_w`; analysis-only, so setting them
   invalidates no step). A zero or unset power budget leaves the power
   dimension unscored.
-- Scoring thresholds (τ_I_pref = 1.25 etc.) are engine constants, not configurable; contact the toolchain maintainers for technology-specific calibration.
+- The optional calibration preset selects a threshold set. The profile independently selects dimension weights.
 
 ## 9. Data Sources and Metric Catalog
 
@@ -385,7 +312,7 @@ Signoff: `drc_count`, `lvs_count`, `harden_artifact_missing_count`.
 | F_PLAN_DENSITY | synthesis_cell_area / core_area | DERIVED_ENGINEERING |
 | F_PL_I_PLACE | GRWL / HPWL | DERIVED_ENGINEERING |
 | F_PL_CONG_CONC | EGR_max / EGR_total | DERIVED_ENGINEERING |
-| F_CTS_BUF_IMBAL | (B_max − B_min) / B_max | DERIVED_ENGINEERING |
+| F_CTS_BUF_IMBAL | (B_max−B_min) / B_max | DERIVED_ENGINEERING |
 | F_RT_I_ROUTE | RWL / GRWL | DERIVED_ENGINEERING (requires MAPPED compatibility) |
 | F_RT_I_TOTAL | RWL / HPWL | DERIVED_ENGINEERING (requires MAPPED compatibility) |
 | F_RT_VIA_DENSITY | via_count / RWL | DERIVED_ENGINEERING |
@@ -393,19 +320,13 @@ Signoff: `drc_count`, `lvs_count`, `harden_artifact_missing_count`.
 | F_STA_HEADROOM | WS / T_clk | DERIVED_ENGINEERING |
 | F_STA_FREQ_MARGIN | (F_max − F_target) / F_target | DERIVED_ENGINEERING (diagnostic only) |
 | F_STA_PVT_SETUP/HOLD/MAX_DISP | cross-corner WS range / T_clk | EMPIRICAL_STATISTICAL |
-| S_CONG | max(RUDY/1, EGR_max/20, EGR_total/100) | CALIBRATED_HEURISTIC |
+| F_STA_PVT_SETUP_SPREAD | (max WS − min WS) / (T − min WS) | DERIVED_ENGINEERING |
+| F_STA_PVT_HOLD_SPREAD | max hold WS − min hold WS (ns) | DERIVED_ENGINEERING |
+| F_RT_I_SIGNAL | Signal RWL / placement HPWL (§3.2) | DERIVED_ENGINEERING |
+| F_RT_VIA_PER_PIN | Via count / pin count | DERIVED_ENGINEERING |
+| S_CONG | Maximum of core footprint, volume, damped peak and RUDY (§3.2) | CALIBRATED_HEURISTIC |
 
-Published-only observability features appear in the report's top-level `supplementary_features` list. They are never read by any dimension score, gate, evidence index, or diagnosis:
-
-| Feature | Formula | Notes |
-|---|---|---|
-| F_PL_EGR_OVERFLOW_GCELL_FRAC | GCells with union overflow > 0 / all GCells | Read from persisted placement `place_map_metrics` detail (`egr`/`union`); UNKNOWN when absent |
-| F_STA_SETUP_TNS / F_STA_HOLD_TNS | `sta_setup_tns` / `sta_hold_tns` (ns) | Signed, worst corner |
-| F_STA_SETUP_TNS_NORM | setup TNS / T_clk | Needs `frequency_max` |
-| F_STA_SETUP_FEP / F_STA_HOLD_FEP | `sta_setup_violation_count` / `sta_hold_violation_count` | Counts only; endpoint population is not emitted |
-| F_STA_HOLD_HEADROOM | hold WS / T_clk | Needs `frequency_max` |
-
-Every feature record carries: value (or null), formula string, epistemic class, state, input metric ids, provenance artifacts (path + selector), the compatibility contract, and an interpretation — top-level diagnoses trace all the way back to raw report selectors.
+Feature records identify source metrics and artifact selectors for tracing a diagnosis.
 
 ### 9.4 Step Evidence and Display Contracts
 
@@ -416,7 +337,7 @@ QoR-related files have separate responsibilities. The GUI consumes conclusions a
 | `<step_dir>/analysis/qor_metrics.json` | every step; schema 3 | Raw metric records, units, and provenance. Required for step analysis. |
 | `<step_dir>/analysis/qor_summary.json` | every step; **schema 4** (current writer) | Step-level QoR verdict: `analysis_revision`, `analysis_status` (`valid` / `incomplete`), `quality_status` (`pass` / `blocked` / `incomplete`), `gates[]`, and `missing_metrics[]`. Required for step analysis. |
 | `<step_dir>/analysis/qor_hotspots.json` | every step; schema 3 | Optional hotspot index; absence is not a step failure. |
-| `<workspace>/home/qor_report.json` | ECC QoR engine; schema 3, `scoring_engine: "qor-v3"` | Sole authority for workspace scoring and the seven feasibility gates. The GUI never rescores. |
+| `<workspace>/home/qor_report.json` | ECC QoR engine; schema 3, `scoring_engine: "qor-v4"` | Sole authority for workspace scoring and feasibility gates. The GUI never rescores. |
 | `sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA timing tool; timing schema-1 shape | Per-corner raw setup/hold summaries reduced into workspace QoR. It shares a filename with the step-level `analysis/qor_summary.json` but has a different contract. |
 | `sta_ecc/analysis/sta_timing_issues.json` | STA; schema 1 | Required STA step evidence for timing-issue details. |
 | `<workspace>/home/checklist.json` | signoff checklist; schema 3 | Aggregated signoff authority. `requirements_status` distinguishes `none` (no requirements) from `present` (requirements exist); `status` is `ready` / `attention` / `blocked`. |
@@ -438,7 +359,8 @@ The Engineering Snapshot v6 artifact index carries a `required` flag for every a
 ```json
 {
   "schema_version": 3,
-  "scoring_engine": "qor-v3",
+  "scoring_engine": "qor-v4",
+  "calibration_preset": "default",
   "design": "gcd",
   "workspace": "/home/user/ecc-demo/gcd/ws_0001",
   "timestamp": "2026-09-09T12:34:56.789012+00:00",
@@ -461,12 +383,12 @@ The Engineering Snapshot v6 artifact index carries a `required` flag for every a
                "integrity": 1.0, "coverage": 1.0, "consistency": 1.0},
   "qor_record": {
     "timing":       {"key": "timing",       "value": 100.0, "state": "OPPORTUNITY", "features": ["…F_STA_HEADROOM record…"]},
-    "interconnect": {"key": "interconnect", "value": 100.0, "state": "PASS",        "features": ["…six feature records…"]},
+    "interconnect": {"key": "interconnect", "value": 100.0, "state": "PASS",        "features": ["…"]},
     "area":         {"key": "area",         "value": 100.0, "state": "PASS",        "features": ["…F_PLAN_DENSITY…"]},
     "power":        {"key": "power",        "value": null,  "state": "UNKNOWN",     "features": ["…F_PWR_LEAK_FRAC…"]},
-    "robustness":   {"key": "robustness",   "value": 94.1,  "state": "PASS",        "features": ["…four feature records…"]}
+    "robustness":   {"key": "robustness",   "value": 50.0,  "state": "FAIL",        "features": ["…"]}
   },
-  "scalar_summary": {"score": 98.96, "status": "GREEN", "profile": "balanced", "coverage": 0.85, "band_provisional": true,
+  "scalar_summary": {"score": 82.94, "status": "ORANGE", "profile": "balanced", "coverage": 0.85, "band_provisional": true,
                      "weights": {"timing": 0.30, "interconnect": 0.25, "area": 0.15,
                                  "power": 0.15, "robustness": 0.15}},
   "diagnoses": ["…diagnosis records per §7…"],
@@ -484,57 +406,30 @@ The Engineering Snapshot v6 artifact index carries a `required` flag for every a
 
 Field quick reference: `feasibility` (gates), `evidence`, `qor_record` (five dimensions + feature detail), `scalar_summary` (score/status/weights), `diagnoses` (diagnoses + interventions), `inflation` (decomposition + compatibility), `supplementary_features` (published-only observability features, never scored), `power` (observation + source), `flow_steps` (step-state snapshot at write time), `config_warnings` (parameter-degradation warnings).
 
+| Workspace report | Snapshot extension (schemaVersion 1) | Meaning |
+|---|---|---|
+| `scalar_summary.score`, `.status` | `score`, `scalarStatus` | Final feasibility-gated result |
+| `interim_summary.score`, `.status` | `interimScore`, `interimStatus` | Optional projection when signoff is unverified and at least one dimension is evaluable |
+| `calibration_preset` | `calibrationPreset` | Optional threshold preset used for this run |
+
 ### 10.2 How ECOS Studio consumes it (hard-cut semantics)
 
-- Studio **never re-scores**: scores, statuses, and gates come only from `home/qor_report.json` (validated for `schema_version: 3` and `scoring_engine: "qor-v3"`).
-- The Engineering Snapshot follows the same rule: its `qorAssessment` section is data-only (validated metric records + Success-step summaries); scores reach the Snapshot exclusively through `qorSnapshotExtension`, projected from the same qor-v3 analysis. The legacy Snapshot scorer (`engine/qor_scoring.py`) has been removed.
+- Studio **never re-scores**: scores, statuses, and gates come only from `home/qor_report.json` (validated for `schema_version: 3` and either supported scoring engine (§11)).
+- The Engineering Snapshot follows the same rule: its `qorAssessment` section is data-only (validated metric records + Success-step summaries); scores reach the Snapshot exclusively through `qorSnapshotExtension`, projected from the workspace scorer. The legacy Snapshot scorer (`engine/qor_scoring.py`) has been removed.
 - **Staleness detection**: when the report's embedded `flow_steps` snapshot disagrees with the current `home/flow.json` (e.g., artifacts changed after the report was written), the report is treated as absent → **NOT_RATED** — prefer no score over a wrong score. Rerunning any step restores it.
 - Per-step metric detail, cross-workspace metric comparison, trend, and regression detection still read the per-step `qor_metrics.json`; they are pure data display and never produce scores.
 
-## 11. Differences From the Previous Scheme
+## 11. V3 → V4 migration
 
-| Aspect | Legacy (pre-V3) | Current (V3) |
-|---|---|---|
-| Thresholds | absolute values (e.g., route_wirelength fail = 6000 µm), GCD-scale only, not comparable across designs | relative inflation (I = actual / geometric bound), comparable across designs |
-| Missing dimensions | no weight re-normalization; a missing power dimension capped the ceiling at 75 | re-normalized over evaluated dimensions; the ceiling is always 100 |
-| Feasibility | no veto; a DRC failure could hide behind the average | PHYSICAL_FAIL ⇒ composite ≡ 0 |
-| Positive slack | any slack ≥ 0 scored 100 | continuous WS differentiation + over-constraint detection (OPPORTUNITY) |
-| Missing data | "not measured" and "measured zero" indistinguishable | trichotomy + null dimensions |
-| Timing weighting | WNS/TNS/frequency/NVP equally weighted (one fact counted 4×) | a single continuous Q_T; WNS/TNS/NVP for gating and diagnostics only |
-| Implementation | separate GUI and CLI scorers with three threshold tables; they could drift | one implementation in ECC; the GUI only renders the report |
+The workspace report keeps `schema_version: 3`. Writers identify the new calibration with `scoring_engine: "qor-v4"`. Readers accept both `"qor-v3"` and `"qor-v4"` and display the recorded scores. When comparing historical runs, group by engine, profile and calibration preset, or regenerate both reports using the same settings. Timing margins, route evidence and weak dimensions can all change the score on identical artifacts.
 
-Breaking upgrade impact:
+`calibration_preset` is optional and can be `default`, `aggressive` or `conservative`. Readers tolerate absent `interim_summary` and preset fields in older records. Snapshot `qorSnapshotExtension` uses `schemaVersion: 1` and may carry `interimScore`, `interimStatus` and `calibrationPreset`. Render progress separately from the final signoff score.
 
-1. **Score scale and color semantics change**: a legacy 75 (the then-ceiling) lands in YELLOW on the new scale; the GREEN line moves from 40 to 90. Watch for the scale switch when comparing historical trends.
-2. **Older workspace schemas are not upgraded**: create a new workspace; current workspaces without `qor_report.json` show NOT_RATED until a step regenerates the report.
-3. The report field `scoring_engine: "qor-v3"` identifies the new scorer programmatically.
-4. **The legacy Snapshot scoring path is gone**: `engine/qor_scoring.py` and the old `qorAssessment.score` were removed — Snapshot consumers read scores from `qorSnapshotExtension`; `qorAssessment` remains as data-only metric/step passthrough.
+## 12. Troubleshooting
 
-## 12. FAQ
-
-**Q: The score is NOT_RATED / shows "—". Why?**
-One of: no `home/qor_report.json`; a stale report (`flow_steps` disagrees with flow.json); feasibility is NOT_VERIFIED (a gate's stage did not run successfully) or UNKNOWN (the stage ran but its evidence is missing or corrupt — e.g., no hold report; ECC's hold STA output is optional); or no dimension is evaluable. Rerun the affected steps (producing the missing evidence) to close it out.
-
-**Q: The dimension scores look fine but the composite is 0 / FAIL?**
-The feasibility veto: one of the seven gates failed (most often setup/hold slack < 0, or a nonzero DRC/LVS count). See the Tier 1 entries under `PRIMARY DIAGNOSES`.
-
-**Q: Why is Q_P "— / UNKNOWN"?**
-No power budget is declared. Add `qor_power_budget_w = <watts>` to the `[params]` table of `home/params.toml` and rerun.
-
-**Q: Q_I shows "I_place … (INCOMPATIBLE route side)". What does that mean?**
-The toolchain emits no net-level mapping after CTS, so placement→routing wirelength ratios are conservatively INCOMPATIBLE and strictly UNKNOWN; Q_I degrades to the intra-placement I_place score (§3.2). This is a deliberate degradation, not an error.
-
-**Q: Timing scores 100 but the state is OPPORTUNITY. Should I act?**
-WS exceeds 0.20·T_clk — an over-constraint hint: the design may be over-buffered; consider downsizing drive strengths to recover area/leakage (see the Tier 3 intervention). Whether to act depends on the project's margin policy.
-
-**Q: Which is real, WS or WNS?**
-Both: `ws_ns` is the signed worst slack (used for continuous quality and headroom analysis); `wns_ns = min(0, ws_ns)` is the clamped negative slack (used for gating and violation magnitude). ECC's metric id `sta_setup_wns` historically borrows the wns abbreviation but carries the signed value.
-
-**Q: Can I change the thresholds (1.25/1.75, 0.45/0.70, …)?**
-They are engine constants today, not user parameters. They are calibrated engineering defaults and may evolve between releases; route technology-specific calibration requests to the toolchain maintainers.
-
-**Q: Can `ecc report qor` and `home/qor_report.json` disagree?**
-Not normally: the report refreshes after every successful step and the CLI recomputes on the fly. If you hand-edit artifact files or run the flow concurrently, they may diverge briefly; after the flow finishes, a rerun of `ecc report qor` is authoritative and also refreshes `home/qor_report.json`.
+- For NOT_RATED, check report freshness, the feasibility gates (§5), and whether any dimension has measurements. Rerun the affected step to refresh its evidence.
+- For an unexpectedly low band, inspect the minimum dimension and coverage before examining the weighted mean (§4).
+- For unknown power quality, check total power, the budget and the optional baseline (§3.4).
 
 ## 13. Automated experiments and evidence boundaries
 

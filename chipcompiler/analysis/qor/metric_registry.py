@@ -36,6 +36,9 @@ METRIC_REGISTRY = {
     "clock_path_max_buffer": ("count", "lower_is_better"),
     "clock_path_min_buffer": ("count", "trend_only"),
     "clock_wirelength": ("um", "lower_is_better"),
+    "cts_worst_optimized_skew_ns": ("ns", "lower_is_better"),
+    "route_la_total_overflow": ("count", "lower_is_better"),
+    "route_dr_total_violation_count": ("count", "lower_is_better"),
     "route_wirelength": ("um", "lower_is_better"),
     "route_via_count": ("count", "lower_is_better"),
     "rcx_spef_file_count": ("count", "trend_only"),
@@ -75,6 +78,7 @@ METRIC_REGISTRY = {
 # 1.0 when congested) are deliberately not capped.
 _NON_NEGATIVE = (0.0, None, True)
 METRIC_VALID_RANGE = {
+    "cts_worst_optimized_skew_ns": _NON_NEGATIVE,
     "core_utilization": (0.0, 1.0, False),
     "place_rudy_utilization_max": _NON_NEGATIVE,
     "place_lutrudy_utilization_max": _NON_NEGATIVE,
