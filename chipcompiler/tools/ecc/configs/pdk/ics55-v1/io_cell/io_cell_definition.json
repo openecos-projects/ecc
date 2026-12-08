@@ -1,0 +1,93 @@
+{
+  "corner": {
+    "master": "P65_1233_CORNER"
+  },
+  "signal_masters": [
+    "P65_1233_PBMUX",
+    "P65_1233_PAR",
+    "P65_1233_PAR_5",
+    "P65_1233_PWE",
+    "P65_1233_CUT"
+  ],
+  "power_groups": [
+    {
+      "name": "ics55_v1_supply_group",
+      "min_groups_per_side": 1,
+      "max_spacing_micron": 1000.0,
+      "members": [
+        {
+          "role": "VDD3",
+          "master": "P65_1233_VDD3",
+          "pin": "VDD",
+          "net_pattern": [
+            "VDD"
+          ]
+        },
+        {
+          "role": "VSS3",
+          "master": "P65_1233_VSS3",
+          "pin": "VSS",
+          "net_pattern": [
+            "VSS"
+          ]
+        },
+        {
+          "role": "VSSIO3",
+          "master": "P65_1233_VSSIO3",
+          "pin": "VSSIO",
+          "net_pattern": [
+            "VSSIO",
+            "*vssio*"
+          ]
+        },
+        {
+          "role": "VDDIO3",
+          "master": "P65_1233_VDDIO3",
+          "pin": "VDDIO",
+          "net_pattern": [
+            "VDDIO",
+            "*vddio*"
+          ]
+        }
+      ]
+    }
+  ],
+  "filler_masters": [
+    {
+      "master": "P65_1233_FILLER50",
+      "width_micron": 50.0
+    },
+    {
+      "master": "P65_1233_FILLER20",
+      "width_micron": 20.0
+    },
+    {
+      "master": "P65_1233_FILLER10",
+      "width_micron": 10.0
+    },
+    {
+      "master": "P65_1233_FILLER5",
+      "width_micron": 5.0
+    },
+    {
+      "master": "P65_1233_FILLER2",
+      "width_micron": 2.0
+    },
+    {
+      "master": "P65_1233_FILLER1",
+      "width_micron": 1.0
+    },
+    {
+      "master": "P65_1233_FILLER01",
+      "width_micron": 0.1
+    },
+    {
+      "master": "P65_1233_FILLER001",
+      "width_micron": 0.01
+    },
+    {
+      "master": "P65_1233_FILLER0005",
+      "width_micron": 0.005
+    }
+  ]
+}

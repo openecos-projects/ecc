@@ -1,20 +1,108 @@
+from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 from chipcompiler.data.pdk import PDK, get_pdk
 
 from .common import config_param
 
+FLOORPLAN_MODE_PARAMS = (
+    "floorplan.core_margin",
+    "floorplan.io_placer.io_cell.definition_file_path",
+    "floorplan.pdn_generator.core_power_net",
+    "floorplan.pdn_generator.core_ground_net",
+    "floorplan.pdn_generator.io_core_connect",
+    "floorplan.pdn_generator.global_connect",
+    "floorplan.pdn_generator.stripe",
+    "floorplan.pdn_generator.connect_layers",
+)
 
-def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[str, object]]]:
-    """Read the versioned core/chip mesh, preserving PDK-carried overrides."""
+
+def _floorplan_template(pdk: PDK | str | None, io_mode: object) -> tuple[PDK, Path, str, dict]:
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     profile = pdk if isinstance(pdk, PDK) else get_pdk(pdk or "", validate=False)
     configs = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
-    config = tool_config(
-        configs, "floorplan_ecc.json", profile, mode="io_cell" if io_mode == "io_cell" else ""
-    )
+    mode = "io_cell" if io_mode == "io_cell" else ""
+    return profile, configs, mode, tool_config(configs, "floorplan_ecc.json", profile, mode=mode)
+
+
+def _normalize_margin_scalar(value: int | float) -> int | float:
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _has_pdk_margin_override(configs: Path, profile: PDK, mode: str) -> bool:
+    from chipcompiler.data.workspace.tool_configs import override_paths
+    from chipcompiler.utility import json_read_strict
+
+    for path in override_paths(configs, "floorplan_ecc.json", profile, mode):
+        if not path.is_file():
+            continue
+        data = json_read_strict(path)
+        die_builder = data.get("die_builder") if isinstance(data, dict) else None
+        if isinstance(die_builder, dict) and isinstance(die_builder.get("margin"), dict):
+            return True
+    return False
+
+
+def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[str, object]]]:
+    """Read the versioned core/chip mesh, preserving PDK-carried overrides."""
+    *_, config = _floorplan_template(pdk, io_mode)
     return {name: config["pdn_generator"][name] for name in ("stripe", "connect_layers")}
+
+
+def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, object]:
+    """Read every floorplan parameter default that varies with PDK or IO mode."""
+    from chipcompiler.data.parameter_schema import lookup_schema
+
+    profile, configs, mode, config = _floorplan_template(pdk, io_mode)
+    if _has_pdk_margin_override(configs, profile, mode):
+        margin = config["die_builder"]["margin"]
+        core_margin: object = [
+            _normalize_margin_scalar(margin["left_micron"]),
+            _normalize_margin_scalar(margin["top_micron"]),
+        ]
+    else:
+        margin_schema = lookup_schema("floorplan.core_margin")
+        assert margin_schema is not None
+        core_margin = deepcopy(margin_schema.default_for(profile.name or None))
+    pdn = config["pdn_generator"]
+    return {
+        "floorplan.core_margin": core_margin,
+        "floorplan.io_placer.io_cell.definition_file_path": (
+            config["io_placer"]["io_cell"]["definition_file_path"]
+        ),
+        "floorplan.pdn_generator.core_power_net": pdn["core_power_net"],
+        "floorplan.pdn_generator.core_ground_net": pdn["core_ground_net"],
+        "floorplan.pdn_generator.io_core_connect": pdn["io_core_connect"],
+        "floorplan.pdn_generator.global_connect": pdn["global_connect"],
+        "floorplan.pdn_generator.stripe": pdn["stripe"],
+        "floorplan.pdn_generator.connect_layers": pdn["connect_layers"],
+    }
+
+
+def is_explicit_core_margin(parameters: Mapping[str, Any]) -> bool:
+    """Whether ``floorplan.core_margin`` was explicitly set rather than left at template default."""
+    recorded = parameters.get("_param_sources")
+    if isinstance(recorded, Mapping) and "floorplan.core_margin" in recorded:
+        return True
+    journal = parameters.get("workspace_param_overrides")
+    if isinstance(journal, list) and any(
+        isinstance(item, dict) and item.get("key") == "floorplan.core_margin" for item in journal
+    ):
+        return True
+    core = parameters.get("core")
+    margin = core.get("margin") if isinstance(core, dict) else None
+    if not isinstance(margin, list | tuple):
+        return False
+    from chipcompiler.data.parameter_schema import lookup_schema
+
+    schema = lookup_schema("floorplan.core_margin")
+    assert schema is not None
+    pdk_name = str(parameters.get("pdk") or "").lower() or None
+    default_margin = schema.default_for(pdk_name)
+    return isinstance(default_margin, list | tuple) and list(margin) != list(default_margin)
 
 
 SCHEMAS = (
@@ -80,8 +168,8 @@ SCHEMAS = (
         "",
         applies="pre_floorplan",
         description=(
-            "IO cell definition JSON required in io_cell mode. Use an absolute path; "
-            "native iFP resolves relative paths against the generated floorplan config directory."
+            "IO cell definition JSON in io_cell mode. ICS55 ships a release-matched "
+            "io_cell_definition.json by default; override with an absolute path when custom."
         ),
     ),
     config_param(

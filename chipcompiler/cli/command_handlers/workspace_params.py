@@ -182,6 +182,7 @@ def _snapshot_transaction(workspace) -> dict:
         workspace_dir / "home" / "params.toml",
         workspace_dir / "home" / "flow.json",
         workspace_dir / "home" / "config-derived-manifest.json",
+        workspace_dir / "config" / "io_cell_definition.json",
     ]
     paths.extend(
         path for key, path in workspace_config_paths(workspace_dir).items() if key != "dir"

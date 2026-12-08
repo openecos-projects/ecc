@@ -379,7 +379,13 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
-    refresh_pdn_defaults(floorplan, workspace.parameters.data, workspace.pdk)
+    refresh_pdn_defaults(
+        floorplan,
+        workspace.parameters.data,
+        workspace.pdk,
+        config_dir=Path(config_path).parent,
+        workspace_dir=Path(workspace.directory) if workspace.directory else None,
+    )
     json_write(config_path, floorplan)
 
     from chipcompiler.params.targets import derive_parameter_configs

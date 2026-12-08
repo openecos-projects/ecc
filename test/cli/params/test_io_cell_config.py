@@ -7,7 +7,7 @@ import tomllib
 import pytest
 
 from chipcompiler.cli import main as cli_main
-from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults, pdn_defaults
 from chipcompiler.data.pdk import get_pdk
 
 
@@ -92,15 +92,15 @@ def test_io_cell_mode_updates_displayed_pdn_defaults_and_preserves_explicit_mesh
     for mode in ("io_cell", "auto", "io_cell"):
         assert cli_main.run(["param", "set", mode_key, mode, *project]) == 0
         capsys.readouterr()
-        for name, value in pdn_defaults(pdk, mode).items():
-            key = f"floorplan.pdn_generator.{name}"
+        for key, value in floorplan_mode_defaults(pdk, mode).items():
+            expected_text = value if isinstance(value, str) else json.dumps(value)
             assert cli_main.run(["param", "show", key, *project, "--plain"]) == 0
             record = plain_records(capsys.readouterr().out)[0]
             assert {
-                "value": ast.literal_eval(record["value"]),
-                "default": ast.literal_eval(record["default"]),
+                "value": record["value"],
+                "default": record["default"],
                 "source": record["source"],
-            } == {"value": value, "default": value, "source": "default"}
+            } == {"value": expected_text, "default": expected_text, "source": "default"}
 
     core = pdn_defaults(pdk, "auto")
     for name, value in core.items():
