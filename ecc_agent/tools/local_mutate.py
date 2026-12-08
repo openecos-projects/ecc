@@ -60,8 +60,12 @@ class LocalMutate:
             source,
             candidate,
         )
+        registered = self.read.project(args)
+        if pin_revision:
+            if registered.workspace(candidate) != project.path / candidate:
+                raise ToolError("Fork registered an unexpected candidate directory")
+            self.validate_candidate(registered, candidate)
         try:
-            registered = self.read.project(args)
             patch = {"workspaceId": candidate, "sets": sets}
             if pin_revision:
                 patch["expectedRevision"] = created[0]["workspace_revision"]
@@ -107,28 +111,24 @@ class LocalMutate:
             plain=True,
         )
 
-    def candidate_run(self, args: Arguments) -> Arguments:
-        project = self.read.project(args)
+    def candidate_run_args(self, project: LocalProject, args: Arguments) -> list[str]:
         candidate = args["candidateId"]
-        self._candidate(project, candidate)
+        self.validate_candidate(project, candidate)
         options = _options(args, {"from": "from", "to": "to", "only": "only"})
         options.extend(f"--{key}" for key in ("resume", "force") if args.get(key))
         if not options:
             options.append("--resume")
-        output = self.runner.run(
-            "run",
-            *project.cli_args(candidate),
-            *options,
-            "--plain",
-            plain=True,
-            timeout=3600,
-        )
-        return {"workspaceId": candidate, "output": output}
+        return ["run", *project.cli_args(candidate), *options, "--plain"]
+
+    def candidate_run(self, args: Arguments) -> Arguments:
+        command = self.candidate_run_args(self.read.project(args), args)
+        output = self.runner.run(*command, plain=True, timeout=3600)
+        return {"workspaceId": args["candidateId"], "output": output}
 
     def candidate_adopt(self, args: Arguments) -> object:
         project = self.read.project(args)
         candidate, workspace = args["candidateId"], args["workspaceId"]
-        self._candidate(project, candidate)
+        self.validate_candidate(project, candidate)
         destination = project.workspace(workspace)
         if project.entry(candidate).get("source_workspace_id") != workspace:
             raise ToolError("Candidate must be forked from the destination workspace")
@@ -221,7 +221,7 @@ class LocalMutate:
             args["instance"],
         )
 
-    def _candidate(self, project: LocalProject, workspace: str) -> None:
+    def validate_candidate(self, project: LocalProject, workspace: str) -> None:
         path = project.workspace(workspace)
         if not is_candidate_workspace(workspace, project.path):
             raise ToolError("The workspace is not a candidate")

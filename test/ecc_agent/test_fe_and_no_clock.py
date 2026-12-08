@@ -295,21 +295,20 @@ def test_canonical_capability_contract(frontend):
     registry, _ = frontend
     error, capabilities = _call(registry(), "ecc_capabilities", {})
     assert not error
-    error, full = _call(
+    error, large_budget = _call(
         registry("read-only", "--max-output-bytes", "32768"), "ecc_capabilities", {}
     )
     assert not error
-    assert capabilities == {
-        **full,
-        "tools": [
-            {"name": row["name"], "description": row["description"]} for row in full["tools"]
-        ],
-    }
-    tools = [tool for tool in full["tools"] if tool["name"] != "ecc_fe_check"]
-    assert len(tools) == 27
+    assert capabilities == large_budget
+    published = [spec.describe() for spec, _ in registry().tools.values()]
+    assert capabilities["tools"] == [
+        {"name": row["name"], "description": row["description"]} for row in published
+    ]
+    tools = [row for row in published if row["name"] != "ecc_fe_check"]
+    assert len(tools) == 28
     # The published ECC/ECC Web tool descriptions form a compatibility contract.
     assert hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest() == (
-        "294843d06f2a9b9248752f0943a60757620007db8de2497331491900b1c91c77"
+        "ba59467fbea0040a3d06cbf0893a90200616be39e700a4a2e2e56b615f98d39b"
     )
     assert len(capabilities["playbooks"]) == len(registry().prompts) == 9
     playbook = registry().resources["ecc://playbooks/rtl_sim_and_waveform"]

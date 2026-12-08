@@ -38,3 +38,30 @@ workspace-write.
 3. Present the comparison and patch for human confirmation. After approval,
    apply the reviewed keys with the source's `expectedRevision` when available,
    then rerun the affected baseline steps to verify the result.
+
+## L2 asynchronous auto-tuning
+
+Call `ecc_tune_session` with `action=start` and the source `workspaceId`.
+Project `specTargets` supply the goals. Pass `targets` for session-specific
+overrides. Each round forks isolated `cand_l2_*` workspaces, varies catalogued
+physical parameters, and skips display plots. When synthesis has completed, physical-only runs
+reuse its output. Use the default proxy endpoint `sta` to compare quickly.
+Select `to=harden` for signoff, or resume the winning candidate through
+`harden` after the session completes.
+
+Use `deterministic` for reproducible proposals. With `step_approval`, review
+the current round and run each approved candidate with `ecc_candidate_run`.
+Pass the receipt’s `fromStep` and `toStep` as `from` and `to`. Cancel to
+decline the round.
+
+Use `managed_llm` with ECC Cloud or set `ECC_TUNE_PLANNER_BIN` to a local
+managed planner executable. Round one is deterministic. In later rounds the
+executable reads goals, metrics, `options`, and `count` as JSON on stdin and
+returns `count` distinct zero-based option indices as a JSON array. Local
+`auto` uses that planner when available and falls back to deterministic choices.
+
+Poll `action=status` by `sessionId`, use `list` to rediscover sessions, and use
+`cancel` to stop exploration. Stage pruning can stop a trial when its measured
+die area exceeds the target after floorplanning. Rolling cleanup removes
+completed losing forks and retains their measurements in the receipt. Review
+the winning parameter diff and obtain human confirmation before adoption.

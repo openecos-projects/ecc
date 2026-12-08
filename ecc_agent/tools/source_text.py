@@ -17,6 +17,8 @@ def source_path(value: str, *, patch: bool = False) -> str:
     path = PurePosixPath(value)
     if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in value:
         raise ToolError("Expected a project-relative path without traversal")
+    if ".ecc_agent_tuning" in path.parts:
+        raise ToolError("Protected tuning session directory")
     if patch and path.name.casefold() in {"ecc.toml", "project.json"}:
         raise ToolError(f"Cannot patch protected file: {path.name}")
     if path.suffix.lower() not in TEXT_SUFFIXES:

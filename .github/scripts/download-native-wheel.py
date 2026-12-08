@@ -6,7 +6,6 @@ import subprocess
 import time
 from pathlib import Path
 
-
 DEFAULT_EMPTY_TIMEOUT = 300
 
 

@@ -17,7 +17,7 @@ from ecc_agent.tools.schema import CANONICAL_TOOLS
 
 def test_configure_policy():
     tools = {spec.name: spec for spec in CANONICAL_TOOLS}
-    assert len(tools) == 27
+    assert len(tools) == 28
     spec = tools["ecc_project_configure"]
     assert [spec.policy_for({"action": a}) for a in ("discover", "configure")] == [
         PolicyTier.READ_ONLY,

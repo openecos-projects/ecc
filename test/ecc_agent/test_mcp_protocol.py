@@ -139,7 +139,7 @@ def test_quote_heavy_tool_result_fits_wire_budget(count):
     request = _request(
         "tools/call",
         {"name": spec.name, "arguments": {"all": True}},
-        request_id="d1735070-b64a-488e-b37f-62b535de1139",
+        request_id='測"試' * 100,
     )
     output = io.BytesIO()
     serve(io.BytesIO(json.dumps(request).encode() + b"\n"), output, server.dispatch)
@@ -172,7 +172,7 @@ def test_canonical_tools_and_simulation_schema():
         server, _request("initialize", {"protocolVersion": "2024-11-05"}), _request("tools/list")
     )
     listed_tools = {tool["name"] for tool in listed["result"]["tools"]}
-    assert len(listed_tools) == 27
+    assert len(listed_tools) == 28
     assert {
         "ecc_fastcheck",
         "ecc_file_list",
