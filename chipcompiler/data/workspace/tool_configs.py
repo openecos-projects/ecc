@@ -62,9 +62,9 @@ def override_paths(tool_configs_dir: Path, name: str, pdk: "PDK", mode: str = ""
     return paths
 
 
-def _merge_overrides(
-    config: dict, tool_configs_dir: Path, name: str, pdk: "PDK", mode: str
-) -> dict:
+def tool_config(tool_configs_dir: Path, name: str, pdk: "PDK", *, mode: str = "") -> dict:
+    """Return `defaults/<name>` deep-merged with every override that exists."""
+    config = _object_from(tool_configs_dir / "defaults" / name, "default config")
     for override_path in override_paths(tool_configs_dir, name, pdk, mode):
         if override_path.is_file():
             config = update_parameters(_object_from(override_path, "PDK override config"), config)
