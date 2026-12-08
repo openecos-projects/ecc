@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextvars import ContextVar
 from enum import IntEnum
 from pathlib import Path
 from typing import Any
@@ -89,19 +90,23 @@ def json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+MAX_TOOL_BYTES = 16 * 1024
+wire_request_id: ContextVar[object] = ContextVar("wire_request_id", default="0" * 36)
+
+
 class OutputBudgeter:
     def __init__(self, max_bytes: int = 16384):
         if max_bytes < 1024:
             raise ValueError("max_bytes must be at least 1024")
-        self.max_bytes = max_bytes
+        self.max_bytes = min(max_bytes, MAX_TOOL_BYTES)
 
     def fits_wire_budget(self, text: str) -> bool:
         response = {
             "jsonrpc": "2.0",
-            "id": "0" * 36,  # Reserve space for a hyphenated UUID.
+            "id": wire_request_id.get(),
             "result": {"content": [{"type": "text", "text": text}], "isError": False},
         }
-        return len(json_text(response).encode("utf-8")) + 1 <= self.max_bytes  # stdio newline
+        return len(json_text(response).encode("utf-8")) + 25 <= self.max_bytes  # stdio framing
 
     def encode(self, value: object) -> str:
         serialized = json_text(value)

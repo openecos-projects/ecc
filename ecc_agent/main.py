@@ -20,9 +20,11 @@ from .tools.local_configure import project_configure
 from .tools.local_fastcheck import fastcheck
 from .tools.local_mutate import LocalMutate
 from .tools.local_read import LocalRead
+from .tools.local_tune import LocalTune
 from .tools.runner import EccSubprocessRunner, discover_optional_tools, resolve_ecc_bin
 from .tools.schema import CANONICAL_TOOLS, FE_CHECK, GEOM_PROBE, ToolSpec
 from .tools.sweep import LocalSweep
+from .tools.tuning.worker import run_worker
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -43,6 +45,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-output-bytes", type=int, default=16384)
     parser.add_argument("--ecc-bin", help="Override the ECC CLI executable")
+    parser.add_argument("--tune-worker", help=argparse.SUPPRESS)
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--probe-tools", action="store_true", help="Print capabilities and exit")
     output.add_argument("--print-client-config", choices=("claude-code", "codex", "cursor"))
@@ -153,7 +156,7 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
         sweep = LocalSweep(writer)
 
         def local_capabilities(_args: Arguments) -> object:
-            if len(json_text(capabilities).encode("utf-8")) <= budget.max_bytes:
+            if budget.fits_wire_budget(json_text(capabilities)):
                 return capabilities
             # tools/list serves the full schemas independently of the tool output budget.
             return {
@@ -166,6 +169,7 @@ def _discover(args: argparse.Namespace, *, probe: bool = False):
             "project_configure": lambda args: project_configure(
                 reader.project(args), reader.runner, args
             ),
+            "tune_session": LocalTune(writer).call,
             "job_status": reader.workspace_status,
             "fastcheck": lambda args: fastcheck(reader.project(args), args),
             "sweep_create": sweep.sweep_create,
@@ -196,6 +200,8 @@ def run_mcp(argv: Sequence[str] | None = None) -> int:
             args.project = args.project.expanduser().resolve()
             if not args.project.is_dir():
                 raise ValueError("--project must be an existing directory")
+        if args.tune_worker:
+            return run_worker(args.project, args.tune_worker, args.ecc_bin)
         if args.print_client_config:
             formatter = _http_client_config if args.transport == "http" else _client_config
             print(formatter(args))

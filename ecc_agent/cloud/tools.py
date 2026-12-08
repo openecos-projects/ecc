@@ -15,10 +15,12 @@ from ecc_agent.tools.source_text import (
     text_slice,
 )
 from ecc_agent.tools.sweep import comparison_ids, sweep_targets
+from ecc_agent.tools.tuning.contract import BUDGET
 
 from . import geometry, waveform
 from .client import CloudClient, CloudHTTPError
 from .jobs import latest_job_id
+from .runtime import compact_runtime
 
 
 def _pick(args: Arguments, *keys: str) -> Arguments:
@@ -41,42 +43,6 @@ def _workspace(args: Arguments, key: str = "workspaceId") -> str:
     return f"{_project(args)}/workspaces/{PathGuard.workspace_id(args[key])}"
 
 
-def _compact_design(design: object) -> object:
-    if not isinstance(design, dict) or not isinstance(io_pins := design.get("io_pins"), dict):
-        return design
-    pin_list = io_pins.get("list")
-    if not isinstance(pin_list, list) or len(pin_list) <= 10:
-        return design
-    sample_size = 8
-    return {
-        **design,
-        "io_pins": {
-            "number": io_pins.get("number", len(pin_list)),
-            "sample": [
-                name
-                for pin in pin_list[:sample_size]
-                if isinstance(pin, dict) and (name := pin.get("name"))
-            ],
-            "omitted": len(pin_list) - sample_size,
-        },
-    }
-
-
-def _compact_runtime(runtime: object) -> object:
-    if not isinstance(runtime, dict) or not isinstance(mpcs := runtime.get("mpcs"), list):
-        return runtime
-    compact_mpcs = []
-    for mpc in mpcs:
-        if (
-            isinstance(mpc, dict)
-            and isinstance(spec := mpc.get("spec"), dict)
-            and isinstance(designs := spec.get("designs"), list)
-        ):
-            mpc = {**mpc, "spec": {**spec, "designs": [_compact_design(d) for d in designs]}}
-        compact_mpcs.append(mpc)
-    return {**runtime, "mpcs": compact_mpcs}
-
-
 class CloudTools:
     def __init__(self, client: CloudClient, policy: PolicyTier):
         self.client = client
@@ -85,7 +51,7 @@ class CloudTools:
     def capabilities(self, _args: Arguments) -> object:
         return {
             "user": self.client.request("GET", "/api/auth/me"),
-            "runtime": _compact_runtime(self.client.request("GET", "/api/system/runtime")),
+            "runtime": compact_runtime(self.client.request("GET", "/api/system/runtime")),
         }
 
     def list_projects(self, _args: Arguments) -> object:
@@ -188,6 +154,28 @@ class CloudTools:
     def compare_workspaces(self, args: Arguments) -> object:
         other = PathGuard.workspace_id(args["otherWorkspaceId"])
         return self.client.request("GET", _workspace(args) + "/compare", query={"other": other})
+
+    def tune_session(self, args: Arguments) -> object:
+        base = _project(args) + "/tuning"
+        action = args["action"]
+        if action == "list":
+            return self.client.request("GET", base, query=_pick(args, "workspaceId"))
+        if action == "start":
+            body = _pick(args, "plannerMode", "objective", "targets", "label")
+            body.update(
+                {
+                    dest: args[key]
+                    for key, dest in (("from", "fromStep"), ("to", "toStep"))
+                    if key in args
+                }
+            )
+            if budget := _pick(args, *BUDGET):
+                body["budget"] = budget
+            return self.client.request("POST", _workspace(args) + "/tuning", body=body)
+        path = base + "/" + _segment(args["sessionId"])
+        if action == "cancel":
+            return self.client.request("POST", path + "/cancel")
+        return self.client.request("GET", path)
 
     def candidate_create(self, args: Arguments) -> object:
         body = _pick(args, "candidateId", "from", "to", "sets", "skipDisplayPlots", "label")

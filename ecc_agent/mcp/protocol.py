@@ -1,10 +1,11 @@
 """JSON-RPC 2.0 over newline-delimited or Content-Length framed stdio."""
 
 import json
+import math
 from collections.abc import Callable
 from typing import Any, BinaryIO
 
-from ecc_agent.policy import json_text
+from ecc_agent.policy import MAX_TOOL_BYTES, json_text, wire_request_id
 
 
 class RpcError(ValueError):
@@ -24,10 +25,18 @@ def _dispatch(request: Any, dispatch: Callable[[str, dict[str, Any]], object]):
     if (
         request.get("jsonrpc") != "2.0"
         or not isinstance(request.get("method"), str)
+        or (isinstance(request_id, float) and not math.isfinite(request_id))
         or (request_id is not None and type(request_id) not in (str, int, float))
     ):
         return _error(-32600, "Invalid Request")
 
+    # Leave room to echo the ID and encode a receipt or error.
+    if (
+        request["method"] == "tools/call"
+        and len(json_text(request_id).encode("utf-8", errors="replace")) > MAX_TOOL_BYTES - 1024
+    ):
+        return _error(-32600, "Request ID exceeds the tool response budget")
+    token = wire_request_id.set(request_id)
     notification = "id" not in request
     try:
         params = request.get("params", {})
@@ -42,6 +51,8 @@ def _dispatch(request: Any, dispatch: Callable[[str, dict[str, Any]], object]):
         response = _error(exc.code, str(exc), request_id)
     except Exception:
         response = _error(-32603, "Internal error", request_id)
+    finally:
+        wire_request_id.reset(token)
     return None if notification else response
 
 

@@ -1,7 +1,7 @@
 # ecc_agent
 
 This package owns the headless MCP stdio server, its local CLI and cloud HTTP
-adapters, and its packaged playbooks.
+adapters, isolated local tuning sessions, and its packaged playbooks.
 
 - Use only the Python 3.11 standard library. Keep LLM SDKs, chat loops, and
   native database builders out of this package. Use subprocesses for ECC CLI

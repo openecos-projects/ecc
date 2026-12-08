@@ -49,6 +49,8 @@ class ToolSpec:
             return PolicyTier.READ_ONLY
         if self.name == "ecc_macro_manage" and args["action"] != "show":
             return PolicyTier.WORKSPACE_WRITE
+        if self.name == "ecc_tune_session" and args.get("action") in ("list", "status"):
+            return PolicyTier.READ_ONLY
         if self.name == "ecc_sim_run" and args.get("action") in ("list", "detail"):
             return PolicyTier.READ_ONLY
         if self.name == "ecc_fe_check" and args.get("action") == "run":
