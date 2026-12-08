@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -54,7 +55,9 @@ def test_coarse_gp_run_mode_forces_pure_wl_unlegalized_settings():
     assert forced["repair_buffering_midplace_enable"] is False
 
 
-def _fake_workspace_and_step(tmp_path: Path, *, sizer_cfg: dict, step_name: str):
+def _fake_workspace_and_step(
+    tmp_path: Path, *, sizer_cfg: dict, step_name: str
+) -> tuple[Any, Any, Path, Path]:
     sizer_cfg_path = tmp_path / "sizer_ecc.json"
     sizer_cfg_path.write_text(json.dumps(sizer_cfg), encoding="utf-8")
     lef = tmp_path / "tech.lef"
@@ -82,7 +85,7 @@ def _fake_workspace_and_step(tmp_path: Path, *, sizer_cfg: dict, step_name: str)
     step = SimpleNamespace(
         name=step_name,
         directory=str(tmp_path / "step_dir"),
-        input=StepInput(def_=str(in_def), verilog=str(in_v), db=None),
+        input=StepInput(def_=in_def, verilog=in_v, db=None),
         output=SimpleNamespace(
             def_=str(tmp_path / "out.def"),
             verilog=str(tmp_path / "out.v"),
@@ -180,7 +183,7 @@ def test_run_placement_orchestrates_three_phases_when_midplace_enabled(tmp_path,
     step = _DummyStep(
         name=StepEnum.PLACEMENT.value,
         directory=str(step_dir),
-        input=StepInput(def_=str(tmp_path / "in.def"), verilog=str(tmp_path / "in.v"), db=None),
+        input=StepInput(def_=tmp_path / "in.def", verilog=tmp_path / "in.v", db=None),
         output=SimpleNamespace(def_=str(tmp_path / "final.def"), verilog=str(tmp_path / "final.v")),
         data=SimpleNamespace(workdir_for=lambda _name: str(workdir)),
     )
@@ -261,7 +264,7 @@ def test_run_placement_orchestrates_three_phases_when_midplace_enabled(tmp_path,
         _fake_midplace_sizer,
     )
 
-    ok = dp_runner.run_placement(workspace=workspace, step=step)
+    ok = dp_runner.run_placement(workspace=cast(Any, workspace), step=cast(Any, step))
     assert ok is True
     assert ("coarse_gp", "in.def", "01_coarse_gp.def", 0.28) in events
     assert ("midplace_sizer", "01_coarse_gp.def", "02_midplace.def", True, False, 0.85) in events

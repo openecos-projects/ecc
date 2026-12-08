@@ -265,14 +265,14 @@ def _run_placement_mode(
             ecc_module.close()
             midplace_load_step = replace(
                 step,
-                input=StepInput(def_=str(midplace_def), verilog=str(midplace_v), db=None),
+                input=StepInput(def_=midplace_def, verilog=midplace_v, db=None),
             )
             ecc_module = ecc_runner.create_db_engine(workspace, midplace_load_step)
             if ecc_module is None:
                 sub_flow.update_step(step_name=run_stage, state=StateEnum.Imcomplete)
                 return False
-            placement_input_def = str(midplace_def)
-            placement_input_verilog = str(midplace_v)
+            placement_input_def = midplace_def
+            placement_input_verilog = midplace_v
 
     dreamplace_module = DreamplaceModule(
         workspace=workspace,
