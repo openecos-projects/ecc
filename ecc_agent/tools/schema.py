@@ -1,6 +1,7 @@
 """The tool contract shared by local and cloud adapters."""
 
 from ecc_agent.policy import PolicyTier
+from ecc_agent.tools.tuning.contract import TUNE_SESSION
 
 from .contract import (
     CONFIGURE_INPUTS,
@@ -59,7 +60,6 @@ _PARAMS = {
     "all": flag("Include defaults when listing parameters."),
 }
 DEFAULT_SWEEP_OBJECTIVES = ("wns", "tns", "area", "drc")
-
 
 CANONICAL_TOOLS = (
     tool("capabilities", "Discover runtime capabilities before choosing tools for this session."),
@@ -373,6 +373,7 @@ CANONICAL_TOOLS = (
         required=("action",),
         policy=PolicyTier.WORKSPACE_WRITE,
     ),
+    TUNE_SESSION,
 )
 
 FE_CHECK = tool(

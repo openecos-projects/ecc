@@ -26,6 +26,7 @@ _SKIP = {
     "work",
     "workspaces",
     ".ecc",
+    ".ecc_agent_tuning",
     ".ecc-agent-sim",
     ".web-sim",
     "node_modules",
