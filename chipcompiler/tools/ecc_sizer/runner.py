@@ -1,5 +1,8 @@
+import importlib
+import importlib.util
 import json
 import logging
+import multiprocessing
 import os
 import shutil
 import signal
@@ -42,6 +45,34 @@ def _post_setup_timing_dp_enabled(workspace: Workspace) -> bool:
     return bool(config.get("post_setup_timing_dp", False))
 
 
+def _ecc_gr_worker(
+    db_cfg_path: str,
+    rt_cfg_arg: str,
+    rt_overrides: dict[str, str],
+    work_dir: str,
+    log_path: str,
+) -> None:
+    """Child-process entry point for ECC 3D early global routing.
+
+    Runs via ``multiprocessing`` spawn rather than ``sys.executable -c`` so
+    both standard Python environments and frozen PyInstaller bundles work.
+    """
+    os.chdir(work_dir)
+    os.environ.setdefault("ECC_LOGGER_THROW_ON_ERROR", "1")
+    with open(log_path, "wb") as lf:
+        os.dup2(lf.fileno(), 1)
+        os.dup2(lf.fileno(), 2)
+    ecc_py = importlib.import_module("ecc_tools_bin.ecc_py")
+    db_cfg = json.loads(Path(db_cfg_path).read_text(encoding="utf-8"))
+    ecc_py.db_init(db_cfg_path)
+    lefs = [db_cfg["INPUT"]["tech_lef_path"], *list(db_cfg["INPUT"].get("lef_paths", []))]
+    ecc_py.lef_init(lefs)
+    ecc_py.def_init(db_cfg["INPUT"]["def_path"])
+    ecc_py.init_rt(config=rt_cfg_arg or None, config_dict=rt_overrides)
+    ecc_py.run_ert(config_dict={"-stage": "egr3D", "-resolve_congestion": "high"})
+    ecc_py.destroy_rt()
+
+
 def _run_ecc_gr_guide(
     workspace: Workspace,
     step: EccStep,
@@ -52,8 +83,9 @@ def _run_ecc_gr_guide(
 ) -> Path | None:
     """Run ECC 3D early global routing (~5s) to emit a route.guide for Sizer.
 
-    Runs in an isolated child Python process so native iRT/iDB global state
-    does not leak into the parent flow worker. Falls back cleanly to None
+    Runs in an isolated spawned child process so native iRT/iDB global state
+    does not leak into the parent flow worker and frozen PyInstaller binaries
+    work without invoking ``sys.executable -c``. Falls back cleanly to None
     (OpenROAD internal GR) if ecc_tools_bin or required configs are absent.
     """
     if not input_def or not Path(input_def).is_file():
@@ -64,8 +96,6 @@ def _run_ecc_gr_guide(
         return None
     if "ecc_tools_bin" not in sys.modules:
         try:
-            import importlib.util
-
             if importlib.util.find_spec("ecc_tools_bin") is None:
                 return None
         except Exception:
@@ -99,30 +129,29 @@ def _run_ecc_gr_guide(
     if top_layer:
         rt_overrides["-top_routing_layer"] = top_layer
 
-    helper_code = (
-        "import json\n"
-        "from ecc_tools_bin import ecc_py\n"
-        f"db_cfg = json.loads(open({str(db_cfg_path)!r}, encoding='utf-8').read())\n"
-        f"ecc_py.db_init({str(db_cfg_path)!r})\n"
-        "lefs = [db_cfg['INPUT']['tech_lef_path']] + list(db_cfg['INPUT'].get('lef_paths', []))\n"
-        "ecc_py.lef_init(lefs)\n"
-        "ecc_py.def_init(db_cfg['INPUT']['def_path'])\n"
-        f"rt_cfg = {rt_cfg_arg!r} or None\n"
-        f"ecc_py.init_rt(config=rt_cfg, config_dict={rt_overrides!r})\n"
-        "ecc_py.run_ert(config_dict={'-stage': 'egr3D', '-resolve_congestion': 'high'})\n"
-        "ecc_py.destroy_rt()\n"
-    )
     gr_log = gr_root / "ecc_gr.log"
+    exit_code: int | None = None
     try:
-        with gr_log.open("w", encoding="utf-8") as lf:
-            proc = subprocess.run(
-                [sys.executable, "-c", helper_code],
-                cwd=str(gr_root),
-                stdout=lf,
-                stderr=subprocess.STDOUT,
-                check=False,
-                timeout=300,
+        ctx = multiprocessing.get_context("spawn")
+        proc = ctx.Process(
+            target=_ecc_gr_worker,
+            args=(str(db_cfg_path), rt_cfg_arg, rt_overrides, str(gr_root), str(gr_log)),
+        )
+        proc.start()
+        proc.join(timeout=300)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=10)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=5)
+            logger.warning(
+                "ECC GR guide (%s) timed out for %s; falling back to OpenROAD GR",
+                tag,
+                step.name,
             )
+            return None
+        exit_code = proc.exitcode
     except Exception as exc:
         logger.warning(
             "ECC GR guide (%s) failed for %s: %s; falling back to OpenROAD GR",
@@ -133,11 +162,11 @@ def _run_ecc_gr_guide(
         return None
 
     guide_path = temp_dir / "early_router" / "route.guide"
-    if proc.returncode != 0 or not guide_path.is_file() or guide_path.stat().st_size == 0:
+    if exit_code != 0 or not guide_path.is_file() or guide_path.stat().st_size == 0:
         logger.warning(
             "ECC GR guide (%s) returned rc=%s (present=%s) for %s; falling back to OpenROAD GR",
             tag,
-            proc.returncode,
+            exit_code,
             guide_path.is_file(),
             step.name,
         )
