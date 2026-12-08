@@ -1,5 +1,7 @@
 # ECC Flow 工具配置参考（按步骤）
 
+下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
+
 本文整理 ECC RTL-to-Harden 流程中**每一步实际使用的工具配置文件、全部参数及其含义**。配置取值与生成逻辑已按 v0.1.0-alpha.12 源码重新核对（模板位于 [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/)），并对照了一次真实的 gcd@ics55 harden 运行。
 
 - 想了解命令用法 → [ECC CLI 用户指南](ecc-user-guide.cn.md)（终端：`ecc doc ug --lang cn`）；从零上手 → [入门教程](ecc-tutorial.cn.md)（终端：`ecc doc tutorial --lang cn`）
@@ -8,7 +10,7 @@
 ## 0. 配置体系总览
 
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定，例如标准 ICS55 配置为 13。
+STA JSON 中 `signoff` 的工艺/RC corner 组合数决定，例如随 ECC 提供的 ICS55 配置为 5。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
@@ -40,15 +42,15 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 │   ├── emir_ecc.json      # iEMIR 工艺文件选择
 │   ├── macro_location.tcl # 宏摆放 Tcl 交接文件（见 §1.5；由 macro_placement 或 macro.placements 参数写出）
 │   └── ics55_synthetic.tech # 为 EMIR 复制的打包默认工艺文件
-├── synthesis_yosys/
+├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # 综合步骤的"配置"（Tcl 变量，非 JSON）
-├── lec@synthesis_kepler_formal/  # 插入的 RTL vs 网表 SEC 检查（data/lec_config.yaml、data/rtl.f）
-├── placement_dreamplace/
+├── NN_lec@synthesis_kepler_formal/  # 插入的 RTL vs 网表 SEC 检查（data/lec_config.yaml、data/rtl.f）
+├── NN_placement_dreamplace/
 │   └── config/dreamplace_ecc.json  # 该步骤自己的 DreamPlace 配置（macro_placement、
 │                                   # diff_opt、diff_sizing、legalization、timing_optimization 同理）
-├── timing_optimization_sizer/
+├── NN_timing_optimization_sizer/
 │   └── script/<design>.{env_file,cmd_file}  # 自动生成的 Sizer 配置
-└── post_route_lec_kepler_formal/  # 布线后 LEC 步骤（默认引擎；YAML 配置）
+└── NN_post_route_lec_kepler_formal/  # 布线后 LEC 步骤（默认引擎；YAML 配置）
 ```
 
 > 历史变化：旧版本的 `flow_ecc.json`（配置路径聚合器）与 `fixfanout_ecc.json`（高扇出修复，独立步骤）已随 ecc-tools 更新移除。`cts.max_fanout` 现在同时写入自动生成 SDC 的 `set_max_fanout` 约束和 CTS 的 `max_fanout` 字段。
@@ -160,7 +162,7 @@ ecc workspace create experiment --project /path/to/project --no-step-subprocess
 ```bash
 ecc param list --step cts
 ecc param list --step pre_floorplan
-ecc param list --all              # 完整审核 schema（配置了 preset 的项目里 pdk.* 需要 --all --plain）
+ecc param list --all              # 完整审核 schema
 ecc param list --all --plain      # 完整目录，含 pdk.* 路径参数
 ecc param set cts.skew_bound 0.05
 ecc param set floorplan.phy_placer.well_tap.distance_micron 30.0
@@ -180,7 +182,7 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 
 `die_builder` 的 `die_util`/`margin` 等旧字段不在此列，仍通过 §1.1 的语义参数（`floorplan.core_util`、`floorplan.core_margin`、`floorplan.aspect_ratio`）设置。
 
-允许的 PDK 路径参数为 `pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.mapping_file`、`pdk.sdc` 和 `pdk.spef`；其中 `tech/lefs/libs/mapping_file` 是 PDK 内容路径，相对 `pdk.root` 解析，而 `pdk.sdc`/`pdk.spef` 是设计数据，相对**项目目录**解析；六者都做文件存在校验。`pdk.root` 仍使用 `ecc pdk set-root`。workspace 内置路径（DB 的 DEF/网表/输出、DreamPlace 的输入/结果目录、步骤临时目录和 STA 多 corner liberty 结构）均不提供 CLI 参数。
+允许的 PDK 路径参数为 `pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、`pdk.mapping_file`、`pdk.sdc` 和 `pdk.spef`；其中 `tech/lefs/libs/gds/mapping_file` 是 PDK 内容路径，相对 `pdk.root` 解析，而 `pdk.sdc`/`pdk.spef` 是设计数据，相对**项目目录**解析；显式提供的路径都做文件存在校验。`pdk.root` 仍使用 `ecc pdk set-root`。workspace 内置路径（DB 的 DEF/网表/输出、DreamPlace 的输入/结果目录、步骤临时目录和 STA 多 corner liberty 结构）均不提供 CLI 参数。
 
 ### 1.3 参数中枢 params.toml
 
@@ -386,12 +388,12 @@ ECC-FE 报告设计没有时钟（交接清单中 `clock_port_source: "none"`）
 |---|---|---|---|
 | `INPUT.tech_lef_path` | `…/prtech/techLEF/N551P6M_ecos.lef` | PDK | 工艺 LEF（层定义/规则） |
 | `INPUT.lef_paths` | `[SVT_lef, LVT_lef, HVT_lef]` | PDK | 标准单元 LEF（抽象）；IO LEF 需通过 `pdk.lefs` 配置 |
-| `INPUT.def_path` | `sta_ecc/output/gcd_sta.def.gz` | 每步重写 | 输入 DEF（上一步版图） |
-| `INPUT.verilog_path` | `sta_ecc/output/gcd_sta.v.gz` | 每步重写 | 输入门级网表 |
+| `INPUT.def_path` | `NN_sta_ecc/output/gcd_sta.def.gz` | 每步重写 | 输入 DEF（上一步版图） |
+| `INPUT.verilog_path` | `NN_sta_ecc/output/gcd_sta.v.gz` | 每步重写 | 输入门级网表 |
 | `INPUT.lib_path` | SVT/LVT/HVT SS 库 | PDK | 公共时序库；Yosys 综合阶段排除 HVT |
 | `INPUT.sdc_path` | `origin/pre_CTS/TYP_25_TYPICAL.tcl` | workspace | 默认生成的时序入口；各步骤选择相应阶段和场景 |
 | `INPUT.spef` | `""` | PDK/workspace | 预置寄生文件（RCX 前一般为空） |
-| `OUTPUT.output_dir_path` | `harden_ecc/output` | 每步重写 | 本步骤产物输出目录 |
+| `OUTPUT.output_dir_path` | `NN_harden_ecc/output` | 每步重写 | 本步骤产物输出目录 |
 | `LayerSettings.routing_layer_1st` | `MET2` | 参数 `route.bottom_layer` | 首个可用绕线层（影响数据库层设置） |
 
 ## 3. synthesis（Yosys）
@@ -414,7 +416,7 @@ ECC-FE 报告设计没有时钟（交接清单中 `clock_port_source: "none"`）
 | `tie_low_cell/port` | `TIELOX1_9TSVT` / `Y` | PDK | 低电平约束单元及输出端口 |
 | `tie_high_cell/port` | `TIEHIX1_9TSVT` / `Y` | PDK | 高电平约束单元及输出端口 |
 | `abc_driver_cell` | `BUFX0P5_9TSVT` | PDK | ABC 映射假设的驱动单元 |
-| `abc_load` | `0.015` | PDK | ABC 映射负载电容（pF） |
+| `abc_load` | `0.015` | PDK | ABC 映射负载电容（fF） |
 | `lib_stdcell_list` | SVT/LVT | PDK（排除 HVT） | 传给 ABC、DFF 和 clockgate 的库列表；`pdk.libs` 中配置的 IO 库也会传入，不额外排除 |
 | `lib_list` | SVT/LVT | PDK / workspace DB | 通过 `read_liberty -lib` 读取的模型库；配置 IO 库后用于识别已有 IO 实例，HVT 仍不加载 |
 | `tmp_dir` | `Synthesis_yosys/data/tmp` | 步骤调度 | 中间文件目录 |
@@ -441,7 +443,7 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `temp_directory_path` | 每步生成 → `pre_floorplan_ecc/data/fp` 或 `post_floorplan_ecc/data/fp` | iFP 中间数据目录 |
+| `temp_directory_path` | 每步生成 → `NN_pre_floorplan_ecc/data/fp` 或 `NN_post_floorplan_ecc/data/fp` | iFP 中间数据目录 |
 | `thread_number` | 16 | 并行线程数 |
 
 ### macro_placer（宏摆放）
@@ -538,7 +540,7 @@ T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90�
 
 ## 5. macro placement / placement / diff_sizing / legalization（DreamPlace）
 
-每个步骤由 workspace 基线 `config/dreamplace_ecc.json` 和自己的取值（§1.6）解析出 `<step dir>/config/dreamplace_ecc.json`，再设置 `def_input`、`verilog_input`、`result_dir`。`macro_placement` 使用 `macro_placement_dreamplace/data/macro`；placement 读取 post-floorplan 输出并使用 `placement_dreamplace/data/pl`；`diff_sizing` 与其他 DreamPlace 步骤一样解析自己的步骤文件（带有自己的 diff-sizing 默认值）；legalization 读取 CTS 输出并使用 `legalization_dreamplace/data/pl`。参数即上游 DreamPlace 的 JSON 参数集，分组解释如下（默认值 = 模板值；`*` = 用户参数映射点）。
+每个步骤由 workspace 基线 `config/dreamplace_ecc.json` 和自己的取值（§1.6）解析出 `<step dir>/config/dreamplace_ecc.json`，再设置 `def_input`、`verilog_input`、`result_dir`。`macro_placement` 使用 `NN_macro_placement_dreamplace/data/macro`；placement 读取 post-floorplan 输出并使用 `NN_placement_dreamplace/data/pl`；`diff_sizing` 与其他 DreamPlace 步骤一样解析自己的步骤文件（带有自己的 diff-sizing 默认值）；legalization 读取 CTS 输出并使用 `NN_legalization_dreamplace/data/pl`。参数即上游 DreamPlace 的 JSON 参数集，分组解释如下（默认值 = 模板值；`*` = 用户参数映射点）。
 
 ### 输入输出
 
@@ -946,10 +948,10 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 
 | 生成文件或选项 | 来源 | 含义 |
 |---|---|---|
-| `timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
-| `timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
-| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
-| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
+| `NN_timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
+| `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
+| `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
+| `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
 | `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 管理的 Sizer 控制项，统一放在 `hold_stage` 下；所选 RC 模式及其来源会写入 hold 脚本 |
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续最终合法化 |
 | `-min_route_layer` / `-max_route_layer` | 设置后取 `route.bottom_layer` / `route.top_layer` | 直接传给 Sizer 的布线层限制 |
@@ -985,13 +987,13 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 | `RT.-thread_number` | `"50"` | 50 | 布线并行线程数 |
 | `RT.-enable_timing` | `"0"` | 0 | 时序驱动布线（默认关） |
 | `RT.-output_csv` / `-output_inter_result` | `"0"` | 0 | 导出 CSV / 中间结果 |
-| `RT.-temp_directory_path` | 每步生成 → `routing_ecc/data/rt` | 布线中间数据目录 |
+| `RT.-temp_directory_path` | 每步生成 → `NN_routing_ecc/data/rt` | 布线中间数据目录 |
 
 ## 9. drc / lvs（ecc-tools）
 
 - **drc**：`drc_ecc.json` 为空对象 `{}`——检查规则来自 tech LEF 的层定义与规则，无可调参数。
 - **lvs**：无配置文件，工具按默认流程比对版图与网表（输入输出经 `db_ecc.json` 链式传递）。
-- **antenna_check**：使用与 DRC 相同的布线后版图数据库作为输入。ECC 生成原生 `antenna_check.rpt` 报告并复制为 `antenna_check_ecc/report/antenna_check.rpt`，同时通过 `-step_json` 将 feature 路径传给 ecc-tools；ecc-tools 写出结构化的 `feature/antenna_check.step.json`。该 JSON 使用 `schema_version: 1`，标识步骤为 `antenna_check`，记录 `antenna_check.violation_count` 和诊断计数，并在 `violations` 数组中保存详细违例。ECC 判定步骤成功时，原生报告和结构化 JSON 必须同时存在；signoff checklist 以非阻塞报告项检查规范报告。
+- **antenna_check**：使用与 DRC 相同的布线后版图数据库作为输入。ECC 生成原生 `antenna_check.rpt` 报告并复制为 `NN_antenna_check_ecc/report/antenna_check.rpt`，同时通过 `-step_json` 将 feature 路径传给 ecc-tools；ecc-tools 写出结构化的 `feature/antenna_check.step.json`。该 JSON 使用 `schema_version: 1`，标识步骤为 `antenna_check`，记录 `antenna_check.violation_count` 和诊断计数，并在 `violations` 数组中保存详细违例。ECC 判定步骤成功时，原生报告和结构化 JSON 必须同时存在；signoff checklist 以非阻塞报告项检查规范报告。
 
 原生接口可以这样指定输出路径：
 
@@ -1029,7 +1031,7 @@ workspace）。
 | 项 | 内容 |
 |---|---|
 | `lec@synthesis` 输入 | golden 为 Synthesis 读取的 RTL：其 filelist，否则其 RTL 文件；gate 为综合后的网表。kepler-formal 只在时序等价检查中读取 RTL，因此配置为 `format: sv2v`、`verification: sec`，不施加复位序列。RTL 经生成的 `data/rtl.f` 以 `sv_design1_flist` 传入：它像 Synthesis 一样定义 `SYNTHESIS`，并用 `-F` 嵌套 filelist，使其相对路径源文件与 `+incdir+` 相对 filelist 自身目录解析。结果记录读取该 RTL 时读取的每个文件的身份：RTL 文件，或 filelist 及其源文件、include 目录下的文件和其用 `-F` 嵌套的每个 filelist，再加上它们 `` `include `` 的每个文件（包含文件所在目录或任一 include 目录中的每个同名文件，无论前端选中哪一个）。路径按操作系统打开文件的方式解析，跟随符号链接。修改其中任何一个都会使证明失效（stale）；无法确定 RTL 读取的文件时（`-F`、`+incdir+`、`-I`/`--include-directory`/`--isystem` 与 `+define+` 以外的 filelist 选项，如 `-f`、`-v`、`-y` 或 `--libmap`；含环境变量的路径；以宏 `` `include ``），该步骤在运行 kepler-formal 之前失败并指出对应条目。 |
-| `post_route_lec` 输入 | golden 优先级：步骤显式覆盖 → `design.golden_netlist` → 综合映射网表 → 原始输入。`filler` 输出网表为 gate（`filler_ecc/output/<设计>_filler.v.gz`）。它位于 `antenna_check` 之后、`rcx` 之前；post-route LEC 是唯一不按 checker 结果继续传递的例外。 |
+| `post_route_lec` 输入 | golden 优先级：步骤显式覆盖 → `design.golden_netlist` → 综合映射网表 → 原始输入。`filler` 输出网表为 gate（`NN_filler_ecc/output/<设计>_filler.v.gz`）。它位于 `antenna_check` 之后、`rcx` 之前；post-route LEC 是唯一不按 checker 结果继续传递的例外。 |
 | 其他 `lec@<step>` 输入 | golden 与 `post_route_lec` 相同；gate 为它所跟步骤的输出网表（可跟在 `pre_floorplan` 到 `routing` 之间的任何步骤之后）。其后的步骤仍读取那一步的输出。网表之间的检查为组合等价检查（`format: verilog`、`verification: lec`）。 |
 | 签核 | 当前有效的 `status=proven` 计入签核清单；布线后 LEC 结果进入签核包的 `final/reports/post_route_lec/`。插入的 LEC 结果只留在各自步骤的 checklist 中。 |
 
@@ -1049,12 +1051,12 @@ insert_steps = ["lec@synthesis"]
 
 ## 12. rcx（ecc-tools）
 
-配置 `rcx_ecc.json` 仅含运行参数；**corner 组合由 PDK 内部决定**（ecc-tools 按 PDK 名加载对应提取规则），因此配置里看不到 corner 列表。子阶段：load data → run rcx。
+ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读取层映射 `mapping_file` 和显式的 `corners` 数组。每项指定名称、温度、工艺文件和电容表。相对输入路径以 PDK 根目录为基准。
 
 | 参数 | 模板默认 | 示例（gcd） | 含义 |
 |---|---|---|---|
 | `thread_num` | 64 | 64 | 提取并行线程数 |
-| `output` | `/rcx_ecc/output` | `rcx_ecc/data` | 提取结果（SPEF）输出目录 |
+| `output` | `/rcx_ecc/output` | `NN_rcx_ecc/data` | 提取结果（SPEF）输出目录 |
 
 输出 SPEF 按 `<设计>_<RCcorner>_<温度>C.spef` 命名（如 `gcd_Cworst_125C.spef`），corner 集合与 STA 的 `signoff` 对齐（由 STA 步骤按 sta_ecc.json 校验 SPEF 完整性）。
 
@@ -1117,7 +1119,7 @@ manifest 的 `path` 和 `min_path` 分别记录两份模型。最终 iSTA 按分
 需要同时指定 `--workspace`。没有精确 RC 组时，沿用该 PVT 的无 `rc_corner`
 默认组；同一 PVT/RC 的重复组会报错，不按列表顺序任选一组。
 
-每个 corner 的报告由 ecc-tools 按路径类型拆分输出（`sta_ecc/report/<lib_corner>_<温度>/<RCcorner>/`）：
+每个 corner 的报告由 ecc-tools 按路径类型拆分输出（`NN_sta_ecc/report/<lib_corner>_<温度>/<RCcorner>/`）：
 
 | 文件 | 说明 |
 |---|---|
@@ -1127,12 +1129,12 @@ manifest 的 `path` 和 `min_path` 分别记录两份模型。最终 iSTA 按分
 
 功耗由独立的 `power_analysis` iPW 步骤产生，而不是由每个 STA corner
 产生。该步骤使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF。其原生输出为
-`power_analysis_ecc/data/pw/power_reporter/power.rpt` 和
-`power_analysis_ecc/data/pw/power_reporter/instance_power.bin`；ECC 将该报告原子复制为
-`power_analysis_ecc/report/power_analysis.rpt`，并从报告生成
-`power_analysis_ecc/feature/power_analysis.step.json` 供 QoR 使用，将数据放在
+`NN_power_analysis_ecc/data/pw/power_reporter/power.rpt` 和
+`NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`；ECC 将该报告原子复制为
+`NN_power_analysis_ecc/report/power_analysis.rpt`，并从报告生成
+`NN_power_analysis_ecc/feature/power_analysis.step.json` 供 QoR 使用，将数据放在
 其 `power_summary` 关键字下。signoff checklist 同时检查该规范报告。
-旧的 `power_analysis_ecc/feature/power_summary.json`
+旧的 `NN_power_analysis_ecc/feature/power_summary.json`
 保留作兼容回退。step 文件不再生成重复的顶层 `metrics` 对象。报告存在时，
 签核包会将其单独收录为 `final/timing/power/power.rpt`。
 
@@ -1154,7 +1156,7 @@ ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace 
 ```
 
 iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位置文件
-（`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`）以及 `power_analysis`
+（`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`）以及 `power_analysis`
 生成的逐实例功耗。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
 指定文件，可将原 floorplan 的 PLOC 接入单独创建的续跑 workspace。请使用
 EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
@@ -1166,16 +1168,16 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 不会覆盖已知的 Liberty 配对，也不改变电压、功耗或 DEF 连接。
 非零分电源电流没有明确返回地时会报错。iPW 的原生 V2 TSV 保留每个电源
 的电压和功耗，ECC 原样传递。iEMIR 通过
-`emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` 记录各电源/地是否具有
+`NN_emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` 记录各电源/地是否具有
 已分析的图接点。PLOC 未覆盖全部电源域时，即使执行成功也不代表全芯片电源签核通过。
 
 子阶段为 load data → run EMIR → save data。原生报告位于
-`emir_ecc/data/emir/emir_reporter/`，并会复制到 `emir_ecc/report/`。
+`NN_emir_ecc/data/emir/emir_reporter/`，并会复制到 `NN_emir_ecc/report/`。
 `emir` 是 advisory 步骤：分析未完成会被记录，但不会单独阻断后续流程。
 
 ## 14. harden（ecc-tools）
 
-无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`harden_ecc/output`）。子阶段仅 load data → run harden。当前产物为 `<设计>_harden.gds`、`<设计>_harden.lef` 与 `<设计>_harden.lib`（版图 / 抽象 LEF / 时序 LIB）。Harden 使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF 生成时序 LIB。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
+无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。当前产物为 `<设计>_harden.gds`、`<设计>_harden.lef` 与 `<设计>_harden.lib`（版图 / 抽象 LEF / 时序 LIB）。Harden 使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF 生成时序 LIB。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
 
 ## 15. 各步骤的 ECC CLI 配置命令
 
@@ -1188,7 +1190,7 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 ```bash
 ecc param list --all --plain   # pdk 是配置 owner 而非 flow 步骤：--step pdk 列不出内容
 ecc param show pdk.tech
-ecc param set pdk.tech VALUE   # pdk.lefs、pdk.libs、pdk.mapping_file、pdk.sdc、pdk.spef 用法相同
+ecc param set pdk.tech VALUE   # pdk.lefs、pdk.libs、pdk.gds、pdk.mapping_file、pdk.sdc、pdk.spef 用法相同
 ```
 
 `pdk.root` 使用 `ecc pdk set-root PATH`，不属于 `ecc param`。绕线首层由 routing 步骤的 `route.bottom_layer` 设置，见 §15.6。

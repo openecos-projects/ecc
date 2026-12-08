@@ -381,21 +381,20 @@ with WNS=0 do not necessarily have identical timing.
 
 ### 5.2 Three layers of QoR
 
-1. **Feasibility:** seven gates covering existing DRC/LVS, setup/hold slack,
-   setup/hold NVP, and Harden artifacts.
+1. **Feasibility:** blocking gates cover DRC/LVS, antenna when selected, setup/hold slack and NVP, and Harden artifacts. Transition, capacitance and fanout gates are advisory.
 2. **Evidence:** completeness, coverage, and consistency of analysis inputs.
    Missing/corrupt evidence remains UNKNOWN/NOT_VERIFIED.
 3. **Quality:** timing/interconnect/area/power/robustness dimensions and scalar score.
 
 Read `feasibility`, `evidence`, `scalar_summary`, `qor_record`, `diagnoses`,
 `inflation`, `power`, and `flow_steps` together. The overall score alone is
-insufficient. The seven QoR gates do not cover every checklist requirement or all
+insufficient. The QoR gates do not cover every checklist requirement or all
 signoff-package delivery checks.
 
 High QoR does not necessarily mean minimum area or power. Current area quality
 prefers an actual core-utilization target range; timing quality can saturate after
 its guardband. Increasing saturated timing margin may not increase overall score.
-Without a valid power budget, power quality is null and excluded from the weight
+Without a valid power budget or baseline, power quality is null and excluded from the weight
 denominator even when raw power was measured.
 
 The engine has balanced/timing_critical/low_power/area_optimized profile logic, but
@@ -632,13 +631,12 @@ Choose the next round from metric changes and failure causes, not unbounded expa
 
 ### 10.1 Create and execute
 
-For the same verified baseline, hold core_util constant and search placement density:
+For the same verified baseline, vary the workspace-wide core utilization:
 
 ```bash
 PPA_SWEEP=ppa-density-r1
 ecc sweep create --project "$PPA_PROJECT" --name "$PPA_SWEEP" \
-  --param floorplan.core_util=0.30 \
-  --param placement:place.target_density=0.15,0.20,0.25
+  --param floorplan.core_util=0.25,0.30,0.35
 ecc sweep show --project "$PPA_PROJECT" --name "$PPA_SWEEP" --json
 ecc sweep run --project "$PPA_PROJECT" --name "$PPA_SWEEP" --max-candidates 3
 ecc sweep verify --project "$PPA_PROJECT" --name "$PPA_SWEEP"

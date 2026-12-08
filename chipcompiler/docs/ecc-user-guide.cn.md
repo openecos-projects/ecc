@@ -626,7 +626,8 @@ rc=1
 
 ```bash
 PROJECT=~/projects/benchmark/gcd
-SOURCE="$PROJECT/2/post_floorplan_ecc/output"
+STEP_DIR=$(python3 -c 'import json,sys; print(next(s["directory"] for s in json.load(sys.stdin)["steps"] if s["name"] == "post_floorplan"))' < "$PROJECT/2/home/flow.json")
+SOURCE="$PROJECT/2/$STEP_DIR/output"
 
 ecc project set design.def "$SOURCE/gcd_post_floorplan.def.gz" --project "$PROJECT"
 ecc project set design.netlist "$SOURCE/gcd_post_floorplan.v.gz" --project "$PROJECT"
@@ -945,14 +946,14 @@ $ ecc log
       name | tool | state | runtime
       Synthesis | yosys | Success | 0:0:15
   inspect: ecc log --workspace default
-  synthesis  synthesis_yosys/log/Synthesis.log
+  synthesis  01_synthesis_yosys/log/synthesis.log
     tail:
       synthesizing gcd...
   inspect: ecc log synthesis --workspace default
 
 $ ecc log synthesis
 [log] step=synthesis
-  source: synthesis_yosys/log/Synthesis.log
+  source: 01_synthesis_yosys/log/synthesis.log
         synthesizing gcd...
   inspect: ecc log synthesis --workspace default
 
@@ -1585,7 +1586,7 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 | `route.top_layer` | str | MET5 | MET2–MET6 | routing |
 | `sta.max_paths` | int | 1000 | [1, 100000] | sta |
 
-优先级：CLI `--set` > `ecc.toml` `[params.*]` > 模板默认值。`pdk.*` 路径参数写入 `[pdk.overrides]`：`pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.mapping_file` 相对 `pdk.root` 解析，`pdk.sdc` 和 `pdk.spef` 相对项目目录解析；六者都会校验文件。
+优先级：CLI `--set` > `ecc.toml` `[params.*]` > 模板默认值。`pdk.*` 路径参数写入 `[pdk.overrides]`：`pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、`pdk.mapping_file` 相对 `pdk.root` 解析，`pdk.sdc` 和 `pdk.spef` 相对项目目录解析；六者都会校验文件。
 
 ### IO 电源到核心电网的连接
 
@@ -1699,7 +1700,7 @@ $ ecc pdk set-root ~/pdk/icsprout55-pdk
   check: ecc check
 ```
 
-解析优先级不变：`ecc.toml [pdk] root` > `ECC_PDK_ROOT` > 仓库默认 `<ecc 检出目录>/../pdk/icsprout55-pdk`（ecos-studio workspace 布局）。除 root 使用 `ecc pdk set-root` 外，`pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.mapping_file`、`pdk.sdc` 和 `pdk.spef` 可由 `ecc param set KEY VALUE` 管理，写入 `[pdk.overrides]`。
+解析优先级不变：`ecc.toml [pdk] root` > `ECC_PDK_ROOT` > 仓库默认 `<ecc 检出目录>/../pdk/icsprout55-pdk`（ecos-studio workspace 布局）。除 root 使用 `ecc pdk set-root` 外，`pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、`pdk.mapping_file`、`pdk.sdc` 和 `pdk.spef` 可由 `ecc param set KEY VALUE` 管理，写入 `[pdk.overrides]`。
 
 ## 11. signoff — 签核包
 
@@ -1844,7 +1845,7 @@ rc=6                        # 诊断为 failed 或 blocked 时退出码 6（见 
 创建确定性的参数 sweep。重复使用 `--param` 定义笛卡尔积；候选记录保存在 `experiments/<name>/`，不会修改项目 manifest 或 baseline workspace。sweep/explore 的完整参考——计划与结果 schema、执行隔离、排序规则——见 [Sweep 参考手册](ecc-sweep-ref.cn.md)：
 
 ```bash
-ecc sweep create --project /path/to/project --name density --param placement:place.target_density=0.60,0.65 --param cts.skew_bound=0.08,0.10
+ecc sweep create --project /path/to/project --name density --param floorplan.core_util=0.60,0.65 --param cts.skew_bound=0.08,0.10
 ecc sweep list --project /path/to/project                  # 已有 sweep 名称的 JSON 数组
 ecc sweep show --project /path/to/project --name density    # sweep 计划（sweep.json）
 ecc sweep run --project /path/to/project --name density [--max-candidates N]
@@ -2011,14 +2012,14 @@ PDK / Node         : ics55
 
 ### 12.2 qor — QoR 总体计分报告
 
-对当前 workspace 运行 ECC-QoR V3 引擎。它把三个问题分开：五个物理质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、七条零容忍可行性门禁，以及证据完整度。ECOS Studio 直接消费同一份带版本的 `home/qor_report.json`，不另维护计分表。
+对当前 workspace 运行 ECC-QoR V4 引擎。它把三个问题分开：五个物理质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁，以及证据完整度。ECOS Studio 直接消费同一份带版本的 `home/qor_report.json`，不另维护计分表。
 
-标量总分使用 `qor_profile` 选中的权重（缺省为 `balanced`），并且**只在可评估维度上重新归一化**。因此未声明功耗预算时 `power` 为 null，不会压缩其余维度的分数。任一可行性门禁失败都把总分置为 `0` / `FAIL`；门禁依赖的步骤未执行，或门禁证据损坏，则返回 `NOT_RATED`，不伪造分数。状态区间为 `GREEN >= 90`、`YELLOW >= 75`、`ORANGE >= 60`、`RED < 60`。文本报告默认写入 `<workspace>/signoff/<design>_qor_report.txt`。以下是基于参考 fixture 的精简 `--plain` 响应：
+标量总分使用 `qor_profile` 选中的权重（缺省为 `balanced`），并且**只在可评估维度上重新归一化**。因此未声明功耗预算且没有基线参考时 `power` 为 null，不会压缩其余维度的分数。任一阻断性门禁失败都把总分置为 `0` / `FAIL`；门禁依赖的步骤未执行，或门禁证据损坏，则返回 `NOT_RATED`，不伪造分数。初始区间为 `GREEN >= 90`、`YELLOW >= 75`、`ORANGE >= 60`、`RED < 60`；弱维度或低覆盖率可降低最终等级（见 QoR 参考 §4）。文本报告默认写入 `<workspace>/signoff/<design>_qor_report.txt`。下面是精简的 `--plain` 输出示例：
 
 ```console
 $ ecc report qor --project gcd --plain
 report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
-  overall_score=98.96 qor_status=GREEN gate_status=PASS \
+  overall_score=97.99 qor_status=GREEN gate_status=PASS \
   dimensions="[{\"dimension\": \"timing\", \"score\": 100.0, \"state\": \"OPPORTUNITY\", \"features\": ...}, ...]" \
   view="cat .../gcd_qor_report.txt" status=written
 ```
@@ -2153,7 +2154,7 @@ ecc compare run --baseline comparisons/before.json --current comparisons/after.j
     "path": "/path/to/comparisons/before.json",
     "source": "/path/to/project/default/home/engineering-snapshot.json",
     "bytes": 2048,
-    "schema_version": 4,
+    "schema_version": 7,
     "workspace_id": "workspace-gcd",
     "workspace_revision": 1,
     "status": "written"
@@ -2226,13 +2227,13 @@ artifact 文件。详见本指南 §12.5。
     "baseline": {
       "workspace_id": "workspace-gcd",
       "workspace_revision": 1,
-      "schema_version": 4,
+      "schema_version": 7,
       "source": "before.json"
     },
     "current": {
       "workspace_id": "workspace-gcd",
       "workspace_revision": 2,
-      "schema_version": 4,
+      "schema_version": 7,
       "source": "after.json"
     },
     "summary": {

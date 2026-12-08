@@ -1,7 +1,7 @@
 # CLI Design Specification
 
 This document defines the design principles and staged roadmap for the ECC
-command line interface.
+command line interface. See the [CLI User Guide](../../chipcompiler/docs/ecc-user-guide.en.md) for shipped commands. The roadmap below also contains proposed commands.
 
 The CLI should be useful to both human flow developers and agent frameworks. It
 must expose a short default path for common flows, while every summary line must
@@ -108,7 +108,7 @@ interface.
 
 ### Structured Output
 
-Every record-producing command supports `--plain`, which prints one stable
+Commands that implement line-record output accept `--plain` to print one
 key-value record per line for scripting.
 
 Example:
@@ -121,22 +121,22 @@ config=routing_ecc.json scope=step step=routing role=config path=gcd/default/con
 Text output and plain output describe the same objects: pretty text is the
 human interface, `--plain` is the strict machine interface.
 
-Current implementation status:
+Common output options (see each subcommand’s help for its full interface):
 
 | Command family | Structured options |
 | --- | --- |
 | `ecc init` | `--plain` |
-| `ecc check`, `ecc doctor` | `--plain` |
-| `ecc run`, `ecc status`, `ecc log`, `ecc config` | `--plain` |
+| `ecc check`, `ecc doctor` | `--plain` and `--json` |
+| `ecc run`, `ecc status`, `ecc log`, `ecc config` | `--plain` and `--json` |
 | `ecc param list/show/set/unset/diff` | `--plain` |
 | `ecc pdk set-root/show/unset` | `--plain` |
 | `ecc project set/unset/add/remove/show/doctor` | `--plain` |
 | `ecc workspace refresh/import` | `--plain` |
 | `ecc signoff inspect/export` | `--plain` |
-| `ecc report summary/qor/checklist/step` | `--plain` |
-| `ecc doc` | `--plain` |
+| `ecc report summary/qor/checklist/step` | `--plain` and `--json` |
+| `ecc doc` | `--plain` prints the raw Markdown |
 | `ecc macro set/remove/import/show` | `--plain` |
-| `ecc version` | hidden `--json` only (desktop app contract) |
+| `ecc version` | `--json` (desktop app contract) |
 | `ecc gdsview` | `--plain` and `--json` (opens KLayout) |
 | `ecc chipview` | `--plain` and `--json` (launches a native viewer) |
 | `ecc check-update` | `--plain`, plus hidden `--json` (desktop app contract) |
@@ -254,17 +254,16 @@ artifacts remain part of the workspace data model and flow outputs.
 
 ### Interface Conventions
 
-The public command graph is organized by the resource it owns rather than by
-implementation detail:
+These command groups illustrate how the CLI divides work by resource. Use `ecc --help` for the full command tree.
 
 | Group | Subcommands | Scope |
 | --- | --- | --- |
-| `ecc signoff` | `inspect`, `export` | Signoff package readiness and archive generation |
-| `ecc report` | `summary`, `qor`, `checklist`, `step` | File reports and per-step evidence viewing |
-| `ecc pdk` | `set-root`, `show`, `unset` | Project PDK configuration |
-| `ecc param` | `list`, `show`, `set`, `unset`, `diff` | Project parameter overrides |
+| `ecc signoff` | `inspect`, `check`, `export` | Signoff package readiness and archive generation |
+| `ecc report` | `project`, `snapshot`, `summary`, `qor`, `checklist`, `step` | File reports and per-step evidence viewing |
+| `ecc pdk` | `set-root`, `show`, `verify`, `unset` | Project PDK configuration |
+| `ecc param` | `list`, `show`, `set`, `unset`, `diff`, `apply`, `edit` | Project and workspace parameter overrides |
 | `ecc project` | `set`, `unset`, `add`, `remove`, `show`, `doctor` | Project design, PDK, and flow declarations in `ecc.toml`; manifest ↔ directory consistency |
-| `ecc workspace` | `refresh`, `import` | Recreate or register one declared workspace from `ecc.toml`, without execution |
+| `ecc workspace` | `list`, `create`, `import`, `refresh`, `fork`, `derive`, `execution`, `archive`, `delete`, `reconcile-deletes`, `reset-flow` | Manage workspace lifecycle and execution policy |
 
 Commands that consume a workspace use `--project DIR` (default: current
 directory) and, when selection matters, `--workspace SELECTOR`. The selector
@@ -405,13 +404,13 @@ reviewed direct schemas.
 ecc param list
 ecc param list --step cts
 ecc param list --all
-ecc param show place.target_density
-ecc param set place.target_density 0.65
+ecc param show placement:place.target_density
+ecc param set placement:place.target_density 0.65
 ecc param set cts.skew_bound 0.05
 ecc param set cts.routing_layer '[4, 5]'
-ecc param unset place.target_density
+ecc param unset placement:place.target_density
 ecc param diff
-ecc param set place.target_density 0.65 --workspace baseline
+ecc param set placement:place.target_density 0.65 --workspace baseline
 ecc param diff --workspace baseline
 ecc run --set cts.max_fanout=16
 ```
@@ -576,7 +575,7 @@ root = "/path/to/ics55"
 [flow]
 preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
 
-[params.place]
+[params.step.placement.place]
 target_density = 0.65
 
 [params.sta]
@@ -640,7 +639,7 @@ empty, the CLI falls back to `ECC_PDK_ROOT`.
 
 Users can override individual fields of a built-in PDK (such as `ics55`) directly
 from `ecc.toml` without authoring a complete external PDK JSON. The CLI exposes
-the allowed content paths as `pdk.tech`, `pdk.lefs`, `pdk.libs`,
+the allowed content paths as `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`,
 `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef`; these commands write the same
 `[pdk.overrides]` fields. `pdk.root` remains `ecc pdk set-root`.
 
@@ -654,38 +653,14 @@ dont_use = ["DFFSRQX*", "ICG*"]
 abc_load = 0.020
 ```
 
-Overrides are applied in memory via whole-field replacement at workspace creation.
-The override delta reaches the Yosys builder and other tool steps within a single
-`ecc run`. Persistence behavior varies by field category:
-
-- **Scalar/list fields** (`corners`, `site_core`, `site_io`, `site_corner`,
-  `tap_cell`, `end_cap`, `buffers`, `fillers`, `tie_high_cell`,
-  `tie_low_cell`, `dont_use`, `abc_driver_cell`, `abc_load`):
-  Applied in memory and consumed within the run (e.g., baked into generated Yosys
-  scripts). Not written to `home/params.toml`. On `load_workspace` (e.g., a subsequent
-  `ecc run` without `[pdk.overrides]` in `ecc.toml`), these fields are
-  recomputed from the base built-in PDK. Effect: single-run only, dropped on reload
-  unless the override is present in `ecc.toml` for the next run. `corners` is the
-  exception in this list: no tool step currently consumes it (PDK-to-RCX propagation
-  is not wired in `refresh_workspace_config`), so a `corners` override only changes
-  the in-memory PDK — exactly like the base PDK's own `corners`.
-
-- **`root`**: Written to `home/params.toml` as `pdk_root` and re-read by `load_workspace`.
-  `root` cannot be overridden; set `pdk.root` in `[pdk]` instead.
-
-- **Path fields** (`tech`, `lefs`, `libs`): Written to `db.json` at build time and
-  restored by `load_workspace`. Path overrides survive through `db.json`, not through
-  PDK recomputation. Out of intended scope.
-
-- **`sdc`/`spef`**: Copied into `origin/` when present; rediscovered by `load_workspace`.
-  Out of intended scope.
-
-- **`mapping_file`**: Applied only to the in-memory PDK for the current run. The
-  workspace path does not serialize it and `load_workspace` never restores it, so a
-  `mapping_file` override is dropped on reload. Out of intended scope.
-
-The primary use case is tuning cell lists (`dont_use`) and synthesis parameters
-(`abc_load`), which are scalar/list fields consumed within a run.
+At creation, the CLI resolves the override paths and replaces the corresponding
+PDK fields as whole values. The workspace records the supplied overrides in
+`home/params.toml` under `params.pdk_overrides` and the root under `[pdk] root`.
+On reload, `load_workspace` passes those overrides back to `get_pdk`, including
+cell lists, `abc_load`, `mapping_file` and `gds`. It also restores tech LEF,
+cell LEFs and Liberty inputs from the workspace DB config when present and
+locates the frozen SDC/SPEF in `origin/`. Project edits affect a new or
+refreshed workspace.
 
 Direct tool configuration is deliberately schema-bound: every JSON template
 field is either represented by one reviewed per-step schema, covered by an
@@ -698,7 +673,7 @@ after each workspace configuration refresh.
 Overrides are validated at `ecc check` time — unknown keys, type mismatches, and
 path-existence failures are caught before any run begins. Relative path values in
 overrides resolve by field semantics: PDK-content paths (`tech`, `lefs`, `libs`,
-`mapping_file`) resolve against the PDK root, while design-data paths (`sdc`,
+`gds`, `mapping_file`) resolve against the PDK root, while design-data paths (`sdc`,
 `spef`) resolve against the project directory (like `pdk.root` and `design.rtl`).
 The resolved paths are what `ecc run` forwards to
 workspace creation. Path-existence is checked for every path field an override
@@ -716,7 +691,7 @@ The resolved configuration used by each step should be inspectable:
 ecc config
 ecc config placement
 ecc param list
-ecc param show place.target_density
+ecc param show placement:place.target_density
 ```
 
 ## AI-Native Behavior

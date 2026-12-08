@@ -407,14 +407,14 @@ default/
 ├── home/               # flow.json (step states) + params.toml + checklist.json
 ├── origin/             # frozen RTL + timing inputs; pre_CTS/ and post_CTS/ scripts
 ├── config/             # configs actually in effect per step (view: ecc config <step>)
-├── synthesis_yosys/    # each step dir is organized into log/ script/ output/ report/ ...
-├── lec@synthesis_kepler_formal/   # inserted RTL-vs-netlist SEC check
-├── pre_floorplan_ecc/
-├── macro_placement_dreamplace/
-├── post_floorplan_ecc/
+├── 01_synthesis_yosys/    # each step dir is organized into log/ script/ output/ report/ ...
+├── 02_lec@synthesis_kepler_formal/   # inserted RTL-vs-netlist SEC check
+├── 03_pre_floorplan_ecc/
+├── 04_macro_placement_dreamplace/
+├── 05_post_floorplan_ecc/
 ├── ...
-├── post_route_lec_kepler_formal/   # LEC equivalence check (output/<design>_post_route_lec_result.json)
-├── harden_ecc/
+├── 17_post_route_lec_kepler_formal/   # LEC equivalence check (output/<design>_post_route_lec_result.json)
+├── 22_harden_ecc/
 │   └── output/
 │       ├── gcd_harden.gds     # final layout
 │       ├── gcd_harden.lef     # abstract LEF (routing blockage for chip-level integration)
@@ -426,7 +426,7 @@ default/
 Harden deliverables (real artifacts):
 
 ```console
-$ ls -la default/harden_ecc/output/
+$ ls -la default/22_harden_ecc/output/
 gcd_harden.gds    7.3 KB   # GDSII layout
 gcd_harden.lef     14 KB   # abstract LEF
 gcd_harden.lib    7.7 KB   # timing LIB
@@ -545,7 +545,7 @@ The excerpt below uses the earlier 13-scenario gcd configuration; final STA now 
 
 ### 5.4 QoR score: ecc report qor
 
-Runs ECC-QoR V3, which reports five quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), seven feasibility gates, and evidence completeness. The scalar score uses the selected profile and renormalizes over evaluated dimensions, so an undeclared power budget leaves `power` unknown without depressing the other dimensions. Any failed feasibility gate forces score 0 / `FAIL`; unexecuted or corrupt gate evidence produces `NOT_RATED`. Representative abridged output from the reference design is:
+Runs ECC-QoR V4, which reports five quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. The scalar score combines 80% of the profile-weighted mean over evaluated dimensions with 20% of the lowest evaluated score, so the absence of both a power budget and a baseline leaves `power` unknown without depressing the other dimensions. Any failed blocking gate forces score 0 / `FAIL`; unexecuted or corrupt gate evidence produces `NOT_RATED`. Illustrative abridged output:
 
 ```console
 $ ecc report qor
@@ -555,7 +555,7 @@ $ ecc report qor
   bytes: ...
   view: cat default/signoff/gcd_qor_report.txt
   design: gcd
-  overall score: 99.0
+  overall score: 98.0
   qor status: GREEN
   gate status: PASS
   dimensions: [{'dimension': 'timing', 'score': 100.0, 'state': 'OPPORTUNITY', 'features': ...},
@@ -568,8 +568,8 @@ $ ecc report qor
 
 How to read this:
 
-- `gate status: PASS` means all seven physical signoff gates are clean; a high quality score can never hide DRC, LVS, timing, or missing Harden-deliverable failures;
-- `power: UNKNOWN` means no `qor_power_budget_w` was declared. Its balanced-profile weight is redistributed over the evaluated dimensions rather than counted as zero;
+- `gate status: PASS` means all applicable blocking gates passed; a high quality score can never hide DRC, LVS, timing, or missing Harden-deliverable failures;
+- `power: UNKNOWN` means power measurements or a valid budget/baseline are missing. Its balanced-profile weight is redistributed over the evaluated dimensions rather than counted as zero;
 - The report file adds the evidence index, five-dimension notes, deterministic diagnoses, and prioritized intervention hypotheses. See the [QoR Reference](ecc-qor-ref.en.md) for the full formulas and JSON contract.
 
 ### 5.5 Signoff checklist: ecc report checklist
@@ -618,7 +618,7 @@ command from the ECOS Studio AppImage's built-in terminal:
 ecc chipview --workspace default --step filler
 ```
 
-The command reads `filler_ecc/output/geometry/geometry.manifest` and its
+The command reads `13_filler_ecc/output/geometry/geometry.manifest` and its
 sidecar files. It does not read the filler GDS and does not create a PNG. The
 AppImage terminal supplies `ECOS_CHIP_VIEWER_BIN`, pointing to the packaged
 `chip-viewer-native`; when using a development checkout, set that variable to
@@ -713,7 +713,8 @@ ecc run --workspace pnr --from prefloorplan --to routing  # pre-floorplan throug
 
 ```bash
 PROJECT=~/projects/benchmark/gcd
-SOURCE="$PROJECT/2/post_floorplan_ecc/output"
+STEP_DIR=$(python3 -c 'import json,sys; print(next(s["directory"] for s in json.load(sys.stdin)["steps"] if s["name"] == "post_floorplan"))' < "$PROJECT/2/home/flow.json")
+SOURCE="$PROJECT/2/$STEP_DIR/output"
 
 ecc project set design.def "$SOURCE/gcd_post_floorplan.def.gz" --project "$PROJECT"
 ecc project set design.netlist "$SOURCE/gcd_post_floorplan.v.gz" --project "$PROJECT"

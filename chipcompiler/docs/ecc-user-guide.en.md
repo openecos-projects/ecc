@@ -566,7 +566,8 @@ For example, to reuse the post-floorplan artifacts from existing workspace `2` a
 
 ```bash
 PROJECT=~/projects/benchmark/gcd
-SOURCE="$PROJECT/2/post_floorplan_ecc/output"
+STEP_DIR=$(python3 -c 'import json,sys; print(next(s["directory"] for s in json.load(sys.stdin)["steps"] if s["name"] == "post_floorplan"))' < "$PROJECT/2/home/flow.json")
+SOURCE="$PROJECT/2/$STEP_DIR/output"
 
 ecc project set design.def "$SOURCE/gcd_post_floorplan.def.gz" --project "$PROJECT"
 ecc project set design.netlist "$SOURCE/gcd_post_floorplan.v.gz" --project "$PROJECT"
@@ -879,14 +880,14 @@ $ ecc log
       name | tool | state | runtime
       Synthesis | yosys | Success | 0:0:15
   inspect: ecc log --workspace default
-  synthesis  synthesis_yosys/log/Synthesis.log
+  synthesis  01_synthesis_yosys/log/synthesis.log
     tail:
       synthesizing gcd...
   inspect: ecc log synthesis --workspace default
 
 $ ecc log synthesis
 [log] step=synthesis
-  source: synthesis_yosys/log/Synthesis.log
+  source: 01_synthesis_yosys/log/synthesis.log
         synthesizing gcd...
   inspect: ecc log synthesis --workspace default
 
@@ -1617,7 +1618,7 @@ Legacy semantic parameters:
 | `route.top_layer` | str | MET5 | MET2–MET6 | routing |
 | `sta.max_paths` | int | 1000 | [1, 100000] | sta |
 
-Priority: CLI `--set` > `ecc.toml` `[params.*]` > template defaults. `pdk.*` path parameters write to `[pdk.overrides]`: `pdk.tech`, `pdk.lefs`, `pdk.libs`, and `pdk.mapping_file` resolve relative to `pdk.root`, while `pdk.sdc` and `pdk.spef` resolve relative to the project directory; all are file-validated.
+Priority: CLI `--set` > `ecc.toml` `[params.*]` > template defaults. `pdk.*` path parameters write to `[pdk.overrides]`: `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`, and `pdk.mapping_file` resolve relative to `pdk.root`, while `pdk.sdc` and `pdk.spef` resolve relative to the project directory; all are file-validated.
 
 ### IO-to-core power connections
 
@@ -1742,7 +1743,7 @@ $ ecc pdk set-root ~/pdk/icsprout55-pdk
   check: ecc check
 ```
 
-The resolution priority is unchanged: `ecc.toml [pdk] root` > `ECC_PDK_ROOT` > the repo default `<ecc checkout>/../pdk/icsprout55-pdk` (ecos-studio workspace layout). Keep `pdk.root` on `ecc pdk set-root`; `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef` use `ecc param set KEY VALUE`, which writes `[pdk.overrides]`.
+The resolution priority is unchanged: `ecc.toml [pdk] root` > `ECC_PDK_ROOT` > the repo default `<ecc checkout>/../pdk/icsprout55-pdk` (ecos-studio workspace layout). Keep `pdk.root` on `ecc pdk set-root`; `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`, `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef` use `ecc param set KEY VALUE`, which writes `[pdk.overrides]`.
 
 ## 11. signoff — signoff package
 
@@ -1888,7 +1889,7 @@ rc=6                        # failed or blocked diagnostics exit 6 (see the §1 
 Create a deterministic parameter sweep. Repeated `--param` options define the Cartesian product; candidates are recorded under `experiments/<name>/` and do not modify the project manifest or baseline workspace. The full sweep/explore reference — plan and results schemas, execution isolation, and ranking rules — is documented in the [Sweep Reference](ecc-sweep-ref.en.md):
 
 ```bash
-ecc sweep create --project /path/to/project --name density --param placement:place.target_density=0.60,0.65 --param cts.skew_bound=0.08,0.10
+ecc sweep create --project /path/to/project --name density --param floorplan.core_util=0.60,0.65 --param cts.skew_bound=0.08,0.10
 ecc sweep list --project /path/to/project                  # JSON array of existing sweep names
 ecc sweep show --project /path/to/project --name density    # the sweep plan (sweep.json)
 ecc sweep run --project /path/to/project --name density [--max-candidates N]
@@ -2069,14 +2070,14 @@ the report extracts the current state by default (the engine API
 
 ### 12.2 qor — overall QoR score report
 
-Runs the ECC-QoR V3 engine over the current workspace. It separates three questions: five physical-quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), seven zero-tolerance feasibility gates, and evidence completeness. ECOS Studio consumes the same versioned `home/qor_report.json`; it does not maintain a second scoring table.
+Runs the ECC-QoR V4 engine over the current workspace. It separates three questions: five physical-quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. ECOS Studio consumes the same versioned `home/qor_report.json`; it does not maintain a second scoring table.
 
-The scalar score uses the selected `qor_profile` weights (balanced by default) and **renormalizes over dimensions that can actually be evaluated**. Thus an undeclared power budget makes `power` null without compressing the remaining score. A failed feasibility gate forces score `0` / `FAIL`; an unexecuted gate stage or corrupt gate evidence produces `NOT_RATED` instead of a fabricated score. Status bands are `GREEN >= 90`, `YELLOW >= 75`, `ORANGE >= 60`, and `RED < 60`. The text report is written to `<workspace>/signoff/<design>_qor_report.txt` by default. An abridged `--plain` response using the reference fixture looks like this:
+The scalar score uses the selected `qor_profile` weights (balanced by default) and **renormalizes over dimensions that can actually be evaluated**. Thus the absence of both a power budget and a baseline makes `power` null without compressing the remaining score. A failed blocking gate forces score `0` / `FAIL`; an unexecuted gate stage or corrupt gate evidence produces `NOT_RATED` instead of a fabricated score. Initial bands are `GREEN >= 90`, `YELLOW >= 75`, `ORANGE >= 60`, and `RED < 60`. Weak dimensions or low coverage can lower the final band (§4 of the QoR reference). The text report is written to `<workspace>/signoff/<design>_qor_report.txt` by default. Illustrative abridged `--plain` output:
 
 ```console
 $ ecc report qor --project gcd --plain
 report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
-  overall_score=98.96 qor_status=GREEN gate_status=PASS \
+  overall_score=97.99 qor_status=GREEN gate_status=PASS \
   dimensions="[{\"dimension\": \"timing\", \"score\": 100.0, \"state\": \"OPPORTUNITY\", \"features\": ...}, ...]" \
   view="cat .../gcd_qor_report.txt" status=written
 ```

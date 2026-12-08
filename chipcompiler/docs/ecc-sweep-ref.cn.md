@@ -26,7 +26,7 @@
 
 ```bash
 ecc sweep create --project /path/to/project --name density \
-  --param placement:place.target_density=0.60,0.65 \
+  --param floorplan.core_util=0.60,0.65 \
   --param cts.max_fanout=16,32
 ecc sweep run   --project /path/to/project --name density
 ecc sweep compare --project /path/to/project --name density
@@ -58,7 +58,7 @@ ecc explore promote --project /path/to/project --name density --candidate candid
 list`、`sweep show`、`sweep run`、`sweep verify` 以及 `explore rank`/`promote`
 输出 JSON；`sweep compare` 默认输出表格，加 `--json` 输出 JSON；`explore export`
 输出所选格式，除非提供 `--output`。`sweep show` 为 CLI 兼容性接受 `--json`，但始终
-输出 JSON。用法或校验错误退出码为 `2`，消息走 stderr。
+输出 JSON。参数格式错误的退出码为 `2`，消息走 stderr。
 
 ### 4.1 sweep create
 
@@ -68,9 +68,7 @@ ecc sweep create --name NAME --param KEY=V1[,V2,...] [--param KEY=... ...] [--pr
 
 冻结计划。`--param` 可重复，每条形如 `KEY=VALUE[,VALUE...]` 且至少一个取值。
 KEY 即已审核的 `ecc param` 键，取值在执行时原样传给 `ecc run --set`，因此适用同一
-套校验（非法取值会失败在该候选的 run，而不是 create）。按步骤的键（如 DreamPlace 的
-`place.*` 参数）必须带上步骤，例如 `placement:place.target_density`；不带步骤的键会让
-该候选的 run 以 `parameter_step_required` 失败。已存在的名字、畸形的
+套校验（非法取值会失败在该候选的 run，而不是 create）。sweep 使用工作区级参数。带步骤的键（如 `placement:place.target_density`）在创建时返回 `unknown_parameter`（退出码 1）；不带步骤的写法通过名称校验，但候选运行时会失败。这类实验请使用新的 `ecc run --set placement:place.target_density=0.60` 工作区。已存在的名字、畸形的
 `--param`、空参数集都退出 `2`。
 
 输出的计划 JSON 与之后 `sweep show` 打印的内容一致。
@@ -203,7 +201,7 @@ Pareto 模式接受 1–3 个互不相同的目标。每个 `ID` 必须属于 EC
 | `plan_fingerprint` | str | 对除 `created_at` 外全部字段的规范 JSON 计算 SHA-256 |
 
 候选 id 为 `candidate_0001`…，按网格顺序编号：参数 key 排序后，最后一个 key 的
-取值变化最快（上例中 `cts.max_fanout=16 + placement:place.target_density=0.60` 即
+取值变化最快（上例中 `cts.max_fanout=16 + floorplan.core_util=0.60` 即
 `candidate_0001`）。
 
 `plan_fingerprint` 可在排除创建时间后比较两个计划是否一致：参数相同且候选顺序
@@ -270,6 +268,7 @@ blocked 不会污染其他候选。删除候选目录即删除其隔离副本；
 | 退出码 | 含义 |
 |---|---|
 | 0 | 成功（包括 compare/rank 结果为空——未知或未运行的 sweep 名按空结果比较） |
+| 1 | 创建 sweep 时参数名不在注册表中 |
 | 2 | 用法或校验失败：未知 sweep 名、候选模式中的未知或非 passed 候选、无效的目标/权重/导出设置、重名（`create`）、畸形 `--param` |
 | 6 | `sweep verify` 发现完整性错误 |
 | 7 | Pareto 模式没有得到任何经核验的前沿成员 |

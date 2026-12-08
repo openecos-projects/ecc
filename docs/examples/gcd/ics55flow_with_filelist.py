@@ -27,7 +27,7 @@ workspace_dir = "./gcd_workspace_with_filelist"
 input_filelist = "./docs/examples/gcd/filelist.f"
 
 # Load PDK and design parameters
-# ICS55 PDK will be automatically downloaded after git submodule update --init --recursive
+# Set ECC_PDK_ROOT to an extracted ICS55 PDK with its Liberty and GDS views.
 pdk = get_pdk("ics55")
 parameters = get_design_parameters("ics55", "gcd")
 
@@ -39,7 +39,7 @@ parameters = get_design_parameters("ics55", "gcd")
 # │   ├── params.toml     # Workspace configuration (die size, clock freq, flow target)
 # │   └── checklist.json  # Checklist state
 # ├── config/             # Workspace-level tool configuration files
-# ├── cts_ecc             # Clock Tree Synthesis step workspace
+# ├── 06_cts_ecc             # Clock Tree Synthesis step workspace
 # │   ├── analysis    # Analysis files extracted from metrics
 # │   ├── data        # Data files that generated during the step
 # │   ├── feature     # Metrics feature files
@@ -47,34 +47,35 @@ parameters = get_design_parameters("ics55", "gcd")
 # │   ├── output      # Output artifacts (DEF/Verilog for next step)
 # │   ├── report      # Reports generated during the step
 # │   └── script      # Step scripts (TCL, Python, shell)
-# ├── filler_ecc      # Filler cell insertion step
+# ├── 09_filler_ecc      # Filler cell insertion step
 # │   ...
 # │   └── script
-# ├── legalization_dreamplace # Legalization step
+# ├── 07_legalization_dreamplace # Legalization step
 # │   ...
 # │   └── script
 # ├── log
 # │   └── gcd.xxxx-xx-xx_xx-xx-xx # Global log file
-# ├── macro_placement_dreamplace # Macro placement step
+# ├── 03_macro_placement_dreamplace # Macro placement step
 # │   ...
 # │   └── script
 # ├── origin          # Original design files
-# │   ├── gcd.sdc     # Timing constraints file
+# │   ├── pre_CTS/
+# │   ├── post_CTS/
 # │   ├── filelist.f  # Verilog filelist (all RTL sources are listed here)
 # │   └── gcd.v       # GCD design source (copied from filelist)
-# ├── placement_dreamplace # Placement step
+# ├── 05_placement_dreamplace # Placement step
 # │   ...
 # │   └── script
-# ├── post_floorplan_ecc # Floorplanning step (post)
+# ├── 04_post_floorplan_ecc # Floorplanning step (post)
 # │   ...
 # │   └── script
-# ├── pre_floorplan_ecc  # Floorplanning step (pre)
+# ├── 02_pre_floorplan_ecc  # Floorplanning step (pre)
 # │   ...
 # │   └── script
-# ├── routing_ecc       # Routing step
+# ├── 08_routing_ecc       # Routing step
 # │   ...
 # │   └── script
-# └── synthesis_yosys # Logic synthesis step
+# └── 01_synthesis_yosys # Logic synthesis step
 #     ...
 #     └── script
 #
@@ -164,16 +165,17 @@ engine_flow.create_step_workspaces()
 # - Runs remaining steps via subprocess for isolation
 # - Updates state and runtime after each step
 # - Stops if any step fails (state = Incomplete)
-engine_flow.run_steps()
+if not engine_flow.run_steps():
+    raise SystemExit(1)
 
 print("\nFlow completed successfully!")
 print(f"Check logs and outputs in: {workspace_dir}")
 print("\nKey files to inspect:")
 print(f"  - Flow state: {workspace_dir}/home/flow.json")
-print(f"  - Synthesis output: {workspace_dir}/synthesis_yosys/output/")
-print(f"  - Final DEF: {workspace_dir}/filler_ecc/output/")
+print(f"  - Synthesis output: {workspace_dir}/01_synthesis_yosys/output/")
+print(f"  - Final DEF: {workspace_dir}/09_filler_ecc/output/")
 print(f"  - Global log: {workspace_dir}/log/")
-print(f"  - Per-step logs: {workspace_dir}/<step_name>/log/")
+print(f"  - Per-step logs: {workspace_dir}/<recorded-step-directory>/log/")
 print("\nTo resume or inspect the workspace:")
 print("  from chipcompiler.data import load_workspace")
 print(f"  workspace = load_workspace('{workspace_dir}')")

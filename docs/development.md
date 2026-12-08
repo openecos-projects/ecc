@@ -1,5 +1,7 @@
 # Development Guide
 
+In workspace paths, `NN` denotes the step index. Read the actual directory name from the matching `steps[].directory` in `home/flow.json`.
+
 Development environment setup and workflows for ECOS Chip Compiler, including
 how to extend the `ecc` CLI. All code paths are relative to the `ecc`
 repository root.
@@ -375,10 +377,12 @@ chipcompiler/cli/inspection/      # read-only probing logic
   ├── step_view.py                # per-step view records for ecc report step
   ├── env_probe.py                # environment probes for doctor/run preflight (the ProbeResult model)
   └── tool_versions.py            # environment tool versions for ecc version (yosys/sizer/klayout)
-chipcompiler/cli/project/         # config.py (ecc.toml parsing and validation) / config_fields.py (project declaration schema for `ecc project`) / params.py (parameter registry) / toml_edit.py (surgical TOML editing) / workspace_params.py (workspace-local override records) / manifest.py (project-state classification) / manifest_write.py (project.json status write-back) / workspace_registration.py (external workspace import) / workspace_location.py (canonical explicit-path validation) / effective_config.py / pdk_root_fallback.py (PDK root env-fallback warning) / spec_drift.py (workspace_spec_drift disclosure) / design_inputs.py (`[design]` input declarations) / config_params/ (direct-config schemas) / run_*.py (workspace target resolution and dispatch)
+chipcompiler/cli/project/         # project and manifest resolution, PDK/timing inputs, workspace selection and run dispatch
+chipcompiler/params/              # parameter catalog interface, targets, journal and evidence
+chipcompiler/data/config_params/  # step and PDK parameter schemas
 chipcompiler/cli/rendering/       # output rendering (render / renderers / pretty / progress)
 chipcompiler/engine/signoff/      # signoff collector + design/checklist reports (package, see below)
-chipcompiler/analysis/qor/ # canonical QoR v3 analysis, scoring, and report contract
+chipcompiler/analysis/qor/ # canonical QoR V4 analysis, scoring, and report contract
 chipcompiler/analysis/qor/report.py # CLI QoR facade delegating to analysis.qor
 ```
 
@@ -513,7 +517,7 @@ are mandatory, the last 2 as needed):
    PLAIN needs no customization at all.
 
 5. **Add tests.** Test placement follows ownership boundaries (see
-   [../CLAUDE.md](../CLAUDE.md) section 5); CLI specifics:
+   [AGENTS.md](../AGENTS.md), “Test Structure and Fixtures”); CLI specifics:
 
    - Command behavior → `test/cli/commands/test_<command>.py`; param →
      `test/cli/params/`; read-only probing → `test/cli/inspect/`; rendering →
@@ -593,7 +597,7 @@ canonical upstream post-floorplan lookup.
 `test/data/test_config_coverage.py` compares each JSON template field with
 exactly one direct schema, legacy mapping, or protected-path entry. Update
 that manifest whenever a template changes.
-Parsing remains in `params.py`; surgical TOML editing lives in
+Parameter parsing lives in `chipcompiler/data/parameter_schema.py`; surgical TOML editing lives in
 `cli/project/toml_edit.py`; command tests remain
 in `test/cli/params/`.
 
@@ -684,7 +688,7 @@ required by doctor.
   / `report_text.py` formatting), all exposed through the package `__init__`.
   Add a report section through an `_extract_<family>(q)` in
   `report_sections.py` (or the timing chain) and register it from `report.py`.
-- `analysis/qor/`: the canonical QoR v3 Engine. It owns metric loading,
+- `analysis/qor/`: the canonical QoR V4 Engine. It owns metric loading,
   feature and dimension evaluation, feasibility gates, evidence, scoring,
   diagnoses, interventions, the bounded report schema, and text rendering.
   New QoR conclusions belong here; do not copy thresholds or formulas into
@@ -819,13 +823,13 @@ netlist) with the filler gate netlist.
 The `antenna_check` step is report-only: it calls iMJ's `init_mj → check_antenna →
 destroy_mj` and does not insert diodes. Antenna repair belongs to the filler
 step, which runs iMJ `repair_antenna` right after filler insertion (sub-flow
-stage `repair antenna`, result in `filler_ecc/data/mj/antenna_repairer/`) so
+stage `repair antenna`, result in `NN_filler_ecc/data/mj/antenna_repairer/`) so
 LVS, DRC and the antenna check all verify the repaired layout. A repair that
 does not complete is a warning checklist item (`quality.antenna.repair`) and
 never stops the flow on its own: the antenna check then reports what remains.
 The antenna check's native report is
-`antenna_check_ecc/data/mj/antenna_checker/antenna_check.rpt`, copied unchanged to
-`antenna_check_ecc/report/antenna_check.rpt`. Violations, native failure and missing reports do not stop the surrounding flow.
+`NN_antenna_check_ecc/data/mj/antenna_checker/antenna_check.rpt`, copied unchanged to
+`NN_antenna_check_ecc/report/antenna_check.rpt`. Violations, native failure and missing reports do not stop the surrounding flow.
 A failed invocation keeps its `Incomplete` execution state. Both antenna_check and
 emir appear as nonblocking attention items in home and step checklists, including
 after successful execution, since their reports and coverage need manual review. Step `Success` means the check
@@ -833,7 +837,7 @@ invocation and report publication completed, not a clean-design verdict: absent
 LEF antenna rules or gate-area annotations can leave the check without coverage.
 Inspect the native log and report together. No separate antenna JSON is needed.
 
-The EMIR stage consumes `power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`
+The EMIR stage consumes `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`
 and the filler physical database. Set `emir.technology_file_path` to the absolute
 path of a real `process.tech`, using `ecc param set` or `[emir]` in `ecc.toml`.
 The value is replayed into `config/emir_ecc.json` when creating or refreshing the
@@ -843,7 +847,7 @@ technology copy for flow testing, not foundry signoff. The emir step checklist
 surfaces both provenance facts: `quality.emir.technology` warns on the
 placeholder copy, and `quality.emir.supply_coverage` warns while
 `emir.allow_unmapped_pg_pins` enables the exploratory mode. Supply sources come from iFP's
-`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
+`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
 without enabling `add_ploc_from_top_def`. These are ideal sources at PDN stripe
 intersections, not a package/pad model. For a continuation workspace that
 imports a floorplanned design without the upstream PDN step, set
@@ -851,9 +855,9 @@ imports a floorplanned design without the upstream PDN step, set
 (`--workspace NAME` for an existing workspace). This optional external-input
 path takes precedence over upstream lookup; empty preserves normal flow
 behavior. It is passed unchanged, not copied, and must be an absolute path
-outside EMIR's output directory. Native outputs go to `emir_ecc/data/emir/`;
+outside EMIR's output directory. Native outputs go to `NN_emir_ecc/data/emir/`;
 after a successful save, every file under `data/emir/emir_reporter/` is published
-to `emir_ecc/report/`, where the GUI discovers step reports. Publication failure
+to `NN_emir_ecc/report/`, where the GUI discovers step reports. Publication failure
 is logged without changing the save result.
 
 For exploratory analysis only, `ecc param set emir.allow_unmapped_pg_pins true
@@ -1006,10 +1010,8 @@ ledger transaction, so the ledger lock is the only lock to order.
 
 ### Reports
 
-`ecc report qor` delegates to the canonical QoR v3 Engine in
-`chipcompiler.analysis.qor`. The production v2 Snapshot `qorAssessment`
-projection remains available for GUI compatibility during the ECC-only
-rollout; it is not a second source for v3 conclusions.
+`ecc report qor` delegates to the canonical QoR V4 Engine in
+`chipcompiler.analysis.qor`. The v7 Engineering Snapshot carries metric evidence in `qorAssessment` and the workspace scoring projection in `qorSnapshotExtension`.
 `ecc report checklist` renders the signoff checklist status, and `ecc report
 summary` writes the GUI-parity text design summary. All three write to
 `<workspace>/signoff/` by default and accept `-o` plus the usual
@@ -1260,7 +1262,7 @@ For Python-level debugging, invoke the same CLI module directly:
 ## Conventions
 
 Contributor conventions are not repeated here; they live in
-[../CLAUDE.md](../CLAUDE.md) (behavioral guidelines, test placement, module
+[AGENTS.md](../AGENTS.md) (behavioral guidelines, test placement, module
 size, gotchas) and [review-guidelines.md](review-guidelines.md) (review
 standards).
 

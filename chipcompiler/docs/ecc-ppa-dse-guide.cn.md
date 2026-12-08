@@ -328,17 +328,17 @@ ECC 的 `sta_setup_wns` / `sta_hold_wns` 在 QoR 指标中携带 signed WS。
 
 ### 5.2 QoR 的三层语义
 
-1. **Feasibility**：现有 DRC/LVS、setup/hold slack、setup/hold NVP、Harden 产物七条门禁。
+1. **Feasibility**：阻断性门禁覆盖 DRC/LVS、已选天线检查、setup/hold slack 和 NVP，以及 Harden 产物。转换时间、电容和扇出门禁为建议项。
 2. **Evidence**：输入分析的完整性、覆盖和一致性；缺失或损坏保留 UNKNOWN/NOT_VERIFIED。
 3. **Quality**：timing/interconnect/area/power/robustness 五维及总体 scalar score。
 
 需要一起检查：`feasibility`、`evidence`、`scalar_summary`、`qor_record`、
 `diagnoses`、`inflation`、`power`、`flow_steps`。不能只读取总体分数。
-七条 QoR 门禁不包括所有 checklist 要求，也不等于 signoff package 的完整交付检查。
+QoR 门禁不包括所有 checklist 要求，也不等于 signoff package 的完整交付检查。
 
 高 QoR 不一定是最小面积或最低功耗。当前面积质量偏好实际 core utilization 的目标区间；
 时序质量在达到 guardband 后可能饱和。把已饱和时序再提高，未必继续增加总分。
-无有效功耗预算时 power 维度为 null 并从总分权重分母中排除，即使实际功耗已经测得。
+缺少有效功耗预算和基线参考时 power 维度为 null 并从总分权重分母中排除，即使实际功耗已经测得。
 
 当前引擎有 balanced/timing_critical/low_power/area_optimized 等 profile 逻辑，
 但当前公开 schema 不包含 `qor_profile` 与 `qor_power_budget_w`；调用前应查询实际版本，
@@ -552,13 +552,12 @@ ecc report project --project "$PPA_PROJECT" --json
 
 ### 10.1 创建与执行
 
-仍以上述已核对基线为例，固定 core_util，仅搜索布局密度：
+仍以上述已核对基线为例，扫描工作区级参数 core_util：
 
 ```bash
 PPA_SWEEP=ppa-density-r1
 ecc sweep create --project "$PPA_PROJECT" --name "$PPA_SWEEP" \
-  --param floorplan.core_util=0.30 \
-  --param placement:place.target_density=0.15,0.20,0.25
+  --param floorplan.core_util=0.25,0.30,0.35
 ecc sweep show --project "$PPA_PROJECT" --name "$PPA_SWEEP" --json
 ecc sweep run --project "$PPA_PROJECT" --name "$PPA_SWEEP" --max-candidates 3
 ecc sweep verify --project "$PPA_PROJECT" --name "$PPA_SWEEP"

@@ -17,11 +17,11 @@ and `chipcompiler/__init__.py` all agree.
 Set the release variables first:
 
 ```bash
-OLD_VERSION=0.1.0-alpha.11
-NEW_VERSION=0.1.0-alpha.12
+# Set NEW_VERSION to the release version and BASE_COMMIT to the reviewed commit.
+: "${NEW_VERSION:?Set the new version without the v prefix}"
+: "${BASE_COMMIT:?Set the commit to release}"
 TAG=v${NEW_VERSION}
 RELEASE_BRANCH=release/${TAG}
-BASE_COMMIT=a6679f6053f54c3a0a5c6fbd6250ac5a137cfa3d
 ```
 
 Create the release branch from the commit you want to release:
@@ -31,28 +31,12 @@ git fetch origin
 git switch -c "${RELEASE_BRANCH}" "${BASE_COMMIT}"
 ```
 
-If the base commit does not already contain the current release CI
-infrastructure, cherry-pick the release infrastructure commits before bumping
-the version. For `v0.1.0-alpha.5`, the current release infrastructure changes
-are:
+Set the top-level package version in `pyproject.toml` and `__version__` in
+`chipcompiler/__init__.py` to the value of `NEW_VERSION`. Check the diff
+before committing:
 
 ```bash
-git cherry-pick \
-  63feefe \
-  68a4b14 \
-  326565e \
-  3e71693 \
-  f13da89 \
-  b86404d \
-  7c651b5
-```
-
-Bump the package version on the release branch:
-
-```bash
-sed -i "s/version = \"${OLD_VERSION}\"/version = \"${NEW_VERSION}\"/" pyproject.toml
-sed -i "s/__version__ = \"${OLD_VERSION}\"/__version__ = \"${NEW_VERSION}\"/" chipcompiler/__init__.py
-
+git diff -- pyproject.toml chipcompiler/__init__.py
 git add pyproject.toml chipcompiler/__init__.py
 git commit -m "chore: bump version to ${TAG}"
 ```

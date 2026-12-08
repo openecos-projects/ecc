@@ -1,5 +1,7 @@
 # ECC QoR Reference (Quality Scoring · Feasibility Gates · Evidence & Diagnosis)
 
+In workspace paths, `NN` denotes the step index. Read the actual directory name from the matching `steps[].directory` in `home/flow.json`.
+
 This manual documents ECC's current QoR scheme (**ECC-QoR V4**, report `schema_version: 3`) for engineers using the ECC CLI and ECOS Studio: how scores are computed, how to read the report, which parameters apply, and how to use the diagnoses. All formulas, thresholds, and defaults match the current implementation.
 
 - Command usage and installation → [ECC CLI User Guide](ecc-user-guide.en.md); first run from zero → [Tutorial](ecc-tutorial.en.md)
@@ -120,7 +122,7 @@ Measure pre-filler standard-cell logic area / (core area − macro area). If lay
 
 ### 3.4 Power quality (Q_P)
 
-Divide total power (dynamic + leakage) by the positive declared budget, using consistent units (`qor_power_budget_w` is in watts). An optional `power_baseline` supplies a reference when the budget is absent. With neither reference or with missing total power, Q_P is null. Score 100 through 70% of the reference, interpolate to 60 at 100%, then to zero at 130%. Above 130% the score stays zero. The report identifies the power measurement source (signoff or synthesis estimate).
+Divide total power (dynamic + leakage) by the positive declared budget, using consistent units (`qor_power_budget_w` is in watts). An optional `qor_power_baseline_w` supplies a reference when the budget is absent. With neither reference or with missing total power, Q_P is null. Score 100 through 70% of the reference, interpolate to 60 at 100%, then to zero at 130%. Above 130% the score stays zero. The report identifies the power measurement source (signoff or synthesis estimate).
 
 ### 3.5 Robustness quality (Q_R)
 
@@ -284,8 +286,8 @@ qor_power_budget_w = 0.5
 | Source | Path | Purpose |
 |---|---|---|
 | Per-step metrics | `<step_dir>/analysis/qor_metrics.json` (schema_version 3, emitted by every step — **unchanged**) | metric values and provenance |
-| Per-corner timing | `sta_ecc/feature/<corner>/Cworst/qor_summary.json` | signed setup/hold WS, TNS, NVP; PVT dispersion |
-| Power | `power_analysis_ecc/feature/power_analysis.step.json` (`power_summary`, with legacy `power_summary.json` fallback; then `synthesis_yosys/feature/post_synthesis/power_summary.json`) | P_total |
+| Per-corner timing | `NN_sta_ecc/feature/<corner>/Cworst/qor_summary.json` | signed setup/hold WS, TNS, NVP; PVT dispersion |
+| Power | `NN_power_analysis_ecc/feature/power_analysis.step.json` (`power_summary`, with legacy `power_summary.json` fallback; then `NN_synthesis_yosys/feature/post_synthesis/power_summary.json`) | P_total |
 | Step states | `home/flow.json` | only steps whose state is `Success` are analyzed (stale artifacts after invalidation never score) |
 | Parameters | `home/params.toml` | profile / budget / frequency |
 
@@ -338,8 +340,8 @@ QoR-related files have separate responsibilities. The GUI consumes conclusions a
 | `<step_dir>/analysis/qor_summary.json` | every step; **schema 4** (current writer) | Step-level QoR verdict: `analysis_revision`, `analysis_status` (`valid` / `incomplete`), `quality_status` (`pass` / `blocked` / `incomplete`), `gates[]`, and `missing_metrics[]`. Required for step analysis. |
 | `<step_dir>/analysis/qor_hotspots.json` | every step; schema 3 | Optional hotspot index; absence is not a step failure. |
 | `<workspace>/home/qor_report.json` | ECC QoR engine; schema 3, `scoring_engine: "qor-v4"` | Sole authority for workspace scoring and feasibility gates. The GUI never rescores. |
-| `sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA timing tool; timing schema-1 shape | Per-corner raw setup/hold summaries reduced into workspace QoR. It shares a filename with the step-level `analysis/qor_summary.json` but has a different contract. |
-| `sta_ecc/analysis/sta_timing_issues.json` | STA; schema 1 | Required STA step evidence for timing-issue details. |
+| `NN_sta_ecc/feature/<corner>/<view>/qor_summary.json` | STA timing tool; timing schema-1 shape | Per-corner raw setup/hold summaries reduced into workspace QoR. It shares a filename with the step-level `analysis/qor_summary.json` but has a different contract. |
+| `NN_sta_ecc/analysis/sta_timing_issues.json` | STA; schema 1 | Required STA step evidence for timing-issue details. |
 | `<workspace>/home/checklist.json` | signoff checklist; schema 3 | Aggregated signoff authority. `requirements_status` distinguishes `none` (no requirements) from `present` (requirements exist); `status` is `ready` / `attention` / `blocked`. |
 | `<step_dir>/checklist.json` | refreshed on step completion; schema 3 | Evidence snapshot for that step. Aggregation prefers it and only backfills QoR gate items from `qor_summary.json` when the snapshot is absent. |
 | `<workspace>/home/flow.json` | flow engine | Stores only the compact `checklist_status`: `status`, `blocked`, `failed_items`, `summary`, `requirements_status`, `revision`, `updated_at`, and `source`. Full checklist items are no longer copied here. `status` is `passed` only for a step that succeeded; the ready checklist of a step that failed or was cancelled is `unknown`, and a blocked item makes it `blocked`. |
@@ -350,7 +352,7 @@ QoR-related files have separate responsibilities. The GUI consumes conclusions a
 - `quality_status: blocked` means a current gate failed; `incomplete` means a gate cannot be decided because evidence is unavailable.
 - `gates[].state` uses only `pass` / `failed` / `unavailable`; legacy schema-3 `status` / `hard_gates` are read for compatibility only.
 
-The Engineering Snapshot v6 artifact index carries a `required` flag for every analysis file, and the GUI uses that flag to decide whether absence makes a step `incomplete`. QoR metrics/summary and STA timing issues are required; the hotspot index is optional. For report-only steps without QoR artifacts, Antenna Check and EMIR are advisory while Post-route LEC is required evidence.
+The Engineering Snapshot v7 artifact index carries a `required` flag for every analysis file, and the GUI uses that flag to decide whether absence makes a step `incomplete`. QoR metrics/summary and STA timing issues are required; the hotspot index is optional. For report-only steps without QoR artifacts, Antenna Check and EMIR are advisory while Post-route LEC is required evidence.
 
 ## 10. JSON Report Contract (home/qor_report.json)
 

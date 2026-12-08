@@ -1,18 +1,18 @@
 # PDK selection and configuration
 
-ECC resolves a PDK from a plain directory tree; there is no descriptor file,
-registry, or import step.
+CLI projects select a PDK by name and root in `ecc.toml`. The Python API also accepts an external JSON description through `get_pdk(..., pdk_config=...)`.
 
 ## Root and release
 
 - `ECC_PDK_ROOT` is the only PDK-root environment variable. A project's
   `[pdk] root` (or `--pdk-root`/`pdk_root` parameter where accepted) takes
-  precedence over it; if neither is set, ECC falls back to the repository's
-  bundled `pdk/icsprout55-pdk` tree.
+  precedence over it; for ICS55 the source-tree fallback is
+  `<ecc checkout>/../pdk/icsprout55-pdk`. Install the extracted Liberty and GDS
+  views in that tree or point `ECC_PDK_ROOT` at a populated installation.
 - ICS55 reads `<root>/VERSION`: a missing file means `v1`; the file must
   otherwise contain exactly `ics55-v1` or `ics55-v2`, and any other value is a
   hard error. `PDK.config_variant` is `f"{name}-{version}"` (e.g. `ics55-v2`).
-- An existing workspace that never persisted a `[pdk] root` hard-errors on
+- An existing built-in PDK workspace without an external PDK config that never persisted a `[pdk] root` hard-errors on
   re-run (`pdk_root_not_persisted`) instead of silently re-resolving against
   whatever `ECC_PDK_ROOT` happens to be set to; rerun with `ecc run
   --overwrite` to pin the resolved root into the workspace.
@@ -137,3 +137,10 @@ Native etch-geometry errors remain errors; switching tables does not bypass them
 `name`, `version`, and `root`. Relative paths resolve against the project
 directory (for paths explicitly configured outside the PDK, like a custom
 `sdc`) or the PDK root (for PDK-content paths like `lefs`/`libs`).
+
+For ICS55, validation normally checks the profile’s GDS libraries as well as
+the technology LEF, cell LEFs and Liberty files. When a project overrides
+all three of `tech`, `lefs` and `libs` and omits `gds`, preflight skips
+the inherited GDS check. Supplying `gds` explicitly enables validation of
+that list. A manual view set that passes preflight still needs the matching
+GDS libraries for a complete stream-out.
