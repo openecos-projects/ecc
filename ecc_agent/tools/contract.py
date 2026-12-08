@@ -45,6 +45,8 @@ class ToolSpec:
     required_policy: PolicyTier = PolicyTier.READ_ONLY
 
     def policy_for(self, args: dict[str, Any]) -> PolicyTier:
+        if self.name == "ecc_project_configure" and args.get("action") == "discover":
+            return PolicyTier.READ_ONLY
         if self.name == "ecc_macro_manage" and args["action"] != "show":
             return PolicyTier.WORKSPACE_WRITE
         if self.name == "ecc_sim_run" and args.get("action") in ("list", "detail"):
@@ -105,4 +107,34 @@ FASTCHECK_INPUTS = {
         },
         "Unsaved file contents for pre-apply checks without writing to the project.",
     ),
+}
+
+
+CONFIGURE_INPUTS = {
+    "action": field({"enum": ["discover", "configure"]}, "Scan RTL or apply project settings."),
+    "rtlFiles": field(
+        {**STRINGS, "maxItems": 64}, "Project-relative RTL files to scan or register."
+    ),
+    "topModule": string("Top module name to configure."),
+    "clockPort": string("Clock port when noClock is false."),
+    "frequencyMhz": field({"type": "number"}, "Clock frequency or delay budget basis in MHz."),
+    "noClock": flag("Enable flow.no_clock for a purely combinational design."),
+    "flowPreset": string("Flow preset, e.g. rtl2gds."),
+    "workspaceId": string("Baseline workspace to ensure (default baseline)."),
+    "runFlow": flag("Launch the initial flow after configuring."),
+    "fromStep": string("Initial flow start step (default synthesis)."),
+    "toStep": string("Initial flow end step (default harden)."),
+    "dryRun": flag("Preview changes without writing or running."),
+}
+
+SETS = field(STRINGS, "Parameter overrides as key=value strings from ecc_param_list.")
+SWEEP_VARIANT = {
+    "type": "object",
+    "properties": {
+        "suffix": field(TEXT, "Unique ID suffix (defaults to v1, v2, etc.)."),
+        "label": field(TEXT, "Display label for this candidate."),
+        "sets": SETS,
+    },
+    "required": ["sets"],
+    "additionalProperties": False,
 }

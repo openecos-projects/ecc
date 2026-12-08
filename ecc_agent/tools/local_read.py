@@ -79,6 +79,7 @@ class LocalRead:
             result["mpc"] = self.mpc_validate(args)
         for key, limit in (
             ("findings", "maxFindings"),
+            ("staAttribution", "maxCriticalPaths"),
             ("criticalPaths", "maxCriticalPaths"),
             ("drcHotspots", "maxDrcHotspots"),
         ):

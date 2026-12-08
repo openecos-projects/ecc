@@ -3,10 +3,13 @@
 from ecc_agent.policy import PolicyTier
 
 from .contract import (
+    CONFIGURE_INPUTS,
     FASTCHECK_INPUTS,
     OFFSET,
+    SETS,
     STRING,
     STRINGS,
+    SWEEP_VARIANT,
     TEXT,
     coordinates,
     count,
@@ -41,7 +44,6 @@ _RUN = {
 _REPORT = {"enum": ["overview", "step", "signoff"]}
 _ACTION = {"enum": ["show", "set", "remove", "import"]}
 _STEP = string("Step ID from ecc_workspace_status.")
-_SETS = field(STRINGS, "Parameter overrides as key=value strings from ecc_param_list.")
 _SKIP_PLOTS = flag("Set true to skip display plots on exploratory candidates (default true).")
 _CANDIDATE = string("Exact candidate ID returned by candidate or sweep creation.")
 _REVISION = count("Require the destination workspace to match this revision.")
@@ -57,16 +59,6 @@ _PARAMS = {
     "all": flag("Include defaults when listing parameters."),
 }
 DEFAULT_SWEEP_OBJECTIVES = ("wns", "tns", "area", "drc")
-_SWEEP_VARIANT = {
-    "type": "object",
-    "properties": {
-        "suffix": field(TEXT, "Unique ID suffix (defaults to v1, v2, etc.)."),
-        "label": field(TEXT, "Display label for this candidate."),
-        "sets": _SETS,
-    },
-    "required": ["sets"],
-    "additionalProperties": False,
-}
 
 
 CANONICAL_TOOLS = (
@@ -150,7 +142,7 @@ CANONICAL_TOOLS = (
             **_WORKSPACE,
             **_RANGE,
             "candidateId": string("Omit to generate an ID, or start with cand_ or ecc_cand_."),
-            "sets": _SETS,
+            "sets": SETS,
             "skipDisplayPlots": _SKIP_PLOTS,
             "label": string("Display label for the new candidate."),
         },
@@ -167,7 +159,7 @@ CANONICAL_TOOLS = (
             "prefix": string("Start with cand_ or ecc_cand_, e.g. cand_setup."),
             "variants": {
                 "type": "array",
-                "items": _SWEEP_VARIANT,
+                "items": SWEEP_VARIANT,
                 "minItems": 2,
                 "maxItems": 6,
                 "description": "2-6 variants with sets, optional unique suffix, and label.",
@@ -209,7 +201,9 @@ CANONICAL_TOOLS = (
         "Poll a cloud run by jobId or inspect a local candidate by workspaceId.",
         {
             **_WORKSPACE,
-            "jobId": string("Cloud job ID returned by ecc_candidate_run."),
+            "jobId": string(
+                "Omit for the latest active or most recently completed cloud job for workspaceId."
+            ),
             "tail": flag("Include a bounded cloud job log tail."),
             "maxBytes": _BYTES,
         },
@@ -239,7 +233,7 @@ CANONICAL_TOOLS = (
         "Set or unset workspace parameter overrides in one batch, optionally guarded by revision.",
         {
             **_WORKSPACE,
-            "sets": _SETS,
+            "sets": SETS,
             "unsets": field(STRINGS, "Parameter keys whose workspace overrides should be removed."),
             "step": string("Scope the parameter changes to this step."),
             "expectedRevision": _REVISION,
@@ -371,6 +365,13 @@ CANONICAL_TOOLS = (
         "Run sub-second slang/verilator syntax and lint checks. Pass candidate RTL as overrides "
         "before applying a diff.",
         {**_PROJECT, **FASTCHECK_INPUTS},
+    ),
+    tool(
+        "project_configure",
+        "Discover RTL tops, clocks, resets and MPC66, or configure and run.",
+        {**_PROJECT, **CONFIGURE_INPUTS},
+        required=("action",),
+        policy=PolicyTier.WORKSPACE_WRITE,
     ),
 )
 

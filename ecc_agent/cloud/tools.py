@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 from ecc_agent.mcp.registry import Arguments, ToolError
 from ecc_agent.policy import PathGuard, PolicyTier, is_candidate_record
-from ecc_agent.tools.diagnostics import log_mode, step_events
+from ecc_agent.tools.diagnostics import attach_sta_attribution, log_mode, step_events
 from ecc_agent.tools.source_text import (
     RTL_SUFFIXES,
     patch_input,
@@ -18,6 +18,7 @@ from ecc_agent.tools.sweep import comparison_ids, sweep_targets
 
 from . import geometry, waveform
 from .client import CloudClient, CloudHTTPError
+from .jobs import latest_job_id
 
 
 def _pick(args: Arguments, *keys: str) -> Arguments:
@@ -93,6 +94,24 @@ class CloudTools:
     def project_info(self, args: Arguments) -> object:
         return self.client.request("GET", _project(args))
 
+    def project_configure(self, args: Arguments) -> object:
+        path = _project(args)
+        if args["action"] == "configure":
+            body = {k: v for k, v in args.items() if k not in {"action", "projectId"}}
+            return self.client.request("POST", path + "/configure", body=body)
+        body = _pick(args, "topModule")
+        if "rtlFiles" in args:
+            body["rtlPaths"] = args["rtlFiles"]
+        discovery = self.client.request("POST", path + "/hdl/discover", body=body)
+        project = self.client.request("GET", path)
+        return {
+            **discovery,
+            "currentConfig": project.get(
+                "currentConfig", project.get("manifest", {}).get("base_design", {})
+            ),
+            "workspaces": [row["workspace_id"] for row in project.get("workspaces", [])],
+        }
+
     def workspace_status(self, args: Arguments) -> object:
         return self.client.request("GET", _workspace(args) + "/overview")
 
@@ -100,7 +119,10 @@ class CloudTools:
         query = _pick(args, "includeMpc", "maxFindings", "maxCriticalPaths", "maxDrcHotspots")
         if "includeMpc" in query:
             query["includeMpc"] = str(query["includeMpc"]).lower()
-        return self.client.request("GET", _workspace(args) + "/diagnostics", query=query)
+        result = self.client.request("GET", _workspace(args) + "/diagnostics", query=query)
+        if isinstance(result, dict):
+            attach_sta_attribution(result, limit=args.get("maxCriticalPaths", 5))
+        return result
 
     def read_report(self, args: Arguments) -> object:
         report = args.get("report", "step" if "stepId" in args else "overview")
@@ -211,9 +233,8 @@ class CloudTools:
         return self.client.request("POST", path + "/runs", body=body)
 
     def job_status(self, args: Arguments) -> object:
-        if "jobId" not in args:
-            raise ToolError("jobId is required in cloud mode")
-        path = "/api/jobs/" + _segment(args["jobId"])
+        job_id = args.get("jobId") or latest_job_id(self.client, args)
+        path = "/api/jobs/" + _segment(job_id)
         job = self.client.request("GET", path)
         if args.get("tail"):
             logs = self.client.request(
