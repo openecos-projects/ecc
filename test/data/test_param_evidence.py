@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import create_workspace, load_workspace, save_parameter
-from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
 from chipcompiler.data.workspace import refresh_workspace_config
 from chipcompiler.params import (
     EVIDENCE_FILE,
@@ -104,13 +104,13 @@ def test_floorplan_evidence_uses_mode_dependent_pdn_defaults(
 
     record = build_step_parameter_record(workspace, "pre_floorplan", "ecc")
 
-    for name, default in pdn_defaults(workspace.pdk, "io_cell").items():
-        key = f"floorplan.pdn_generator.{name}"
+    for key, default in floorplan_mode_defaults(workspace.pdk, "io_cell").items():
+        is_stripe = key == "floorplan.pdn_generator.stripe"
         assert _record(record, key) == {
             "param": key,
-            "value": [] if name == "stripe" else default,
+            "value": [] if is_stripe else default,
             "default": default,
-            "source": "workspace" if name == "stripe" else "default",
+            "source": "workspace" if is_stripe else "default",
         }
 
 

@@ -32,6 +32,11 @@ def stored_value(parameters: Mapping[str, object], maps_to: str | dict[str, str]
 
 def _effective_value(schema: ParamSchema, parameters: Mapping[str, object]) -> object:
     if schema.maps_to is not None:
+        if schema.param == "floorplan.core_margin":
+            from chipcompiler.data.config_params.floorplan import is_explicit_core_margin
+
+            if not is_explicit_core_margin(parameters):
+                return MISSING
         return stored_value(parameters, schema.maps_to)
     if schema.fork:
         configured = parameters.get(schema.name, MISSING)

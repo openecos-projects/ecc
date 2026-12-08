@@ -4,12 +4,15 @@ from copy import deepcopy
 from pathlib import Path
 
 from chipcompiler.data.config_params.common import WORKSPACE_WIDE, ConfigTarget
-from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data.config_params.floorplan import (
+    FLOORPLAN_MODE_PARAMS,
+    floorplan_mode_defaults,
+    is_explicit_core_margin,
+)
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.data.parameter_schema import (
     ResolvedParam,
     build_backend_overrides,
-    build_config_overrides,
     lookup_schema,
 )
 from chipcompiler.data.step_config_reads import step_config_reads
@@ -79,14 +82,27 @@ def _flow_steps(workspace) -> list[tuple[str, str | None]]:
     ]
 
 
+def _active_io_mode(workspace) -> object:
+    override = _nested_value(
+        workspace.parameters.data,
+        (CONFIG_OVERRIDES_KEY, "floorplan", "io_placer", "mode"),
+    )
+    if override is not _MISSING:
+        return override
+    mode_schema = lookup_schema("floorplan.io_placer.mode")
+    assert mode_schema is not None
+    if workspace.config and workspace.config.get("floorplan"):
+        return _config_target_value(workspace, mode_schema, mode_schema.default, strict=False)
+    return mode_schema.default
+
+
 def workspace_param_default(workspace, schema) -> object:
     """The default in this workspace's PDK and IO-placement mode."""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
-    if schema.param in ("floorplan.pdn_generator.stripe", "floorplan.pdn_generator.connect_layers"):
-        mode_schema = lookup_schema("floorplan.io_placer.mode")
-        assert mode_schema is not None
-        mode = workspace_param_value(workspace, mode_schema)
-        return pdn_defaults(workspace.pdk, mode)[schema.name]
+    if schema.param in FLOORPLAN_MODE_PARAMS:
+        return deepcopy(
+            floorplan_mode_defaults(workspace.pdk, _active_io_mode(workspace))[schema.param]
+        )
     return schema.default_for(pdk)
 
 
@@ -109,6 +125,18 @@ def workspace_param_value(
     if schema.step_default:
         return default
     if schema.maps_to is not None:
+        if schema.param == "floorplan.core_margin" and not is_explicit_core_margin(
+            workspace.parameters.data
+        ):
+            if workspace.config and workspace.config.get("floorplan"):
+                value = _config_target_value(workspace, schema, default, strict=strict)
+                if isinstance(value, list):
+                    return [
+                        int(item) if isinstance(item, float) and item.is_integer() else item
+                        for item in value
+                    ]
+                return value
+            return default
         return _parameter_target_value(workspace.parameters.data, schema.maps_to, default)
     if schema.config_target is not None:
         return _config_target_value(workspace, schema, default, strict=strict)
@@ -187,6 +215,32 @@ def update_workspace_param_value(
     return record["baseline"]
 
 
+def _is_mode_default_reset(workspace, schema, baseline: object) -> bool:
+    if schema.param not in FLOORPLAN_MODE_PARAMS:
+        return False
+    recorded = workspace.parameters.data.get(PARAM_SOURCES_KEY)
+    if isinstance(recorded, dict) and schema.param in recorded:
+        return False
+    return baseline in (
+        floorplan_mode_defaults(workspace.pdk, "auto")[schema.param],
+        floorplan_mode_defaults(workspace.pdk, "io_cell")[schema.param],
+    )
+
+
+def _delete_nested_key(mapping: dict, path: tuple[str, ...]) -> None:
+    if not path:
+        return
+    key = path[0]
+    if len(path) == 1:
+        mapping.pop(key, None)
+        return
+    child = mapping.get(key)
+    if isinstance(child, dict):
+        _delete_nested_key(child, path[1:])
+        if not child:
+            mapping.pop(key, None)
+
+
 def unset_workspace_param(
     workspace, schema, step: str | None = None
 ) -> tuple[object, str | None] | None:
@@ -200,9 +254,24 @@ def unset_workspace_param(
     _set_override_records(workspace.parameters.data, records)
     if scope is not None and not record.get("stored", True):
         unset_step_value(workspace.parameters.data, scope, schema.param)
+        restored = record["baseline"]
+    elif scope is None and _is_mode_default_reset(workspace, schema, record["baseline"]):
+        if schema.param == "floorplan.core_margin":
+            pdk = str(workspace.parameters.data.get("pdk") or "").lower() or None
+            core = workspace.parameters.data.setdefault("core", {})
+            if isinstance(core, dict):
+                core["margin"] = deepcopy(schema.default_for(pdk))
+        else:
+            for target in schema.config_targets:
+                _delete_nested_key(
+                    workspace.parameters.data,
+                    (CONFIG_OVERRIDES_KEY, target.config_key, *target.json_path),
+                )
+        restored = workspace_param_default(workspace, schema)
     else:
         _apply_workspace_value(workspace, schema, record["baseline"], scope)
-    return record["baseline"], workspace_param_step(schema, workspace, scope)
+        restored = record["baseline"]
+    return restored, workspace_param_step(schema, workspace, scope)
 
 
 def _checked_scope(workspace, schema, step: str | None) -> str | None:
@@ -239,9 +308,17 @@ def _apply_workspace_value(workspace, schema, value: object, step: str | None = 
         return
     resolved = ResolvedParam(schema.param, value, schema.default, "workspace", schema)
     update_parameters(build_backend_overrides([resolved]), workspace.parameters.data)
-    config_overrides = build_config_overrides([resolved])
-    if config_overrides:
-        update_parameters({CONFIG_OVERRIDES_KEY: config_overrides}, workspace.parameters.data)
+    if schema.maps_to is None:
+        for target in schema.config_targets:
+            overrides = workspace.parameters.data.setdefault(CONFIG_OVERRIDES_KEY, {})
+            current = overrides.setdefault(target.config_key, {})
+            for key in target.json_path[:-1]:
+                child = current.get(key)
+                if not isinstance(child, dict):
+                    child = {}
+                    current[key] = child
+                current = child
+            current[target.json_path[-1]] = deepcopy(target.render(value))
 
 
 def _override_records(parameters: dict) -> list[dict]:

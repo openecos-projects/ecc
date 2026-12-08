@@ -773,6 +773,7 @@ def _workspace_file_paths(target: Path) -> list[Path]:
         target / "home" / SNAPSHOT_FILENAME,
         target / "home" / STALE_SNAPSHOT_FILENAME,
         target / "home" / "workspace-commands.json",
+        target / "config" / "io_cell_definition.json",
     ]
     paths.extend(path for key, path in workspace_config_paths(target).items() if key != "dir")
     return paths

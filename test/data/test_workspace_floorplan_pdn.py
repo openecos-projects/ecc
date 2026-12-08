@@ -1,15 +1,56 @@
-"""Chip PDN defaults follow IO mode without changing user-owned power meshes."""
+"""Chip floorplan defaults follow IO mode without changing user-owned settings."""
 
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
-from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.data import StepEnum, create_workspace, save_parameter
+from chipcompiler.data.config_params.floorplan import (
+    FLOORPLAN_MODE_PARAMS,
+    floorplan_mode_defaults,
+    pdn_defaults,
+)
+from chipcompiler.data.parameter import get_design_parameters
 from chipcompiler.data.parameter_schema import build_config_overrides, resolve_parameters
 from chipcompiler.data.pdk import PDK, get_pdk
-from chipcompiler.data.workspace import _load_default_floorplan_config
+from chipcompiler.data.workspace import _load_default_floorplan_config, refresh_workspace_config
 from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
+from chipcompiler.data.workspace.tool_configs import tool_config
+from chipcompiler.params import (
+    lookup_schema,
+    unset_workspace_param,
+    update_workspace_param_value,
+    workspace_param_value,
+)
+from chipcompiler.utility import json_read
+
+_CONFIGS_DIR = Path(__file__).resolve().parents[2] / "chipcompiler" / "tools" / "ecc" / "configs"
+
+
+def _margin_dict(pair: object) -> dict[str, float]:
+    assert isinstance(pair, list) and len(pair) >= 2
+    horizontal, vertical = float(pair[0]), float(pair[1])
+    return {
+        "left_micron": horizontal,
+        "right_micron": horizontal,
+        "top_micron": vertical,
+        "bottom_micron": vertical,
+    }
+
+
+def _expected_floorplan(pdk: PDK, mode: str) -> dict:
+    expected = tool_config(
+        _CONFIGS_DIR,
+        "floorplan_ecc.json",
+        pdk,
+        mode="io_cell" if mode == "io_cell" else "",
+    )
+    expected["die_builder"]["margin"] = _margin_dict(
+        floorplan_mode_defaults(pdk, mode)["floorplan.core_margin"]
+    )
+    return expected
 
 
 @pytest.fixture
@@ -22,61 +63,72 @@ def floorplan(pdk):
     return _load_default_floorplan_config(pdk)
 
 
-@pytest.mark.parametrize("pdk_name", ["ics55", "sg13g2", "custom", None])
+@pytest.mark.parametrize("pdk_name", ["ics55", "ics55-v1", "sg13g2", "custom", None])
 @pytest.mark.parametrize("mode", ["auto", "file", "io_cell"])
-def test_resolved_defaults_match_workspace_mesh(pdk_name, mode):
-    pdk = (
-        PDK(name="ics55", version="v2")
-        if pdk_name == "ics55"
-        else get_pdk(pdk_name or "", validate=False)
-    )
+def test_resolved_defaults_match_workspace_floorplan(pdk_name, mode):
+    if pdk_name == "ics55":
+        pdk = PDK(name="ics55", version="v2")
+    elif pdk_name == "ics55-v1":
+        pdk = PDK(name="ics55", version="v1")
+    else:
+        pdk = get_pdk(pdk_name or "", validate=False)
     floorplan = _load_default_floorplan_config(pdk)
     resolved, errors = resolve_parameters(
         toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk
     )
     assert not errors
     patch = build_config_overrides(resolved)
-    expected = deepcopy(floorplan)
-    expected["pdn_generator"].update(pdn_defaults(pdk, mode))
+    expected = _expected_floorplan(pdk, mode)
 
-    refresh_pdn_defaults(floorplan, {"config_overrides": patch}, pdk)
+    refresh_pdn_defaults(
+        floorplan,
+        {"pdk": pdk.name, "config_overrides": patch},
+        pdk,
+    )
 
     assert floorplan == expected
+    mode_defaults = floorplan_mode_defaults(pdk, mode)
     assert {
-        item.schema.name: {"value": item.value, "default": item.default, "source": item.source}
+        item.param: {"value": item.value, "default": item.default, "source": item.source}
         for item in resolved
-        if item.param
-        in ("floorplan.pdn_generator.stripe", "floorplan.pdn_generator.connect_layers")
+        if item.param in FLOORPLAN_MODE_PARAMS
     } == {
-        name: {"value": value, "default": value, "source": "default"}
-        for name, value in expected["pdn_generator"].items()
-        if name in ("stripe", "connect_layers")
+        param: {"value": value, "default": value, "source": "default"}
+        for param, value in mode_defaults.items()
     }
 
 
 @pytest.mark.parametrize("mode", ["auto", "file"])
-def test_mode_switch_restores_core_defaults_and_refresh_is_idempotent(floorplan, pdk, mode):
+def test_mode_switch_restores_core_defaults_and_stages_definition(tmp_path, floorplan, pdk, mode):
     baseline = deepcopy(floorplan)
+    core_section = {"margin": [2, 2], "utilitization": 0.4, "aspect_ratio": 1}
     parameters = {
         "pdk": "ics55",
+        "core": core_section,
         "config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}},
     }
-    refresh_pdn_defaults(floorplan, parameters, pdk)
-    chip = deepcopy(floorplan)
-    assert chip != baseline
-    assert [stripe["routing_layer_name"] for stripe in chip["pdn_generator"]["stripe"]] == [
+    refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
+    chip = _expected_floorplan(pdk, "io_cell")
+    assert floorplan == chip
+    assert core_section["margin"] == [2, 2]
+    assert [stripe["routing_layer_name"] for stripe in floorplan["pdn_generator"]["stripe"]] == [
         "MET4",
         "MET5",
         "T4M2",
         "RDL",
     ]
-    refresh_pdn_defaults(floorplan, parameters, pdk)
+    staged_def = tmp_path / "io_cell_definition.json"
+    shipped_def = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
+    assert staged_def.read_bytes() == shipped_def.read_bytes()
+
+    refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == chip
 
     parameters["config_overrides"]["floorplan"]["io_placer"]["mode"] = mode
-    refresh_pdn_defaults(floorplan, parameters, pdk)
+    refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == baseline
-    refresh_pdn_defaults(floorplan, parameters, pdk)
+    assert not staged_def.exists()
+    refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == baseline
 
 
@@ -93,19 +145,100 @@ def test_explicit_lists_replace_defaults_independently(floorplan, pdk, name, cus
     )
     assert not errors
     patch = build_config_overrides(resolved)
-    expected = deepcopy(floorplan)
-    expected["pdn_generator"].update(pdn_defaults(pdk, "io_cell"))
+    expected = _expected_floorplan(pdk, "io_cell")
     expected["pdn_generator"][name] = value
 
-    refresh_pdn_defaults(floorplan, {"config_overrides": patch}, pdk)
+    refresh_pdn_defaults(floorplan, {"pdk": "ics55", "config_overrides": patch}, pdk)
     floorplan["pdn_generator"].update(patch["floorplan"]["pdn_generator"])
     assert floorplan == expected
 
 
-def test_imported_custom_mesh_is_not_overwritten(floorplan, pdk):
+def test_explicit_core_margin_is_preserved_in_io_cell_mode(floorplan, pdk):
+    core_section = {"margin": [2, 2], "utilitization": 0.4, "aspect_ratio": 1}
+    parameters = {
+        "pdk": "ics55",
+        "core": core_section,
+        "_param_sources": {"floorplan.core_margin": "ecc.toml"},
+        "config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}},
+    }
+    expected = _expected_floorplan(pdk, "io_cell")
+    expected["die_builder"]["margin"] = _margin_dict([2, 2])
+
+    refresh_pdn_defaults(floorplan, parameters, pdk)
+
+    assert core_section["margin"] == [2, 2]
+    assert floorplan == expected
+
+
+def test_workspace_unset_mode_params_restores_active_mode_defaults(
+    tmp_path, minimal_ics55_pdk_factory
+):
+    rtl = tmp_path / "gcd.v"
+    rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
+    workspace = create_workspace(
+        directory=str(tmp_path / "workspace"),
+        origin_def="",
+        origin_verilog=str(rtl),
+        pdk="ics55",
+        parameters=get_design_parameters("ics55", "gcd").data,
+        pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
+    )
+    assert workspace is not None
+
+    mode_schema = lookup_schema("floorplan.io_placer.mode")
+    connect_schema = lookup_schema("floorplan.pdn_generator.io_core_connect")
+    margin_schema = lookup_schema("floorplan.core_margin")
+    assert mode_schema is not None and connect_schema is not None and margin_schema is not None
+
+    update_workspace_param_value(workspace, mode_schema, "io_cell")
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+    assert workspace_param_value(workspace, margin_schema) == [140, 140]
+    assert workspace.parameters.data["core"]["margin"] == [2, 2]
+    assert (workspace.config["dir"] / "io_cell_definition.json").is_file()
+
+    custom_connect = {"enable": True, "min_contacts_per_port": 3}
+    update_workspace_param_value(workspace, connect_schema, custom_connect)
+    update_workspace_param_value(workspace, margin_schema, [30, 30])
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+    assert (
+        json_read(workspace.config[StepEnum.FLOORPLAN.value])["pdn_generator"]["io_core_connect"]
+        == custom_connect
+    )
+
+    update_workspace_param_value(workspace, mode_schema, "auto")
+    assert unset_workspace_param(workspace, connect_schema) == ({"enable": False}, "pre_floorplan")
+    assert unset_workspace_param(workspace, margin_schema) == ([2, 2], "pre_floorplan")
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+
+    refreshed = json_read(workspace.config[StepEnum.FLOORPLAN.value])
+    assert refreshed["pdn_generator"]["io_core_connect"] == {"enable": False}
+    assert refreshed["die_builder"]["margin"] == _margin_dict([2, 2])
+    assert workspace_param_value(workspace, margin_schema) == [2, 2]
+    assert not (workspace.config["dir"] / "io_cell_definition.json").exists()
+
+
+def test_pdk_carried_margin_override_wins_for_sg13g2(tmp_path):
+    sg13g2 = get_pdk("sg13g2", validate=False)
+    sg13g2.root = tmp_path
+    override = tmp_path / "ecc-configs" / "ecc" / "floorplan_ecc.json"
+    override.parent.mkdir(parents=True)
+    override.write_text(json.dumps({"die_builder": {"margin": _margin_dict([2, 2])}}))
+
+    assert floorplan_mode_defaults(sg13g2, "auto")["floorplan.core_margin"] == [2, 2]
+
+
+def test_imported_custom_mesh_and_margin_are_not_overwritten(floorplan, pdk):
     floorplan["io_placer"]["mode"] = "io_cell"
     floorplan["pdn_generator"].update({"stripe": [], "connect_layers": []})
-    expected = deepcopy(floorplan)
+    custom_margin = _margin_dict([25, 25])
+    floorplan["die_builder"]["margin"] = deepcopy(custom_margin)
+    expected = _expected_floorplan(pdk, "io_cell")
+    expected["io_placer"]["mode"] = "io_cell"
+    expected["pdn_generator"].update({"stripe": [], "connect_layers": []})
+    expected["die_builder"]["margin"] = custom_margin
 
     refresh_pdn_defaults(floorplan, {}, pdk)
 
@@ -136,9 +269,7 @@ def test_pdk_carried_mesh_wins_over_shipped_chip_defaults(tmp_path, pdk, name):
     custom = pdn_defaults(pdk, "auto")[name]
     override.write_text(json.dumps({"pdn_generator": {name: custom}}))
     floorplan = _load_default_floorplan_config(pdk)
-    expected = deepcopy(floorplan)
-    expected["pdn_generator"].update(pdn_defaults(pdk, "io_cell"))
-    expected["pdn_generator"][name] = custom
+    expected = _expected_floorplan(pdk, "io_cell")
 
     refresh_pdn_defaults(
         floorplan, {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}}, pdk
@@ -158,3 +289,21 @@ def test_pdk_carried_io_cell_mesh_overrides_both_common_and_shipped_defaults(tmp
 
     assert pdn_defaults(pdk, "io_cell") == custom
     assert pdn_defaults(pdk, "auto") == {"stripe": [], "connect_layers": []}
+
+
+def test_pdk_carried_io_cell_definition_wins_over_shipped_file(tmp_path, floorplan, pdk):
+    pdk.root = tmp_path / "pdk"
+    custom_def = pdk.root / "ecc-configs" / "ecc" / "io_cell" / "io_cell_definition.json"
+    custom_def.parent.mkdir(parents=True)
+    custom_def.write_text('{"corner": {"master": "CUSTOM_CORNER"}}\n')
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+
+    refresh_pdn_defaults(
+        floorplan,
+        {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
+        pdk,
+        config_dir=config_dir,
+    )
+
+    assert (config_dir / "io_cell_definition.json").read_bytes() == custom_def.read_bytes()
