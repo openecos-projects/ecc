@@ -118,3 +118,20 @@ class TestPerCornerConsistency:
     def test_missing_corner_is_left_to_coverage(self):
         evidence = _evidence(make_inputs(gcd_metrics(), corners=self._corners()[:1]))
         assert evidence.consistency == pytest.approx(1.0)
+
+    def test_dropped_out_of_range_or_conflicting_metrics_lower_integrity(self):
+        steps = ["synthesis", "post_floorplan", "sta"]
+        base = make_inputs(gcd_metrics(), analyzed_steps=steps)
+        dropped = make_inputs(
+            gcd_metrics(),
+            analyzed_steps=steps,
+            config_warnings=[
+                "core_utilization=-0.3 is out of range (must be > 0); metric treated as UNKNOWN"
+            ],
+        )
+        base_ev = _evidence(base)
+        dropped_ev = _evidence(dropped)
+        assert base_ev.integrity is not None and dropped_ev.integrity is not None
+        assert base_ev.index is not None and dropped_ev.index is not None
+        assert dropped_ev.integrity < base_ev.integrity
+        assert dropped_ev.index < base_ev.index
