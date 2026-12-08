@@ -5,6 +5,8 @@
 2. With workspace-write policy, use `ecc_file_patch` for a targeted edit.
    Pass the exact source as `oldText` with its replacement as `newText`.
    For a full-file rewrite, supply `content` alone. Check the changed lines before simulation.
+   Run `ecc_fastcheck` on candidate `overrides` for sub-second slang/verilator syntax and lint feedback.
+   Preview with `ecc_file_patch(dryRun=true)`, then apply the reviewed diff with its `baseSha256`.
 3. Call `ecc_sim_run` with candidate policy, a testbench path, and the optional
    testbench module name as `topModule`. Omit `projectId` locally. Omit
    `rtlFiles` to discover sources under `rtl/`. If supplying paths explicitly,

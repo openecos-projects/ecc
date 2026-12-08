@@ -10,8 +10,7 @@ from ecc_agent.tools.diagnostics import log_mode, step_events
 from ecc_agent.tools.source_text import (
     RTL_SUFFIXES,
     patch_input,
-    patch_result,
-    patched_text,
+    prepare_patch,
     source_path,
     text_slice,
 )
@@ -299,15 +298,23 @@ class CloudTools:
         endpoint = _project(args) + "/files/content"
         try:
             current = self.client.request(
-                "GET", endpoint, query={"path": path}, require_unredacted=not full
+                "GET", endpoint, query={"path": path}, require_unredacted=True
             )["content"]
         except CloudHTTPError as exc:
             if not full or exc.status != 404:
                 raise
             current = ""
-        content, count = patched_text(args, current)
-        self.client.request("PUT", endpoint, body={"path": path, "content": content})
-        return patch_result(path, content, count)
+        content, result = prepare_patch(path, args, current)
+        body = {"path": path, "content": content, **_pick(args, "baseSha256", "dryRun")}
+        self.client.request("PUT", endpoint, body=body)
+        return result
+
+    def fastcheck(self, args: Arguments) -> object:
+        return self.client.request(
+            "POST",
+            _project(args) + "/fastcheck",
+            body=_pick(args, "rtlFiles", "topModule", "engines", "overrides"),
+        )
 
     def sim_run(self, args: Arguments) -> object:
         base = _project(args) + "/simulations"

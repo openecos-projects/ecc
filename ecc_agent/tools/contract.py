@@ -80,3 +80,29 @@ def tool(
         },
         policy,
     )
+
+
+FASTCHECK_INPUTS = {
+    "rtlFiles": field(
+        {**STRINGS, "maxItems": 64},
+        "Project-relative RTL sources. Omit to check all configured project RTL files.",
+    ),
+    "topModule": string("Optional top module name override."),
+    "engines": field(
+        {"type": "array", "items": {"enum": ["slang", "verilator"]}, "minItems": 1, "maxItems": 2},
+        "Defaults to available engines among slang and verilator.",
+    ),
+    "overrides": field(
+        {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "properties": {"path": STRING, "content": TEXT},
+                "required": ["path", "content"],
+                "additionalProperties": False,
+            },
+        },
+        "Unsaved file contents for pre-apply checks without writing to the project.",
+    ),
+}

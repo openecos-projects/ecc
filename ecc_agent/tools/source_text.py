@@ -1,5 +1,7 @@
 """Shared validation and response shaping for project source text."""
 
+import difflib
+import hashlib
 from pathlib import PurePosixPath
 
 from ecc_agent.mcp.registry import Arguments, ToolError
@@ -45,6 +47,7 @@ def text_slice(path: str, content: str, args: Arguments) -> Arguments:
         "totalLines": len(lines),
         "truncated": len(raw) > limit or start + len(window) - 1 < len(lines),
         "content": excerpt,
+        "contentSha256": digest(content),
     }
 
 
@@ -70,10 +73,44 @@ def patched_text(args: Arguments, current: str = "") -> tuple[str, int]:
     return validate_text(current.replace(old, new)), count
 
 
-def patch_result(path: str, content: str, replacements: int) -> Arguments:
-    return {
+def digest(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def checked_digest(current: str, expected: str | None) -> str:
+    base = digest(current)
+    if expected is not None and base != expected.lower():
+        raise ToolError(f"FILE_CONTENT_CHANGED currentSha256={base}")
+    return base
+
+
+def prepare_patch(path: str, args: Arguments, current: str) -> tuple[str, Arguments]:
+    base = checked_digest(current, args.get("baseSha256"))
+    content, replacements = patched_text(args, current)
+    lines = difflib.unified_diff(
+        current.splitlines(keepends=True),
+        content.splitlines(keepends=True),
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+    )
+    preview = args.get("dryRun", False)
+    diff = []
+    added = removed = 0
+    for index, line in enumerate(lines):
+        if index >= 2:
+            added += line.startswith("+")
+            removed += line.startswith("-")
+        if preview:
+            diff.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    result = {
         "path": path,
-        "ok": True,
-        "replacements": replacements,
-        "totalLines": len(content.splitlines()),
+        "baseSha256": base,
+        "nextSha256": digest(content),
+        "addedLines": added,
+        "removedLines": removed,
     }
+    if preview:
+        result.update(dryRun=True, changed=current != content, unifiedDiff="".join(diff))
+    else:
+        result.update(ok=True, replacements=replacements, totalLines=len(content.splitlines()))
+    return content, result
