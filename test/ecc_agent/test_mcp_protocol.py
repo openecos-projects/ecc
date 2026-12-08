@@ -126,6 +126,31 @@ def test_errors_notifications_and_policy(server):
     assert json.loads(large["content"][0]["text"])["truncated"]
 
 
+@pytest.mark.parametrize("count", [500, 1000], ids=["fits-before-escaping", "oversized"])
+def test_quote_heavy_tool_result_fits_wire_budget(count):
+    max_bytes = 16384
+    rows = [{"key": "a", "value": '"a"'}] * count
+    spec = next(spec for spec in CANONICAL_TOOLS if spec.name == "ecc_param_list")
+    registry = Registry(
+        [(spec, lambda args: rows)], [], [], PolicyTier.READ_ONLY, OutputBudgeter(max_bytes)
+    )
+    server = Server(registry)
+    _exchange(server, _request("initialize", {"protocolVersion": "2024-11-05"}))
+    request = _request(
+        "tools/call",
+        {"name": spec.name, "arguments": {"all": True}},
+        request_id="d1735070-b64a-488e-b37f-62b535de1139",
+    )
+    output = io.BytesIO()
+    serve(io.BytesIO(json.dumps(request).encode() + b"\n"), output, server.dispatch)
+
+    wire = output.getvalue()
+    assert len(wire) <= max_bytes
+    preview = json.loads(json.loads(wire)["result"]["content"][0]["text"])
+    assert preview["truncated"] is True
+    assert preview["data"].startswith('[{"key":"a"')
+
+
 def test_batch_omits_notifications(server):
     (response,) = _exchange(
         server, [_request("ping", request_id=None), _request("ping", request_id="ping")]
