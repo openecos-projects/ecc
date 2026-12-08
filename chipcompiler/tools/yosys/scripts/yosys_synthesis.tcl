@@ -435,7 +435,8 @@ chformal -remove
 
 share
 # Skip the optional `onehot` pass: upstream Yosys OnehotPass miscompiles
-# multi-hot constant comparisons to constant 1 instead of 0 (issue #349).
+# multi-hot constant comparisons to constant 1 instead of 0.
+# https://github.com/openecos-projects/ecc/issues/349
 muxpack
 opt_demorgan
 
