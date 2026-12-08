@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 #: Default ABC output load (fF) when the PDK does not declare one.
 DEFAULT_ABC_LOAD = 0.015
 
+_VIEW_FIELDS = {"tech", "lefs", "libs", "gds"}
+
 # ICS55 IO Liberty views whose rise delay/transition tables still carry
 # ~200 ns values; the PDK corrected only the SS/125 C, TT/25 C and FF/0 C
 # views. Each maps to the corrected view of the same process corner.
@@ -81,6 +83,8 @@ class PDK:
     tbuf_pins: dict[str, str] = field(default_factory=dict)  # role: "data"
 
     def __post_init__(self) -> None:
+        # Readiness checks revalidate the resolved PDK without the original overrides.
+        self._configured_views: set[str] = set()
         self.root = optional_path(self.root)
         self.tech = optional_path(self.tech)
         self.lefs = path_list(self.lefs)
@@ -95,13 +99,26 @@ class PDK:
         """Key for `configs/pdk/<config_variant>/` overrides; empty when unversioned."""
         return f"{self.name}-{self.version}" if self.name and self.version else ""
 
+    def _requires_gds(self, configured: set[str]) -> bool:
+        configured = self._configured_views | configured
+        if (
+            self.name == "ics55"
+            and {"tech", "lefs", "libs"} <= configured
+            and "gds" not in configured
+        ):
+            return False
+        return bool(self.gds) or (self.name == "ics55" and self.version in {"v1", "v2"})
+
     def missing_files(self, configured_fields: Iterable[str] = ()) -> list[Path]:
         """Declared technology and cell views missing from this installation."""
-        paths = ([self.tech] if self.tech else []) + self.lefs + self.libs + self.gds
+        configured = set(configured_fields)
+        paths = ([self.tech] if self.tech else []) + self.lefs + self.libs
+        if self._requires_gds(configured):
+            paths.extend(self.gds)
         paths.extend(
             path
-            for key in configured_fields
-            if key in _OPTIONAL_PATH_LABELS and (path := getattr(self, key)) is not None
+            for key in _OPTIONAL_PATH_LABELS
+            if key in configured and (path := getattr(self, key)) is not None
         )
         return [path for path in paths if not path.is_file()]
 
@@ -122,7 +139,7 @@ class PDK:
             errors.append("PDK tech LEF is missing")
         elif self.tech in missing:
             errors.append(f"PDK tech LEF not found: {display(self.tech, 'tech')}")
-        if self.name == "ics55" and self.version in {"v1", "v2"} and not self.gds:
+        if not self.gds and self._requires_gds(configured):
             errors.append("PDK has no GDS files")
         if all(path in missing for path in self.lefs):
             errors.append("PDK has no LEF files")
@@ -240,7 +257,9 @@ def apply_pdk_overrides(pdk: PDK, overrides: dict) -> PDK:
                         f"got {type(element).__name__} at index {index}"
                     )
 
-    return replace(pdk, **overrides)
+    result = replace(pdk, **overrides)
+    result._configured_views = pdk._configured_views | (_VIEW_FIELDS & overrides.keys())
+    return result
 
 
 def PDK_EXTERNAL(pdk_config: str | Path, pdk_name: str = "") -> PDK:
@@ -322,7 +341,9 @@ def _merge_builtin_pdk_with_external_config(
     """Overlay only explicitly configured external fields on a built-in PDK."""
     configured = {field.name for field in fields(PDK)} & set(data)
     configured -= {"name", "root"}
-    return replace(builtin, **{field: getattr(external, field) for field in configured})
+    result = replace(builtin, **{field: getattr(external, field) for field in configured})
+    result._configured_views = _VIEW_FIELDS & configured
+    return result
 
 
 def get_pdk(
