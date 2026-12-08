@@ -19,6 +19,7 @@ SIZER_SETUP_STAGING_VERILOG_NAME = "sizer_setup.v.gz"
 SIZER_HOLD_ENV_NAME = "hold.env_file"
 SIZER_HOLD_CMD_NAME = "hold.cmd_file"
 SIZER_HOLD_RC_NAME = "hold.rc_file"
+SIZER_SETUP_RC_NAME = "setup.rc_file"
 
 
 def step_shape(
@@ -269,11 +270,40 @@ def _hold_rc_mode(workspace: Workspace) -> str:
     return mode
 
 
-def _global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict]:
-    config = _hold_stage_config(workspace)
-    raw = config.get("global_routing_rc", {})
+def _setup_stage_config(workspace: Workspace) -> dict:
+    config_path = workspace.config.get("sizer")
+    if not config_path:
+        return {}
+    config = json_read_strict(config_path)
+    if not isinstance(config, dict):
+        raise JsonReadError(f"Sizer config must be an object: {config_path}")
+    setup_stage = config.get("setup_stage", {})
+    if not isinstance(setup_stage, dict):
+        raise ValueError("sizer setup_stage must be an object")
+    return setup_stage
+
+
+def _setup_polish_enabled(workspace: Workspace) -> bool:
+    setup_stage = _setup_stage_config(workspace)
+    return bool(setup_stage.get("post_gr_polish", False))
+
+
+def _gr_engine(workspace: Workspace) -> str:
+    config_path = workspace.config.get("sizer")
+    if not config_path:
+        return "ecc"
+    config = json_read_strict(config_path)
+    if not isinstance(config, dict):
+        raise JsonReadError(f"Sizer config must be an object: {config_path}")
+    engine = str(config.get("gr_engine", "ecc") or "ecc").strip().lower()
+    if engine not in ("ecc", "openroad"):
+        raise ValueError(f"Unsupported sizer gr_engine: {engine!r}")
+    return engine
+
+
+def _validate_global_routing_rc(raw: object, *, label: str) -> tuple[str, dict, dict]:
     if not isinstance(raw, dict):
-        raise ValueError("sizer hold_stage global_routing_rc must be an object")
+        raise ValueError(f"sizer {label} global_routing_rc must be an object")
     corner = str(raw.get("corner", "")).strip()
     layers = raw.get("layers", {})
     vias = raw.get("vias", {})
@@ -305,15 +335,29 @@ def _global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict]:
     return corner, layers, vias
 
 
-def sizer_hold_rc(step: EccStep) -> Path:
+def _global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict]:
+    config = _hold_stage_config(workspace)
+    return _validate_global_routing_rc(config.get("global_routing_rc", {}), label="hold_stage")
+
+
+def _setup_global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict] | None:
+    config = _setup_stage_config(workspace)
+    raw = config.get("global_routing_rc")
+    if not raw:
+        return None
+    return _validate_global_routing_rc(raw, label="setup_stage")
+
+
+def sizer_setup_rc(step: EccStep) -> Path:
     script_dir = step.script.dir
     if script_dir is None:
         raise ValueError("sizer step is missing script directory")
-    return Path(script_dir) / SIZER_HOLD_RC_NAME
+    return Path(script_dir) / SIZER_SETUP_RC_NAME
 
 
-def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
-    corner, layers, vias = _global_routing_rc(workspace)
+def _format_layer_rc_lines(
+    corner: str, layers: dict, vias: dict, *, corner_name: str = ""
+) -> list[str]:
     corner_arg = f"-corner {corner_name} " if corner_name else ""
     lines = [f"# source corner: {corner}"]
     for name, value in layers.items():
@@ -330,6 +374,32 @@ def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
     for name, value in vias.items():
         resistance_command = float(value["resistance_ohm"]) / 1000.0
         lines.append(f"set_layer_rc {corner_arg}-via {name} -resistance {resistance_command:.12g}")
+    return lines
+
+
+def _setup_rc_text(workspace: Workspace) -> str | None:
+    rc = _setup_global_routing_rc(workspace)
+    if rc is None:
+        return None
+    corner, layers, vias = rc
+    return "\n".join(_format_layer_rc_lines(corner, layers, vias, corner_name="")) + "\n"
+
+
+def sizer_hold_rc(step: EccStep) -> Path:
+    script_dir = step.script.dir
+    if script_dir is None:
+        raise ValueError("sizer step is missing script directory")
+    return Path(script_dir) / SIZER_HOLD_RC_NAME
+
+
+def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
+    lines: list[str] = []
+    setup_rc = _setup_global_routing_rc(workspace)
+    if setup_rc is not None and corner_name == "min":
+        s_corner, s_layers, s_vias = setup_rc
+        lines.extend(_format_layer_rc_lines(s_corner, s_layers, s_vias, corner_name="typ"))
+    corner, layers, vias = _global_routing_rc(workspace)
+    lines.extend(_format_layer_rc_lines(corner, layers, vias, corner_name=corner_name))
     return "\n".join(lines) + "\n"
 
 
@@ -389,6 +459,19 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
 
 
+def _preplace_mode(workspace: Workspace) -> str:
+    config_path = workspace.config.get("sizer")
+    if not config_path:
+        return "preplace"
+    config = json_read_strict(config_path)
+    if not isinstance(config, dict):
+        raise JsonReadError(f"Sizer config must be an object: {config_path}")
+    mode = str(config.get("preplace_mode", "preplace") or "preplace").strip().lower()
+    if mode not in {"preplace", "remove_buffers"}:
+        raise ValueError(f"Unsupported preplace_mode: {mode!r}")
+    return mode
+
+
 def _cmd_text(workspace: Workspace, step: EccStep) -> str:
     from rosettakit import cmdfile
 
@@ -397,7 +480,10 @@ def _cmd_text(workspace: Workspace, step: EccStep) -> str:
     command.flag("useOpenSTA")
     command.option("use_gr_rc", int(step.name == SkippableStepEnum.TIMING_OPT.value))
     if step.name == StepEnum.PREPLACE.value:
-        command.flag("preplace")
+        if _preplace_mode(workspace) == "remove_buffers":
+            command.flag("remove_buffers")
+        else:
+            command.flag("preplace")
     command.option("top", workspace.design.top_module or workspace.design.name)
     command.option(
         "def",
@@ -520,7 +606,81 @@ def _vt_environment(workspace: Workspace) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path]) -> None:
+def set_cmd_gr_guide(cmd_path: str | Path, guide_path: Path | None) -> None:
+    """Update or remove ``-gr_guide`` inside an existing Sizer cmd file."""
+    path = Path(cmd_path)
+    lines = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.strip().startswith("-gr_guide ")
+    ]
+    if guide_path is not None:
+        lines.append(f"-gr_guide {Path(guide_path).resolve()}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def build_setup_polish_config(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    gr_guide: Path | None = None,
+) -> tuple[str, str]:
+    """Write a post-GR-refresh setup-polish cmd file reusing the setup env."""
+    from rosettakit import cmdfile
+
+    env_path = step.script.sizer_env
+    cmd_path = step.script.sizer_cmd
+    if env_path is None or cmd_path is None:
+        raise ValueError("sizer step is missing script env/cmd paths")
+
+    polish_cmd = Path(cmd_path).with_name(f"{Path(cmd_path).stem}_polish{Path(cmd_path).suffix}")
+    command = cmdfile.CommandFile(prefix="-", dialect=cmdfile.PLAIN_DIALECT)
+    command.flag("useOpenSTA")
+    command.option("use_gr_rc", 1)
+    command.flag("setup_polish")
+    command.option("top", workspace.design.top_module or workspace.design.name)
+    command.option(
+        "def",
+        sizer_setup_staging_def(step),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    command.option(
+        "v",
+        sizer_setup_staging_verilog(step),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    command.option(
+        "sdc",
+        step_tcl_path(workspace, step),
+        value_type=cmdfile.ValueType.PATH,
+        omit_empty=True,
+    )
+    command.option("outputPath", ".")
+    command.option(
+        "def_out_path",
+        sizer_staging_def(step).resolve(),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    command.option(
+        "verilog_out_path",
+        sizer_staging_verilog(step).resolve(),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    _append_route_layer_options(command, workspace)
+    polish_cmd.parent.mkdir(parents=True, exist_ok=True)
+    polish_cmd.write_text(command.build(), encoding="utf-8")
+    if gr_guide is not None:
+        set_cmd_gr_guide(polish_cmd, gr_guide)
+    return str(env_path), str(polish_cmd)
+
+
+def build_hold_config(
+    workspace: Workspace,
+    step: EccStep,
+    libs: Sequence[Path],
+    *,
+    gr_guide: Path | None = None,
+) -> None:
     """Write the FF/MIN hold-only Sizer scripts for *step*."""
     env_path = step.script.sizer_hold_env
     cmd_path = step.script.sizer_hold_cmd
@@ -539,6 +699,8 @@ def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path])
     else:
         rc_path.unlink(missing_ok=True)
     Path(cmd_path).write_text(_hold_cmd_text(workspace, step), encoding="utf-8")
+    if gr_guide is not None and _hold_rc_mode(workspace) == "global_routing":
+        set_cmd_gr_guide(cmd_path, gr_guide)
 
 
 def clear_hold_config(step: EccStep) -> None:
@@ -548,6 +710,80 @@ def clear_hold_config(step: EccStep) -> None:
             Path(path).unlink(missing_ok=True)
     if step.script.dir is not None:
         (Path(step.script.dir) / SIZER_HOLD_RC_NAME).unlink(missing_ok=True)
+
+
+def build_midplace_sizer_scripts(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    workdir: Path,
+    input_def: Path,
+    input_verilog: Path | None,
+    output_def: Path,
+    output_verilog: Path,
+    resyn_enable: bool = True,
+    resyn_force: bool = False,
+    resyn_max_util: float = 0.92,
+    resyn_max_util_delta: float = 0.12,
+    resyn_area_weight: float = 1.5,
+) -> tuple[Path, Path]:
+    """Write ``midplace_sizer.env`` and ``midplace_sizer.cmd`` for mid-placement Sizer."""
+    from rosettakit import cmdfile
+
+    if not (0.0 < float(resyn_max_util) <= 1.0):
+        raise ValueError("resyn_max_util must be in (0, 1]")
+    if not (0.0 < float(resyn_max_util_delta) <= 1.0):
+        raise ValueError("resyn_max_util_delta must be in (0, 1]")
+    if float(resyn_area_weight) < 0.0:
+        raise ValueError("resyn_area_weight must be >= 0")
+
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    env_path = workdir / "midplace_sizer.env"
+    cmd_path = workdir / "midplace_sizer.cmd"
+
+    env_template = _sizer_env_template()
+    _copy_or_seed_template(env_template, env_path, "-num_vt 1\n")
+    _append_text(env_path, _vt_environment(workspace))
+    _append_text(env_path, _tech_text(workspace))
+
+    command = cmdfile.CommandFile(prefix="-", dialect=cmdfile.PLAIN_DIALECT)
+    command.flag("useOpenSTA")
+    command.option("use_gr_rc", 0)
+    command.flag("midplace")
+    command.option("resyn_enable", int(bool(resyn_enable)))
+    command.option("resyn_force", int(bool(resyn_force)))
+    command.option("resyn_max_util", float(resyn_max_util))
+    command.option("resyn_max_util_delta", float(resyn_max_util_delta))
+    command.option("resyn_area_weight", float(resyn_area_weight))
+    command.option("top", workspace.design.top_module or workspace.design.name)
+    command.option("def", Path(input_def).resolve(), value_type=cmdfile.ValueType.PATH)
+    command.option(
+        "v",
+        Path(input_verilog).resolve() if input_verilog else "",
+        value_type=cmdfile.ValueType.PATH,
+        omit_empty=True,
+    )
+    command.option(
+        "sdc",
+        step_tcl_path(workspace, step),
+        value_type=cmdfile.ValueType.PATH,
+        omit_empty=True,
+    )
+    command.option("outputPath", ".")
+    command.option(
+        "def_out_path",
+        Path(output_def).resolve(),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    command.option(
+        "verilog_out_path",
+        Path(output_verilog).resolve(),
+        value_type=cmdfile.ValueType.PATH,
+    )
+    _append_route_layer_options(command, workspace)
+    cmd_path.write_text(command.build(), encoding="utf-8")
+    return env_path, cmd_path
 
 
 def build_step_config(workspace: Workspace, step: EccStep) -> None:
@@ -564,6 +800,15 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
 
     _append_text(env_path, _vt_environment(workspace))
     _append_text(env_path, _tech_text(workspace))
+    if step.name == SkippableStepEnum.TIMING_OPT.value and step.script.dir is not None:
+        setup_rc_path = sizer_setup_rc(step)
+        setup_rc_text = _setup_rc_text(workspace)
+        if setup_rc_text is not None:
+            setup_rc_path.parent.mkdir(parents=True, exist_ok=True)
+            setup_rc_path.write_text(setup_rc_text, encoding="utf-8")
+            _append_text(env_path, f"-setRCFile {setup_rc_path.resolve()}\n")
+        else:
+            setup_rc_path.unlink(missing_ok=True)
     _append_text(cmd_path, _cmd_text(workspace, step))
 
     hold_libs = min_corner_libs(workspace)

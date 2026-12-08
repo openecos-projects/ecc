@@ -17,6 +17,12 @@ _ECC_OWNED_DREAMPLACE_PARAMETERS = {
     "diff_sizing_continuous_steps",
     "diff_sizing_terminal_gr_sta_enabled",
     "diff_sizing_coefficients",
+    "midplace_resyn_enable",
+    "midplace_coarse_stop_overflow",
+    "midplace_resyn_force",
+    "midplace_resyn_max_utilization",
+    "midplace_resyn_max_util_delta",
+    "midplace_resyn_area_weight",
 }
 
 

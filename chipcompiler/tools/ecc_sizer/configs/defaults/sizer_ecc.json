@@ -1,5 +1,11 @@
 {
+    "preplace_mode": "preplace",
+    "post_setup_timing_dp": false,
+    "gr_engine": "ecc",
     "vt_suffixes": [],
+    "setup_stage": {
+        "global_routing_rc": {}
+    },
     "hold_stage": {
         "hold_margin": 0.1,
         "rc_mode": "global_routing",

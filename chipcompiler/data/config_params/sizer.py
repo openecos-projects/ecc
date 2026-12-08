@@ -4,6 +4,56 @@ from .common import config_param
 
 SCHEMAS = (
     config_param(
+        "preplace.mode",
+        "sizer",
+        ("preplace_mode",),
+        "preplace",
+        applies="preplace",
+        choices=("preplace", "remove_buffers"),
+        description=(
+            "Pre-placement Sizer mode: 'preplace' runs zero-wire buffer/sizing repair; "
+            "'remove_buffers' strips synthesis buffers so placement and midplace rebuild trees."
+        ),
+    ),
+    config_param(
+        "timing_opt.post_setup_timing_dp",
+        "sizer",
+        ("post_setup_timing_dp",),
+        default=False,
+        applies="timing_optimization",
+        description=(
+            "Run DreamPlace timing-driven detailed placement between Setup Sizer and "
+            "Hold Sizer (or after Setup when no hold pass runs). Disabled by default "
+            "because Setup Sizer outputs a verified legal placement."
+        ),
+    ),
+    config_param(
+        "timing_opt.gr_engine",
+        "sizer",
+        ("gr_engine",),
+        "ecc",
+        applies="timing_optimization",
+        choices=("ecc", "openroad"),
+        description=(
+            "Global-routing engine used to supply 3D route parasitics to timing_optimization: "
+            "'ecc' runs ECC 3D early global routing (~5s) to match downstream routing detours "
+            "(falling back to OpenROAD GR if unavailable); 'openroad' uses internal GR."
+        ),
+    ),
+    config_param(
+        "timing_opt.setup_global_routing_rc",
+        "sizer",
+        ("setup_stage", "global_routing_rc"),
+        {},
+        applies="timing_optimization",
+        description=(
+            "Calibrated per-layer and via RC written to setup.rc_file (and the typ/max "
+            "corner of hold.rc_file) to match post-route 3D coupling capacitance. Values "
+            "use ohm/um, pF/um and ohm."
+        ),
+        type="json",
+    ),
+    config_param(
         "timing_opt.vt_suffixes",
         "sizer",
         ("vt_suffixes",),

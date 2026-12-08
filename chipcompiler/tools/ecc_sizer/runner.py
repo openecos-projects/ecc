@@ -1,8 +1,10 @@
+import json
 import logging
 import os
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
@@ -10,11 +12,17 @@ from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
+from chipcompiler.utility import json_read
 from chipcompiler.utility.path import MissingPathError, require_path
 
 from .builder import (
+    _gr_engine,
+    _setup_polish_enabled,
     build_hold_config,
+    build_midplace_sizer_scripts,
+    build_setup_polish_config,
     min_corner_libs,
+    set_cmd_gr_guide,
     sizer_setup_staging_def,
     sizer_setup_staging_verilog,
     sizer_staging_def,
@@ -24,6 +32,118 @@ from .subflow import SizerSubFlow, SizerSubFlowEnum
 from .utility import get_sizer_command, is_eda_exist, is_sizer_runtime_exist
 
 logger = logging.getLogger(__name__)
+
+
+def _post_setup_timing_dp_enabled(workspace: Workspace) -> bool:
+    sizer_config = workspace.config.get("sizer")
+    if not sizer_config or not Path(sizer_config).is_file():
+        return False
+    config = json_read(sizer_config)
+    return bool(config.get("post_setup_timing_dp", False))
+
+
+def _run_ecc_gr_guide(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    input_def: Path | str | None,
+    output_dir: str | Path,
+    tag: str,
+) -> Path | None:
+    """Run ECC 3D early global routing (~5s) to emit a route.guide for Sizer.
+
+    Runs in an isolated child Python process so native iRT/iDB global state
+    does not leak into the parent flow worker. Falls back cleanly to None
+    (OpenROAD internal GR) if ecc_tools_bin or required configs are absent.
+    """
+    if not input_def or not Path(input_def).is_file():
+        return None
+    db_cfg_src = workspace.config.get("db")
+    rt_cfg_src = workspace.config.get("routing")
+    if not db_cfg_src or not Path(db_cfg_src).is_file():
+        return None
+    if "ecc_tools_bin" not in sys.modules:
+        try:
+            import importlib.util
+
+            if importlib.util.find_spec("ecc_tools_bin") is None:
+                return None
+        except Exception:
+            return None
+
+    gr_root = Path(output_dir) / f"ecc_gr_{tag}"
+    temp_dir = gr_root / "temp"
+    db_out_dir = gr_root / "db_out"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    db_out_dir.mkdir(parents=True, exist_ok=True)
+
+    db_cfg = json_read(db_cfg_src)
+    db_cfg.setdefault("INPUT", {})["def_path"] = str(Path(input_def).resolve())
+    db_cfg.setdefault("OUTPUT", {})["output_dir_path"] = str(db_out_dir.resolve())
+    db_cfg_path = gr_root / "db_ecc.json"
+    db_cfg_path.write_text(json.dumps(db_cfg, indent=2), encoding="utf-8")
+
+    rt_cfg_arg = (
+        str(Path(rt_cfg_src).resolve()) if rt_cfg_src and Path(rt_cfg_src).is_file() else ""
+    )
+    bottom_layer = str(getattr(workspace.pdk, "bottom_layer", "") or "")
+    top_layer = str(getattr(workspace.pdk, "top_layer", "") or "")
+    threads = str(max(1, min(8, os.cpu_count() or 4)))
+    rt_overrides = {
+        "-temp_directory_path": str(temp_dir.resolve()),
+        "-output_inter_result": "1",
+        "-thread_number": threads,
+    }
+    if bottom_layer:
+        rt_overrides["-bottom_routing_layer"] = bottom_layer
+    if top_layer:
+        rt_overrides["-top_routing_layer"] = top_layer
+
+    helper_code = (
+        "import json\n"
+        "from ecc_tools_bin import ecc_py\n"
+        f"db_cfg = json.loads(open({str(db_cfg_path)!r}, encoding='utf-8').read())\n"
+        f"ecc_py.db_init({str(db_cfg_path)!r})\n"
+        "lefs = [db_cfg['INPUT']['tech_lef_path']] + list(db_cfg['INPUT'].get('lef_paths', []))\n"
+        "ecc_py.lef_init(lefs)\n"
+        "ecc_py.def_init(db_cfg['INPUT']['def_path'])\n"
+        f"rt_cfg = {rt_cfg_arg!r} or None\n"
+        f"ecc_py.init_rt(config=rt_cfg, config_dict={rt_overrides!r})\n"
+        "ecc_py.run_ert(config_dict={'-stage': 'egr3D', '-resolve_congestion': 'high'})\n"
+        "ecc_py.destroy_rt()\n"
+    )
+    gr_log = gr_root / "ecc_gr.log"
+    try:
+        with gr_log.open("w", encoding="utf-8") as lf:
+            proc = subprocess.run(
+                [sys.executable, "-c", helper_code],
+                cwd=str(gr_root),
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                check=False,
+                timeout=300,
+            )
+    except Exception as exc:
+        logger.warning(
+            "ECC GR guide (%s) failed for %s: %s; falling back to OpenROAD GR",
+            tag,
+            step.name,
+            exc,
+        )
+        return None
+
+    guide_path = temp_dir / "early_router" / "route.guide"
+    if proc.returncode != 0 or not guide_path.is_file() or guide_path.stat().st_size == 0:
+        logger.warning(
+            "ECC GR guide (%s) returned rc=%s (present=%s) for %s; falling back to OpenROAD GR",
+            tag,
+            proc.returncode,
+            guide_path.is_file(),
+            step.name,
+        )
+        return None
+    logger.info("Generated ECC 3D GR guide (%s) for %s: %s", tag, step.name, guide_path)
+    return guide_path
 
 
 def _has_staging_outputs(step: EccStep) -> bool:
@@ -159,6 +279,72 @@ def _delete_staging_outputs(step: EccStep) -> None:
         _delete_path(path)
 
 
+def run_midplace_sizer(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    workdir: Path,
+    input_def: Path,
+    input_verilog: Path | None,
+    output_def: Path,
+    output_verilog: Path,
+    resyn_enable: bool = True,
+    resyn_force: bool = False,
+    resyn_max_util: float = 0.92,
+    resyn_max_util_delta: float = 0.12,
+    resyn_area_weight: float = 1.5,
+) -> bool:
+    """Invoke Sizer in ``-midplace`` mode on an unlegalized coarse-GP snapshot."""
+    if not is_eda_exist() or not is_sizer_runtime_exist():
+        logger.error("Sizer tools not available for midplace pass of %s", step.name)
+        return False
+
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    output_def = Path(output_def)
+    output_verilog = Path(output_verilog)
+    output_def.parent.mkdir(parents=True, exist_ok=True)
+    output_verilog.parent.mkdir(parents=True, exist_ok=True)
+    _delete_path(output_def)
+    _delete_path(output_verilog)
+
+    prepare_timing_context(workspace, step)
+    env_path, cmd_path = build_midplace_sizer_scripts(
+        workspace,
+        step,
+        workdir=workdir,
+        input_def=input_def,
+        input_verilog=input_verilog,
+        output_def=output_def,
+        output_verilog=output_verilog,
+        resyn_enable=resyn_enable,
+        resyn_force=resyn_force,
+        resyn_max_util=resyn_max_util,
+        resyn_max_util_delta=resyn_max_util_delta,
+        resyn_area_weight=resyn_area_weight,
+    )
+    log_path = workdir / "midplace_sizer.log"
+    with log_path.open("w", encoding="utf-8") as log_file:
+        result = subprocess.run(
+            get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)],
+            cwd=str(workdir),
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if result.returncode != 0 or not output_def.is_file() or not output_verilog.is_file():
+        logger.error(
+            "Midplace Sizer failed for step %s: %s, outputs present=(%s,%s), fatal_log_line=%r",
+            step.name,
+            _termination_reason(result.returncode),
+            output_def.is_file(),
+            output_verilog.is_file(),
+            _first_fatal_log_line(log_path),
+        )
+        return False
+    return True
+
+
 def run_step(
     workspace: Workspace,
     step: EccStep,
@@ -217,6 +403,12 @@ def run_step(
     from chipcompiler.replay.capture import capture_step_database
 
     capture_step_database(workspace, step)
+    use_ecc_gr = not is_preplace and _gr_engine(workspace) == "ecc"
+    if use_ecc_gr:
+        setup_guide = _run_ecc_gr_guide(
+            workspace, step, input_def=step.input.def_, output_dir=output_dir, tag="setup"
+        )
+        set_cmd_gr_guide(cmd_path, setup_guide)
     if not _run_sizer_pass(
         env_path,
         cmd_path,
@@ -252,20 +444,63 @@ def run_step(
         capture_step_database(workspace, step, final=True)
         return True
 
-    hold_libs = min_corner_libs(workspace)
-    if hold_libs:
-        build_hold_config(workspace, step, hold_libs)
+    if use_ecc_gr and _setup_polish_enabled(workspace):
+        shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
         shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
-        if not refine_layout_timing_dp(
+        polish_guide = _run_ecc_gr_guide(
             workspace,
             step,
-            sizer_staging_def(step),
-            sizer_staging_verilog(step),
-            output_def=sizer_setup_staging_def(step),
-        ):
-            sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
-            sub_flow.update_step(step_name=run_legalization_step, state=StateEnum.Imcomplete)
-            return False
+            input_def=sizer_setup_staging_def(step),
+            output_dir=output_dir,
+            tag="polish",
+        )
+        if polish_guide is not None:
+            polish_env, polish_cmd = build_setup_polish_config(
+                workspace, step, gr_guide=polish_guide
+            )
+            _delete_path(sizer_staging_def(step))
+            _delete_path(sizer_staging_verilog(step))
+            if not _run_sizer_pass(
+                polish_env,
+                polish_cmd,
+                step=step,
+                output_dir=output_dir,
+                log_path=log_path,
+                label="Sizer post-GR setup polish",
+            ):
+                sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
+                return False
+            logger.info("Sizer post-GR setup polish completed for step %s", step.name)
+
+    hold_libs = min_corner_libs(workspace)
+    post_setup_dp = _post_setup_timing_dp_enabled(workspace)
+    if hold_libs:
+        shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
+        if post_setup_dp:
+            if not refine_layout_timing_dp(
+                workspace,
+                step,
+                sizer_staging_def(step),
+                sizer_staging_verilog(step),
+                output_def=sizer_setup_staging_def(step),
+            ):
+                sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
+                sub_flow.update_step(step_name=run_legalization_step, state=StateEnum.Imcomplete)
+                return False
+        else:
+            shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
+        hold_guide = (
+            _run_ecc_gr_guide(
+                workspace,
+                step,
+                input_def=sizer_setup_staging_def(step),
+                output_dir=output_dir,
+                tag="hold",
+            )
+            if use_ecc_gr
+            else None
+        )
+        build_hold_config(workspace, step, hold_libs, gr_guide=hold_guide)
         # Do not let the setup result satisfy the hold-pass output contract if
         # Sizer exits successfully without writing its requested outputs.
         _delete_path(sizer_staging_def(step))
@@ -290,7 +525,7 @@ def run_step(
         step,
         sizer_staging_def(step),
         sizer_staging_verilog(step),
-        timing_driven_dp=not bool(hold_libs),
+        timing_driven_dp=post_setup_dp and not bool(hold_libs),
     )
     published = False
     try:
