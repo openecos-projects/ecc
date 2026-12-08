@@ -97,8 +97,9 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(
         runner,
         "_run_ecc_synthesis_sta",
-        lambda **kwargs: sta_calls.append((kwargs, os.environ.get("ECC_REPLAY_CAPTURE_DIR")))
-        or True,
+        lambda **kwargs: (
+            sta_calls.append((kwargs, os.environ.get("ECC_REPLAY_CAPTURE_DIR"))) or True
+        ),
     )
 
     result = runner.run_step(workspace=workspace, step=step)
