@@ -248,16 +248,25 @@ def _override_records(parameters: dict) -> list[dict]:
     raw = parameters.get(WORKSPACE_PARAM_OVERRIDES_KEY, [])
     if not isinstance(raw, list):
         return []
-    return [
-        deepcopy(item)
-        for item in raw
-        if isinstance(item, dict) and isinstance(item.get("key"), str) and "baseline" in item
-    ]
+    records = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        if "baseline" not in item and "value" not in item:
+            continue
+        record = deepcopy(item)
+        # TOML has no null: a baseline of None is stored as an absent key.
+        record.setdefault("baseline", None)
+        records.append(record)
+    return records
 
 
 def _set_override_records(parameters: dict, records: list[dict]) -> None:
     if records:
-        parameters[WORKSPACE_PARAM_OVERRIDES_KEY] = records
+        parameters[WORKSPACE_PARAM_OVERRIDES_KEY] = [
+            {key: value for key, value in record.items() if key != "baseline" or value is not None}
+            for record in records
+        ]
     else:
         parameters.pop(WORKSPACE_PARAM_OVERRIDES_KEY, None)
 

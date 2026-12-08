@@ -644,7 +644,7 @@ $ ecc run --workspace a/b     # a relative path is invalid; use a simple name or
 |---|---|---|
 | `run_exists` | the target directory already exists but is not a valid ECC workspace (no `home/flow.json`) | `--overwrite` (with safety checks) or a different `--workspace` |
 | `overwrite_refused` | the `--overwrite` target is not a genuine ECC workspace directory | inspect the directory contents and clean it up manually |
-| `invalid_workspace` | the workspace name contains `/`, is a relative path, or is `.`/`..`; or the directory is not a loadable workspace | use a simple name (e.g. `myproject`) or a complete absolute path / inspect the directory (e.g. `/home/user/myproject`) |
+| `invalid_workspace` | the workspace name contains `/`, is a relative path, is `.`/`..`, or is longer than 200 bytes; or the directory is not a loadable workspace | use a simple name (e.g. `myproject`) or a complete absolute path / inspect the directory (e.g. `/home/user/myproject`) |
 | `workspace_required` | the project has multiple active workspaces but no `--workspace` was given | pass one of the names listed in the error |
 | `workspace_not_declared` | the `--workspace` name does not match an id declared in `project.json` (including aliases pointing at a declared path) | use the declared id given in the error |
 | `workspace_path_not_absolute` | the import path is not absolute | pass an absolute workspace directory to `workspace import` |
