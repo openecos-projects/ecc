@@ -41,6 +41,9 @@ SCHEMA_VERSION = 1
 _SWEEP_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 def payload_fingerprint(payload: Any) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -247,9 +250,27 @@ def safe_relative(root: Path, path: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
 
+def design_input_fingerprints(project: Path, workspace: Path) -> dict[str, str]:
+    """SHA-256 of every design input the workspace was created from (``origin/``).
+
+    The RTL and timing files stay out of the package; their fingerprints tell
+    two packages with the same configuration and different sources apart.
+    """
+    origin = workspace / "origin"
+    if not origin.is_dir():
+        return {}
+    return {
+        safe_relative(project, path): file_fingerprint(path)
+        for path in sorted(origin.rglob("*"))
+        if path.is_file()
+    }
+
+
 def export_package(project: Path, workspace: Path, output: Path) -> dict[str, Any]:
     if not workspace.is_dir():
         raise ValueError(f"workspace does not exist: {workspace}")
+    if output.is_dir():
+        raise ValueError(f"--output must name the package file, not a directory: {output}")
     files: list[Path] = []
     roots = [project / MANIFEST_FILENAME, project / CONFIG_FILENAME]
     for relative in ("home", "config", "reports", "results"):
@@ -292,6 +313,7 @@ def export_package(project: Path, workspace: Path, output: Path) -> dict[str, An
                 for entry in entries
                 if entry["path"] in {"ecc.toml", "project.json"} or "/rtl/" in f"/{entry['path']}"
             },
+            "design_inputs": design_input_fingerprints(project, workspace),
         }
         dump_json(staging / "manifest.json", manifest)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -370,6 +392,13 @@ def verify_package(package: Path) -> dict[str, Any]:
         }
         if manifest.get("inputs") != expected_inputs:
             errors.append("manifest: inputs fingerprint mismatch")
+        # Fingerprints of files that are not packed: only their shape can be checked.
+        design_inputs = manifest.get("design_inputs", {})
+        if not isinstance(design_inputs, dict) or not all(
+            isinstance(path, str) and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            for path, digest in design_inputs.items()
+        ):
+            errors.append("manifest: invalid design_inputs")
         for member in archive.getmembers():
             if Path(member.name).is_absolute() or ".." in Path(member.name).parts:
                 errors.append(f"unsafe path: {member.name}")
@@ -427,6 +456,7 @@ def package_report(package: Path) -> dict[str, Any]:
             "file_fingerprint": manifest.get("file_fingerprint"),
             "runtime": manifest.get("runtime", {}),
             "inputs": manifest.get("inputs", {}),
+            "design_inputs": manifest.get("design_inputs", {}),
             "summary": {
                 **summary,
                 "sources": {
@@ -716,20 +746,13 @@ def _first_number(value: Any, keys: set[str]) -> float | None:
 def summarize_evidence(
     flow: dict[str, Any], checklist: dict[str, Any], qor: dict[str, Any], payloads: Any
 ) -> dict[str, Any]:
-    status_values = [
-        item.get("status") for item in checklist.get("items", []) if isinstance(item, dict)
-    ]
+    # The readers `ecc diagnose run` uses, so a package is rated like its workspace.
     violation_count = _first_number(payloads, {"violation_count", "violations", "error_count"})
+    score = qor_score(qor)
     return {
-        "flow_status": flow.get("status", "unknown"),
-        "checklist_status": "blocked"
-        if "blocked" in status_values
-        else "attention"
-        if "warning" in status_values
-        else "passed"
-        if status_values and all(value == "passed" for value in status_values)
-        else "unknown",
-        "qor": qor.get("qor_score", qor.get("score", "unknown")),
+        "flow_status": flow_status(flow),
+        "checklist_status": checklist_status(checklist),
+        "qor": score if score is not None else "unknown",
         "violation_count": int(violation_count) if violation_count is not None else "unknown",
     }
 

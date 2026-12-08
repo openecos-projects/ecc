@@ -1901,7 +1901,9 @@ always writes `pareto.json` on a successful export, writes `winner.json` only fo
 The first implementation is deterministic and evidence-oriented. It does not provide automatic optimization, distributed scheduling, multi-SDC, or automatic replacement of a baseline.
 
 Reproducible exports include the ECC runtime version, an aggregate file fingerprint,
-and fingerprints for project configuration and RTL inputs. Sweep plans include a
+and fingerprints for project configuration (`inputs`) and for the design inputs the
+workspace was created from (`design_inputs`: the RTL and timing files under its `origin/`,
+which are fingerprinted but not packed). Sweep plans include a
 stable `plan_fingerprint` so two parameter plans can be compared independently of
 creation time.
 
