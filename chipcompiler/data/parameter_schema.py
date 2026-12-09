@@ -16,6 +16,14 @@ from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
 
+# Allowed ABC/Yosys strategies matching yosys_synthesis.tcl script tables.
+DEFAULT_SYNTHESIS_STRATEGY = "DELAY 4"
+SYNTHESIS_STRATEGY_CHOICES: tuple[str, ...] = (
+    *(f"DELAY {i}" for i in range(12)),
+    *(f"AREA {i}" for i in range(9)),
+    *(f"BALANCE {i}" for i in range(8)),
+)
+
 _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
     ParamSchema(
         "design.frequency_mhz",
@@ -213,6 +221,18 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         description="Extra command-line flags appended to yosys read_slang",
         maps_to={"synthesis": "slang_args"},
         example='["--allow-hierarchical-const"]',
+    ),
+    ParamSchema(
+        param="synthesis.strategy",
+        group="synthesis",
+        name="strategy",
+        type="str",
+        default=DEFAULT_SYNTHESIS_STRATEGY,
+        applies="synthesis",
+        description="Yosys/ABC optimization strategy (DELAY 0-11, AREA 0-8, BALANCE 0-7)",
+        maps_to={"synthesis": "strategy"},
+        choices=SYNTHESIS_STRATEGY_CHOICES,
+        example="AREA 0",
     ),
 )
 

@@ -442,7 +442,7 @@ error names the corrected library for the same process corner. Existing
 workspace DB library lists keep the IO library that was previously loaded by
 default.
 
-There is also the environment variable `YOSYS_SYNTH_STRATEGY` (e.g. `DELAY 4` / `AREA N` / `BALANCE N`) that steers the synthesis strategy; the default is `DELAY 4` (frequency-first).
+Use `synthesis.strategy` (default `DELAY 4`; allowed: `DELAY 0`–`11`, `AREA 0`–`8`, `BALANCE 0`–`7`) to steer Yosys/ABC optimization via `global_var.tcl`. When `synthesis.strategy` is unset, `YOSYS_SYNTH_STRATEGY` is still read as a fallback.
 
 ## 4. floorplan (ecc-tools)
 

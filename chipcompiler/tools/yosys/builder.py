@@ -24,6 +24,10 @@ from chipcompiler.data import (
     YosysReport,
     YosysStep,
 )
+from chipcompiler.data.parameter_schema import (
+    DEFAULT_SYNTHESIS_STRATEGY,
+    SYNTHESIS_STRATEGY_CHOICES,
+)
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ, is_generated_sdc
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
@@ -180,6 +184,28 @@ def _slang_extra_args(workspace: Workspace) -> list[str]:
     return extra_args
 
 
+def _synthesis_strategy(workspace: Workspace) -> str:
+    """Resolve and validate the Yosys/ABC strategy for global_var.tcl."""
+    synthesis_cfg = workspace.parameters.data.get("synthesis")
+    if synthesis_cfg is not None and not isinstance(synthesis_cfg, Mapping):
+        raise ValueError("synthesis parameters must be a table")
+    raw_strategy = synthesis_cfg.get("strategy") if isinstance(synthesis_cfg, Mapping) else None
+    # Explicit workspace parameter overrides legacy YOSYS_SYNTH_STRATEGY env var.
+    if raw_strategy is None:
+        env_strategy = os.environ.get("YOSYS_SYNTH_STRATEGY", "").strip()
+        strategy = env_strategy or DEFAULT_SYNTHESIS_STRATEGY
+    else:
+        if not isinstance(raw_strategy, str) or not raw_strategy.strip():
+            raise ValueError("synthesis.strategy must be a non-empty string")
+        strategy = " ".join(raw_strategy.strip().split())
+    if strategy not in SYNTHESIS_STRATEGY_CHOICES:
+        raise ValueError(
+            f"invalid synthesis.strategy {strategy!r}; "
+            "expected DELAY 0-11, AREA 0-8, or BALANCE 0-7"
+        )
+    return strategy
+
+
 def _has_retained_clock(workspace: Workspace, params: Mapping[str, object]) -> bool:
     """Return True when the workspace or parameters retain a clock definition."""
     if (
@@ -287,6 +313,7 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     script.set("top_design", tcl.word(top_design))
     script.set("clk_freq_mhz", clk_freq_mhz)
     script.set("no_clock", "true" if clockless else "false")
+    script.set("synth_strategy", tcl.word(_synthesis_strategy(workspace)))
     script.blank_line()
 
     use_slang, native_rtl_files, slang_filelist = _yosys_source_config(workspace, step)
