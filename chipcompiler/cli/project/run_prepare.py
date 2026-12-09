@@ -379,6 +379,15 @@ def execute_fresh_run(
             remove_workspace_registration(project_dir, run_name)
         return _workspace_failed_result(run_name, run_dir, reason)
 
+    def registration_failure(code: str, *, exit_code: int = 1) -> CommandResult:
+        from chipcompiler.cli.core.records import error_record
+
+        record = error_record(code, workspace_id=run_name, workspace=run_dir)
+        rollback_problems = cleanup_failed_target()
+        if rollback_problems:
+            record["reason"] = "; ".join(rollback_problems)
+        return CommandResult.err([record], exit_code=exit_code)
+
     from chipcompiler.cli.project.design_inputs import resolve_design_inputs
 
     inputs = resolve_design_inputs(cfg)
@@ -623,43 +632,29 @@ def execute_fresh_run(
                             "expectedRevision": command_input.expected_revision,
                         },
                     )
-            retained_backup = commit_replacement()
-
             if not workspace_registered:
                 from chipcompiler.cli.project.config import resolve_pdk_root
                 from chipcompiler.project.manifest_write import pre_register_workspace
 
-                registration = pre_register_workspace(
-                    project_dir,
-                    cfg=cfg,
-                    pdk_root=resolve_pdk_root(cfg),
-                    workspace_id=run_name,
-                    workspace_path=run_dir,
-                    flow_config=flow_config,
-                )
+                try:
+                    registration = pre_register_workspace(
+                        project_dir,
+                        cfg=cfg,
+                        pdk_root=resolve_pdk_root(cfg),
+                        workspace_id=run_name,
+                        workspace_path=run_dir,
+                        flow_config=flow_config,
+                        blocking=not command_input.no_wait,
+                    )
+                except BlockingIOError:
+                    return registration_failure("workspace_busy", exit_code=20)
                 if registration.startswith("conflict"):
-                    return CommandResult.err(
-                        [
-                            {
-                                "kind": "error",
-                                "error": "workspace_conflict",
-                                "workspace_id": run_name,
-                                "workspace": run_dir,
-                            }
-                        ]
-                    )
+                    return registration_failure("workspace_conflict")
                 if registration not in ("registered", "existing"):
-                    return CommandResult.err(
-                        [
-                            {
-                                "kind": "error",
-                                "error": "workspace_registration_failed",
-                                "workspace_id": run_name,
-                                "workspace": run_dir,
-                            }
-                        ]
-                    )
+                    return registration_failure("workspace_registration_failed")
                 workspace_registered = True
+
+            retained_backup = commit_replacement()
 
             if not execute_flow:
                 return CommandResult.ok(

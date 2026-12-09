@@ -447,14 +447,19 @@ def dispatch_project_run(
                 from chipcompiler.cli.project.config import resolve_pdk_root
                 from chipcompiler.project.manifest_write import pre_register_workspace
 
-                registration = pre_register_workspace(
-                    project_dir,
-                    cfg=cfg,
-                    pdk_root=resolve_pdk_root(cfg),
-                    workspace_id=run_name,
-                    workspace_path=run_dir,
-                    flow_config=flow_config,
-                )
+                try:
+                    registration = pre_register_workspace(
+                        project_dir,
+                        cfg=cfg,
+                        pdk_root=resolve_pdk_root(cfg),
+                        workspace_id=run_name,
+                        workspace_path=run_dir,
+                        flow_config=flow_config,
+                        blocking=not command_input.no_wait,
+                    )
+                except BlockingIOError:
+                    _abandon_prepared_target(backup_path, run_dir, owns_target=owns_target)
+                    raise
                 if registration.startswith("conflict"):
                     _abandon_prepared_target(backup_path, run_dir, owns_target=owns_target)
                     return CommandResult.err(
