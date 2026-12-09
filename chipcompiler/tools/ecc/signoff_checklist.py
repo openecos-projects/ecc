@@ -18,6 +18,7 @@ from chipcompiler.data import (
     CheckOwner,
     CheckPolicy,
     CheckState,
+    EccData,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
@@ -351,7 +352,9 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     layout; a run without a recorded result leaves whatever violations the
     antenna check then reports.
     """
-    data_dir = (step.data.steps or {}).get(StepEnum.FILLER.value)
+    data_dir = (
+        step.data.steps.get(StepEnum.FILLER.value) if isinstance(step.data, EccData) else None
+    )
     repair_json = (
         Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
     )
