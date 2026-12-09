@@ -11,12 +11,42 @@ _GRID = {
 }
 
 
+def _catalog_rows(catalog: object) -> dict[str, dict]:
+    rows = {}
+    if not isinstance(catalog, list):
+        return rows
+    for row in catalog:
+        if not isinstance(row, dict) or not isinstance(param := row.get("param"), str):
+            continue
+        rows[param] = row
+        if row.get("step_scoped") is True:
+            steps = row.get("applies_to") or row.get("applies") or row.get("steps")
+            if isinstance(steps, str):
+                steps = steps.split(",")
+            if isinstance(steps, (list, tuple)):
+                for step in steps:
+                    rows.setdefault(f"{step.strip()}:{param}", row)
+    return rows
+
+
+def _current_value(row: dict) -> object:
+    current = row.get("value")
+    if current is None:
+        current = row.get("current_value")
+    if isinstance(current, str):
+        try:
+            return float(current)
+        except ValueError:
+            pass
+    return current
+
+
 def plan_space(catalog: object, steps: dict, args: Arguments, diagnosis: object) -> list[dict]:
     start, end = args.get("from", "synthesis"), args.get("to", "sta")
     names = list(steps)
     if start not in names or end not in names or names.index(start) > names.index(end):
         raise ToolError("Requested tuning range is absent or reversed in the baseline flow")
-    rows = {r["param"]: r for r in catalog if "param" in r} if isinstance(catalog, list) else {}
+    rows = _catalog_rows(catalog)
     keys = list(_GRID)
     categories = (
         {r.get("bottleneckCategory") for r in diagnosis.get("staAttribution", [])}
@@ -35,9 +65,11 @@ def plan_space(catalog: object, steps: dict, args: Arguments, diagnosis: object)
                 continue
             value = values[i]
             bounds = rows[key].get("range")
-            if isinstance(bounds, list) and not bounds[0] <= value <= bounds[1]:
-                continue
-            if value != rows[key].get("value"):
+            if isinstance(bounds, list) and len(bounds) >= 2:
+                lower, upper = bounds[:2]
+                if (lower is not None and value < lower) or (upper is not None and value > upper):
+                    continue
+            if value != _current_value(rows[key]):
                 choices.append({key: value})
     if not choices:
         raise ToolError("No supported ICS55 tuning parameters in the selected catalog and range")

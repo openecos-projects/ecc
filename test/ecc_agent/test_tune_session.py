@@ -13,9 +13,55 @@ from ecc_agent.mcp.registry import Registry
 from ecc_agent.policy import OutputBudgeter, PolicyTier, json_text
 from ecc_agent.tools.schema import CANONICAL_TOOLS
 from ecc_agent.tools.tuning.managed import select
+from ecc_agent.tools.tuning.planner import plan_space
 
 NAME = "ecc_tune_session"
 SPEC = next(spec for spec in CANONICAL_TOOLS if spec.name == NAME)
+
+
+def test_plan_space_filters_real_catalog_records():
+    catalog = [
+        {
+            "param": "place.target_density",
+            "step_scoped": True,
+            "applies_to": "placement",
+            "type": "float",
+            "range": [0.55, 0.6],
+        },
+        {"param": "cts.skew_bound", "type": "str", "value": "0.08", "range": None},
+    ]
+    steps = dict.fromkeys(["synthesis", "placement", "cts", "sta"])
+    assert plan_space(catalog, steps, {}, {}) == [
+        {"placement:place.target_density": 0.55},
+        {"cts.skew_bound": 0.06},
+        {"placement:place.target_density": 0.6},
+        {"cts.skew_bound": 0.07},
+        {"cts.skew_bound": 0.09},
+        {"cts.skew_bound": 0.1},
+        {"cts.skew_bound": 0.05},
+    ]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"applies": "floorplan, placement"},
+        {"steps": ["floorplan", "placement"]},
+        {"steps": ("floorplan", "placement")},
+    ],
+)
+def test_plan_space_accepts_scope_metadata_variants(scope):
+    row = {
+        "param": "place.target_density",
+        "step_scoped": True,
+        "range": [],
+        "current_value": "0.550",
+        **scope,
+    }
+    steps = dict.fromkeys(["synthesis", "placement", "sta"])
+    assert plan_space([row], steps, {}, {}) == [
+        {"placement:place.target_density": value} for value in (0.6, 0.65, 0.5, 0.7, 0.45)
+    ]
 
 
 @pytest.mark.parametrize(
