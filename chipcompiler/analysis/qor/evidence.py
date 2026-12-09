@@ -70,13 +70,9 @@ def _integrity(inputs):
     expected = len(inputs.analyzed_steps) + inputs.parse_failures
     if expected <= 0:
         return None
-    # Penalize evidence when out-of-range or conflicting metric records are dropped.
-    dropped_metrics = sum(
-        1
-        for warning in getattr(inputs, "config_warnings", ())
-        if "is out of range (" in warning or "duplicate conflicting records for " in warning
+    failures = (
+        inputs.parse_failures + inputs.invalid_selector_count + inputs.metric_integrity_failures
     )
-    failures = inputs.parse_failures + inputs.invalid_selector_count + dropped_metrics
     return max(0.0, min(1.0, 1.0 - failures / expected))
 
 

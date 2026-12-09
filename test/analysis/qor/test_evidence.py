@@ -2,8 +2,14 @@ import pytest
 
 from chipcompiler.analysis.qor.evidence import evaluate_evidence
 from chipcompiler.analysis.qor.features import compute_features
-from chipcompiler.analysis.qor.loader import CornerSlack
-from test.analysis.qor.helpers import gcd_metrics, make_inputs
+from chipcompiler.analysis.qor.loader import CornerSlack, load_workspace_qor_inputs
+from test.analysis.qor.helpers import (
+    gcd_metrics,
+    loader_metric,
+    make_inputs,
+    make_loader_workspace,
+    write_step_payload,
+)
 
 
 def _evidence(inputs):
@@ -81,6 +87,34 @@ class TestEvidenceIndex:
         evidence = _evidence(make_inputs(metrics))
         assert evidence.coverage == pytest.approx(1.0)  # RCX-only coverage
 
+    @pytest.mark.parametrize(
+        ("metric_id", "values"),
+        [
+            ("core_utilization", [-0.3]),
+            ("core_utilization", [52.0]),
+            ("core_utilization", [2.0, 2.0]),
+            ("place_hpwl", [10.0, 20.0]),
+        ],
+    )
+    def test_dropped_metrics_lower_integrity_through_loader(self, tmp_path, metric_id, values):
+        workspace = make_loader_workspace(tmp_path, {"placement": "Success", "routing": "Success"})
+        write_step_payload(
+            workspace.directory,
+            "placement_dreamplace",
+            [loader_metric(metric_id, value) for value in values],
+        )
+        write_step_payload(
+            workspace.directory, "routing_ecc", [loader_metric("route_wirelength", 100.0)]
+        )
+        inputs = load_workspace_qor_inputs(workspace)
+        evidence = _evidence(inputs)
+
+        assert (inputs.metric_integrity_failures, evidence.integrity, evidence.index) == (
+            1,
+            0.5,
+            50.0,
+        )
+
 
 class TestPerCornerConsistency:
     @staticmethod
@@ -118,20 +152,3 @@ class TestPerCornerConsistency:
     def test_missing_corner_is_left_to_coverage(self):
         evidence = _evidence(make_inputs(gcd_metrics(), corners=self._corners()[:1]))
         assert evidence.consistency == pytest.approx(1.0)
-
-    def test_dropped_out_of_range_or_conflicting_metrics_lower_integrity(self):
-        steps = ["synthesis", "post_floorplan", "sta"]
-        base = make_inputs(gcd_metrics(), analyzed_steps=steps)
-        dropped = make_inputs(
-            gcd_metrics(),
-            analyzed_steps=steps,
-            config_warnings=[
-                "core_utilization=-0.3 is out of range (must be > 0); metric treated as UNKNOWN"
-            ],
-        )
-        base_ev = _evidence(base)
-        dropped_ev = _evidence(dropped)
-        assert base_ev.integrity is not None and dropped_ev.integrity is not None
-        assert base_ev.index is not None and dropped_ev.index is not None
-        assert dropped_ev.integrity < base_ev.integrity
-        assert dropped_ev.index < base_ev.index
