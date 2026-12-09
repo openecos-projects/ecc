@@ -68,6 +68,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("drc_count") is None
+        assert inputs.metric_integrity_failures == 1
         assert any("drc_count" in w and "conflicting" in w for w in inputs.config_warnings)
 
     def test_identical_duplicate_record_is_harmless(self, tmp_path):
@@ -79,6 +80,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("drc_count") == 0.0
+        assert inputs.metric_integrity_failures == 0
         assert inputs.config_warnings == []
 
     def test_better_role_record_overrides_conflicting_duplicates(self, tmp_path):
@@ -98,6 +100,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("place_hpwl") == 200.0
+        assert inputs.metric_integrity_failures == 0
         assert inputs.config_warnings == []
 
     def test_same_step_cross_role_conflict_is_unknown(self, tmp_path):

@@ -60,8 +60,8 @@ class TestMetricRangeValidation:
             {"id": "core_utilization", "value": pair[1], "project_role": "final"},
         ]
         warnings: list[str] = []
-        selected = _select_metrics([("post_floorplan", records)], warnings)
-        assert "core_utilization" not in selected
+        selected, failures = _select_metrics([("post_floorplan", records)], warnings)
+        assert (selected, failures) == ({}, 2)
         assert any("out of range" in w for w in warnings)
         assert any("conflicting" in w for w in warnings)
 
@@ -71,8 +71,8 @@ class TestMetricRangeValidation:
             {"id": "core_utilization", "value": 2.0, "project_role": "final"},
         ]
         warnings: list[str] = []
-        selected = _select_metrics([("post_floorplan", records)], warnings)
-        assert "core_utilization" not in selected
+        selected, failures = _select_metrics([("post_floorplan", records)], warnings)
+        assert (selected, failures) == ({}, 1)
         assert len(warnings) == 1
         assert "out of range" in warnings[0]
 
@@ -85,11 +85,11 @@ class TestMetricRangeValidation:
             )
 
         warnings: list[str] = []
-        selected = _select_metrics(payloads, warnings)
+        selected, failures = _select_metrics(payloads, warnings)
         inputs = QorInputs(metrics=selected)
         area = evaluate_dimensions(compute_features(inputs), inputs)["area"]
 
-        assert "core_utilization" not in selected
+        assert (selected, failures) == ({}, 1)
         assert area.value is None
         assert area.state == "UNKNOWN"
         assert any("core_utilization=1.5" in w and "out of range" in w for w in warnings)
@@ -103,8 +103,9 @@ class TestMetricRangeValidation:
             )
 
         warnings: list[str] = []
-        selected = _select_metrics(payloads, warnings)
+        selected, failures = _select_metrics(payloads, warnings)
 
         assert selected["core_utilization"].value == 0.5
         assert selected["core_utilization"].step == "routing"
+        assert failures == 1
         assert any("core_utilization=1.5" in w and "out of range" in w for w in warnings)
