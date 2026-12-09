@@ -102,6 +102,30 @@ def test_tns_fep_and_hold_margin_features_are_published():
     assert published["F_STA_HOLD_FEP"].state == "PASS"
     assert published["F_STA_HOLD_HEADROOM"].value == pytest.approx(-0.025)
     assert published["F_STA_HOLD_HEADROOM"].state == "FAIL"
+    assert published["F_STA_TEFF_NS"].value == pytest.approx(2.2)
+    assert published["F_STA_TEFF_NS"].state == "FAIL"
+    assert published["F_STA_AVD_NS"].value == pytest.approx(5.0 / 12.0)
+    assert published["F_STA_AVD_NS"].state == "FAIL"
+
+
+def test_cts_area_overhead_and_clean_setup_avd():
+    inputs = make_inputs(
+        {
+            "sta_setup_wns": make_metric("sta_setup_wns", 0.5),
+            "sta_setup_tns": make_metric("sta_setup_tns", 0.0),
+            "sta_setup_violation_count": make_metric("sta_setup_violation_count", 0),
+            "cts_buffer_area": make_metric("cts_buffer_area", 120.0),
+            "synthesis_cell_area": make_metric("synthesis_cell_area", 1000.0),
+        },
+        tclk_ns=2.0,
+    )
+    published = compute_features(inputs).supplementary
+    assert published["F_STA_TEFF_NS"].value == pytest.approx(1.5)
+    assert published["F_STA_TEFF_NS"].state == "PASS"
+    assert published["F_STA_AVD_NS"].value is None
+    assert published["F_STA_AVD_NS"].state == "NOT_APPLICABLE"
+    assert published["F_CTS_AREA_OVERHEAD"].value == pytest.approx(0.12)
+    assert published["F_CTS_AREA_OVERHEAD"].state == "PASS"
 
 
 def test_supplementary_features_are_unknown_when_metrics_missing():

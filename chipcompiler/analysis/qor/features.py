@@ -339,10 +339,12 @@ def _add_supplementary_feature(
     state: str,
     interpretation: str,
     artifacts: list | None = None,
+    *,
+    none_state: str = "UNKNOWN",
 ) -> None:
     entry = feature_registry.SUPPLEMENTARY_FEATURE_REGISTRY[feature_id]
     metric_ids = list(entry["input_metric_ids"])
-    resolved_state = state if value is not None else "UNKNOWN"
+    resolved_state = state if value is not None else none_state
     out[feature_id] = feature_registry.make_record(
         feature_id,
         value,
@@ -435,6 +437,43 @@ def _supplementary_features(inputs) -> dict:
         hold_headroom,
         _slack_feature_state(hold_headroom),
         "Signed worst hold slack in clock periods.",
+    )
+    setup_ws = inputs.value("sta_setup_wns")
+    # Effective clock period stays finite for negative slack where Fmax can diverge.
+    raw_teff = (tclk - setup_ws) if tclk and tclk > 0 and setup_ws is not None else None
+    teff = raw_teff if raw_teff is not None and raw_teff > 0 else None
+    _add_supplementary_feature(
+        out,
+        inputs,
+        "F_STA_TEFF_NS",
+        teff,
+        _slack_feature_state(setup_ws),
+        "Effective clock period (Tclk - setup WS) in nanoseconds.",
+    )
+    setup_fep = inputs.value("sta_setup_violation_count")
+    # Average violation depth separates slack-wall failures from isolated outlier paths.
+    avd = (
+        abs(setup_tns) / setup_fep
+        if setup_tns is not None and setup_fep is not None and setup_fep > 0
+        else None
+    )
+    _add_supplementary_feature(
+        out,
+        inputs,
+        "F_STA_AVD_NS",
+        avd,
+        "FAIL",
+        "Average setup violation depth (|TNS| / NVP) in nanoseconds.",
+        none_state="NOT_APPLICABLE" if setup_fep == 0 else "UNKNOWN",
+    )
+    cts_area_overhead = _ratio(inputs.value("cts_buffer_area"), inputs.value("synthesis_cell_area"))
+    _add_supplementary_feature(
+        out,
+        inputs,
+        "F_CTS_AREA_OVERHEAD",
+        cts_area_overhead,
+        "PASS" if cts_area_overhead is not None and cts_area_overhead <= 0.15 else "WATCH",
+        "Clock buffer silicon area relative to synthesized logic cell area.",
     )
     return out
 
