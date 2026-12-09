@@ -1,3 +1,5 @@
+import pytest
+
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.data.workspace.macro_location import render_macro_location_tcl
@@ -10,6 +12,64 @@ class FakeSubFlow:
 
     def update_step(self, **kwargs):
         self.updates.append(kwargs)
+
+
+@pytest.mark.parametrize(
+    ("backend", "analysis_enabled", "placement_only"),
+    [("ecc", True, False), ("ecc", False, True), ("ecc", None, False), ("openroad", True, True)],
+)
+def test_terminal_placement_honors_analysis_setting(
+    monkeypatch, tmp_path, backend, analysis_enabled, placement_only
+):
+    from chipcompiler.replay import capture
+
+    calls = []
+    subflow = FakeSubFlow()
+    workspace = Workspace(
+        directory=tmp_path,
+        parameters=Parameters(
+            data={} if analysis_enabled is None else {"run_analysis": analysis_enabled},
+        ),
+    )
+    step = EccStep(name=StepEnum.PLACEMENT.value)
+
+    class FakeDreamplaceModule:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run_placement(self):
+            return True
+
+    class FakeEccModule:
+        def close(self):
+            pass
+
+        def feature_placement_map(self, **_kwargs):
+            calls.append("feature_placement_map")
+
+    module = FakeEccModule()
+    monkeypatch.setattr(dreamplace_runner, "_placement_backend", lambda *_args: backend)
+    monkeypatch.setattr(dreamplace_runner, "_is_final_placement", lambda _step: True)
+    monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kwargs: subflow)
+    monkeypatch.setattr(dreamplace_runner, "DreamplaceModule", FakeDreamplaceModule)
+    monkeypatch.setattr(dreamplace_runner.ecc_runner, "get_eda_instance", lambda **_kwargs: module)
+    monkeypatch.setattr(dreamplace_runner.ecc_runner, "create_db_engine", lambda *_args: module)
+    monkeypatch.setattr(
+        dreamplace_runner.ecc_runner,
+        "save_data",
+        lambda **_kwargs: calls.append("save_data") or True,
+    )
+    monkeypatch.setattr(
+        dreamplace_runner, "run_analysis", lambda **_kwargs: calls.append("analysis")
+    )
+    monkeypatch.setattr(capture, "capture_placement_result", lambda *_args: calls.append("capture"))
+
+    assert dreamplace_runner.run_placement(workspace, step)
+    placement = next(update for update in subflow.updates if update["step_name"] == "run placement")
+    assert placement.get("info", {}).get("placement_only", False) is placement_only
+    assert calls == (
+        ["capture"] if placement_only else ["save_data", "feature_placement_map", "analysis"]
+    )
 
 
 def test_macro_placement_step_runs_and_saves_outputs(monkeypatch, tmp_path):
