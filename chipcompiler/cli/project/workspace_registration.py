@@ -120,6 +120,7 @@ def register_existing_workspace(
             workspace_path=workspace_path,
             flow_config=metadata.flow_config,
             status=metadata.status,
+            blocking=blocking,
         ),
     )
 
@@ -162,6 +163,7 @@ def import_managed_workspace(
             start_step=start_step,
             end_step=end_step,
             status=metadata.status,
+            blocking=blocking,
         )
 
     return _inspect_and_register(
