@@ -144,7 +144,7 @@ name = "ics55"
 root = "/path/to/icsprout55-pdk"
 
 [flow]
-preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
+preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec | routability_pnr
 ```
 
 Then validate and run:

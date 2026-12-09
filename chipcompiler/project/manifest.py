@@ -27,6 +27,7 @@ PRESET_MANIFEST_RANGE = {
     "syn_sta": ("synthesis", "synthesis"),
     "rtl2gds": ("synthesis", "harden"),
     "synthesis_lec": ("synthesis", "lec@synthesis"),
+    "routability_pnr": ("preplace", "routing"),
 }
 
 

@@ -222,7 +222,7 @@ name = "ics55"           # ics55 is currently the only supported PDK
 root = ""                # empty = fall back to the ECC_PDK_ROOT env var
 
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"       # the complete RTL-to-Harden flow used in this tutorial
 ```
 
@@ -909,7 +909,7 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 ## 9. Next Steps
 
 - Try your own design: edit `top`/`rtl`/`clock_port`/`frequency_mhz` in `ecc.toml`; use a [filelist](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) for multi-file designs;
-- Preset differences: `rtl2gds` (the complete 22-step synthesis-to-Harden chain; the synthesis-level LEC is not in the chain — insert it with `insert_steps = ["lec@synthesis"]`), `syn_sta` (synthesis only), and `synthesis_lec` (Synthesis + the inserted `lec@synthesis` SEC check, two steps);
+- Preset differences: `rtl2gds` (the complete 22-step synthesis-to-Harden chain; the synthesis-level LEC is not in the chain — insert it with `insert_steps = ["lec@synthesis"]`), `syn_sta` (synthesis only), `synthesis_lec` (Synthesis + the inserted `lec@synthesis` SEC check, two steps), and `routability_pnr` (pure routability-driven PnR from `preplace` through `routing`: `preplace → placement → cts → legalization → routing`, with placement STA and timing optimization disabled by default);
 - The PPA-optimization loop and batch sweeps are in §7; read the [QoR Reference](ecc-qor-ref.en.md) and [Sweep Reference](ecc-sweep-ref.en.md) to go deeper;
 - Full command details in the **[ECC CLI User Guide](ecc-user-guide.en.md)** (`ecc doc ug`); extending the CLI is covered in [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli);
 - Driving the flow directly via the Python API (`EngineFlow`): [examples/gcd/ics55flow.py](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/ics55flow.py).

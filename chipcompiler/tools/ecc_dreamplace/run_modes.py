@@ -114,6 +114,41 @@ _STEP_MODES: Final = {
 }
 
 
+#: Pure routability-driven placement defaults for flows that disable timing/STA
+#: during placement while retaining congestion-driven optimization.
+ROUTABILITY_ONLY_PLACEMENT_DEFAULTS: Final[dict[str, object]] = {
+    "flow_kind": "placement",
+    "placement_sizing_mode": "place_only",
+    "diff_timing_driven_placement": 0,
+    "differentiable_timing_obj": 0,
+    "with_sta": 0,
+    "timing_opt_flag": 0,
+    "timing_eval_flag": 0,
+    "timing_opt_enabled": 0,
+    "timing_opt_buffering_enabled": 0,
+    "enable_net_weighting": 0,
+    "pin2pin_net_weighting": 0,
+    "repair_buffering_enable": False,
+    "repair_buffering_midplace_enable": False,
+    "macro_exclusion_field_flag": 0,
+    "d_metric_legalize_flag": 0,
+    "detailed_place_timing_weight_flag": 0,
+    "routability_opt_flag": 1,
+    "adjust_gpugr_area_flag": 1,
+    "l_shape_routability_flag": 1,
+    "l_direction_use_gpugr": 1,
+}
+
+_FLOW_PLACEMENT_DEFAULTS: Final[dict[str, dict[str, object]]] = {
+    "routability_pnr": ROUTABILITY_ONLY_PLACEMENT_DEFAULTS,
+}
+
+
+def flow_placement_defaults(flow_preset: str | None) -> dict[str, object]:
+    """Default placement overrides owned by *flow_preset*, if any."""
+    return dict(_FLOW_PLACEMENT_DEFAULTS.get(flow_preset or "", ()))
+
+
 def step_geometry_mode(step_name: str) -> DreamplaceRunMode | None:
     """The geometry-only mode *step_name*'s DreamPlace config runs, if any."""
     return _STEP_MODES.get(str(step_name))

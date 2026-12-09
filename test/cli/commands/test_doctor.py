@@ -372,6 +372,11 @@ class TestRunPreflight:
         # The mapping derives components from the chain's own tools: a
         # Yosys-only stub chain needs Yosys, not an unconditional ecc-tools.
         assert env_probe.probe_components_for_preset("syn_sta") == ("yosys",)
+        assert env_probe.probe_components_for_preset("routability_pnr") == (
+            "ecc-tools",
+            "dreamplace",
+            "sizer",
+        )
         assert env_probe.probe_components_for_preset("rtl2gds") == (
             "ecc-tools",
             "yosys",

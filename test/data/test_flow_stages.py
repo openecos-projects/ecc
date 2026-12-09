@@ -89,6 +89,7 @@ _SYNTHESIS_TO_FILLER = _CHAIN_NAMES[
         ),
         pytest.param({"preset": "syn_sta"}, id="syn_sta"),
         pytest.param({"preset": "synthesis_lec", "skip_steps": []}, id="synthesis_lec"),
+        pytest.param({"preset": "routability_pnr"}, id="routability_pnr"),
     ],
 )
 def test_the_stages_are_the_analysis_waves_of_the_ledger_a_fresh_run_builds(flow_config):

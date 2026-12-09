@@ -357,7 +357,7 @@ name = "ics55"           # 目前支持 ics55
 root = ""                # icsprout55-pdk 路径；留空则用 ECC_PDK_ROOT 环境变量
 
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"
 # lec_engine: kepler_formal
 lec_engine = "kepler_formal"
@@ -597,7 +597,7 @@ $ ecc run --preset bogus  # 非法 preset（不修改 ecc.toml）
 [error]
   unsupported_preset
   preset: bogus
-  presets: rtl2gds, syn_sta, synthesis_lec
+  presets: rtl2gds, syn_sta, synthesis_lec, routability_pnr
   inspect: ecc config
 rc=1
 ```
@@ -1251,7 +1251,7 @@ ecc flow edit [--enable STEP]... [--disable STEP]... [--insert lec@STEP]... [--r
 ```
 
 `flow list` 以 `flow_step` 记录输出每个已注册 flow preset 及其有序步骤
-（`rtl2gds`、`syn_sta`、`synthesis_lec`），含 `ordinal`、`skippable` 和
+（`rtl2gds`、`syn_sta`、`synthesis_lec`、`routability_pnr`），含 `ordinal`、`skippable` 和
 `default skipped` 标志——即 `ecc run --preset` 选择所用的同一目录。`skippable`
 标记按设计可选的步骤（`diff_opt`、`timing_optimization`、`post_route_lec`）；只要
 其余步骤仍能运行，任何步骤都可以跳过，`ecc flow status` 负责检查。`flow show

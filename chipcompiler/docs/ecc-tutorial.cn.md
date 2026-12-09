@@ -221,7 +221,7 @@ name = "ics55"           # 目前支持 ics55
 root = ""                # 留空则用 ECC_PDK_ROOT 环境变量
 
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"       # 本教程使用的完整 RTL-to-Harden 流程
 ```
 
@@ -903,7 +903,7 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 ## 9. 下一步
 
 - 换你自己的设计：改 `ecc.toml` 的 `top`/`rtl`/`clock_port`/`frequency_mhz`，多文件用 [filelist](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist)；
-- 了解 preset 差异：`rtl2gds`（完整 22 步综合到 Harden 链；综合级 LEC 不在链路中——用 `insert_steps = ["lec@synthesis"]` 插入）、`syn_sta`（仅综合）、`synthesis_lec`（Synthesis + 插入的 `lec@synthesis` SEC 检查，两步）；
+- 了解 preset 差异：`rtl2gds`（完整 22 步综合到 Harden 链；综合级 LEC 不在链路中——用 `insert_steps = ["lec@synthesis"]` 插入）、`syn_sta`（仅综合）、`synthesis_lec`（Synthesis + 插入的 `lec@synthesis` SEC 检查，两步）、`routability_pnr`（从 `preplace` 到 `routing` 的纯可布线性驱动 PnR 链：`preplace → placement → cts → legalization → routing`，布局默认关闭 STA/时序优化）；
 - PPA 优化循环与批量扫描见 §7，深入阅读 [QoR 参考手册](ecc-qor-ref.cn.md)与 [Sweep 参考手册](ecc-sweep-ref.cn.md)；
 - 全部命令细节见 **[ECC CLI 用户指南](ecc-user-guide.cn.md)**（终端：`ecc doc ug --lang cn`）；CLI 扩展开发见 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli)；
 - 用 Python API 直接编排 flow（`EngineFlow`）见 [examples/gcd/ics55flow.py](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/ics55flow.py)。

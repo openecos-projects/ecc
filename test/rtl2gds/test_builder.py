@@ -10,6 +10,7 @@ def test_discovery_includes_current_presets():
         "rtl2gds",
         "syn_sta",
         "synthesis_lec",
+        "routability_pnr",
         "defview",
     }
 
@@ -184,6 +185,26 @@ def test_the_synthesis_lec_preset_builds_the_synthesis_check():
     assert builder_module.build_synthesis_lec_flow() == [
         (StepEnum.SYNTHESIS, "yosys", StateEnum.Unstart),
         ("lec@synthesis", "kepler_formal", StateEnum.Unstart),
+    ]
+
+
+def test_the_routability_pnr_preset_builds_preplace_through_routing():
+    from chipcompiler.data.workspace import build_dynamic_flow_data
+
+    assert builder_module.build_routability_pnr_flow() == [
+        (StepEnum.PREPLACE, "sizer", StateEnum.Unstart),
+        (StepEnum.PLACEMENT, "dreamplace", StateEnum.Unstart),
+        (StepEnum.CTS, "ecc", StateEnum.Unstart),
+        (StepEnum.LEGALIZATION, "dreamplace", StateEnum.Unstart),
+        (StepEnum.ROUTING, "ecc", StateEnum.Unstart),
+    ]
+    ledger = build_dynamic_flow_data({"preset": "routability_pnr"})
+    assert [(step["name"], step["tool"]) for step in ledger.get("steps", [])] == [
+        ("preplace", "sizer"),
+        ("placement", "dreamplace"),
+        ("cts", "ecc"),
+        ("legalization", "dreamplace"),
+        ("routing", "ecc"),
     ]
 
 

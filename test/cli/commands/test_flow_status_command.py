@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -235,3 +236,83 @@ def test_a_start_only_range_ends_at_the_canonical_target_name():
     cfg = SimpleNamespace(flow_preset="rtl2gds")
 
     assert _flow_label(cfg, {"start_step": "filler"}) == "filler..harden"  # pyright: ignore[reportArgumentType]
+
+
+def test_routability_pnr_preset_validates_entry_inputs_and_manifest_range(
+    tmp_path, capsys, create_cli_project, set_flow_preset
+):
+    from chipcompiler.cli.project.config import load_project_config
+    from chipcompiler.project.manifest_write import manifest_range_for_flow
+
+    project_dir = create_cli_project()
+    set_flow_preset(project_dir, "routability_pnr")
+    def_file = tmp_path / "floorplan.def"
+    netlist_file = tmp_path / "floorplan.v"
+    def_file.write_text("DESIGN gcd ;\nEND DESIGN\n", encoding="utf-8")
+    netlist_file.write_text("module gcd; endmodule\n", encoding="utf-8")
+
+    # Without DEF + netlist, flow status reports missing entry inputs for preplace.
+    rc, missing_records = _plan(capsys, project_dir)
+    assert rc == 1
+    assert _records(missing_records, "flow_status") == [
+        {
+            "record": "flow_status",
+            "flow": "routability_pnr",
+            "status": "error",
+            "enabled_count": 5,
+            "step_count": 5,
+            "skip_steps": [],
+            "insert_steps": [],
+            "max_parallel_steps": 4,
+        }
+    ]
+    assert _records(missing_records, "flow_input") == [
+        {
+            "record": "flow_input",
+            "severity": "error",
+            "step": "preplace",
+            "reason": "step_input_missing: preplace requires design.def",
+        },
+        {
+            "record": "flow_input",
+            "severity": "error",
+            "step": "preplace",
+            "reason": "step_input_missing: preplace requires design.netlist",
+        },
+    ]
+
+    # Once DEF + netlist are declared, flow status succeeds with the 5-step chain.
+    toml_path = Path(project_dir) / "ecc.toml"
+    toml_path.write_text(
+        toml_path.read_text(encoding="utf-8").replace(
+            "[design]\n",
+            f'[design]\ndef = "{def_file}"\nnetlist = "{netlist_file}"\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    rc, ready_records = _plan(capsys, project_dir)
+    assert rc == 0
+    assert _records(ready_records, "flow_status") == [
+        {
+            "record": "flow_status",
+            "flow": "routability_pnr",
+            "status": "ok",
+            "enabled_count": 5,
+            "step_count": 5,
+            "skip_steps": [],
+            "insert_steps": [],
+            "max_parallel_steps": 4,
+        }
+    ]
+    assert [(step["step"], step["enabled"]) for step in _records(ready_records, "flow_step")] == [
+        ("preplace", True),
+        ("placement", True),
+        ("cts", True),
+        ("legalization", True),
+        ("routing", True),
+    ]
+    assert manifest_range_for_flow(load_project_config(str(toml_path)), None) == (
+        "preplace",
+        "routing",
+    )

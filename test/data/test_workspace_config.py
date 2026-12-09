@@ -296,6 +296,7 @@ def test_chip_identity_rejects_legacy_long_keys():
 def test_preset_ranges():
     assert flow_range_for_preset("rtl2gds") == ("synthesis", "harden")
     assert flow_range_for_preset("synthesis_lec") == ("synthesis", "lec@synthesis")
+    assert flow_range_for_preset("routability_pnr") == ("preplace", "routing")
 
 
 def test_flow_range_of_section_forms():

@@ -15,6 +15,7 @@ from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
 from chipcompiler.tools.ecc_dreamplace.run_modes import (
     GEOMETRY_ONLY_CONFIG,
     MODE_FLAGS,
+    ROUTABILITY_ONLY_PLACEMENT_DEFAULTS,
     DreamplaceRunMode,
 )
 from chipcompiler.utility import json_read
@@ -532,3 +533,45 @@ def test_disabling_timing_on_placement_resolves_pure_routability_without_sta(
     }
     assert not DreamplaceModule._timing_active(params)
     assert not hasattr(params, "design_inputs") or not params.design_inputs
+
+
+def test_routability_pnr_preset_defaults_placement_to_routability_only_and_keeps_overrides(
+    tmp_path, make_ics55_parameters
+) -> None:
+    from dreamplace.Params import Params
+    from dreamplace.Placer import create_session
+
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    workspace.parameters.data["_flow"] = {"preset": "routability_pnr"}
+    step = _step(workspace, tmp_path, StepEnum.PLACEMENT.value)
+
+    builder.write_step_config(workspace, step)
+    persisted = json_read(builder.step_config_path(workspace, step))
+    assert {key: persisted[key] for key in ROUTABILITY_ONLY_PLACEMENT_DEFAULTS} == (
+        ROUTABILITY_ONLY_PLACEMENT_DEFAULTS
+    )
+
+    module = DreamplaceModule(
+        workspace, step, None, tmp_path / "input.def", tmp_path / "input.v", None, None
+    )
+    params = module._build_params(Params, mode=DreamplaceRunMode.PLACEMENT)
+    assert not DreamplaceModule._timing_active(params)
+    assert type(create_session(SimpleNamespace(params=params))).__name__ != "MidplaceRepairSession"
+
+    # Explicit user overrides still take precedence over preset defaults.
+    workspace.parameters.data["step_params"] = {
+        "placement": {"place.target_density": 0.65, "place.l_shape_routability_flag": 0}
+    }
+    builder.write_step_config(workspace, step)
+    overridden = json_read(builder.step_config_path(workspace, step))
+    assert {
+        "target_density": overridden["target_density"],
+        "l_shape_routability_flag": overridden["l_shape_routability_flag"],
+        "routability_opt_flag": overridden["routability_opt_flag"],
+        "with_sta": overridden["with_sta"],
+    } == {
+        "target_density": 0.65,
+        "l_shape_routability_flag": 0,
+        "routability_opt_flag": 1,
+        "with_sta": 0,
+    }

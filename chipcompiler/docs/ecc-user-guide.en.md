@@ -300,7 +300,7 @@ name = "ics55"           # ics55 is the currently supported PDK
 root = ""                # icsprout55-pdk path; empty falls back to ECC_PDK_ROOT
 
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"
 # lec_engine: kepler_formal
 lec_engine = "kepler_formal"
@@ -537,7 +537,7 @@ $ ecc run --preset bogus  # invalid preset (ecc.toml is not modified)
 [error]
   unsupported_preset
   preset: bogus
-  presets: rtl2gds, syn_sta, synthesis_lec
+  presets: rtl2gds, syn_sta, synthesis_lec, routability_pnr
   inspect: ecc config
 rc=1
 ```
@@ -1252,7 +1252,7 @@ ecc flow edit [--enable STEP]... [--disable STEP]... [--insert lec@STEP]... [--r
 ```
 
 `flow list` prints every registered flow preset and its ordered steps (`rtl2gds`, `syn_sta`,
-`synthesis_lec`) as `flow_step` records with `ordinal`, `skippable`, and `default skipped`
+`synthesis_lec`, `routability_pnr`) as `flow_step` records with `ordinal`, `skippable`, and `default skipped`
 flags — the same catalog `ecc run --preset` selects from. `skippable` marks the steps that
 are optional by design (`diff_opt`, `timing_optimization`, `post_route_lec`); any step
 may be skipped when the rest can still run, which `ecc flow status` checks. `flow show FLOW_ID` filters to one

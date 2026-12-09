@@ -219,7 +219,7 @@ name = "ics55"
 root = ""
 
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"
 # lec_engine: kepler_formal
 lec_engine = {lec_engine}

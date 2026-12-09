@@ -382,6 +382,21 @@ def build_synthesis_lec_flow(*, lec_engine: LECEngineEnum | str = DEFAULT_LEC_EN
     return steps
 
 
+_ROUTABILITY_PNR_STEPS: Final[tuple[StepEnum, ...]] = (
+    StepEnum.PREPLACE,
+    StepEnum.PLACEMENT,
+    StepEnum.CTS,
+    StepEnum.LEGALIZATION,
+    StepEnum.ROUTING,
+)
+
+
+def build_routability_pnr_flow() -> list:
+    """Routability-driven P&R acceptance flow: preplace through routing."""
+    tools = dict(_RTL2GDS_CHAIN)
+    return [(step, tools[step], StateEnum.Unstart) for step in _ROUTABILITY_PNR_STEPS]
+
+
 def build_defview_flow() -> list:
     """LEF+DEF layout preview: load the design DEF and export a geometry snapshot."""
     return [(StepEnum.DEFVIEW, ToolName.ECC.value, StateEnum.Unstart)]

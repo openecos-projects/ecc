@@ -188,3 +188,34 @@ def test_an_inserted_check_follows_the_step_it_checks_first():
         producers=(("golden_netlist", "synthesis"), ("netlist", "synthesis")),
         after=("cts", "synthesis"),
     )
+
+
+def test_routability_pnr_preset_plans_mid_chain_and_requires_legalization():
+    chain = preset_chain("routability_pnr")
+    plan = plan_flow(chain, skip_steps=DEFAULT_SKIP_STEPS)
+
+    assert plan == FlowPlan(
+        steps=(
+            PlannedStep("preplace", "sizer", enabled=True, optional=False),
+            PlannedStep("placement", "dreamplace", enabled=True, optional=False),
+            PlannedStep("cts", "ecc", enabled=True, optional=False),
+            PlannedStep("legalization", "dreamplace", enabled=True, optional=False),
+            PlannedStep("routing", "ecc", enabled=True, optional=False),
+        ),
+        available=frozenset(
+            {
+                DesignState.RTL,
+                DesignState.NETLIST,
+                AnalysisData.GOLDEN_NETLIST,
+                DesignState.FLOORPLAN,
+                DesignState.MACROS_PLACED,
+                DesignState.PDN,
+            }
+        ),
+        violations=(),
+    )
+
+    unlegalized = plan_flow(chain, skip_steps=["legalization"])
+    assert unlegalized.errors == (
+        PlanViolation("routing", Severity.ERROR, frozenset({DesignState.LEGAL}), ("legalization",)),
+    )

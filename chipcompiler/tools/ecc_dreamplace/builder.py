@@ -26,7 +26,7 @@ from chipcompiler.utility.path import require_path
 
 from .diff_opt import apply_diff_opt_defaults
 from .diff_opt import prepare_drive_table as prepare_diff_opt_drive_table
-from .run_modes import force_mode_config, step_geometry_mode
+from .run_modes import flow_placement_defaults, force_mode_config, step_geometry_mode
 from .timing_coefficients import resolve_timing_coefficients
 
 
@@ -375,6 +375,16 @@ def _apply_step_schema_defaults(base_params: dict, workspace: Workspace, step_na
     return params
 
 
+def _workspace_flow_preset(workspace: Workspace) -> str | None:
+    raw_flow = _current_parameter_data(workspace).get("_flow")
+    if not isinstance(raw_flow, dict):
+        raw_flow = workspace.parameters.data.get("_flow")
+    if not isinstance(raw_flow, dict):
+        return None
+    preset = raw_flow.get("preset")
+    return preset if isinstance(preset, str) and preset else None
+
+
 def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     """Resolve *step*'s DreamPlace config from the workspace baseline into its step directory."""
     if not workspace.config:
@@ -382,7 +392,9 @@ def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     base_params = _apply_step_schema_defaults(
         json_read(workspace.config["dreamplace"]), workspace, step.name
     )
-    if step.name == SkippableStepEnum.TIMING_OPT.value:
+    if step.name == StepEnum.PLACEMENT.value:
+        base_params.update(flow_placement_defaults(_workspace_flow_preset(workspace)))
+    elif step.name == SkippableStepEnum.TIMING_OPT.value:
         base_params["cell_padding_sites"] = 0
     # The step's own values replay as part of its direct config patch.
     params, parameter_data, explicit_keys = _apply_workspace_dreamplace_overrides(

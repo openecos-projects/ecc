@@ -221,6 +221,11 @@ def _with_inserted(
 
 
 def _available_before(chain_names: Sequence[str], entry: str) -> frozenset[DesignData]:
+    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+
+    canonical = rtl2gds_step_names()
+    if entry in canonical:
+        return design_data_after(canonical[: canonical.index(entry)], available=_CHAIN_INPUT)
     return design_data_after(chain_names[: chain_names.index(entry)], available=_CHAIN_INPUT)
 
 

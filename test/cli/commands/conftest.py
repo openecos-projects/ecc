@@ -190,6 +190,7 @@ def patch_all_flow_builders():
             ("build_rtl2gds_flow", "gds"),
             ("build_syn_sta_flow", "signoff"),
             ("build_synthesis_lec_flow", "abstract_lef"),
+            ("build_routability_pnr_flow", "defview"),
         ):
             steps = [("synthesis", "yosys", "Unstart"), (marker, "ecc", "Unstart")]
             markers[attr] = steps

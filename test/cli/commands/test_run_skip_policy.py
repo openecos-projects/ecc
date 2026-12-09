@@ -15,6 +15,7 @@ from chipcompiler.project.manifest import load_manifest
         ("rtl2gds", "build_rtl2gds_flow"),
         ("syn_sta", "build_syn_sta_flow"),
         ("synthesis_lec", "build_synthesis_lec_flow"),
+        ("routability_pnr", "build_routability_pnr_flow"),
     ],
 )
 def test_run_dispatches_builder_for_preset(

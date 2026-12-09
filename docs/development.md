@@ -787,7 +787,7 @@ uv run ecc pdk show
 
 `ecc run --preset <name>` overrides `[flow] preset` for a single run without
 editing `ecc.toml`. Valid names are auto-discovered from
-`chipcompiler/rtl2gds/builder.py` (`rtl2gds | syn_sta | synthesis_lec`); the
+`chipcompiler/rtl2gds/builder.py` (`rtl2gds | syn_sta | synthesis_lec | routability_pnr`); the
 `rtl2gds` preset is the full synthesis-to-harden chain (22 canonical steps;
 LEC checks other than `post_route_lec` are inserted with `[flow] insert_steps`,
 see [Skippable Flow Steps](#skippable-flow-steps);
@@ -965,7 +965,7 @@ LEC is inserted. Like
 
 ```toml
 [flow]
-# preset: rtl2gds | syn_sta | synthesis_lec
+# preset: rtl2gds | syn_sta | synthesis_lec | routability_pnr
 preset = "rtl2gds"
 # lec_engine: kepler_formal
 lec_engine = "kepler_formal"
@@ -1044,7 +1044,7 @@ name = "ics55"
 root = "/path/to/ics55"
 
 [flow]
-preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
+preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec | routability_pnr
 # Optional: skip_steps = ["diff_opt"] (default); any chain step may be
 # listed (check with `ecc flow status`); [] runs everything
 ```
