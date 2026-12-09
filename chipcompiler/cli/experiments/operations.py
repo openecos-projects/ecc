@@ -33,6 +33,7 @@ from chipcompiler.cli.inspection.failure import (
     RESUMABLE_FAILURES,
     failure_fields,
 )
+from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
@@ -155,10 +156,8 @@ def diagnose_workspace(
     workspace = workspace_dir or workspace_path(project, workspace_name)
     flow_value = load_json(workspace / "home" / "flow.json", {})
     checklist_value = load_json(workspace / "home" / "checklist.json", {})
-    qor_value = load_json(workspace / "home" / "qor_report.json", {})
     flow = flow_value if isinstance(flow_value, dict) else {}
     checklist = checklist_value if isinstance(checklist_value, dict) else {}
-    qor = qor_value if isinstance(qor_value, dict) else {}
     steps = flow.get("steps", [])
     failed_steps = []
     failures = []
@@ -178,7 +177,7 @@ def diagnose_workspace(
     items = checklist_items(checklist)
     blocked_items = [item.get("id", "unknown") for item in items if item_blocked(item)]
     checks_state = checklist_status(checklist)
-    score = qor_score(qor)
+    score = read_workspace_qor(workspace, allow_legacy=True)["score"]
     missing = [
         str(path.relative_to(workspace))
         for path in (workspace / "home" / "flow.json", workspace / "home" / "checklist.json")
@@ -190,7 +189,7 @@ def diagnose_workspace(
         else "blocked"
         if blocked_items or checks_state == "blocked"
         else "attention"
-        if missing or not qor or flow_state != "success" or checks_state != "passed"
+        if missing or score is None or flow_state != "success" or checks_state != "passed"
         else "passed"
     )
     selector = f"--project {project} --workspace {workspace_name}"
@@ -223,7 +222,7 @@ def diagnose_workspace(
             "blocked_items": blocked_items,
         },
         "qor": {
-            "available": bool(qor),
+            "available": score is not None,
             "score": score if score is not None else "unknown",
         },
         "missing_artifacts": missing,

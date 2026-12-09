@@ -1,86 +1,11 @@
 from pathlib import Path
 
-from chipcompiler.analysis.qor.schema import validate_report
 from chipcompiler.cli.core.output import flow_step_status
-from chipcompiler.cli.inspection.discovery import get_run_status
-from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
+from chipcompiler.cli.inspection.qor_evidence import read_workspace_flow, read_workspace_qor
 from chipcompiler.data.flow.policy import ledger_category
 from chipcompiler.data.types import FlowStepCategory
-from chipcompiler.engine.snapshot.limits import ENGINEERING_SNAPSHOT_MAX_BYTES
 from chipcompiler.project.manifest import ProjectManifest
-
-
-def _flow(root: Path) -> tuple[list[dict], str]:
-    result = read_workspace_artifact(
-        root, root / "home" / "flow.json", ENGINEERING_SNAPSHOT_MAX_BYTES
-    )
-    if result.status != "available" or result.data is None:
-        return [], result.status
-    steps = result.data.get("steps")
-    if not isinstance(steps, list) or any(
-        not isinstance(step, dict)
-        or not isinstance(step.get("name"), str)
-        or not step["name"]
-        or not isinstance(step.get("tool"), str)
-        or not step["tool"]
-        or not isinstance(step.get("state"), str)
-        for step in steps
-    ):
-        return [], "invalid"
-    identities = [(step["name"], step["tool"]) for step in steps]
-    if len(identities) != len(set(identities)):
-        return [], "invalid"
-    return steps, get_run_status(result.data)
-
-
-def _qor(root: Path, steps: list[dict], flow_status: str) -> dict:
-    source = root / "home" / "qor_report.json"
-    result = read_workspace_artifact(root, source, ENGINEERING_SNAPSHOT_MAX_BYTES)
-    record = {
-        "score": None,
-        "availability": result.status,
-        "scalar_status": None,
-        "profile": None,
-        "scoring_engine": None,
-        "source": str(source),
-        "provisional": flow_status == "ongoing",
-    }
-    if result.status != "available" or result.data is None:
-        return record
-    report = result.data
-    try:
-        invalid = bool(validate_report(report))
-    except (TypeError, ValueError, OverflowError):
-        invalid = True
-    if invalid:
-        record["availability"] = "invalid"
-        return record
-    summary = report["scalar_summary"]
-    try:
-        identity_matches = Path(report["workspace"]).resolve() == root.resolve()
-    except (OSError, RuntimeError, TypeError, ValueError):
-        identity_matches = False
-    if not identity_matches:
-        record["availability"] = "identity_mismatch"
-        return record
-    record.update(
-        scalar_status=summary["status"],
-        profile=summary["profile"],
-        scoring_engine=report["scoring_engine"],
-    )
-    states = {step["name"]: step["state"] for step in steps}
-    if (
-        flow_status in {"missing", "invalid", "oversized"}
-        or len(states) != len(steps)
-        or report["flow_steps"] != states
-    ):
-        record["availability"] = "stale"
-    elif summary["score"] is None or summary["status"] == "NOT_RATED":
-        record["availability"] = "not_rated"
-    else:
-        record["score"] = summary["score"]
-    return record
 
 
 def build_project_matrix(manifest: ProjectManifest) -> dict:
@@ -89,8 +14,8 @@ def build_project_matrix(manifest: ProjectManifest) -> dict:
     warnings = []
     for workspace in manifest.workspaces:
         root = Path(workspace.workspace_path)
-        steps, flow_status = _flow(root)
-        qor = _qor(root, steps, flow_status)
+        steps, flow_status = read_workspace_flow(root)
+        qor = read_workspace_qor(root, flow=(steps, flow_status))
         if flow_status in {"missing", "invalid", "oversized"}:
             warnings.append(f"{workspace.workspace_id}: flow {flow_status}")
         if qor["availability"] != "available":
