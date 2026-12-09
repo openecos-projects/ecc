@@ -9,8 +9,8 @@ from chipcompiler.cli.inspection.discovery import (
     resolve_loaded_workspace,
     workspace_display,
 )
-from chipcompiler.cli.inspection.evidence_summary import qor_score
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
+from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import CheckState, SkippableStepEnum, StateEnum, StepEnum
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.utility import JsonObject
@@ -142,11 +142,15 @@ def _flow_gate(root: Path) -> dict:
 
 
 def _qor_gate(root: Path) -> dict:
-    data = _read(root / "home" / "qor_report.json")
-    score = qor_score(data) if isinstance(data, dict) else None
-    if score is not None:
+    evidence = read_workspace_qor(root, allow_legacy=True)
+    if evidence["score"] is not None:
         return {"status": "pass", "reason": "qor_available", "source": "home/qor_report.json"}
-    return {"status": "unknown", "reason": "qor_unavailable", "source": "home/qor_report.json"}
+    return {
+        "status": "unknown",
+        "reason": "qor_unavailable",
+        "source": "home/qor_report.json",
+        "stale": evidence["availability"] == "stale",
+    }
 
 
 def _checklist_gate(review: dict) -> dict:
