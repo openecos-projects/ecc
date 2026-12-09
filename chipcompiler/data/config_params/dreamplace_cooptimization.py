@@ -164,7 +164,7 @@ SCHEMAS = (
         "place.l_direction_use_gpugr",
         "dreamplace",
         ("l_direction_use_gpugr",),
-        0,
+        1,
         applies="placement",
         description=(
             "whether use Xplace gpugr route entries instead of iRT EGR guide to resolve "

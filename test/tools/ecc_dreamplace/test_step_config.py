@@ -472,3 +472,63 @@ def test_placement_single_side_padding_does_not_leak_into_sizing_or_timing_opt(
             "detailed_place_with_padding_flag": 0,
         },
     }
+
+
+def test_disabling_timing_on_placement_resolves_pure_routability_without_sta(
+    tmp_path, make_ics55_parameters
+) -> None:
+    from dreamplace.Params import Params
+
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    workspace.parameters.data["step_params"] = {
+        "placement": {
+            "place.diff_timing_driven_placement": 0,
+            "place.differentiable_timing_obj": 0,
+            "place.with_sta": 0,
+            "place.timing_eval_flag": 0,
+            "place.timing_opt_enabled": 0,
+            "place.timing_opt_buffering_enabled": 0,
+            "place.routability_opt_flag": 1,
+            "place.adjust_gpugr_area_flag": 1,
+            "place.l_shape_routability_flag": 1,
+        }
+    }
+    step = _step(workspace, tmp_path, StepEnum.PLACEMENT.value)
+
+    builder.write_step_config(workspace, step)
+    persisted = json_read(builder.step_config_path(workspace, step))
+    assert persisted["buffering_candidate_strategy"] == "continuous"
+
+    module = DreamplaceModule(
+        workspace, step, None, tmp_path / "input.def", tmp_path / "input.v", None, None
+    )
+    params = module._build_params(Params, mode=DreamplaceRunMode.PLACEMENT)
+
+    assert {
+        key: getattr(params, key)
+        for key in (
+            "diff_timing_driven_placement",
+            "differentiable_timing_obj",
+            "with_sta",
+            "timing_eval_flag",
+            "timing_opt_enabled",
+            "timing_opt_buffering_enabled",
+            "routability_opt_flag",
+            "adjust_gpugr_area_flag",
+            "l_shape_routability_flag",
+            "l_direction_use_gpugr",
+        )
+    } == {
+        "diff_timing_driven_placement": 0,
+        "differentiable_timing_obj": 0,
+        "with_sta": 0,
+        "timing_eval_flag": 0,
+        "timing_opt_enabled": 0,
+        "timing_opt_buffering_enabled": 0,
+        "routability_opt_flag": 1,
+        "adjust_gpugr_area_flag": 1,
+        "l_shape_routability_flag": 1,
+        "l_direction_use_gpugr": 1,
+    }
+    assert not DreamplaceModule._timing_active(params)
+    assert not hasattr(params, "design_inputs") or not params.design_inputs

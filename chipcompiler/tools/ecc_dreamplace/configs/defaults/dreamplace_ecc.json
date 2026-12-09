@@ -223,7 +223,7 @@
     ],
     "placement_sizing_mode": "place_only",
     "openroad_vt_suffixes": [],
-    "l_direction_use_gpugr": 0,
+    "l_direction_use_gpugr": 1,
     "l_shape_use_ggr_topology": 0,
     "l_shape_capacity_al_enable": 0,
     "l_shape_overflow_threshold": 0.3,

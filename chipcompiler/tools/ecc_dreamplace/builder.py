@@ -65,7 +65,11 @@ def _apply_placement_buffering_profile(
 ) -> tuple[dict, set[str]]:
     """Expand the small placement buffering mode into internal lane settings."""
 
-    if step.name != StepEnum.PLACEMENT.value or params.get("buffering_mode") != "candidate":
+    if (
+        step.name != StepEnum.PLACEMENT.value
+        or not params.get("timing_opt_enabled", 1)
+        or params.get("buffering_mode") != "candidate"
+    ):
         return params, set()
     drive_type_mode = params.get("buffering_candidate_drive_type_mode") or "fast_buffers"
     candidate_policy = params.get("buffering_candidate_policy") or "rebuffer_sites"

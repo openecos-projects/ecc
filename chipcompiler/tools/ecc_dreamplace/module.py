@@ -73,7 +73,15 @@ class DreamplaceModule:
 
         params = params_cls()
         params.fromJson(config)
+        # Keep the template's timing_placement_carrier dormant when timing is
+        # disabled; marking it explicit makes configure_timing_placement_carrier
+        # turn STA and differentiable timing back on.
+        timing_active = self._timing_active(params) or bool(
+            getattr(params, "timing_opt_enabled", 0)
+        )
         for name in config:
+            if name == "timing_placement_carrier" and not timing_active:
+                continue
             setattr(params, f"_{name}_explicit", True)
 
         from dreamplace.flows.config.resolver import apply_flow_defaults
