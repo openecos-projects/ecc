@@ -89,6 +89,12 @@ def delete_managed_workspace(
         snapshot = _check_revision(workspace, expected_revision)
         if delete_directory:
             _validate_deletable_workspace(project, workspace, staging)
+            nested = load_manifest(str(project)).nested_workspace(workspace)
+            if nested is not None:
+                raise WorkspaceLifecycleError(
+                    "workspace_path_unsafe",
+                    f"Directory contains registered workspace {nested.workspace_id!r}",
+                )
             write_workspace_command(
                 workspace,
                 command_id,

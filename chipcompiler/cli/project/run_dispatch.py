@@ -126,6 +126,12 @@ def _prepare_run_target(command_input, ctx, run_dir: str, run_name: str, ws_lock
         # the replacement is built.
         ws_locks.enter_context(workspace_lock(Path(run_dir), blocking=not command_input.no_wait))
         from chipcompiler.cli.project.revision import expected_revision_error
+        from chipcompiler.cli.project.workspace_location import workspace_replacement_error
+
+        if ctx.project_state == "manifest":
+            problem = workspace_replacement_error(ctx.project_dir, run_dir)
+            if problem is not None:
+                return CommandResult.err([error_record("workspace_path_unsafe", reason=problem)])
 
         conflict = expected_revision_error(
             run_dir,

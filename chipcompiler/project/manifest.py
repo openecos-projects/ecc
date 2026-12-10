@@ -111,6 +111,15 @@ class ProjectManifest:
                 return workspace
         return None
 
+    def nested_workspace(self, directory: str | Path) -> ManifestWorkspace | None:
+        """Find a registration whose files would move with this directory."""
+        target = Path(directory).resolve()
+        for entry in self.workspaces:
+            path = Path(entry.workspace_path).resolve()
+            if path != target and path.is_relative_to(target):
+                return entry
+        return None
+
 
 def _optional_str(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
