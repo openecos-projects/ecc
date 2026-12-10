@@ -85,28 +85,10 @@ def macro_show(args, ctx: CommandContext) -> CommandResult:
     schema = lookup_schema(MACRO_PARAM)
 
     if getattr(args, "workspace", None) is not None:
-        from chipcompiler.cli.command_handlers.workspace_params import _load_workspace
+        from chipcompiler.cli.command_handlers.workspace_params import _query_workspace
 
-        workspace = _load_workspace(ctx)
-        placements = _workspace_placements(workspace, schema)
-        from chipcompiler.data.workspace import workspace_config_paths
-
-        file_path = workspace_config_paths(workspace.directory)["macro_location"]
-        record = {
-            "param": MACRO_PARAM,
-            "placements": placements,
-            "file": str(file_path),
-            "source": "workspace",
-            "workspace": ctx.run_id,
-        }
-        try:
-            file_placements = _read_file_placements(file_path)
-        except CommandError as error:
-            record["file_error"] = error.records[0].get("reason", str(error))
-        else:
-            record["file_placements"] = file_placements
-            record["diverged"] = not _same_placements(placements, file_placements)
-        return CommandResult.ok([record])
+        with _query_workspace(ctx) as workspace:
+            return _show_workspace_macros(ctx, workspace, schema)
 
     manifest_error = _manifest_mode_error(ctx)
     if manifest_error is not None:
@@ -121,6 +103,28 @@ def macro_show(args, ctx: CommandContext) -> CommandResult:
             }
         ]
     )
+
+
+def _show_workspace_macros(ctx: CommandContext, workspace, schema) -> CommandResult:
+    from chipcompiler.data.workspace import workspace_config_paths
+
+    placements = _workspace_placements(workspace, schema)
+    file_path = workspace_config_paths(workspace.directory)["macro_location"]
+    record = {
+        "param": MACRO_PARAM,
+        "placements": placements,
+        "file": str(file_path),
+        "source": "workspace",
+        "workspace": ctx.run_id,
+    }
+    try:
+        file_placements = _read_file_placements(file_path)
+    except CommandError as error:
+        record["file_error"] = error.records[0].get("reason", str(error))
+    else:
+        record["file_placements"] = file_placements
+        record["diverged"] = not _same_placements(placements, file_placements)
+    return CommandResult.ok([record])
 
 
 # ---------------------------------------------------------------------------

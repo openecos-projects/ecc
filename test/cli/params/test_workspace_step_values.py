@@ -18,7 +18,7 @@ def managed_workspace(create_cli_project, monkeypatch):
     steps.insert(
         2, {**steps[1], "name": "diff_opt", "directory": "diff_opt_dreamplace", "state": "Success"}
     )
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     return project_dir, workspace
