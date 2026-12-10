@@ -1,9 +1,11 @@
 """Workspace-scoped variants of the schema-backed parameter commands."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
+from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.data.step_parameters import (
@@ -60,9 +62,9 @@ def param_unset(args, ctx: CommandContext) -> CommandResult:
 @command_handler
 def param_show(args, ctx: CommandContext) -> CommandResult:
     schema, step = _schema_and_workspace_error(args.key, ctx)
-    workspace = _load_workspace(ctx)
     try:
-        value = workspace_param_value(workspace, schema, step=step)
+        with _query_workspace(ctx) as workspace:
+            value = workspace_param_value(workspace, schema, step=step)
     except ValueError as exc:
         return CommandResult.err(
             [error_record("workspace_param_refresh_required", param=args.key, reason=str(exc))]
@@ -72,7 +74,11 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
 
 @command_handler
 def param_list(args, ctx: CommandContext) -> CommandResult:
-    workspace = _load_workspace(ctx)
+    with _query_workspace(ctx) as workspace:
+        return _list_workspace_params(args, ctx, workspace)
+
+
+def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResult:
     selected_step = str(args.step or "")
     canonical_step = str(args.step or "")
     overrides = {
@@ -144,19 +150,19 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
 
 @command_handler
 def param_diff(args, ctx: CommandContext) -> CommandResult:
-    workspace = _load_workspace(ctx)
-    records = [
-        {
-            "param": record["key"]
-            if record.get("step") is None
-            else step_key(record["step"], record["key"]),
-            "value": record.get("value"),
-            "baseline": record["baseline"],
-            "source": "workspace",
-            "workspace": ctx.run_id,
-        }
-        for record in workspace_param_diff(workspace)
-    ]
+    with _query_workspace(ctx) as workspace:
+        records = [
+            {
+                "param": record["key"]
+                if record.get("step") is None
+                else step_key(record["step"], record["key"]),
+                "value": record.get("value"),
+                "baseline": record["baseline"],
+                "source": "workspace",
+                "workspace": ctx.run_id,
+            }
+            for record in workspace_param_diff(workspace)
+        ]
     return CommandResult.ok(records or [{"diff_status": "clean", "workspace": ctx.run_id}])
 
 
@@ -460,12 +466,48 @@ def _schema_and_workspace_error(key: str, ctx: CommandContext):
     return schema, step
 
 
-def _load_workspace(ctx: CommandContext):
+@contextmanager
+def _query_workspace(ctx: CommandContext):
+    from chipcompiler.data.workspace.transaction import (
+        WorkspaceTransactionPending,
+        read_workspace_file_transaction,
+    )
+
+    _workspace_scope_error(ctx)
+    try:
+        with read_workspace_file_transaction(ctx.run_dir):
+            yield _load_workspace(ctx, read_only=True)
+    except WorkspaceTransactionPending as exc:
+        raise CommandError(
+            [
+                error_record(
+                    "workspace_recovery_required",
+                    workspace=ctx.run_id,
+                    reason=str(exc),
+                    repair_cmd=disclosure_cmd("ecc project reconcile", ctx.project),
+                )
+            ]
+        ) from exc
+    except BlockingIOError as exc:
+        raise CommandError(
+            [error_record("workspace_busy", workspace=ctx.run_id, reason=str(exc))], exit_code=20
+        ) from exc
+    except OSError as exc:
+        raise CommandError(
+            [error_record("invalid_workspace", workspace=ctx.run_id, reason=str(exc))]
+        ) from exc
+
+
+def _load_workspace(ctx: CommandContext, *, read_only: bool = False):
     _workspace_scope_error(ctx)
     from chipcompiler.data import load_workspace
 
     try:
-        workspace = load_workspace(ctx.run_dir)
+        workspace = (
+            load_workspace(ctx.run_dir, read_only=True)
+            if read_only
+            else load_workspace(ctx.run_dir)
+        )
     except Exception as exc:
         raise CommandError(
             [error_record("invalid_workspace", workspace=ctx.run_dir, reason=str(exc))]

@@ -11,7 +11,7 @@ def _project_with_workspace(create_cli_project, monkeypatch) -> str:
     project_dir = create_cli_project()
     _write_manifest(project_dir)
     workspace = _workspace(Path(project_dir) / "baseline")
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     return project_dir
