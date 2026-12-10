@@ -382,3 +382,21 @@ def probe_components_for_steps(steps) -> tuple[str, ...]:
         for component in ("ecc-tools", "yosys", "dreamplace", "sizer", "kepler-formal")
         if component in mapped
     )
+
+
+def static_probe(component: str) -> ProbeResult:
+    """Discover host components without importing native runtimes or executing tools."""
+    if component == "yosys":
+        from chipcompiler.tools.yosys.utility import get_yosys_command
+
+        available = bool(get_yosys_command())
+    elif component in {"dreamplace", "ecc-tools"}:
+        module = "dreamplace" if component == "dreamplace" else "ecc_tools_bin"
+        available = importlib.util.find_spec(module) is not None
+    else:
+        return _PROBES[component]()
+    return ProbeResult(
+        component,
+        PASS if available else FAIL,
+        remediation="" if available else f"Install {component}.",
+    )

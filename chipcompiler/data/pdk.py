@@ -122,7 +122,7 @@ class PDK:
         )
         return [path for path in paths if not path.is_file()]
 
-    def validate(self, configured_fields: Iterable[str] = ()) -> None:
+    def validate(self, configured_fields: Iterable[str] = (), *, check_gds: bool = True) -> None:
         """Check the effective PDK after whole-field overrides have been applied."""
         errors = []
         if self.root and not self.root.is_dir():
@@ -139,7 +139,7 @@ class PDK:
             errors.append("PDK tech LEF is missing")
         elif self.tech in missing:
             errors.append(f"PDK tech LEF not found: {display(self.tech, 'tech')}")
-        if not self.gds and self._requires_gds(configured):
+        if check_gds and not self.gds and self._requires_gds(configured):
             errors.append("PDK has no GDS files")
         if all(path in missing for path in self.lefs):
             errors.append("PDK has no LEF files")
@@ -148,7 +148,7 @@ class PDK:
         for field_name, paths, label in (
             ("lefs", self.lefs, "LEF"),
             ("libs", self.libs, "liberty file"),
-            ("gds", self.gds, "GDS file"),
+            ("gds", self.gds if check_gds else [], "GDS file"),
         ):
             for path in paths:
                 if path in missing:

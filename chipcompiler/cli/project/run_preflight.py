@@ -4,6 +4,10 @@
 from dataclasses import asdict, fields
 from pathlib import Path
 
+from chipcompiler.cli.core.output import disclosure_cmd
+from chipcompiler.cli.core.records import error_record
+from chipcompiler.cli.core.types import CommandResult
+
 _PDK_GDS_STEPS = frozenset({"harden", "gds", "drc", "lvs", "antenna_check"})
 _PDK_MAPPING_STEPS = frozenset({"filler", "harden"})
 _PDK_SDC_STEPS = frozenset({"sta", "power_analysis", "harden"})
@@ -38,7 +42,7 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
             )
         ]
     try:
-        pdk = get_pdk(cfg.pdk_name, root, overrides=resolve_pdk_overrides(cfg))
+        pdk = get_pdk(cfg.pdk_name, root, overrides=resolve_pdk_overrides(cfg), validate=False)
     except (OSError, ValueError) as exc:
         return [_issue("pdk", root, str(exc))]
     # SDC is generated during workspace creation, so only the PDK contents
@@ -64,7 +68,7 @@ def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
     return failure["reason"] if failure else None
 
 
-def whitespace_path_problem(cfg, flow_config, path: str) -> str | None:
+def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None) -> str | None:
     """Say why a workspace at *path* cannot run the project's flow; None when it can.
 
     Sizer reads its inputs from a command file whose values cannot hold
@@ -76,14 +80,15 @@ def whitespace_path_problem(cfg, flow_config, path: str) -> str | None:
     from chipcompiler.cli.project.flow_selection import project_flow_plan
     from chipcompiler.data.types import ToolName
 
-    try:
-        plan = project_flow_plan(cfg, flow_config)
-    except ValueError:
-        # Config validation reports an invalid step policy.
-        return None
-    if plan is None:
-        return None
-    steps = [step.name for step in plan.steps if step.enabled and step.tool == ToolName.SIZER.value]
+    if selected_steps is None:
+        try:
+            plan = project_flow_plan(cfg, flow_config)
+        except ValueError:
+            return None
+        if plan is None:
+            return None
+        selected_steps = [step for step in plan.steps if step.enabled]
+    steps = [step.name for step in selected_steps if step.tool == ToolName.SIZER.value]
     if not steps:
         return None
     return (
@@ -99,16 +104,22 @@ def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
 
     issues: list[dict] = []
     root = str(getattr(pdk, "root", "") or "")
+    from chipcompiler.data.pdk import PDK
+
     try:
-        pdk.validate()
+        if isinstance(pdk, PDK):
+            pdk.validate(check_gds=False)
+        else:
+            pdk.validate()
     except (OSError, ValueError) as exc:
         issues.append(_issue("pdk", root, str(exc)))
 
     selected = set(step_names)
-    if selected & _PDK_GDS_STEPS and not pdk.gds:
+    if selected & _PDK_GDS_STEPS:
         from chipcompiler.tools.ecc.gds_merge import derive_gds_from_lefs
 
-        if not derive_gds_from_lefs(pdk.lefs):
+        gds = pdk.gds or derive_gds_from_lefs(pdk.lefs)
+        if not gds or not all(Path(p).is_file() for p in gds):
             issues.append(
                 _issue("pdk-gds", root, "Configure pdk.overrides.gds with the cell GDS files.")
             )
@@ -155,7 +166,7 @@ def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
     return issues
 
 
-def tool_issues(selected_steps) -> list[dict]:
+def tool_issues(selected_steps, *, static: bool = False) -> list[dict]:
     """Probe only the host tools required by the selected workspace steps."""
     probes = [(step.name, step.tool, "Unstart") for step in selected_steps if step.tool]
     if not probes:
@@ -163,7 +174,11 @@ def tool_issues(selected_steps) -> list[dict]:
 
     from chipcompiler.cli.inspection import env_probe
 
-    results = env_probe.probe_environment(env_probe.probe_components_for_steps(probes))
+    components = env_probe.probe_components_for_steps(probes)
+    if static:
+        results = [env_probe.static_probe(component) for component in components]
+    else:
+        results = env_probe.probe_environment(components)
     return [
         asdict(result) for result in results if result.status == env_probe.FAIL and result.required
     ]
@@ -173,6 +188,7 @@ def config_issues(workspace, selected_steps) -> list[dict]:
     """Validate workspace config files and external paths they reference."""
     from chipcompiler.data.workspace import step_config_paths
     from chipcompiler.utility import json_read
+    from chipcompiler.utility.json import JsonReadError, json_read_strict
 
     workspace_dir = getattr(workspace, "directory", None)
     config = getattr(workspace, "config", None)
@@ -195,6 +211,13 @@ def config_issues(workspace, selected_steps) -> list[dict]:
                         "Restore the workspace configuration file or recreate the workspace.",
                     )
                 )
+
+            elif path.suffix == ".json":
+                try:
+                    if not isinstance(json_read_strict(path), dict):
+                        raise JsonReadError(f"Expected a JSON object in {path}.")
+                except (JsonReadError, OSError) as exc:
+                    issues.append(_issue("config", str(path), str(exc)))
 
     if any(step.name == "emir" for step in selected_steps):
         emir_path = config.get("emir")
@@ -240,32 +263,13 @@ def preflight_failure(preflight: dict) -> dict | None:
 
 def build_run_preflight(flow, selected: list[str], *, only: str | None, force: bool) -> dict:
     """Describe the selected steps without changing workspace state."""
-    steps_by_name = {step.name: step for step in getattr(flow, "workspace_steps", ())}
-    step_facts = []
-    missing = []
-    for name in selected:
-        step = steps_by_name.get(name)
-        inputs = {}
-        if step is not None:
-            for field in fields(step.input):
-                value = getattr(step.input, field.name)
-                if value is None:
-                    continue
-                path = Path(value)
-                input_name = "def" if field.name == "def_" else field.name
-                inputs[input_name] = {"path": str(path), "exists": path.exists()}
-                if not path.exists():
-                    missing.append({"step": name, "input": input_name, "path": str(path)})
-        step_facts.append(
-            {
-                "step": name,
-                "tool": getattr(step, "tool", None),
-                "inputs": inputs,
-            }
-        )
-
-    selected_steps = [steps_by_name[name] for name in selected if name in steps_by_name]
     workspace = getattr(flow, "workspace", None)
+    ledger = getattr(workspace, "flow", None)
+    records = getattr(ledger, "data", {}).get("steps", [])
+    states = {s["name"]: s.get("state") for s in records}
+    steps_by_name = {step.name: step for step in getattr(flow, "workspace_steps", ())}
+    selected_steps = [steps_by_name[name] for name in selected if name in steps_by_name]
+    step_facts, missing = planned_input_facts(steps_by_name, selected, states)
     tool_problems = tool_issues(selected_steps)
     pdk_problems = (
         pdk_issues(getattr(workspace, "pdk", None), selected) if workspace is not None else []
@@ -284,19 +288,194 @@ def build_run_preflight(flow, selected: list[str], *, only: str | None, force: b
     }
 
 
+def planned_input_facts(
+    steps_by_name, selected: list[str], states: dict
+) -> tuple[list[dict], list[dict]]:
+    """Classify resolved inputs against earlier outputs of the selected execution plan."""
+    step_facts = []
+    missing = []
+    producers = {}
+    for name in selected:
+        step = steps_by_name.get(name)
+        inputs = {}
+        if step is not None:
+            for field in fields(step.input):
+                if field.name == "db":
+                    # The backend falls back to DEF/Verilog when its database is absent.
+                    # LEC exposes its required golden input separately.
+                    continue
+                if field.name == "def_" and name == "pre_floorplan":
+                    continue
+                value = getattr(step.input, field.name)
+                if value is None:
+                    continue
+                path = Path(value)
+                input_name = "def" if field.name == "def_" else field.name
+                exists = path.is_file()
+                fact = {"path": str(path), "exists": exists}
+                inputs[input_name] = fact
+                if not exists:
+                    producer = producers.get(str(path))
+                    if producer:
+                        fact["producer"] = producer
+                        fact["producer_state"] = str(states.get(producer, "")).lower()
+                    if not producer or fact["producer_state"] in {"success", "invalid"}:
+                        missing.append({"step": name, "input": input_name, "path": str(path)})
+            for path in _step_outputs(step):
+                producers[path] = name
+        step_facts.append(
+            {
+                "step": name,
+                "tool": getattr(step, "tool", None),
+                "inputs": inputs,
+            }
+        )
+
+    return step_facts, missing
+
+
 def output_paths(flow, executed: list[str]) -> dict[str, list[str]]:
     """Return existing and declared output paths for executed steps."""
     steps_by_name = {step.name: step for step in getattr(flow, "workspace_steps", ())}
-    result = {}
-    for name in executed:
-        step = steps_by_name.get(name)
-        paths = []
-        if step is not None:
-            for field in fields(step.output):
-                value = getattr(step.output, field.name)
-                values = value if isinstance(value, list) else [value]
-                for path in values:
-                    if path:
-                        paths.append(str(path))
-        result[name] = paths
-    return result
+    return {name: _step_outputs(steps_by_name.get(name)) for name in executed}
+
+
+def _step_outputs(step) -> list[str]:
+    paths = []
+    if output := getattr(step, "output", None):
+        for field in fields(output):
+            value = getattr(output, field.name)
+            values = value if isinstance(value, list) else [value]
+            paths.extend(str(path) for path in values if path)
+    return paths
+
+
+def pdk_consumers(component: str) -> frozenset[str]:
+    return {
+        "pdk-gds": _PDK_GDS_STEPS,
+        "pdk-sdc": _PDK_SDC_STEPS,
+        "pdk-layermap": _PDK_MAPPING_STEPS,
+    }.get(component, frozenset())
+
+
+def _preflight_environment(
+    preset: str | None,
+    project: str | None,
+    flow_config: dict | None = None,
+    cfg=None,
+) -> CommandResult | None:
+    """Fail fast when the tools a fresh flow target needs are missing.
+
+    The probe set comes from the preset's builder output filtered by the
+    effective skip policy, so a skipped step's tool is never probed.
+
+    None means ready.
+    """
+    from chipcompiler.cli.inspection import env_probe
+    from chipcompiler.rtl2gds import resolve_insert_steps, resolve_lec_engine, resolve_skip_steps
+
+    if preset is None:
+        return None
+    from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
+
+    skip = resolve_skip_steps(
+        flow_config,
+        materials=ProjectNoClockDecisionResolver(cfg).materials(),
+    )
+    lec_engine = resolve_lec_engine(flow_config)
+    insert = resolve_insert_steps(flow_config)
+    probes = env_probe.probe_environment(
+        env_probe.probe_components_for_preset(
+            preset, skip=skip, lec_engine=lec_engine, insert=insert
+        )
+    )
+    from chipcompiler import rtl2gds as rtl2gds_api
+
+    builder = rtl2gds_api.get_flow_builders().get(preset)
+    steps = [] if builder is None else builder()
+    steps = rtl2gds_api.insert_flow_steps(
+        rtl2gds_api.filter_flow_steps(rtl2gds_api.substitute_lec_engine(steps, lec_engine), skip),
+        insert,
+        lec_engine,
+    )
+    step_names = [getattr(step, "value", str(step)) for step, _tool, _state in steps]
+    resource_issues = pdk_issues_for_config(cfg, step_names)
+    return _preflight_failures(probes, project, preset, resource_issues)
+
+
+def _preflight_flow_range(flow_config: dict, project: str | None, cfg=None) -> CommandResult | None:
+    """Fail fast when the tools a fresh flow range needs are missing.
+
+    The selected range already names its tools, so a missing tool is a
+    preflight failure before any manifest registration or workspace
+    creation — not a discovery made mid-creation. The range is sliced
+    from the policy-filtered chain, matching ledger creation.
+    """
+    from chipcompiler.cli.inspection import env_probe
+    from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
+    from chipcompiler.rtl2gds import (
+        build_flow_range,
+        resolve_insert_steps,
+        resolve_lec_engine,
+        resolve_skip_steps,
+    )
+
+    try:
+        steps = build_flow_range(
+            flow_config["start_step"],
+            flow_config["end_step"],
+            skip=resolve_skip_steps(
+                flow_config,
+                materials=ProjectNoClockDecisionResolver(cfg).materials(),
+            ),
+            lec_engine=resolve_lec_engine(flow_config),
+            insert=resolve_insert_steps(flow_config),
+        )
+    except ValueError:
+        # Range spellings are validated where they are declared (CLI ranges
+        # during argument handling, manifest ranges at load time); an
+        # unresolvable range here degrades to no preflight, never a new
+        # failure mode in front of the run.
+        return None
+    probes = env_probe.probe_environment(env_probe.probe_components_for_steps(steps))
+    step_names = [getattr(step, "value", str(step)) for step, _tool, _state in steps]
+    resource_issues = pdk_issues_for_config(cfg, step_names)
+    return _preflight_failures(probes, project, None, resource_issues)
+
+
+def _preflight_failures(
+    probes, project: str | None, preset: str | None, extra_issues=()
+) -> CommandResult | None:
+    """Map failed probes to env_not_ready; None means ready."""
+    from chipcompiler.cli.inspection import env_probe
+
+    failures = [p for p in probes if p.status == env_probe.FAIL]
+    failures.extend(extra_issues)
+    if not failures:
+        return None
+
+    def field(item, name, default: object = ""):
+        return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
+
+    records = [
+        error_record(
+            "env_not_ready",
+            reason="; ".join(
+                f"{field(item, 'component')}: {field(item, 'remediation') or field(item, 'detail')}"
+                for item in failures
+            ),
+            preset=preset,
+            doctor=disclosure_cmd("ecc doctor", project),
+        )
+    ]
+    records.extend(
+        {
+            "component": field(item, "component"),
+            "status": field(item, "status", "fail"),
+            "required": field(item, "required", default=True),
+            "detail": field(item, "detail"),
+            "remediation": field(item, "remediation"),
+        }
+        for item in failures
+    )
+    return CommandResult.err(records)

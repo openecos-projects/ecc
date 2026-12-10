@@ -250,3 +250,34 @@ def test_execute_tool_step_selects_worker_module(monkeypatch, tmp_path):
 
     assert result.error is None
     assert commands == [[sys.executable, "-m", "agent.step_worker"]]
+
+
+def test_parent_carries_structured_worker_response(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from chipcompiler.data.handshake import ResponseStatus, load_response, write_response
+    from chipcompiler.diagnostics.model import StructuredStepError
+
+    step = fakes.workspace_step(tmp_path)
+    result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
+    error = StructuredStepError("routing.pin", "Pin unavailable", substage="access")
+    spawn = fakes.spawn_with_result(
+        result_path,
+        {"done": True, "ok": False, "error": error.message},
+        returncode=1,
+        status=ResponseStatus.FAILED,
+    )
+
+    def publish(*args, **kwargs):
+        process = spawn(*args, **kwargs)
+        directory = Path(step.directory)
+        response = load_response(directory)
+        assert response is not None
+        write_response(
+            directory, replace(response, substage="access", structured_error=error.to_dict())
+        )
+        return process
+
+    monkeypatch.setattr(step_subprocess.worker.subprocess, "Popen", publish)
+    result = execute_tool_step(fakes.workspace(tmp_path), step, None)
+    assert (result.substage, result.structured_error) == ("access", error.to_dict())

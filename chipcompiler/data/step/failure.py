@@ -25,11 +25,13 @@ kind ECC observed, and its hint says that it is likely.
 """
 
 import enum
+import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from chipcompiler.diagnostics.model import RemediationAction, StructuredStepError, make_action
 from chipcompiler.utility.tool_log import (
     LeveledLine,
     LineLevel,
@@ -85,6 +87,14 @@ class StepFailure(TypedDict):
     #: A recognized cause: its stable code and what to do about it.
     code: NotRequired[str]
     hint: NotRequired[str]
+    confidence: NotRequired[str]
+    substage: NotRequired[str]
+    cause_step: NotRequired[str]
+    blocked_steps: NotRequired[list[str]]
+    affected_steps: NotRequired[list[str]]
+    recovery_start_step: NotRequired[str]
+    facts: NotRequired[dict[str, object]]
+    actions: NotRequired[list[RemediationAction]]
 
 
 def step_failure(
@@ -94,6 +104,13 @@ def step_failure(
     log_file: str | os.PathLike | None,
     workspace_dir: str | os.PathLike,
     log_since: LogMark | None = None,
+    resource_observation: Mapping[str, object] | None = None,
+    substage: str | None = None,
+    step_name: str | None = None,
+    step_dir: Path | None = None,
+    started_at: float = 0,
+    no_clock: bool = False,
+    structured_error: Mapping[str, object] | None = None,
 ) -> StepFailure:
     """The failure record of a step, with the evidence its log holds and its cause.
 
@@ -101,7 +118,9 @@ def step_failure(
     earlier attempt is not the reason of this one.
     """
     failure: StepFailure = {"kind": kind.value, "summary": message, "message": message}
-    if kind in (FailureKind.CANCELLED, FailureKind.INTERRUPTED):
+    if substage:
+        failure["substage"] = substage
+    if not structured_error and kind in (FailureKind.CANCELLED, FailureKind.INTERRUPTED):
         return failure
     lines = read_log_lines(log_file, log_since)
     leveled = list(leveled_lines(lines or []))
@@ -112,29 +131,127 @@ def step_failure(
 
     from chipcompiler.data.step.causes import recognize_cause
 
-    cause = recognize_cause(message, lines or [], leveled)
-    if cause is not None:
-        failure.update(code=cause.code, hint=cause.hint)
+    if structured_error:
+        origin = StructuredStepError.from_dict(structured_error)
+        failure.update(
+            kind=origin.kind, summary=origin.message, code=origin.code, confidence=origin.confidence
+        )
+        if origin.substage:
+            failure["substage"] = origin.substage
+        facts, actions, hint = origin.facts, origin.actions, origin.hint
+    else:
+        cause = recognize_cause(
+            message,
+            lines or [],
+            leveled,
+            step_name=step_name,
+            workspace_dir=Path(workspace_dir),
+            step_dir=step_dir,
+            started_at=started_at,
+            no_clock=no_clock,
+            resource_observation=resource_observation,
+        )
+        if cause is None:
+            return failure
+        failure.update(code=cause.code, confidence=cause.confidence)
         if cause.kind is not None:
             failure["kind"] = cause.kind.value
+        facts, actions, hint = cause.facts, cause.actions, cause.hint
+    if facts:
+        failure["facts"] = facts
+    if actions:
+        failure["actions"] = actions
+        if restart := actions[0].get("rerun_from_step"):
+            failure["recovery_start_step"] = restart
+    if facts and isinstance(stage := facts.get("substage"), str):
+        failure["substage"] = stage
+    if hint:
+        failure["hint"] = hint
     return failure
 
 
-def checklist_gate_failure(prerequisite: Mapping[str, Any]) -> StepFailure:
-    """Why the checklist gate kept a step from running: *prerequisite*'s blocked items."""
+def _blocked_items(
+    status: Mapping[str, Any], directory: object, workspace_dir: str | os.PathLike | None
+) -> dict[str, dict[str, object]]:
+    items = {str(name): {} for name in status.get("failed_items") or []}
+    source = status.get("source")
+    if isinstance(source, str) and Path(source).name == "checklist.json":
+        path = Path(source)
+    elif isinstance(directory, (str, Path)):
+        path = Path(directory) / "checklist.json"
+    else:
+        return items
+    if not path.is_absolute() and workspace_dir is None:
+        return items
+    try:
+        document = json.loads((Path(workspace_dir or ".") / path).read_text())
+    except (OSError, ValueError):
+        return items
+    rows = document.get("checklist") if isinstance(document, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row.get("blocked"):
+            items[row["id"]] = row
+    return items
+
+
+def checklist_gate_failure(
+    prerequisite: Mapping[str, Any],
+    *,
+    blocked_step: str | None = None,
+    downstream_steps: list[str] | None = None,
+    workspace_dir: str | os.PathLike | None = None,
+) -> StepFailure:
     name = str(prerequisite.get("name") or "the previous step")
-    checklist = prerequisite.get("checklist_status")
-    items = checklist.get("failed_items") if isinstance(checklist, Mapping) else None
-    blocked = ", ".join(str(item) for item in items or []) or "its checklist is blocked"
-    summary = _clip(f"blocked by the checklist of {name}: {blocked}")
-    return {
+    status = prerequisite.get("checklist_status") or prerequisite.get("checklist") or {}
+    items = (
+        _blocked_items(status, prerequisite.get("directory"), workspace_dir)
+        if isinstance(status, Mapping)
+        else {}
+    )
+    macro = next((key for key in items if key.startswith("manual.macro.placement")), None)
+    if macro:
+        name = "macro_placement"
+        summary = (
+            f"waiting for manual macro placement before {blocked_step or 'the next step'} can run"
+        )
+        code = "macro.manual_placement_required"
+        hint = "Open Chip Viewer to place macros, save macro placements, and resume the flow."
+        action = make_action(
+            "open_macro_editor",
+            "Place macros in Chip Viewer",
+            ui_target="chip_viewer.macro_placement",
+            cli_command="ecc chipview --step macro_placement",
+            rerun_from_step=name,
+        )
+    else:
+        blocked = ", ".join(items) or "its checklist is blocked"
+        summary = _clip(f"blocked by the checklist of {name}: {blocked}")
+        code = "checklist.prerequisite_blocked"
+        hint = (
+            f"The checklist of {name} blocks the steps after it; ecc report checklist "
+            "shows why. Fix the cause and run the flow again."
+        )
+        action = make_action(
+            "inspect_checklist", "Inspect the checklist", cli_command="ecc report checklist"
+        )
+    failure: StepFailure = {
         "kind": FailureKind.GATE_BLOCKED.value,
         "summary": summary,
         "message": summary,
-        "code": "checklist.prerequisite_blocked",
-        "hint": f"The checklist of {name} blocks the steps after it; ecc report checklist "
-        "shows why. Fix the cause and run the flow again.",
+        "code": code,
+        "hint": hint,
+        "cause_step": name,
+        "recovery_start_step": name,
+        "confidence": "confirmed",
+        "actions": [action],
     }
+    if macro:
+        failure["facts"] = {"item": macro, **items[macro]}
+    if blocked_step:
+        failure["blocked_steps"] = [blocked_step]
+    if downstream_steps:
+        failure["affected_steps"] = downstream_steps
+    return failure
 
 
 def _add_log_evidence(

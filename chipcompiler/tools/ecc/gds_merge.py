@@ -326,6 +326,18 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         if metadata is not None:
             metadata.unlink(missing_ok=True)
         return True
+    if metadata is not None:
+        from chipcompiler.diagnostics.origin import tool_error
+
+        missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
+        if missing:
+            raise tool_error(
+                "harden.export_failed",
+                "gds_merge",
+                "harden",
+                "Declared PDK GDS libraries are missing",
+                {"paths": missing, "reason": "missing_pdk_gds"},
+            )
     libraries = pdk_gds_files(workspace.pdk)
     if not libraries and metadata is None:
         workspace.logger.warning(
@@ -335,6 +347,17 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     try:
         result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
+        if metadata is not None:
+            from chipcompiler.diagnostics.origin import tool_error
+
+            raise tool_error(
+                "harden.export_failed",
+                "gds_merge",
+                "harden",
+                str(exc),
+                {"path": str(gds_path), "reason": "merge_failed"},
+                kind="tool_error",
+            ) from exc
         workspace.logger.error("Failed to merge PDK GDS into %s: %s", gds_path, exc)
         return False
     if metadata is not None:

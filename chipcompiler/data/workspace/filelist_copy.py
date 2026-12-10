@@ -157,6 +157,7 @@ def prepare_filelist_freeze(
     origin_dir: Path | None = None,
     validation_ctx: OriginValidationContext | None = None,
     filelist_plan: MaterializedFilelist | None = None,
+    rendered_input: str | None = None,
 ) -> FrozenFilelistPlan:
     """Plan, validate, and render a filelist freeze without writing to ``origin/``."""
     filelist_str = str(input_filelist)
@@ -191,7 +192,9 @@ def prepare_filelist_freeze(
     stats = {"copied": 0, "missing": 0, "incdir_copied": 0, "incdir_skipped": 0}
 
     try:
-        raw_text, filelist_mode = read_text_and_mode(filelist_str)
+        raw_text, filelist_mode = (
+            read_text_and_mode(filelist_str) if rendered_input is None else (rendered_input, 0o644)
+        )
         source_files = parse_filelist_content(raw_text)
         incdir_paths = parse_incdir_content(raw_text)
     except Exception as e:

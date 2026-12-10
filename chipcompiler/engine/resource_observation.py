@@ -3,15 +3,67 @@
 import os
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
 
+from chipcompiler.diagnostics.pressure import classify_kill_oom as classify_kill_oom
 from chipcompiler.project.runtime_processes import boot_id, host_id
 
 _PROC = Path("/proc")
+_CGROUP = Path("/sys/fs/cgroup")
 _INTERVAL_SECONDS = 0.2
+
+
+@dataclass(frozen=True)
+class _Pressure:
+    group: Path | None
+    events: dict[str, int]
+    available_mb: float | None
+
+    @classmethod
+    def read(cls, pid: int) -> "_Pressure":
+        available = None
+        group = None
+        events = {}
+        try:
+            for line in (_PROC / "meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    available = int(line.split()[1]) / 1024
+                    break
+        except (OSError, ValueError, IndexError):
+            pass
+        try:
+            try:
+                membership = (_PROC / str(pid) / "cgroup").read_text()
+            except FileNotFoundError:
+                membership = (_PROC / "self/cgroup").read_text()
+            for line in membership.splitlines():
+                if line.startswith("0::/"):
+                    relative = Path(line[4:].lstrip("/"))
+                    if ".." not in relative.parts:
+                        group = _CGROUP / relative
+                        counters = (group / "memory.events").read_text().splitlines()
+                        events = {k: int(v) for k, v in (row.split() for row in counters)}
+                    break
+        except (OSError, ValueError):
+            pass
+        return cls(group, events, available)
+
+    def changes(self, initial: "_Pressure | None") -> dict[str, int | float]:
+        facts: dict[str, int | float] = {}
+        if self.available_mb is not None:
+            facts["mem_available_mb_at_exit"] = self.available_mb
+        # A fallback to the parent cgroup is comparable only for the same group.
+        if initial and initial.group == self.group:
+            for counter, key in (("oom_kill", "oom_kill_delta"), ("oom", "oom_event_delta")):
+                if counter in self.events and counter in initial.events:
+                    delta = self.events[counter] - initial.events[counter]
+                    if delta >= 0:
+                        facts[key] = delta
+        return facts
 
 
 def _stat(pid: int) -> tuple[str, int, int]:
@@ -41,9 +93,11 @@ class ResourceObservation:
         self.missed_processes = 0
         self.error = None
         self.stop_event = Event()
+        self.initial_pressure: _Pressure | None = None
         self.thread = None
 
     def start(self) -> None:
+        self.initial_pressure = _Pressure.read(self.pid)
         try:
             self.start_id, _parent, _rss = _stat(self.pid)
             self.boot_id = boot_id()
@@ -121,6 +175,7 @@ class ResourceObservation:
         else:
             status = "available"
         return {
+            **_Pressure.read(self.pid).changes(self.initial_pressure),
             "schema_version": 1,
             "kind": "ecc-step-resource-observation",
             "attempt_id": self.attempt_id,
@@ -144,6 +199,7 @@ class ResourceObservation:
             "status": status,
             "reason": reason,
             "limitations": [
+                "OOM event counters cover all processes in the worker cgroup",
                 "Sampled RSS may miss short peaks and double-count shared pages",
                 "Elapsed time covers the tool and observation, excluding the rest of the flow",
                 "Shared process measurements cannot be attributed to one step",

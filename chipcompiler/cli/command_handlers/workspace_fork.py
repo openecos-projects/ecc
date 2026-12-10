@@ -60,6 +60,7 @@ def fork(
     command_id: str = "",
     no_wait: bool = False,
     step_subprocess: bool | None = None,
+    parameters: dict[str, object] | None = None,
 ) -> CommandResult:
     """Fork *source_id* into *target_id* and register it; a failed fork leaves nothing."""
     import uuid
@@ -103,6 +104,11 @@ def fork(
                 },
             }
             with publish() as forked:
+                if parameters:
+                    from chipcompiler.engine import apply_workspace_parameters
+
+                    revision = read_engineering_snapshot(forked)["workspaceRevision"]
+                    apply_workspace_parameters(target, revision, parameters, ())
                 if not update_manifest_locked(
                     project, project_manifest_mutator(project, mutation), dir_fd=root_fd
                 ):

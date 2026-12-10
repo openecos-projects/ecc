@@ -276,3 +276,70 @@ def test_start_commit_failure_preserves_previous_resource_facts(monkeypatch, tmp
         flow.run_step(step, rerun=True, observer=observer)
 
     assert workspace.flow.data == before
+
+
+@pytest.mark.parametrize("shared_group", [True, False])
+def test_cgroup_pressure_after_worker_exits(tmp_path, monkeypatch, shared_group):
+    _process(tmp_path, 100)
+    root = tmp_path / "cgroups"
+    monkeypatch.setattr(resources, "_CGROUP", root)
+    group = root / "worker"
+    group.mkdir(parents=True)
+    membership = tmp_path / "100/cgroup"
+    membership.write_text("0::/worker\n")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemAvailable: 4096 kB\n")
+    events = group / "memory.events"
+    events.write_text("oom 3\noom_kill 1\n")
+    observation = _observer(tmp_path, monkeypatch)
+    observation.start()
+    membership.unlink()
+    (tmp_path / "self").mkdir()
+    (tmp_path / "self/cgroup").write_text("0::/worker" if shared_group else "0::/")
+    events.write_text("oom 7\noom_kill 2\n")
+    (root / "memory.events").write_text("oom 99\noom_kill 99\n")
+    meminfo.write_text("MemAvailable: 1024 kB\n")
+    result = observation.finish()
+    assert result["mem_available_mb_at_exit"] == 1
+    deltas = {k: v for k, v in result.items() if k.endswith("_delta")}
+    assert deltas == ({"oom_event_delta": 4, "oom_kill_delta": 1} if shared_group else {})
+
+
+def test_flow_persists_origin_failure_from_execution_result(monkeypatch, tmp_path):
+    from chipcompiler.data import EccStep, Workspace
+    from chipcompiler.diagnostics.model import StructuredStepError
+    from chipcompiler.engine.flow.runner import EngineFlow
+    from chipcompiler.engine.step.execution import StepExecutionResult
+
+    workspace = Workspace(directory=tmp_path)
+    flow = EngineFlow(workspace)
+    ledger = tmp_path / "home/flow.json"
+    ledger.parent.mkdir()
+    workspace.flow.path = ledger
+    flow.add_step("routing", "ecc", "Unstart")
+    step = EccStep(name="routing", directory=tmp_path, tool="ecc")
+    origin = StructuredStepError("routing.missing_layer", "Unknown layer", facts={"layer": "M9"})
+    execution = StepExecutionResult(
+        error="worker reported failure",
+        elapsed_seconds=1,
+        peak_memory_mb=10,
+        runtime="0:0:1",
+        resource_observation={"oom_kill_delta": 1},
+        structured_error=origin.to_dict(),
+        substage="read_layers",
+    )
+    monkeypatch.setattr(
+        "chipcompiler.engine.flow.runner.execute_tool_step", lambda *_args, **_kwargs: execution
+    )
+
+    flow.run_step(step)
+    failure = json.loads(ledger.read_text())["steps"][0]["failure"]
+    assert failure == {
+        "code": origin.code,
+        "kind": "input_error",
+        "confidence": "confirmed",
+        "summary": origin.message,
+        "message": execution.error,
+        "facts": {"layer": "M9"},
+        "substage": "read_layers",
+    }

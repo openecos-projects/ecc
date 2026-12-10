@@ -39,6 +39,9 @@ def failure_fields(step_record: Mapping[str, Any] | None, *, json_output: bool) 
     if failure.get("code"):
         fields.update(failure_code=failure["code"], hint=failure.get("hint"))
     if json_output:
+        for key in ("confidence", "cause_step", "recovery_start_step"):
+            if failure.get(key):
+                fields[key] = failure[key]
         fields["failure"] = dict(failure)
     return fields
 

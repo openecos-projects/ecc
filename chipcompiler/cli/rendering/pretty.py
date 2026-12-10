@@ -2,6 +2,7 @@ import json
 import os
 import sys
 
+from chipcompiler.cli.core.records import enrich_error_record
 from chipcompiler.cli.core.types import OutputMode
 
 # --- ANSI constants ---
@@ -326,10 +327,28 @@ def render_config(records, file=None, *, color=True):
     target.write("\n")
 
 
+def render_diagnostic_block(target, diagnostic, *, color=True):
+    for key in ("summary", "confidence", "substage", "cause_step", "recovery_start_step", "hint"):
+        if diagnostic.get(key):
+            target.write(
+                render_field(display_key(key), diagnostic[key], color=color, dim_label=True) + "\n"
+            )
+    for action in diagnostic.get("actions", []):
+        label = action.get("label_fallback")
+        if label:
+            target.write(
+                render_field(
+                    label, action.get("cli_command") or action.get("ui_target", ""), color=color
+                )
+                + "\n"
+            )
+
+
 def render_error(records, file=None, *, color=True):
     target = file or sys.stdout
     target.write(f"{render_header('error', color=color)}\n")
-    for record in records:
+    for raw in records:
+        record = enrich_error_record(raw)
         error = record.get("error", record.get("kind", "error"))
         reason = record.get("reason", "")
         target.write(f"  {style(error, RED, enabled=color)}")
@@ -340,6 +359,9 @@ def render_error(records, file=None, *, color=True):
             if key in ("kind", "error", "reason"):
                 continue
             if value is None:
+                continue
+            if key in ("failure", "diagnostic") and isinstance(value, dict):
+                render_diagnostic_block(target, value, color=color)
                 continue
             dk = display_key(key)
             target.write(render_field(dk, value, color=color, dim_label=True) + "\n")

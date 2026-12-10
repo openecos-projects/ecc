@@ -11,7 +11,6 @@ from chipcompiler.cli.experiments.operations import (
     UnknownSweepParameterError,
     compare_sweep,
     create_sweep,
-    diagnose_workspace,
     export_package,
     export_sweep,
     load_json,
@@ -51,34 +50,58 @@ def diagnose_run(
     project: Annotated[str | None, typer.Option("--project")] = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     json_output: Annotated[bool, typer.Option("--json")] = False,
+    bundle: Annotated[Path | None, typer.Option("--bundle")] = None,
 ) -> None:
-    project_root = project_path(project)
-    workspace_name, workspace_dir, reason = select_experiment_workspace(project_root, workspace)
-    if reason is not None:
-        if json_output:
-            error = {"status": "error", "error": reason.partition(":")[0], "reason": reason}
-            typer.echo(json.dumps(error, indent=2, sort_keys=True))
-        else:
-            typer.echo(reason, err=True)
-        raise typer.Exit(1)
-    result = diagnose_workspace(project_root, workspace_name, workspace_dir)
-    if json_output:
-        typer.echo(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        typer.echo(f"status: {result['status']}")
-        typer.echo(f"workspace: {result['workspace']}")
-        typer.echo(
-            f"flow: {result['flow']['status']} "
-            f"failed_steps={','.join(result['flow']['failed_steps']) or '-'}"
+    _diagnose(project, workspace, bundle, json_output=json_output, allow_project=False)
+
+
+def _diagnose(
+    project: str | None,
+    workspace: str | None,
+    bundle: Path | None,
+    *,
+    json_output: bool,
+    allow_project: bool,
+) -> None:
+    from chipcompiler.cli.core.inputs import WorkspaceCheckInput, output_options, project_options
+    from chipcompiler.cli.core.invocation import build_context
+    from chipcompiler.cli.rendering.diagnostic import display
+    from chipcompiler.diagnostics.aggregate import aggregate, project_diagnosis
+    from chipcompiler.project.import_journal import read_without_recovery
+
+    with read_without_recovery():
+        root = project_path(project)
+        ctx = build_context(
+            WorkspaceCheckInput(output_options(), project_options(str(root)), workspace)
         )
-        typer.echo(
-            f"checklist: {result['checklist']['status']} "
-            f"blocked={result['checklist']['blocked_count']}"
+        reason = ctx.manifest_error
+        project_only = bool(
+            allow_project and not workspace and reason and reason.startswith("workspace_required:")
         )
-        typer.echo(f"qor: {result['qor']['score']} available={result['qor']['available']}")
-        typer.echo(f"next_actions: {'; '.join(result['next_actions']) or '-'}")
+        if reason and not project_only:
+            _echo_error(reason, json_output=json_output, code=reason.partition(":")[0])
+            raise typer.Exit(1)
+        try:
+            result = project_diagnosis(ctx, bundle) if project_only else aggregate(ctx, bundle)
+        except (OSError, ValueError) as exc:
+            _echo_error(str(exc), json_output=json_output, code="diagnose_failed")
+            raise typer.Exit(1) from exc
+    display(result, json_output=json_output)
     if result["status"] in {"failed", "blocked"}:
         raise typer.Exit(6)
+
+
+@diagnose_app.callback(invoke_without_command=True, no_args_is_help=False)
+def diagnose(
+    ctx: typer.Context,
+    *,
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    bundle: Annotated[Path | None, typer.Option("--bundle")] = None,
+) -> None:
+    if ctx.invoked_subcommand is None:
+        _diagnose(project, workspace, bundle, json_output=json_output, allow_project=True)
 
 
 @reproducible_app.command("export")
