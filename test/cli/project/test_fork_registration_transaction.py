@@ -56,7 +56,7 @@ def test_fork_rolls_back_publication_when_manifest_write_fails(completed_source,
     before = manifest.read_bytes()
     command = ["workspace", "fork", "source", "child", "--project", str(project), "--plain"]
 
-    def fail_registration(_project, _mutator):
+    def fail_registration(_project, _mutator, *, dir_fd=None):
         assert target.is_dir()
         with (project / "child.lock").open("a") as lock, pytest.raises(BlockingIOError):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
