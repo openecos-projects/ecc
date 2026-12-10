@@ -106,18 +106,24 @@ def register_workspace_backup(
     (inside ``_register_workspace``); ``source_workspace_id`` records the
     lineage back to the replaced workspace.
     """
-    backup = Path(backup_directory).expanduser().resolve()
     return mutate_project_manifest(
         project_dir,
-        {
-            "type": "register_workspace",
-            "workspace_id": backup.name,
-            "name": f"{backup.name} backup",
-            "workspace_path": str(backup),
-            "source_workspace_id": source_workspace_id,
-            "lifecycle": "archived",
-        },
+        workspace_backup_registration(backup_directory, source_workspace_id=source_workspace_id),
     )
+
+
+def workspace_backup_registration(
+    backup_directory: str | Path, *, source_workspace_id: str | None = None
+) -> dict:
+    backup = Path(backup_directory).expanduser().resolve()
+    return {
+        "type": "register_workspace",
+        "workspace_id": backup.name,
+        "name": f"{backup.name} backup",
+        "workspace_path": str(backup),
+        "source_workspace_id": source_workspace_id,
+        "lifecycle": "archived",
+    }
 
 
 def repoint_generation_pointers(

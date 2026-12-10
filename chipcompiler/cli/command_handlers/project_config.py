@@ -120,7 +120,15 @@ def project_reconcile(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([error_record("project_reconcile_failed", reason=str(exc))])
     record = {
         "project": "reconcile",
-        "status": "repaired" if report.repairs else "consistent",
+        "status": (
+            "failed"
+            if report.errors
+            else "busy"
+            if report.busy
+            else "repaired"
+            if report.repairs
+            else "consistent"
+        ),
         "repairs": list(report.repairs),
         "busy": list(report.busy),
         "errors": list(report.errors),
