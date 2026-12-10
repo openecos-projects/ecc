@@ -2,7 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import StateEnum, load_workspace, save_parameter
+from chipcompiler.data import StateEnum, StepEnum, load_workspace, save_parameter
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
     check_parameter_step,
@@ -239,6 +239,15 @@ def _apply_workspace_parameters(
             snapshot["workspaceRevision"],
         )
         return workspace
+    if StepEnum.PLACEMENT.value in scopes.values():
+        from chipcompiler.tools.ecc_dreamplace.builder import (
+            validate_workspace_placement_parameters,
+        )
+
+        try:
+            validate_workspace_placement_parameters(workspace)
+        except (OSError, ValueError) as exc:
+            raise WorkspaceLifecycleError("invalid_parameter", f"placement: {exc}") from exc
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
     from chipcompiler.data import refresh_workspace_config

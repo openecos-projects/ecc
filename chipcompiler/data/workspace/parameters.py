@@ -103,6 +103,8 @@ def workspace_param_default(workspace, schema) -> object:
         return deepcopy(
             floorplan_mode_defaults(workspace.pdk, _active_io_mode(workspace))[schema.param]
         )
+    if schema.param == "cts.buffer_type" and getattr(workspace.pdk, "buffers", None):
+        return list(workspace.pdk.buffers)
     return schema.default_for(pdk)
 
 

@@ -461,6 +461,11 @@ def resolve_parameters(
         item.default = default
         if not item.is_explicit:
             item.value = deepcopy(default)
+    if isinstance(pdk, PDK) and pdk.buffers:
+        cts_buffers = by_param["cts.buffer_type"]
+        cts_buffers.default = list(pdk.buffers)
+        if not cts_buffers.value:
+            cts_buffers.value = list(pdk.buffers)
     return resolved, errors
 
 

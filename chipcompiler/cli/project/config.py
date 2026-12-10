@@ -269,7 +269,12 @@ def _supported_flow_presets() -> set[str]:
     return set(rtl2gds_api.get_flow_builders())
 
 
-def validate_project_config(cfg: ProjectConfig, *, validate_timing_input: bool = True) -> list[str]:
+def validate_project_config(
+    cfg: ProjectConfig,
+    *,
+    validate_timing_input: bool = True,
+    cli_overrides: dict[str, object] | None = None,
+) -> list[str]:
     if cfg._toml_error:
         return [f"malformed ecc.toml: {cfg._toml_error}"]
 
@@ -280,6 +285,19 @@ def validate_project_config(cfg: ProjectConfig, *, validate_timing_input: bool =
 
     for pe in cfg._param_errors:
         errors.append(f"invalid params: {pe}")
+
+    if validate_timing_input and (cfg.params_overrides or cli_overrides):
+        from chipcompiler.cli.project.params import (
+            placement_overrides,
+            project_placement_parameters,
+        )
+
+        overrides = (cfg.params_overrides or {}) | (cli_overrides or {})
+        if placement_overrides(overrides):
+            try:
+                project_placement_parameters(cfg, overrides)
+            except (OSError, ValueError) as exc:
+                errors.append(f"invalid params: placement: {exc}")
 
     if not cfg.design_name:
         errors.append("design.name is required")

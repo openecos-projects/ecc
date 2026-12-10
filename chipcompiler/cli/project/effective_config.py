@@ -365,7 +365,11 @@ def validate_effective(
     from chipcompiler.cli.project import flow_selection
     from chipcompiler.cli.project.config import validate_project_config
 
-    errors = validate_project_config(cfg, validate_timing_input=validate_timing_input)
+    errors = validate_project_config(
+        cfg,
+        validate_timing_input=validate_timing_input,
+        cli_overrides=cli_overrides if fresh else None,
+    )
     # validate_project_config checks the ecc.toml policy on the preset; the
     # run's own flow config (a range or a project.json policy) is checked here.
     if isinstance(flow_config, dict):

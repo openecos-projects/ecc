@@ -42,6 +42,7 @@ SCHEMAS = (
         ("timing_placement_carrier",),
         "star_pin_pair",
         applies="placement",
+        choices=("direct_loss", "star_pin_pair", "pin2pin", "gradient_net_weight"),
         description=(
             "coordinate timing method; explicit direct_loss, star_pin_pair, or pin2pin "
             "selects mutually exclusive GP controls; "
@@ -359,6 +360,7 @@ SCHEMAS = (
         ("timing_opt_max_windows",),
         5,
         applies="placement",
+        range=(1, 5),
         description="maximum timing-optimization windows in one placement run, up to five",
     ),
     config_param(
@@ -379,6 +381,7 @@ SCHEMAS = (
         ("timing_opt_sizing_rounds",),
         10,
         applies="placement",
+        range=(1, 10),
         description="maximum discrete size/VT rounds in each timing-optimization window, up to ten",
     ),
     config_param(

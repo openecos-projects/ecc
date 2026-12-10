@@ -13,6 +13,7 @@ from chipcompiler.data.step_parameters import (
     step_key,
     step_values,
 )
+from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.parameters import workspace_param_default
 from chipcompiler.params import (
     list_schemas,
@@ -258,6 +259,17 @@ def _mutate(
             if result is None:
                 return CommandResult.ok([_record(ctx, _key(schema, scope), None, "no_override")])
             value, step = result
+            if scope == StepEnum.PLACEMENT.value:
+                from chipcompiler.tools.ecc_dreamplace.builder import (
+                    validate_workspace_placement_parameters,
+                )
+
+                try:
+                    validate_workspace_placement_parameters(workspace)
+                except (OSError, ValueError) as exc:
+                    return CommandResult.err(
+                        [error_record("invalid_value", param=_key(schema, scope), reason=str(exc))]
+                    )
             try:
                 snapshot = _snapshot_transaction(workspace)
             except OSError as exc:
