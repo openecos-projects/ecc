@@ -399,8 +399,12 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         )
     if not os.path.isdir(ctx.run_dir):
         return _workspace_directory_missing(ctx)
+    from chipcompiler.cli.project.workspace_location import workspace_replacement_error
     from chipcompiler.data.workspace.config_manifest import modified_derived_configs
 
+    problem = workspace_replacement_error(ctx.project_dir, ctx.run_dir)
+    if problem is not None:
+        return CommandResult.err([error_record("workspace_path_unsafe", reason=problem)])
     modified = modified_derived_configs(ctx.run_dir)
     if modified and not command_input.force:
         return CommandResult.err(
