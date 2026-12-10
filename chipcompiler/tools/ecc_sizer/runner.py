@@ -319,7 +319,7 @@ def run_midplace_sizer(
     output_verilog: Path,
     resyn_enable: bool = True,
     resyn_force: bool = False,
-    resyn_max_util: float = 0.92,
+    resyn_max_util: float = 0.95,
     resyn_max_util_delta: float = 0.12,
     resyn_area_weight: float = 1.5,
 ) -> bool:

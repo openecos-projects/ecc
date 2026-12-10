@@ -38,10 +38,10 @@ def _midplace_resyn_options(workspace: Workspace, step: EccStep) -> dict:
     config_path = effective_config_path(workspace, step)
     raw = json_read(config_path) if config_path is not None else {}
     return {
-        "enable": bool(raw.get("midplace_resyn_enable", False)),
+        "enable": bool(raw.get("midplace_resyn_enable", True)),
         "coarse_stop_overflow": float(raw.get("midplace_coarse_stop_overflow", 0.10)),
         "resyn_force": bool(raw.get("midplace_resyn_force", False)),
-        "resyn_max_utilization": float(raw.get("midplace_resyn_max_utilization", 0.92)),
+        "resyn_max_utilization": float(raw.get("midplace_resyn_max_utilization", 0.95)),
         "resyn_max_util_delta": float(raw.get("midplace_resyn_max_util_delta", 0.12)),
         "resyn_area_weight": float(raw.get("midplace_resyn_area_weight", 1.5)),
     }

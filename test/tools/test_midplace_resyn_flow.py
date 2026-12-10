@@ -25,10 +25,10 @@ def test_midplace_and_preplace_schemas_registered():
     max_util = lookup_schema("place.midplace_resyn_max_utilization")
     max_util_delta = lookup_schema("place.midplace_resyn_max_util_delta")
     area_weight = lookup_schema("place.midplace_resyn_area_weight")
-    assert enable is not None and enable.default is False
+    assert enable is not None and enable.default is True
     assert stop_ovf is not None and stop_ovf.default == pytest.approx(0.1)
     assert force is not None and force.default is False
-    assert max_util is not None and max_util.default == pytest.approx(0.92)
+    assert max_util is not None and max_util.default == pytest.approx(0.95)
     assert max_util_delta is not None and max_util_delta.default == pytest.approx(0.12)
     assert area_weight is not None and area_weight.default == pytest.approx(1.5)
 
