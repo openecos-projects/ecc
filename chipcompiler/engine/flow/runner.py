@@ -580,7 +580,7 @@ class EngineFlow:
             "peak_memory_mb": round(peak_memory_mb, 3),
         }
         payload["constraints"] = {"sdc": timing_constraints}
-        return json_write(file_path=feature_path, data=payload)
+        return json_write(file_path=feature_path, data=payload, indent=2)
 
     def run_steps(
         self,

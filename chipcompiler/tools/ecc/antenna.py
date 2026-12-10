@@ -1,5 +1,6 @@
 """iMJ antenna verification runner and report/coverage helpers."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -135,8 +136,10 @@ def run_antenna_check(
         raise ValueError("Antenna check step JSON path is not configured")
     # A failed rerun must not expose an old report as the current result.
     native_report.unlink(missing_ok=True)
+    (data_dir / "antenna_checker" / "antenna_violations.json").unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
     step_json_path.unlink(missing_ok=True)
+    step_json_path.with_suffix(".gdisplay").unlink(missing_ok=True)
 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
@@ -167,7 +170,11 @@ def run_antenna_check(
             workspace.logger.error("Antenna check step JSON is missing: %s", step_json_path)
             return False
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(native_report, report_path)
+        report_path.unlink(missing_ok=True)
+        try:
+            os.link(native_report, report_path)
+        except OSError:
+            shutil.copy2(native_report, report_path)
         # Success means execution/reporting completed, not zero violations
         # or complete antenna-rule coverage in the technology/cell LEFs.
         # Coverage is judged by the signoff checklist (quality.antenna.coverage);

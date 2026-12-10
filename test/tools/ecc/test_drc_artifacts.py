@@ -35,3 +35,27 @@ def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
             },
         }
     }
+
+
+def test_save_drc_feature_prefers_native_drc_summary_without_reading_violation_map(tmp_path):
+    data_dir = tmp_path / "drc_ecc" / "data" / "drc"
+    feature_path = tmp_path / "drc_ecc" / "feature" / "drc.step.json"
+    data_dir.mkdir(parents=True)
+    feature_path.parent.mkdir(parents=True)
+    expected = {
+        "drc": {
+            "number": 5,
+            "distribution": {"Short": {"layers": {"MET1": {"number": 5}}}},
+        }
+    }
+    (data_dir / "drc_summary.json").write_text(json.dumps(expected), encoding="utf-8")
+    # Malformed violation_map proves summary fast-path does not parse violation_map.json.
+    (data_dir / "violation_map.json").write_text("{not-json", encoding="utf-8")
+    step = EccStep(
+        name=StepEnum.DRC.value,
+        data=EccData(steps={StepEnum.DRC.value: data_dir}),
+        feature=EccFeature(step=feature_path),
+    )
+
+    assert save_drc_feature(step) is True
+    assert json.loads(feature_path.read_text(encoding="utf-8")) == expected

@@ -1129,6 +1129,10 @@ def _sta_timing_artifact_paths_payload(step: WorkspaceStep, timing_artifacts) ->
     return artifact_paths
 
 
+STA_TIMING_ISSUES_MAX_COUNT = 500
+STA_TIMING_DOMINANT_STAGES_MAX_COUNT = 8
+
+
 def _sta_timing_issues_payload(
     workspace: Workspace,
     step: WorkspaceStep,
@@ -1145,13 +1149,14 @@ def _sta_timing_issues_payload(
             if slack is None or slack >= STA_TIMING_NEAR_FAIL_SLACK_NS:
                 continue
             stages = [stage for stage in timing_path.get("stages", []) if isinstance(stage, dict)]
-            dominant_stages = sorted(
+            sorted_stages = sorted(
                 stages,
                 key=lambda stage: (
                     -(_qor_number(stage.get("incremental_delay_ns")) or 0.0),
                     str(stage.get("pin", "")),
                 ),
             )
+            dominant_stages = sorted_stages[:STA_TIMING_DOMINANT_STAGES_MAX_COUNT]
             analysis_type = timing_path["analysis_type"]
             path_id = timing_path["path_id"]
             launch_clock_delay = _qor_number(timing_path.get("launch_clock_network_delay_ns"))
@@ -1181,6 +1186,8 @@ def _sta_timing_issues_payload(
                     ),
                     "source_file": source_file,
                     "dominant_stages": dominant_stages,
+                    "total_stage_count": len(stages),
+                    "stages_truncated": len(stages) > len(dominant_stages),
                 }
             )
 
@@ -1194,6 +1201,8 @@ def _sta_timing_issues_payload(
             issue["issue_id"],
         )
     )
+    total_issue_count = len(issues)
+    bounded_issues = issues[:STA_TIMING_ISSUES_MAX_COUNT]
     return {
         "schema_version": 1,
         "tool": "ecc",
@@ -1203,7 +1212,9 @@ def _sta_timing_issues_payload(
         "source_files": sorted(source_files),
         "artifact_paths": _sta_timing_artifact_paths_payload(step, timing_artifacts),
         "missing_corners": missing_corners,
-        "issues": issues,
+        "total_issue_count": total_issue_count,
+        "issues_truncated": total_issue_count > len(bounded_issues),
+        "issues": bounded_issues,
     }
 
 
@@ -1224,6 +1235,7 @@ def _save_sta_timing_issues(
             timing_artifacts=timing_artifacts,
             expected_paths=expected_paths,
         ),
+        indent=None,
     )
 
 
@@ -2987,13 +2999,18 @@ def _signoff_readiness(step: WorkspaceStep) -> dict | None:
 
 
 def build_qor_summary_payload(
-    workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics
+    workspace: Workspace,
+    step: WorkspaceStep,
+    step_metrics: StepMetrics,
+    *,
+    qor_metrics: dict | None = None,
 ) -> dict:
-    qor_metrics = build_qor_metrics_payload(
-        workspace=workspace,
-        step=step,
-        step_metrics=step_metrics,
-    )
+    if qor_metrics is None:
+        qor_metrics = build_qor_metrics_payload(
+            workspace=workspace,
+            step=step,
+            step_metrics=step_metrics,
+        )
     records = qor_metrics["metrics"]
     dimensions = {}
     for record in records:
@@ -3151,13 +3168,18 @@ def _drc_rule_layer_hotspot_records(step: WorkspaceStep) -> list[dict]:
 
 
 def build_qor_hotspots_payload(
-    workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics
+    workspace: Workspace,
+    step: WorkspaceStep,
+    step_metrics: StepMetrics,
+    *,
+    qor_metrics: dict | None = None,
 ) -> dict:
-    qor_metrics = build_qor_metrics_payload(
-        workspace=workspace,
-        step=step,
-        step_metrics=step_metrics,
-    )
+    if qor_metrics is None:
+        qor_metrics = build_qor_metrics_payload(
+            workspace=workspace,
+            step=step,
+            step_metrics=step_metrics,
+        )
     hotspots = []
 
     for record in qor_metrics["metrics"]:
@@ -3178,22 +3200,40 @@ def build_qor_hotspots_payload(
     }
 
 
-def save_qor_metrics(workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics) -> bool:
+def save_qor_metrics(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    step_metrics: StepMetrics,
+    *,
+    qor_metrics: dict | None = None,
+) -> bool:
     qor_metrics_path = step.analysis.qor_metrics
     if qor_metrics_path is None:
         return True
 
-    return json_write(
-        file_path=qor_metrics_path,
-        data=build_qor_metrics_payload(
+    payload = (
+        qor_metrics
+        if qor_metrics is not None
+        else build_qor_metrics_payload(
             workspace=workspace,
             step=step,
             step_metrics=step_metrics,
-        ),
+        )
+    )
+    return json_write(
+        file_path=qor_metrics_path,
+        data=payload,
+        indent=None,
     )
 
 
-def save_qor_summary(workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics) -> bool:
+def save_qor_summary(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    step_metrics: StepMetrics,
+    *,
+    qor_metrics: dict | None = None,
+) -> bool:
     qor_summary_path = step.analysis.qor_summary
     if qor_summary_path is None:
         return True
@@ -3204,11 +3244,19 @@ def save_qor_summary(workspace: Workspace, step: WorkspaceStep, step_metrics: St
             workspace=workspace,
             step=step,
             step_metrics=step_metrics,
+            qor_metrics=qor_metrics,
         ),
+        indent=2,
     )
 
 
-def save_qor_hotspots(workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics) -> bool:
+def save_qor_hotspots(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    step_metrics: StepMetrics,
+    *,
+    qor_metrics: dict | None = None,
+) -> bool:
     qor_hotspots_path = step.analysis.qor_hotspots
     if qor_hotspots_path is None:
         return True
@@ -3219,16 +3267,38 @@ def save_qor_hotspots(workspace: Workspace, step: WorkspaceStep, step_metrics: S
             workspace=workspace,
             step=step,
             step_metrics=step_metrics,
+            qor_metrics=qor_metrics,
         ),
+        indent=2,
     )
 
 
 def save_step_metrics(workspace: Workspace, step: WorkspaceStep, step_metrics: StepMetrics) -> bool:
-    if not save_qor_metrics(workspace=workspace, step=step, step_metrics=step_metrics):
+    qor_metrics = build_qor_metrics_payload(
+        workspace=workspace,
+        step=step,
+        step_metrics=step_metrics,
+    )
+    if not save_qor_metrics(
+        workspace=workspace,
+        step=step,
+        step_metrics=step_metrics,
+        qor_metrics=qor_metrics,
+    ):
         return False
-    if not save_qor_summary(workspace=workspace, step=step, step_metrics=step_metrics):
+    if not save_qor_summary(
+        workspace=workspace,
+        step=step,
+        step_metrics=step_metrics,
+        qor_metrics=qor_metrics,
+    ):
         return False
-    return save_qor_hotspots(workspace=workspace, step=step, step_metrics=step_metrics)
+    return save_qor_hotspots(
+        workspace=workspace,
+        step=step,
+        step_metrics=step_metrics,
+        qor_metrics=qor_metrics,
+    )
 
 
 def build_step_metrics(
@@ -3434,10 +3504,18 @@ def build_metrics_lvs(workspace: Workspace, step: EccStep) -> StepMetrics | None
     json_path = getattr(step.feature, "step", "") or ""
     data = json_read(json_path)
     if isinstance(data, dict):
+        violation_count = data.get("violation_count")
         violations = data.get("violations")
-        # No violations list means no usable LVS report: leave the metric
-        # unavailable instead of reporting a clean 0.
-        if isinstance(violations, list):
+        # Prefer explicit violation_count (bounded summary); fall back to
+        # len(violations) for legacy full ilvs.json files. No usable count
+        # leaves the metric unavailable instead of reporting a clean 0.
+        if (
+            isinstance(violation_count, int)
+            and not isinstance(violation_count, bool)
+            and violation_count >= 0
+        ):
+            metrics["lvs_count"] = violation_count
+        elif isinstance(violations, list):
             metrics["lvs_count"] = len(violations)
 
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
