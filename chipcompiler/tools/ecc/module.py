@@ -510,6 +510,24 @@ class ECCToolsModule:
     def json_save(self, path: PathArg):
         self.ecc.json_save(path=path)
 
+    def layout_edit_inspect(self) -> dict[str, Any]:
+        return json.loads(self.ecc.layout_edit_inspect())
+
+    def layout_edit_apply(
+        self, patch: dict[str, Any], *, dry_run: bool = False, snap_to_grid: bool = True
+    ) -> dict[str, Any]:
+        return json.loads(
+            self.ecc.layout_edit_apply(
+                json.dumps(patch), dry_run=dry_run, snap_to_grid=snap_to_grid
+            )
+        )
+
+    def sync_net_geometry(self, net_name: str) -> bool:
+        return self.ecc.sync_net_geometry(net_name)
+
+    def sync_special_net_geometry(self, net_name: str) -> bool:
+        return self.ecc.sync_special_net_geometry(net_name)
+
     def geometry_snapshot_save(
         self,
         output_dir: PathArg,

@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from collections.abc import Callable
@@ -249,7 +250,16 @@ def _render_log_plain(
     render_result(result, OutputMode.PLAIN)
 
 
+def _show_edit(records):
+    record = records[0]
+    if "tcl" in record:
+        print(record["tcl"], end="")
+    else:
+        print(json.dumps(record, indent=2))
+
+
 RENDERERS: dict[RendererKey, Renderer] = {
+    ("edit:show", OutputMode.TEXT): _plain_text(_show_edit),
     ("workspace:list", OutputMode.TEXT): _plain_text(render_workspace_list_text, render_empty=True),
     ("report:project", OutputMode.TEXT): render_project_text,
     ("report:project", OutputMode.PLAIN): render_project_plain,

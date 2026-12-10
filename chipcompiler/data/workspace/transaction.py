@@ -69,13 +69,27 @@ class WorkspaceFileTransaction:
             lock.close()
             raise
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if exc_type is not None:
+            self.rollback()
+            return
+        try:
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+
     def commit(self) -> None:
         discard = self.workspace / "home" / _DISCARD_NAME
         if discard.exists():
             shutil.rmtree(discard)
         if self.backup.exists():
             self.backup.replace(discard)
-            shutil.rmtree(discard)
+            # The rename commits the transaction. Recovery retries leftover cleanup.
+            shutil.rmtree(discard, ignore_errors=True)
         self._release()
 
     def rollback(self) -> None:
@@ -90,30 +104,37 @@ class WorkspaceFileTransaction:
         if home.is_symlink():
             raise OSError(f"Workspace home directory is a symlink: {home}")
         home.mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(self.backup, ignore_errors=True)
-        self.backup.mkdir(parents=True)
+        # Only publish a recoverable journal once every backup and its marker exists.
+        staging = home / _DISCARD_NAME
+        staging.mkdir()
         managed = sorted(set(paths))
         if len(managed) > _MAX_MANAGED_PATHS:
             raise OSError("Workspace transaction path limit exceeded")
         absent: list[str] = []
         for path in managed:
-            target = Path(path).resolve()
+            target = Path(path).absolute()
+            if target.resolve() != target:
+                raise OSError(f"Workspace transaction path contains a symlink: {target}")
             relative = target.relative_to(self.workspace)
             _validate_relative_path(relative)
             if not target.exists():
                 absent.append(relative.as_posix())
                 continue
+            destination = staging / relative
+            if _geometry_directory(relative) and target.is_dir():
+                shutil.copytree(target, destination, symlinks=True)
+                continue
             if target.is_symlink() or not target.is_file():
                 raise OSError(f"Workspace transaction target is not a regular file: {target}")
-            destination = self.backup / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, destination)
-        marker = self.backup / _ABSENT_MARKER
+        marker = staging / _ABSENT_MARKER
         with open(marker, "x", encoding="utf-8") as stream:
             json.dump({"schemaVersion": 1, "paths": absent}, stream, separators=(",", ":"))
             stream.flush()
             os.fsync(stream.fileno())
-        _fsync_directory(self.backup)
+        _fsync_directory(staging)
+        staging.replace(self.backup)
         _fsync_directory(self.backup.parent)
 
     def _release(self) -> None:
@@ -157,18 +178,40 @@ def _restore_backup(workspace: Path, backup: Path) -> None:
     if not backup.is_dir():
         return
     absent = _read_absent_marker(backup)
+    # Geometry is published as a complete directory. Restore that generation,
+    # including empty directories, and discard files introduced by a failed edit.
+    for source in backup.glob("*/output/geometry"):
+        relative = source.relative_to(backup)
+        if _geometry_directory(relative) and source.is_dir():
+            target = _recovery_target(workspace, relative)
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(source, target, symlinks=True)
     for source in backup.rglob("*"):
+        relative = source.relative_to(backup)
+        if _geometry_directory(Path(*relative.parts[:3])):
+            continue
         if not source.is_file() or source == backup / _ABSENT_MARKER:
             continue
-        target = workspace / source.relative_to(backup)
+        target = _recovery_target(workspace, relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     for relative in absent:
-        target = workspace / relative
-        if target.is_symlink() or target.is_file():
+        target = _recovery_target(workspace, relative)
+        if target.is_file():
             target.unlink()
         elif target.exists():
-            raise OSError(f"Workspace transaction cannot remove non-file target: {target}")
+            if not _geometry_directory(relative):
+                raise OSError(f"Workspace transaction cannot remove non-file target: {target}")
+            shutil.rmtree(target)
+
+
+def _recovery_target(workspace: Path, relative: Path) -> Path:
+    _validate_relative_path(relative)
+    target = workspace / relative
+    if target.resolve() != target:
+        raise OSError(f"Workspace transaction path contains a symlink: {target}")
+    return target
 
 
 def _read_absent_marker(backup: Path) -> tuple[Path, ...]:
@@ -194,6 +237,26 @@ def _read_absent_marker(backup: Path) -> tuple[Path, ...]:
     return tuple(result)
 
 
+def _geometry_directory(path: Path) -> bool:
+    return (
+        len(path.parts) == 3
+        and path.parts[1:] == ("output", "geometry")
+        and path.parts[0] not in {"home", "config"}
+        and not path.parts[0].startswith(".")
+    )
+
+
+def _step_artifact(path: Path) -> bool:
+    parts = path.parts
+    if not parts or parts[0].startswith("."):
+        return False
+    if len(parts) == 2:
+        return parts[1] == "state.json"
+    return _geometry_directory(path) or (
+        len(parts) == 3 and parts[1] == "output" and path.name.endswith((".def.gz", ".png"))
+    )
+
+
 def _validate_relative_path(path: Path) -> None:
     if (
         path.is_absolute()
@@ -202,6 +265,7 @@ def _validate_relative_path(path: Path) -> None:
         or len(path.as_posix()) > _MAX_RELATIVE_PATH_LENGTH
         or path.parts[0] != "home"
         and path.parts[0] != "config"
+        and not _step_artifact(path)
     ):
         raise OSError(f"Invalid Workspace transaction path: {path}")
 
