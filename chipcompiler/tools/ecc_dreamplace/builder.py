@@ -61,11 +61,11 @@ def _set_step_fields(params: dict, step: WorkspaceStep) -> dict:
 
 
 def _apply_placement_buffering_profile(
-    workspace: Workspace, step: EccStep, params: dict
+    params: dict,
 ) -> tuple[dict, set[str]]:
     """Expand the small placement buffering mode into internal lane settings."""
 
-    if step.name != StepEnum.PLACEMENT.value or params.get("buffering_mode") != "candidate":
+    if params.get("buffering_mode") != "candidate":
         return params, set()
     drive_type_mode = params.get("buffering_candidate_drive_type_mode") or "fast_buffers"
     candidate_policy = params.get("buffering_candidate_policy") or "rebuffer_sites"
@@ -88,9 +88,6 @@ def _apply_placement_buffering_profile(
         "buffering_fixed_buffer_master",
         "buffering_fixed_bsu_index",
     }
-    if drive_type_mode == "four_strength_table":
-        params = prepare_diff_opt_drive_table(workspace, step, params)
-        internal_keys.add("buffering_candidate_drive_strength_table")
     return params, internal_keys
 
 
@@ -143,12 +140,17 @@ def _apply_workspace_dreamplace_overrides(
     parameter_data = _current_parameter_data(workspace)
     if step_name is not None:
         parameter_data = step_parameter_view(parameter_data, step_name)
+    params, explicit_keys = _dreamplace_overrides(base_params, parameter_data)
+    return params, parameter_data, explicit_keys
+
+
+def _dreamplace_overrides(base_params: dict, parameter_data: dict) -> tuple[dict, set[str]]:
     params = apply_parameter_overrides(base_params, parameter_data)
     params = apply_direct_config_overrides(params, parameter_data)
     dreamplace_overrides = parameter_data.get("dreamplace")
     explicit_keys = set(dreamplace_overrides) if isinstance(dreamplace_overrides, dict) else set()
     explicit_keys.update(apply_direct_config_overrides({}, parameter_data))
-    return params, parameter_data, explicit_keys
+    return params, explicit_keys
 
 
 def diff_sizing_rc_mode(workspace: Workspace, step: WorkspaceStep) -> str:
@@ -352,12 +354,10 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
     write_step_config(workspace, step)
 
 
-def _apply_step_schema_defaults(base_params: dict, workspace: Workspace, step_name: str) -> dict:
+def _apply_step_schema_defaults(base_params: dict, pdk: str | None, step_name: str) -> dict:
     from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 
     params = deepcopy(base_params)
-    raw_pdk = workspace.parameters.data.get("pdk") or getattr(workspace.pdk, "name", "")
-    pdk = str(raw_pdk or "") or None
     for schema in CONFIG_PARAM_SCHEMAS:
         target = schema.config_target
         if (
@@ -371,12 +371,61 @@ def _apply_step_schema_defaults(base_params: dict, workspace: Workspace, step_na
     return params
 
 
+def _candidate_drive_table_required(params: dict) -> bool:
+    return (
+        params.get("buffering_mode") == "candidate"
+        and params.get("buffering_candidate_drive_type_mode") == "four_strength_table"
+    )
+
+
+def resolve_placement_parameters(base: dict, parameter_data: dict, pdk: str | None) -> dict:
+    """Compute placement's effective parameter profile without writing step files."""
+    step = StepEnum.PLACEMENT.value
+    base = _apply_step_schema_defaults(base, pdk, step)
+    view = step_parameter_view(parameter_data, step)
+    params, explicit_keys = _dreamplace_overrides(base, view)
+    params, profile_keys = _apply_placement_buffering_profile(params)
+    if _candidate_drive_table_required(params):
+        # The builder supplies this generated filename when it writes the step.
+        # The profile resolver checks its presence without reading the table.
+        params["buffering_candidate_drive_strength_table"] = "buffer_drive_strength.json"
+    resolved = _resolve_profile(params, explicit_keys | profile_keys)
+    return apply_direct_config_overrides(apply_parameter_overrides(resolved, view), view)
+
+
+def validate_workspace_placement_parameters(workspace: Workspace) -> None:
+    resolve_placement_parameters(
+        json_read(workspace.config["dreamplace"]),
+        workspace.parameters.data,
+        workspace.pdk.name,
+    )
+
+
+def _resolve_profile(params: dict, explicit_keys: set[str]) -> dict:
+    from dreamplace.flows.config.resolver import resolve_flow_config
+
+    return resolve_flow_config(
+        params,
+        explicit_keys=explicit_keys
+        | (
+            {
+                "buffering_fixed_buffer_master",
+                "openroad_vt_suffixes",
+                "buffering_candidate_drive_type_mode",
+                "buffering_candidate_drive_strength_table",
+            }
+            & params.keys()
+        ),
+    )
+
+
 def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     """Resolve *step*'s DreamPlace config from the workspace baseline into its step directory."""
     if not workspace.config:
         workspace.config = build_workspace_config_paths(workspace)
+    raw_pdk = workspace.parameters.data.get("pdk") or getattr(workspace.pdk, "name", "")
     base_params = _apply_step_schema_defaults(
-        json_read(workspace.config["dreamplace"]), workspace, step.name
+        json_read(workspace.config["dreamplace"]), str(raw_pdk or "") or None, step.name
     )
     if step.name == SkippableStepEnum.TIMING_OPT.value:
         base_params["cell_padding_sites"] = 0
@@ -384,27 +433,17 @@ def write_step_config(workspace: Workspace, step: EccStep) -> Path:
     params, parameter_data, explicit_keys = _apply_workspace_dreamplace_overrides(
         base_params, workspace, step_name=step.name
     )
-    params, internal_buffering_keys = _apply_placement_buffering_profile(workspace, step, params)
-    explicit_keys.update(internal_buffering_keys)
+    if step.name == StepEnum.PLACEMENT.value:
+        params, profile_keys = _apply_placement_buffering_profile(params)
+        explicit_keys.update(profile_keys)
+        if _candidate_drive_table_required(params):
+            params = prepare_diff_opt_drive_table(workspace, step, params)
     if step.name == SkippableStepEnum.DIFF_OPT.value:
         params = prepare_diff_opt_drive_table(workspace, step, apply_diff_opt_defaults(params))
     elif step.name == StepEnum.DIFF_SIZING.value:
         params = _apply_diff_sizing_defaults(params, explicit_keys=explicit_keys)
 
-    from dreamplace.flows.config.resolver import resolve_flow_config
-
-    # Process bindings and generated candidate tables are explicit inputs;
-    # generic flow profiles must not replace them with schema placeholders.
-    explicit_keys.update(
-        {
-            "buffering_fixed_buffer_master",
-            "openroad_vt_suffixes",
-            "buffering_candidate_drive_type_mode",
-            "buffering_candidate_drive_strength_table",
-        }
-        & params.keys()
-    )
-    params = resolve_flow_config(params, explicit_keys=explicit_keys)
+    params = _resolve_profile(params, explicit_keys)
     # Canonical profiles own defaults; explicit workspace values own the final
     # effective config and therefore must be replayed after profile expansion.
     params = apply_parameter_overrides(params, parameter_data)

@@ -1,9 +1,13 @@
-"""CLI-specific PDK path validation for ``[pdk.overrides]`` parameters."""
+"""Project parameter resolution and validation."""
 
+from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 
 from chipcompiler.cli.project.config import ProjectConfig, resolve_pdk_overrides, resolve_pdk_root
 from chipcompiler.data.pdk import PDK, get_pdk
+from chipcompiler.data.step_parameters import STEP_PARAMS_KEY, split_step_key
+from chipcompiler.data.types import StepEnum
 
 
 def project_parameter_pdk(cfg: ProjectConfig | None) -> PDK | None:
@@ -16,6 +20,29 @@ def project_parameter_pdk(cfg: ProjectConfig | None) -> PDK | None:
         overrides=resolve_pdk_overrides(cfg),
         validate=False,
     )
+
+
+def project_placement_parameters(cfg: ProjectConfig, overrides: Mapping[str, object]) -> dict:
+    """Resolve a project's placement parameters using the actual tool profile."""
+    from chipcompiler.data.workspace.tool_configs import tool_config
+    from chipcompiler.tools.ecc_dreamplace import builder
+
+    pdk = project_parameter_pdk(cfg)
+    assert pdk is not None
+    base = tool_config(Path(builder.__file__).parent / "configs", builder.STEP_CONFIG_FILE, pdk)
+    values = placement_overrides(overrides)
+    return builder.resolve_placement_parameters(
+        base, {STEP_PARAMS_KEY: {StepEnum.PLACEMENT.value: values}}, pdk.name
+    )
+
+
+def placement_overrides(overrides: Mapping[str, object]) -> dict[str, object]:
+    return {
+        param: value
+        for key, value in overrides.items()
+        for step, param in (split_step_key(key),)
+        if step == StepEnum.PLACEMENT.value
+    }
 
 
 def validate_pdk_target(schema, value, cfg) -> str | None:
