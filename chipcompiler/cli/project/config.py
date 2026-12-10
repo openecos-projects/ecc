@@ -339,6 +339,7 @@ def validate_project_config(
     cfg: ProjectConfig,
     *,
     validate_timing_input: bool = True,
+    validate_pdk_contents: bool = True,
     cli_overrides: dict[str, object] | None = None,
 ) -> list[str]:
     if cfg._toml_error:
@@ -403,7 +404,7 @@ def validate_project_config(
     if pdk_root:
         if not os.path.isdir(pdk_root):
             errors.append(f"pdk.root is not a directory: {cfg.pdk_root or '$(env)'}")
-        else:
+        elif validate_pdk_contents:
             pdk_err = _validate_pdk_contents(cfg.pdk_name, pdk_root, resolve_pdk_overrides(cfg))
             if pdk_err:
                 errors.append(pdk_err)

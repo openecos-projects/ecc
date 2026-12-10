@@ -12,6 +12,10 @@ _locks_guard = threading.Lock()
 _locks: dict[str, threading.RLock] = {}
 
 
+def owns_workspace_lock(directory: str | Path) -> bool:
+    return str(Path(directory).expanduser().resolve()) in getattr(_local, "held", set())
+
+
 @contextmanager
 def workspace_lock(directory: str | Path, *, blocking: bool = True):
     """Share the sibling Workspace lock across Engine and Runtime callers."""

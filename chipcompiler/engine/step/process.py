@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +24,7 @@ from chipcompiler.data.handshake import (
     HandshakeError,
     ResponseStatus,
     StepRequest,
+    StepResponse,
     build_step_request,
     build_step_response,
     clear_response,
@@ -34,6 +36,8 @@ from chipcompiler.data.handshake import (
 )
 from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.data.types import AnalysisData
+from chipcompiler.diagnostics.model import StepDiagnosticError
+from chipcompiler.diagnostics.origin import missing_upstream
 from chipcompiler.engine import worker
 from chipcompiler.engine.resource_observation import new_attempt_id, start_observation
 from chipcompiler.engine.step.execution import (
@@ -259,6 +263,7 @@ def execute_step_subprocess(
         start_time,
         peak_memory_mb - start_memory_mb,
         failure=failure,
+        response=response if cancel_error is None else None,
         resource_observation=resource_observation,
     )
 
@@ -336,11 +341,14 @@ def _result(
     *,
     failure: _Failure | None,
     resource_observation: dict | None = None,
+    response: StepResponse | None = None,
 ) -> StepExecutionResult:
     peak_memory_mb = 0 if peak_memory_mb < 0 else round(peak_memory_mb, 3)
     elapsed = time.time() - start_time
     return StepExecutionResult(
         error=failure.message if failure is not None else None,
+        substage=response.substage if response else None,
+        structured_error=response.structured_error if response else None,
         error_kind=failure.kind if failure is not None else None,
         elapsed_seconds=elapsed,
         peak_memory_mb=peak_memory_mb,
@@ -410,10 +418,7 @@ def run_step_worker(
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
-            raise RuntimeError(
-                f"{request.step} cannot run: missing {', '.join(sorted(missing))} "
-                "(no upstream step provides it and the project does not declare it)"
-            )
+            raise missing_upstream(request, missing)
         flow = flow_factory(workspace)
         workspace._runtime_flow_observer = _ResultFileObserver(result, flush)
 
@@ -450,13 +455,15 @@ def run_step_worker(
                 is True
             )
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as exc:
         # Downstream steps must see this attempt failed, not a missing answer.
         write_step_parameter_evidence(workspace, step, request.directory)
-        write_response(
-            request.directory,
-            build_step_response(request, step, succeeded=False, declared_spef=declared_spef),
-        )
+        response = build_step_response(request, step, succeeded=False, declared_spef=declared_spef)
+        if isinstance(exc, StepDiagnosticError):
+            response = replace(
+                response, structured_error=exc.error.to_dict(), substage=exc.error.substage or None
+            )
+        write_response(request.directory, response)
         raise
     # The tool has finalized its config: record the parameters that fed the step.
     write_step_parameter_evidence(workspace, step, request.directory)

@@ -140,6 +140,8 @@ class RunInput:
     runtime_id: str = ""
     log_file: str = ""
     step_subprocess: bool | None = None
+    skip: tuple[str, ...] = ()
+    insert: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -414,6 +416,15 @@ class ProjectDoctorInput:
 
 
 @dataclass(frozen=True)
+class WorkspaceCheckInput:
+    output: OutputOptions
+    project: ProjectOptions
+    workspace: str | None = None
+    mode: str = "fast"
+    no_wait: bool = False
+
+
+@dataclass(frozen=True)
 class WorkspaceListInput:
     output: OutputOptions
     project: ProjectOptions
@@ -504,6 +515,9 @@ class WorkspaceCreateInput:
     command_id: str = ""
     no_wait: bool = False
     step_subprocess: bool | None = None
+    preset: str | None = None
+    skip: tuple[str, ...] = ()
+    insert: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

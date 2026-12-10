@@ -89,7 +89,7 @@ def project_list_records(
     records = []
     for rp in resolved:
         schema = rp.schema
-        if flow_steps and not schema.workspace_wide and not flow_steps.intersection(schema.steps):
+        if not schema.in_flow(flow_steps):
             continue
         if rp.step is not None:
             continue  # Step overrides are listed through their parameter's row(s).

@@ -446,3 +446,23 @@ def test_worker_writes_parameter_evidence_for_every_attempt(monkeypatch, tmp_pat
     _run_main(monkeypatch, tmp_path, step, _FakeFlow(_workspace(tmp_path)), tool)
 
     assert written == [(step.name, step.directory)]
+
+
+def test_worker_publishes_origin_error(monkeypatch, tmp_path):
+    from chipcompiler.data.handshake import load_response
+    from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+
+    step = _workspace_step(tmp_path)
+    error = StructuredStepError(
+        "placement.invalid", "Missing location", substage="load_macros", facts={"macro": "ram"}
+    )
+
+    def fail(**_kwargs):
+        raise StepDiagnosticError(error)
+
+    code, result = _run_main(monkeypatch, tmp_path, step, _FakeFlow(_workspace(tmp_path)), fail)
+    assert code == 1
+    assert error.message in result["error"]
+    response = load_response(step.directory)
+    assert response is not None
+    assert (response.substage, response.structured_error) == ("load_macros", error.to_dict())

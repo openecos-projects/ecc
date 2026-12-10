@@ -22,7 +22,8 @@ import re
 import stat
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TypeVar
 
@@ -289,6 +290,7 @@ def recover_incomplete_import_locked(root_fd: int) -> bool:
         return False
     try:
         with os.fdopen(jfd, "r", encoding="utf-8") as handle:
+            _require_recovery_allowed()
             data = json.load(handle)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise OSError(f"corrupt import recovery journal: {exc}") from exc
@@ -403,6 +405,24 @@ def _open_and_read_in_dir(dir_fd: int, filename: str) -> bytes:
         return handle.read()
 
 
+_inspection = ContextVar("project_inspection", default=False)
+
+
+@contextmanager
+def read_without_recovery():
+    """Observe committed project state without replaying an interrupted import."""
+    token = _inspection.set(True)
+    try:
+        yield
+    finally:
+        _inspection.reset(token)
+
+
+def _require_recovery_allowed() -> None:
+    if _inspection.get():
+        raise OSError("Project import recovery is pending.")
+
+
 def run_project_read_consistent(
     project_dir: str | Path,
     reader: Callable[[int], _T],
@@ -490,11 +510,13 @@ def run_project_read_consistent(
                 if retry:
                     continue
                 if needs_recovery:
+                    _require_recovery_allowed()
                     with manifest_lock(project_dir, blocking=blocking, dir_fd=root_fd):
                         return reader(root_fd)
                 continue
 
             if _lstat_in_dir(root_fd, IMPORT_JOURNAL_FILENAME) is not None:
+                _require_recovery_allowed()
                 with manifest_lock(project_dir, blocking=blocking, dir_fd=root_fd):
                     return reader(root_fd)
 

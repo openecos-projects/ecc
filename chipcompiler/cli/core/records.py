@@ -1,3 +1,6 @@
+from chipcompiler.diagnostics.catalog import enrich_error_record as enrich_error_record
+
+
 def error_record(error: str, **fields: object) -> dict[str, object]:
     record: dict[str, object] = {"kind": "error", "error": error}
     record.update(fields)

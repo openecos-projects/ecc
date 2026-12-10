@@ -19,6 +19,7 @@ import os
 import tempfile
 import uuid
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -243,10 +244,22 @@ def update_manifest(project_dir: str | Path, mutator, *, blocking: bool = True) 
         return False
 
 
+_transaction_root: ContextVar[tuple[int, int] | None] = ContextVar(
+    "manifest_transaction", default=None
+)
+
+
 @contextmanager
-def manifest_lock(project_dir: str | Path, *, blocking: bool = True, dir_fd: int | None = None):
+def manifest_lock(
+    project_dir: str | Path,
+    *,
+    blocking: bool = True,
+    dir_fd: int | None = None,
+    transaction: bool = False,
+):
+    """A transaction allows its existing mutation handlers to reuse this exclusive lock."""
     from chipcompiler.project.import_journal import recover_incomplete_import_locked
-    from chipcompiler.project.locking import flock_file, track_project_lock
+    from chipcompiler.project.locking import flock_file, is_project_lock_held, track_project_lock
 
     owned_root_fd: int | None = None
     root_fd = dir_fd
@@ -256,6 +269,9 @@ def manifest_lock(project_dir: str | Path, *, blocking: bool = True, dir_fd: int
     try:
         root_st = os.fstat(root_fd)
         root_id = (root_st.st_dev, root_st.st_ino)
+        if _transaction_root.get() == root_id and is_project_lock_held(root_id):
+            yield root_fd
+            return
         with flock_file(
             MANIFEST_LOCK_FILENAME,
             exclusive=True,
@@ -264,7 +280,12 @@ def manifest_lock(project_dir: str | Path, *, blocking: bool = True, dir_fd: int
         ):
             recover_incomplete_import_locked(root_fd)
             with track_project_lock(root_id):
-                yield root_fd
+                token = _transaction_root.set(root_id) if transaction else None
+                try:
+                    yield root_fd
+                finally:
+                    if token is not None:
+                        _transaction_root.reset(token)
     finally:
         if owned_root_fd is not None:
             with suppress(OSError):

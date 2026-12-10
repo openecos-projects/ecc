@@ -6,8 +6,8 @@ that let a run pass a step.
 
 ## Rules
 
-- `runner.py` is already over 800 lines: put new behavior in a new module of this package, not
-  in the runner.
+- `runner.py` schedules and executes the flow. `workspace.py` builds the step chain and owns
+  its workspace setup, state access, and output checks.
 - Tool execution happens only in step workers; the runner schedules and records, it never
   calls a tool in-process (a formal guard enforces this).
 - Skips and waivers are recorded in the ledger with their reason; never drop a step silently.

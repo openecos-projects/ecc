@@ -9,7 +9,9 @@ from chipcompiler.cli.core.apps import create_app
 from chipcompiler.cli.core.inputs import EditInput, output_options, project_options
 from chipcompiler.cli.core.invocation import execute_command
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -21,15 +23,7 @@ net_app = create_app(help="Edit regular routing.")
 edit_app.add_typer(pdn_app, name="pdn")
 edit_app.add_typer(net_app, name="net")
 
-ExpectedRevisionOption = Annotated[
-    int | None, typer.Option("--expected-revision", help="Apply only at this workspace revision.")
-]
-CommandIdOption = Annotated[
-    str, typer.Option("--command-id", help="Replay the result of a retried command.")
-]
-NoWaitOption = Annotated[
-    bool, typer.Option("--no-wait", help="Return immediately if the workspace is busy.")
-]
+ExpectedRevisionOption = Annotated[int | None, typer.Option("--expected-revision", hidden=True)]
 StepOption = Annotated[str, typer.Option("--step", help="post_floorplan, routing or filler")]
 CommitOption = Annotated[bool, typer.Option("--commit-step-output/--no-commit-step-output")]
 

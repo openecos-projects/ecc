@@ -21,6 +21,8 @@ class StepExecutionResult:
     resource_observation: dict | None = None
     #: What kind of failure ``error`` is; a tool error when not given.
     error_kind: FailureKind | None = None
+    substage: str | None = None
+    structured_error: dict[str, object] | None = None
 
 
 def get_process_rss_mb(pid: int) -> float:

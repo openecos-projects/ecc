@@ -1,17 +1,6 @@
 #!/usr/bin/env python
 
-"""Effective configuration for manifest-backed projects.
-
-The single owner of manifest preparation: load the manifest once, resolve
-the selected workspace entry, assemble the manifest's design identity and sources,
-map ``origin_verilog`` as the RTL fallback, overlay only explicitly
-supplied ecc.toml values, validate the effective config, and compute
-divergence warnings on one canonical projection. Both ``ecc check`` and
-``ecc run`` route through this module.
-
-Imported lazily by the command handlers, so module-level imports must stay
-cheap (no chipcompiler.data imports here).
-"""
+"""Resolve manifest and ecc.toml declarations for project commands."""
 
 import os
 from collections.abc import Mapping
@@ -371,7 +360,14 @@ def _fill_missing_from_base(
 
 
 def validate_effective(
-    ctx, cfg, *, fresh: bool, flow_config, cli_overrides=None, validate_timing_input: bool = True
+    ctx,
+    cfg,
+    *,
+    fresh: bool,
+    flow_config,
+    cli_overrides=None,
+    validate_timing_input: bool = True,
+    validate_pdk_contents: bool = True,
 ) -> list[str]:
     """Validate the effective config for a manifest-backed project.
 
@@ -390,6 +386,7 @@ def validate_effective(
     errors = validate_project_config(
         cfg,
         validate_timing_input=validate_timing_input,
+        validate_pdk_contents=validate_pdk_contents,
         cli_overrides=cli_overrides if fresh else None,
     )
     # validate_project_config checks the ecc.toml policy on the preset; the

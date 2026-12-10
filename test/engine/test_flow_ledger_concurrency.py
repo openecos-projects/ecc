@@ -71,7 +71,7 @@ def test_a_reload_holds_back_a_concurrent_state_save(tmp_path, monkeypatch):
         resume.wait()
         return document
 
-    monkeypatch.setattr(engine_flow, "load_flow_document", held_load)
+    monkeypatch.setattr("chipcompiler.engine.flow.workspace.load_flow_document", held_load)
     reload = threading.Thread(target=EngineFlow, args=(flow.workspace,))
     save = threading.Thread(
         target=flow.set_state, kwargs={"name": "rcx", "tool": "ecc", "state": StateEnum.Ongoing}

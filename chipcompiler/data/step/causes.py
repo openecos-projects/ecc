@@ -31,10 +31,14 @@ cause keeps the kind ECC observed (``Cause.kind`` is None) and its hint says so.
 
 import difflib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NamedTuple
 
 from chipcompiler.data.step.failure import FailureKind, was_killed
+from chipcompiler.diagnostics.model import RemediationAction, StructuredStepError, make_action
+from chipcompiler.diagnostics.pressure import classify_kill_oom
 from chipcompiler.utility.tool_log import LeveledLine, LineLevel, log_errors
 
 #: Design inputs are copied into a workspace when it is created; a fix in the
@@ -45,11 +49,15 @@ _APPLY_FIX = (
 )
 
 
-class Cause(NamedTuple):
+@dataclass(frozen=True)
+class Cause:
     code: str
     #: The kind of the cause; None when it is only likely.
     kind: FailureKind | None
     hint: str
+    facts: dict[str, object] = field(default_factory=dict)
+    actions: list[RemediationAction] = field(default_factory=list)
+    confidence: str = "confirmed"
 
 
 class _Evidence(NamedTuple):
@@ -69,13 +77,50 @@ class _Evidence(NamedTuple):
         return [line.text for line in self.leveled if line.level is LineLevel.WARNING]
 
 
-def recognize_cause(message: str, lines: list[str], leveled: list[LeveledLine]) -> Cause | None:
+def recognize_cause(
+    message: str,
+    lines: list[str],
+    leveled: list[LeveledLine],
+    *,
+    step_name: str | None = None,
+    workspace_dir: Path | None = None,
+    step_dir: Path | None = None,
+    started_at: float = 0,
+    no_clock: bool = False,
+    resource_observation: Mapping[str, object] | None = None,
+) -> Cause | None:
     """The first recognized cause of a failure, from its message and step log."""
     closing = log_errors(leveled, len(lines)).closing
     evidence = _Evidence(message, lines, leveled, closing)
+    if was_killed(message):
+        return _out_of_memory(evidence) or _killed(resource_observation)
+    if step_name:
+        if infrastructure := _tool_not_found(evidence) or _out_of_memory(evidence):
+            return infrastructure
+        from chipcompiler.diagnostics.rules.registry import StepDiagnosticContext, recognize
+
+        context = StepDiagnosticContext(
+            step_name,
+            message,
+            lines,
+            leveled,
+            closing,
+            workspace_dir,
+            step_dir,
+            resource_observation=resource_observation,
+            no_clock=no_clock,
+        )
+        context.load_reports(started_at)
+        if cause := recognize(context):
+            return cause
     for rule in _RULES:
         cause = rule(evidence)
         if cause is not None:
+            if step_name and cause.code.startswith(("synthesis.", "timing.")):
+                for action in cause.actions:
+                    action.setdefault("rerun_from_step", step_name)
+                    action.setdefault("ui_target", "step_config")
+                    action.setdefault("cli_command", f"ecc run --only {step_name}")
             return cause
     return None
 
@@ -104,6 +149,8 @@ def _top_not_found(evidence: _Evidence) -> Cause | None:
         FailureKind.INPUT_ERROR,
         f"design.top is `{top}`, but the RTL defines no module of that name{guess} "
         f"Set it with ecc project set design.top <module>; {_APPLY_FIX}.",
+        {"top": top, "candidates": closest or modules[:_MAX_MODULES]},
+        [make_action("set_design_top", "Set the design top module")],
     )
 
 
@@ -127,6 +174,8 @@ def _module_not_found(evidence: _Evidence) -> Cause | None:
         f"Module `{parent}` instantiates `{missing}` (cell `{cell}`), which no RTL source of "
         f"the design defines{guess}. Add the file that defines it with ecc project add "
         f"design.rtl <file>, or correct the name; {_APPLY_FIX}.",
+        {"missing_module": missing, "parent_module": parent, "cell": cell},
+        [make_action("add_rtl", "Add the missing RTL source")],
     )
 
 
@@ -137,12 +186,15 @@ def _rtl_error(evidence: _Evidence) -> Cause | None:
     match = next(filter(None, map(_RTL_ERROR.match, evidence.errors())), None)
     if match is None:
         return None
+    location: dict[str, object] = {"file": match["file"], "line": int(match["line"])}
     where = f"{match.group('file').rsplit('/', 1)[-1]}:{match.group('line')}"
     return Cause(
         "synthesis.rtl_error",
         FailureKind.INPUT_ERROR,
         f"The RTL has an error at {where}: {match.group('what').rstrip('.')}. "
         f"Fix the source file; {_APPLY_FIX}.",
+        location,
+        [make_action("open_source", "Open RTL source", params=location)],
     )
 
 
@@ -171,7 +223,13 @@ def _port_not_found(evidence: _Evidence) -> Cause | None:
     port = _port_in(evidence.errors())
     if port is None:
         return None
-    return Cause("timing.port_not_found", FailureKind.INPUT_ERROR, _port_hint(port))
+    return Cause(
+        "timing.port_not_found",
+        FailureKind.INPUT_ERROR,
+        _port_hint(port),
+        {"port": port},
+        [make_action("edit_timing_constraints", "Edit timing constraints")],
+    )
 
 
 def _port_warning_before_crash(evidence: _Evidence) -> Cause | None:
@@ -182,7 +240,14 @@ def _port_warning_before_crash(evidence: _Evidence) -> Cause | None:
     port = _port_in(evidence.warnings())
     if port is None:
         return None
-    return Cause("timing.port_not_found", None, f"Likely cause, not certain: {_port_hint(port)}")
+    return Cause(
+        "timing.port_not_found",
+        None,
+        f"Likely cause, not certain: {_port_hint(port)}",
+        {"port": port},
+        [make_action("edit_timing_constraints", "Edit timing constraints")],
+        "likely",
+    )
 
 
 _INPUT_MISSING = re.compile(r"cannot run: missing ([^(]+?) \(")
@@ -192,12 +257,24 @@ def _input_missing(evidence: _Evidence) -> Cause | None:
     match = _INPUT_MISSING.search(evidence.message)
     if match is None:
         return None
+    error = missing_input_error(match.group(1), evidence.message)
     return Cause(
-        "step.input_missing",
-        FailureKind.INPUT_ERROR,
-        f"No earlier step of the flow produces {match.group(1)}, and the project does not "
+        error.code, FailureKind.INPUT_ERROR, error.hint, error.facts or {}, error.actions or []
+    )
+
+
+def missing_input_error(missing: str, message: str) -> StructuredStepError:
+    return StructuredStepError(
+        code="step.input_missing",
+        message=message,
+        substage="input_validation",
+        hint=f"No earlier step of the flow produces {missing}, and the project does not "
         "declare it. Declare it in [design] of ecc.toml, or run a range that starts at a "
         "step that produces it.",
+        facts={"missing_input": missing},
+        actions=[
+            make_action("inspect_inputs", "Inspect design inputs", cli_command="ecc project show")
+        ],
     )
 
 
@@ -209,6 +286,8 @@ def _tool_not_found(evidence: _Evidence) -> Cause | None:
         FailureKind.MISSING_TOOL,
         "The step's tool is not installed or not found. ecc doctor shows what is missing "
         "and how to point ECC at it.",
+        {"error": "executable not found"},
+        [make_action("run_doctor", "Check tool availability", cli_command="ecc doctor")],
     )
 
 
@@ -221,20 +300,40 @@ _FREE_MEMORY = "free memory, or run fewer steps at once ([flow] max_parallel_ste
 
 
 def _out_of_memory(evidence: _Evidence) -> Cause | None:
-    if not any(map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors()])):
+    last_line = next((line for line in reversed(evidence.lines) if line.strip()), "")
+    match = next(
+        filter(None, map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors(), last_line])),
+        None,
+    )
+    if match is None:
         return None
     return Cause(
         "resource.out_of_memory",
         FailureKind.TOOL_CRASH,
         f"The step ran out of memory: {_FREE_MEMORY}.",
+        {"memory_error": match.group()},
+        _memory_actions(),
     )
 
 
-def _killed(evidence: _Evidence) -> Cause | None:
-    # Nothing in the log or the exit code says who sent the signal, so the code
-    # names what ECC observed and the hint the causes worth checking.
-    if not was_killed(evidence.message):
-        return None
+def _memory_actions() -> list[RemediationAction]:
+    return [
+        make_action("reduce_parallelism", "Reduce the number of parallel steps"),
+        make_action("resume", "Resume the flow", cli_command="ecc run --resume"),
+    ]
+
+
+def _killed(observation: Mapping[str, object] | None) -> Cause:
+    code, confidence, facts = classify_kill_oom(observation)
+    if code == "resource.oom_killed":
+        return Cause(
+            code,
+            FailureKind.TOOL_CRASH,
+            f"The cgroup recorded an OOM kill: {_FREE_MEMORY}.",
+            facts,
+            _memory_actions(),
+            confidence,
+        )
     return Cause(
         "step.killed",
         FailureKind.TOOL_CRASH,
@@ -242,6 +341,9 @@ def _killed(evidence: _Evidence) -> Cause | None:
         f"system's out-of-memory killer does this: then {_FREE_MEMORY}. A person or "
         "another program can also have killed it (kill -9, a job time limit, a container "
         "memory limit): then run the step again.",
+        facts,
+        _memory_actions(),
+        confidence,
     )
 
 
@@ -254,6 +356,5 @@ _RULES: tuple[Callable[[_Evidence], Cause | None], ...] = (
     _input_missing,
     _tool_not_found,
     _out_of_memory,
-    _killed,
     _port_warning_before_crash,
 )

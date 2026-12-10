@@ -334,3 +334,19 @@ def mismatched_workspaces(
         if os.path.isfile(os.path.join(path, "home", "flow.json"))
         and classify_workspace(path, flow_section).outcome == "mismatch"
     ]
+
+
+def cli_step_policy(
+    cfg: "ProjectConfig", flow: FlowConfig | None, skip: Sequence[str], insert: Sequence[str]
+) -> dict[str, object]:
+    """Apply invocation-local additions to the configured skip and insertion policies."""
+    result = dict(flow or {})
+    if skip:
+        result["skip_steps"] = list(
+            toggled_skip_steps(effective_skip_steps(cfg, flow), disable=skip)
+        )
+    if insert:
+        result["insert_steps"] = list(
+            changed_insert_steps(effective_insert_steps(cfg, flow), insert=insert)
+        )
+    return result
