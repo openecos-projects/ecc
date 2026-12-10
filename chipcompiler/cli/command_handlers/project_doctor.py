@@ -73,7 +73,14 @@ def _finding_record(finding, ctx: CommandContext, action=None) -> dict:
         "detail": finding.detail,
     }
     if action is None:
-        record["remediation"] = disclosure_cmd("ecc project doctor --fix", ctx.project)
+        from chipcompiler.project.consistency import REFRESH_STAGING
+
+        command = (
+            "ecc project reconcile"
+            if finding.check == REFRESH_STAGING
+            else "ecc project doctor --fix"
+        )
+        record["remediation"] = disclosure_cmd(command, ctx.project)
     else:
         record["fix"] = action.action
         if action.detail:

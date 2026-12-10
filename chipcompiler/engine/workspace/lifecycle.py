@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import uuid
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,11 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
-from chipcompiler.engine.snapshot.store import create_engineering_snapshot
-from chipcompiler.engine.workspace.backup import retain_replaced_tree
+from chipcompiler.engine.snapshot.store import SNAPSHOT_FILENAME, create_engineering_snapshot
+from chipcompiler.engine.workspace.backup import complete_refresh_exchange
 from chipcompiler.engine.workspace.spec import validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
 from chipcompiler.rtl2gds import get_flow_builders
+
+PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
 
 
 class WorkspaceLifecycleError(RuntimeError):
@@ -124,6 +127,7 @@ def _create_workspace_from_spec(
     command_id: str = "",
     *,
     carried_parameters: Mapping[str, object] | None = None,
+    record_snapshot: bool = True,
 ):
     """Create a Workspace from a Spec.
 
@@ -244,14 +248,15 @@ def _create_workspace_from_spec(
             from chipcompiler.data.workspace.execution import save_step_subprocess
 
             save_step_subprocess(workspace.flow, value=resolved["flow"]["stepSubprocess"])
-        snapshot = create_engineering_snapshot(workspace)
-        write_workspace_command(
-            target,
-            command_id,
-            fingerprint,
-            snapshot["workspaceId"],
-            snapshot["workspaceRevision"],
-        )
+        if record_snapshot:
+            snapshot = create_engineering_snapshot(workspace)
+            write_workspace_command(
+                target,
+                command_id,
+                fingerprint,
+                snapshot["workspaceId"],
+                snapshot["workspaceRevision"],
+            )
         return workspace
     except Exception:
         shutil.rmtree(target, ignore_errors=True)
@@ -382,13 +387,14 @@ def _update_workspace_from_spec(
     carried = carried_parameters(current.parameters.data, str(current.pdk.root or ""))
     staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
     staging.rmdir()
-    backup_directory: Path | None = None
+    committed = False
     try:
         staged = _create_workspace_from_spec(
             staging,
             spec,
             bindings,
             carried_parameters=carried,
+            record_snapshot=False,
         )
         from chipcompiler.data.workspace.execution import (
             declared_step_subprocess,
@@ -401,22 +407,17 @@ def _update_workspace_from_spec(
                 save_step_subprocess(staged.flow, value=inherited_execution)
         finalize_staged_workspace_configs(staged, target)
         _preserve_workspace_config_extensions(target, staging)
-        create_engineering_snapshot(
-            staged,
-            workspace_id=snapshot["workspaceId"],
-            workspace_revision=snapshot["workspaceRevision"] + 1,
-            cause="workspace.updated",
-        )
         _copy_workspace_commands(target, staging)
         write_workspace_command(
             staging,
-            command_id,
+            command_id or str(uuid.uuid4()),
             fingerprint,
             snapshot["workspaceId"],
             snapshot["workspaceRevision"] + 1,
             metadata={
                 "operation": "update",
                 "expectedRevision": expected_workspace_revision,
+                "retainBackup": retain_backup,
                 # Recovery rebuilds the fingerprint from this record: it has to
                 # know when the revision is not part of the request.
                 **({} if revision_pinned else {"revisionPinned": False}),
@@ -426,26 +427,31 @@ def _update_workspace_from_spec(
                 },
             },
         )
+        pending_snapshot = staging / "home" / PENDING_REFRESH_SNAPSHOT
+        create_engineering_snapshot(
+            staged,
+            workspace_id=snapshot["workspaceId"],
+            workspace_revision=snapshot["workspaceRevision"] + 1,
+            cause="workspace.updated",
+            output_path=pending_snapshot,
+        )
         relocate_staged_workspace_metadata(staging, target)
+        # Only publish the snapshot once the whole staging tree is ready to exchange.
+        pending_snapshot.replace(staging / "home" / SNAPSHOT_FILENAME)
         exchange_directories(target, staging)
         try:
             workspace = read_committed_workspace(target)
         except Exception:
             exchange_directories(target, staging)
             raise
-        if retain_backup:
-            # The exchange moved the OLD tree onto the staging path and the
-            # update is committed: keep the replaced generation as a sibling
-            # backup instead of deleting it below. A failed backup rename
-            # leaves the tree at the staging path rather than deleting a
-            # tree the caller asked to retain.
-            backup_directory = retain_replaced_tree(staging, target)
+        committed = True
+        backup_directory = complete_refresh_exchange(staging, target, retain_backup=retain_backup)
         return WorkspaceUpdateResult(workspace=workspace, backup_directory=backup_directory)
     finally:
         # A failed portable exchange can leave both trees as recovery proof.
         # Reconcile owns that state; deleting staging here would strand the
         # previous committed Workspace under the exchange backup name.
-        if not _exchange_backup_path(staging).exists():
+        if not staging.exists() or (not committed and not _exchange_backup_path(staging).exists()):
             _remove_refresh_staging(staging)
 
 
@@ -587,7 +593,10 @@ def _sweep_staging_siblings(target: Path) -> None:
             # candidate. Leave it for project reconciliation to validate and
             # either roll forward or remove atomically.
             if (sibling / "home" / "engineering-snapshot.json").is_file():
-                continue
+                raise WorkspaceLifecycleError(
+                    "workspace_refresh_recovery_required",
+                    "An interrupted refresh needs reconciliation before another refresh",
+                )
             shutil.rmtree(sibling, ignore_errors=True)
 
 
