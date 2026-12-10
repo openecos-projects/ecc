@@ -1,4 +1,6 @@
+import gzip
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -78,3 +80,75 @@ def create_minimal_ics55_pdk(root):
 @pytest.fixture
 def minimal_ics55_pdk_factory():
     return create_minimal_ics55_pdk
+
+
+@pytest.fixture
+def edit_workspace(tmp_path, monkeypatch):
+    from chipcompiler.engine import EngineFlow, create_workspace_from_spec
+    from chipcompiler.engine.workspace.edit import worker
+
+    fixture = TEST_DIR / "fixtures/workspace_spec"
+    payload = json.loads((fixture / "valid.json").read_text())
+    bindings = payload["workspaceBindings"]
+    bindings["inputs"] = {k: str(fixture / v) for k, v in bindings["inputs"].items()}
+    bindings["pdk"]["root"] = str(create_minimal_ics55_pdk(tmp_path / "pdk"))
+    root = tmp_path / "workspace"
+    workspace = create_workspace_from_spec(root, payload["workspaceSpec"], bindings)
+    flow = EngineFlow(workspace)
+    for row in workspace.flow.steps():
+        row["state"] = "Success"
+        if row["name"] in ("routing", "filler", "post_floorplan"):
+            output = root / row["directory"] / "output"
+            output.mkdir(parents=True, exist_ok=True)
+            (output / f"gcd_{row['name']}.def.gz").write_bytes(gzip.compress(b"original"))
+    assert flow.save()
+
+    class Native:
+        def init_config(self, *_args):
+            pass
+
+        def init_techlef(self, tech):
+            assert Path(tech).is_file()
+
+        def init_lefs(self, lefs):
+            assert lefs and all(Path(path).is_file() for path in lefs)
+
+        def read_def(self, source):
+            self.design = gzip.decompress(Path(source).read_bytes())
+            return True
+
+        def layout_edit_inspect(self):
+            return {"dbu_per_micron": 2000}
+
+        def layout_edit_apply(self, patch, *, dry_run):
+            rejected = any(op.get("net") == "missing" for op in patch["ops"])
+            if not dry_run and not rejected:
+                self.design += b" edit"
+            return {
+                "ok": not rejected,
+                "dry_run": dry_run,
+                "summary": {},
+                "applied_count": 0 if rejected else len(patch["ops"]),
+                "modified_nets": [],
+                "modified_special_nets": ["VDD"],
+                "diagnostics": [
+                    {"severity": "error", "code": "target_not_found", "message": "missing"}
+                ]
+                if rejected
+                else [],
+            }
+
+        def def_save(self, path):
+            path.write_bytes(gzip.compress(self.design))
+            return True
+
+        def geometry_snapshot_save(self, directory, *, thumbnail_path, clock_tree_stage):
+            directory.mkdir()
+            (directory / "geometry.manifest").write_bytes(self.design)
+            if thumbnail_path:
+                thumbnail_path.write_bytes(self.design)
+            return True
+
+    monkeypatch.setattr(worker, "ECCToolsModule", Native)
+    monkeypatch.setattr(worker, "run_worker", worker.execute)
+    return root

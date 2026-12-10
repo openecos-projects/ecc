@@ -12,6 +12,7 @@ from chipcompiler.cli.commands.compare import compare_app
 from chipcompiler.cli.commands.defview import register_defview_command
 from chipcompiler.cli.commands.doc import register_doc_commands
 from chipcompiler.cli.commands.doctor import register_doctor_commands
+from chipcompiler.cli.commands.edit import edit_app
 from chipcompiler.cli.commands.experiments import (
     diagnose_app,
     explore_app,
@@ -86,6 +87,7 @@ register_check_update_command(app)
 register_fe_command(app)
 app.add_typer(param_app, name="param")
 app.add_typer(flow_app, name="flow")
+app.add_typer(edit_app, name="edit")
 app.add_typer(macro_app, name="macro")
 app.add_typer(pdk_app, name="pdk")
 app.add_typer(project_app, name="project")
@@ -102,6 +104,10 @@ app.add_typer(diagnose_app, name="diagnose")
 
 
 def invoke_typer_app(argv: Sequence[str]) -> int:
+    if list(argv) == ["--layout-edit-worker"]:
+        from chipcompiler.engine.workspace.edit.worker import main as layout_worker
+
+        return layout_worker()
     if list(argv) == ["--ecc-worker", "chipcompiler.engine.step.process"]:
         from chipcompiler.engine.step.process import main as step_worker_main
 

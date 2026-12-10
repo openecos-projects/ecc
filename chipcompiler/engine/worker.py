@@ -19,6 +19,8 @@ _PROC_ROOT = Path("/proc")
 
 def worker_command(module: str) -> list[str]:
     if getattr(sys, "frozen", False):
+        if module == "chipcompiler.engine.workspace.edit.worker":
+            return [sys.executable, "--layout-edit-worker"]
         return [sys.executable, "--ecc-worker", module]
     return [sys.executable, "-m", module]
 
