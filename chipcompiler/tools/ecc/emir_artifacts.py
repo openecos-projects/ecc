@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def refresh_ir_snapshot(step) -> None:
 
 
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
-    """Copy iEMIR's native reports into the step report directory."""
+    """Publish native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
@@ -64,12 +65,19 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     if not report_paths:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
+    has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
     report_root = Path(report_dir)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue
+        if has_binary_display and source_path.name == "ir_drop.json":
+            continue
         target_path = report_root / source_path.relative_to(reporter_dir)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-        shutil.copy2(source_path, temporary_path)
+        temporary_path.unlink(missing_ok=True)
+        try:
+            os.link(source_path, temporary_path)
+        except OSError:
+            shutil.copy2(source_path, temporary_path)
         temporary_path.replace(target_path)

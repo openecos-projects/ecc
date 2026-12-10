@@ -17,7 +17,11 @@ def copy_sta_artifact(source_path: Path, destination_dir: Path) -> None:
     destination_dir.mkdir(parents=True, exist_ok=True)
     target_path = destination_dir / source_path.name
     temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-    shutil.copy2(source_path, temporary_path)
+    temporary_path.unlink(missing_ok=True)
+    try:
+        os.link(source_path, temporary_path)
+    except OSError:
+        shutil.copy2(source_path, temporary_path)
     temporary_path.replace(target_path)
 
 

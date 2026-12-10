@@ -283,7 +283,12 @@ def generate_global_var_tcl(workspace: Workspace, step: YosysStep) -> str:
     # Convert all paths to absolute since Yosys runs in script/ subdirectory
     netlist_file = _abspath(step.output.verilog or "")
     netlist_sim_file = _abspath(step.output.sim_verilog or "")
-    timing_cell_stat_rpt = _abspath(step.report.stat)
+    # Keep timing cell list separate from report/synthesis_stat.json so Yosys
+    # `select -write` does not overwrite the JSON stat file with DFF instance names.
+    report_dir = step.report.dir or (Path(step.report.stat).parent if step.report.stat else None)
+    timing_cell_stat_rpt = (
+        _abspath(report_dir / f"{step.name}_timing_cells.rpt") if report_dir is not None else ""
+    )
     timing_cell_count_rpt = _abspath(step.report.check)
     generic_stat_json = _abspath(step.report.stat)
     synth_stat_json = _abspath(step.feature.stat)

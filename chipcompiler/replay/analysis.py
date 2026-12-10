@@ -260,7 +260,10 @@ def collect_analysis(
     patterns = {
         StepEnum.DRC: [("data/drc/violation_map.json", lambda p: violations(p, "drc"))],
         StepEnum.LVS: [("data/lvs/lvs_reporter/ilvs.json", lambda p: violations(p, "lvs"))],
-        StepEnum.ANTENNA_CHECK: [("feature/*.step.json", lambda p: violations(p, "antenna"))],
+        StepEnum.ANTENNA_CHECK: [
+            ("data/mj/antenna_checker/antenna_violations.json", lambda p: violations(p, "antenna")),
+            ("feature/*.step.json", lambda p: violations(p, "antenna")),
+        ],
         StepEnum.STA: [("feature/**/timing_paths.json", timing)],
         StepEnum.POWER_ANALYSIS: [
             ("output/geometry/power/instance_power_geometry.tsv", power),
