@@ -11,7 +11,7 @@ from chipcompiler.data import (
     save_parameter,
 )
 from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS, flow_section_from_flow_config
-from chipcompiler.data.workspace.inputs import persist_origin_inputs
+from chipcompiler.data.workspace.inputs import origin_timing_parameters, persist_origin_inputs
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import prepare_steps_for_rerun
@@ -107,6 +107,7 @@ def _freeze_entry_inputs(
         origin_verilog=_relocated_input(netlist, origin, backup),
         input_filelist=None,
         golden_verilog=golden,
+        timing_parameters=origin_timing_parameters(workspace),
     )
     shutil.rmtree(backup)
 

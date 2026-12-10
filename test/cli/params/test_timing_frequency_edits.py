@@ -1,5 +1,6 @@
 """Real CLI mutations keep synthesis metadata and scenario clocks consistent."""
 
+import json
 import tomllib
 
 import pytest
@@ -7,14 +8,14 @@ import tomli_w
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.project.timing_template import SDC_INPUT_FILENAME
-from chipcompiler.data import load_workspace, refresh_workspace_config
+from chipcompiler.data import create_workspace, load_workspace, refresh_workspace_config
 from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 
 
 @pytest.fixture
-def timing_project(tmp_path, minimal_ics55_pdk_factory):
+def fresh_timing_project(tmp_path, minimal_ics55_pdk_factory):
     project = tmp_path / "project"
     assert cli_main.run(["init", str(project), "--design-name", "gcd"]) == 0
     pdk = minimal_ics55_pdk_factory(tmp_path / "pdk")
@@ -24,10 +25,94 @@ def timing_project(tmp_path, minimal_ics55_pdk_factory):
     document = tomllib.loads(config.read_text())
     document["pdk"]["root"] = str(pdk)
     config.write_text(tomli_w.dumps(document))
+    return project
+
+
+@pytest.fixture
+def timing_project(fresh_timing_project):
+    project = fresh_timing_project
     assert cli_main.run(["workspace", "create", "default", "--project", str(project)]) == 0
     workspace = load_workspace(project / "default")
     generate_timing_scripts(workspace, has_io_cells=False)
     return project
+
+
+@pytest.mark.parametrize(
+    ("command", "override"),
+    [
+        (["workspace", "create", "ws"], ["--set", "design.frequency_mhz=145"]),
+        (["run", "--workspace", "ws"], ["--set", "design.frequency_mhz=145"]),
+        (["workspace", "create", "ws"], []),
+    ],
+    ids=["create-cli", "run-cli", "create-toml"],
+)
+def test_conflicting_frequency_rejects_fresh_workspace(
+    fresh_timing_project, capsys, command, override
+):
+    project = fresh_timing_project
+    if not override:
+        config = project / "ecc.toml"
+        document = tomllib.loads(config.read_text())
+        document.setdefault("params", {}).setdefault("design", {})["frequency_mhz"] = 145
+        config.write_text(tomli_w.dumps(document))
+    capsys.readouterr()
+
+    assert cli_main.run([*command, *override, "--project", str(project)]) == 1
+
+    output = capsys.readouterr().out
+    assert "design.frequency_mhz is fixed at 100 MHz by primary_clocks" in output
+    assert "design.sdc" in output
+    assert not (project / "ws").exists()
+    manifest = json.loads((project / "project.json").read_text())
+    assert "ws" not in [entry["workspace_id"] for entry in manifest["workspaces"]]
+
+
+def test_matching_frequency_creates_fresh_workspace(fresh_timing_project):
+    project = fresh_timing_project
+    assert (
+        cli_main.run(
+            [
+                "workspace",
+                "create",
+                "ws",
+                "--set",
+                "design.frequency_mhz=100",
+                "--project",
+                str(project),
+            ]
+        )
+        == 0
+    )
+
+    data = load_workspace(project / "ws").parameters.data
+    assert (
+        data["frequency_max"]
+        == SdcInputs.from_parameters(data).primary_clock().frequency_mhz
+        == 100
+    )
+    assert data["_param_sources"]["design.frequency_mhz"] == "cli"
+
+
+def test_create_workspace_rejects_conflicting_explicit_frequency(fresh_timing_project):
+    project = fresh_timing_project
+    pdk = tomllib.loads((project / "ecc.toml").read_text())["pdk"]
+    directory = project / "ws"
+    with pytest.raises(ValueError, match="primary_clocks"):
+        create_workspace(
+            directory=directory,
+            origin_def="",
+            origin_verilog=project / "gcd.v",
+            pdk=pdk["name"],
+            pdk_root=pdk["root"],
+            parameters={
+                "design": "gcd",
+                "top_module": "gcd",
+                "_explicit_frequency": True,
+                "frequency_max": 145,
+            },
+            sdc=project / SDC_INPUT_FILENAME,
+        )
+    assert not directory.exists()
 
 
 def _files(directory):

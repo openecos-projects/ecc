@@ -12,7 +12,19 @@ from pathlib import Path
 
 from .filelist_copy import copy_filelist_with_sources
 from .sdc import is_generated_sdc
-from .sdc_inputs import SdcInputs
+from .sdc_inputs import SdcInputs, frequency_is_explicit, validate_primary_frequency
+
+
+def origin_timing_parameters(workspace) -> dict:
+    """Read and validate the external clock snapshot before creating workspace files."""
+    source = workspace.pdk.sdc
+    if not source or not source.exists() or is_generated_sdc(source):
+        return {}
+    snapshot = SdcInputs.from_file(source).parameters()
+    parameters = workspace.parameters.data
+    if frequency_is_explicit(parameters):
+        validate_primary_frequency(snapshot["frequency_max"], parameters.get("frequency_max"))
+    return snapshot
 
 
 def persist_origin_inputs(
@@ -24,6 +36,7 @@ def persist_origin_inputs(
     origin_verilog,
     input_filelist,
     golden_verilog,
+    timing_parameters: dict,
 ) -> None:
     """Copy every declared input into origin/ and rebind design paths."""
     origin_def_path = Path(origin_def) if origin_def else None
@@ -79,11 +92,10 @@ def persist_origin_inputs(
         shutil.copy(golden_verilog_path, target)
         workspace.design.golden_verilog = target
 
-    if workspace.pdk.sdc and workspace.pdk.sdc.exists() and not is_generated_sdc(workspace.pdk.sdc):
-        inputs = SdcInputs.from_file(workspace.pdk.sdc)
+    if timing_parameters:
         sdc_target = origin_dir / workspace.pdk.sdc.name
         shutil.copy(workspace.pdk.sdc, sdc_target)
-        workspace.parameters.data.update(inputs.parameters())
+        workspace.parameters.data.update(timing_parameters)
     # New inputs are frozen above; native entry points are generated from that
     # snapshot, never by reparsing the copied input during runtime refresh.
     workspace.pdk.sdc = None
