@@ -261,7 +261,11 @@ def build_context(command_input: CommandInput) -> CommandContext:
     elif project_state != "invalid_workspace":
         workspace_id = workspace_name or "default"
         run_dir, run_id = workspace_path or os.path.join(project_dir, workspace_id), workspace_id
-        if isinstance(command_input, (RunInput, WorkspaceCreateInput, WorkspaceImportInput)):
+        if (
+            isinstance(command_input, (RunInput, WorkspaceCreateInput, WorkspaceImportInput))
+            and cfg is not None
+            and config_error is None
+        ):
             from chipcompiler.cli.project.workspace_location import (
                 WorkspacePathError,
                 validate_new_workspace_location,
