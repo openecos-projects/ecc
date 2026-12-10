@@ -156,13 +156,19 @@ def aggregate(ctx: CommandContext, bundle: Path | None = None, *, locked: bool =
     steps = [s for s in flow.get("steps", []) if isinstance(s, dict)]
     records = _persisted(steps, result["flow"]["failed_steps"], workspace)
     covered = {r.get("facts", {}).get("item") for r in records}
+    step_states = {str(s.get("name", "")): str(s.get("state", "")).lower() for s in steps}
+    failed_steps_in_records = {
+        r.get("cause_step") for r in records if r.get("scope") == "step" and r.get("cause_step")
+    }
     checklist = load_json(workspace / "home/checklist.json", {})
     for item in checklist_items(checklist if isinstance(checklist, dict) else {}):
         if item_blocked(item) and item.get("id") not in covered:
             from .rules.context import StepDiagnosticContext
             from .rules.signoff import signoff
 
-            name = item.get("step", "")
+            name = str(item.get("step", ""))
+            if name and step_states.get(name) in {"unstart", "skipped"}:
+                continue
             if name in {"drc", "lvs", "sta"} and item.get("state") == "failed":
                 context = StepDiagnosticContext(name, "", [], [], [], checklist_items=[item])
                 if cause := signoff(name, context):
@@ -177,6 +183,8 @@ def aggregate(ctx: CommandContext, bundle: Path | None = None, *, locked: bool =
                         )
                     )
                     continue
+            if name and name in failed_steps_in_records and item.get("owner") != "qor":
+                continue
             records.append(
                 finding(
                     "checklist.blocked",

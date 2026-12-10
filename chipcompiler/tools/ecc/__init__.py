@@ -36,15 +36,14 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     from chipcompiler.diagnostics.rules.inputs import check_native_inputs
     from chipcompiler.utility.tool_log import LogMark, read_log_lines
 
-    check_native_inputs(workspace, step)
-    if step.name not in {"post_floorplan", "rcx"}:
-        return _run_step(workspace, step, ecc_module)
     mark = LogMark.take(step.log.file)
     ok = _run_step(workspace, step, ecc_module)
-    if not ok and (
-        error := reported_tool_error(step.name, read_log_lines(step.log.file, mark) or [])
-    ):
-        raise error
+    if not ok:
+        check_native_inputs(workspace, step)
+        if step.name in {"post_floorplan", "rcx"} and (
+            error := reported_tool_error(step.name, read_log_lines(step.log.file, mark) or [])
+        ):
+            raise error
     return ok
 
 

@@ -144,13 +144,21 @@ def _top_not_found(evidence: _Evidence) -> Cause | None:
         guess = f"; it defines {', '.join(modules[:_MAX_MODULES])}{more}."
     else:
         guess = "."
+    suggested_top = closest[0] if closest else (modules[0] if len(modules) == 1 else "<module>")
     return Cause(
         "synthesis.top_not_found",
         FailureKind.INPUT_ERROR,
         f"design.top is `{top}`, but the RTL defines no module of that name{guess} "
         f"Set it with ecc project set design.top <module>; {_APPLY_FIX}.",
         {"top": top, "candidates": closest or modules[:_MAX_MODULES]},
-        [make_action("set_design_top", "Set the design top module")],
+        [
+            make_action(
+                "set_design_top",
+                "Set the design top module",
+                ui_target="open_config",
+                cli_command=f"ecc project set design.top {suggested_top}",
+            )
+        ],
     )
 
 
@@ -175,7 +183,14 @@ def _module_not_found(evidence: _Evidence) -> Cause | None:
         f"the design defines{guess}. Add the file that defines it with ecc project add "
         f"design.rtl <file>, or correct the name; {_APPLY_FIX}.",
         {"missing_module": missing, "parent_module": parent, "cell": cell},
-        [make_action("add_rtl", "Add the missing RTL source")],
+        [
+            make_action(
+                "add_rtl",
+                "Add the missing RTL source",
+                ui_target="open_config",
+                cli_command="ecc project add design.rtl <file>",
+            )
+        ],
     )
 
 
