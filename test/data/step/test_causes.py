@@ -59,7 +59,14 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "it defines gcd, GcdUnitCtrlRTL. Set it with ecc project set design.top "
                 f"<module>; {APPLY_FIX}.",
                 facts={"top": "gcd_wrong", "candidates": ["gcd", "GcdUnitCtrlRTL"]},
-                actions=[make_action("set_design_top", "Set the design top module")],
+                actions=[
+                    make_action(
+                        "set_design_top",
+                        "Set the design top module",
+                        ui_target="open_config",
+                        cli_command="ecc project set design.top <module>",
+                    )
+                ],
             ),
         ),
         (
@@ -172,7 +179,14 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                     "cell": "dpath",
                     "parent_module": "gcd",
                 },
-                actions=[make_action("add_rtl", "Add the missing RTL source")],
+                actions=[
+                    make_action(
+                        "add_rtl",
+                        "Add the missing RTL source",
+                        ui_target="open_config",
+                        cli_command="ecc project add design.rtl <file>",
+                    )
+                ],
             ),
         ),
         (
