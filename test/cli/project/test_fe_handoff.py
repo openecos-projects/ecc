@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from chipcompiler.cli.project.config import load_project_config
+from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver, load_project_config
 from chipcompiler.cli.project.fe_handoff import import_fe_handoff
-from chipcompiler.cli.project.rtl_import import RtlImportError
+from chipcompiler.cli.project.rtl_import import RtlImportError, import_project_rtl
 from chipcompiler.cli.project.timing_template import SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE
 
 _TOML = '[design]\nname = "demo"\ntop = "demo"\nrtl = []\n'
@@ -17,7 +17,16 @@ def _project(root: Path, toml: str = _TOML) -> Path:
     root.mkdir(parents=True)
     (root / "ecc.toml").write_text(toml, encoding="utf-8")
     (root / "project.json").write_text(
-        json.dumps({"schema_version": 1, "name": "demo", "base_design": {}, "workspaces": []}),
+        json.dumps(
+            {
+                "schema_version": 1,
+                "name": "demo",
+                "design_name": "demo",
+                "root_path": str(root.resolve()),
+                "base_design": {},
+                "workspaces": [],
+            }
+        ),
         encoding="utf-8",
     )
     return root
@@ -248,13 +257,9 @@ def test_import_warns_when_an_edited_timing_input_differs_from_the_design(tmp_pa
 
 
 def _template_project(root: Path, timing: str = SDC_INPUT_TEMPLATE) -> Path:
-    """A project as ``ecc init`` leaves it, before ``ecc pdk set-root``: the timing
-    template, and a project.json complete enough for ``ecc project set``."""
+    """A project with the timing template and no PDK binding."""
     project = _project(root, _TOML + f'sdc = "{SDC_INPUT_FILENAME}"\n')
     (project / SDC_INPUT_FILENAME).write_text(timing, encoding="utf-8")
-    manifest = json.loads((project / "project.json").read_text(encoding="utf-8"))
-    manifest["root_path"] = str(project.resolve())
-    (project / "project.json").write_text(json.dumps(manifest), encoding="utf-8")
     return project
 
 
@@ -281,6 +286,87 @@ def test_import_sets_up_a_design_the_frontend_found_without_a_clock(tmp_path):
     assert config["flow"] == {"no_clock": True}
 
 
+@pytest.mark.parametrize("rtl_only_import", [False, True], ids=["direct", "after-rtl-import"])
+def test_reimport_switches_clock_mode_in_both_directions(tmp_path, rtl_only_import):
+    project = _template_project(tmp_path / "project")
+    source = _design(tmp_path / "design")
+    clocked = _handoff(tmp_path / "clocked", source, design__frequency_mhz=200)
+    clockless = _handoff(
+        tmp_path / "clockless",
+        source,
+        design__clock_port=None,
+        design__clock_port_source="none",
+    )
+    import_fe_handoff(str(project), str(clocked))
+
+    (result,) = import_fe_handoff(str(project), str(clockless), force=True)
+
+    cfg = load_project_config(str(project / "ecc.toml"))
+    assert (cfg.design_clock_port, cfg.design_sdc) == ("", "")
+    assert ProjectNoClockDecisionResolver(cfg).resolve().enabled
+    base = json.loads((project / "project.json").read_text())["base_design"]
+    assert "clock" not in base and "sdc" not in base
+    assert result["no_clock"] is True
+
+    if rtl_only_import:
+        import_project_rtl(str(project), verilog=(str(source / "b/util.sv"),))
+
+    (result,) = import_fe_handoff(str(project), str(clocked), force=True)
+
+    cfg = load_project_config(str(project / "ecc.toml"))
+    assert (cfg.design_clock_port, cfg.design_frequency_mhz) == ("clock", 200)
+    assert not ProjectNoClockDecisionResolver(cfg).resolve().enabled
+    assert "no_clock" not in result
+
+
+@pytest.mark.parametrize("edit_template", [False, True], ids=["managed", "edited"])
+@pytest.mark.parametrize("path_form", ["default", "dot-relative", "absolute"])
+def test_reimport_updates_only_the_unchanged_generated_template(tmp_path, edit_template, path_form):
+    project = _template_project(tmp_path / "project")
+    template = project / SDC_INPUT_FILENAME
+    timing_reference = {
+        "default": template.name,
+        "dot-relative": f"./{template.name}",
+        "absolute": str(template),
+    }[path_form]
+    config = project / "ecc.toml"
+    config.write_text(
+        config.read_text().replace(json.dumps(template.name), json.dumps(timing_reference)),
+        encoding="utf-8",
+    )
+    source = _design(tmp_path / "design")
+    earlier = _handoff(tmp_path / "earlier", source, design__frequency_mhz=200)
+    later = _handoff(tmp_path / "later", source, design__frequency_mhz=100)
+    import_fe_handoff(str(project), str(earlier))
+    if edit_template:
+        template.write_text(template.read_text().replace("-period 5", "-period 8"))
+    previous = template.read_text()
+
+    *warnings, result = import_fe_handoff(str(project), str(later), force=True)
+
+    cfg = load_project_config(str(project / "ecc.toml"))
+    if edit_template:
+        assert [record["warning"] for record in warnings] == ["fe_handoff_frequency_mismatch"]
+        assert result["frequency_mhz"] == cfg.design_frequency_mhz == 125
+        assert template.read_text() == previous
+    else:
+        assert warnings == []
+        assert result["frequency_mhz"] == cfg.design_frequency_mhz == 100
+        assert "create_clock -name CLK_clock -period 10 [get_ports clock]" in template.read_text()
+
+
+def test_reimport_warns_before_retaining_a_no_clock_setting_with_no_owner(tmp_path):
+    project = _project(tmp_path / "project", _TOML + "\n[flow]\nno_clock = true\n")
+    clocked = _handoff(tmp_path / "handoff", _design(tmp_path / "design"))
+
+    warning, result = import_fe_handoff(str(project), str(clocked), force=True)
+
+    cfg = load_project_config(str(project / "ecc.toml"))
+    assert ProjectNoClockDecisionResolver(cfg).resolve().enabled
+    assert warning["warning"] == "fe_handoff_clock_mode_mismatch"
+    assert result["clock_port"] == "clock"
+
+
 def test_import_keeps_an_edited_timing_input_of_a_design_without_a_clock(tmp_path):
     project = _template_project(
         tmp_path / "project", SDC_INPUT_TEMPLATE.replace("-period 10", "-period 5")
@@ -304,6 +390,31 @@ def test_import_keeps_an_edited_timing_input_of_a_design_without_a_clock(tmp_pat
     }
     assert "no_clock" not in result
     assert "no_clock" not in (project / "ecc.toml").read_text()
+
+
+def test_clockless_import_preserves_a_timing_input_declared_in_project_json(tmp_path):
+    project = _project(tmp_path / "project")
+    timing = project / "custom.toml"
+    text = SDC_INPUT_TEMPLATE.replace("-period 10", "-period 8")
+    timing.write_text(text, encoding="utf-8")
+    project_json = project / "project.json"
+    document = json.loads(project_json.read_text())
+    document["base_design"]["sdc"] = timing.name
+    project_json.write_text(json.dumps(document), encoding="utf-8")
+    manifest = _handoff(
+        tmp_path / "handoff",
+        _design(tmp_path / "design"),
+        design__clock_port=None,
+        design__clock_port_source="none",
+    )
+
+    warning, result = import_fe_handoff(str(project), str(manifest))
+
+    assert warning["warning"] == "fe_handoff_clockless_timing_input"
+    assert result["frequency_mhz"] == 125
+    assert "no_clock" not in result
+    assert json.loads(project_json.read_text())["base_design"]["sdc"] == timing.name
+    assert timing.read_text() == text
 
 
 def test_import_warns_when_the_frontend_could_not_tell_the_clock(tmp_path):
