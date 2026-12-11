@@ -379,7 +379,9 @@ max_parallel_steps = 4
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
+校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）。
+
+显式填写的字段须符合文档规定的 TOML 类型。例如 `design.sdc` 必须是字符串路径。类型错误会让检查失败并阻止新建工作区。
 
 ```console
 $ ecc check        # PDK 未就绪时
