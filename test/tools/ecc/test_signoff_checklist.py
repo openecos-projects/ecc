@@ -893,7 +893,12 @@ def test_advisory_steps_have_nonblocking_detail_checklists(tmp_path):
             assert items["artifact.antenna_check.report"]["state"] == "failed"
             assert items["artifact.antenna_check.report"]["blocked"] is False
         else:
-            assert len(items) == 1
+            # EMIR additionally reports its data provenance and supply coverage.
+            assert len(items) == 3
+            assert items["quality.emir.technology"]["state"] == "unavailable"
+            assert items["quality.emir.technology"]["blocked"] is False
+            assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+            assert items["quality.emir.supply_coverage"]["blocked"] is False
 
 
 def test_power_and_antenna_reports_are_checklist_artifacts(tmp_path):
