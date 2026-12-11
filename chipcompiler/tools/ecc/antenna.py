@@ -83,6 +83,42 @@ def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
     return metrics
 
 
+def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule) -> bool:
+    """Insert antenna diodes and stubs into the filler step's layout.
+
+    Repair runs after filler insertion and before the design is published, so
+    LVS, DRC and the antenna check all verify the repaired layout. A repair
+    that does not complete is surfaced by the filler checklist and by the
+    antenna check, which still measures what remains: it never stops the flow
+    on its own.
+    """
+    data_dir = (step.data.steps or {}).get(StepEnum.FILLER.value)
+    if not data_dir:
+        workspace.logger.warning("Antenna repair has no filler data directory; repair skipped")
+        return False
+    repair_dir = Path(data_dir) / "antenna_repairer"
+    repair_dir.mkdir(parents=True, exist_ok=True)
+    step_json = repair_dir / "antenna_repair.step.json"
+    report_path = repair_dir / "antenna_repair.rpt"
+    # A failed rerun must not expose an old repair as the current result.
+    step_json.unlink(missing_ok=True)
+    report_path.unlink(missing_ok=True)
+    try:
+        repaired = ecc_module.repair_antenna(step_json=step_json, report_path=report_path)
+    except Exception as exc:
+        workspace.logger.warning(
+            "Antenna repair failed; the antenna check reports the remaining violations: %s",
+            exc,
+        )
+        return False
+    if not repaired:
+        workspace.logger.warning(
+            "Antenna repair did not complete; the antenna check reports the remaining violations"
+        )
+        return False
+    return True
+
+
 def run_antenna_check(
     workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
 ) -> bool:

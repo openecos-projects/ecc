@@ -5,6 +5,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from chipcompiler.data import (
+    EccData,
     EccFeature,
     EccReport,
     EccStep,
@@ -17,6 +18,7 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_check_metrics,
     antenna_coverage,
     read_antenna_check,
+    repair_antennas,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
@@ -324,3 +326,41 @@ def test_antenna_diagnostics_warn_on_dropped_geometry(tmp_path):
     item, _ = _coverage_item(tmp_path, {"antenna_check": block})
     assert item["state"] == "warning"
     assert "skipped_segments=2" in item["summary"]
+
+
+def test_repair_antennas_records_its_result_and_clears_stale_ones(tmp_path):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    data_dir = tmp_path / "filler_ecc" / "data" / "mj"
+    step = EccStep(
+        name=StepEnum.FILLER.value, data=EccData(steps={StepEnum.FILLER.value: data_dir})
+    )
+    stale = data_dir / "antenna_repairer" / "antenna_repair.step.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale", encoding="utf-8")
+    module = Mock(spec=ECCToolsModule)
+
+    def repair_antenna(*, step_json, report_path, diode=""):
+        assert not step_json.exists(), "a stale repair must never survive into the new run"
+        step_json.write_text('{"schema_version": 1}\n', encoding="utf-8")
+        return True
+
+    module.repair_antenna.side_effect = repair_antenna
+
+    assert repair_antennas(workspace, step, module) is True
+    assert stale.read_text(encoding="utf-8") == '{"schema_version": 1}\n'
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.antenna.repair"]["state"] == "pass"
+
+
+def test_repair_antennas_reports_a_repair_that_did_not_complete(tmp_path):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    data_dir = tmp_path / "filler_ecc" / "data" / "mj"
+    step = EccStep(
+        name=StepEnum.FILLER.value, data=EccData(steps={StepEnum.FILLER.value: data_dir})
+    )
+    module = Mock(spec=ECCToolsModule)
+    module.repair_antenna.return_value = False
+
+    assert repair_antennas(workspace, step, module) is False
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.antenna.repair"]["state"] == "warning"

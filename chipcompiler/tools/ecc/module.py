@@ -784,6 +784,21 @@ class ECCToolsModule:
             config_dict["-step_json"] = path_text(step_json)
         return self.ecc.check_antenna(config_dict=config_dict)
 
+    def repair_antenna(
+        self,
+        step_json: PathArg | None = None,
+        report_path: PathArg | None = None,
+        diode: str = "",
+    ) -> bool:
+        config_dict = {}
+        if step_json:
+            config_dict["-step_json"] = path_text(step_json)
+        if report_path:
+            config_dict["-report_path"] = path_text(report_path)
+        if diode:
+            config_dict["-diode"] = diode
+        return self.ecc.repair_antenna(config_dict=config_dict)
+
     def destroy_mj(self) -> bool:
         return self.ecc.destroy_mj()
 
