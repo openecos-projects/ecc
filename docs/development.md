@@ -847,7 +847,7 @@ technology copy for flow testing, not foundry signoff. The emir step checklist
 surfaces both provenance facts: `quality.emir.technology` warns on the
 placeholder copy, and `quality.emir.supply_coverage` warns while
 `emir.allow_unmapped_pg_pins` enables the exploratory mode. Supply sources come from iFP's
-`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
+`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
 without enabling `add_ploc_from_top_def`. These are ideal sources at PDN stripe
 intersections, not a package/pad model. For a continuation workspace that
 imports a floorplanned design without the upstream PDN step, set
