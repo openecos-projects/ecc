@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 from collections.abc import Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -12,6 +13,37 @@ _ABSENT_MARKER = ".absent-paths.json"
 _MAX_MANAGED_PATHS = 1024
 _MAX_RELATIVE_PATH_LENGTH = 4096
 _ACTIVE: set[Path] = set()
+
+
+class WorkspaceTransactionPending(OSError):
+    """The previous writer left a rollback copy in the Workspace."""
+
+
+@contextmanager
+def read_workspace_file_transaction(workspace: str | Path):
+    """Keep configuration reads consistent without creating or recovering files."""
+    root = Path(workspace).expanduser().resolve()
+    lock_path = _lock_path(root)
+    try:
+        lock = lock_path.open("rb")
+    except FileNotFoundError:
+        _require_committed_files(root)
+        yield
+        # A first writer may have created the lock while the reader ran.
+        # Reject those results even if that writer has already committed.
+        if lock_path.exists():
+            raise BlockingIOError(f"Workspace configuration changed during query: {root}") from None
+    else:
+        with lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _require_committed_files(root)
+            yield
+
+
+def _require_committed_files(workspace: Path) -> None:
+    backup = workspace / "home" / _BACKUP_NAME
+    if backup.exists() or backup.is_symlink():
+        raise WorkspaceTransactionPending(f"Workspace configuration needs recovery: {workspace}")
 
 
 class WorkspaceFileTransaction:

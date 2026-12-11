@@ -128,6 +128,17 @@ def _resolve_manifest_workspace(
                         f"workspace_path_conflict: path is already declared as "
                         f"{workspace.workspace_id!r}",
                     )
+        from chipcompiler.cli.project.workspace_location import (
+            WorkspacePathError,
+            validate_new_workspace_location,
+        )
+
+        try:
+            validate_new_workspace_location(
+                target, project_dir, (workspace.workspace_path for workspace in manifest.workspaces)
+            )
+        except WorkspacePathError as exc:
+            return target, workspace_name, f"{exc.code}: {exc}"
         return target, workspace_name, None
     return (
         os.path.join(project_dir, workspace_name),
@@ -250,6 +261,21 @@ def build_context(command_input: CommandInput) -> CommandContext:
     elif project_state != "invalid_workspace":
         workspace_id = workspace_name or "default"
         run_dir, run_id = workspace_path or os.path.join(project_dir, workspace_id), workspace_id
+        if (
+            isinstance(command_input, (RunInput, WorkspaceCreateInput, WorkspaceImportInput))
+            and cfg is not None
+            and config_error is None
+        ):
+            from chipcompiler.cli.project.workspace_location import (
+                WorkspacePathError,
+                validate_new_workspace_location,
+            )
+
+            try:
+                validate_new_workspace_location(run_dir, project_dir)
+            except WorkspacePathError as exc:
+                manifest_error = f"{exc.code}: {exc}"
+                project_state = "invalid_workspace"
 
     mode = output_mode(
         plain=command_input.output.plain,

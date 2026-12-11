@@ -115,12 +115,14 @@ def test_reconcile_cleans_a_proven_post_exchange_refresh_staging(
     workspace = project / "baseline"
     create_workspace_from_spec(workspace, spec, bindings, "create-1")
     _register(project, "baseline")
-    staging = project / ".baseline.staging-crash"
-    shutil.copytree(workspace, staging)
+    previous = project / "previous"
+    shutil.copytree(workspace, previous)
     # The refresh of a caller that named no revision is recorded without one.
     update_workspace_from_spec(
         workspace, 1, spec, bindings, "refresh-1", revision_pinned=revision_pinned
     )
+    staging = project / ".baseline.staging-crash"
+    previous.rename(staging)
 
     report = reconcile_project_state(project, blocking=True)
 
@@ -169,15 +171,16 @@ def test_reconcile_rolls_forward_a_portable_refresh_with_missing_target(
     workspace = project / "baseline"
     create_workspace_from_spec(workspace, spec, bindings, "create-1")
     _register(project, "baseline")
-    old_staging = project / ".baseline.staging-crash"
-    shutil.copytree(workspace, old_staging)
+    previous = project / "previous"
+    shutil.copytree(workspace, previous)
     # The refresh of a caller that named no revision is recorded without one.
     update_workspace_from_spec(
         workspace, 1, spec, bindings, "refresh-1", revision_pinned=revision_pinned
     )
 
+    old_staging = project / ".baseline.staging-crash"
     backup = Path(f"{old_staging}.exchange-old")
-    old_staging.rename(backup)
+    previous.rename(backup)
     workspace.rename(old_staging)
 
     report = reconcile_project_state(project, blocking=True)

@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 
-from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data import OriginDesign, StateEnum, Workspace
 from chipcompiler.data.flow.build import build_dynamic_flow_data
 from chipcompiler.data.flow.document import FlowDocument
 from chipcompiler.data.step import recorded_step_directory
@@ -259,6 +259,9 @@ def _answer_earlier_steps(workspace, ledger, step_name) -> None:
     for record in ledger.get("steps", []):
         if record["name"] == step_name:
             return
+        # A run that answers successfully also claims Success in the ledger, and
+        # build_step_request links an upstream response only for a claimed run.
+        record["state"] = StateEnum.Success.value
         publish_response(workspace.directory, recorded_step_directory(record))
 
 

@@ -589,7 +589,7 @@ distance_micron = 30.0
 tech = "prtech/techLEF/N551P6M_ecos.lef"
 ```
 
-Current validation supports the `ics55` PDK. `[flow].run` is rejected with
+Current validation supports the built-in `ics55` and `sg13g2` PDKs. `[flow].run` is rejected with
 `unsupported_flow_run`; workspace selection belongs to `--workspace NAME`.
 The project-level `[design]` declarations are resolved only for fresh creation,
 then copied into that workspace's `origin/`; `project.json` carries source

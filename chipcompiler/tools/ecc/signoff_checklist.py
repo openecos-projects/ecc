@@ -409,6 +409,53 @@ def _emir_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     ]
 
 
+def _timing_repair_items(workspace: Workspace) -> list[dict]:
+    """The setup/hold repair this step owns and whether the hold pass is armed.
+
+    Timing-closure repair belongs to the timing optimization step
+    (``gate_catalog.GATE_REPAIR_OWNERS``): the Sizer's setup pass runs always
+    and its FF hold repair pass runs only when the STA contract declares
+    MIN/FF Liberty. An unarmed hold pass is surfaced here, never skipped
+    silently.
+    """
+    from chipcompiler.tools.ecc_sizer.builder import min_corner_libs
+
+    sta_config = workspace.config.get(StepEnum.STA.value)
+    hold_armed = bool(min_corner_libs(workspace))
+    step_name = SkippableStepEnum.TIMING_OPT.value
+    return [
+        _item(
+            item_id="quality.timing_opt.repair_owner",
+            step=step_name,
+            category="quality",
+            owner="checklist",
+            policy="warn",
+            state="pass",
+            title="Setup/hold repair owner",
+            summary=(
+                "This step owns setup and hold repair (the Sizer passes run before "
+                "routing); a violation that survives routing is repaired by rerunning "
+                "from this step with adjusted timing_opt parameters."
+            ),
+        ),
+        _item(
+            item_id="quality.timing_opt.hold_repair",
+            step=step_name,
+            category="quality",
+            owner="checklist",
+            policy="warn",
+            state="pass" if hold_armed else "warning",
+            title="FF hold repair armed",
+            summary=(
+                "FF hold repair runs against the declared MIN/FF Liberty set."
+                if hold_armed
+                else "FF hold repair does not run: the STA contract declares no MIN/FF Liberty."
+            ),
+            source={"kind": "config", "path": _path_text(workspace, sta_config)},
+        ),
+    ]
+
+
 def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     if step.name == StepEnum.MACRO_PLACEMENT.value:
         return [
@@ -647,6 +694,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         ]
     elif step.name == StepEnum.EMIR.value:
         return _emir_items(workspace, step)
+    elif step.name == SkippableStepEnum.TIMING_OPT.value:
+        return [*_design_output_items(workspace, step), *_timing_repair_items(workspace)]
     elif step.name == StepEnum.SYNTHESIS.value:
         artifacts = (("netlist", "Mapped synthesis netlist", step.output.verilog),)
     elif step.name == SkippableStepEnum.POST_ROUTE_LEC.value or inserted_step_kind(step.name):

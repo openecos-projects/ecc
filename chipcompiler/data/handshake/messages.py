@@ -24,8 +24,9 @@ class ResponseStatus(StrEnum):
 class UpstreamResponse:
     """An upstream step whose output a step accepts, and the run accepted.
 
-    ``attempt_id`` is None when the upstream step had not answered when the
-    request was written; nothing was read from it, so it is never stale.
+    ``attempt_id`` is None when the step has no accepted run: it had not
+    answered when the request was written, or the flow ledger no longer
+    claims its last run. Nothing is read from it, so it is never stale.
     """
 
     step_directory: str
