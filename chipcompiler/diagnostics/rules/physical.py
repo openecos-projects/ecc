@@ -20,6 +20,12 @@ FLOORPLAN = (
 )
 MACRO_PLACEMENT = (
     Pattern(
+        "macro.manual_placement_required",
+        r"Manual macro placement is required",
+        "macro_placement",
+        MACRO,
+    ),
+    Pattern(
         "macro.placement_invalid",
         r"macro .*(?:overlap|out.of.bounds|outside (?:the )?core|missing .*view)",
         target=MACRO,
@@ -52,6 +58,16 @@ SIZER = (
     Pattern(
         "sizer.substage_failed",
         r"(?P<substage>setup_opt|hold_opt|legaliz(?:e|ation)) (?:stage )?failed",
+    ),
+)
+UTILIZATION_OVERFLOW = (
+    Pattern(
+        "placement.area_or_density_infeasible",
+        r"utilization\s+(?P<utilization_pct>\d+(?:\.\d+)?)%\s+is\s+larger\s+than\s+the\s+"
+        r"(?P<limit_pct>\d+(?:\.\d+)?)%\s+limit"
+        r"|\[ERROR DPL-0038\]\s+Utilization greater than 100%, impossible to legalize",
+        "pre_floorplan",
+        fork=True,
     ),
 )
 PLACEMENT = (

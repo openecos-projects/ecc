@@ -99,7 +99,14 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
                 f"{APPLY_FIX}.",
                 facts={"port": "clock_x"},
-                actions=[make_action("edit_timing_constraints", "Edit timing constraints")],
+                actions=[
+                    make_action(
+                        "edit_timing_constraints",
+                        "Edit timing constraints",
+                        ui_target="open_config",
+                        cli_command="ecc project show",
+                    )
+                ],
                 confidence="likely",
             ),
         ),
@@ -219,7 +226,14 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "(design.sdc) name; without a timing file, design.clock_port names the clock; "
                 f"{APPLY_FIX}.",
                 facts={"port": "clock_x"},
-                actions=[make_action("edit_timing_constraints", "Edit timing constraints")],
+                actions=[
+                    make_action(
+                        "edit_timing_constraints",
+                        "Edit timing constraints",
+                        ui_target="open_config",
+                        cli_command="ecc project show",
+                    )
+                ],
             ),
         ),
     ],

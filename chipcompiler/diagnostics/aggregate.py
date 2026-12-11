@@ -7,10 +7,13 @@ from chipcompiler.cli.core.types import CommandContext
 from chipcompiler.cli.experiments.operations import diagnose_workspace, load_json
 from chipcompiler.cli.inspection.evidence_summary import checklist_items, item_blocked
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
+from chipcompiler.data.step.causes import recognize_cause
+from chipcompiler.data.step.directories import recorded_step_directory
 from chipcompiler.data.step.failure import checklist_gate_failure
 from chipcompiler.data.step.results import apply_step_results
 from chipcompiler.project.consistency import REFRESH_STAGING, find_inconsistencies
 from chipcompiler.project.manifest import load_manifest
+from chipcompiler.utility.tool_log import leveled_lines
 
 from .findings import finding
 from .model import DiagnosticEvidence, DiagnosticRecord, make_action
@@ -55,6 +58,49 @@ def _gate_failure(step: dict, previous: dict[str, dict], workspace: Path) -> dic
     )
 
 
+def _enrich_unclassified(step: dict, failure: dict, workspace: Path) -> dict:
+    if not failure or failure.get("code"):
+        return failure
+    if failure.get("kind") in {"cancelled", "interrupted", "gate_blocked"}:
+        return failure
+    name = str(step.get("name") or "")
+    if not name:
+        return failure
+    evidence = failure.get("evidence")
+    lines = [
+        str(line["text"])
+        for line in (evidence if isinstance(evidence, list) else [])
+        if isinstance(line, dict) and isinstance(line.get("text"), str)
+    ]
+    directory = recorded_step_directory(step)
+    step_dir = workspace / directory if directory else None
+    cause = recognize_cause(
+        str(failure.get("message") or failure.get("summary") or ""),
+        lines,
+        list(leveled_lines(lines)),
+        step_name=name,
+        workspace_dir=workspace,
+        step_dir=step_dir,
+        resource_observation=step.get("resource_observation"),
+    )
+    if cause is None:
+        return failure
+    enriched = dict(failure)
+    enriched["code"] = cause.code
+    enriched["confidence"] = cause.confidence
+    if cause.kind is not None:
+        enriched["kind"] = cause.kind.value
+    if cause.facts:
+        enriched["facts"] = cause.facts
+    if cause.actions:
+        enriched["actions"] = cause.actions
+        if restart := cause.actions[0].get("rerun_from_step"):
+            enriched["recovery_start_step"] = restart
+    if cause.hint:
+        enriched["hint"] = cause.hint
+    return enriched
+
+
 def _persisted(
     steps: list[dict], failed_steps: list[str], workspace: Path
 ) -> list[DiagnosticRecord]:
@@ -62,7 +108,7 @@ def _persisted(
     previous = {}
     for step in steps:
         name = step.get("name", "")
-        failure = _gate_failure(step, previous, workspace)
+        failure = _enrich_unclassified(step, _gate_failure(step, previous, workspace), workspace)
         previous[name] = step
         if failure or name in failed_steps:
             cause = failure.get("cause_step") or name
@@ -190,6 +236,35 @@ def aggregate(ctx: CommandContext, bundle: Path | None = None, *, locked: bool =
                     "checklist.blocked",
                     f"Checklist item {item.get('id')} is blocked.",
                     step=item.get("step", ""),
+                    facts={"item": item.get("id")},
+                    actions=[
+                        make_action(
+                            "inspect_checklist",
+                            "Inspect checklist",
+                            cli_command="ecc report checklist",
+                        )
+                    ],
+                )
+            )
+        elif (
+            item.get("state") == "failed"
+            and item.get("id") not in covered
+            and step_states.get(str(item.get("step", ""))) not in {"unstart", "skipped"}
+        ):
+            title = str(item.get("title") or item.get("id") or "checklist item")
+            detail = str(item.get("summary") or "").strip()
+            summary = (
+                f"{title}: {detail}"
+                if detail
+                else f"Checklist item {item.get('id')} needs attention."
+            )
+            records.append(
+                finding(
+                    "checklist.attention",
+                    summary,
+                    scope="step",
+                    severity="warning",
+                    step=str(item.get("step", "")),
                     facts={"item": item.get("id")},
                     actions=[
                         make_action(

@@ -114,3 +114,77 @@ def test_diagnose_without_a_unique_workspace_reports_project_consistency(project
     rc, report = inspect_project("diagnose")
     assert rc == 0 and report["workspace"] is None
     assert any(d["code"] == "project.missing-directory" for d in report["diagnostics"])
+
+
+def test_diagnose_retroactively_classifies_utilization_overflow(project, set_flow, inspect_project):
+    (project / "source/home/params.toml").write_text("[params.core]\nutilitization = 0.78\n")
+    set_flow(
+        ["synthesis", "pre_floorplan", "timing_optimization"],
+        timing_optimization={
+            "state": "Incomplete",
+            "failure": {
+                "kind": "tool_error",
+                "summary": (
+                    "timing_optimization(sizer) worker reported failure: "
+                    "RuntimeError: utilization 103.44% is larger than the 99.00% limit. "
+                    "Please change the core size."
+                ),
+                "message": (
+                    "timing_optimization(sizer) worker reported failure: "
+                    "RuntimeError: utilization 103.44% is larger than the 99.00% limit. "
+                    "Please change the core size."
+                ),
+                "evidence": [
+                    {
+                        "line": 12614,
+                        "level": "error",
+                        "text": (
+                            "[ERROR DPL-0038] Utilization greater than 100%, "
+                            "impossible to legalize"
+                        ),
+                    }
+                ],
+            },
+        },
+    )
+    _, report = inspect_project("diagnose", "--workspace", "source")
+    root = report["root_cause"]
+    assert root["code"] == "placement.area_or_density_infeasible"
+    assert root["recovery_start_step"] == "pre_floorplan"
+    assert root["facts"]["utilization_pct"] == 103.44
+    assert root["facts"]["limit_pct"] == 99.0
+    action = report["actions"][0]
+    assert action["id"] == "fork_candidate"
+    assert action["params"] == {
+        "from_step": "pre_floorplan",
+        "params": {"floorplan.core_util": 0.58},
+    }
+
+
+def test_diagnose_surfaces_non_blocking_checklist_attention(project, set_flow, inspect_project):
+    set_flow(["synthesis", "sta"], synthesis={"state": "Success"}, sta={"state": "Success"})
+    (project / "source/home/checklist.json").write_text(
+        json.dumps(
+            {
+                "status": "attention",
+                "checklist": [
+                    {
+                        "id": "quality.sta.drv_clean",
+                        "step": "sta",
+                        "owner": "qor",
+                        "policy": "warn",
+                        "state": "failed",
+                        "blocked": False,
+                        "title": "STA max transition / capacitance / fanout",
+                        "summary": "sta_max_capacitance_violation_count=1 (required == 0)",
+                    }
+                ],
+            }
+        )
+    )
+    _, report = inspect_project("diagnose", "--workspace", "source")
+    warnings = [d for d in report["diagnostics"] if d["code"] == "checklist.attention"]
+    assert len(warnings) == 1
+    assert warnings[0]["severity"] == "warning"
+    assert warnings[0]["cause_step"] == "sta"
+    assert "sta_max_capacitance_violation_count=1" in warnings[0]["summary"]
