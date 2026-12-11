@@ -15,6 +15,7 @@ from pathlib import Path
 
 from chipcompiler.project.manifest import ManifestError, ProjectManifest
 from chipcompiler.project.manifest_write import now_iso, update_manifest
+from chipcompiler.project.retention import is_intentionally_unregistered
 
 INVALID_WORKSPACE = "invalid-workspace"
 MISSING_DIRECTORY = "missing-directory"
@@ -173,7 +174,9 @@ def _scan_unregistered(
         path = os.path.join(project_dir, name)
         if path in staging_paths or os.path.realpath(path) in registered:
             continue
-        if is_ecc_workspace_directory(path):
+        if is_ecc_workspace_directory(path) and not is_intentionally_unregistered(
+            manifest.raw, Path(path).resolve()
+        ):
             findings.append(
                 ConsistencyFinding(
                     UNREGISTERED_DIRECTORY,
@@ -255,9 +258,12 @@ def _register_directory(manifest: ProjectManifest, finding: ConsistencyFinding) 
             workspace_id=finding.workspace_id,
             workspace_path=finding.workspace_path,
             expected_pdk=str(base_design.get("pdk") or ""),
+            automatic=True,
         )
     except WorkspaceRegistrationError as exc:
         return FixAction(finding, "failed", str(exc))
     if outcome in ("registered", "existing"):
         return FixAction(finding, outcome)
+    if outcome == "unregistered":
+        return FixAction(finding, "unchanged", "workspace was intentionally unregistered")
     return FixAction(finding, "failed", f"registration outcome: {outcome}")

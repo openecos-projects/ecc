@@ -23,6 +23,7 @@ from chipcompiler.project.manifest_write import (
     manifest_lock,
     update_manifest_locked,
 )
+from chipcompiler.project.retention import is_intentionally_unregistered
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -182,7 +183,8 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
             continue
         try:
             workspace_id = _reconcile_orphan_workspace(project, candidate, blocking=blocking)
-            repairs.append(f"orphan_workspace:{workspace_id}")
+            if workspace_id is not None:
+                repairs.append(f"orphan_workspace:{workspace_id}")
         except BlockingIOError:
             busy.append(candidate.name)
         except Exception as exc:
@@ -199,7 +201,7 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
     return ProjectReconcileReport(tuple(repairs), tuple(busy), tuple(errors))
 
 
-def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: bool) -> str:
+def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: bool) -> str | None:
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
     from chipcompiler.engine.workspace.lifecycle import (
         WorkspaceLifecycleError,
@@ -219,6 +221,8 @@ def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: boo
                 "workspace_orphan_unsafe", "Workspace identity changed during reconcile"
             )
         manifest = load_manifest(str(project))
+        if is_intentionally_unregistered(manifest.raw, candidate):
+            return None
         snapshot = read_engineering_snapshot_from_directory(candidate)
         try:
             ledger = json.loads(

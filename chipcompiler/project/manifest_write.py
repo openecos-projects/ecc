@@ -32,6 +32,10 @@ from chipcompiler.project.manifest import (
     base_design_from_config,
     is_manifest_flow_step,
 )
+from chipcompiler.project.retention import (
+    clear_workspace_unregistration,
+    is_intentionally_unregistered,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -405,11 +409,12 @@ def append_workspace_entry(
     now: str | None = None,
     skip_steps: list[str] | None = None,
     blocking: bool = True,
+    automatic: bool = False,
 ) -> str:
     """Atomically append one workspace entry to an existing manifest.
 
     Returns ``registered``, ``existing``, ``conflict_id``, ``conflict_path``,
-    or ``failed``. ``conflict_id``/``conflict_path`` distinguish whether the
+    ``unregistered``, or ``failed``. ``conflict_id``/``conflict_path`` distinguish whether the
     workspace id matched or the canonical path overlapped a different entry.
     """
     timestamp = now or now_iso()
@@ -436,6 +441,10 @@ def append_workspace_entry(
                 document["updated_at"] = timestamp
         if outcome != "registered":
             return
+        if automatic and is_intentionally_unregistered(document, target):
+            outcome = "unregistered"
+            return
+        clear_workspace_unregistration(document, target)
         workspaces.append(
             manifest_workspace_entry(
                 workspace_id,

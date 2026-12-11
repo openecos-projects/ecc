@@ -1166,6 +1166,9 @@ ecc workspace reset-flow <NAME>     # 清除持久化 flow 状态，下次 run �
 ecc workspace reconcile-deletes     # 崩溃后收尾未完成的 workspace 删除
 ```
 
+`delete` 保留目录时，项目会记录该目录是主动注销的。`project doctor --fix` 和
+`project reconcile` 会保留注销状态。可以用 `workspace import` 显式重新登记保留的目录。
+
 `reconcile-deletes` 面向整个项目，不需要选择工作区，也不接受 `--workspace`。
 在项目根目录运行，或使用 `ecc workspace reconcile-deletes --project /path/to/project`
 指定项目；项目中没有工作区或有多个工作区时都可以执行。该命令只处理有有效删除意图记录的

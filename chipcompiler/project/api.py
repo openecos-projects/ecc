@@ -25,6 +25,7 @@ from chipcompiler.project.manifest_write import (
     update_manifest_locked,
     write_manifest_if_absent,
 )
+from chipcompiler.project.retention import clear_workspace_unregistration
 
 
 def load_project_manifest(project_dir: str | Path) -> dict:
@@ -259,6 +260,7 @@ def _register_workspace(document: dict, mutation: dict, project: Path) -> None:
         return
     if outcome != "registered":
         raise ManifestError(f"Workspace registration conflicts with: {workspace_id}")
+    clear_workspace_unregistration(document, workspace_path)
     start_step, end_step = _workspace_range(workspace_path, mutation)
     timestamp = str(
         mutation.get("updated_at") or mutation.get("created_at") or datetime.now(UTC).isoformat()
