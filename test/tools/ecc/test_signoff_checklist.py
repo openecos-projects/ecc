@@ -1442,3 +1442,32 @@ def test_vacuous_antenna_gate_is_unavailable_and_only_warns(tmp_path, records):
     assert gate["state"] == "unavailable"
     assert item["policy"] == "warn"
     assert item["blocked"] is False
+
+
+def test_timing_optimization_checklist_owns_setup_and_hold_repair(tmp_path):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(name=SkippableStepEnum.TIMING_OPT.value, tool="sizer")
+
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+
+    owner = items["quality.timing_opt.repair_owner"]
+    assert owner["state"] == "pass"
+    assert "rerunning" in owner["summary"]
+    hold = items["quality.timing_opt.hold_repair"]
+    assert hold["state"] == "warning"
+    assert "MIN/FF" in hold["summary"]
+    assert hold["policy"] == "warn"
+    assert hold["blocked"] is False
+
+
+def test_timing_optimization_hold_repair_passes_when_min_liberty_is_declared(tmp_path):
+    sta_config = tmp_path / "sta_ecc.json"
+    sta_config.write_text(json.dumps({"liberty": [{"corner": "MIN", "path": ["ff.lib"]}]}))
+    workspace = Workspace(
+        directory=tmp_path, design=OriginDesign(name="gcd"), config={"sta": sta_config}
+    )
+    step = EccStep(name=SkippableStepEnum.TIMING_OPT.value, tool="sizer")
+
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+
+    assert items["quality.timing_opt.hold_repair"]["state"] == "pass"

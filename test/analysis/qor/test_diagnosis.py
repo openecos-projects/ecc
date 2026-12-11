@@ -4,6 +4,7 @@ from chipcompiler.analysis.qor.diagnosis import build_diagnoses
 from chipcompiler.analysis.qor.dimensions import evaluate_dimensions
 from chipcompiler.analysis.qor.feasibility import evaluate_feasibility
 from chipcompiler.analysis.qor.features import compute_features
+from chipcompiler.analysis.qor.gate_catalog import gate_repair_owner
 from chipcompiler.analysis.qor.interventions import prioritize
 from test.analysis.qor.helpers import gcd_corners, gcd_metrics, make_inputs
 
@@ -48,6 +49,42 @@ class TestGateSeverity:
     def test_clean_design_has_no_fail_diagnoses(self):
         diagnoses = _diagnoses(make_inputs(gcd_metrics(), corners=gcd_corners(), tclk_ns=20.0))
         assert all(d.state != "FAIL" for d in diagnoses)
+
+
+class TestRepairOwnership:
+    """Setup/hold repair is owned by the timing optimization step (gate_catalog)."""
+
+    def test_timing_slack_failures_name_the_repair_owner(self):
+        metrics = gcd_metrics()
+        metrics["sta_setup_wns"].value = -0.5
+        metrics["sta_hold_wns"].value = -0.1
+        diagnoses = _diagnoses(make_inputs(metrics, tclk_ns=20.0))
+        timing = [
+            diagnosis
+            for diagnosis in diagnoses
+            if diagnosis.diagnosis_id
+            in ("diag.signoff.gate_setup_slack", "diag.signoff.gate_hold_slack")
+        ]
+        assert timing
+        for diagnosis in timing:
+            assert "timing_optimization" in diagnosis.interventions[0].hypothesis
+            assert "timing_optimization" in diagnosis.validation_required
+
+    def test_violation_count_failures_name_the_repair_owner(self):
+        metrics = gcd_metrics()
+        metrics["sta_setup_violation_count"].value = 3
+        diagnoses = _diagnoses(make_inputs(metrics, tclk_ns=20.0))
+        diagnosis = next(
+            diagnosis
+            for diagnosis in diagnoses
+            if diagnosis.diagnosis_id == "diag.signoff.gate_setup_nvp"
+        )
+        assert "timing_optimization" in diagnosis.interventions[0].hypothesis
+
+    def test_checker_only_gates_have_no_repair_owner(self):
+        assert gate_repair_owner("GATE_DRC") is None
+        assert gate_repair_owner("GATE_SETUP_SLACK") == "timing_optimization"
+        assert gate_repair_owner("GATE_HOLD_NVP") == "timing_optimization"
 
 
 class TestQualityAndOpportunityDiagnoses:

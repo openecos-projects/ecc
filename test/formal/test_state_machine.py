@@ -45,32 +45,36 @@ STATE_MAP: dict[StateEnum, int] = {
     StateEnum.Success: 3,
     StateEnum.Imcomplete: 4,
     StateEnum.Invalid: 5,
+    StateEnum.Skipped: 6,
 }
 
 STATE_COUNT: int = len(STATE_MAP)
 
 # Reference transition graph from spec.
 # Key = source state, value = set of valid target states.
-# Terminal states (Success, Incomplete, Invalid) have no outgoing transitions.
-# Batch resets (clear_states, _invalidate_suffix) bypass set_state() and
-# can assign Unstart directly, including for terminal states.
+# Terminal states (Success, Invalid, Skipped) have no outgoing transitions;
+# Incomplete may still be deliberately Skipped. Batch resets (clear_states,
+# _invalidate_suffix) bypass set_state() and can assign Unstart directly,
+# including for terminal states.
 VALID_TRANSITIONS: dict[StateEnum, set[StateEnum]] = {
-    StateEnum.Unstart: {StateEnum.Ongoing, StateEnum.Imcomplete},
-    StateEnum.Pending: {StateEnum.Ongoing, StateEnum.Imcomplete},
+    StateEnum.Unstart: {StateEnum.Ongoing, StateEnum.Imcomplete, StateEnum.Skipped},
+    StateEnum.Pending: {StateEnum.Ongoing, StateEnum.Imcomplete, StateEnum.Skipped},
     StateEnum.Ongoing: {
         StateEnum.Success,
         StateEnum.Imcomplete,
         StateEnum.Invalid,
+        StateEnum.Skipped,
     },
     StateEnum.Success: set(),  # terminal
-    StateEnum.Imcomplete: set(),  # terminal
+    StateEnum.Imcomplete: {StateEnum.Skipped},  # a failed step may be waived
     StateEnum.Invalid: set(),  # terminal
+    StateEnum.Skipped: set(),  # terminal
 }
 
 TERMINAL_STATES: set[StateEnum] = {
     StateEnum.Success,
-    StateEnum.Imcomplete,
     StateEnum.Invalid,
+    StateEnum.Skipped,
 }
 
 #: Real flow step names: the ledger rejects unknown steps.
@@ -97,6 +101,22 @@ def _code_transition_constraint(s_old: ArithRef, s_new: ArithRef) -> Any:
     T(s_old, s_new) = True iff (s_old, s_new) is in _VALID_TRANSITIONS.
     """
     return _valid_transition_constraint(s_old, s_new)
+
+
+def test_code_transition_table_matches_the_ledger_guard() -> None:
+    """The z3 code model is the table production code actually enforces.
+
+    ``_code_transition_constraint`` re-declares the spec, so without this
+    binding the proofs below cannot fail when the guard drifts. Compare the
+    spec against the table ``chipcompiler.data.flow.ledger`` validates every
+    lifecycle transition with.
+    """
+    from chipcompiler.data.flow.ledger import _VALID_TRANSITIONS
+
+    assert {
+        state.value: {target.value for target in targets}
+        for state, targets in VALID_TRANSITIONS.items()
+    } == _VALID_TRANSITIONS
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +262,31 @@ def _make_workspace(tmp_path: Path, num_steps: int = 3) -> Workspace:
         flow=Flow(path=Path(flow_path), data={"schema_version": 3, "steps": steps}),
         logger=Logger(),
     )
+
+
+def test_set_state_enforces_every_transition(tmp_path: Path) -> None:
+    """Every (old, new) pair goes through the real ``EngineFlow.set_state``.
+
+    Forbidden transitions raise ValueError and leave the record untouched;
+    allowed ones persist. This is the concrete counterpart of the z3 proofs:
+    it fails whenever the production guard stops matching the spec table.
+    """
+    ws: Workspace = _make_workspace(tmp_path, num_steps=1)
+    flow: EngineFlow = EngineFlow(workspace=ws)
+
+    for old in StateEnum:
+        for new in StateEnum:
+            record = flow.get_step(name=_STEPS[0], tool="mock")
+            assert record is not None
+            record["state"] = old.value
+
+            if new == old or new in VALID_TRANSITIONS[old]:
+                assert flow.set_state(name=_STEPS[0], tool="mock", state=new)
+                assert record["state"] == new.value
+            else:
+                with pytest.raises(ValueError, match="Illegal state transition"):
+                    flow.set_state(name=_STEPS[0], tool="mock", state=new)
+                assert record["state"] == old.value, f"{old.value} -> {new.value} was applied"
 
 
 def test_clear_states_resets_all(tmp_path: Path) -> None:

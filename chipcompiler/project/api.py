@@ -18,6 +18,7 @@ from chipcompiler.project.manifest_refresh import (
 )
 from chipcompiler.project.manifest_write import (
     build_project_document,
+    check_workspace_registration,
     manifest_lock,
     manifest_workspace_entry,
     update_manifest,
@@ -106,18 +107,24 @@ def register_workspace_backup(
     (inside ``_register_workspace``); ``source_workspace_id`` records the
     lineage back to the replaced workspace.
     """
-    backup = Path(backup_directory).expanduser().resolve()
     return mutate_project_manifest(
         project_dir,
-        {
-            "type": "register_workspace",
-            "workspace_id": backup.name,
-            "name": f"{backup.name} backup",
-            "workspace_path": str(backup),
-            "source_workspace_id": source_workspace_id,
-            "lifecycle": "archived",
-        },
+        workspace_backup_registration(backup_directory, source_workspace_id=source_workspace_id),
     )
+
+
+def workspace_backup_registration(
+    backup_directory: str | Path, *, source_workspace_id: str | None = None
+) -> dict:
+    backup = Path(backup_directory).expanduser().resolve()
+    return {
+        "type": "register_workspace",
+        "workspace_id": backup.name,
+        "name": f"{backup.name} backup",
+        "workspace_path": str(backup),
+        "source_workspace_id": source_workspace_id,
+        "lifecycle": "archived",
+    }
 
 
 def repoint_generation_pointers(
@@ -228,40 +235,30 @@ def _workspace_document(workspace) -> dict:
 def _register_workspace(document: dict, mutation: dict, project: Path) -> None:
     workspace_id = _required_string(mutation, "workspace_id")
     workspace_path = _resolve_workspace(project, _required_string(mutation, "workspace_path"))
-    for existing in document.get("workspaces", []):
-        same_id = existing.get("workspace_id") == workspace_id
-        same_path = (
-            _resolve_workspace(
-                project,
-                str(existing.get("workspace_path", "")),
-                require_inside=False,
+    outcome, existing = check_workspace_registration(
+        project, document.get("workspaces", []), workspace_id, workspace_path
+    )
+    if existing is not None:
+        # Re-registration completes any branch metadata and derived fields.
+        changed = False
+        for key in ("source_workspace_id", "branch_from"):
+            value = mutation.get(key)
+            if value is not None:
+                existing[key] = deepcopy(value)
+                changed = True
+        derived = derive_workspace_fields(workspace_path)
+        changed = apply_derived_fields(existing, derived) or changed
+        if changed:
+            timestamp = str(
+                mutation.get("updated_at")
+                or mutation.get("created_at")
+                or datetime.now(UTC).isoformat()
             )
-            == workspace_path
-        )
-        if same_id and same_path:
-            # The workspace is pre-registered at creation time; a later
-            # re-registration carrying branch metadata completes the entry
-            # instead of being swallowed by idempotency. Derived fields
-            # silently re-converge on the workspace directory's facts.
-            changed = False
-            for key in ("source_workspace_id", "branch_from"):
-                value = mutation.get(key)
-                if value is not None:
-                    existing[key] = deepcopy(value)
-                    changed = True
-            derived = derive_workspace_fields(workspace_path)
-            changed = apply_derived_fields(existing, derived) or changed
-            if changed:
-                timestamp = str(
-                    mutation.get("updated_at")
-                    or mutation.get("created_at")
-                    or datetime.now(UTC).isoformat()
-                )
-                existing["updated_at"] = timestamp
-                document["updated_at"] = timestamp
-            return
-        if same_id or same_path:
-            raise ManifestError(f"Workspace registration conflicts with: {workspace_id}")
+            existing["updated_at"] = timestamp
+            document["updated_at"] = timestamp
+        return
+    if outcome != "registered":
+        raise ManifestError(f"Workspace registration conflicts with: {workspace_id}")
     start_step, end_step = _workspace_range(workspace_path, mutation)
     timestamp = str(
         mutation.get("updated_at") or mutation.get("created_at") or datetime.now(UTC).isoformat()
@@ -385,17 +382,10 @@ def _required_string(value: dict, key: str) -> str:
     return result.strip()
 
 
-def _resolve_workspace(
-    project: Path,
-    declared: str,
-    *,
-    require_inside: bool = True,
-) -> Path:
+def _resolve_workspace(project: Path, declared: str) -> Path:
     workspace = Path(declared)
     workspace = workspace if workspace.is_absolute() else project / workspace
     resolved = workspace.resolve()
-    if not require_inside:
-        return resolved
     try:
         resolved.relative_to(project)
     except ValueError as exc:

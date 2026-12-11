@@ -267,6 +267,7 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 要点：
 
+- **修复归属**（`gate_catalog.GATE_REPAIR_OWNERS`）：Stage 列给出的是**测量**门禁的步骤；四个 setup/hold 门禁（`GATE_SETUP_SLACK`、`GATE_HOLD_SLACK`、`GATE_SETUP_NVP`、`GATE_HOLD_NVP`）的**修复**归属于 `timing_optimization`——Sizer 的 setup 与 FF hold 两个 pass 都在布线前执行，因此存活到布线后的违例只能通过从 `timing_optimization` 连同调整后的 `timing_opt.*` 参数重跑来修复，而不是修改报告。诊断条目会写出归属步骤与该修复路径。
 - **RCX 不是门禁**——寄生提取的 corner 覆盖进**证据指数**（§6），提取缺失会压低证据等级或触发 UNKNOWN，但本身不构成物理失败。
 - 门禁不可用（`unavailable`）分两种：`not_verified`（该步骤未成功执行）与 `corrupt`（步骤成功但证据缺失/损坏）。前者 → 总体 NOT_VERIFIED，后者 → UNKNOWN，都不是 FAIL。
 - 中间步骤的异常（布线中的 DR 违规、布局拥塞溢出）只触发特征级 WATCH/FAIL 诊断，不触发 PHYSICAL_FAIL——只有**最终签核检查**持续失败才算。
@@ -341,7 +342,7 @@ qor_power_budget_w = 0.5
 - 非法值（未知 profile、非正预算）不报错中断：降级为默认并写入报告的 `CONFIG WARNING` 行与 `config_warnings` 字段。
 - 物理范围之外的指标输入（如 `core_utilization` 不在 `(0, 1]`、计数/面积/线长为负）会被丢弃：该指标变为 UNKNOWN（不参与评分）并生成 `CONFIG WARNING`。
 - 若单步 `qor_metrics.json` 对同一指标 id 给出两条数值不同的记录，该指标判为 UNKNOWN（对应门禁不通过验证）并写入 `config_warnings`；数值相同的重复记录则接受。各步 runner（`QorMetrics`）对单指标采用同一规则。
-- `qor_profile` / `qor_power_budget_w` 尚未纳入 `ecc param` 已审核参数表与 GUI 参数面板（规划中）；当前直接编辑 `home/params.toml` 后重跑任意一步（或 `ecc report qor`）即可生效。
+- `qor_profile` / `qor_power_budget_w` 已纳入 `ecc param` 参数表（`qor.profile`、`qor.power_budget_w`；仅用于分析，设置后不作废任何步骤）。功耗预算为 0 或未设置时功耗维度不参与评分。
 - 评分阈值（τ_I_pref=1.25 等）当前为引擎常量，未开放配置；如需工艺校准请向工具链维护者反馈。
 
 ## 9. 数据来源与指标目录

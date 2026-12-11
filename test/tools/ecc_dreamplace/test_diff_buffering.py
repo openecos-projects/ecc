@@ -2,7 +2,6 @@
 
 import json
 from types import SimpleNamespace
-from typing import Any
 
 from chipcompiler.data import SkippableStepEnum, StepEnum
 from chipcompiler.rtl2gds.builder import build_flow_range
@@ -10,18 +9,9 @@ from chipcompiler.tools.ecc_dreamplace import builder
 from chipcompiler.tools.ecc_dreamplace.diff_buffering import finalize_diff_buffering
 
 
-def test_placement_candidate_mode_expands_internal_lane_settings(monkeypatch):
-    workspace: Any = SimpleNamespace()
-    step: Any = SimpleNamespace(name=StepEnum.PLACEMENT.value)
-    monkeypatch.setattr(
-        builder,
-        "prepare_diff_opt_drive_table",
-        lambda _workspace, _step, params: params
-        | {"buffering_candidate_drive_strength_table": "generated.json"},
-    )
-
+def test_placement_candidate_mode_expands_internal_lane_settings():
     config, internal_keys = builder._apply_placement_buffering_profile(
-        workspace, step, {"buffering_mode": "candidate"}
+        {"buffering_mode": "candidate"}
     )
 
     assert config == {

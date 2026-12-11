@@ -2,9 +2,10 @@ import os
 
 from chipcompiler.cli.command_handlers.param_step_values import (
     config_target_str,
-    list_record,
     maps_to_str,
     pdk_target_str,
+    placement_record_resolver,
+    project_list_records,
     record_at_step,
 )
 from chipcompiler.cli.core.line_records import json_literal
@@ -13,12 +14,16 @@ from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.cli.project.config import find_config_path
 from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
-from chipcompiler.cli.project.params import project_parameter_pdk, validate_pdk_target
+from chipcompiler.cli.project.params import (
+    project_parameter_pdk,
+    project_placement_parameters,
+    validate_pdk_target,
+)
 from chipcompiler.data.step_parameters import (
-    is_step_scoped,
     parse_step_key,
     split_step_key,
 )
+from chipcompiler.data.types import StepEnum
 from chipcompiler.params import (
     display_key_for,
     knob_id_for,
@@ -95,41 +100,17 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     resolved, _ = resolve_parameters(
         toml_overrides=toml_overrides, pdk=project_parameter_pdk(ctx.config)
     )
-    selected_step = str(getattr(args, "step", None) or "")
-    show_all = bool(getattr(args, "all", False))
-    preset = getattr(ctx.config, "flow_preset", "")
-    builder = get_flow_builders().get(preset)
-    flow_step_names = (
-        [str(step) for step, _tool, _state in builder()] if builder is not None else []
-    )
-    flow_steps = set(flow_step_names)
-    first_flow_step = flow_step_names[0] if flow_step_names else ""
-    if selected_step and flow_steps and selected_step not in flow_steps:
-        return CommandResult.ok([])
-    by_key = {rp.key: rp for rp in resolved}
-    records = []
-    for rp in resolved:
-        s = rp.schema
-        if flow_steps and not s.workspace_wide and not flow_steps.intersection(s.steps):
-            continue
-        if rp.step is not None:
-            continue  # step values are listed through their parameter's row(s)
-        if selected_step and not s.listed_at(selected_step, first_flow_step):
-            continue
-        if not selected_step and is_step_scoped(s):
-            # Without a step, a step-scoped parameter lists one row per declared
-            # step in the flow, keyed <step>:<param> so it can be inspected.
-            for step in s.steps:
-                if flow_steps and step not in flow_steps:
-                    continue
-                shown = record_at_step(by_key, rp, step)
-                if show_all or not s.has_direct_target or shown.is_explicit:
-                    records.append(list_record(ctx, shown, pdk, step=step, qualified=True))
-            continue
-        shown = record_at_step(by_key, rp, selected_step or None)
-        if selected_step or show_all or not s.has_direct_target or shown.is_explicit:
-            records.append(list_record(ctx, shown, pdk, step=selected_step or None))
-
+    try:
+        records = project_list_records(
+            ctx,
+            resolved,
+            toml_overrides,
+            pdk,
+            str(getattr(args, "step", None) or ""),
+            show_all=bool(getattr(args, "all", False)),
+        )
+    except (OSError, ValueError) as exc:
+        return CommandResult.err([error_record("invalid_param_config", reason=str(exc))])
     return CommandResult.ok(records)
 
 
@@ -194,14 +175,17 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
         toml_overrides=toml_overrides, pdk=project_parameter_pdk(ctx.config)
     )
     by_key = {r.key: r for r in resolved}
-    rp = record_at_step(by_key, by_key[schema.param], step)
-    value, source = rp.value, rp.source
+    try:
+        resolve = placement_record_resolver(ctx.config, toml_overrides)
+        rp = resolve(record_at_step(by_key, by_key[schema.param], step), step)
+    except (OSError, ValueError) as exc:
+        return CommandResult.err([error_record("invalid_param_config", param=key, reason=str(exc))])
 
     record = {
         "param": key,
-        "value": value,
+        "value": rp.value,
         "default": rp.default,
-        "source": source,
+        "source": rp.source,
         "type": schema.type,
         "applies": schema.applies,
         "maps_to": maps_to_str(schema.maps_to),
@@ -279,6 +263,14 @@ def param_set(args, ctx: CommandContext) -> CommandResult:
             ],
             exit_code=1,
         )
+
+    if step == StepEnum.PLACEMENT.value and ctx.config is not None:
+        overrides = dict(ctx.config.params_overrides or {})
+        overrides[key] = value
+        try:
+            project_placement_parameters(ctx.config, overrides)
+        except (OSError, ValueError) as exc:
+            return CommandResult.err([error_record("invalid_value", param=key, reason=str(exc))])
 
     config_path = find_config_path(ctx.project_dir)
     if config_path is None:
