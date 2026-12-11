@@ -9,12 +9,12 @@ from chipcompiler.diagnostics.model import StepDiagnosticError
 from chipcompiler.diagnostics.origin import harden_export
 
 
-def classify(root: Path, step: str, text: str, **kwargs):
+def classify(root: Path, step: str, text: str, *, message: str | None = None, **kwargs):
     log = root / "tool.log"
     log.write_text(text)
     return step_failure(
         FailureKind.TOOL_ERROR,
-        f"{step} reported failure",
+        message or f"{step} reported failure",
         log_file=log,
         workspace_dir=root,
         step_dir=root,
@@ -57,6 +57,12 @@ def classify(root: Path, step: str, text: str, **kwargs):
             "macro_placement",
         ),
         (
+            "macro_placement",
+            "ERROR: Manual macro placement is required before post_floorplan.",
+            "macro.manual_placement_required",
+            "macro_placement",
+        ),
+        (
             "post_floorplan",
             "ERROR: unknown macro instance RAM1 in macro_location.tcl",
             "post_floorplan.macro_location_mismatch",
@@ -85,6 +91,18 @@ def classify(root: Path, step: str, text: str, **kwargs):
             "ERROR: hold_opt stage failed",
             "sizer.substage_failed",
             "timing_optimization",
+        ),
+        (
+            "timing_optimization",
+            "[ERROR DPL-0038] Utilization greater than 100%, impossible to legalize",
+            "placement.area_or_density_infeasible",
+            "pre_floorplan",
+        ),
+        (
+            "legalization",
+            "[ERROR DPL-0038] Utilization greater than 100%, impossible to legalize",
+            "placement.area_or_density_infeasible",
+            "pre_floorplan",
         ),
         (
             "placement",
@@ -135,8 +153,13 @@ def test_terminal_evidence(tmp_path, step, text, code, restart):
     )
     if step == "placement":
         assert action.get("prefer_fork")
-    if step == "legalization":
+    if step == "legalization" and code == "legalization.overlap_or_fixed_conflict":
         assert {"instance", "x", "y"} <= failure.get("facts", {}).keys()
+    if code == "placement.area_or_density_infeasible" and restart == "pre_floorplan":
+        assert action.get("id") == "fork_candidate" and action.get("prefer_fork")
+    if code == "macro.manual_placement_required":
+        assert failure.get("kind") == FailureKind.GATE_BLOCKED.value
+        assert action.get("id") == "open_macro_editor"
     if step == "routing" and code.endswith("unrouted"):
         assert failure.get("facts", {}) | {"evidence": ""} == {
             "unrouted_nets": 3,
@@ -226,3 +249,38 @@ def test_native_marker_and_sta_gate(tmp_path):
         )
     )
     assert classify(tmp_path, "sta", "").get("code") == "sta.timing_violation"
+
+
+def test_worker_message_utilization_overflow_and_manual_macro_gate(tmp_path):
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/params.toml").write_text("[params.core]\nutilitization = 0.78\n")
+    overflow = classify(
+        tmp_path,
+        "timing_optimization",
+        "[INFO] step finished with error",
+        message=(
+            "timing_optimization(sizer) worker reported failure: "
+            "RuntimeError: utilization 103.44% is larger than the 99.00% limit. "
+            "Please change the core size."
+        ),
+    )
+    assert overflow.get("code") == "placement.area_or_density_infeasible"
+    assert overflow.get("recovery_start_step") == "pre_floorplan"
+    assert overflow.get("facts", {}).get("utilization_pct") == 103.44
+    assert overflow.get("facts", {}).get("limit_pct") == 99.0
+    assert overflow.get("actions", [])[0]["params"] == {
+        "from_step": "pre_floorplan",
+        "params": {"floorplan.core_util": 0.58},
+    }
+    macro_gate = classify(
+        tmp_path,
+        "macro_placement",
+        "",
+        message=(
+            "macro_placement(dreamplace) worker reported failure: "
+            "Manual macro placement is required."
+        ),
+    )
+    assert macro_gate.get("code") == "macro.manual_placement_required"
+    assert macro_gate.get("kind") == FailureKind.GATE_BLOCKED.value
+    assert macro_gate.get("actions", [])[0]["id"] == "open_macro_editor"

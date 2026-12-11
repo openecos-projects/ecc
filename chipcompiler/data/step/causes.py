@@ -243,7 +243,14 @@ def _port_not_found(evidence: _Evidence) -> Cause | None:
         FailureKind.INPUT_ERROR,
         _port_hint(port),
         {"port": port},
-        [make_action("edit_timing_constraints", "Edit timing constraints")],
+        [
+            make_action(
+                "edit_timing_constraints",
+                "Edit timing constraints",
+                ui_target="open_config",
+                cli_command="ecc project show",
+            )
+        ],
     )
 
 
@@ -260,7 +267,14 @@ def _port_warning_before_crash(evidence: _Evidence) -> Cause | None:
         None,
         f"Likely cause, not certain: {_port_hint(port)}",
         {"port": port},
-        [make_action("edit_timing_constraints", "Edit timing constraints")],
+        [
+            make_action(
+                "edit_timing_constraints",
+                "Edit timing constraints",
+                ui_target="open_config",
+                cli_command="ecc project show",
+            )
+        ],
         "likely",
     )
 
