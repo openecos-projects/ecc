@@ -38,3 +38,11 @@ timing_exceptions = '''
 # set_false_path -from [get_ports reset_n]
 '''
 """
+
+
+def render_timing_template(clock_port: str, period_ns: float) -> str:
+    """The template for a design clocked on *clock_port* with *period_ns*."""
+    text = SDC_INPUT_TEMPLATE.replace("CLK_clk", f"CLK_{clock_port}")
+    text = text.replace("[get_ports clk]", f"[get_ports {clock_port}]")
+    clock = f"-period 10 [get_ports {clock_port}]"
+    return text.replace(clock, f"-period {period_ns:.10g} [get_ports {clock_port}]")

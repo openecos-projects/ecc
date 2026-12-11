@@ -65,6 +65,7 @@ class QorInputs:
     analyzed_steps: list = dataclasses.field(default_factory=list)
     parse_failures: int = 0
     invalid_selector_count: int = 0
+    metric_integrity_failures: int = 0
     corners: list = dataclasses.field(default_factory=list)  # CornerSlack records
     sta_corner_parse_failures: int = 0
     sta_expected_corners: float | None = None
@@ -193,7 +194,7 @@ def _drop_unverified_gate_metrics(
     return kept
 
 
-def _select_metrics(step_payloads: list, warnings: list | None = None) -> dict:
+def _select_metrics(step_payloads: list, warnings: list | None = None) -> tuple[dict, int]:
     """Project-level selection: final > gate > trend, later step wins.
 
     Records outside the registry's physical range are dropped (the metric
@@ -202,9 +203,13 @@ def _select_metrics(step_payloads: list, warnings: list | None = None) -> dict:
     Identical duplicates are harmless; conflicting ones within the step leave
     that metric unknown unless a later step supplies a higher-ranked record,
     matching ``QorMetrics`` in the step runners.
+
+    Return the selected metrics and the number of distinct range failures plus
+    unresolved metric conflicts. Human-readable warnings are display-only.
     """
     selected: dict[str, tuple[tuple[int, int], MetricRecord | None]] = {}
     conflicted: dict = {}
+    range_failures: set[tuple[str, float]] = set()
     for index, (step_value, records) in enumerate(step_payloads):
         step_conflicts = index_metric_records(records).conflicts
         step_candidates: dict[str, tuple[tuple[int, int], MetricRecord | None]] = {}
@@ -216,6 +221,7 @@ def _select_metrics(step_payloads: list, warnings: list | None = None) -> dict:
             value = float(num)
             violation = metric_range_violation(metric_id, value)
             if violation is not None:
+                range_failures.add((metric_id, value))
                 message = (
                     f"{metric_id}={raw.get('value')!r} is out of range ({violation}); "
                     "metric treated as UNKNOWN"
@@ -262,11 +268,12 @@ def _select_metrics(step_payloads: list, warnings: list | None = None) -> dict:
                 f"duplicate conflicting records for {metric_id} in {step_value} "
                 f"({first} vs {other}); metric treated as UNKNOWN"
             )
-    return {
+    metrics = {
         metric_id: rank_record[1]
         for metric_id, rank_record in selected.items()
         if rank_record[1] is not None
     }
+    return metrics, len(range_failures) + len(conflicted)
 
 
 def _corner_slack(
@@ -450,7 +457,8 @@ def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
         finite_budget = finite_number(budget)
         if finite_budget is not None and finite_budget > 0:
             power_budget_uw = float(finite_budget) * 1e6
-        else:
+        elif finite_budget != 0:
+            # 0 disables the budget; anything else non-positive is invalid.
             warnings.append("qor_power_budget_w must be a positive number; power quality UNKNOWN")
     return tclk_ns, profile, power_budget_uw
 
@@ -496,7 +504,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
             invalid_selector_count += len(integrity.get("invalid_detail_ids") or [])
         step_payloads.append((step_value, records))
 
-    metrics = _select_metrics(step_payloads, warnings)
+    metrics, metric_integrity_failures = _select_metrics(step_payloads, warnings)
 
     def _metric_value(metric_id: str) -> float | None:
         record = metrics.get(metric_id)
@@ -518,6 +526,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         analyzed_steps=analyzed_steps,
         parse_failures=parse_failures,
         invalid_selector_count=invalid_selector_count,
+        metric_integrity_failures=metric_integrity_failures,
         corners=corners,
         sta_corner_parse_failures=sta_corner_parse_failures,
         sta_expected_corners=_metric_value("sta_expected_corner_count"),

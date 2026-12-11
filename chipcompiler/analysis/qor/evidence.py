@@ -66,11 +66,13 @@ def _state(index: float) -> str:
 
 
 def _integrity(inputs):
-    """Data integrity: payload parse health plus selector provenance (eq. 41)."""
+    """Data integrity: payload parse health plus selector and range validity (eq. 41)."""
     expected = len(inputs.analyzed_steps) + inputs.parse_failures
     if expected <= 0:
         return None
-    failures = inputs.parse_failures + inputs.invalid_selector_count
+    failures = (
+        inputs.parse_failures + inputs.invalid_selector_count + inputs.metric_integrity_failures
+    )
     return max(0.0, min(1.0, 1.0 - failures / expected))
 
 

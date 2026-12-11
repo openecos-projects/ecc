@@ -63,7 +63,10 @@ def _resolve_manifest_workspace(
     that also works on the project itself: with no selector and no active
     workspace it gets no workspace id instead of a selection error.
     """
-    from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+    from chipcompiler.cli.project.run_prepare import (
+        invalid_workspace_name,
+        invalid_workspace_selection,
+    )
     from chipcompiler.project.manifest import load_manifest
 
     manifest = load_manifest(project_dir)
@@ -100,7 +103,7 @@ def _resolve_manifest_workspace(
         return (
             os.path.join(project_dir, "default"),
             None,
-            f"invalid_workspace: {workspace_name!r} is not a single workspace name",
+            invalid_workspace_selection(workspace_name),
         )
 
     match = manifest.find_workspace(workspace_name)
@@ -125,6 +128,17 @@ def _resolve_manifest_workspace(
                         f"workspace_path_conflict: path is already declared as "
                         f"{workspace.workspace_id!r}",
                     )
+        from chipcompiler.cli.project.workspace_location import (
+            WorkspacePathError,
+            validate_new_workspace_location,
+        )
+
+        try:
+            validate_new_workspace_location(
+                target, project_dir, (workspace.workspace_path for workspace in manifest.workspaces)
+            )
+        except WorkspacePathError as exc:
+            return target, workspace_name, f"{exc.code}: {exc}"
         return target, workspace_name, None
     return (
         os.path.join(project_dir, workspace_name),
@@ -204,11 +218,14 @@ def build_context(command_input: CommandInput) -> CommandContext:
             project_state = "invalid_workspace"
 
     if project_state != "invalid_workspace" and workspace_name is not None:
-        from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+        from chipcompiler.cli.project.run_prepare import (
+            invalid_workspace_name,
+            invalid_workspace_selection,
+        )
 
         if invalid_workspace_name(workspace_name):
             run_dir, run_id = os.path.join(project_dir, "default"), None
-            manifest_error = f"invalid_workspace: {workspace_name!r} is not a single workspace name"
+            manifest_error = invalid_workspace_selection(workspace_name)
             project_state = "invalid_workspace"
         else:
             run_dir, run_id = (
@@ -244,6 +261,21 @@ def build_context(command_input: CommandInput) -> CommandContext:
     elif project_state != "invalid_workspace":
         workspace_id = workspace_name or "default"
         run_dir, run_id = workspace_path or os.path.join(project_dir, workspace_id), workspace_id
+        if (
+            isinstance(command_input, (RunInput, WorkspaceCreateInput, WorkspaceImportInput))
+            and cfg is not None
+            and config_error is None
+        ):
+            from chipcompiler.cli.project.workspace_location import (
+                WorkspacePathError,
+                validate_new_workspace_location,
+            )
+
+            try:
+                validate_new_workspace_location(run_dir, project_dir)
+            except WorkspacePathError as exc:
+                manifest_error = f"{exc.code}: {exc}"
+                project_state = "invalid_workspace"
 
     mode = output_mode(
         plain=command_input.output.plain,

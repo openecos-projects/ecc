@@ -816,8 +816,14 @@ evidence or reports and do not become the next physical source. Post-route LEC
 is the exception: it compares the synthesis netlist (or the declared golden
 netlist) with the filler gate netlist.
 
-The report-only `antenna_check` step calls iMJ's `init_mj → check_antenna →
-destroy_mj`; it does not insert diodes or repair violations. The native report is
+The `antenna_check` step is report-only: it calls iMJ's `init_mj → check_antenna →
+destroy_mj` and does not insert diodes. Antenna repair belongs to the filler
+step, which runs iMJ `repair_antenna` right after filler insertion (sub-flow
+stage `repair antenna`, result in `filler_ecc/data/mj/antenna_repairer/`) so
+LVS, DRC and the antenna check all verify the repaired layout. A repair that
+does not complete is a warning checklist item (`quality.antenna.repair`) and
+never stops the flow on its own: the antenna check then reports what remains.
+The antenna check's native report is
 `antenna_check_ecc/data/mj/antenna_checker/antenna_check.rpt`, copied unchanged to
 `antenna_check_ecc/report/antenna_check.rpt`. Violations, native failure and missing reports do not stop the surrounding flow.
 A failed invocation keeps its `Incomplete` execution state. Both antenna_check and
@@ -833,7 +839,10 @@ path of a real `process.tech`, using `ecc param set` or `[emir]` in `ecc.toml`.
 The value is replayed into `config/emir_ecc.json` when creating or refreshing the
 workspace; editing only that generated JSON is not persistent. The default is
 an empty template value; workspace refresh supplies the packaged synthetic
-technology copy for flow testing, not foundry signoff. Supply sources come from iFP's
+technology copy for flow testing, not foundry signoff. The emir step checklist
+surfaces both provenance facts: `quality.emir.technology` warns on the
+placeholder copy, and `quality.emir.supply_coverage` warns while
+`emir.allow_unmapped_pg_pins` enables the exploratory mode. Supply sources come from iFP's
 `post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
 without enabling `add_ploc_from_top_def`. These are ideal sources at PDN stripe
 intersections, not a package/pad model. For a continuation workspace that

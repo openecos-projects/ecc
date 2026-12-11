@@ -281,6 +281,11 @@ def _pdk_from_external_config(data: dict, pdk_name: str = "") -> PDK:
     )
 
 
+#: PDKs with a built-in profile. The CLI accepts these names; ``_builtin_pdk``
+#: resolves one of them to its profile.
+BUILTIN_PDK_NAMES = frozenset({"ics55", "sg13g2"})
+
+
 def _builtin_pdk(pdk_name: str, pdk_root: str | Path = "") -> PDK | None:
     if pdk_name == "ics55":
         return PDK_ICS55(pdk_root=pdk_root)

@@ -4,6 +4,7 @@
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,8 @@ from chipcompiler.utility.path import path_is_within
 _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
+WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
+
 
 def publish_copied_workspace(
     source_directory: str | Path,
@@ -47,12 +50,14 @@ def publish_copied_workspace(
     target_workspace_id: str = "",
     prepare_workspace: Callable[[Any], None] | None = None,
     rewrite_target: Callable[[Path, Path], None] | None = None,
+    commit_workspace: WorkspacePublisher | None = None,
 ) -> Any:
     """Copy ``source_directory`` into a staged sibling, snapshot, and atomically publish.
 
     Excludes source-private ``.agent`` trees, per-run ``log/`` history, and
     transient command/snapshot markers. Callers supply domain-specific hooks
-    for staging preparation, flow reset, and path rewriting.
+    for staging preparation, flow reset, and path rewriting. A caller that
+    registers the copy can wrap publication and registration in its own lock.
     """
     from chipcompiler.data import load_workspace
     from chipcompiler.utility.workspace_lock import workspace_lock
@@ -76,6 +81,8 @@ def publish_copied_workspace(
             if command_id and command_retry_matches(target, command_id, fingerprint):
                 workspace = load_workspace(target)
                 if workspace is not None:
+                    if commit_workspace is not None:
+                        return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
@@ -128,18 +135,25 @@ def publish_copied_workspace(
                         "request": command_spec,
                     },
                 )
-            staging.rename(target)
-            try:
-                derived = load_workspace(target)
-            except Exception:
-                shutil.rmtree(target, ignore_errors=True)
-                raise
-            if derived is None:
-                shutil.rmtree(target, ignore_errors=True)
-                raise WorkspaceLifecycleError(
-                    "workspace_invalid", f"Derived Workspace cannot be opened: {target}"
-                )
-            return derived
+
+            @contextmanager
+            def publish():
+                staging.rename(target)
+                try:
+                    derived = load_workspace(target)
+                    if derived is None:
+                        raise WorkspaceLifecycleError(
+                            "workspace_invalid", f"Derived Workspace cannot be opened: {target}"
+                        )
+                    yield derived
+                except BaseException:
+                    shutil.rmtree(target)
+                    raise
+
+            if commit_workspace is not None:
+                return commit_workspace(publish)
+            with publish() as derived:
+                return derived
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -157,6 +171,7 @@ def derive_workspace(
     source_workspace_id: str = "",
     target_workspace_id: str = "",
     step_subprocess: bool | None = None,
+    commit_workspace: WorkspacePublisher | None = None,
 ) -> Any:
     """Copy ``source_directory`` to ``target_directory`` under a new identity.
 
@@ -227,6 +242,7 @@ def derive_workspace(
         target_workspace_id=target_workspace_id,
         prepare_workspace=prepare_workspace,
         rewrite_target=rewrite_target,
+        commit_workspace=commit_workspace,
     )
 
 

@@ -73,10 +73,14 @@ def test_sizer_step_config_writes_env_and_cmd_files(tmp_path, monkeypatch):
 
     with open(str(step.checklist.path), encoding="utf-8") as file:
         checklist = json.load(file)
-    # Before Sizer runs, the design it hands on does not exist yet.
+    # Before Sizer runs, the design it hands on does not exist yet. The repair
+    # contract is stated regardless: this step owns setup/hold repair, and with
+    # no MIN corner declared the FF hold pass is surfaced as a warning.
     assert [(item["id"], item["state"]) for item in checklist["checklist"]] == [
         ("artifact.timing_optimization.def", "failed"),
         ("artifact.timing_optimization.verilog", "failed"),
+        ("quality.timing_opt.repair_owner", "pass"),
+        ("quality.timing_opt.hold_repair", "warning"),
     ]
 
 

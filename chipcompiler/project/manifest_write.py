@@ -209,7 +209,7 @@ def _read_manifest_document(path: str):
     return document if isinstance(document, dict) else None
 
 
-def update_manifest(project_dir: str | Path, mutator) -> bool:
+def update_manifest(project_dir: str | Path, mutator, *, blocking: bool = True) -> bool:
     """Read-modify-write the manifest atomically (locked re-read + patch + replace).
 
     The whole read-modify-replace runs under ``.manifest.lock`` (flock):
@@ -220,14 +220,16 @@ def update_manifest(project_dir: str | Path, mutator) -> bool:
     re-applied to the freshest document instead of overwriting the change.
     Project-level fields (including updated_at) are owned by the mutator.
     Returns False (with a warning) when the manifest is missing, unreadable,
-    the lock cannot be taken, or the write fails — callers degrade to a
-    warning, never a run failure.
+    the lock cannot be taken, or the write fails. In nonblocking mode a busy
+    lock raises BlockingIOError so callers can report contention separately.
     """
     path = os.path.join(project_dir, MANIFEST_FILENAME)
     try:
-        with manifest_lock(project_dir):
+        with manifest_lock(project_dir, blocking=blocking):
             return update_manifest_locked(project_dir, mutator)
     except OSError as exc:
+        if not blocking and isinstance(exc, BlockingIOError):
+            raise
         # An untakeable lock (e.g. a directory at the lock path) degrades
         # like any write failure: a warning, never an uncaught exception —
         # registration callers rely on False to roll back.
@@ -368,6 +370,29 @@ def manifest_range_for_flow(cfg, flow_config: dict | None) -> tuple[str, str]:
     return (first or preset_range[0], preset_range[1])
 
 
+def check_workspace_registration(
+    project: Path, workspaces: list, workspace_id: str, target: Path
+) -> tuple[str, dict | None]:
+    """Check canonical paths in the current manifest while its writer holds the lock."""
+    conflict = "registered"
+    for entry in workspaces:
+        if not isinstance(entry, dict):
+            continue
+        declared_path = entry.get("workspace_path")
+        if not isinstance(declared_path, str) or not declared_path:
+            return "failed", None
+        existing = (project / declared_path).resolve()
+        if entry.get("workspace_id") == workspace_id:
+            if existing == target:
+                return "existing", entry
+            conflict = "conflict_id"
+        elif conflict != "conflict_id" and (
+            target.is_relative_to(existing) or existing.is_relative_to(target)
+        ):
+            conflict = "conflict_path"
+    return conflict, None
+
+
 def append_workspace_entry(
     project_dir: str,
     *,
@@ -379,15 +404,18 @@ def append_workspace_entry(
     status: str,
     now: str | None = None,
     skip_steps: list[str] | None = None,
+    blocking: bool = True,
 ) -> str:
     """Atomically append one workspace entry to an existing manifest.
 
     Returns ``registered``, ``existing``, ``conflict_id``, ``conflict_path``,
     or ``failed``. ``conflict_id``/``conflict_path`` distinguish whether the
-    workspace id or the canonical path matched a different entry.
+    workspace id matched or the canonical path overlapped a different entry.
     """
     timestamp = now or now_iso()
     outcome = "registered"
+    project = Path(project_dir).resolve()
+    target = (project / workspace_path).resolve()
 
     def mutate(document: dict) -> None:
         nonlocal outcome
@@ -395,31 +423,19 @@ def append_workspace_entry(
         if not isinstance(workspaces, list):
             outcome = "failed"
             return
-        for entry in workspaces:
-            if not isinstance(entry, dict):
-                continue
-            same_id = entry.get("workspace_id") == workspace_id
-            same_path = os.path.realpath(str(entry.get("workspace_path", ""))) == os.path.realpath(
-                workspace_path
+        outcome, entry = check_workspace_registration(project, workspaces, workspace_id, target)
+        if entry is not None:
+            # Re-converge derived fields for an idempotent registration.
+            from chipcompiler.project.manifest_refresh import (
+                apply_derived_fields,
+                derive_workspace_fields,
             )
-            if same_id and same_path:
-                # Idempotent re-registration: the workspace directory is the
-                # truth for derived fields, so a drifted entry silently
-                # re-converges (only updated_at records the correction).
-                from chipcompiler.project.manifest_refresh import (
-                    apply_derived_fields,
-                    derive_workspace_fields,
-                )
 
-                derived = derive_workspace_fields(workspace_path)
-                if apply_derived_fields(entry, derived):
-                    entry["updated_at"] = timestamp
-                    document["updated_at"] = timestamp
-                outcome = "existing"
-                return
-            if same_id or same_path:
-                outcome = "conflict_id" if same_id else "conflict_path"
-                return
+            if apply_derived_fields(entry, derive_workspace_fields(target)):
+                entry["updated_at"] = timestamp
+                document["updated_at"] = timestamp
+        if outcome != "registered":
+            return
         workspaces.append(
             manifest_workspace_entry(
                 workspace_id,
@@ -434,7 +450,7 @@ def append_workspace_entry(
         )
         document["updated_at"] = timestamp
 
-    if not update_manifest(project_dir, mutate):
+    if not update_manifest(project_dir, mutate, blocking=blocking):
         return "failed"
     return outcome
 
@@ -448,6 +464,7 @@ def pre_register_workspace(
     workspace_path: str,
     flow_config: dict | None,
     status: str = "not_started",
+    blocking: bool = True,
 ) -> str:
     """Atomically register a fresh managed workspace before filesystem creation.
 
@@ -481,8 +498,15 @@ def pre_register_workspace(
             status=status,
             skip_steps=list(declared_skip) if declared_skip is not None else None,
         )
-        if write_manifest_if_absent(project_dir, document):
-            return "registered"
+        try:
+            with manifest_lock(project_dir, blocking=blocking):
+                if write_manifest_if_absent(project_dir, document):
+                    return "registered"
+        except OSError as exc:
+            if not blocking and isinstance(exc, BlockingIOError):
+                raise
+            logger.warning("manifest registration failed: %s: %s", manifest_path, exc)
+            return "failed"
         # A concurrent creator won the link race: fall through and apply the
         # same registration mutation under the manifest lock instead of
         # aborting this run. A genuine I/O failure fails again below.
@@ -497,4 +521,5 @@ def pre_register_workspace(
         status=status,
         now=now,
         skip_steps=list(declared_skip) if declared_skip is not None else None,
+        blocking=blocking,
     )

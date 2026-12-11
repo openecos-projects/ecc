@@ -99,7 +99,7 @@ uv run ecc --help
 ## 1. 通用约定
 
 - 全局：`ecc --version`（单行版本号）、`ecc --help`。
-- 项目定位：项目级命令接受 `--project <dir>`（缺少参数指定即为当前目录）。`--workspace <路径指定>` 可以是受工具管理的非空简单文件夹路径，也可以是完整绝对路径。名称继续使用项目内的 `<project>/<workspace-id>` 布局；绝对路径创建或选择项目外 workspace，新路径默认以目录 basename 作为 workspace ID，已登记路径沿用清单中的 ID。新项目裸执行 `ecc run` 创建 `default`；只有一个活跃 workspace 时自动选择，多个活跃 workspace 时必须指定 `--workspace`。命名 workspace 会在创建文件前登记到 `project.json`。遗留的 `runs/` 项目不再迁移，请新建项目与 workspace。每个项目只有一个 `ecc.toml`；创建时会把声明的输入复制到各 workspace 的 `origin/`。
+- 项目定位：项目级命令接受 `--project <dir>`（缺少参数指定即为当前目录）。`--workspace <路径指定>` 可以是受工具管理的非空简单文件夹路径，也可以是完整绝对路径。flow 含 Sizer 步骤（`preplace`、`timing_optimization`；默认的 `rtl2gds` 链两者都有）的 workspace，其路径不能包含空白字符，项目目录和 workspace 名称都算在内：Sizer 读不了这样的路径，因此创建 workspace 会以 `workspace_path_whitespace` 被拒绝，`ecc check` 会提前给出警告；不含这些步骤的 flow（`syn_sta`）不受此限制。名称继续使用项目内的 `<project>/<workspace-id>` 布局；绝对路径创建或选择项目外 workspace，新路径默认以目录 basename 作为 workspace ID，已登记路径沿用清单中的 ID。新项目裸执行 `ecc run` 创建 `default`；只有一个活跃 workspace 时自动选择，多个活跃 workspace 时必须指定 `--workspace`。命名 workspace 会在创建文件前登记到 `project.json`。遗留的 `runs/` 项目不再迁移，请新建项目与 workspace。每个项目只有一个 `ecc.toml`；创建时会把声明的输入复制到各 workspace 的 `origin/`。
 - 结构化输出：`init`、`check`、`run`、`status`、`log`、`config`、`doctor`、`rtl`、`param`、`macro`、`pdk`、`project`、`workspace`、`process`、`flow`、`signoff`、`report`、`compare`、`chipview`、`gdsview` 在相应命令中支持 `--plain`，缺省为人类可读 TEXT。实验命令组没有统一的输出开关：`sweep create/list/run/verify`、`explore rank/promote` 和 `reproducible export` 直接输出 JSON；`sweep compare`、`reproducible report` 和 `diagnose run` 默认 TEXT、可用 `--json` 切换；`sweep show` 与 `reproducible inspect/verify` 始终输出 JSON（其 `--json` 选项可传但不会改变结果）；`explore export` 输出所选 JSON/CSV/Markdown 内容，提供 `--output` 时只输出一行 JSON 状态。这些命令组均不支持 `--plain`。
 - `--plain` 记录里的值：布尔值写作 `true` / `false`；列表和映射写作 JSON（去掉 shell 风格的引号之后例如 `invalidated_steps='["place", "route"]'`），脚本用 JSON 解析器解析，不要求值。含有空白、`=`、`"` 或 `\` 的值用双引号包裹，并使用 `\"`、`\\`、`\n`、`\r`、`\t` 转义。
 - 退出码：成功 0；业务失败 1（错误记录形如 `[error] error=<机器可读错误码>`）。完整注册表：
@@ -704,11 +704,12 @@ $ ecc run --workspace a/b     # 相对路径非法；应使用单段名称或完
 |---|---|---|
 | `run_exists` | 目标目录已存在但不是有效 ECC workspace（无 `home/flow.json`） | `--overwrite`（有安全校验）或换 `--workspace` |
 | `overwrite_refused` | `--overwrite` 的目标不是真正的 ECC workspace 目录 | 人工确认目录内容后手动清理 |
-| `invalid_workspace` | workspace 名含 `/`、是相对路径或 `.`/`..`；或目录不是可加载的 workspace | 使用简单名称（如 myproject）或完整绝对路径 / 检查目录（如 /home/user/myproject） |
+| `invalid_workspace` | workspace 名含 `/`、是相对路径、是 `.`/`..`，或长度超过 200 字节；或目录不是可加载的 workspace | 使用简单名称（如 myproject）或完整绝对路径 / 检查目录（如 /home/user/myproject） |
 | `workspace_required` | 项目有多个活跃 workspace 但没传 `--workspace` | 按报错列出的名称指定其一 |
 | `workspace_not_declared` | `--workspace` 名与 `project.json` 声明的 id 不一致（含别名指向已声明路径） | 使用报错中给出的已声明 id |
 | `workspace_path_not_absolute` | 导入路径不是绝对路径 | 为 `workspace import` 传入绝对 workspace 目录 |
 | `workspace_path_unsafe` | 路径是项目根目录、legacy `runs/` 目录、包含项目目录，或父目录不存在 | 选择安全目录，并确保父目录已存在 |
+| `workspace_path_whitespace` | 新 workspace 的路径包含空白字符，而其 flow 含 Sizer 步骤（`preplace`、`timing_optimization`），Sizer 读不了这样的路径 | 使用不含空格的项目目录和 workspace 名称，或给 workspace 指定一个不含空格的绝对路径 |
 | `workspace_id_conflict` | workspace ID 已登记在另一个路径 | 使用已登记的 ID/路径，或更换目录 basename |
 | `workspace_path_conflict` | 规范化后的路径已登记给另一个 workspace ID | 使用已登记 ID 或更换目录 |
 | `workspace_not_importable` | 目录不是受支持的 ECC workspace，或其 design/PDK 身份与项目不匹配 | 指向该项目的有效 workspace |
@@ -1082,9 +1083,16 @@ ECC 不读取完整的 SDC/Tcl 脚本，因此不会转换这类文件：设计�
 `design.sdc` 保持不变，并给出 `fe_handoff_sdc_not_imported` 警告；请把其中的
 命令填入项目时序输入的五个字段。
 
-如果项目的 `design.sdc` 时序输入声明了主时钟，时钟端口以它为准。它与导入
-设计的时钟端口不一致时，导入会给出 `clock_port_mismatch` 警告；请修改
-时序输入里的 `primary_clocks`。
+导入会把清单里的时钟端口和频率写入 `[design]`，并在结果里给出项目实际采用的
+频率（`frequency_mhz`）。如果项目的 `design.sdc` 时序输入声明了主时钟，端口和
+频率都以它为准：
+
+- 该文件仍是未改动的 `ecc init` 模板时，导入会按交接的时钟改写其中的
+  `primary_clocks`：端口，以及周期 `1000 / frequency_mhz`。
+- 改动过的时序输入会保留。它的时钟端口或频率与设计不一致时，导入给出
+  `clock_port_mismatch` 或 `fe_handoff_frequency_mismatch` 警告；请修改时序输入里
+  的 `primary_clocks`。
+- 时序输入是随交接清单一起导入的，则不比较频率。
 
 该命令会写入 `ecc.toml` 的 `design.rtl`，并更新
 `project.json.base_design.rtl_list` 及源输入元数据。创建 Workspace 前建议先
@@ -1856,8 +1864,9 @@ ecc explore promote --project /path/to/project --name density --candidate candid
 
 当前版本以确定性和证据留存为主，暂不提供自动优化、分布式调度、多 SDC 或自动替换 baseline workspace。
 
-可复现导出包现在包含 ECC runtime 版本、文件集合 fingerprint，以及项目配置和 RTL 输入
-fingerprint。sweep 计划包含稳定的 `plan_fingerprint`，因此可以排除创建时间后比较两个
+可复现导出包现在包含 ECC runtime 版本、文件集合 fingerprint，以及项目配置的 fingerprint
+（`inputs`）和该 workspace 创建时所用设计输入的 fingerprint（`design_inputs`：其 `origin/`
+下的 RTL 与时序文件，只记录 fingerprint，不打进包里）。sweep 计划包含稳定的 `plan_fingerprint`，因此可以排除创建时间后比较两个
 参数计划是否一致。
 
 `ecc reproducible verify` 会审计包 schema、manifest 条目类型和重复路径、归档文件大小、

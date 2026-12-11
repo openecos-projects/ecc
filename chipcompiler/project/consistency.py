@@ -11,6 +11,7 @@ Keep module-level imports cheap: this module sits on the CLI startup path.
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from chipcompiler.project.manifest import ManifestError, ProjectManifest
 from chipcompiler.project.manifest_write import now_iso, update_manifest
@@ -18,6 +19,7 @@ from chipcompiler.project.manifest_write import now_iso, update_manifest
 INVALID_WORKSPACE = "invalid-workspace"
 MISSING_DIRECTORY = "missing-directory"
 UNREGISTERED_DIRECTORY = "unregistered-directory"
+REFRESH_STAGING = "refresh-staging"
 
 
 @dataclass(frozen=True)
@@ -41,12 +43,17 @@ def find_inconsistencies(manifest: ProjectManifest) -> list[ConsistencyFinding]:
     Entry checks follow manifest order; unregistered directories follow
     sorted directory names.
     """
+    directory_findings = _scan_refresh_staging(manifest)
+    staging_owners = {finding.workspace_id for finding in directory_findings}
     findings = []
     for entry in manifest.workspaces:
         finding = _check_entry(manifest, entry)
-        if finding is not None:
+        if finding is not None and not (
+            finding.check == MISSING_DIRECTORY and entry.workspace_id in staging_owners
+        ):
             findings.append(finding)
-    findings.extend(_scan_unregistered(manifest))
+    findings.extend(directory_findings)
+    findings.extend(_scan_unregistered(manifest, {f.workspace_path for f in directory_findings}))
     return findings
 
 
@@ -60,6 +67,10 @@ def repair_findings(
             actions.append(_register_directory(manifest, finding))
         elif finding.check == MISSING_DIRECTORY:
             actions.append(_remove_dead_entry(manifest, finding))
+        elif finding.check == REFRESH_STAGING:
+            actions.append(
+                FixAction(finding, "failed", "run ecc project reconcile before retrying")
+            )
         else:
             actions.append(
                 FixAction(finding, "failed", "restore the workspace files before retrying")
@@ -109,7 +120,47 @@ def _check_entry(manifest: ProjectManifest, entry) -> ConsistencyFinding | None:
     return None
 
 
-def _scan_unregistered(manifest: ProjectManifest) -> list[ConsistencyFinding]:
+def _scan_refresh_staging(manifest: ProjectManifest) -> list[ConsistencyFinding]:
+    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
+
+    findings = []
+    siblings: dict[Path, list[Path] | OSError] = {}
+    for entry in manifest.workspaces:
+        target = Path(entry.workspace_path)
+        parent = target.parent
+        if parent not in siblings:
+            try:
+                siblings[parent] = sorted(parent.iterdir())
+            except (FileNotFoundError, NotADirectoryError):
+                siblings[parent] = []
+            except OSError as exc:
+                siblings[parent] = exc
+        candidates = siblings[parent]
+        if isinstance(candidates, OSError):
+            findings.append(
+                ConsistencyFinding(
+                    INVALID_WORKSPACE,
+                    entry.workspace_id,
+                    str(target),
+                    f"workspace parent unreadable: {candidates}",
+                )
+            )
+            continue
+        findings.extend(
+            ConsistencyFinding(
+                REFRESH_STAGING,
+                entry.workspace_id,
+                str(candidate),
+                "interrupted workspace refresh requires reconciliation",
+            )
+            for candidate in refresh_staging_siblings(target, candidates)
+        )
+    return findings
+
+
+def _scan_unregistered(
+    manifest: ProjectManifest, staging_paths: set[str]
+) -> list[ConsistencyFinding]:
     from chipcompiler.cli.project.workspace_registration import is_ecc_workspace_directory
 
     project_dir = manifest.project_dir
@@ -120,7 +171,7 @@ def _scan_unregistered(manifest: ProjectManifest) -> list[ConsistencyFinding]:
             # The legacy runs/ container holds run directories, never one workspace.
             continue
         path = os.path.join(project_dir, name)
-        if os.path.realpath(path) in registered:
+        if path in staging_paths or os.path.realpath(path) in registered:
             continue
         if is_ecc_workspace_directory(path):
             findings.append(
@@ -135,13 +186,26 @@ def _scan_unregistered(manifest: ProjectManifest) -> list[ConsistencyFinding]:
 
 
 def _remove_dead_entry(manifest: ProjectManifest, finding: ConsistencyFinding) -> FixAction:
+    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
+    from chipcompiler.utility.workspace_lock import workspace_lock
+
     workspace_id = finding.workspace_id
+    target = Path(finding.workspace_path)
     removed = False
 
     def mutate(document: dict) -> None:
         nonlocal removed
         entries = [e for e in document.get("workspaces", []) if isinstance(e, dict)]
-        if not any(e.get("workspace_id") == workspace_id for e in entries):
+        current = next(
+            (entry for entry in entries if entry.get("workspace_id") == workspace_id), None
+        )
+        if current is None:
+            return
+        declared_path = current.get("workspace_path")
+        if (
+            not isinstance(declared_path, str)
+            or (Path(manifest.project_dir) / declared_path).resolve() != target
+        ):
             return
         removed = True
         # Mirrors the delete-workspace mutation: drop the entry and null
@@ -156,9 +220,25 @@ def _remove_dead_entry(manifest: ProjectManifest, finding: ConsistencyFinding) -
                 document[field] = None
         document["updated_at"] = now_iso()
 
-    if not update_manifest(manifest.project_dir, mutate):
-        return FixAction(finding, "failed", "manifest update failed")
-    return FixAction(finding, "removed" if removed else "unchanged")
+    def remove() -> FixAction:
+        if target.is_dir():
+            return FixAction(finding, "unchanged", "workspace directory is present")
+        try:
+            if refresh_staging_siblings(target):
+                return FixAction(finding, "failed", "run ecc project reconcile before retrying")
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        if not update_manifest(manifest.project_dir, mutate):
+            return FixAction(finding, "failed", "manifest update failed")
+        return FixAction(finding, "removed" if removed else "unchanged")
+
+    try:
+        if target.parent.is_dir():
+            with workspace_lock(target, blocking=False):
+                return remove()
+        return remove()
+    except OSError as exc:
+        return FixAction(finding, "failed", str(exc))
 
 
 def _register_directory(manifest: ProjectManifest, finding: ConsistencyFinding) -> FixAction:

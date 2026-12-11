@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data import SkippableStepEnum, StepEnum
 
 # Step-level gates emitted by tools/ecc/metrics.py into analysis/qor_summary.json.
 QOR_STEP_GATE_IDS = {
@@ -159,6 +159,25 @@ WORKSPACE_GATES = (
         ("qor.mpc.maximum_area",),
     ),
 )
+
+
+#: The flow step that owns repair when a workspace gate fails. The gate's
+#: stage measures the evidence; the owner step is where the flow fixes it.
+#: Timing closure is owned by the timing optimization step (the Sizer's setup
+#: and FF hold passes), which runs before routing: a violation that survives
+#: routing is repaired by rerunning from that step, never in the reports.
+GATE_REPAIR_OWNERS: dict[str, str] = {
+    "GATE_SETUP_SLACK": SkippableStepEnum.TIMING_OPT.value,
+    "GATE_HOLD_SLACK": SkippableStepEnum.TIMING_OPT.value,
+    "GATE_SETUP_NVP": SkippableStepEnum.TIMING_OPT.value,
+    "GATE_HOLD_NVP": SkippableStepEnum.TIMING_OPT.value,
+}
+
+
+def gate_repair_owner(gate_id: str) -> str | None:
+    """The flow step that owns repair of *gate_id*, or None for checker-only gates."""
+    return GATE_REPAIR_OWNERS.get(gate_id)
+
 
 _QOR_GATE_IDS = tuple(
     dict.fromkeys(gate_id for ids in QOR_STEP_GATE_IDS.values() for gate_id in ids)

@@ -16,6 +16,16 @@ from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read
 
+#: The packaged placeholder technology file the workspace injects when none is
+#: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
+#: with it verify execution and data handoff only: they are not foundry data.
+SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
+
+
+def technology_is_synthetic(technology_file: str | Path | None) -> bool:
+    """Whether *technology_file* is the packaged placeholder, not foundry data."""
+    return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
+
 
 def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
     # Share the runner's database/artifact lifecycle without eagerly importing
@@ -38,6 +48,12 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         return False
+    if technology_is_synthetic(technology_file):
+        workspace.logger.warning(
+            "EMIR runs on the packaged placeholder technology file %s; its IR/EM numbers "
+            "verify execution and data handoff only and are not signoff data",
+            technology_file,
+        )
 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:

@@ -224,6 +224,29 @@ def _compare_metrics(baseline: dict, current: dict, context_reasons: list[str]) 
     return result
 
 
+def _compare_feasibility(first: dict, second: dict, reasons: list[str]) -> dict:
+    before = (first.get("feasibility") or {}).get("status")
+    after = (second.get("feasibility") or {}).get("status")
+    # Only PASS <-> PHYSICAL_FAIL transitions have an unambiguous direction.
+    if reasons or before is None or after is None:
+        trend = "unknown"
+    elif before == after:
+        trend = "unchanged"
+    elif before == "PHYSICAL_FAIL" and after == "PASS":
+        trend = "improved"
+    elif before == "PASS" and after == "PHYSICAL_FAIL":
+        trend = "regressed"
+    else:
+        trend = "unknown"
+    return {
+        "baseline": before,
+        "current": after,
+        "trend": trend,
+        "comparable": not reasons and before is not None and after is not None,
+        "reasons": list(reasons),
+    }
+
+
 def _compare_qor(baseline: dict, current: dict, context_reasons: list[str]) -> dict:
     first = baseline.get("qorSnapshotExtension", {})
     second = current.get("qorSnapshotExtension", {})
@@ -254,6 +277,7 @@ def _compare_qor(baseline: dict, current: dict, context_reasons: list[str]) -> d
         )
     return {
         "status": "available" if "qor_unavailable" not in reasons else "unavailable",
+        "feasibility": _compare_feasibility(first, second, reasons),
         "score": _numeric_pair(
             first.get("score"), second.get("score"), "higher_is_better", reasons
         ),

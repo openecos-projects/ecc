@@ -305,3 +305,37 @@ def test_invalidated_step_or_different_workspace_is_explicit():
         "comparable": False,
         "reasons": ["different_workspace", "current_has_invalidated_steps"],
     }
+
+
+@pytest.mark.parametrize(
+    ("before_status", "after_status", "expected_trend"),
+    [
+        ("PHYSICAL_FAIL", "PASS", "improved"),
+        ("PASS", "PHYSICAL_FAIL", "regressed"),
+        ("PASS", "PASS", "unchanged"),
+        ("PHYSICAL_FAIL", "NOT_VERIFIED", "unknown"),
+        ("NOT_VERIFIED", "PASS", "unknown"),
+    ],
+)
+def test_qor_feasibility_transition_trends(before_status, after_status, expected_trend):
+    baseline = _snapshot()
+    baseline["qorSnapshotExtension"] = build_qor_snapshot_extension(
+        {
+            "feasibility": {"status": before_status, "gates": []},
+            "scalar_summary": {"score": 70, "status": "YELLOW", "profile": "balanced"},
+            "qor_record": {"area": {"value": 70, "state": "PASS", "features": []}},
+        },
+        [],
+    )
+    current = deepcopy(baseline)
+    current["qorSnapshotExtension"]["feasibility"]["status"] = after_status
+
+    result = compare_snapshots(baseline, current)
+
+    assert result["qor"]["feasibility"] == {
+        "baseline": before_status,
+        "current": after_status,
+        "trend": expected_trend,
+        "comparable": True,
+        "reasons": [],
+    }

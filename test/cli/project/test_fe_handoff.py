@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from chipcompiler.cli.project.config import load_project_config
 from chipcompiler.cli.project.fe_handoff import import_fe_handoff
 from chipcompiler.cli.project.rtl_import import RtlImportError
 from chipcompiler.cli.project.timing_template import SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE
@@ -121,6 +122,7 @@ def test_import_copies_what_the_manifest_lists_and_declares_it(tmp_path):
             "include_dirs": ["rtl/a", "rtl/b", "rtl/inc"],
             "top": "core",
             "clock_port": "clock",
+            "frequency_mhz": 50.0,
             "sdc": None,
             "handoff": str(manifest),
             "frontend": "ecc-fe 0.1.0",
@@ -130,10 +132,12 @@ def test_import_copies_what_the_manifest_lists_and_declares_it(tmp_path):
     assert 'rtl = ["rtl/design.f"]' in toml
     assert 'top = "core"' in toml
     assert 'clock_port = "clock"' in toml
+    assert "frequency_mhz = 50.0" in toml
     assert json.loads((project / "project.json").read_text())["base_design"] == {
         "rtl_list": ["rtl/a/util.sv", "rtl/b/util.sv"],
         "top_module": "core",
         "clock": "clock",
+        "frequency_mhz": 50.0,
         "origin_verilog": "rtl/a/util.sv",
         "origin_filelist": "rtl/design.f",
     }
@@ -180,14 +184,47 @@ def test_import_without_a_known_clock_leaves_the_clock_port(tmp_path):
     assert "clock_port" not in (project / "ecc.toml").read_text()
 
 
-def test_import_warns_when_the_timing_input_constrains_another_port(tmp_path):
+@pytest.mark.parametrize(
+    ("frequency", "clock", "runs_at"),
+    [
+        (50.0, "create_clock -name CLK_clock -period 20 [get_ports clock]", 50.0),
+        (150.0, "create_clock -name CLK_clock -period 6.666666667 [get_ports clock]", 150.0),
+        # A manifest without a frequency keeps the template's period.
+        (None, "create_clock -name CLK_clock -period 10 [get_ports clock]", 100.0),
+    ],
+)
+def test_import_points_an_unedited_timing_template_at_the_design(
+    tmp_path, frequency, clock, runs_at
+):
     project = _project(tmp_path / "project", _TOML + f'sdc = "{SDC_INPUT_FILENAME}"\n')
     (project / SDC_INPUT_FILENAME).write_text(SDC_INPUT_TEMPLATE, encoding="utf-8")
+    manifest = _handoff(
+        tmp_path / "handoff", _design(tmp_path / "design"), design__frequency_mhz=frequency
+    )
+
+    (result,) = import_fe_handoff(str(project), str(manifest))
+
+    # The template's `clk` at 10 ns becomes the clock the frontend handed off.
+    timing = (project / SDC_INPUT_FILENAME).read_text(encoding="utf-8")
+    assert clock in timing.splitlines()
+    assert "CLK_clk" not in timing
+    assert "[get_ports clk]" not in timing
+    # ECC reads the project's clock from that file, and the record says so.
+    cfg = load_project_config(str(project / "ecc.toml"))
+    assert cfg.design_clock_port == "clock"
+    assert cfg.design_frequency_mhz == pytest.approx(runs_at)
+    assert result["frequency_mhz"] == pytest.approx(runs_at)
+
+
+def test_import_warns_when_an_edited_timing_input_differs_from_the_design(tmp_path):
+    edited = SDC_INPUT_TEMPLATE.replace("-period 10", "-period 8")
+    project = _project(tmp_path / "project", _TOML + f'sdc = "{SDC_INPUT_FILENAME}"\n')
+    (project / SDC_INPUT_FILENAME).write_text(edited, encoding="utf-8")
     manifest = _handoff(tmp_path / "handoff", _design(tmp_path / "design"))
 
-    warning, _result = import_fe_handoff(str(project), str(manifest))
+    port, frequency, result = import_fe_handoff(str(project), str(manifest))
 
-    assert warning == {
+    assert port == {
         "kind": "warning",
         "warning": "clock_port_mismatch",
         "clock_port": "clock",
@@ -196,6 +233,18 @@ def test_import_warns_when_the_timing_input_constrains_another_port(tmp_path):
         "reason": "the timing input declares the primary clock on another port "
         "than the clock of the imported design; edit its primary_clocks",
     }
+    assert frequency == {
+        "kind": "warning",
+        "warning": "fe_handoff_frequency_mismatch",
+        "frequency_mhz": 50.0,
+        "constrained_frequency_mhz": 125.0,
+        "timing_input": SDC_INPUT_FILENAME,
+        "reason": "the timing input declares the primary clock at another frequency "
+        "than the frontend ran the design at; edit -period in its primary_clocks",
+    }
+    # The file is the user's: it is kept, and the record gives what the project runs at.
+    assert (project / SDC_INPUT_FILENAME).read_text(encoding="utf-8") == edited
+    assert result["frequency_mhz"] == 125.0
 
 
 def _template_project(root: Path, timing: str = SDC_INPUT_TEMPLATE) -> Path:
@@ -351,7 +400,7 @@ def test_import_leaves_out_constraints_that_are_an_sdc_script(tmp_path):
         constraints=_constraints(tmp_path / "fe", script),
     )
 
-    warning, _mismatch, result = import_fe_handoff(str(project), str(manifest))
+    warning, result = import_fe_handoff(str(project), str(manifest))
 
     assert warning["warning"] == "fe_handoff_sdc_not_imported"
     assert warning["path"] == str(tmp_path / "fe/core.sdc")
@@ -362,6 +411,8 @@ def test_import_leaves_out_constraints_that_are_an_sdc_script(tmp_path):
     assert result["sdc"] is None
     assert not (project / "constraints").exists()
     assert f'sdc = "{SDC_INPUT_FILENAME}"' in (project / "ecc.toml").read_text()
+    # That input, still the template, takes the clock of the design.
+    assert "[get_ports clock]" in (project / SDC_INPUT_FILENAME).read_text()
 
 
 def test_import_refuses_constraints_that_changed_after_the_handoff(tmp_path):

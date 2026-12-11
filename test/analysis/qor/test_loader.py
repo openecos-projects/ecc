@@ -68,6 +68,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("drc_count") is None
+        assert inputs.metric_integrity_failures == 1
         assert any("drc_count" in w and "conflicting" in w for w in inputs.config_warnings)
 
     def test_identical_duplicate_record_is_harmless(self, tmp_path):
@@ -79,6 +80,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("drc_count") == 0.0
+        assert inputs.metric_integrity_failures == 0
         assert inputs.config_warnings == []
 
     def test_better_role_record_overrides_conflicting_duplicates(self, tmp_path):
@@ -98,6 +100,7 @@ class TestMetricSelection:
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("place_hpwl") == 200.0
+        assert inputs.metric_integrity_failures == 0
         assert inputs.config_warnings == []
 
     def test_same_step_cross_role_conflict_is_unknown(self, tmp_path):
@@ -220,6 +223,27 @@ class TestParameterResolution:
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.power_budget_uw is None
         assert inputs.config_warnings
+
+    def test_zero_budget_declares_no_budget_without_warning(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=50.0, qor_power_budget_w=0)
+        assert save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.power_budget_uw is None
+        assert not any("qor_power_budget_w" in w for w in inputs.config_warnings)
+
+    def test_positive_budget_resolves_the_power_dimension(self, tmp_path):
+        from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
+
+        workspace = _make_workspace(tmp_path, _FULL_FLOW)
+        parameters = load_workspace_config(workspace.directory)
+        parameters.update(frequency_max=50.0, qor_power_budget_w=0.5)
+        assert save_workspace_config(workspace.directory, parameters)
+        inputs: Any = load_workspace_qor_inputs(workspace)
+        assert inputs.power_budget_uw == pytest.approx(500000.0)
 
     def test_nonfinite_frequency_max_warns(self, tmp_path):
         from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config

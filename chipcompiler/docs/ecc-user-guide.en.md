@@ -100,7 +100,7 @@ uv run ecc --help
 ## 1. General conventions
 
 - Global: `ecc --version` (single version line), `ecc --help`.
-- Project location: project-scoped commands accept `--project <dir>` (when the option is not given, the current directory is used). `--workspace <path>` accepts either a tool-managed, non-empty simple folder name or a complete absolute filesystem path. A name keeps the project-local `<project>/<workspace-id>` layout; an absolute path creates or selects an external workspace and uses its basename as the new ID unless the path is already registered. A fresh project creates `default` on bare `ecc run`; a project with one active workspace auto-selects it, while one with multiple active workspaces requires `--workspace`. A named workspace is created and registered in `project.json` before its files are created. Legacy `runs/` projects are not migrated; create a new project and workspace. Each project has one `ecc.toml`; workspace inputs are copied to its own `origin/` directory at creation time.
+- Project location: project-scoped commands accept `--project <dir>` (when the option is not given, the current directory is used). `--workspace <path>` accepts either a tool-managed, non-empty simple folder name or a complete absolute filesystem path. The path of a workspace whose flow has a Sizer step (`preplace`, `timing_optimization`; the default `rtl2gds` chain has both) must not contain whitespace, in the project directory or in the workspace name: Sizer cannot read such a path, so creating the workspace is refused with `workspace_path_whitespace` and `ecc check` warns about it beforehand; a flow without these steps (`syn_sta`) is not limited. A name keeps the project-local `<project>/<workspace-id>` layout; an absolute path creates or selects an external workspace and uses its basename as the new ID unless the path is already registered. A fresh project creates `default` on bare `ecc run`; a project with one active workspace auto-selects it, while one with multiple active workspaces requires `--workspace`. A named workspace is created and registered in `project.json` before its files are created. Legacy `runs/` projects are not migrated; create a new project and workspace. Each project has one `ecc.toml`; workspace inputs are copied to its own `origin/` directory at creation time.
 - Structured output: `init`, `check`, `run`, `status`, `log`, `config`, `doctor`, `rtl`, `param`, `macro`, `pdk`, `project`, `workspace`, `process`, `flow`, `signoff`, `report`, `compare`, `chipview`, and `gdsview` accept `--plain` where documented, with human-readable TEXT by default. The experiment groups do not share one output switch: `sweep create/list/run/verify`, `explore rank/promote`, and `reproducible export` emit JSON directly; `sweep compare`, `reproducible report`, and `diagnose run` default to text and accept `--json`; `sweep show` and `reproducible inspect/verify` emit JSON (their `--json` option is accepted but does not change the payload); `explore export` prints the selected JSON/CSV/Markdown content, or a one-line JSON status when `--output` is supplied. None of these groups supports `--plain`.
 - Values in `--plain` records: a boolean is written `true` / `false`; a list or mapping is written as JSON (for example `invalidated_steps='["place", "route"]'` once the shell-style quoting is undone), so a script parses it with a JSON parser and never evaluates it. A value that contains whitespace, `=`, `"` or `\` is wrapped in double quotes with `\"`, `\\`, `\n`, `\r` and `\t` escapes.
 - Exit codes: 0 on success; 1 on business failure (error records look like `[error] error=<machine-readable-code>`). Complete registry:
@@ -644,11 +644,12 @@ $ ecc run --workspace a/b     # a relative path is invalid; use a simple name or
 |---|---|---|
 | `run_exists` | the target directory already exists but is not a valid ECC workspace (no `home/flow.json`) | `--overwrite` (with safety checks) or a different `--workspace` |
 | `overwrite_refused` | the `--overwrite` target is not a genuine ECC workspace directory | inspect the directory contents and clean it up manually |
-| `invalid_workspace` | the workspace name contains `/`, is a relative path, or is `.`/`..`; or the directory is not a loadable workspace | use a simple name (e.g. `myproject`) or a complete absolute path / inspect the directory (e.g. `/home/user/myproject`) |
+| `invalid_workspace` | the workspace name contains `/`, is a relative path, is `.`/`..`, or is longer than 200 bytes; or the directory is not a loadable workspace | use a simple name (e.g. `myproject`) or a complete absolute path / inspect the directory (e.g. `/home/user/myproject`) |
 | `workspace_required` | the project has multiple active workspaces but no `--workspace` was given | pass one of the names listed in the error |
 | `workspace_not_declared` | the `--workspace` name does not match an id declared in `project.json` (including aliases pointing at a declared path) | use the declared id given in the error |
 | `workspace_path_not_absolute` | the import path is not absolute | pass an absolute workspace directory to `workspace import` |
 | `workspace_path_unsafe` | the path is the project root, the legacy `runs/` directory, contains the project directory, or has no existing parent | choose a safe directory whose parent already exists |
+| `workspace_path_whitespace` | the path of a new workspace contains whitespace and its flow has a Sizer step (`preplace`, `timing_optimization`), which cannot read such a path | use a project directory and a workspace name without spaces, or give the workspace an absolute path without spaces |
 | `workspace_id_conflict` | the workspace ID is already declared at a different path | use the declared ID/path or choose another directory basename |
 | `workspace_path_conflict` | the canonical path is already declared for another workspace ID | use the declared ID or choose another directory |
 | `workspace_not_importable` | an existing directory is not a supported ECC workspace, or its design/PDK identity does not match the project | point to a valid workspace for this project |
@@ -1026,10 +1027,19 @@ without it, the project's `design.sdc` stays as it was, and the import warns
 with `fe_handoff_sdc_not_imported`. Put its commands into the five fields of
 the project's timing input.
 
-A project whose `design.sdc` timing input declares the primary clock takes
-the clock port from there. When that port is not the clock of the imported
-design, the import warns with `clock_port_mismatch`; edit `primary_clocks`
-in the timing input.
+The import writes the clock port and the frequency of the manifest into
+`[design]`, and its record gives the frequency the project runs at
+(`frequency_mhz`). A project whose `design.sdc` timing input declares the
+primary clock takes both from there instead:
+
+- While that file is still the unedited `ecc init` template, the import
+  rewrites its `primary_clocks` for the handed-off clock: the port, and the
+  period `1000 / frequency_mhz`.
+- An edited timing input is kept. When its clock port or its frequency is not
+  the design's, the import warns with `clock_port_mismatch` or
+  `fe_handoff_frequency_mismatch`; edit `primary_clocks` in the timing input.
+- The frequency is not compared with a timing input that came with the
+  handoff.
 
 The command writes `design.rtl` in `ecc.toml` and updates
 `project.json.base_design.rtl_list` plus the origin input metadata. Verify the
@@ -1901,7 +1911,9 @@ always writes `pareto.json` on a successful export, writes `winner.json` only fo
 The first implementation is deterministic and evidence-oriented. It does not provide automatic optimization, distributed scheduling, multi-SDC, or automatic replacement of a baseline.
 
 Reproducible exports include the ECC runtime version, an aggregate file fingerprint,
-and fingerprints for project configuration and RTL inputs. Sweep plans include a
+and fingerprints for project configuration (`inputs`) and for the design inputs the
+workspace was created from (`design_inputs`: the RTL and timing files under its `origin/`,
+which are fingerprinted but not packed). Sweep plans include a
 stable `plan_fingerprint` so two parameter plans can be compared independently of
 creation time.
 

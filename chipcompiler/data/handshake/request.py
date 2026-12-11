@@ -11,7 +11,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
-from chipcompiler.data import LEC_STEP_TOOLS, EccOutput, LecInput, StepEnum, WorkspaceStep
+from chipcompiler.data import (
+    LEC_STEP_TOOLS,
+    EccOutput,
+    LecInput,
+    StateEnum,
+    StepEnum,
+    WorkspaceStep,
+)
 from chipcompiler.data.flow.check import step_provides
 from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.handshake.files import load_response
@@ -130,7 +137,15 @@ def upstream_responses(
 
 
 def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamResponse:
-    """A link to the step *record*, with the attempt id of its current response."""
+    """A link to the step *record*, with the attempt id of its accepted run.
+
+    Only a run the flow ledger claims is accepted: when the record is not
+    Success, its response describes a replaced or failed run and is linked
+    unanswered. A step then fails closed on the data the link would have
+    provided (``missing_design_data``) instead of reading stale outputs.
+    """
     directory = recorded_step_directory(record)
+    if record.get("state") != StateEnum.Success.value:
+        return UpstreamResponse(directory, None)
     response = load_response(workspace_directory / directory)
     return UpstreamResponse(directory, None if response is None else response.attempt_id)

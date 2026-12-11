@@ -168,6 +168,26 @@ SUPPLEMENTARY_FEATURE_REGISTRY = {
         "normalized_hold_margin",
         ["sta_hold_wns"],
     ),
+    "F_STA_TEFF_NS": _feature(
+        "Tclk - sta_setup_ws_ns",
+        "EXACT_TRANSFORMATION",
+        "effective_clock_period",
+        ["sta_setup_wns"],
+        unit="ns",
+    ),
+    "F_STA_AVD_NS": _feature(
+        "abs(sta_setup_tns) / sta_setup_violation_count",
+        "DERIVED_ENGINEERING_FEATURE",
+        "average_violation_depth",
+        ["sta_setup_tns", "sta_setup_violation_count"],
+        unit="ns",
+    ),
+    "F_CTS_AREA_OVERHEAD": _feature(
+        "cts_buffer_area / synthesis_cell_area",
+        "DERIVED_ENGINEERING_FEATURE",
+        "clock_area_overhead",
+        ["cts_buffer_area", "synthesis_cell_area"],
+    ),
 }
 
 

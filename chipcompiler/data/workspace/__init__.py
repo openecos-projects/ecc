@@ -783,11 +783,6 @@ def create_workspace(
     if _workspace_directory_has_existing_data(workspace_dir):
         return None
 
-    try:
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-
     # create workspace instance
     workspace = Workspace(directory=workspace_dir)
 
@@ -822,6 +817,14 @@ def create_workspace(
         workspace.design.name = workspace.parameters.data["design"]
         workspace.design.top_module = workspace.parameters.data["top_module"]
 
+    from .inputs import origin_timing_parameters, persist_origin_inputs
+
+    timing_parameters = origin_timing_parameters(workspace)
+    try:
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+
     # update path
     workspace.config = build_workspace_config_paths(workspace)
 
@@ -832,8 +835,6 @@ def create_workspace(
     # update orign files to workspace origin folder
     origin_dir.mkdir(parents=True, exist_ok=True)
     workspace.config["dir"].mkdir(parents=True, exist_ok=True)
-    from .inputs import persist_origin_inputs
-
     persist_origin_inputs(
         workspace,
         origin_dir,
@@ -842,6 +843,7 @@ def create_workspace(
         origin_verilog=origin_verilog,
         input_filelist=input_filelist,
         golden_verilog=golden_verilog,
+        timing_parameters=timing_parameters,
     )
     if workspace.design.input_filelist is not None:
         # The in-memory rebind dies with this process; persist the frozen copy

@@ -126,6 +126,12 @@ def _prepare_run_target(command_input, ctx, run_dir: str, run_name: str, ws_lock
         # the replacement is built.
         ws_locks.enter_context(workspace_lock(Path(run_dir), blocking=not command_input.no_wait))
         from chipcompiler.cli.project.revision import expected_revision_error
+        from chipcompiler.cli.project.workspace_location import workspace_replacement_error
+
+        if ctx.project_state == "manifest":
+            problem = workspace_replacement_error(ctx.project_dir, run_dir)
+            if problem is not None:
+                return CommandResult.err([error_record("workspace_path_unsafe", reason=problem)])
 
         conflict = expected_revision_error(
             run_dir,
@@ -447,14 +453,19 @@ def dispatch_project_run(
                 from chipcompiler.cli.project.config import resolve_pdk_root
                 from chipcompiler.project.manifest_write import pre_register_workspace
 
-                registration = pre_register_workspace(
-                    project_dir,
-                    cfg=cfg,
-                    pdk_root=resolve_pdk_root(cfg),
-                    workspace_id=run_name,
-                    workspace_path=run_dir,
-                    flow_config=flow_config,
-                )
+                try:
+                    registration = pre_register_workspace(
+                        project_dir,
+                        cfg=cfg,
+                        pdk_root=resolve_pdk_root(cfg),
+                        workspace_id=run_name,
+                        workspace_path=run_dir,
+                        flow_config=flow_config,
+                        blocking=not command_input.no_wait,
+                    )
+                except BlockingIOError:
+                    _abandon_prepared_target(backup_path, run_dir, owns_target=owns_target)
+                    raise
                 if registration.startswith("conflict"):
                     _abandon_prepared_target(backup_path, run_dir, owns_target=owns_target)
                     return CommandResult.err(

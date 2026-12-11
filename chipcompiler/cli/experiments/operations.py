@@ -33,12 +33,18 @@ from chipcompiler.cli.inspection.failure import (
     RESUMABLE_FAILURES,
     failure_fields,
 )
+from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 
 SCHEMA_VERSION = 1
 _SWEEP_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+# The name becomes one directory; a path component holds 255 bytes.
+_MAX_SWEEP_NAME_LENGTH = 200
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def payload_fingerprint(payload: Any) -> str:
@@ -150,10 +156,8 @@ def diagnose_workspace(
     workspace = workspace_dir or workspace_path(project, workspace_name)
     flow_value = load_json(workspace / "home" / "flow.json", {})
     checklist_value = load_json(workspace / "home" / "checklist.json", {})
-    qor_value = load_json(workspace / "home" / "qor_report.json", {})
     flow = flow_value if isinstance(flow_value, dict) else {}
     checklist = checklist_value if isinstance(checklist_value, dict) else {}
-    qor = qor_value if isinstance(qor_value, dict) else {}
     steps = flow.get("steps", [])
     failed_steps = []
     failures = []
@@ -173,7 +177,7 @@ def diagnose_workspace(
     items = checklist_items(checklist)
     blocked_items = [item.get("id", "unknown") for item in items if item_blocked(item)]
     checks_state = checklist_status(checklist)
-    score = qor_score(qor)
+    score = read_workspace_qor(workspace, allow_legacy=True)["score"]
     missing = [
         str(path.relative_to(workspace))
         for path in (workspace / "home" / "flow.json", workspace / "home" / "checklist.json")
@@ -185,7 +189,7 @@ def diagnose_workspace(
         else "blocked"
         if blocked_items or checks_state == "blocked"
         else "attention"
-        if missing or not qor or flow_state != "success" or checks_state != "passed"
+        if missing or score is None or flow_state != "success" or checks_state != "passed"
         else "passed"
     )
     selector = f"--project {project} --workspace {workspace_name}"
@@ -218,7 +222,7 @@ def diagnose_workspace(
             "blocked_items": blocked_items,
         },
         "qor": {
-            "available": bool(qor),
+            "available": score is not None,
             "score": score if score is not None else "unknown",
         },
         "missing_artifacts": missing,
@@ -247,9 +251,27 @@ def safe_relative(root: Path, path: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
 
+def design_input_fingerprints(project: Path, workspace: Path) -> dict[str, str]:
+    """SHA-256 of every design input the workspace was created from (``origin/``).
+
+    The RTL and timing files stay out of the package; their fingerprints tell
+    two packages with the same configuration and different sources apart.
+    """
+    origin = workspace / "origin"
+    if not origin.is_dir():
+        return {}
+    return {
+        safe_relative(project, path): file_fingerprint(path)
+        for path in sorted(origin.rglob("*"))
+        if path.is_file()
+    }
+
+
 def export_package(project: Path, workspace: Path, output: Path) -> dict[str, Any]:
     if not workspace.is_dir():
         raise ValueError(f"workspace does not exist: {workspace}")
+    if output.is_dir():
+        raise ValueError(f"--output must name the package file, not a directory: {output}")
     files: list[Path] = []
     roots = [project / MANIFEST_FILENAME, project / CONFIG_FILENAME]
     for relative in ("home", "config", "reports", "results"):
@@ -292,6 +314,7 @@ def export_package(project: Path, workspace: Path, output: Path) -> dict[str, An
                 for entry in entries
                 if entry["path"] in {"ecc.toml", "project.json"} or "/rtl/" in f"/{entry['path']}"
             },
+            "design_inputs": design_input_fingerprints(project, workspace),
         }
         dump_json(staging / "manifest.json", manifest)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -370,6 +393,13 @@ def verify_package(package: Path) -> dict[str, Any]:
         }
         if manifest.get("inputs") != expected_inputs:
             errors.append("manifest: inputs fingerprint mismatch")
+        # Fingerprints of files that are not packed: only their shape can be checked.
+        design_inputs = manifest.get("design_inputs", {})
+        if not isinstance(design_inputs, dict) or not all(
+            isinstance(path, str) and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            for path, digest in design_inputs.items()
+        ):
+            errors.append("manifest: invalid design_inputs")
         for member in archive.getmembers():
             if Path(member.name).is_absolute() or ".." in Path(member.name).parts:
                 errors.append(f"unsafe path: {member.name}")
@@ -427,6 +457,7 @@ def package_report(package: Path) -> dict[str, Any]:
             "file_fingerprint": manifest.get("file_fingerprint"),
             "runtime": manifest.get("runtime", {}),
             "inputs": manifest.get("inputs", {}),
+            "design_inputs": manifest.get("design_inputs", {}),
             "summary": {
                 **summary,
                 "sources": {
@@ -512,6 +543,11 @@ def sweep_root(project: Path, name: str) -> Path:
         raise ValueError(
             f"invalid sweep name: {name!r} "
             "(use letters, digits, '_', '-' or '.'; it must not start with '.')"
+        )
+    if len(name) > _MAX_SWEEP_NAME_LENGTH:
+        raise ValueError(
+            f"invalid sweep name: {len(name)} characters long "
+            f"(at most {_MAX_SWEEP_NAME_LENGTH} are allowed)"
         )
     return project / "experiments" / name
 
@@ -716,20 +752,13 @@ def _first_number(value: Any, keys: set[str]) -> float | None:
 def summarize_evidence(
     flow: dict[str, Any], checklist: dict[str, Any], qor: dict[str, Any], payloads: Any
 ) -> dict[str, Any]:
-    status_values = [
-        item.get("status") for item in checklist.get("items", []) if isinstance(item, dict)
-    ]
+    # The readers `ecc diagnose run` uses, so a package is rated like its workspace.
     violation_count = _first_number(payloads, {"violation_count", "violations", "error_count"})
+    score = qor_score(qor)
     return {
-        "flow_status": flow.get("status", "unknown"),
-        "checklist_status": "blocked"
-        if "blocked" in status_values
-        else "attention"
-        if "warning" in status_values
-        else "passed"
-        if status_values and all(value == "passed" for value in status_values)
-        else "unknown",
-        "qor": qor.get("qor_score", qor.get("score", "unknown")),
+        "flow_status": flow_status(flow),
+        "checklist_status": checklist_status(checklist),
+        "qor": score if score is not None else "unknown",
         "violation_count": int(violation_count) if violation_count is not None else "unknown",
     }
 

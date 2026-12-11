@@ -496,7 +496,7 @@ def test_oversized_artifacts_are_reported_without_guessing(
         )
     else:
         monkeypatch.setattr(
-            "chipcompiler.cli.inspection.project_matrix.ENGINEERING_SNAPSHOT_MAX_BYTES",
+            "chipcompiler.cli.inspection.qor_evidence.ENGINEERING_SNAPSHOT_MAX_BYTES",
             16 if artifact == "flow" else 512,
         )
 

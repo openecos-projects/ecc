@@ -418,3 +418,40 @@ def test_clockless_synthesis_respects_external_user_sdc_and_validates_flag(tmp_p
 
     with pytest.raises(ValueError, match="no_clock must be a boolean"):
         yosys_builder.generate_global_var_tcl(workspace, step)
+
+
+def test_synthesis_strategy_defaults_overrides_and_env_fallback(tmp_path, monkeypatch):
+    monkeypatch.delenv("YOSYS_SYNTH_STRATEGY", raising=False)
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(data={"frequency_max": 100})
+    default_tcl = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert (
+        "set synth_strategy {DELAY 4}" in default_tcl
+        or 'set synth_strategy "DELAY 4"' in default_tcl
+    )
+
+    monkeypatch.setenv("YOSYS_SYNTH_STRATEGY", "AREA 0")
+    env_tcl = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "AREA 0" in env_tcl
+
+    workspace.parameters = Parameters(
+        data={"frequency_max": 100, "synthesis": {"strategy": "BALANCE 3"}}
+    )
+    param_tcl = yosys_builder.generate_global_var_tcl(workspace, step)
+    assert "BALANCE 3" in param_tcl
+    assert "AREA 0" not in param_tcl
+
+
+@pytest.mark.parametrize(
+    "bad_strategy",
+    ["", "   ", "SPEED 0", "DELAY 99", "AREA -1", "AREA", 42],
+)
+def test_synthesis_strategy_rejects_invalid_values(tmp_path, monkeypatch, bad_strategy):
+    monkeypatch.delenv("YOSYS_SYNTH_STRATEGY", raising=False)
+    workspace, step, _ = _build_workspace_and_step(tmp_path)
+    workspace.parameters = Parameters(
+        data={"frequency_max": 100, "synthesis": {"strategy": bad_strategy}}
+    )
+
+    with pytest.raises(ValueError, match="synthesis.strategy"):
+        yosys_builder.generate_global_var_tcl(workspace, step)

@@ -16,6 +16,14 @@ from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
 
+# Allowed ABC/Yosys strategies matching yosys_synthesis.tcl script tables.
+DEFAULT_SYNTHESIS_STRATEGY = "DELAY 4"
+SYNTHESIS_STRATEGY_CHOICES: tuple[str, ...] = (
+    *(f"DELAY {i}" for i in range(12)),
+    *(f"AREA {i}" for i in range(9)),
+    *(f"BALANCE {i}" for i in range(8)),
+)
+
 _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
     ParamSchema(
         "design.frequency_mhz",
@@ -214,6 +222,18 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         maps_to={"synthesis": "slang_args"},
         example='["--allow-hierarchical-const"]',
     ),
+    ParamSchema(
+        param="synthesis.strategy",
+        group="synthesis",
+        name="strategy",
+        type="str",
+        default=DEFAULT_SYNTHESIS_STRATEGY,
+        applies="synthesis",
+        description="Yosys/ABC optimization strategy (DELAY 0-11, AREA 0-8, BALANCE 0-7)",
+        maps_to={"synthesis": "strategy"},
+        choices=SYNTHESIS_STRATEGY_CHOICES,
+        example="AREA 0",
+    ),
 )
 
 _REPLAY_SCHEMA = ParamSchema(
@@ -229,7 +249,43 @@ _REPLAY_SCHEMA = ParamSchema(
     output_only=True,
 )
 
-PARAM_REGISTRY = _SEMANTIC_PARAM_REGISTRY + CONFIG_PARAM_SCHEMAS + MACRO_SCHEMAS + (_REPLAY_SCHEMA,)
+_QOR_SCHEMAS: tuple[ParamSchema, ...] = (
+    ParamSchema(
+        "qor.profile",
+        "qor",
+        "profile",
+        "str",
+        "balanced",
+        "all",
+        "QoR scoring profile weighting the timing, power and area dimensions",
+        "qor_profile",
+        choices=("balanced", "timing_critical", "low_power", "area_optimized"),
+        example="timing_critical",
+        output_only=True,
+    ),
+    ParamSchema(
+        "qor.power_budget_w",
+        "qor",
+        "power_budget_w",
+        "float",
+        0.0,
+        "all",
+        "Power budget in watts for the QoR power dimension; 0 or unset leaves "
+        "the dimension unscored",
+        "qor_power_budget_w",
+        range=(0.0, None),
+        unit="W",
+        example="0.5",
+        output_only=True,
+    ),
+)
+
+PARAM_REGISTRY = (
+    _SEMANTIC_PARAM_REGISTRY
+    + CONFIG_PARAM_SCHEMAS
+    + MACRO_SCHEMAS
+    + (_REPLAY_SCHEMA, *_QOR_SCHEMAS)
+)
 _REGISTRY_INDEX = {schema.param: schema for schema in PARAM_REGISTRY}
 _REQUIRED_FIELDS = ("param", "group", "name", "type", "default", "applies", "description")
 
@@ -441,6 +497,11 @@ def resolve_parameters(
         item.default = default
         if not item.is_explicit:
             item.value = deepcopy(default)
+    if isinstance(pdk, PDK) and pdk.buffers:
+        cts_buffers = by_param["cts.buffer_type"]
+        cts_buffers.default = list(pdk.buffers)
+        if not cts_buffers.value:
+            cts_buffers.value = list(pdk.buffers)
     return resolved, errors
 
 

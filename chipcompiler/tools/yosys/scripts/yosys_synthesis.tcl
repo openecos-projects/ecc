@@ -48,10 +48,9 @@ if {[info exists no_clock] && $no_clock eq "true"} {
 #   DELAY N   — maximize frequency
 #   AREA N    — minimize area
 #   BALANCE N — balanced PPA
-set synth_strategy "DELAY 4"
-if {[info exists env(YOSYS_SYNTH_STRATEGY)]} {
-  # TODO: Move this to global_var.tcl
-  set synth_strategy $::env(YOSYS_SYNTH_STRATEGY)
+# Prefer synth_strategy from global_var.tcl; fall back to legacy env var or default.
+if {![info exists synth_strategy] || $synth_strategy eq ""} {
+  set synth_strategy [expr {[info exists ::env(YOSYS_SYNTH_STRATEGY)] ? $::env(YOSYS_SYNTH_STRATEGY) : "DELAY 4"}]
 }
 
 set strategy_parts [split $synth_strategy]
@@ -434,7 +433,9 @@ if {$keep_hierarchy == "false"} {
 chformal -remove
 
 share
-onehot
+# Skip the optional `onehot` pass: upstream Yosys OnehotPass miscompiles
+# multi-hot constant comparisons to constant 1 instead of 0.
+# https://github.com/openecos-projects/ecc/issues/349
 muxpack
 opt_demorgan
 
@@ -443,7 +444,29 @@ opt -fast -purge
 #===========================================================
 # Generic synthesis (fine)
 #===========================================================
-synth -run fine:
+# Yosys's `abc` inside `synth -run fine:` partitions unmapped $_DFFE_* cells
+# by {clk, en, arst, srst} domain and spawns one yosys-abc process per domain.
+# On small/medium designs this is fast and helps pre-mapping simplification;
+# on large designs with hundreds of enable domains (e.g. cva6: 1,522 domains)
+# it can spend >400s before dfflibmap. Skip intermediate abc when coarse FF
+# count is high, since dedicated dfflibmap + technology-mapping abc follow.
+set fine_ff_count_rpt "${tmp_dir}/fine_ff_count.rpt"
+tee -q -o "${fine_ff_count_rpt}" select -count t:\$*dff*
+set fine_ff_count 0
+if {[file exists "${fine_ff_count_rpt}"]} {
+  set fine_ff_fh [open "${fine_ff_count_rpt}" r]
+  set fine_ff_txt [read $fine_ff_fh]
+  close $fine_ff_fh
+  if {[regexp {([0-9]+)\s+objects} $fine_ff_txt -> parsed_ff_count]} {
+    set fine_ff_count $parsed_ff_count
+  }
+}
+if {$fine_ff_count >= 256} {
+  log "Skipping intermediate abc in synth -run fine: (${fine_ff_count} coarse FF cells >= 256)"
+  synth -noabc -run fine:
+} else {
+  synth -run fine:
+}
 
 # Preserve RTL tri-state semantics before simplemap lowers muxes to gate
 # primitives. The resulting $_TBUF_ cells are mapped to the target library
@@ -635,8 +658,18 @@ opt_clean -purge
 #     NAND4X1P4H7L_D_Y_NOR2X0P5H7R_A_Y_ICGX0P5H7R_E/E
 autoname
 
+# Write plain Verilog when the target ends in .gz so runner.py can stream-compress
+# it in bounded chunks, avoiding Yosys's 2 GiB gzip_ostream overflow (issue #350).
+proc write_verilog_safe {target_path} {
+    if {[string match "*.gz" $target_path]} {
+        write_verilog -attr2comment -noexpr -nohex -nodec "${target_path}.tmp"
+    } else {
+        write_verilog -attr2comment -noexpr -nohex -nodec $target_path
+    }
+}
+
 # write synthesized design for netlist simulation without splitting module ports
-write_verilog -attr2comment -noexpr -nohex -nodec ${final_netlist_sim_file}
+write_verilog_safe ${final_netlist_sim_file}
 
 # splitting nets resolves unwanted compound assign statements in netlist (assign {..} = {..}
 splitnets -format _ -ports
@@ -661,6 +694,6 @@ tee -q -o "${synth_stat_json}" stat -json -top $top_design {*}$liberty_args
 tee -q -o "${synth_check_rpt}" check -mapped
 
 # write synthesized design
-write_verilog -attr2comment -noexpr -nohex -nodec ${final_netlist_file}
+write_verilog_safe ${final_netlist_file}
 
 replay_logical final_netlist

@@ -62,10 +62,12 @@ def fork(
     step_subprocess: bool | None = None,
 ) -> CommandResult:
     """Fork *source_id* into *target_id* and register it; a failed fork leaves nothing."""
-    import shutil
     import uuid
 
-    from chipcompiler.cli.project.run_prepare import invalid_workspace_name
+    from chipcompiler.cli.project.run_prepare import (
+        invalid_workspace_name,
+        invalid_workspace_reason,
+    )
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot
     from chipcompiler.engine.workspace.derive import derive_workspace
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
@@ -74,11 +76,37 @@ def fork(
     from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
 
     if invalid_workspace_name(target_id):
-        return CommandResult.err([error_record("invalid_workspace", workspace_id=target_id)])
+        return CommandResult.err(
+            [
+                error_record(
+                    "invalid_workspace",
+                    workspace_id=target_id,
+                    reason=invalid_workspace_reason(target_id),
+                )
+            ]
+        )
     project = Path(ctx.project_dir).resolve()
     target = project / target_id
-    target_existed = target.exists()
     command_id = command_id or str(uuid.uuid4())
+
+    def commit_workspace(publish):
+        with manifest_lock(project, blocking=not no_wait):
+            load_manifest(str(project))
+            mutation = {
+                "type": "register_workspace",
+                "workspace_id": target_id,
+                "workspace_path": str(target),
+                "source_workspace_id": source_id,
+                "branch_from": {
+                    "source_workspace_id": source_id,
+                    **({"source_step": from_step} if from_step else {}),
+                },
+            }
+            with publish() as forked:
+                if not update_manifest_locked(project, project_manifest_mutator(project, mutation)):
+                    raise OSError("Project Manifest update failed")
+                return forked
+
     try:
         project_manifest = load_manifest(str(project))
         forked = derive_workspace(
@@ -92,26 +120,11 @@ def fork(
             source_workspace_id=source_id,
             target_workspace_id=target_id,
             step_subprocess=step_subprocess,
+            commit_workspace=commit_workspace,
         )
-        with manifest_lock(project, blocking=not no_wait):
-            load_manifest(str(project))
-            mutation = {
-                "type": "register_workspace",
-                "workspace_id": target_id,
-                "workspace_path": str(target),
-                "source_workspace_id": source_id,
-                "branch_from": {
-                    "source_workspace_id": source_id,
-                    **({"source_step": from_step} if from_step else {}),
-                },
-            }
-            if not update_manifest_locked(project, project_manifest_mutator(project, mutation)):
-                raise OSError("Project Manifest update failed")
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)
     except (WorkspaceLifecycleError, OSError, ValueError) as exc:
-        if not target_existed and target.is_dir() and target != Path(source_dir):
-            shutil.rmtree(target, ignore_errors=True)
         code = exc.code if isinstance(exc, WorkspaceLifecycleError) else "workspace_fork_failed"
         return CommandResult.err([error_record(code, reason=str(exc))])
     snapshot = read_engineering_snapshot(forked)

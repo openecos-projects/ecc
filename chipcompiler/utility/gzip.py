@@ -26,11 +26,13 @@ def uncompressed_path(path: PathArg, directory: PathArg | None = None) -> Iterat
         yield os.fspath(target)
 
 
-def read_text_maybe_gzip(
+@contextmanager
+def open_text_maybe_gzip(
     path: str | os.PathLike,
     encoding: str = "utf-8",
     errors: str = "ignore",
-) -> str:
+):
+    """Stream text from *path*, decompressing only when it starts with gzip magic bytes."""
     path_obj = Path(path)
     if path_obj.suffix == ".gz":
         # Some tools write plain text into a .gz-named file
@@ -43,9 +45,19 @@ def read_text_maybe_gzip(
             is_gzip = file.read(2) == b"\x1f\x8b"
         if is_gzip:
             with gzip.open(path_obj, "rt", encoding=encoding, errors=errors) as file:
-                return file.read()
+                yield file
+            return
 
     with path_obj.open("r", encoding=encoding, errors=errors) as file:
+        yield file
+
+
+def read_text_maybe_gzip(
+    path: str | os.PathLike,
+    encoding: str = "utf-8",
+    errors: str = "ignore",
+) -> str:
+    with open_text_maybe_gzip(path, encoding=encoding, errors=errors) as file:
         return file.read()
 
 
@@ -62,3 +74,18 @@ def write_text_maybe_gzip(
 
     with path_obj.open("w", encoding=encoding) as file:
         file.write(text)
+
+
+def compress_file_to_gzip(source: PathArg, target: PathArg, chunk_size: int = 1024 * 1024) -> None:
+    """Stream-compress *source* into *target* in bounded chunks, then remove *source*."""
+    source_path = Path(source)
+    target_path = Path(target)
+    staged_path = target_path.with_name(f"{target_path.name}.part")
+    try:
+        with source_path.open("rb") as src, gzip.open(staged_path, "wb") as dst:
+            shutil.copyfileobj(src, dst, length=chunk_size)
+        staged_path.replace(target_path)
+    except Exception:
+        staged_path.unlink(missing_ok=True)
+        raise
+    source_path.unlink(missing_ok=True)

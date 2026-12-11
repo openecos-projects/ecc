@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -60,6 +61,20 @@ def render_field(label, value, *, color=True, dim_label=False):
     return f"  {label}: {value}"
 
 
+def _display_value(value):
+    """A record value as text, without Python literals."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    scalars = isinstance(value, (list, tuple)) and all(
+        isinstance(item, (str, int, float)) for item in value
+    )
+    if scalars and value:
+        return ", ".join(str(item) for item in value)
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return value
+
+
 def render_generic_block(records, file=None, *, color=True, tag=None):
     """Render records as a generic pretty block."""
     target = file or sys.stdout
@@ -73,7 +88,7 @@ def render_generic_block(records, file=None, *, color=True, tag=None):
             if value is None:
                 continue
             dk = display_key(key)
-            target.write(f"  {dk}: {value}\n")
+            target.write(f"  {dk}: {_display_value(value)}\n")
 
     target.write("\n")
 
@@ -173,7 +188,9 @@ def render_check(records, file=None, *, color=True):
         if r.get("path"):
             target.write(f"    path: {r['path']}\n")
         if r.get("inspect"):
-            target.write(render_field("inspect", r["inspect"], color=color, dim_label=True) + "\n")
+            # Below the check it belongs to, not beside the project's own.
+            field = render_field("inspect", r["inspect"], color=color, dim_label=True)
+            target.write(f"  {field}\n")
 
     target.write("\n")
 
@@ -425,7 +442,9 @@ def render_param_set_text(records, file=None):
     r = records[0]
     status = r.get("status", "")
     if status == "set":
-        print(f"  set {r['param']} = {r['value']} (ecc.toml)", file=target)
+        # A workspace-scope value goes to that workspace's home/params.toml.
+        where = f"workspace {r['workspace']}" if r.get("source") == "workspace" else "ecc.toml"
+        print(f"  set {r['param']} = {r['value']} ({where})", file=target)
     elif status == "no_override":
         print(f"  {r['param']}: no override to remove", file=target)
     elif status == "unset":

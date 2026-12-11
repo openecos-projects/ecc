@@ -98,7 +98,7 @@ def project_baseline(args, ctx: CommandContext) -> CommandResult:
 
     try:
         select_qor_baseline(ctx.project_dir, args.workspace_id, args.reason)
-    except (ProjectApplicationError, ManifestError) as exc:
+    except (ProjectApplicationError, ManifestError, OSError) as exc:
         return CommandResult.err([error_record("project_baseline_failed", reason=str(exc))])
     return CommandResult.ok(
         [{"project": "baseline", "status": "selected", "workspace": args.workspace_id}]
@@ -120,7 +120,15 @@ def project_reconcile(args, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([error_record("project_reconcile_failed", reason=str(exc))])
     record = {
         "project": "reconcile",
-        "status": "repaired" if report.repairs else "consistent",
+        "status": (
+            "failed"
+            if report.errors
+            else "busy"
+            if report.busy
+            else "repaired"
+            if report.repairs
+            else "consistent"
+        ),
         "repairs": list(report.repairs),
         "busy": list(report.busy),
         "errors": list(report.errors),

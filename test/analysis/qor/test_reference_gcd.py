@@ -254,6 +254,9 @@ class TestReferenceGcd:
         assert "WS: +16.622ns" in text
         assert "[PRIORITIZED INTERVENTION HYPOTHESES]" in text
         assert "diag.timing.over_provisioned" in text
+        # The degraded interconnect ladder is described, not named by its status.
+        assert "(placement side only: route nets are not matched to placement nets)" in text
+        assert "INCOMPATIBLE" not in text
 
     def test_renderer_includes_observed_power_without_budget(self, analysis):
         report = replace(

@@ -138,10 +138,14 @@ def validate_frequency_edit(parameters: dict, param: str, value: object) -> None
     inputs = SdcInputs.from_parameters(parameters)
     if not inputs.has_primary_clocks:
         return
-    frequency = inputs.primary_clock().frequency_mhz
+    validate_primary_frequency(inputs.primary_clock().frequency_mhz, value)
+
+
+def validate_primary_frequency(frequency: float, value: object) -> None:
+    """Require an explicit frequency to agree with the literal primary clock."""
     if clock_frequency(value) != frequency:
         raise ValueError(
-            f"{param} is fixed at {frequency:g} MHz by primary_clocks; "
+            f"{_FREQUENCY_PARAM} is fixed at {frequency:g} MHz by primary_clocks; "
             "edit -period in the project's timing input file (design.sdc) "
             "and create a new workspace."
         )

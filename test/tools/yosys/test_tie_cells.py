@@ -148,6 +148,22 @@ def _assert_tie_connections(module, pdk):
     }
 
 
+def test_synthesis_preserves_multihot_comparison(tmp_path, tie_pdk, yosys_runtime):
+    source = tmp_path / "top.v"
+    source.write_text(
+        "module top(input select, output mismatch);\n"
+        "  wire [1:0] value = select ? 2'b01 : 2'b10;\n"
+        "  assign mismatch = (value == 2'b11);\n"
+        "endmodule\n"
+    )
+
+    module, _ = _synthesize(tmp_path / "synthesis", source, tie_pdk, yosys_runtime)
+
+    assert [(cell["type"], cell["connections"]) for cell in module["cells"].values()] == [
+        (tie_pdk.tie_low_cell, {TIE_PORT: module["ports"]["mismatch"]["bits"]})
+    ]
+
+
 @pytest.mark.parametrize("import_ties", [False, True], ids=["rtl", "mapped_netlist"])
 def test_synthesis_tie_fanout_one(tmp_path, tie_pdk, yosys_runtime, import_ties):
     ties = (
