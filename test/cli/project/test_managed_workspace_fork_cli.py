@@ -202,7 +202,7 @@ def test_cli_derive_accepts_workspace_execution_override(completed_source):
     ("start", "end", "expected"),
     [
         ("pre_floorplan", "macro_placement", ["pre_floorplan", "macro_placement"]),
-        ("placement", "cts", ["placement", "diff_sizing", "cts"]),
+        ("placement", "cts", ["placement", "cts"]),
         ("placement", "placement", ["placement"]),
     ],
 )

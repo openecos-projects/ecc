@@ -287,7 +287,6 @@ class TestStepOverview:
             "post_floorplan",
             "preplace",
             "placement",
-            "diff_sizing",
             "cts",
             "legalization",
             "timing_optimization",
