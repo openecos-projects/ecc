@@ -50,6 +50,9 @@ def test_terminal_placement_honors_analysis_setting(
     module = FakeEccModule()
     monkeypatch.setattr(dreamplace_runner, "_placement_backend", lambda *_args: backend)
     monkeypatch.setattr(dreamplace_runner, "_is_final_placement", lambda _step: True)
+    monkeypatch.setattr(
+        dreamplace_runner, "_midplace_resyn_options", lambda *_args: {"enable": False}
+    )
     monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kwargs: subflow)
     monkeypatch.setattr(dreamplace_runner, "DreamplaceModule", FakeDreamplaceModule)
     monkeypatch.setattr(dreamplace_runner.ecc_runner, "get_eda_instance", lambda **_kwargs: module)

@@ -296,13 +296,11 @@ def _run_placement_mode(
         )
         return False
 
+    ws_params = getattr(workspace, "parameters", None)
+    run_analysis_enabled = (getattr(ws_params, "data", None) or {}).get("run_analysis", True)
     if mode is DreamplaceRunMode.PLACEMENT and (
         openroad_backend
-        or (
-            backend == "ecc"
-            and not workspace.parameters.data.get("run_analysis", True)
-            and _is_final_placement(step)
-        )
+        or (backend == "ecc" and not run_analysis_enabled and _is_final_placement(step))
     ):
         # DreamplaceModule already saved DEF and Verilog for placement-only output.
         from chipcompiler.replay.capture import capture_placement_result

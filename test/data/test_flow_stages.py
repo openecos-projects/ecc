@@ -25,13 +25,13 @@ def test_the_post_filler_checkers_form_parallel_stages():
     steps = _plan()
     stages = _by_name(steps, plan_stages(steps))
 
-    assert stages["filler"] == StepStage(12, "", ())
-    assert stages["lvs"] == StepStage(13, "a", ("drc", "antenna_check", "post_route_lec", "rcx"))
-    assert stages["rcx"] == StepStage(13, "e", ("lvs", "drc", "antenna_check", "post_route_lec"))
-    assert stages["sta"] == StepStage(14, "a", ("power_analysis",))
-    assert stages["power_analysis"] == StepStage(14, "b", ("sta",))
-    assert stages["emir"] == StepStage(15, "", ())
-    assert stages["harden"] == StepStage(16, "", ())
+    assert stages["filler"] == StepStage(11, "", ())
+    assert stages["lvs"] == StepStage(12, "a", ("drc", "antenna_check", "post_route_lec", "rcx"))
+    assert stages["rcx"] == StepStage(12, "e", ("lvs", "drc", "antenna_check", "post_route_lec"))
+    assert stages["sta"] == StepStage(13, "a", ("power_analysis",))
+    assert stages["power_analysis"] == StepStage(13, "b", ("sta",))
+    assert stages["emir"] == StepStage(14, "", ())
+    assert stages["harden"] == StepStage(15, "", ())
 
 
 def test_a_disabled_step_has_no_stage_and_the_stages_after_it_renumber():
@@ -40,8 +40,8 @@ def test_a_disabled_step_has_no_stage_and_the_stages_after_it_renumber():
 
     assert stages["drc"] == StepStage(None, "", ())
     assert stages["drc"].label == ""
-    assert stages["lvs"] == StepStage(13, "a", ("antenna_check", "post_route_lec", "rcx"))
-    assert stages["harden"] == StepStage(16, "", ())
+    assert stages["lvs"] == StepStage(12, "a", ("antenna_check", "post_route_lec", "rcx"))
+    assert stages["harden"] == StepStage(15, "", ())
 
 
 def _waves(names, stages):

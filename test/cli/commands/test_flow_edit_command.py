@@ -36,7 +36,7 @@ def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
         "path": os.path.join(project_dir, "ecc.toml"),
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["cts"],
+        "skip_steps": ["diff_sizing", "cts"],
         "insert_steps": [],
         "max_parallel_steps": 4,
         "enabled": ["diff_opt"],
@@ -56,7 +56,7 @@ def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
     assert after["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["cts"],
+        "skip_steps": ["diff_sizing", "cts"],
         "max_parallel_steps": 4,
     }
     assert {key: value for key, value in after.items() if key != "flow"} == {
@@ -133,7 +133,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
             "path": os.path.join(project_dir, "ecc.toml"),
             "preset": "rtl2gds",
             "lec_engine": "kepler_formal",
-            "skip_steps": ["diff_opt"],
+            "skip_steps": list(DEFAULT_SKIP_STEPS),
             "insert_steps": [],
             "max_parallel_steps": 1,
             "enabled": [],
@@ -146,7 +146,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
     assert after["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": list(DEFAULT_SKIP_STEPS),
         "max_parallel_steps": 1,
     }
     assert {key: value for key, value in after.items() if key != "flow"} == {
@@ -175,7 +175,7 @@ def test_the_flag_and_toggles_are_written_together(capsys, create_cli_project):
     assert rc == 0
     assert (records[0]["disabled"], records[0]["max_parallel_steps"]) == (["cts"], 3)
     flow = _toml(project_dir)["flow"]
-    assert (flow["skip_steps"], flow["max_parallel_steps"]) == (["diff_opt", "cts"], 3)
+    assert (flow["skip_steps"], flow["max_parallel_steps"]) == ([*DEFAULT_SKIP_STEPS, "cts"], 3)
 
 
 def test_max_parallel_steps_without_a_terminal_needs_yes(capsys, create_cli_project):
@@ -299,7 +299,7 @@ def test_terminal_selection_is_written_once_confirmed(
 
     assert rc == 0
     assert "✔ wrote [flow] to" in capsys.readouterr().out
-    assert _toml(project_dir)["flow"]["skip_steps"] == []
+    assert _toml(project_dir)["flow"]["skip_steps"] == ["diff_sizing"]
 
 
 def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, create_cli_project):
@@ -315,7 +315,7 @@ def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, c
     assert _toml(project_dir)["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": list(DEFAULT_SKIP_STEPS),
         "max_parallel_steps": 2,
     }
 
@@ -425,7 +425,8 @@ def test_plain_records_state_the_written_selection(capsys, create_cli_project):
     assert rc == 0
     assert capsys.readouterr().out.splitlines() == [
         f"record=flow_edit status=written path={os.path.join(project_dir, 'ecc.toml')} "
-        'preset=rtl2gds lec_engine=kepler_formal skip_steps="[\\"diff_opt\\", \\"cts\\"]" '
+        "preset=rtl2gds lec_engine=kepler_formal "
+        'skip_steps="[\\"diff_opt\\", \\"diff_sizing\\", \\"cts\\"]" '
         'insert_steps=[] max_parallel_steps=4 enabled=[] disabled="[\\"cts\\"]" '
         "inserted=[] removed=[]",
         *(

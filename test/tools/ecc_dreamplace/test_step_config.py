@@ -323,7 +323,7 @@ def test_timing_opt_inner_legalization_defaults_cell_padding_sites_to_zero(
             builder.step_config_path(workspace, timing_opt)
         )["cell_padding_sites"],
     } == {
-        StepEnum.LEGALIZATION.value: baseline["cell_padding_sites"],
+        StepEnum.LEGALIZATION.value: 0,
         SkippableStepEnum.TIMING_OPT.value: 0,
     }
     assert json_read(workspace.config["dreamplace"]) == baseline
@@ -386,7 +386,7 @@ def test_default_step_padding_modes_across_flow(
             "detailed_place_with_padding_flag": 0,
         },
         StepEnum.LEGALIZATION.value: {
-            "cell_padding_sites": baseline["cell_padding_sites"],
+            "cell_padding_sites": 0,
             "single_side_cell_padding_flag": 1,
             "detailed_place_flag": 0,
             "detailed_place_with_padding_flag": 0,
@@ -462,7 +462,7 @@ def test_placement_single_side_padding_does_not_leak_into_sizing_or_timing_opt(
             "detailed_place_with_padding_flag": 0,
         },
         StepEnum.LEGALIZATION.value: {
-            "cell_padding_sites": 1,
+            "cell_padding_sites": 0,
             "single_side_cell_padding_flag": 1,
             "detailed_place_with_padding_flag": 0,
         },

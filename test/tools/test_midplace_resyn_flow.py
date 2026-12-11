@@ -187,7 +187,11 @@ def test_run_placement_orchestrates_three_phases_when_midplace_enabled(tmp_path,
         output=SimpleNamespace(def_=str(tmp_path / "final.def"), verilog=str(tmp_path / "final.v")),
         data=SimpleNamespace(workdir_for=lambda _name: str(workdir)),
     )
-    workspace = SimpleNamespace(directory=str(tmp_path), config={"dreamplace": str(dp_cfg)})
+    workspace = SimpleNamespace(
+        directory=str(tmp_path),
+        config={"dreamplace": str(dp_cfg)},
+        parameters=SimpleNamespace(data={}),
+    )
 
     events: list[tuple] = []
 
@@ -259,6 +263,8 @@ def test_run_placement_orchestrates_three_phases_when_midplace_enabled(tmp_path,
         "create_db_engine",
         lambda _ws, load_step: _FakeEccModule(f"reloaded:{Path(load_step.input.def_).name}"),
     )
+    monkeypatch.setattr(dp_runner.ecc_runner, "save_data", lambda **_kw: True)
+    monkeypatch.setattr(dp_runner, "run_analysis", lambda **_kw: None)
     monkeypatch.setattr(
         "chipcompiler.tools.ecc_sizer.runner.run_midplace_sizer",
         _fake_midplace_sizer,

@@ -27,7 +27,7 @@ def test_default_selection_lists_every_step_of_the_preset(capsys, create_cli_pro
         "record": "flow_status",
         "flow": "rtl2gds",
         "status": "ok",
-        "enabled_count": 21,
+        "enabled_count": 20,
         "step_count": 22,
         "skip_steps": list(DEFAULT_SKIP_STEPS),
         "insert_steps": [],
@@ -46,9 +46,9 @@ def test_default_selection_lists_every_step_of_the_preset(capsys, create_cli_pro
         "requires": ["legal"],
         "uses": ["clock_tree"],
         "provides": ["routed"],
-        "stage": 11,
+        "stage": 10,
         "slot": "",
-        "label": "11",
+        "label": "10",
         "parallel_with": [],
         "after": ["timing_optimization", "cts"],
         "needs": {"clock_tree": "cts", "legal": "timing_optimization"},
@@ -85,7 +85,7 @@ def test_a_disabled_step_has_a_null_stage_and_the_later_stages_renumber(capsys, 
         "inserted": False,
     }
     assert steps["lvs"]["parallel_with"] == ["antenna_check", "post_route_lec", "rcx"]
-    assert steps["harden"]["stage"] == 16
+    assert steps["harden"]["stage"] == 15
 
 
 def _declare_max_parallel_steps(project_dir, value):
@@ -105,7 +105,7 @@ def test_the_summary_reports_the_projects_max_parallel_steps(capsys, create_cli_
         "record": "flow_status",
         "flow": "rtl2gds",
         "status": "ok",
-        "enabled_count": 21,
+        "enabled_count": 20,
         "step_count": 22,
         "skip_steps": list(DEFAULT_SKIP_STEPS),
         "insert_steps": [],
@@ -195,7 +195,7 @@ def test_text_mode_prints_the_checklist_and_its_warnings(capsys, create_cli_proj
 
     out = capsys.readouterr().out
     assert rc == 0
-    assert "rtl2gds · 20 of 22 steps enabled" in out
+    assert "rtl2gds · 19 of 22 steps enabled" in out
     assert "! warning: routing runs with degraded results without clock_tree; enable cts" in out
 
 
