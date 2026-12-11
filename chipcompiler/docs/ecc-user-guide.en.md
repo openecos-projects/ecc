@@ -1159,6 +1159,10 @@ ecc workspace reset-flow <NAME>     # clear persisted flow state so the next run
 ecc workspace reconcile-deletes     # finish half-completed workspace deletions after a crash
 ```
 
+When `delete` keeps the directory, the project records that it was intentionally unregistered.
+`project doctor --fix` and `project reconcile` honor that record. Use `workspace import`
+to register the retained directory explicitly.
+
 `reconcile-deletes` operates on the whole project and does not accept `--workspace`.
 Run it from the project root, or specify the project with
 `ecc workspace reconcile-deletes --project /path/to/project`; zero or multiple workspaces
