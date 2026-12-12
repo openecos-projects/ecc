@@ -867,8 +867,11 @@ Post-route netlist ECO edits are applied declaratively by
 feeds a new buffer and every load — instance pins and IO pins alike — moves to
 the buffer output, one pin per call, through the idb ECO primitives
 (`connect_pin_to_net` moves a pin off its old net). The whole plan is
-validated before the design is touched, and a refused native call names the
-calls that already ran so a rerun starts from a known state. This engine is
+validated before the design is touched: the new net names and the buffer
+instance name must be free, and the declared driver must really drive the cut
+net. If a native call still refuses mid-edit, the partial edit is undone and
+the error names the calls that already ran, so the edit can be corrected and
+retried against the unchanged design. This engine is
 the building block for an ECO flow step and CLI surface; scan insertion (DFT)
 is not implemented.
 

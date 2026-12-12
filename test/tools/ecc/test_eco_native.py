@@ -1,0 +1,259 @@
+"""Python-to-native interface tests for declarative buffer insertion.
+
+The LEF/DEF fixture is tiny synthetic data (not foundry data): a run verifies
+execution and data handling of the public ECO surface against the real idb
+primitives in the pinned ecc-tools wheel. Connectivity and inventory
+snapshots come from the native netlist writer, so a rejected or rolled-back
+edit must leave the written netlist byte-identical.
+"""
+
+from dataclasses import replace
+from textwrap import dedent
+
+import pytest
+
+from chipcompiler.tools.ecc.eco import (
+    EcoApplyError,
+    EcoPlanError,
+    InsertBuffer,
+    insert_buffer,
+)
+from chipcompiler.tools.ecc.module import ECCToolsModule
+
+
+def _macro(name: str) -> str:
+    return dedent(
+        f"""
+        MACRO {name}
+          CLASS CORE ;
+          ORIGIN 0 0 ;
+          SIZE 1.0 BY 1.0 ;
+          SYMMETRY X Y ;
+          SITE core ;
+          PIN A
+            DIRECTION INPUT ;
+            PORT
+              LAYER Metal1 ;
+                RECT 0.1 0.1 0.2 0.2 ;
+            END
+          END A
+          PIN Y
+            DIRECTION OUTPUT ;
+            PORT
+              LAYER Metal1 ;
+                RECT 0.8 0.1 0.9 0.2 ;
+            END
+          END Y
+        END {name}
+        """
+    )
+
+
+@pytest.fixture
+def ecc(tmp_path):
+    pytest.importorskip("ecc_tools_bin.ecc_py")
+
+    tech_lef = tmp_path / "tech.lef"
+    tech_lef.write_text(
+        dedent(
+            """
+            VERSION 5.8 ;
+            BUSBITCHARS "[]" ;
+            DIVIDERCHAR "/" ;
+            UNITS
+              DATABASE MICRONS 1000 ;
+            END UNITS
+            MANUFACTURINGGRID 0.005 ;
+            LAYER Metal1
+              TYPE ROUTING ;
+              DIRECTION HORIZONTAL ;
+              PITCH 0.2 ;
+              WIDTH 0.1 ;
+              SPACING 0.1 ;
+            END Metal1
+            SITE core
+              CLASS CORE ;
+              SIZE 1 BY 1 ;
+              SYMMETRY X Y ;
+            END core
+            """
+        ),
+        encoding="utf-8",
+    )
+    cells_lef = tmp_path / "cells.lef"
+    cells_lef.write_text(
+        'VERSION 5.8 ;\nBUSBITCHARS "[]" ;\nDIVIDERCHAR "/" ;\n'
+        "UNITS\n  DATABASE MICRONS 1000 ;\nEND UNITS\n"
+        + _macro("INV2")
+        + _macro("BUF2")
+        + "END LIBRARY\n",
+        encoding="utf-8",
+    )
+    rows = "".join(
+        f"ROW ROW{row} core 0 {row * 1000} N DO 300 BY 1 STEP 1000 0 ;\n" for row in range(20)
+    )
+    top_def = tmp_path / "top.def"
+    top_def.write_text(
+        dedent(
+            """
+            VERSION 5.8 ;
+            DIVIDERCHAR "/" ;
+            BUSBITCHARS "[]" ;
+            DESIGN top ;
+            UNITS DISTANCE MICRONS 1000 ;
+            DIEAREA ( 0 0 ) ( 300000 20000 ) ;
+            """
+        )
+        + rows
+        + dedent(
+            """
+            PINS 2 ;
+            - a + NET a + DIRECTION INPUT + USE SIGNAL + PLACED ( 0 10000 ) N ;
+            - y + NET y + DIRECTION OUTPUT + USE SIGNAL + PLACED ( 300000 10000 ) N ;
+            END PINS
+            COMPONENTS 3 ;
+            - u0 INV2 + PLACED ( 1000 1000 ) N ;
+            - u1 BUF2 + PLACED ( 2000 1000 ) N ;
+            - block/u1 INV2 + PLACED ( 3000 1000 ) N ;
+            END COMPONENTS
+            NETS 3 ;
+            - a ( PIN a ) ( u0 A ) ( block/u1 A ) ;
+            - n1 ( u0 Y ) ( u1 A ) ;
+            - y ( u1 Y ) ( PIN y ) ;
+            END NETS
+            END DESIGN
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    module = ECCToolsModule()
+    module.reset_data()
+    module.init_techlef(str(tech_lef))
+    module.init_lefs([str(cells_lef)])
+    assert module.read_def(str(top_def))
+    try:
+        yield module, tmp_path
+    finally:
+        module.close()
+
+
+def _pins(module, *net_names: str) -> dict[str, list[str]]:
+    return {net_name: sorted(module.net_pin_names(net_name)) for net_name in net_names}
+
+
+def _netlist(module, tmp_path, name: str) -> str:
+    netlist = tmp_path / name
+    module.verilog_save(str(netlist))
+    return netlist.read_text(encoding="utf-8")
+
+
+def test_insert_buffer_moves_the_driver_and_every_load(ecc):
+    module, _ = ecc
+
+    applied = insert_buffer(
+        module,
+        InsertBuffer(name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y", x=3000, y=0),
+    )
+
+    assert applied == [
+        "create_net(n1__eco_buf0_in)",
+        "create_net(n1__eco_buf0_out)",
+        "create_inst(eco_buf0 BUF2 3000 0 N)",
+        "connect_pin_to_net(u0 Y n1__eco_buf0_in)",
+        "connect_pin_to_net(eco_buf0 A n1__eco_buf0_in)",
+        "connect_pin_to_net(eco_buf0 Y n1__eco_buf0_out)",
+        "connect_pin_to_net(u1 A n1__eco_buf0_out)",
+    ]
+    assert _pins(module, "n1", "n1__eco_buf0_in", "n1__eco_buf0_out") == {
+        "n1": [],
+        "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
+        "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
+    }
+
+
+def test_insert_buffer_accepts_io_drivers_hierarchical_loads_and_explicit_nets(ecc):
+    module, _ = ecc
+
+    insert_buffer(
+        module,
+        InsertBuffer(
+            name="eco_buf1",
+            cell_master="BUF2",
+            net="a",
+            driver_pin="PIN/a",
+            input_net="buf_in",
+            output_net="buf_out",
+            x=5000,
+            y=0,
+        ),
+    )
+
+    assert _pins(module, "a", "buf_in", "buf_out") == {
+        "a": [],
+        "buf_in": ["PIN/a", "eco_buf1/A"],
+        "buf_out": ["block/u1/A", "eco_buf1/Y", "u0/A"],
+    }
+
+
+def test_insert_buffer_rejects_name_collisions_before_touching_the_design(ecc):
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    for edit in (
+        # An explicit net name that already exists...
+        InsertBuffer(
+            name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y", output_net="y"
+        ),
+        # ...and a buffer instance name that already exists.
+        InsertBuffer(name="u1", cell_master="BUF2", net="n1", driver_pin="u0/Y"),
+    ):
+        with pytest.raises(EcoPlanError, match="already exists"):
+            insert_buffer(module, edit)
+        assert _netlist(module, tmp_path, "after.v") == before
+
+    # A generated net name that already exists is rejected just the same.
+    assert module.create_net("n1__eco_buf0_in")
+    before = _netlist(module, tmp_path, "before.v")
+    with pytest.raises(EcoPlanError, match="input_net already exists"):
+        insert_buffer(
+            module, InsertBuffer(name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y")
+        )
+    assert _netlist(module, tmp_path, "after.v") == before
+
+
+def test_insert_buffer_rejects_a_load_declared_as_the_driver(ecc):
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+
+    with pytest.raises(EcoPlanError, match="driver pin is not the source net driver"):
+        insert_buffer(
+            module, InsertBuffer(name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u1/A")
+        )
+
+    assert _netlist(module, tmp_path, "after.v") == before
+
+
+def test_insert_buffer_undoes_a_failed_edit_so_it_can_be_retried(ecc):
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    edit = InsertBuffer(
+        name="eco_buf0",
+        cell_master="BUF2",
+        net="n1",
+        driver_pin="u0/Y",
+        x=3000,
+        y=0,
+        output_pin="ZZ",
+    )
+
+    with pytest.raises(EcoApplyError, match=r"ECO stopped at connect_pin_to_net\(eco_buf0 ZZ"):
+        insert_buffer(module, edit)
+
+    assert _netlist(module, tmp_path, "after.v") == before
+
+    insert_buffer(module, replace(edit, output_pin="Y"))
+    assert _pins(module, "n1", "n1__eco_buf0_in", "n1__eco_buf0_out") == {
+        "n1": [],
+        "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
+        "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
+    }
