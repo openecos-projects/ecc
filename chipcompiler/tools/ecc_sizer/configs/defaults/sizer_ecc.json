@@ -1,5 +1,5 @@
 {
-    "preplace_mode": "preplace",
+    "preplace_mode": "remove_buffers",
     "post_setup_timing_dp": false,
     "gr_engine": "ecc",
     "vt_suffixes": [],

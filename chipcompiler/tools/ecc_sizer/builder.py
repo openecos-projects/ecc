@@ -462,11 +462,11 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
 def _preplace_mode(workspace: Workspace) -> str:
     config_path = workspace.config.get("sizer")
     if not config_path:
-        return "preplace"
+        return "remove_buffers"
     config = json_read_strict(config_path)
     if not isinstance(config, dict):
         raise JsonReadError(f"Sizer config must be an object: {config_path}")
-    mode = str(config.get("preplace_mode", "preplace") or "preplace").strip().lower()
+    mode = str(config.get("preplace_mode", "remove_buffers") or "remove_buffers").strip().lower()
     if mode not in {"preplace", "remove_buffers"}:
         raise ValueError(f"Unsupported preplace_mode: {mode!r}")
     return mode

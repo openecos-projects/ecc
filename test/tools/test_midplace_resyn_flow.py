@@ -16,7 +16,7 @@ from chipcompiler.tools.ecc_sizer import builder as sizer_builder
 def test_midplace_and_preplace_schemas_registered():
     preplace_mode = lookup_schema("preplace.mode")
     assert preplace_mode is not None
-    assert preplace_mode.default == "preplace"
+    assert preplace_mode.default == "remove_buffers"
     assert set(preplace_mode.choices or ()) == {"preplace", "remove_buffers"}
 
     enable = lookup_schema("place.midplace_resyn_enable")

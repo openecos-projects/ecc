@@ -7,12 +7,13 @@ SCHEMAS = (
         "preplace.mode",
         "sizer",
         ("preplace_mode",),
-        "preplace",
+        "remove_buffers",
         applies="preplace",
         choices=("preplace", "remove_buffers"),
         description=(
-            "Pre-placement Sizer mode: 'preplace' runs zero-wire buffer/sizing repair; "
-            "'remove_buffers' strips synthesis buffers so placement and midplace rebuild trees."
+            "Pre-placement Sizer mode: 'remove_buffers' (default) strips synthesis buffers so "
+            "placement and midplace rebuild spatially clustered trees; 'preplace' runs zero-wire "
+            "buffer/sizing repair."
         ),
     ),
     config_param(
