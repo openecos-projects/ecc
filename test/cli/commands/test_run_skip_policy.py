@@ -55,7 +55,9 @@ def test_run_diff_opt_is_optional_and_keeps_diff_sizing(
     place_index = names.index("placement")
     cts_index = names.index("cts")
     expected = (
-        ["placement", "diff_opt", "diff_sizing", "cts"]
+        ["placement", "cts"]
+        if skip_steps is None
+        else ["placement", "diff_opt", "diff_sizing", "cts"]
         if skip_steps == []
         else ["placement", "diff_sizing", "cts"]
     )

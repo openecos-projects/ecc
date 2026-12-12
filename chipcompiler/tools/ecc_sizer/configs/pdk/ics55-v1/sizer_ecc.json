@@ -1,5 +1,49 @@
 {
   "vt_suffixes": ["H7H", "H7R", "H7L"],
+  "setup_stage": {
+    "global_routing_rc": {
+      "corner": "TYP_25/Cworst",
+      "layers": {
+        "MET1": {
+          "resistance_ohm_per_um": 0.91889,
+          "capacitance_pf_per_um": 0.0002028
+        },
+        "MET2": {
+          "resistance_ohm_per_um": 0.653,
+          "capacitance_pf_per_um": 0.0002698
+        },
+        "MET3": {
+          "resistance_ohm_per_um": 0.653,
+          "capacitance_pf_per_um": 0.0002774
+        },
+        "MET4": {
+          "resistance_ohm_per_um": 0.653,
+          "capacitance_pf_per_um": 0.0002774
+        },
+        "MET5": {
+          "resistance_ohm_per_um": 0.653,
+          "capacitance_pf_per_um": 0.0002165
+        }
+      },
+      "vias": {
+        "CT": {
+          "resistance_ohm": 27.0
+        },
+        "VIA1": {
+          "resistance_ohm": 1.8
+        },
+        "VIA2": {
+          "resistance_ohm": 1.8
+        },
+        "VIA3": {
+          "resistance_ohm": 1.8
+        },
+        "VIA4": {
+          "resistance_ohm": 1.8
+        }
+      }
+    }
+  },
   "hold_stage": {
     "global_routing_rc": {
       "corner": "MIN_m40/Cbest",

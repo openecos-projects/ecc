@@ -65,7 +65,7 @@ def test_create_workspace_without_insertions_chains_pre_floorplan_after_synthesi
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [
-        ({}, ["placement", "diff_sizing", "cts"]),
+        ({}, ["placement", "cts"]),
         ({"skip_steps": ["diff_opt"]}, ["placement", "diff_sizing", "cts"]),
         ({"skip_steps": []}, ["placement", "diff_opt", "diff_sizing", "cts"]),
     ],

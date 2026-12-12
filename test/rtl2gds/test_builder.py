@@ -193,7 +193,7 @@ def test_resolve_skip_steps_absent_key_yields_the_code_default():
     assert builder_module.resolve_skip_steps(None) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({}) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({"start_step": "synthesis"}) == DEFAULT_SKIP_STEPS
-    assert (SkippableStepEnum.DIFF_OPT.value,) == DEFAULT_SKIP_STEPS
+    assert (SkippableStepEnum.DIFF_OPT.value, StepEnum.DIFF_SIZING.value) == DEFAULT_SKIP_STEPS
 
 
 def test_resolve_skip_steps_explicit_empty_list_runs_everything():

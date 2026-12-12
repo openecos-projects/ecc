@@ -232,7 +232,6 @@ def test_create_workspace_persists_dynamic_flow_steps(
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
         "legalization",
         "timing_optimization",
@@ -242,7 +241,6 @@ def test_create_workspace_persists_dynamic_flow_steps(
         "drc",
     ]
     assert [step["tool"] for step in flow_data["steps"]] == [
-        "dreamplace",
         "dreamplace",
         "ecc",
         "dreamplace",
@@ -380,7 +378,6 @@ def test_create_workspace_non_contiguous_flow_seeds_both_stores_contiguous(
         "post_floorplan",
         "preplace",
         "placement",
-        "diff_sizing",
         "cts",
     ]
     assert workspace.parameters.data["_flow"] == {"start": "synthesis", "end": "cts"}
@@ -413,7 +410,6 @@ def test_create_workspace_derives_dynamic_flow_from_boundaries(
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
         "legalization",
         "timing_optimization",
@@ -512,7 +508,6 @@ def test_create_workspace_from_step_output_copies_only_origin_inputs_and_rebuild
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
         "legalization",
     ]

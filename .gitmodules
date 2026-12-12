@@ -2,6 +2,8 @@
 [submodule "chipcompiler/thirdparty/ecc-tools"]
 	path = chipcompiler/thirdparty/ecc-tools
 	url = https://github.com/openecos-projects/ecc-tools.git
+	branch = feat/midplace-resyn
 [submodule "chipcompiler/thirdparty/ecc-dreamplace"]
 	path = chipcompiler/thirdparty/ecc-dreamplace
 	url = https://github.com/openecos-projects/ecc-dreamplace.git
+	branch = feat/midplace-resyn

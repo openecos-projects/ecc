@@ -67,7 +67,7 @@ def test_sizer_runner_invokes_generated_command_and_checks_outputs(tmp_path, mon
             step,
             sizer_builder.sizer_staging_def(step),
             sizer_builder.sizer_staging_verilog(step),
-            True,
+            False,
         )
     ]
     assert calls == [
@@ -92,6 +92,9 @@ def test_sizer_runner_stops_before_hold_pass_when_timing_dp_fails(tmp_path, monk
     from chipcompiler.tools.ecc_sizer import runner as sizer_runner
 
     workspace = _workspace(tmp_path)
+    sizer_cfg = tmp_path / "sizer_ecc.json"
+    sizer_cfg.write_text(json.dumps({"post_setup_timing_dp": True}), encoding="utf-8")
+    workspace.config["sizer"] = sizer_cfg
     min_lib = tmp_path / "ff_rcbest.lib"
     workspace.config[StepEnum.STA.value] = tmp_path / "sta_ecc.json"
     workspace.config[StepEnum.STA.value].write_text(
@@ -188,6 +191,58 @@ def test_sizer_runner_runs_ff_hold_pass_before_legalization(tmp_path, monkeypatc
         "-f",
         str(step.script.sizer_hold_cmd),
     ]
+    assert legalize_module.tdp_seen == []
+    assert legalize_module.seen == [
+        (
+            step,
+            sizer_builder.sizer_staging_def(step),
+            sizer_builder.sizer_staging_verilog(step),
+            False,
+        )
+    ]
+    assert legalize_module.closed is True
+
+
+def test_sizer_runner_opt_in_post_setup_timing_dp_runs_before_hold_pass(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc_sizer import builder as sizer_builder
+    from chipcompiler.tools.ecc_sizer import runner as sizer_runner
+
+    workspace = _workspace(tmp_path)
+    sizer_cfg = tmp_path / "sizer_ecc.json"
+    sizer_cfg.write_text(json.dumps({"post_setup_timing_dp": True}), encoding="utf-8")
+    workspace.config["sizer"] = sizer_cfg
+    min_lib = tmp_path / "ff_rcbest.lib"
+    workspace.config[StepEnum.STA.value] = tmp_path / "sta_ecc.json"
+    workspace.config[StepEnum.STA.value].write_text(
+        json.dumps({"liberty": [{"corner": "MIN", "path": [str(min_lib)]}]}),
+        encoding="utf-8",
+    )
+    step: Any = sizer_builder.build_step(
+        workspace=workspace,
+        step_name=SkippableStepEnum.TIMING_OPT.value,
+        input_def=Path("input.def"),
+        input_verilog=Path("input.v"),
+    )
+    sizer_builder.build_step_space(step)
+    sizer_builder.build_step_config(workspace, step)
+
+    calls = []
+
+    def fake_run(command, cwd, stdout, stderr, check):
+        del cwd, stdout, stderr, check
+        calls.append(command)
+        _write_staging(step)
+        return SimpleNamespace(returncode=0)
+
+    legalize_module = _patch_success_legalize(monkeypatch, sizer_runner, step)
+    monkeypatch.setattr(sizer_runner, "get_sizer_command", lambda: ["/fake/sizer"])
+    monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
+    monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert sizer_runner.run_step(workspace, step) is True
+    assert len(calls) == 2
     assert legalize_module.tdp_seen == [
         (
             step,

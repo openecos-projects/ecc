@@ -936,7 +936,7 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
-| `hold_stage.hold_margin` | `0.1` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
+| `hold_stage.hold_margin` | `0.05` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
 | `hold_stage.rc_mode` | `global_routing` | Hold 寄生模型：`global_routing` 生成完整的分层/via `setRCFile`；`placement` 是显式的 scalar-RC 对照模式。 |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | 分层 RC 映射的来源 corner 标签。 |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 CX55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 CX55 LEF 中，因此不写入默认 RC 文件。 |
@@ -1228,7 +1228,7 @@ legalization 使用自己的 `legalization.*` 参数：它们与对应的 `place
 
 | 参数 | 类型 / 范围 | 默认值 | 写入（配置字段） |
 |---|---|---|---|
-| `legalization.cell_padding_sites` | int [0, 64]（site 数） | 1（sg13g2：0） | dreamplace `cell_padding_sites` |
+| `legalization.cell_padding_sites` | int [0, 64]（site 数） | 0 | dreamplace `cell_padding_sites` |
 | `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0（dbu） | 0 | dreamplace `bndry_padding_y` |
@@ -1252,7 +1252,7 @@ ecc param set timing_opt.hold_margin VALUE
 ecc param set timing_opt.hold_rc_mode global_routing
 ```
 
-`timing_opt.hold_margin` 映射到 `sizer_ecc.json` 的 `hold_stage.hold_margin`，单位是 ns，默认值为 `0.1`，并会以 `-hold_margin VALUE` 写入生成的 `hold.cmd_file`。`timing_opt.hold_rc_mode` 选择 `hold_stage` RC 模式；`global_routing` 还会生成 `hold.rc_file` 并写入 `-setRCFile`。
+`timing_opt.hold_margin` 映射到 `sizer_ecc.json` 的 `hold_stage.hold_margin`，单位是 ns，默认值为 `0.05`，并会以 `-hold_margin VALUE` 写入生成的 `hold.cmd_file`。`timing_opt.hold_rc_mode` 选择 `hold_stage` RC 模式；`global_routing` 还会生成 `hold.rc_file` 并写入 `-setRCFile`。
 
 
 ### 15.6 cts 与 routing

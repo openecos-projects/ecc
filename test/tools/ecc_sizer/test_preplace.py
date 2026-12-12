@@ -23,7 +23,8 @@ def test_preplace_publishes_native_pair_without_legalization(
     builder.build_step_space(step)
     builder.build_step_config(workspace, step)
     command = step.script.sizer_cmd.read_text()
-    assert "-preplace\n" in command
+    assert "-remove_buffers\n" in command
+    assert "-preplace\n" not in command
     assert "-use_gr_rc 0\n" in command
     assert "-spef" not in command
     monkeypatch.setattr(runner, "is_eda_exist", lambda: True)

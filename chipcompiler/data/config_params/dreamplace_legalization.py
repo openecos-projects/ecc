@@ -11,7 +11,7 @@ as ``single_side_cell_padding_flag=1``) or the workspace baseline value.
 detailed placement does not undo the repaired hold timing.
 """
 
-from .common import ConfigTarget, ParamSchema, PdkVariant
+from .common import ConfigTarget, ParamSchema
 from .dreamplace import DREAMPLACE_PARAMETER_DESCRIPTIONS
 
 
@@ -32,11 +32,11 @@ def _legalization(param: str, default: object, type: str, **kwargs) -> ParamSche
 SCHEMAS = (
     _legalization(
         "cell_padding_sites",
-        1,
+        0,
         "int",
         range=(0, 64),
         example="0",
-        pdk_variants={"sg13g2": PdkVariant(0)},
+        step_default=True,
     ),
     _legalization("single_side_cell_padding_flag", 1, "int", range=(0, 1), step_default=True),
     _legalization("bndry_padding_x", 0, "int", range=(0, None), unit="dbu"),

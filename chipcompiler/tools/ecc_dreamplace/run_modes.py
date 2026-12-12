@@ -14,6 +14,7 @@ from chipcompiler.data import SkippableStepEnum, StepEnum
 
 class DreamplaceRunMode(Enum):
     PLACEMENT = "placement"
+    COARSE_GP = "coarse_gp"
     DIFF_OPT = "diff_opt"
     DIFF_SIZING = "diff_sizing"
     MACRO_PLACEMENT = "macro_placement"
@@ -54,6 +55,18 @@ GEOMETRY_ONLY_CONFIG: Final = {
 
 #: Placer stages each geometry-only mode runs; set after the flow defaults.
 MODE_FLAGS: Final = {
+    DreamplaceRunMode.COARSE_GP: {
+        "coarse_gp_only_flag": 1,
+        "macro_only": 0,
+        "macro_place_flag": 0,
+        "global_place_flag": 1,
+        "legalize_flag": 0,
+        "detailed_place_flag": 0,
+        "enable_fillers": 0,
+        "routability_opt_flag": 0,
+        "get_congestion_map": 0,
+        "post_legalization_adaptive_padding_flag": 0,
+    },
     DreamplaceRunMode.MACRO_PLACEMENT: {
         "macro_only": 1,
         "detailed_place_flag": 0,

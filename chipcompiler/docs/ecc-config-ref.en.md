@@ -1012,7 +1012,7 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `hold_stage.hold_margin` | `0.1` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
+| `hold_stage.hold_margin` | `0.05` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
 | `hold_stage.rc_mode` | `global_routing` | Hold parasitic model: `global_routing` emits a complete per-layer/via `setRCFile`; `placement` is an explicit scalar-RC comparison mode. |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | Source corner label for the per-layer RC map. |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the CX55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC CX55 LEF. |
@@ -1324,7 +1324,7 @@ Legalization takes its own `legalization.*` parameters, which set the same Dream
 
 | Parameter | Type / range | Default | Written to (config field) |
 |---|---|---|---|
-| `legalization.cell_padding_sites` | int [0, 64] (sites) | 1 (sg13g2: 0) | dreamplace `cell_padding_sites` |
+| `legalization.cell_padding_sites` | int [0, 64] (sites) | 0 | dreamplace `cell_padding_sites` |
 | `legalization.single_side_cell_padding_flag` | {0, 1} | 1 | dreamplace `single_side_cell_padding_flag` |
 | `legalization.bndry_padding_x` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_x` |
 | `legalization.bndry_padding_y` | int ≥ 0 (dbu) | 0 | dreamplace `bndry_padding_y` |
@@ -1348,7 +1348,7 @@ ecc param set timing_opt.hold_margin VALUE
 ecc param set timing_opt.hold_rc_mode global_routing
 ```
 
-`timing_opt.hold_margin` maps to `sizer_ecc.json`'s `hold_stage.hold_margin`, is in ns, defaults to `0.1`, and is emitted as `-hold_margin VALUE` in the generated `hold.cmd_file`. `timing_opt.hold_rc_mode` selects the `hold_stage` RC mode; `global_routing` also generates `hold.rc_file` and emits `-setRCFile`.
+`timing_opt.hold_margin` maps to `sizer_ecc.json`'s `hold_stage.hold_margin`, is in ns, defaults to `0.05`, and is emitted as `-hold_margin VALUE` in the generated `hold.cmd_file`. `timing_opt.hold_rc_mode` selects the `hold_stage` RC mode; `global_routing` also generates `hold.rc_file` and emits `-setRCFile`.
 
 
 ### 15.6 cts and routing

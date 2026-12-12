@@ -45,17 +45,17 @@ def test_the_post_filler_stage_is_bracketed_and_lettered():
     lines = _render(_view())
 
     assert [_row(lines, step).split()[1:3] for step in ("lvs", "drc", "rcx")] == [
-        ["13a", "┐"],
-        ["13b", "│"],
-        ["13e", "┘"],
+        ["12a", "┐"],
+        ["12b", "│"],
+        ["12e", "┘"],
     ]
-    assert _row(lines, "sta").split()[1:3] == ["14a", "┐"]
-    assert _row(lines, "power_analysis").split()[1:3] == ["14b", "┘"]
+    assert _row(lines, "sta").split()[1:3] == ["13a", "┐"]
+    assert _row(lines, "power_analysis").split()[1:3] == ["13b", "┘"]
     assert _LEGEND in lines
 
 
 def test_a_step_alone_in_its_stage_has_a_bare_number_and_no_bracket():
-    assert _row(_render(_view()), "routing").split()[:4] == ["[✔]", "11", "routing", "ecc"]
+    assert _row(_render(_view()), "routing").split()[:4] == ["[✔]", "10", "routing", "ecc"]
 
 
 def test_the_table_lists_producers_and_the_check_tag():
@@ -70,10 +70,10 @@ def test_the_label_and_bracket_share_one_column_aligned_to_the_widest_label():
     lines = _render(_view())
 
     assert [_row(lines, step)[5:10].rstrip() for step in ("filler", "lvs", "drc", "rcx")] == [
-        "12",
-        "13a ┐",
-        "13b │",
-        "13e ┘",
+        "11",
+        "12a ┐",
+        "12b │",
+        "12e ┘",
     ]
 
 
@@ -81,17 +81,17 @@ def test_a_disabled_step_has_an_empty_number_and_the_stages_renumber():
     lines = _render(_view(skip=[*DEFAULT_SKIP_STEPS, "cts"]))
 
     assert _row(lines, "cts").split()[:4] == ["[", "]", "cts", "ecc"]
-    assert _row(lines, "legalization").split()[1] == "8"
-    assert _row(lines, "harden").split()[1] == "15"
+    assert _row(lines, "legalization").split()[1] == "7"
+    assert _row(lines, "harden").split()[1] == "14"
 
 
 def test_a_disabled_step_inside_a_parallel_stage_keeps_the_bracket_continuous():
     lines = _render(_view(skip=[*DEFAULT_SKIP_STEPS, "drc"]))
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "antenna_check")] == [
-        ["[✔]", "13a", "┐"],
+        ["[✔]", "12a", "┐"],
         ["[", "]", "│"],
-        ["[✔]", "13b", "│"],
+        ["[✔]", "12b", "│"],
     ]
     assert _LEGEND in lines
 
@@ -101,8 +101,8 @@ def test_a_disabled_step_before_a_parallel_stage_is_outside_the_bracket():
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "rcx")] == [
         ["[", "]", "lvs"],
-        ["[✔]", "13a", "┐"],
-        ["[✔]", "13d", "┘"],
+        ["[✔]", "12a", "┐"],
+        ["[✔]", "12d", "┘"],
     ]
 
 
@@ -126,7 +126,7 @@ def test_the_legend_states_how_many_steps_of_a_stage_run_at_once(max_parallel_st
 
     assert [line for line in lines if "┐…┘" in line] == [legend]
     # The stage labels and brackets show whatever the value.
-    assert _row(lines, "lvs").split()[1:3] == ["13a", "┐"]
+    assert _row(lines, "lvs").split()[1:3] == ["12a", "┐"]
 
 
 def test_no_legend_for_one_at_a_time_without_a_parallel_stage():
@@ -286,7 +286,7 @@ def test_an_inserted_lec_row_follows_its_step_and_is_tagged_inserted():
 
     assert _row(lines, "lec@cts").split() == [
         "[✔]",
-        "9",
+        "8",
         "lec@cts",
         "kepler_formal",
         "cts,",

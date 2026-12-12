@@ -145,7 +145,7 @@ def test_the_default_bounds_the_value_when_no_stage_is_parallel():
 def test_toggles_alone_keep_the_value_the_editor_started_with():
     result, _output = _edit([*_moves_to("diff_opt"), _SPACE, _ENTER], view_of=_view_of_project(2))
 
-    assert result == EditedSelection((), (), 2)
+    assert result == EditedSelection(("diff_sizing",), (), 2)
 
 
 def test_the_legend_and_key_hint_follow_the_value():
@@ -218,7 +218,7 @@ def test_windows_arrow_keys_move_the_cursor():
     # \xe0 + P is the Windows down arrow: enable diff_opt (row 7), then save.
     result, _output = _edit([*(["\xe0", "P"] * 6), _SPACE, _ENTER])
 
-    assert result == EditedSelection((), (), 4)
+    assert result == EditedSelection(("diff_sizing",), (), 4)
 
 
 @pytest.mark.parametrize(

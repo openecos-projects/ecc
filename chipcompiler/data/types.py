@@ -377,9 +377,13 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
-# New flows skip placement-parasitic diff_opt by default. An explicit skip
-# list replaces this policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
+# New flows skip standalone diff_opt and diff_sizing by default (timing sizing
+# is performed in timing_optimization). An explicit skip list replaces this
+# policy; existing ledgers are preserved.
+DEFAULT_SKIP_STEPS: Final = (
+    SkippableStepEnum.DIFF_OPT.value,
+    StepEnum.DIFF_SIZING.value,
+)
 
 # Upper bound on independent analysis steps a run executes at once; the
 # project ``[flow] max_parallel_steps`` key overrides it for a run.

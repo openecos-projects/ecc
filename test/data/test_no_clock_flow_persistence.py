@@ -60,7 +60,7 @@ def test_validate_flow_config_preserves_explicit_false_as_policy():
             {"clock_port": "clk"},
             "clk",
             {"preset": "rtl2gds"},
-            ("diff_opt",),
+            ("diff_opt", "diff_sizing"),
         ),
     ],
 )
