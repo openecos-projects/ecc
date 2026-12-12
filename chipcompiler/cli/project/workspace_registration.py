@@ -133,6 +133,7 @@ def import_managed_workspace(
     workspace_path: str,
     expected_pdk: str = "",
     blocking: bool = True,
+    automatic: bool = False,
 ) -> tuple[str, ExistingWorkspaceMetadata]:
     """Import an existing workspace into an existing Project manifest.
 
@@ -164,6 +165,7 @@ def import_managed_workspace(
             end_step=end_step,
             status=metadata.status,
             blocking=blocking,
+            automatic=automatic,
         )
 
     return _inspect_and_register(

@@ -16,19 +16,34 @@ import math
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from chipcompiler.cli.core.records import warning_record
-from chipcompiler.cli.project.config import load_project_config
+from chipcompiler.cli.project.config import ProjectConfig, load_project_config
+from chipcompiler.cli.project.effective_config import fill_missing_from_base
 from chipcompiler.cli.project.rtl_import import (
+    HANDOFF_TIMING_KEY,
     RtlImportError,
     contained_target,
     ensure_targets_available,
     project_root,
-    register_rtl,
+    register_rtl_locked,
 )
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.cli.project.timing_template import (
+    SDC_INPUT_FILENAME,
+    SDC_INPUT_TEMPLATE,
+    render_timing_template,
+)
+from chipcompiler.project.manifest import (
+    CONFIG_FILENAME,
+    ManifestError,
+    ProjectManifest,
+    assemble_config,
+    load_manifest,
+)
+from chipcompiler.project.manifest_write import manifest_lock
+from chipcompiler.utility.file import write_text_atomic
 
 HANDOFF_KIND = "ecc-fe-handoff"
 HANDOFF_SCHEMA_VERSION = 1
@@ -158,6 +173,16 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
             "fe_handoff_invalid", "handoff manifest lists no source files", str(handoff.path)
         )
 
+    with manifest_lock(root):
+        return _import_handoff_locked(root, handoff, force=force)
+
+
+def _import_handoff_locked(root: Path, handoff: Handoff, *, force: bool) -> list[dict]:
+    try:
+        project = load_manifest(str(root))
+    except ManifestError as exc:
+        raise RtlImportError("invalid_project_manifest", str(exc), str(root)) from exc
+
     rtl_root = root / "rtl"
     rtl_root.mkdir(exist_ok=True)
     inputs = handoff.files + handoff.headers
@@ -205,13 +230,32 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         design["frequency_mhz"] = handoff.frequency_mhz
     if timing:
         design["sdc"] = str(timing[0][1].relative_to(root))
-    register_rtl(root, design, rtl_entries, origin_filelist=str(filelist.relative_to(root)))
-    no_clock, setup_warnings = False, []
-    if handoff.clock_port_source == "none" and not timing:
-        no_clock, setup_warnings = _set_up_without_clock(root)
-    elif handoff.clock_port and not timing:
-        _follow_handoff_clock(root, handoff)
-    cfg = load_project_config(str(root / CONFIG_FILENAME))
+    previous = project.raw.get(HANDOFF_TIMING_KEY)
+    setup = _clock_setup(
+        root,
+        _project_config(project),
+        handoff,
+        design,
+        previous if isinstance(previous, dict) else {},
+    )
+    template_path = root / SDC_INPUT_FILENAME
+    if setup.template is not None:
+        write_text_atomic(template_path, setup.template[1])
+    try:
+        register_rtl_locked(
+            root,
+            design,
+            rtl_entries,
+            origin_filelist=str(filelist.relative_to(root)),
+            flow=setup.flow,
+            handoff_timing=setup.managed,
+        )
+    except (OSError, RtlImportError):
+        if setup.template is not None:
+            write_text_atomic(template_path, setup.template[0])
+        raise
+
+    cfg = _project_config(load_manifest(str(root)))
     result = {
         "project": str(root),
         "status": "rtl_imported",
@@ -222,68 +266,47 @@ def import_fe_handoff(project_dir: str, manifest: str, *, force: bool = False) -
         "clock_port": handoff.clock_port,
         # The frequency the project runs at: the timing input's when it has one.
         "frequency_mhz": cfg.design_frequency_mhz or None,
-        **({"no_clock": True} if no_clock else {}),
+        **({"no_clock": True} if setup.no_clock else {}),
         "sdc": design.get("sdc"),
         "handoff": str(handoff.path),
         "frontend": handoff.generator,
     }
     clock_warnings = _clock_warnings(cfg, handoff, compare_frequency=not timing)
-    return [*warnings, *setup_warnings, *clock_warnings, result]
+    return [*warnings, *setup.warnings, *clock_warnings, result]
 
 
-def _follow_handoff_clock(root: Path, handoff: Handoff) -> None:
-    """Point an unedited ``ecc init`` timing template at the handed-off clock.
-
-    The template declares ``clk`` at 10 ns, and a timing input supplies the
-    project's clock port and frequency in place of ``[design]``. While the
-    file is unedited it takes both from the manifest. An edited timing input
-    is the user's and is left alone; ``_clock_warnings`` reports a difference.
-    """
-    from chipcompiler.cli.project.timing_template import (
-        SDC_INPUT_TEMPLATE,
-        render_timing_template,
-    )
-
-    cfg = load_project_config(str(root / CONFIG_FILENAME))
-    port = handoff.clock_port
-    if not cfg.design_sdc or port is None or not _PLAIN_PORT.fullmatch(port):
-        return
-    try:
-        path = contained_target(root / cfg.design_sdc, root, handoff.path)
-        if path.read_text(encoding="utf-8") != SDC_INPUT_TEMPLATE:
-            return
-        period = 1000.0 / handoff.frequency_mhz if handoff.frequency_mhz else 10
-        path.write_text(render_timing_template(port, period), encoding="utf-8")
-    except (OSError, RtlImportError):
-        return
+def _project_config(project: ProjectManifest) -> ProjectConfig:
+    cfg = load_project_config(str(Path(project.project_dir) / CONFIG_FILENAME))
+    fill_missing_from_base(cfg, assemble_config(project, None), project.project_dir)
+    return cfg
 
 
-def _set_up_without_clock(root: Path) -> tuple[bool, list[dict]]:
-    """Set the project up for a design the frontend found to have no clock.
+@dataclass
+class _ClockSetup:
+    flow: dict[str, bool | None] = field(default_factory=dict)
+    managed: dict[str, object] = field(default_factory=dict)
+    warnings: list[dict] = field(default_factory=list)
+    template: tuple[str, str] | None = None
+    no_clock: bool = False
 
-    ``ecc init`` points ``design.sdc`` at a template whose primary clock is
-    ``clk``. While that file is unedited it is dropped, so the project runs in
-    no-clock mode. An edited timing input is the user's: it is kept, and a
-    warning says why the project still has a clock. Like ``ecc project set``,
-    the edit skips full project validation: an import may come before
-    ``ecc pdk set-root``.
-    """
-    from chipcompiler.cli.project.project_application import (
-        ProjectApplicationError,
-        apply_project,
-    )
-    from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
-    from chipcompiler.project.manifest import ManifestError
 
-    cfg = load_project_config(str(root / CONFIG_FILENAME))
-    unsets: tuple[str, ...] = ()
-    if cfg.design_sdc:
-        try:
-            unedited = (root / cfg.design_sdc).read_text(encoding="utf-8") == SDC_INPUT_TEMPLATE
-        except OSError:
-            unedited = False
-        if not unedited:
-            return False, [
+def _clock_setup(
+    root: Path, cfg: ProjectConfig, handoff: Handoff, design: dict[str, object], previous: dict
+) -> _ClockSetup:
+    """Move setting values owned by an earlier import to the new handoff."""
+    has_policy = "flow.no_clock" in cfg._explicit_keys
+    owned_no_clock = has_policy and cfg.flow_no_clock is True and previous.get("no_clock") is True
+    incoming_timing = "sdc" in design
+    template = _managed_template(root, cfg, previous) if not incoming_timing else None
+    setup = _ClockSetup()
+    if owned_no_clock:
+        setup.managed["no_clock"] = True
+    if template is not None and previous.get("template_sha256"):
+        setup.managed["template_sha256"] = hashlib.sha256(template.encode()).hexdigest()
+
+    if handoff.clock_port_source == "none" and not incoming_timing:
+        if cfg.design_sdc and template is None:
+            setup.warnings.append(
                 warning_record(
                     "fe_handoff_clockless_timing_input",
                     timing_input=cfg.design_sdc,
@@ -291,26 +314,60 @@ def _set_up_without_clock(root: Path) -> tuple[bool, list[dict]]:
                     reason="the frontend found no clock in the design, but the timing input "
                     "declares one; to run without a clock, unset design.sdc",
                 )
-            ]
-        unsets = ("design.sdc",)
-    try:
-        apply_project(
-            root,
-            sets=("flow.no_clock=true",),
-            unsets=unsets,
-            add_rtl=(),
-            remove_rtl=(),
-            validate=False,
-        )
-    except (ManifestError, ProjectApplicationError) as exc:
-        return False, [
-            warning_record(
-                "fe_handoff_no_clock_not_set",
-                reason=f"the frontend found no clock in the design, but the project could not "
-                f"be set up without one ({exc}); set flow.no_clock = true and unset design.sdc",
             )
-        ]
-    return True, []
+        elif has_policy and cfg.flow_no_clock is not True:
+            setup.warnings.append(
+                warning_record(
+                    "fe_handoff_clock_mode_mismatch",
+                    reason="the handoff has no clock. Unset flow.no_clock or set it to true.",
+                )
+            )
+        else:
+            design.update(clock_port=None, sdc=None)
+            setup.managed.pop("template_sha256", None)
+            if not has_policy:
+                setup.flow["no_clock"] = True
+                setup.managed["no_clock"] = True
+            setup.no_clock = True
+    elif handoff.clock_port or incoming_timing:
+        if owned_no_clock:
+            setup.flow["no_clock"] = None
+            setup.managed.pop("no_clock")
+        elif has_policy and cfg.flow_no_clock is True:
+            setup.warnings.append(
+                warning_record(
+                    "fe_handoff_clock_mode_mismatch",
+                    reason="the import has a clock, but flow.no_clock is true; "
+                    "unset flow.no_clock to enable the clocked flow",
+                )
+            )
+        port = handoff.clock_port
+        if template is not None and port is not None and _PLAIN_PORT.fullmatch(port):
+            period = 1000.0 / handoff.frequency_mhz if handoff.frequency_mhz else 10
+            updated = render_timing_template(port, period)
+            if updated != template:
+                setup.template = template, updated
+            setup.managed["template_sha256"] = hashlib.sha256(updated.encode()).hexdigest()
+    return setup
+
+
+def _managed_template(root: Path, cfg: ProjectConfig, previous: dict) -> str | None:
+    """Recognize the shipped template or text written by the earlier import."""
+    path = root / SDC_INPUT_FILENAME
+    if not cfg.design_sdc or path.is_symlink():
+        return None
+    configured = root / cfg.design_sdc
+    try:
+        if configured.is_symlink() or configured.resolve(strict=True) != path:
+            return None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return None
+    if text == SDC_INPUT_TEMPLATE or (
+        hashlib.sha256(text.encode()).hexdigest() == previous.get("template_sha256")
+    ):
+        return text
+    return None
 
 
 def _timing_input(root: Path, sdc: Path | None) -> tuple[list[tuple[Path, Path]], list[dict]]:

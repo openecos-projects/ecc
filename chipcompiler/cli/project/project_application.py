@@ -23,6 +23,7 @@ from chipcompiler.project.manifest_write import (
     manifest_lock,
     update_manifest_locked,
 )
+from chipcompiler.project.retention import is_intentionally_unregistered
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -134,7 +135,9 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
                 from chipcompiler.utility.workspace_lock import workspace_lock
 
                 with workspace_lock(workspace, blocking=blocking):
-                    if _recover_missing_workspace_refresh_exchange(workspace):
+                    if _recover_missing_workspace_refresh_exchange(
+                        project, entry.workspace_id, workspace, blocking=blocking
+                    ):
                         repairs.append(f"refresh_exchange:{entry.workspace_id}")
             except BlockingIOError:
                 busy.append(entry.workspace_id)
@@ -180,7 +183,8 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
             continue
         try:
             workspace_id = _reconcile_orphan_workspace(project, candidate, blocking=blocking)
-            repairs.append(f"orphan_workspace:{workspace_id}")
+            if workspace_id is not None:
+                repairs.append(f"orphan_workspace:{workspace_id}")
         except BlockingIOError:
             busy.append(candidate.name)
         except Exception as exc:
@@ -197,7 +201,7 @@ def reconcile_project_state(project_dir: str | Path, *, blocking: bool) -> Proje
     return ProjectReconcileReport(tuple(repairs), tuple(busy), tuple(errors))
 
 
-def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: bool) -> str:
+def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: bool) -> str | None:
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
     from chipcompiler.engine.workspace.lifecycle import (
         WorkspaceLifecycleError,
@@ -217,6 +221,8 @@ def _reconcile_orphan_workspace(project: Path, candidate: Path, *, blocking: boo
                 "workspace_orphan_unsafe", "Workspace identity changed during reconcile"
             )
         manifest = load_manifest(str(project))
+        if is_intentionally_unregistered(manifest.raw, candidate):
+            return None
         snapshot = read_engineering_snapshot_from_directory(candidate)
         try:
             ledger = json.loads(
@@ -343,7 +349,9 @@ def _reconcile_workspace_state(
             raise ProjectApplicationError(
                 "workspace_identity_changed", "Workspace registration changed during reconcile"
             )
-        if _reconcile_workspace_refresh_exchange(workspace):
+        if _reconcile_workspace_refresh_exchange(
+            project, workspace_id, workspace, blocking=blocking
+        ):
             repairs.append(f"refresh_exchange:{workspace_id}")
         recover_workspace_file_transaction(workspace)
         raw_processes = current.raw.get("runtime_processes", {})
@@ -375,20 +383,23 @@ def _reconcile_workspace_state(
             repairs.append(f"interrupted_flow:{workspace_id}")
 
 
-def _reconcile_workspace_refresh_exchange(workspace: Path) -> bool:
+def _reconcile_workspace_refresh_exchange(
+    project: Path, workspace_id: str, workspace: Path, *, blocking: bool
+) -> bool:
     """Recover one provable Workspace refresh exchange while its lock is held."""
-    from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
+    from chipcompiler.engine.snapshot.store import (
+        SNAPSHOT_FILENAME,
+        read_engineering_snapshot_file,
+        read_engineering_snapshot_from_directory,
+    )
+    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
     from chipcompiler.engine.workspace.lifecycle import (
+        PENDING_REFRESH_SNAPSHOT,
         WorkspaceLifecycleError,
         exchange_directories,
     )
 
-    prefix = f".{workspace.name}.staging-"
-    candidates = [
-        candidate
-        for candidate in workspace.parent.iterdir()
-        if candidate.name.startswith(prefix) and (candidate.is_dir() or candidate.is_symlink())
-    ]
+    candidates = refresh_staging_siblings(workspace)
     if not candidates:
         return False
     if len(candidates) != 1:
@@ -403,6 +414,25 @@ def _reconcile_workspace_refresh_exchange(workspace: Path) -> bool:
             "Refresh staging must be a direct, non-symlink sibling directory",
         )
     target_snapshot = read_engineering_snapshot_from_directory(workspace)
+    published = staging / "home" / SNAPSHOT_FILENAME
+    pending = staging / "home" / PENDING_REFRESH_SNAPSHOT
+    if (
+        not published.exists()
+        and not published.is_symlink()
+        and pending.is_file()
+        and not pending.is_symlink()
+        and not staging.name.endswith(".exchange-old")
+    ):
+        pending_snapshot = read_engineering_snapshot_file(pending)
+        if (
+            pending_snapshot["workspaceId"] == target_snapshot["workspaceId"]
+            and pending_snapshot["workspaceRevision"] == target_snapshot["workspaceRevision"] + 1
+        ):
+            _require_refresh_command_proof(
+                staging, pending_snapshot, target_snapshot["workspaceRevision"]
+            )
+            shutil.rmtree(staging)
+            return True
     staging_snapshot = read_engineering_snapshot_from_directory(staging)
     if target_snapshot["workspaceId"] != staging_snapshot["workspaceId"]:
         raise WorkspaceLifecycleError(
@@ -412,33 +442,32 @@ def _reconcile_workspace_refresh_exchange(workspace: Path) -> bool:
     target_revision = target_snapshot["workspaceRevision"]
     staging_revision = staging_snapshot["workspaceRevision"]
     if staging_revision == target_revision + 1:
-        _require_refresh_command_proof(staging, staging_snapshot, target_revision)
+        retain_backup = _require_refresh_command_proof(staging, staging_snapshot, target_revision)
         exchange_directories(workspace, staging)
-        shutil.rmtree(staging)
-        return True
-    if target_revision == staging_revision + 1:
-        _require_refresh_command_proof(workspace, target_snapshot, staging_revision)
-        shutil.rmtree(staging)
-        return True
-    raise WorkspaceLifecycleError(
-        "workspace_refresh_recovery_unproven",
-        "Refresh staging revisions do not form one committed update",
+    elif target_revision == staging_revision + 1:
+        retain_backup = _require_refresh_command_proof(workspace, target_snapshot, staging_revision)
+    else:
+        raise WorkspaceLifecycleError(
+            "workspace_refresh_recovery_unproven",
+            "Refresh staging revisions do not form one committed update",
+        )
+    _complete_reconciled_refresh(
+        project, workspace_id, workspace, staging, retain_backup=retain_backup, blocking=blocking
     )
+    return True
 
 
-def _recover_missing_workspace_refresh_exchange(workspace: Path) -> bool:
+def _recover_missing_workspace_refresh_exchange(
+    project: Path, workspace_id: str, workspace: Path, *, blocking: bool
+) -> bool:
     """Roll forward the portable exchange state after its first rename."""
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
+    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 
     if workspace.exists() or workspace.is_symlink():
         return False
-    prefix = f".{workspace.name}.staging-"
-    candidates = [
-        candidate
-        for candidate in workspace.parent.iterdir()
-        if candidate.name.startswith(prefix) and (candidate.is_dir() or candidate.is_symlink())
-    ]
+    candidates = refresh_staging_siblings(workspace)
     if not candidates:
         return False
     backups = [candidate for candidate in candidates if candidate.name.endswith(".exchange-old")]
@@ -464,15 +493,64 @@ def _recover_missing_workspace_refresh_exchange(workspace: Path) -> bool:
             "workspace_refresh_recovery_unproven",
             "Portable refresh exchange revisions or identity do not match",
         )
-    _require_refresh_command_proof(staging, updated, previous["workspaceRevision"])
+    retain_backup = _require_refresh_command_proof(staging, updated, previous["workspaceRevision"])
     os.rename(staging, workspace)
-    shutil.rmtree(backup)
+    _complete_reconciled_refresh(
+        project, workspace_id, workspace, backup, retain_backup=retain_backup, blocking=blocking
+    )
     return True
+
+
+def _complete_reconciled_refresh(
+    project: Path,
+    workspace_id: str,
+    workspace: Path,
+    replaced: Path,
+    *,
+    retain_backup: bool,
+    blocking: bool,
+) -> None:
+    from chipcompiler.engine.workspace.backup import complete_refresh_exchange
+    from chipcompiler.project.api import project_manifest_mutator, workspace_backup_registration
+
+    # External workspaces can keep their backup beside the original, outside
+    # the Project's archive-entry namespace.
+    if not retain_backup or not workspace.is_relative_to(project):
+        complete_refresh_exchange(replaced, workspace, retain_backup=retain_backup)
+        return
+    with manifest_lock(project, blocking=blocking):
+        entry = load_manifest(str(project)).find_workspace(workspace_id)
+        if entry is None or Path(entry.workspace_path) != workspace:
+            raise ProjectApplicationError(
+                "workspace_identity_changed", "Workspace registration changed during reconcile"
+            )
+        backup = complete_refresh_exchange(replaced, workspace, retain_backup=True)
+        assert backup is not None
+
+        def mutate(document: dict) -> None:
+            project_manifest_mutator(
+                project, workspace_backup_registration(backup, source_workspace_id=workspace_id)
+            )(document)
+            project_manifest_mutator(
+                project,
+                {
+                    "type": "repoint_generation_pointers",
+                    "replaced_workspace_id": workspace_id,
+                    "backup_workspace_id": backup.name,
+                },
+            )(document)
+
+        try:
+            if not update_manifest_locked(project, mutate):
+                raise OSError("Project Manifest update failed")
+        except (OSError, ValueError):
+            backup.rename(replaced)
+            raise
 
 
 def _require_refresh_command_proof(
     updated_workspace: Path, snapshot: dict, source_revision: int
-) -> None:
+) -> bool:
     from chipcompiler.engine.workspace.lifecycle import (
         WorkspaceLifecycleError,
         request_revision,
@@ -512,6 +590,7 @@ def _require_refresh_command_proof(
             not isinstance(metadata, dict)
             or metadata.get("operation") != "update"
             or metadata.get("expectedRevision") != source_revision
+            or not isinstance(metadata.get("retainBackup", True), bool)
             or not isinstance(request, dict)
             or set(request) != {"workspaceSpec", "workspaceBindings"}
         ):
@@ -526,12 +605,14 @@ def _require_refresh_command_proof(
             request_revision(source_revision, pinned=pinned),
         )
         if record.get("fingerprint") == expected:
-            matches.append(record)
+            # Older ledgers did not record the user's backup preference.
+            matches.append(metadata.get("retainBackup", True))
     if len(matches) != 1:
         raise WorkspaceLifecycleError(
             "workspace_refresh_recovery_unproven",
             "Refresh staging has no unique matching update command",
         )
+    return matches[0]
 
 
 def _remove_runtime_entry(

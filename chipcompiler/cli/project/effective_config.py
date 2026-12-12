@@ -203,7 +203,7 @@ def resolve_effective_config(
             return CommandResult.err([error_record("config_error", reason=unreadable)])
         cfg, flow_config = _manifest_only_config(ctx, assembled, entry)
     else:
-        _fill_missing_from_base(cfg, assembled, ctx.project_dir)
+        fill_missing_from_base(cfg, assembled, ctx.project_dir)
         if entry is not None and "flow.preset" not in cfg._explicit_keys:
             flow_config = entry_flow_config(entry)
 
@@ -308,7 +308,7 @@ def _assembled_frequency(assembled: Mapping[str, object]) -> float:
         return 0.0
 
 
-def _fill_missing_from_base(cfg, assembled: dict, project_dir: str) -> None:
+def fill_missing_from_base(cfg: "ProjectConfig", assembled: dict, project_dir: str) -> None:
     """Fill a hybrid config's missing fields; explicit ecc.toml values win.
 
     Presence, not truthiness: a key present in ecc.toml — even with an
@@ -365,7 +365,11 @@ def validate_effective(
     from chipcompiler.cli.project import flow_selection
     from chipcompiler.cli.project.config import validate_project_config
 
-    errors = validate_project_config(cfg, validate_timing_input=validate_timing_input)
+    errors = validate_project_config(
+        cfg,
+        validate_timing_input=validate_timing_input,
+        cli_overrides=cli_overrides if fresh else None,
+    )
     # validate_project_config checks the ecc.toml policy on the preset; the
     # run's own flow config (a range or a project.json policy) is checked here.
     if isinstance(flow_config, dict):

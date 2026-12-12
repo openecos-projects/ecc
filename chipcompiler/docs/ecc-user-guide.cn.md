@@ -379,7 +379,9 @@ max_parallel_steps = 4
 ecc check [--project DIR] [--workspace NAME] [--plain]
 ```
 
-校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）：
+校验 `ecc.toml` 必填项（design/pdk/flow）、PDK 名称与内容（tech LEF/LEF/liberty，以及流程目标中各步骤所需的资源，例如 `filler`、`harden` 需要的 GDS layer map——与 `ecc run` 的 PDK 检查一致），并逐一校验每个声明的 RTL 源文件（源文件缺失即失败）。指定 `--workspace NAME` 时改为按该 workspace 解析出的有效配置校验（应用 manifest 回退与入口层范围），而不是裸项目。不带 `--workspace` 时：项目还没有活动的 workspace 则校验裸项目，只有一个活动 workspace 则自动选中它，有多个则必须指定 `--workspace`（否则报 `workspace_required`）。
+
+显式填写的字段须符合文档规定的 TOML 类型。例如 `design.sdc` 必须是字符串路径。类型错误会让检查失败并阻止新建工作区。
 
 ```console
 $ ecc check        # PDK 未就绪时
@@ -1065,8 +1067,8 @@ ecc rtl import \
 导入时只读取这份清单，不读取 ECC-FE 工程的其他内容。清单列出的源文件和
 头文件按原有目录结构复制到 `<project>/rtl/` 下，并生成 `rtl/design.f`，
 其中带有设计的 include 目录、宏定义（`+define+`）和参数覆盖
-（`-G NAME=value`）。`design.top` 取自清单；清单给出时钟端口时，同时写入
-`design.clock_port`；目标频率不导入。以下情况会拒绝导入：
+（`-G NAME=value`）。`design.top` 取自清单。清单提供的时钟端口和频率
+也会写入 `[design]`。以下情况会拒绝导入：
 
 | 错误 | 含义 |
 | --- | --- |
@@ -1087,12 +1089,18 @@ ECC 不读取完整的 SDC/Tcl 脚本，因此不会转换这类文件：设计�
 频率（`frequency_mhz`）。如果项目的 `design.sdc` 时序输入声明了主时钟，端口和
 频率都以它为准：
 
-- 该文件仍是未改动的 `ecc init` 模板时，导入会按交接的时钟改写其中的
-  `primary_clocks`：端口，以及周期 `1000 / frequency_mhz`。
+- 导入会更新 `ecc init` 的默认模板，以及上次交接导入生成且未被修改的模板，
+  将时钟端口和周期（`1000 / frequency_mhz`）写入 `primary_clocks`。
 - 改动过的时序输入会保留。它的时钟端口或频率与设计不一致时，导入给出
   `clock_port_mismatch` 或 `fe_handoff_frequency_mismatch` 警告；请修改时序输入里
   的 `primary_clocks`。
 - 时序输入是随交接清单一起导入的，则不比较频率。
+
+交接清单明确说明设计无时钟且未附带时序输入时，ECC 可以解除对默认模板的引用，
+清除原有时钟端口，并启用 `flow.no_clock`。之后导入带时钟的设计时，如果
+无时钟设置是导入命令自动写入的，ECC 会清除它。用户明确设置的值以及旧版 ECC
+中来源无法确认的设置会保留。创建新的 Workspace 前，请检查
+`fe_handoff_clock_mode_mismatch` 和其他时序警告。
 
 该命令会写入 `ecc.toml` 的 `design.rtl`，并更新
 `project.json.base_design.rtl_list` 及源输入元数据。创建 Workspace 前建议先
@@ -1165,6 +1173,9 @@ ecc workspace delete <NAME> [--delete-directory]
 ecc workspace reset-flow <NAME>     # 清除持久化 flow 状态，下次 run 从头开始
 ecc workspace reconcile-deletes     # 崩溃后收尾未完成的 workspace 删除
 ```
+
+`delete` 保留目录时，项目会记录该目录是主动注销的。`project doctor --fix` 和
+`project reconcile` 会保留注销状态。可以用 `workspace import` 显式重新登记保留的目录。
 
 `reconcile-deletes` 面向整个项目，不需要选择工作区，也不接受 `--workspace`。
 在项目根目录运行，或使用 `ecc workspace reconcile-deletes --project /path/to/project`

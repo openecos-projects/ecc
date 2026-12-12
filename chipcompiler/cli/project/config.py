@@ -8,12 +8,15 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from chipcompiler.rtl2gds import NoClockDecision
 
+from chipcompiler.data.pdk import BUILTIN_PDK_NAMES
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
+from .config_fields import FREQUENCY_ERROR, project_field_type_errors
 from .timing_inputs import resolve_timing_input_metadata
 
-SUPPORTED_PDK_NAMES = {"ics55"}
+#: PDK names `pdk.name` accepts: the built-in profiles of chipcompiler.data.pdk.
+SUPPORTED_PDK_NAMES = BUILTIN_PDK_NAMES
 
 
 def _unsupported_flow_run_problem(value: object) -> str:
@@ -74,6 +77,7 @@ class ProjectConfig:
     # ("project.json" / "ecc.toml"); None when never resolved.
     _skip_steps_source: str | None = field(default=None, init=False, repr=False)
     _toml_error: str | None = field(default=None, init=False, repr=False)
+    _field_type_errors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _param_errors: list[str] = field(default_factory=list, init=False, repr=False)
     _timing_input_error: str | None = field(default=None, init=False, repr=False)
     # Raw design.clock_port material. The display/parameter field remains a
@@ -197,6 +201,7 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
         project_dir=project_dir,
     )
     cfg._clock_material = design.get("clock_port", "")
+    cfg._field_type_errors = project_field_type_errors(data)
 
     if "run" in flow:
         cfg._flow_config_errors.append(_unsupported_flow_run_problem(raw_run))
@@ -269,17 +274,40 @@ def _supported_flow_presets() -> set[str]:
     return set(rtl2gds_api.get_flow_builders())
 
 
-def validate_project_config(cfg: ProjectConfig, *, validate_timing_input: bool = True) -> list[str]:
+def validate_project_config(
+    cfg: ProjectConfig,
+    *,
+    validate_timing_input: bool = True,
+    cli_overrides: dict[str, object] | None = None,
+) -> list[str]:
     if cfg._toml_error:
         return [f"malformed ecc.toml: {cfg._toml_error}"]
 
-    errors = []
+    project_timing_fields = {"design.sdc", "design.clock_port", "design.frequency_mhz"}
+    errors = [
+        problem
+        for key, problem in cfg._field_type_errors.items()
+        if validate_timing_input or key not in project_timing_fields
+    ]
 
     for pe in cfg._pdk_config_errors:
         errors.append(f"invalid PDK configuration: {pe}")
 
     for pe in cfg._param_errors:
         errors.append(f"invalid params: {pe}")
+
+    if validate_timing_input and (cfg.params_overrides or cli_overrides):
+        from chipcompiler.cli.project.params import (
+            placement_overrides,
+            project_placement_parameters,
+        )
+
+        overrides = (cfg.params_overrides or {}) | (cli_overrides or {})
+        if placement_overrides(overrides):
+            try:
+                project_placement_parameters(cfg, overrides)
+            except (OSError, ValueError) as exc:
+                errors.append(f"invalid params: placement: {exc}")
 
     if not cfg.design_name:
         errors.append("design.name is required")
@@ -304,10 +332,12 @@ def validate_project_config(cfg: ProjectConfig, *, validate_timing_input: bool =
             requires_timing = clock_retained or no_clock is None or not no_clock.enabled
             if requires_timing and not clock_retained:
                 errors.append("design.clock_port is required")
-            if requires_timing and (
-                not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0
+            if (
+                requires_timing
+                and (not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0)
+                and FREQUENCY_ERROR not in errors
             ):
-                errors.append("design.frequency_mhz must be greater than 0")
+                errors.append(FREQUENCY_ERROR)
     if not cfg.pdk_name:
         errors.append("pdk.name is required")
     elif cfg.pdk_name not in SUPPORTED_PDK_NAMES:

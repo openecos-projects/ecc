@@ -13,6 +13,7 @@ from z3 import (
     ArithRef,
     Bool,
     If,
+    Implies,
     Int,
     Not,
     Or,
@@ -248,37 +249,40 @@ def test_check_step_result_completeness() -> None:
     solver.pop()
 
 
-@pytest.mark.xfail(
-    reason="create_step_workspaces() does not track taint; downstream steps "
-    "are not created on failure",
-    strict=False,
-)
 @pytest.mark.parametrize("num_steps", [4, 6, 9])
 def test_no_stale_output_propagation(num_steps: int) -> None:
-    """BMC: if step K fails during execution, downstream steps K+1..N-1
-    should not claim Success using stale data.
+    """BMC: a step never claims Success on data from a run that is not current.
 
-    Note: during creation, create_step_workspaces() breaks the chain on
-    failure, so downstream steps are never created. However, during
-    execution, a step can fail (Incomplete) while its output directory
-    contains partial data. This test documents that no taint tracking
-    exists to prevent a step after a failure from "succeeding" on stale data.
+    The code enforces this at the acceptance point and at publication:
 
-    In practice, run_steps() stops at the first Incomplete step, so this
-    scenario does not occur in normal operation. The test remains as
-    documentation of the absence of taint tracking.
+    - ``build_step_request._link`` accepts an upstream response only for the
+      run the flow ledger claims (the record is Success); a replaced or failed
+      run is linked unanswered.
+    - ``readiness.missing_design_data`` makes the worker refuse a step whose
+      required design data was not accepted (fail closed).
+    - ``build_step_response`` publishes no design or analysis data for a
+      failed step, so nothing downstream can accept its outputs.
+
+    Model: accepted[i] -- step i's run is the one the ledger claims;
+    tainted[i] -- step i's inputs include data from an unaccepted run.
     """
     succeeded: list[Any] = [Bool(f"succ_{i}") for i in range(num_steps)]
+    accepted: list[Any] = [Bool(f"accepted_{i}") for i in range(num_steps)]
     tainted: list[Any] = [Bool(f"taint_{i}") for i in range(num_steps)]
 
     solver = Solver()
 
-    # Step 0 is never tainted (it reads from origin)
+    # Step 0 reads the origin: never tainted, and it accepts nothing upstream.
     solver.add(Not(tainted[0]))
 
-    # Taint propagation: tainted[i] = NOT succeeded[i-1] OR tainted[i-1]
     for i in range(1, num_steps):
-        solver.add(tainted[i] == Or(Not(succeeded[i - 1]), tainted[i - 1]))
+        # The ledger claims a run only when it succeeded on accepted inputs
+        # (a replaced run is reset; see data.handshake.stale).
+        solver.add(accepted[i - 1] == And(succeeded[i - 1], Not(tainted[i - 1])))
+        # Taint: the step read an unaccepted upstream run, or a tainted one.
+        solver.add(tainted[i] == Or(Not(accepted[i - 1]), tainted[i - 1]))
+        # The worker refuses to run without accepted inputs (fail closed).
+        solver.add(Implies(succeeded[i], accepted[i - 1]))
 
     # There exists at least one failure
     solver.add(Or(*[Not(s) for s in succeeded]))

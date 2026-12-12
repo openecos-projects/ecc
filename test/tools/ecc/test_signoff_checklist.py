@@ -893,7 +893,12 @@ def test_advisory_steps_have_nonblocking_detail_checklists(tmp_path):
             assert items["artifact.antenna_check.report"]["state"] == "failed"
             assert items["artifact.antenna_check.report"]["blocked"] is False
         else:
-            assert len(items) == 1
+            # EMIR additionally reports its data provenance and supply coverage.
+            assert len(items) == 3
+            assert items["quality.emir.technology"]["state"] == "unavailable"
+            assert items["quality.emir.technology"]["blocked"] is False
+            assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+            assert items["quality.emir.supply_coverage"]["blocked"] is False
 
 
 def test_power_and_antenna_reports_are_checklist_artifacts(tmp_path):
@@ -1323,10 +1328,14 @@ def test_design_building_step_checks_the_design_it_hands_on(tmp_path, step_name)
 
     # Nothing written yet, as after a failed or cancelled run.
     assert refresh_step_checklist(workspace, step) is False
-    assert [(item["id"], item["state"]) for item in step.checklist.checklist] == [
+    expected_ids = [
         (f"artifact.{step_name}.def", "failed"),
         (f"artifact.{step_name}.verilog", "failed"),
     ]
+    if step_name == StepEnum.FILLER.value:
+        # The filler step also owns antenna repair.
+        expected_ids.append(("quality.antenna.repair", "warning"))
+    assert [(item["id"], item["state"]) for item in step.checklist.checklist] == expected_ids
 
     assert step.output.def_ is not None and step.output.verilog is not None
     step.output.def_.write_bytes(b"DEF")
@@ -1334,7 +1343,10 @@ def test_design_building_step_checks_the_design_it_hands_on(tmp_path, step_name)
 
     # The declared GDS is not required: only filler writes one, and LVS checks it.
     assert refresh_step_checklist(workspace, step) is True
-    assert [item["state"] for item in step.checklist.checklist] == ["pass", "pass"]
+    expected_states = ["pass", "pass"]
+    if step_name == StepEnum.FILLER.value:
+        expected_states.append("warning")
+    assert [item["state"] for item in step.checklist.checklist] == expected_states
 
 
 @pytest.mark.parametrize(
@@ -1435,3 +1447,32 @@ def test_vacuous_antenna_gate_is_unavailable_and_only_warns(tmp_path, records):
     assert gate["state"] == "unavailable"
     assert item["policy"] == "warn"
     assert item["blocked"] is False
+
+
+def test_timing_optimization_checklist_owns_setup_and_hold_repair(tmp_path):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(name=SkippableStepEnum.TIMING_OPT.value, tool="sizer")
+
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+
+    owner = items["quality.timing_opt.repair_owner"]
+    assert owner["state"] == "pass"
+    assert "rerunning" in owner["summary"]
+    hold = items["quality.timing_opt.hold_repair"]
+    assert hold["state"] == "warning"
+    assert "MIN/FF" in hold["summary"]
+    assert hold["policy"] == "warn"
+    assert hold["blocked"] is False
+
+
+def test_timing_optimization_hold_repair_passes_when_min_liberty_is_declared(tmp_path):
+    sta_config = tmp_path / "sta_ecc.json"
+    sta_config.write_text(json.dumps({"liberty": [{"corner": "MIN", "path": ["ff.lib"]}]}))
+    workspace = Workspace(
+        directory=tmp_path, design=OriginDesign(name="gcd"), config={"sta": sta_config}
+    )
+    step = EccStep(name=SkippableStepEnum.TIMING_OPT.value, tool="sizer")
+
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+
+    assert items["quality.timing_opt.hold_repair"]["state"] == "pass"

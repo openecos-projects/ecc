@@ -212,7 +212,7 @@ def test_macro_set_workspace_persists_and_invalidates_suffix(
     workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
@@ -263,7 +263,7 @@ def test_macro_set_snapshot_workspace_passes_placements_to_engine(
     workspace.parameters.data["macro"] = {
         "placements": [{"instance": "u_old", "x": 1.0, "y": 2.0, "orientation": "R0"}]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     captured = {}
 
     def fake_engine_mutation(ctx, workspace, schema, mutation, requested_value, status, scope):
@@ -319,7 +319,7 @@ def test_macro_remove_snapshot_workspace_passes_remaining_to_engine(
             {"instance": "u_keep", "x": 3.0, "y": 4.0, "orientation": "MX"},
         ]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     captured = {}
 
     def fake_engine_mutation(ctx, workspace, schema, mutation, requested_value, status, scope):
@@ -361,7 +361,7 @@ def test_macro_remove_workspace_absent_instance_is_noop(
     workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     workspace.parameters.path.write_text("# baseline params\n")
@@ -395,7 +395,7 @@ def test_macro_show_lists_entries_and_file(capsys, create_cli_project, monkeypat
     workspace.parameters.data["macro"] = {
         "placements": [{"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     rc = cli_main.run(
@@ -474,7 +474,7 @@ def test_macro_import_workspace_replaces_placements_and_invalidates_suffix(
     workspace.parameters.data["macro"] = {
         "placements": [{"instance": "u_old", "x": 1.0, "y": 2.0, "orientation": "R0"}]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     handoff = tmp_path / "macro_location.tcl"
@@ -748,7 +748,7 @@ def test_macro_show_reports_file_placements_and_divergence(
     workspace.parameters.data["macro"] = {
         "placements": [{"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     tcl_path = workspace_dir / "config" / "macro_location.tcl"
     tcl_path.parent.mkdir(parents=True)
@@ -785,7 +785,7 @@ def test_macro_show_reports_missing_handoff_file(
     workspace.parameters.data["macro"] = {
         "placements": [{"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}]
     }
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     rc = cli_main.run(

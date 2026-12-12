@@ -51,6 +51,7 @@ def create_engineering_snapshot(
     workspace_revision: int = 1,
     cause: str = "workspace.created",
     workspace_spec: object | None = None,
+    output_path: Path | None = None,
 ) -> dict[str, Any]:
     snapshot = _build_snapshot(
         workspace,
@@ -59,7 +60,7 @@ def create_engineering_snapshot(
         cause=cause,
         workspace_spec=workspace_spec,
     )
-    _write_snapshot(_snapshot_path(workspace), snapshot)
+    _write_snapshot(output_path or _snapshot_path(workspace), snapshot)
     return snapshot
 
 

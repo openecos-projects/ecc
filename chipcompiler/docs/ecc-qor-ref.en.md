@@ -269,6 +269,7 @@ Inputs: T_clk = 20 ns (frequency_max = 50 MHz), WS = +16.622 ns, HPWL = 3143.52 
 
 Key points:
 
+- **Repair ownership** (`gate_catalog.GATE_REPAIR_OWNERS`): the Stage column names who *measures* a gate; the four setup/hold gates (`GATE_SETUP_SLACK`, `GATE_HOLD_SLACK`, `GATE_SETUP_NVP`, `GATE_HOLD_NVP`) are *repaired* by `timing_optimization` — the Sizer's setup and FF hold passes run before routing, so a violation that survives routing is repaired by rerunning from `timing_optimization` with adjusted `timing_opt.*` parameters, never in the reports. Diagnosis entries name the owner and this remedy.
 - **RCX is not a gate** — parasitic-extraction corner coverage feeds the **evidence index** (§6): missing extraction lowers the evidence grade or triggers UNKNOWN, but it is not by itself a physical failure.
 - An unavailable gate comes in two flavors: `not_verified` (the stage did not complete successfully) and `corrupt` (the stage succeeded but its evidence is missing/corrupt). The former → overall NOT_VERIFIED; the latter → UNKNOWN. Neither is FAIL.
 - Intermediate-stage anomalies (detailed-routing violations, placement congestion overflow) only trigger feature-level WATCH/FAIL diagnoses — only **final signoff checks** that persist trigger PHYSICAL_FAIL.
@@ -343,7 +344,10 @@ qor_power_budget_w = 0.5
 - Invalid values (unknown profile, non-positive budget) do not abort: they degrade to the default and are surfaced as `CONFIG WARNING` lines in the report and in the `config_warnings` field.
 - Metric inputs outside their physical range (e.g. `core_utilization` outside (0, 1], negative counts/areas/lengths) are dropped: the metric becomes UNKNOWN (not scored) and a `CONFIG WARNING` is emitted.
 - A step `qor_metrics.json` that carries two records for the same metric id with different values makes that metric UNKNOWN (a gate on it is not verified) and adds a line to `config_warnings`; identical duplicates are accepted. The step runners (`QorMetrics`) apply the same rule per metric.
-- `qor_profile` / `qor_power_budget_w` are not yet part of the reviewed `ecc param` vocabulary or the GUI parameter panel (planned); for now edit `home/params.toml` and rerun any step (or run `ecc report qor`) to apply.
+- `qor_profile` / `qor_power_budget_w` are part of the `ecc param` vocabulary
+  (`qor.profile`, `qor.power_budget_w`; analysis-only, so setting them
+  invalidates no step). A zero or unset power budget leaves the power
+  dimension unscored.
 - Scoring thresholds (τ_I_pref = 1.25 etc.) are engine constants, not configurable; contact the toolchain maintainers for technology-specific calibration.
 
 ## 9. Data Sources and Metric Catalog

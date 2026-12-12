@@ -6,9 +6,10 @@ import os
 import shutil
 from pathlib import Path
 
-from chipcompiler.cli.project.toml_edit import set_scoped_key
+from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
-from chipcompiler.project.manifest_write import update_manifest
+from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.filelist import (
     _remove_inline_comment,
     disambiguate_name,
@@ -34,7 +35,13 @@ def import_project_rtl(
     root = project_root(project_dir)
     if filelist and verilog:
         raise RtlImportError("rtl_inputs_exclusive", "use --filelist or --verilog, not both")
+    with manifest_lock(root):
+        return _import_project_rtl_locked(root, filelist=filelist, verilog=verilog, force=force)
 
+
+def _import_project_rtl_locked(
+    root: Path, *, filelist: str | None, verilog: tuple[str, ...], force: bool
+) -> dict:
     rtl_root = root / "rtl"
     rtl_root.mkdir(exist_ok=True)
     copied: list[tuple[Path, Path]] = []
@@ -83,7 +90,7 @@ def import_project_rtl(
         assert source_list is not None
         _write_filelist(copied[0][1], source_list, sources, include_dirs)
 
-    register_rtl(
+    register_rtl_locked(
         root,
         {"rtl": rtl_config},
         rtl_entries,
@@ -105,6 +112,7 @@ _BASE_DESIGN_KEYS = {
     "frequency_mhz": "frequency_mhz",
     "sdc": "sdc",
 }
+HANDOFF_TIMING_KEY = "fe_handoff_timing"
 
 
 def project_root(project_dir: str) -> Path:
@@ -118,32 +126,49 @@ def project_root(project_dir: str) -> Path:
     return root
 
 
-def register_rtl(
+def register_rtl_locked(
     root: Path,
     design: dict[str, object],
     rtl_entries: list[str],
     *,
     origin_filelist: str | None,
+    flow: dict[str, bool | None] | None = None,
+    handoff_timing: dict[str, object] | None = None,
 ) -> None:
-    """Declare the imported RTL: *design* in ``ecc.toml``, the sources in ``project.json``."""
+    """Register the RTL while the caller holds the project manifest lock."""
     config_path = root / CONFIG_FILENAME
-    text = config_path.read_text(encoding="utf-8")
-    for name, value in design.items():
-        text = set_scoped_key(text, "design", name, value)
-    config_path.write_text(text, encoding="utf-8")
+    original = config_path.read_text(encoding="utf-8")
+    text = original
+    for table, values in (("design", design), ("flow", flow or {})):
+        for name, value in values.items():
+            if value is None:
+                text = remove_scoped_key(text, table, name) or text
+            else:
+                text = set_scoped_key(text, table, name, value)
 
     def mutate(document: dict) -> None:
         base = document.setdefault("base_design", {})
         base["rtl_list"] = rtl_entries
         for name, key in _BASE_DESIGN_KEYS.items():
-            if name in design:
+            if name in design and design[name] is None:
+                base.pop(key, None)
+            elif name in design:
                 base[key] = design[name]
         base["origin_verilog"] = rtl_entries[0] if rtl_entries else ""
         if origin_filelist:
             base["origin_filelist"] = origin_filelist
         document["design_name"] = document.get("design_name") or root.name
+        if handoff_timing:
+            document[HANDOFF_TIMING_KEY] = handoff_timing
+        elif handoff_timing is not None:
+            document.pop(HANDOFF_TIMING_KEY, None)
 
-    update_manifest(root, mutate)
+    if text != original:
+        write_text_atomic(config_path, text)
+    if not update_manifest_locked(root, mutate):
+        if text != original:
+            write_text_atomic(config_path, original)
+        raise RtlImportError("rtl_registration_failed", "could not update project.json", str(root))
 
 
 def _target_for(source: Path, base: Path, rtl_root: Path) -> Path:

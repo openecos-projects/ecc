@@ -14,6 +14,7 @@ from chipcompiler.engine.workspace.lifecycle import (
 from chipcompiler.project.api import project_manifest_mutator
 from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.retention import record_workspace_unregistration
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 _COMMAND_ID = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
@@ -89,6 +90,12 @@ def delete_managed_workspace(
         snapshot = _check_revision(workspace, expected_revision)
         if delete_directory:
             _validate_deletable_workspace(project, workspace, staging)
+            nested = load_manifest(str(project)).nested_workspace(workspace)
+            if nested is not None:
+                raise WorkspaceLifecycleError(
+                    "workspace_path_unsafe",
+                    f"Directory contains registered workspace {nested.workspace_id!r}",
+                )
             write_workspace_command(
                 workspace,
                 command_id,
@@ -109,12 +116,26 @@ def delete_managed_workspace(
                 manifest = load_manifest(str(project))
                 _require_entry(manifest, workspace_id, workspace)
                 _reject_running(manifest.raw, workspace_id)
-                if not update_manifest_locked(
-                    project,
-                    project_manifest_mutator(
-                        project, {"type": "delete_workspace", "workspace_id": workspace_id}
-                    ),
-                ):
+                remove_entry = project_manifest_mutator(
+                    project, {"type": "delete_workspace", "workspace_id": workspace_id}
+                )
+                if not delete_directory:
+                    write_workspace_command(
+                        workspace,
+                        command_id,
+                        fingerprint,
+                        snapshot["workspaceId"],
+                        snapshot["workspaceRevision"],
+                    )
+
+                def mutate(document: dict) -> None:
+                    remove_entry(document)
+                    if not delete_directory:
+                        record_workspace_unregistration(
+                            document, workspace, command_id, fingerprint
+                        )
+
+                if not update_manifest_locked(project, mutate):
                     raise WorkspaceLifecycleError(
                         "project_manifest_update_failed", "Project Manifest update failed"
                     )
@@ -122,14 +143,6 @@ def delete_managed_workspace(
             if delete_directory and staging.is_dir() and not workspace.exists():
                 staging.rename(workspace)
             raise
-        if not delete_directory:
-            write_workspace_command(
-                workspace,
-                command_id,
-                fingerprint,
-                snapshot["workspaceId"],
-                snapshot["workspaceRevision"],
-            )
     if delete_directory:
         shutil.rmtree(staging)
     return workspace

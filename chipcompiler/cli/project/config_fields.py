@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from math import isfinite
 
+FREQUENCY_ERROR = "design.frequency_mhz must be greater than 0"
+
 
 @dataclass(frozen=True)
 class ProjectField:
@@ -39,6 +41,31 @@ _FIELD_INDEX = {field.key: field for field in PROJECT_FIELDS}
 
 def lookup_project_field(key: str) -> ProjectField | None:
     return _FIELD_INDEX.get(key)
+
+
+def project_field_type_errors(data: dict) -> dict[str, str]:
+    """Validate declared TOML types before they can be normalized to defaults."""
+    errors = {}
+    for section in ("design", "pdk", "flow", "params"):
+        if section in data and not isinstance(data[section], dict):
+            errors[section] = f"[{section}] must be a TOML table"
+    for field in PROJECT_FIELDS:
+        # Flow policy and PDK overrides already have their own validators.
+        if field.table == "pdk.overrides" or field.key == "flow.no_clock":
+            continue
+        table = data.get(field.table)
+        if not isinstance(table, dict) or field.name not in table:
+            continue
+        value = table[field.name]
+        if field.list_value:
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                errors[field.key] = f"{field.key} must be an array of strings"
+        elif field.type == "float":
+            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+                errors[field.key] = FREQUENCY_ERROR
+        elif not isinstance(value, str):
+            errors[field.key] = f"{field.key} must be a string"
+    return errors
 
 
 def parse_project_field_values(

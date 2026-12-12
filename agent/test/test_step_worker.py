@@ -69,6 +69,12 @@ def test_agent_worker_runs_the_persisted_drc_step_from_its_request(monkeypatch, 
     parent_flow.create_step_workspaces(initialize_config=False)
     filler = parent_flow.get_workspace_step("filler")
     assert filler is not None and filler.directory is not None
+    # A run that answers successfully also claims Success in the ledger, and
+    # build_step_request links an upstream response only for a claimed run.
+    for record in parent_flow.workspace.flow.data.get("steps", []):
+        if record["name"] == "filler":
+            record["state"] = StateEnum.Success.value
+    assert parent_flow.save()
     publish_response(Path(workspace.directory), Path(filler.directory).name)
     payload = _write_request(parent_flow, "drc", "attempt-drc")
     drc = parent_flow.get_workspace_step("drc")

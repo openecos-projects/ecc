@@ -11,9 +11,31 @@ Workspace.
 
 import logging
 import os
+import shutil
+from collections.abc import Iterable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def refresh_staging_siblings(target: Path, siblings: Iterable[Path] | None = None) -> list[Path]:
+    prefix = f".{target.name}.staging-"
+    return [
+        sibling
+        for sibling in (target.parent.iterdir() if siblings is None else siblings)
+        if sibling.name.startswith(prefix) and (sibling.is_symlink() or sibling.is_dir())
+    ]
+
+
+def complete_refresh_exchange(replaced: Path, target: Path, *, retain_backup: bool) -> Path | None:
+    """Dispose of or archive the old generation after the replacement is committed."""
+    if not retain_backup:
+        shutil.rmtree(replaced)
+        return None
+    backup = retain_replaced_tree(replaced, target)
+    if backup is None:
+        raise OSError(f"Could not archive the replaced Workspace at {replaced}")
+    return backup
 
 
 def retain_replaced_tree(staging: Path, target: Path) -> Path | None:
