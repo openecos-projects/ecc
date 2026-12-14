@@ -251,9 +251,6 @@ class SnapshotSaveEccModule:
         path.write_bytes(b"EDB")
         return True
 
-    def render_thumbnail_png(self, path):
-        path.write_bytes(b"PNG")
-
     def feature_sammry(self, **_kwargs):
         return True
 
@@ -710,7 +707,10 @@ def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatc
         StepEnum.EMIR.value,
     ),
 )
-def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name):
+def test_save_data_writes_geometry_snapshot_for_physical_step(
+    tmp_path, step_name, thumbnail_renderer
+):
+    thumbnail_renderer()
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),

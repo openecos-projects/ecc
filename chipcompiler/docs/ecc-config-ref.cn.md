@@ -247,6 +247,8 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 
 #### 自动几何快照
 
+阶段的 `design.edb` 保存核心设计。启用预览时，ECC 优先复用同一设计已发布的缩略图，或调用 Studio 的 `chip-viewer-native`。独立 CLI 未安装 Viewer 时仍可保存设计，并清除上一轮的旧图。可用 `ECOS_CHIP_VIEWER_BIN` 指定程序路径。若指定的程序执行失败，ECC 保留上次已发布的设计和缩略图。升级后请从设计源文件重新生成旧版快照。
+
 `geometry.snapshot` 默认为 `true`。已有 workspace 可关闭自动生成的 Chip Viewer
 几何快照和布局缩略图：
 

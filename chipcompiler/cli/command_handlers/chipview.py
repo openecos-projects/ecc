@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -13,6 +12,7 @@ from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_workspace_path
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.tools.chip_viewer import viewer_candidates
 
 _GEOMETRY_SCHEMA_VERSION = 1
 _REQUIRED_FILES = (
@@ -204,24 +204,8 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str
     return values
 
 
-def _viewer_candidates(env: dict[str, str]) -> list[tuple[Path, str]]:
-    candidates: list[tuple[Path, str]] = []
-    explicit = env.get("ECOS_CHIP_VIEWER_BIN", "").strip()
-    if explicit:
-        candidates.append((Path(explicit).expanduser(), "ECOS_CHIP_VIEWER_BIN"))
-
-    resources = env.get("ECOS_ELECTRON_RESOURCES_PATH", "").strip()
-    if resources:
-        candidates.append((Path(resources) / "binaries" / "chip-viewer-native", "AppImage"))
-
-    path_viewer = shutil.which("chip-viewer-native", path=env.get("PATH"))
-    if path_viewer:
-        candidates.append((Path(path_viewer), "PATH"))
-    return candidates
-
-
 def _resolve_viewer(env: dict[str, str]) -> tuple[Path, str]:
-    candidates = _viewer_candidates(env)
+    candidates = viewer_candidates(env)
     for path, source in candidates:
         if path.is_file() and os.access(path, os.X_OK):
             return path, source

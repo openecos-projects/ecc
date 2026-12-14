@@ -172,8 +172,9 @@ def test_native_early_routing_leaves_no_csv(native_database, tmp_path, monkeypat
 
 
 def test_runner_saves_the_live_database_without_legacy_reload(
-    native_database, tmp_path, monkeypatch
+    native_database, tmp_path, monkeypatch, thumbnail_renderer
 ):
+    thumbnail_renderer()
     eccdb, database = native_database
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="native_place_test"))
     step = build_step(workspace, "placement", None, None, tool="dreamplace")

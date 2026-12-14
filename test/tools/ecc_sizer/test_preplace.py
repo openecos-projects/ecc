@@ -35,7 +35,6 @@ def test_preplace_publishes_native_pair_without_legalization(
         "create_db_engine",
         lambda *_: SimpleNamespace(
             save_data=lambda path, **_: path.write_bytes(b"EDB"),
-            render_thumbnail_png=lambda path: path.write_bytes(b"PNG"),
             close=lambda: None,
         ),
     )

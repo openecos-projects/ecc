@@ -273,7 +273,6 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
 
     native_module.write_timing_model.side_effect = write_model
     native_module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-    native_module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
 
     capture = workspace.directory / "capture"
     if record:

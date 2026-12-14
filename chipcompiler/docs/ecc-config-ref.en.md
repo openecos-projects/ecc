@@ -251,6 +251,8 @@ For full command output examples, see [ECC CLI User Guide §9](ecc-user-guide.en
 
 #### Automatic geometry snapshots
 
+The stage writes the core design to `design.edb`. For previews ECC reuses a matching thumbnail or invokes Studio’s `chip-viewer-native`. Without a viewer the standalone CLI publishes the design and removes stale previews. Set `ECOS_CHIP_VIEWER_BIN` to select an executable. If that renderer fails, the previous published design and thumbnail stay in place. Regenerate older snapshots from the source design after upgrading.
+
 `geometry.snapshot` defaults to `true`. To skip automatic Chip Viewer snapshots
 and layout thumbnails for an existing workspace:
 

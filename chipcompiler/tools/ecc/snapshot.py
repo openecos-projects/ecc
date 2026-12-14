@@ -9,17 +9,18 @@ from tempfile import TemporaryDirectory
 
 from chipcompiler.data import StepEnum
 from chipcompiler.data.flow.options import geometry_snapshot_codec
+from chipcompiler.tools.chip_viewer import render_thumbnail
 from chipcompiler.utility.path import file_identity
 
 from .artifact_reuse import existing_input_bundle, reusable_thumbnail
-from .binary_v3_toc import BUNDLE_DOMAIN, inspect_binary_v3, verify_binary_v3
+from .binary_v3_toc import BUNDLE_DOMAIN, inspect_binary_v3
 from .clock_tree import clock_tree_stage_for_step
 
 _CODECS = {"none": 0, "zstd": 1, "zlib": 2}
 _DRC_PACK = 0x000E
 _CLOCK_TREE_PACK = 0x000F
-# Required chunks for a viewer-ready published snapshot (core layout + render/overview).
-_LAYOUT_CHUNKS = frozenset(range(0x1, 0xE)) | {0x1001, 0x1002, 0x1003}
+# The viewer derives render shapes and overview tiles from these core chunks.
+_LAYOUT_CHUNKS = frozenset(range(0x1, 0xC)) | {0x1001, 0x1002, 0x1003}
 
 
 def _source_matches_module(module, source: Path) -> bool:
@@ -104,11 +105,7 @@ def save_eccdb_snapshot(
         and _DRC_PACK not in toc.chunks
         and _CLOCK_TREE_PACK not in toc.chunks
         and toc.domain == BUNDLE_DOMAIN
-        and toc.chunks.keys() >= _LAYOUT_CHUNKS
-        and all(
-            toc.chunks[kind].schema == 1 and toc.chunks[kind].stored_bytes > 0
-            for kind in _LAYOUT_CHUNKS
-        )
+        and all(toc.has_chunk(kind) for kind in _LAYOUT_CHUNKS)
         and all(entry.codec == _CODECS[codec] for entry in toc.chunks.values())
     ):
         reusable_source = source
@@ -134,7 +131,6 @@ def save_eccdb_snapshot(
                 if copied and module is None:
                     from .eccdb_module import database_type
 
-                    verify_binary_v3(bundle, toc)
                     # Exercise the native TOC reader and global view without restoring routing.
                     database_type().open_binary(bundle, load_mask="global_only").info()
             except (OSError, ValueError, RuntimeError):
@@ -176,7 +172,8 @@ def save_eccdb_snapshot(
                 if module is None:
                     return False
                 thumbnail.unlink(missing_ok=True)
-                module.render_thumbnail_png(thumbnail)
+                if not render_thumbnail(bundle, thumbnail):
+                    thumbnail = None
         return _publish_outputs(
             [
                 (bundle, destination),

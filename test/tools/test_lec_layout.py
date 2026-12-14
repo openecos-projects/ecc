@@ -19,7 +19,7 @@ from test.flow_fixture import bind_design_producer
 
 @pytest.mark.parametrize("tool", ["kepler_formal"])
 def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_inputs(
-    tmp_path, tool, monkeypatch
+    tmp_path, tool, monkeypatch, thumbnail_renderer
 ):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     source = tmp_path / "filler_ecc/output/gcd_filler.def.gz"
@@ -30,7 +30,7 @@ def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_input
 
     module.def_save.side_effect = lambda *, def_path: def_path.write_bytes(b"DEF")
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
+    thumbnail_renderer(b"PNG")
     monkeypatch.setattr(eda, "_run_step", lambda *_: True)
     assert eda.run_step(workspace, step, module)
     module.def_save.assert_called_once()
@@ -97,7 +97,7 @@ def test_checked_layout_copies_existing_bundle(tmp_path, monkeypatch, image_requ
         os.utime(path, ns=(1, 1))
     (upstream.parent / "subflow.json").touch()
     bind_design_producer(step, DesignFiles(db=bundle, def_=definition))
-    for name in ("def_save", "save_data", "render_thumbnail_png"):
+    for name in ("def_save", "save_data"):
         monkeypatch.setattr(EccDbModule, name, Mock(side_effect=AssertionError(name)))
     create = Mock(side_effect=AssertionError("The source bundle can be copied directly"))
     monkeypatch.setattr(lec_layout, "create_db_engine", create)
@@ -168,7 +168,9 @@ def test_checked_layout_loads_bundle_when_reusable_def_is_deleted(
 
 
 @pytest.mark.parametrize("verified_def", [False, True])
-def test_checked_layout_refreshes_unverified_exports(tmp_path, monkeypatch, verified_def):
+def test_checked_layout_refreshes_unverified_exports(
+    tmp_path, monkeypatch, verified_def, thumbnail_renderer
+):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     upstream = tmp_path / "filler_ecc" / "output"
     upstream.mkdir(parents=True)
@@ -190,7 +192,7 @@ def test_checked_layout_refreshes_unverified_exports(tmp_path, monkeypatch, veri
     module = Mock()
     module.loaded_from_bundle.return_value = True
     module.def_save.side_effect = lambda *, def_path: def_path.write_bytes(b"fresh DEF")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
+    render_thumbnail = thumbnail_renderer(b"PNG")
     create = Mock(return_value=module)
     monkeypatch.setattr(lec_layout, "create_db_engine", create)
 
@@ -200,7 +202,7 @@ def test_checked_layout_refreshes_unverified_exports(tmp_path, monkeypatch, veri
     output_def = step.output.dir / "gcd_post_route_lec.def.gz"
     module.def_save.assert_called_once()
     module.save_data.assert_not_called()
-    module.render_thumbnail_png.assert_called_once()
+    render_thumbnail.assert_called_once()
     module.close.assert_called_once()
     assert (
         output_def.read_bytes(),
@@ -213,7 +215,9 @@ def test_checked_layout_refreshes_unverified_exports(tmp_path, monkeypatch, veri
     )
 
 
-def test_checked_layout_retries_with_def_after_rejecting_corrupt_bundle(tmp_path, monkeypatch):
+def test_checked_layout_retries_with_def_after_rejecting_corrupt_bundle(
+    tmp_path, monkeypatch, thumbnail_renderer
+):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     upstream = tmp_path / "filler_ecc" / "output"
     upstream.mkdir(parents=True)
@@ -230,7 +234,7 @@ def test_checked_layout_retries_with_def_after_rejecting_corrupt_bundle(tmp_path
     module = Mock()
     module.def_save.side_effect = lambda *, def_path: def_path.write_bytes(b"fresh DEF")
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"DEF snapshot")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
+    thumbnail_renderer(b"PNG")
     create = Mock(side_effect=[lec_layout.EccDesignReadError("corrupt bundle"), module])
     monkeypatch.setattr(lec_layout, "create_db_engine", create)
 
@@ -256,7 +260,7 @@ def test_checked_layout_retries_with_def_after_rejecting_corrupt_bundle(tmp_path
 @pytest.mark.parametrize("image_requested", [False, True])
 @pytest.mark.parametrize("db_load_fails", [False, True])
 def test_checked_layout_checks_def_replacement_before_publish(
-    tmp_path, monkeypatch, image_requested, db_load_fails
+    tmp_path, monkeypatch, image_requested, db_load_fails, thumbnail_renderer
 ):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     workspace.parameters.data["geometry"] = {"snapshot": image_requested}
@@ -301,7 +305,7 @@ def test_checked_layout_checks_def_replacement_before_publish(
     module.loaded_from_bundle.return_value = False
     module.def_save.side_effect = lambda *, def_path: def_path.write_bytes(b"fresh DEF")
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"fresh snapshot")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"fresh PNG")
+    thumbnail_renderer(b"fresh PNG")
     create = Mock(return_value=None if db_load_fails else module)
     monkeypatch.setattr(lec_layout, "create_db_engine", create)
     monkeypatch.setattr(shutil, "copyfile", replace_def_during_snapshot)
@@ -367,7 +371,7 @@ def test_checked_layout_loads_replaced_bundle_after_staging_def(tmp_path, monkey
 @pytest.mark.parametrize("reuse_inputs", [False, True])
 @pytest.mark.parametrize("has_previous_outputs", [False, True])
 def test_checked_layout_restores_artifacts_when_def_publish_fails(
-    tmp_path, monkeypatch, reuse_inputs, has_previous_outputs
+    tmp_path, monkeypatch, reuse_inputs, has_previous_outputs, thumbnail_renderer
 ):
     logger = Mock()
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"), logger=logger)
@@ -402,7 +406,7 @@ def test_checked_layout_restores_artifacts_when_def_publish_fails(
         module = Mock()
         module.def_save.side_effect = lambda *, def_path: def_path.write_bytes(b"fresh DEF")
         module.save_data.side_effect = lambda path, **_: path.write_bytes(fresh_bundle)
-        module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"fresh PNG")
+        thumbnail_renderer(b"fresh PNG")
 
     replace_path = Path.replace
 

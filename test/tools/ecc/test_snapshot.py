@@ -34,19 +34,21 @@ def published_snapshot(tmp_path):
     return workspace, step, source
 
 
-def test_live_module_without_bundle_identity_saves_and_renders(published_snapshot, monkeypatch):
+def test_live_module_without_bundle_identity_saves_and_renders(
+    published_snapshot, monkeypatch, thumbnail_renderer
+):
     workspace, step, _ = published_snapshot
     module = SimpleNamespace(
         save_data=Mock(side_effect=lambda path, *, codec: path.write_bytes(b"live bundle")),
-        render_thumbnail_png=Mock(side_effect=lambda path: path.write_bytes(b"live thumbnail")),
     )
+    render_thumbnail = thumbnail_renderer(b"live thumbnail")
     copy = Mock(wraps=shutil.copyfile)
     monkeypatch.setattr(snapshot.shutil, "copyfile", copy)
 
     assert save_eccdb_snapshot(workspace, step, module, reuse_inputs=True)
     copy.assert_not_called()
     module.save_data.assert_called_once()
-    module.render_thumbnail_png.assert_called_once()
+    render_thumbnail.assert_called_once()
     assert require_path(step.output.db, "output bundle").read_bytes() == b"live bundle"
     assert require_path(step.output.image, "output thumbnail").read_bytes() == b"live thumbnail"
 
@@ -54,7 +56,7 @@ def test_live_module_without_bundle_identity_saves_and_renders(published_snapsho
 @pytest.mark.parametrize("live_module", [True, False], ids=["live-module", "copy-only"])
 @pytest.mark.parametrize("change", [None, "source", "thumbnail", "republish", "copy_error"])
 def test_snapshot_revalidates_staged_thumbnail(
-    published_snapshot, monkeypatch, live_module, change
+    published_snapshot, monkeypatch, live_module, change, thumbnail_renderer
 ):
     workspace, step, source = published_snapshot
     upstream_image = source.with_name("thumbnail.png")
@@ -67,13 +69,12 @@ def test_snapshot_revalidates_staged_thumbnail(
     original_bundle = source.read_bytes()
     module = None
     save_data = Mock()
-    render_thumbnail = Mock(side_effect=lambda path: path.write_bytes(b"fresh"))
+    render_thumbnail = thumbnail_renderer(b"fresh")
     if live_module:
         module = EccDbModule()
         assert module.load_data(source)
         save_data.side_effect = module.save_data
         module.save_data = save_data
-        module.render_thumbnail_png = render_thumbnail
 
     copyfile = shutil.copyfile
 
@@ -179,7 +180,7 @@ def test_snapshot_backs_up_outputs_without_hard_links(
     assert image_target.read_bytes() == b"previous thumbnail"
 
 
-def test_thumbnail_is_staged_in_its_new_destination_parent(tmp_path):
+def test_thumbnail_is_staged_in_its_new_destination_parent(tmp_path, monkeypatch):
     output = SimpleNamespace(
         db=tmp_path / "output" / "design.edb",
         image=tmp_path / "other" / "nested" / "thumbnail.png",
@@ -189,11 +190,14 @@ def test_thumbnail_is_staged_in_its_new_destination_parent(tmp_path):
     def save_data(path, *, codec):
         path.write_bytes(b"bundle")
 
-    def render_thumbnail(path):
+    def render_thumbnail(bundle, path):
+        assert bundle.read_bytes() == b"bundle"
         assert path.parent.parent == output.image.parent
         path.write_bytes(b"thumbnail")
+        return True
 
-    module = SimpleNamespace(save_data=save_data, render_thumbnail_png=render_thumbnail)
+    monkeypatch.setattr(snapshot, "render_thumbnail", render_thumbnail)
+    module = SimpleNamespace(save_data=save_data)
 
     assert save_eccdb_snapshot(Workspace(directory=tmp_path), step, module)
     assert output.db.read_bytes() == b"bundle"
@@ -225,7 +229,7 @@ def test_numbered_filler_without_geometry_removes_stale_thumbnail(tmp_path):
 @pytest.mark.parametrize("step_name", ["lvs", "drc"])
 @pytest.mark.parametrize("image_state", ["published", "old", "replaced", "unverified", "prior_run"])
 def test_snapshot_uses_step_owned_packs_and_refreshes_stale_thumbnail(
-    tmp_path, step_name, image_state
+    tmp_path, step_name, image_state, thumbnail_renderer
 ):
     eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 
@@ -248,7 +252,7 @@ def test_snapshot_uses_step_owned_packs_and_refreshes_stale_thumbnail(
         os.utime(producer_request, ns=(3, 3))
     module = EccDbModule()
     assert module.load_data(bundle)
-    module.render_thumbnail_png = Mock(side_effect=lambda path: path.write_bytes(b"fresh"))
+    render_thumbnail = thumbnail_renderer(b"fresh")
     step = build_step(workspace, step_name, None, None, bundle)
     if image_state != "unverified":
         bind_design_producer(step, DesignFiles(db=bundle))
@@ -261,10 +265,10 @@ def test_snapshot_uses_step_owned_packs_and_refreshes_stale_thumbnail(
     assert step.output.db is not None
     # Removing the upstream DRC pack changes the LVS database revision.
     if image_state != "published" or step_name == "lvs":
-        module.render_thumbnail_png.assert_called_once()
+        render_thumbnail.assert_called_once()
         assert step.output.image.read_bytes() == b"fresh"
     else:
-        module.render_thumbnail_png.assert_not_called()
+        render_thumbnail.assert_not_called()
         assert step.output.image.read_bytes() == image.read_bytes()
     assert bool(database_type().open_binary(step.output.db).packs.drc_violations()) == (
         step_name == "drc"
@@ -317,7 +321,9 @@ def test_legacy_snapshot_clears_violations_without_creating_a_drc_pack(
 @pytest.mark.parametrize(
     "change", [None, "before_copy", "during_copy", "different_toc", "bad_toc", "copy_error"]
 )
-def test_snapshot_rechecks_source_identity_and_staged_toc(tmp_path, monkeypatch, change):
+def test_snapshot_rechecks_source_identity_and_staged_toc(
+    tmp_path, monkeypatch, change, thumbnail_renderer
+):
     source = tmp_path / "routing_ecc" / "output" / "design.edb"
     upstream_image = source.with_name("thumbnail.png")
     source.parent.mkdir(parents=True)
@@ -337,7 +343,7 @@ def test_snapshot_rechecks_source_identity_and_staged_toc(tmp_path, monkeypatch,
     module = EccDbModule()
     assert module.load_data(source)
     module.save_data = Mock(wraps=module.save_data)
-    module.render_thumbnail_png = Mock(side_effect=lambda path: path.write_bytes(b"fresh"))
+    render_thumbnail = thumbnail_renderer(b"fresh")
     if change == "during_copy":
         # Keep the TOC identical so only the second identity check catches the replacement.
         replacement.write_bytes(source.read_bytes())
@@ -371,13 +377,13 @@ def test_snapshot_rechecks_source_identity_and_staged_toc(tmp_path, monkeypatch,
         expected_sources.append(upstream_image)
     assert [call.args[0] for call in copy.call_args_list] == expected_sources
     assert module.save_data.call_count == (0 if change is None else 1)
-    assert module.render_thumbnail_png.call_count == (0 if change is None else 1)
+    assert render_thumbnail.call_count == (0 if change is None else 1)
     assert image.read_bytes() == (b"thumbnail" if change is None else b"fresh")
     assert [net["name"] for net in database_type().open_binary(output).netlist.nets()] == ["loaded"]
 
 
 @pytest.mark.parametrize("replace_source", [False, True])
-def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source):
+def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source, thumbnail_renderer):
     source = tmp_path / "routing_ecc" / "output" / "design.edb"
     source.parent.mkdir(parents=True)
     workspace = Workspace(directory=tmp_path)
@@ -390,7 +396,7 @@ def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source):
     bind_design_producer(step, DesignFiles(db=source))
     module = EccDbModule()
     assert module.load_data(source)
-    module.render_thumbnail_png = Mock(side_effect=lambda path: path.write_bytes(b"fresh"))
+    render_thumbnail = thumbnail_renderer(b"fresh")
     workspace.parameters.data["geometry"] = {"snapshot_codec": "none"}
     if replace_source:
         save_data = module.save_data
@@ -406,7 +412,7 @@ def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source):
     assert save_eccdb_snapshot(workspace, step, module, reuse_inputs=True)
     assert {entry.codec for entry in inspect_binary_v3(output).chunks.values()} == {0}
     assert output.read_bytes() != source.read_bytes()
-    assert module.render_thumbnail_png.call_count == int(replace_source)
+    assert render_thumbnail.call_count == int(replace_source)
     assert image.read_bytes() == (b"fresh" if replace_source else b"thumbnail")
 
 
@@ -427,7 +433,9 @@ def test_read_only_snapshot_rewrites_bundle_with_clock_tree(tmp_path):
     assert database_type().open_binary(source).packs.clock_tree_summary() is not None
 
 
-@pytest.mark.parametrize("corruption", ["chunk", "stride", "raw_bytes"])
+@pytest.mark.parametrize(
+    "corruption", ["chunk", "stride", "wrong_revision", "raw_bytes", "truncated"]
+)
 def test_copy_only_snapshot_rejects_corrupt_archive_before_publish(tmp_path, corruption):
     source = tmp_path / "upstream.edb"
     output = tmp_path / "design.edb"
@@ -447,19 +455,78 @@ def test_copy_only_snapshot_rejects_corrupt_archive_before_publish(tmp_path, cor
     toc_offset, count = struct.unpack_from("<QI", data, 48)
     if corruption == "stride":
         struct.pack_into("<H", data, toc_offset + 10, 1)
-    elif corruption == "raw_bytes":
-        routing_entry = next(
+    elif corruption == "wrong_revision":
+        tech_entry = next(
             offset
             for offset in range(toc_offset, toc_offset + count * 40, 40)
-            if struct.unpack_from("<I", data, offset)[0] == 0xA
+            if struct.unpack_from("<I", data, offset)[0] == 0x1001
         )
-        struct.pack_into("<Q", data, routing_entry + 32, toc.chunks[0xA].raw_bytes + 1)
-    source.write_bytes(data)
-
-    if corruption == "chunk":
-        assert inspect_binary_v3(source) == toc
+        struct.pack_into("<H", data, tech_entry + 6, 0)
     elif corruption == "raw_bytes":
-        assert inspect_binary_v3(source) != toc
-        database_type().open_binary(source, load_mask="global_only").info()
+        struct.pack_into("<Q", data, toc_offset + 32, 0)
+    elif corruption == "truncated":
+        data.pop()
+    source.write_bytes(data)
     assert not save_eccdb_snapshot(workspace, step, None, reuse_inputs=True)
     assert output.read_bytes() == b"previous snapshot"
+
+
+@pytest.mark.parametrize("codec", ["none", "zlib", "zstd"])
+def test_reuse_empty_layout_tables(tmp_path, codec):
+    workspace = Workspace(directory=tmp_path)
+    workspace.parameters.data["geometry"] = {"snapshot": False, "snapshot_codec": codec}
+    source = tmp_path / "empty.edb"
+    database_type().create_empty().write_binary(source, codec=codec)
+    step = build_step(workspace, "sta", None, None, source)
+    assert save_eccdb_snapshot(workspace, step, None, reuse_inputs=True)
+    assert require_path(step.output.db, "bundle").read_bytes() == source.read_bytes()
+
+
+def test_standalone_snapshot_removes_stale_preview(published_snapshot, monkeypatch):
+    workspace, step, source = published_snapshot
+    output = require_path(step.output.db, "bundle")
+    image = require_path(step.output.image, "thumbnail")
+    output.parent.mkdir(parents=True)
+    image.write_bytes(b"stale")
+    monkeypatch.delenv("ECOS_CHIP_VIEWER_BIN", raising=False)
+    monkeypatch.delenv("ECOS_ELECTRON_RESOURCES_PATH", raising=False)
+    monkeypatch.setenv("PATH", "")
+    module = EccDbModule()
+    assert module.load_data(source)
+    assert save_eccdb_snapshot(workspace, step, module)
+    assert database_type().open_binary(output).info()
+    assert not image.exists()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_native_thumbnail_from_copied_bundle(published_snapshot, monkeypatch, fail):
+    workspace, step, source = published_snapshot
+    output = require_path(step.output.db, "bundle")
+    image = require_path(step.output.image, "thumbnail")
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"previous")
+    image.write_bytes(b"stale")
+    source.with_name("thumbnail.png").unlink()
+    module = EccDbModule()
+    assert module.load_data(source)
+    module.save_data = Mock(side_effect=AssertionError("should copy the upstream layout"))
+    monkeypatch.setenv("ECOS_CHIP_VIEWER_BIN", "viewer path")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "cli-libraries")
+
+    def run(args, *, env, check):
+        viewer, flag, staged, option, png = args
+        assert (str(viewer), flag, option) == ("viewer path", "--eccdb", "--write-thumbnail")
+        assert staged != output and staged.read_bytes() == source.read_bytes()
+        assert env["ECOS_CHIP_VIEWER_CACHE_DIR"] == "" and "LD_LIBRARY_PATH" not in env
+        assert check
+        if not fail:
+            png.write_bytes(b"preview")
+
+    monkeypatch.setattr("chipcompiler.tools.chip_viewer.subprocess.run", run)
+    if fail:
+        with pytest.raises(RuntimeError, match="did not produce"):
+            save_eccdb_snapshot(workspace, step, module, reuse_inputs=True)
+        assert (output.read_bytes(), image.read_bytes()) == (b"previous", b"stale")
+    else:
+        assert save_eccdb_snapshot(workspace, step, module, reuse_inputs=True)
+        assert (output.read_bytes(), image.read_bytes()) == (source.read_bytes(), b"preview")

@@ -96,6 +96,5 @@ def native_geometry(monkeypatch):
     )
 
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
     return module, layout

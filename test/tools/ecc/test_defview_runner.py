@@ -18,10 +18,6 @@ class FakeModule:
             path.write_bytes(b"EDB")
         return self.snapshot_ok
 
-    def render_thumbnail_png(self, path):
-        self.calls.append(("render_thumbnail_png", path))
-        path.write_bytes(b"PNG")
-
 
 def _workspace_and_step(tmp_path):
     step = EccStep(name=StepEnum.DEFVIEW.value)
@@ -32,13 +28,15 @@ def _workspace_and_step(tmp_path):
     return workspace, step
 
 
-def test_run_defview_saves_def_and_geometry_snapshot(tmp_path, monkeypatch):
+def test_run_defview_saves_def_and_geometry_snapshot(tmp_path, monkeypatch, thumbnail_renderer):
+    renderer = thumbnail_renderer()
     workspace, step = _workspace_and_step(tmp_path)
     module = FakeModule()
     monkeypatch.setattr(defview_runner, "get_eda_instance", lambda **_kwargs: module)
 
     assert defview_runner.run_defview(workspace, step, None) is True
-    assert [call[0] for call in module.calls] == ["def_save", "save_data", "render_thumbnail_png"]
+    assert [call[0] for call in module.calls] == ["def_save", "save_data"]
+    renderer.assert_called_once()
     assert step.output.db is not None and Path(step.output.db).is_file()
 
 
