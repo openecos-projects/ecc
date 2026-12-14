@@ -1,15 +1,21 @@
 import json
-from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from chipcompiler.data.flow.document import load_flow_document
+from chipcompiler.data.flow.topology import build_flow_topology
+from chipcompiler.data.handshake import load_response
+from chipcompiler.data.step.results import results_digest
 from chipcompiler.engine import create_workspace_from_spec
+from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
 from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.project.runtime_processes import default_log_path, require_unused_run_id
+from test.flow_fixture import publish_response
 
 
 def test_derive_rewrites_workspace_paths_without_corrupting_frozen_replay(tmp_path):
@@ -93,16 +99,20 @@ def test_derive_no_wait_leaves_no_target_lock_when_source_busy(tmp_path):
     assert not target.exists()
 
 
-def test_derive_sweeps_stale_staging_siblings(tmp_path, minimal_ics55_pdk_factory):
+@pytest.fixture
+def source_workspace(tmp_path, minimal_ics55_pdk_factory):
     fixture = Path(__file__).parents[1] / "fixtures" / "workspace_spec" / "valid.json"
     payload = json.loads(fixture.read_text(encoding="utf-8"))
-    bindings = deepcopy(payload["workspaceBindings"])
+    bindings = payload["workspaceBindings"]
     bindings["inputs"] = {
         key: str(fixture.parent / value) for key, value in bindings["inputs"].items()
     }
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
-    source = tmp_path / "source"
-    create_workspace_from_spec(source, payload["workspaceSpec"], bindings)
+    return create_workspace_from_spec(tmp_path / "source", payload["workspaceSpec"], bindings)
+
+
+def test_derive_sweeps_stale_staging_siblings(tmp_path, source_workspace):
+    source = source_workspace.directory
     stale = tmp_path / ".branch.staging-crashed"
     (stale / "home").mkdir(parents=True)
     (stale / "home" / "engineering-snapshot.json").write_text("{}", encoding="utf-8")
@@ -117,16 +127,8 @@ def test_derive_sweeps_stale_staging_siblings(tmp_path, minimal_ics55_pdk_factor
     assert not Path(f"{stale}.lock").exists()
 
 
-def test_derived_workspace_starts_with_its_own_run_history(tmp_path, minimal_ics55_pdk_factory):
-    fixture = Path(__file__).parents[1] / "fixtures" / "workspace_spec" / "valid.json"
-    payload = json.loads(fixture.read_text(encoding="utf-8"))
-    bindings = payload["workspaceBindings"]
-    bindings["inputs"] = {
-        key: str(fixture.parent / value) for key, value in bindings["inputs"].items()
-    }
-    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
-    source = tmp_path / "source"
-    create_workspace_from_spec(source, payload["workspaceSpec"], bindings)
+def test_derived_workspace_starts_with_its_own_run_history(tmp_path, source_workspace):
+    source = source_workspace.directory
     run_id, interrupted_id = str(uuid4()), str(uuid4())
     history = [
         Path(default_log_path(run_id)),
@@ -143,3 +145,169 @@ def test_derived_workspace_starts_with_its_own_run_history(tmp_path, minimal_ics
     assert not any((target / path).exists() for path in history)
     require_unused_run_id(target, run_id)
     require_unused_run_id(target, interrupted_id)
+
+
+@pytest.mark.parametrize("location", ["record", "info"])
+def test_derive_preserves_explicit_inputs_and_topology(tmp_path, source_workspace, location):
+    source, target = source_workspace.directory, tmp_path / "branch"
+    flow = build_flow_for_workspace(source_workspace)
+    records = {record["name"]: record for record in source_workspace.flow.steps()}
+    rcx = records["rcx"]
+    declaration = rcx if location == "record" else rcx["info"]
+    declaration["input_step"] = "routing"
+    for name, key, filename in (
+        ("post_route_lec", "golden_verilog", "golden.v"),
+        ("sta", "spef", "gcd.spef"),
+    ):
+        path = source / "origin" / filename
+        path.write_text(filename)
+        records[name]["info"][key] = str(path)
+    assert flow.save()
+    before = (source / "home/flow.json").read_bytes()
+
+    branch = derive_workspace(source, target, reset_from_step="post_route_lec")
+
+    ledger = load_flow_document(target / "home/flow.json")
+    assert "steps" in ledger and "topology" in ledger
+    assert ledger["topology"] == build_flow_topology(ledger["steps"])
+    assert ledger["topology"]["steps"]["rcx"]["design_source"] == "routing"
+    assert branch.design.golden_verilog == target / "origin/golden.v"
+    assert branch.flow.get_step("sta")["info"]["spef"] == str(target / "origin/gcd.spef")
+    assert (source / "home/flow.json").read_bytes() == before
+
+
+def test_derive_retains_only_upstream_tool_notices_and_clears_failed_attempt(
+    tmp_path, source_workspace
+):
+    source, target = source_workspace.directory, tmp_path / "branch"
+    flow = build_flow_for_workspace(source_workspace)
+    records = {step["name"]: step for step in source_workspace.flow.steps()}
+    for name in ("placement", "legalization"):
+        records[name].update(
+            state="Success",
+            notices=[
+                {"code": "place.target_density_ignored", "message": f"{name} used utilization"}
+            ],
+        )
+    records["routing"].update(
+        state="Incomplete",
+        failure={"kind": "tool_error", "message": "routing failed", "summary": "routing failed"},
+    )
+    assert flow.save()
+
+    derive_workspace(source, target, reset_from_step="legalization")
+
+    ledger = load_flow_document(target / "home/flow.json")
+    assert "steps" in ledger
+    copied = {step["name"]: step for step in ledger["steps"]}
+    assert copied["placement"] == records["placement"]
+    assert "notices" not in copied["legalization"]
+    assert "failure" not in copied["routing"]
+
+
+@pytest.mark.parametrize("start", ["rcx", ""])
+def test_derive_discards_only_invalidated_run_results(tmp_path, source_workspace, start):
+    source, target = source_workspace.directory, tmp_path / "branch"
+    flow = build_flow_for_workspace(source_workspace)
+    records = {record["name"]: record for record in source_workspace.flow.steps()}
+    for name in ("routing", "rcx", "sta"):
+        record = records[name]
+        record.update(
+            {
+                "state": "Success",
+                "runtime": "0:1:2",
+                "peak memory (mb)": 42,
+                "resource_observation": {"attempt_id": "old"},
+                "checklist": [{"step": name}],
+                "checklist_status": {"status": "passed", "blocked": False},
+                "checklist_waiver": {"reason": "old"},
+            }
+        )
+        publish_response(source, record["directory"])
+        (source / record["directory"] / "output/result").write_text(name)
+    (source / "home/qor_report.json").write_text('{"feasibility":{"status":"PASS"}}')
+    records["sta"]["info"].update({"execution": {"started_at": 1}, "runtime_operation": {}})
+    assert flow.save()
+    before = {
+        path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()
+    }
+
+    derive_workspace(source, target, reset_from_step=start)
+    assert not (target / "home/qor_report.json").exists()
+
+    ledger = load_flow_document(target / "home/flow.json")
+    assert "steps" in ledger
+    assert ledger.get("step_results_digest") == results_digest(ledger["steps"])
+    assert read_engineering_snapshot_from_directory(target)["flow"] == ledger
+    copied = {step["name"]: step for step in ledger["steps"]}
+    for name in ("routing", "rcx", "sta"):
+        step = copied[name]
+        directory = target / step["directory"]
+        if start and name == "routing":
+            assert step == records[name]
+            assert load_response(directory) == load_response(source / step["directory"])
+            assert (directory / "output/result").read_text() == name
+            continue
+        assert step == flow.init_flow_step(name, step["tool"], "Unstart") | {
+            "directory": records[name]["directory"]
+        }
+        assert load_response(directory) is None
+        assert not (directory / "output/result").exists()
+    assert {
+        path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()
+    } == before
+
+
+def test_derive_keeps_upstream_subflow_and_relocated_checklist(tmp_path, source_workspace):
+    source, target = source_workspace.directory, tmp_path / "source-fork"
+    flow = build_flow_for_workspace(source_workspace)
+    synthesis = source_workspace.flow.get_step("synthesis")
+    folder = Path(synthesis["directory"])
+    subflow = json.loads((source / folder / "subflow.json").read_text())
+    subflow["steps"][0]["state"] = "Success"
+    (source / folder / "subflow.json").write_text(json.dumps(subflow))
+    checklist = folder / "checklist.json"
+    before = (source / checklist).read_bytes()
+    synthesis["state"] = "Success"
+    synthesis["checklist_status"] = {"status": "passed", "source": str(source / checklist)}
+    assert flow.save()
+
+    derive_workspace(source, target, reset_from_step="pre_floorplan")
+
+    ledger = load_flow_document(target / "home/flow.json")
+    assert "steps" in ledger
+    assert ledger["steps"][0].get("checklist_status") == {
+        "status": "passed",
+        "source": str(target / checklist),
+    }
+    assert ledger.get("step_results_digest") == results_digest(ledger["steps"])
+    assert read_engineering_snapshot_from_directory(target)["flow"] == ledger
+    assert (target / checklist).read_bytes() == before
+    assert json.loads((target / folder / "subflow.json").read_text())["steps"] == subflow["steps"]
+
+
+@pytest.mark.parametrize(
+    "claim", ["duplicate", "duplicate-name", "symlink", "origin", "defview", "Config", "../outside"]
+)
+def test_derive_rejects_unsafe_step_directory_claims(tmp_path, source_workspace, claim):
+    source, target = source_workspace.directory, tmp_path / "branch"
+    path = source / "home/flow.json"
+    ledger = json.loads(path.read_text())
+    upstream, reset = ledger["steps"][:2]
+    upstream_dir = source / upstream["directory"]
+    upstream_dir.mkdir(exist_ok=True)
+    if claim == "duplicate-name":
+        reset["name"] = upstream["name"]
+    elif claim == "symlink":
+        reset["directory"] = "alias"
+        (source / "alias").symlink_to(upstream_dir)
+    else:
+        reset["directory"] = upstream["directory"] if claim == "duplicate" else claim
+    path.write_text(json.dumps(ledger))
+    before = path.read_bytes()
+
+    with pytest.raises((WorkspaceLifecycleError, ValueError)):
+        derive_workspace(source, target, reset_from_step=reset["name"])
+
+    assert path.read_bytes() == before
+    assert not target.exists()

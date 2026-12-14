@@ -124,10 +124,11 @@ def apply_step_results(
             or stored.get("tool") != record.get("tool")
         ):
             continue
-        _apply(cast("dict[str, object]", record), stored)
+        replace_step_results(cast("dict[str, object]", record), stored)
 
 
-def _apply(record: dict[str, object], stored: Mapping[str, object]) -> None:
+def replace_step_results(record: dict[str, object], stored: Mapping[str, object]) -> None:
+    """Replace only run data, preserving the flow plan and declared inputs."""
     for field in RESULT_FIELDS:
         if field in stored:
             record[field] = stored[field]
