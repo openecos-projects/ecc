@@ -44,7 +44,6 @@ def model_export(tmp_path, monkeypatch):
     # An attribute-list spec keeps the mock out of the native capability check.
     native = Mock(spec=dir(EccDbModule))
     native.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-    native.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
 
     def write_model(**kwargs):
         for key in ("output_lib_path", "output_min_lib_path"):

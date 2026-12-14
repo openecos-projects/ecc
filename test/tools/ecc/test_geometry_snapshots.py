@@ -19,7 +19,7 @@ from chipcompiler.utility import json_write
 
 
 @pytest.fixture
-def native_snapshot():
+def native_snapshot(thumbnail_renderer):
     module = Mock(spec=EccDbModule)
     module.def_save.side_effect = lambda def_path: Path(def_path).write_text("DEF\n")
     module.verilog_save.side_effect = lambda output_verilog: Path(output_verilog).write_text(
@@ -28,7 +28,7 @@ def native_snapshot():
     module.feature_sammry.side_effect = lambda json_path: json_write(json_path, {})
 
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-    module.render_thumbnail_png.side_effect = lambda path: path.write_bytes(b"PNG")
+    module.thumbnail = thumbnail_renderer()
     return module
 
 
@@ -45,7 +45,7 @@ def test_snapshot_policy_preserves_physical_results(tmp_path, native_snapshot, e
     capture = enabled is not False
     assert step.output.db is not None and Path(step.output.db).is_file()
     assert (step.output.image is not None) == capture
-    assert native_snapshot.render_thumbnail_png.called == capture
+    assert native_snapshot.thumbnail.called == capture
     native_snapshot.def_save.assert_called_once_with(def_path=step.output.def_)
     native_snapshot.verilog_save.assert_called_once_with(output_verilog=step.output.verilog)
     native_snapshot.feature_step.assert_called_once_with(
@@ -119,7 +119,7 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         outcome["ok"] = runner.save_data(workspace, step, native_snapshot)
     assert outcome["ok"]
     native_snapshot.save_data.assert_called_once()
-    assert native_snapshot.render_thumbnail_png.called is snapshot
+    assert native_snapshot.thumbnail.called is snapshot
     assert native_snapshot.replay_geometry.called is record
     assert step.output.dir is not None
     root = step.output.dir / "geometry/replay"

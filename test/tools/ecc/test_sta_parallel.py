@@ -493,15 +493,15 @@ def test_sta_rejects_standalone_technology_archive(tmp_path):
         sta._validate_sta_bundle(path)
 
 
-@pytest.mark.parametrize("kind", [0x5, 0x1001])
-def test_sta_rejects_missing_or_wrong_schema_in_required_chunks(tmp_path, kind):
+@pytest.mark.parametrize(("kind", "field_offset"), [(0x5, 4), (0x1001, 4), (0x9, 6)])
+def test_sta_rejects_missing_or_wrong_schema_in_required_chunks(tmp_path, kind, field_offset):
     path = tmp_path / "design.edb"
     database_type().create_empty().write_binary(path)
     data = bytearray(path.read_bytes())
     toc_offset, count = struct.unpack_from("<QI", data, 48)
     for offset in range(toc_offset, toc_offset + count * 40, 40):
         if struct.unpack_from("<I", data, offset)[0] == kind:
-            struct.pack_into("<H", data, offset + 4, 0)
+            struct.pack_into("<H", data, offset + field_offset, 0)
             break
     else:
         pytest.fail(f"Native bundle did not contain chunk {kind:#x}")

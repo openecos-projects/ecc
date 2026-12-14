@@ -65,8 +65,7 @@ def _validate_sta_bundle(path: Path) -> BinaryV3Toc:
     if toc.domain != BUNDLE_DOMAIN:
         raise ValueError(f"STA requires a self-contained Binary v3 bundle: {path}")
     for kind in _STA_CHUNKS:
-        entry = toc.chunks.get(kind)
-        if entry is None or entry.schema != 1 or entry.stored_bytes == 0:
+        if not toc.has_chunk(kind):
             raise ValueError(
                 f"Invalid STA Binary v3 bundle {path}: missing or invalid chunk {kind:#x}"
             )

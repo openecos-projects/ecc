@@ -97,7 +97,9 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
                 "directory": str(step.directory),
                 "eccdb": str(bundle),
                 **launch,
-                "image": str(step.output.image or ""),
+                "image": str(step.output.image)
+                if step.output.image and step.output.image.is_file()
+                else "",
                 "log": str(log_file),
             }
         ]

@@ -21,6 +21,9 @@ from test.flow_fixture import bind_design_producer
 
 @pytest.mark.parametrize("source_mode", ["direct", "direct_probe", "fallback", "live"])
 def test_parallel_sta_dispatches_bundle_and_publishes_layout(tmp_path, monkeypatch, source_mode):
+    monkeypatch.delenv("ECOS_CHIP_VIEWER_BIN", raising=False)
+    monkeypatch.delenv("ECOS_ELECTRON_RESOURCES_PATH", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
     workspace = Workspace(
         directory=tmp_path, design=OriginDesign(name="gcd"), pdk=PDK(name="ics55", version="v1")
     )
@@ -142,14 +145,15 @@ def test_parallel_sta_dispatches_bundle_and_publishes_layout(tmp_path, monkeypat
         require_path(step.output.db, "output bundle"),
         require_path(step.output.def_, "output DEF"),
         require_path(step.output.verilog, "output Verilog"),
-        require_path(step.output.image, "output thumbnail"),
     )
+    preview = require_path(step.output.image, "output thumbnail")
+    assert preview.is_file() == direct
     assert all(path.is_file() for path in outputs)
     assert json.loads((capture / "native-input.json").read_text())["objects"] == {}
     assert json.loads((capture / "native-final.json").read_text())["objects"] == {}
     if direct:
         save.assert_not_called()
-        assert [path.read_bytes() for path in outputs] == [
+        assert [path.read_bytes() for path in (*outputs, preview)] == [
             path.read_bytes() for path in (bundle, input_def, input_verilog, image)
         ]
     else:
