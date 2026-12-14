@@ -28,7 +28,8 @@ def inspect(command_input, ctx: CommandContext) -> CommandResult:
         if resolve_lineage
         else inspect_signoff_package(workspace, resolve_lineage=False)
     )
-    provenance = review.get("provenance") if isinstance(review.get("provenance"), dict) else {}
+    raw_provenance = review.get("provenance")
+    provenance = raw_provenance if isinstance(raw_provenance, dict) else {}
     project = ctx.project
     header: dict[str, Any] = {
         "signoff": "inspect",

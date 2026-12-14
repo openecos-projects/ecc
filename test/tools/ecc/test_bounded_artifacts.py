@@ -2,7 +2,6 @@ import json
 from types import SimpleNamespace
 
 from chipcompiler.data import (
-    AnalysisPaths,
     EccAnalysis,
     EccStep,
     OriginDesign,
@@ -25,9 +24,7 @@ def test_sta_timing_issues_caps_issues_and_dominant_stages_compactly(tmp_path):
         analysis=EccAnalysis(sta_timing_issues=output_path),
     )
 
-    stages = [
-        {"pin": f"u_{idx}:Y", "incremental_delay_ns": float(idx) * 0.01} for idx in range(15)
-    ]
+    stages = [{"pin": f"u_{idx}:Y", "incremental_delay_ns": float(idx) * 0.01} for idx in range(15)]
     paths = [
         {
             "path_id": idx,
@@ -78,7 +75,7 @@ def test_save_step_metrics_builds_qor_metrics_payload_once(tmp_path, monkeypatch
     step = EccStep(
         name=StepEnum.LVS.value,
         directory=tmp_path / "lvs",
-        analysis=AnalysisPaths(
+        analysis=EccAnalysis(
             dir=analysis_dir,
             metrics=analysis_dir / "qor_metrics.json",
             qor_metrics=analysis_dir / "qor_metrics.json",
@@ -109,7 +106,7 @@ def test_yosys_global_var_keeps_timing_cell_rpt_separate_from_stat_json(tmp_path
         parameters=Parameters(data={"frequency_max": 100}),
     )
     step = yosys_builder.build_step(
-        workspace=workspace, step_name="synthesis", input_def="", input_verilog=rtl
+        workspace=workspace, step_name="synthesis", input_def=None, input_verilog=rtl
     )
     yosys_builder.build_step_space(step)
 

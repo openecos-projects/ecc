@@ -334,6 +334,7 @@ def compute_features(inputs: QorInputs) -> FeatureBundle:
     bundle.supplementary["F_STA_HOLD_HEADROOM"] = bundle.features["F_STA_HOLD_HEADROOM"]
     return bundle
 
+
 def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
     layout = inputs.layout_route or LayoutRouteFacts()
     bundle.i_signal = _ratio(layout.route_signal_wirelength, inputs.value("place_hpwl"))

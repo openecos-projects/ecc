@@ -28,7 +28,7 @@ def test_structured_origin_overrides_log_and_telemetry(tmp_path):
     log = tmp_path / "step.log"
     log.write_text("ERROR: Cannot allocate memory\n")
     action = make_action("open_source", "Open source", params={}, prefer_fork=False)
-    assert "params" not in action and action["prefer_fork"] is False
+    assert "params" not in action and action.get("prefer_fork") is False
     origin = StructuredStepError(
         "source.invalid", "Bad source", substage="read", facts={"line": 2}, actions=[action]
     )
@@ -80,12 +80,15 @@ def test_sigkill_diagnosis(tmp_path, facts, code, confidence):
         workspace_dir=tmp_path,
         resource_observation=facts,
     )
-    assert (failure["code"], failure["confidence"], failure.get("facts", {})) == (
+    assert (failure.get("code"), failure.get("confidence"), failure.get("facts", {})) == (
         code,
         confidence,
         facts,
     )
-    assert [action["id"] for action in failure["actions"]] == ["reduce_parallelism", "resume"]
+    assert [action["id"] for action in failure.get("actions", [])] == [
+        "reduce_parallelism",
+        "resume",
+    ]
 
 
 def test_macro_gate_uses_step_checklist_and_projects_recovery(tmp_path):
@@ -109,11 +112,11 @@ def test_macro_gate_uses_step_checklist_and_projects_recovery(tmp_path):
         workspace_dir=tmp_path,
     )
     assert failure["summary"] == "waiting for manual macro placement before post_floorplan can run"
-    assert (failure["code"], failure["facts"]["unplaced"]) == (
+    assert (failure.get("code"), failure.get("facts", {}).get("unplaced")) == (
         "macro.manual_placement_required",
         ["ram"],
     )
-    assert failure["actions"] == [
+    assert failure.get("actions") == [
         make_action(
             "open_macro_editor",
             "Place macros in Chip Viewer",
@@ -122,8 +125,8 @@ def test_macro_gate_uses_step_checklist_and_projects_recovery(tmp_path):
             rerun_from_step="macro_placement",
         )
     ]
-    assert failure["blocked_steps"] == ["post_floorplan"]
-    assert failure["affected_steps"] == ["post_floorplan", "placement"]
+    assert failure.get("blocked_steps") == ["post_floorplan"]
+    assert failure.get("affected_steps") == ["post_floorplan", "placement"]
     fields = failure_fields({"failure": failure}, json_output=True)
     assert (fields["cause_step"], fields["recovery_start_step"], fields["confidence"]) == (
         "macro_placement",
@@ -145,7 +148,7 @@ def test_explicit_terminal_memory_error_precedes_kill_telemetry(tmp_path):
         workspace_dir=tmp_path,
         resource_observation={"oom_kill_delta": 1},
     )
-    assert (failure["code"], failure["confidence"], failure["facts"]) == (
+    assert (failure.get("code"), failure.get("confidence"), failure.get("facts")) == (
         "resource.out_of_memory",
         "confirmed",
         {"memory_error": "MemoryError"},

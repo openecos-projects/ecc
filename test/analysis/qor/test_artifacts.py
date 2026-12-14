@@ -57,7 +57,8 @@ def test_core_grid_coordinates_and_origin(directories, params, expected):
     (root / "home").mkdir()
     (root / "home/params.toml").write_text("[params.core]\n" + params)
     facts = read_core_egr_facts(root, directories, {"placement": "Success"}, None)
-    assert facts == CoreEgrFacts(16, 4, *expected, path.relative_to(root).as_posix())
+    e0, e1, e2 = expected
+    assert facts == CoreEgrFacts(16, 4, e0, e1, e2, path.relative_to(root).as_posix())
     assert (
         read_core_egr_facts(root, directories, {"placement": "Success"}, path.relative_to(root))
         == facts
@@ -79,7 +80,7 @@ def test_invalid_or_stale_grid_is_unknown(directories):
 
 
 def test_prefiller_growth_and_route_facts_use_current_steps(directories):
-    states = dict.fromkeys(
+    states: dict[str, str] = dict.fromkeys(
         ("post_floorplan", "placement", "routing", "filler", "rcx", "sta"), "Success"
     )
     for step, area in (

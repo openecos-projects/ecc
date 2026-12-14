@@ -274,7 +274,7 @@ def test_worker_message_utilization_overflow_and_manual_macro_gate(tmp_path):
     assert overflow.get("recovery_start_step") == "pre_floorplan"
     assert overflow.get("facts", {}).get("utilization_pct") == 103.44
     assert overflow.get("facts", {}).get("limit_pct") == 99.0
-    assert overflow.get("actions", [])[0]["params"] == {
+    assert overflow.get("actions", [])[0].get("params") == {
         "from_step": "pre_floorplan",
         "params": {"floorplan.core_util": 0.58},
     }

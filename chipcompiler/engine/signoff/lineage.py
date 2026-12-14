@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data import SkippableStepEnum, StateEnum, StepEnum, Workspace
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.workspace.provenance import (
@@ -892,7 +892,7 @@ def lineage_checklist_items(
             else:
                 matches = sorted(result_dir.glob("*_result.json")) if result_dir.is_dir() else []
                 result_json = matches[0] if len(matches) == 1 else None
-            ancestor_proxy = type("_AncestorWs", (), {"directory": resolved.workspace_dir})()
+            ancestor_proxy = Workspace(directory=resolved.workspace_dir)
             lec_items = _lec_artifact_items(ancestor_proxy, step_name, result_json, None, None)
             items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in lec_items)
         else:
@@ -906,7 +906,7 @@ def lineage_checklist_items(
                     if isinstance(entry, Mapping):
                         items.append(_tag_inherited_item(deepcopy(entry), resolved.workspace_id))
             elif step_name in qor_step_gate_ids:
-                ancestor_proxy = type("_AncestorWs", (), {"directory": resolved.workspace_dir})()
+                ancestor_proxy = Workspace(directory=resolved.workspace_dir)
                 backfilled = _quality_gate_items_from_summary(
                     ancestor_proxy,
                     step_name,

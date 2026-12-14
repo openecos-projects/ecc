@@ -139,8 +139,7 @@ def test_diagnose_retroactively_classifies_utilization_overflow(project, set_flo
                         "line": 12614,
                         "level": "error",
                         "text": (
-                            "[ERROR DPL-0038] Utilization greater than 100%, "
-                            "impossible to legalize"
+                            "[ERROR DPL-0038] Utilization greater than 100%, impossible to legalize"
                         ),
                     }
                 ],

@@ -28,9 +28,7 @@ def inspect_signoff_package(workspace, *, resolve_lineage: bool = True) -> dict:
             checklist = rebuild_home_checklist(
                 workspace, persist=False, resolve_lineage=resolve_lineage
             )
-    return build_signoff_assessment(
-        workspace, checklist=checklist, resolve_lineage=resolve_lineage
-    )
+    return build_signoff_assessment(workspace, checklist=checklist, resolve_lineage=resolve_lineage)
 
 
 def export_signoff_package_archive(

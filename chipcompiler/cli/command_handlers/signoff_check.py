@@ -10,7 +10,7 @@ from chipcompiler.cli.inspection.discovery import (
     resolve_loaded_workspace,
     workspace_display,
 )
-from chipcompiler.cli.inspection.evidence_summary import flow_status, qor_score
+from chipcompiler.cli.inspection.evidence_summary import flow_status
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import CheckState, SkippableStepEnum, StateEnum, StepEnum
