@@ -53,16 +53,36 @@ def test_setup_and_hold_commands_share_typical_constraints_for_the_stage(
     workspace.pdk.libs = [Path(path) for path in config["liberty"][0]["path"]]
     step = builder.build_step(workspace, step_name, input_def=None, input_verilog=None)
     builder.build_step_space(step)
+    if step_name == StepEnum.PREPLACE.value:
+        assert step.script.sizer_hold_env is not None
+        assert step.script.sizer_hold_cmd is not None
+        step.script.sizer_hold_env.write_text("stale env\n")
+        step.script.sizer_hold_cmd.write_text("stale command\n")
+        assert step.script.dir is not None
+        (step.script.dir / builder.SIZER_HOLD_RC_NAME).write_text("stale rc\n")
+        monkeypatch.setattr(
+            builder,
+            "min_corner_libs",
+            lambda _workspace: pytest.fail("preplace must not read STA Liberty"),
+        )
     builder.build_step_config(workspace, step)
 
     assert step.script.sizer_cmd is not None
     assert step.script.sizer_hold_cmd is not None
+    expected_sdc = f"-sdc {origin / phase_dir / filename}"
     assert [
-        line
-        for path in (step.script.sizer_cmd, step.script.sizer_hold_cmd)
-        for line in path.read_text().splitlines()
-        if line.startswith("-sdc ")
-    ] == [
-        f"-sdc {origin / phase_dir / filename}",
-        f"-sdc {origin / phase_dir / filename}",
-    ]
+        line for line in step.script.sizer_cmd.read_text().splitlines() if line.startswith("-sdc ")
+    ] == [expected_sdc]
+    if step_name == StepEnum.PREPLACE.value:
+        assert not step.script.sizer_hold_cmd.exists()
+        assert step.script.sizer_hold_env is not None
+        assert not step.script.sizer_hold_env.exists()
+        assert step.script.dir is not None
+        assert not (step.script.dir / builder.SIZER_HOLD_RC_NAME).exists()
+    else:
+        assert step.script.sizer_hold_cmd.exists()
+        assert [
+            line
+            for line in step.script.sizer_hold_cmd.read_text().splitlines()
+            if line.startswith("-sdc ")
+        ] == [expected_sdc]

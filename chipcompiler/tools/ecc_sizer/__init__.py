@@ -18,18 +18,25 @@ from .utility import (
     is_sizer_runtime_exist,
 )
 
-#: The workspace configs each Sizer step reads (``ToolModule``): the MIN
-#: corner Liberty files, the routing layer bounds and the hold-stage settings.
-_SIZER_READS = (
+#: Preplace reads DB, VT suffixes and routing bounds. Timing optimization also
+#: reads STA Liberty, the full Sizer config and DreamPlace's legalization config.
+_PREPLACE_READS = (
+    ConfigRead("db"),
+    ConfigRead("sizer", ("vt_suffixes",)),
+    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+    ConfigRead("routing", ("RT", "-top_routing_layer")),
+)
+_TIMING_OPT_READS = (
     ConfigRead("db"),
     ConfigRead("sizer"),
     ConfigRead("sta", ("liberty",)),
     ConfigRead("routing", ("RT", "-bottom_routing_layer")),
     ConfigRead("routing", ("RT", "-top_routing_layer")),
+    ConfigRead("dreamplace"),
 )
 STEP_CONFIG_READS = {
-    StepEnum.PREPLACE: _SIZER_READS,
-    SkippableStepEnum.TIMING_OPT: (*_SIZER_READS, ConfigRead("dreamplace")),
+    StepEnum.PREPLACE: _PREPLACE_READS,
+    SkippableStepEnum.TIMING_OPT: _TIMING_OPT_READS,
 }
 
 __all__ = [
