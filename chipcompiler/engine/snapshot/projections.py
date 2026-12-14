@@ -102,13 +102,14 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                     root=root,
                 )
             )
-        if step_id.lower() in {"rcx", "antenna_check"}:
+        if tool_id in LEC_STEP_TOOLS or step_id.lower() in {"rcx", "antenna_check"}:
+            feature_kind = "lec" if tool_id in LEC_STEP_TOOLS else step_id.lower()
             artifacts.append(
                 _artifact_ref(
                     step_dir / "feature" / f"{step_id}.step.json",
                     workspace_id=workspace_id,
                     step_id=step_id,
-                    kind=f"{step_id.lower()}_feature_facts",
+                    kind=f"{feature_kind}_feature_facts",
                     root=root,
                 )
             )

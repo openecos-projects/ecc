@@ -1231,8 +1231,8 @@ def run_power_analysis(
         ecc_module.destroy_pw()
 
     try:
-        publish_power_report(power_data_dir, power_report_path)
-        publish_power_summary(power_data_dir, power_feature_dir)
+        published = publish_power_report(power_data_dir, power_report_path)
+        publish_power_summary(power_data_dir, power_feature_dir, report_path=published)
     except (FileNotFoundError, OSError, ValueError) as error:
         workspace.logger.error("Power analysis artifact publication failed: %s", error)
         sub_flow.update_step(

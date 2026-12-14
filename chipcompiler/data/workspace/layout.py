@@ -110,11 +110,11 @@ class EccData(StepData):
 @dataclass
 class StepFeature:
     dir: Path | None = None
+    step: Path | None = None
 
 
 @dataclass
 class YosysFeature(StepFeature):
-    step: Path | None = None
     generic_stat: Path | None = None
     stat: Path | None = None
 
@@ -122,7 +122,6 @@ class YosysFeature(StepFeature):
 @dataclass
 class EccFeature(StepFeature):
     db: Path | None = None
-    step: Path | None = None
     map: Path | None = None
     # STA-at-synthesis QoR roots; nested mapping.
     sta: dict = field(default_factory=dict)

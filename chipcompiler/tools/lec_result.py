@@ -15,12 +15,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import TypedDict
 
 from chipcompiler.utility import file_digest, json_read
 from chipcompiler.utility.path import require_path
 from chipcompiler.utility.rtl_inputs import rtl_input_files
 
 __all__ = [
+    "LecResult",
     "build_lec_step_space",
     "derive_golden_path",
     "input_digest",
@@ -87,17 +89,28 @@ def netlist_fields(path: Path | str | None, *, kind: str = "netlist") -> dict:
     }
 
 
-def write_step_result(step, *, proven: bool, golden_kind: str = "netlist") -> None:
+class LecResult(TypedDict):
+    status: str
+    golden_kind: str
+    golden_verilog: str
+    gate_verilog: str
+    golden_sha256: str
+    gate_sha256: str
+    golden_size_bytes: int
+    gate_size_bytes: int
+    equiv_status: str
+    status_report: str
+
+
+def write_step_result(step, *, proven: bool, golden_kind: str = "netlist") -> LecResult:
     """Write the engine-neutral LEC result JSON for one engine step.
 
     *golden_kind* (:data:`GOLDEN_KINDS`): what the golden is; RTL for
     ``lec@synthesis``.
     """
-    if not step.output.json:
-        return
     golden = netlist_fields(step.input.golden_verilog, kind=golden_kind)
     gate = netlist_fields(step.input.gate_verilog)
-    payload = {
+    payload: LecResult = {
         "status": "proven" if proven else "incomplete",
         "golden_kind": golden_kind,
         "golden_verilog": golden["path"],
@@ -109,16 +122,26 @@ def write_step_result(step, *, proven: bool, golden_kind: str = "netlist") -> No
         "equiv_status": str(getattr(step.report, "equiv_status", None) or ""),
         "status_report": str(getattr(step.report, "status", None) or ""),
     }
-    require_path(step.output.json, "LEC result json").write_text(
-        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-    )
+    if step.output.json:
+        require_path(step.output.json, "LEC result json").write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        )
+    return payload
 
 
 def build_lec_step_space(step) -> None:
     """Create every declared directory group of an LEC step."""
     step_directory = require_path(step.directory, "step directory")
     step_directory.mkdir(parents=True, exist_ok=True)
-    for group in (step.output, step.data, step.report, step.log, step.script, step.analysis):
+    for group in (
+        step.output,
+        step.data,
+        step.feature,
+        step.report,
+        step.log,
+        step.script,
+        step.analysis,
+    ):
         directory = getattr(group, "dir", None)
         if directory:
             Path(directory).mkdir(parents=True, exist_ok=True)

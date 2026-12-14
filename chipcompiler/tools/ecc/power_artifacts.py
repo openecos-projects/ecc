@@ -1,12 +1,17 @@
 """iPW power-report publication and workspace lookup helpers."""
 
+import re
 import shutil
+from math import isfinite
 from pathlib import Path
+from typing import TypedDict
 
 from chipcompiler.data import StepEnum
 from chipcompiler.tools.ecc.sta_qor import (
+    POWER_UNIT_TO_UW,
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
+    StaPowerSummary,
     read_sta_power_summary,
     sta_power_summary_payload,
 )
@@ -87,9 +92,71 @@ def publish_power_report(data_dir: str | Path, report_path: str | Path) -> Path:
     return target_path
 
 
-def publish_power_summary(data_dir: str | Path, feature_dir: str | Path) -> Path:
+class PowerGroup(TypedDict):
+    group: str
+    internal_uw: float
+    switching_uw: float
+    leakage_uw: float
+    total_uw: float
+    percent: float
+    attrs: str
+
+
+def _scaled(text: str, scale: float = 1.0) -> float:
+    value = float(text) * scale
+    if not isfinite(value):
+        raise ValueError("non-finite power report value")
+    return value
+
+
+def _power_details(summary: StaPowerSummary) -> dict[str, float | None | list[PowerGroup]]:
+    """Read the per-column units independently of the auto-scaled summary lines."""
+    voltage = dynamic = leakage = None
+    total = summary.dynamic_uw + summary.leakage_uw
+    groups: list[PowerGroup] = []
+    for line in summary.path.read_text(encoding="utf-8").splitlines():
+        label, _, value = line.partition("=")
+        try:
+            match label.strip():
+                case "Global Operating Voltage":
+                    voltage = _scaled(value)
+                case "Dynamic Power Units":
+                    dynamic = POWER_UNIT_TO_UW.get(value.strip().removeprefix("1"))
+                case "Leakage Power Units":
+                    leakage = POWER_UNIT_TO_UW.get(value.strip().removeprefix("1"))
+
+            fields = line.split()
+            if len(fields) == 9 and fields[0] == "Total":
+                total = _scaled(fields[-2], POWER_UNIT_TO_UW[fields[-1]])
+            if dynamic is None or leakage is None:
+                continue
+            row = re.fullmatch(r"(.+?)\(\s*([\d.eE+-]+)\s*%\s*\)\s*(.*)", line)
+            if row is None:
+                continue
+            columns, percent, attrs = row.groups()
+            group, internal, switching, leak, combined = columns.split()
+            # The combined column uses dynamic units, including leakage.
+            groups.append(
+                PowerGroup(
+                    group=group,
+                    internal_uw=_scaled(internal, dynamic),
+                    switching_uw=_scaled(switching, dynamic),
+                    leakage_uw=_scaled(leak, leakage),
+                    total_uw=_scaled(combined, dynamic),
+                    percent=_scaled(percent),
+                    attrs=attrs.strip(),
+                )
+            )
+        except (KeyError, ValueError):
+            continue
+    return {"operating_voltage_v": voltage, "total_uw": total, "power_groups": groups}
+
+
+def publish_power_summary(
+    data_dir: str | Path, feature_dir: str | Path, *, report_path: Path | None = None
+) -> Path:
     """Parse iPW's report and atomically publish ECC's JSON power summary."""
-    report_path = power_report_path(data_dir)
+    report_path = report_path or power_report_path(data_dir)
     if not report_path.is_file():
         raise FileNotFoundError(f"iPW power report does not exist: {report_path}")
 
@@ -107,6 +174,7 @@ def publish_power_summary(data_dir: str | Path, feature_dir: str | Path) -> Path
         "schema_version": 1,
         "step": StepEnum.POWER_ANALYSIS.value,
         "power_summary": payload,
+        **_power_details(summary),
     }
     if not json_write(step_path, step_payload):
         raise OSError(f"Failed to write merged power step artifact: {step_path}")

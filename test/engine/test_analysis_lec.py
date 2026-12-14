@@ -12,6 +12,9 @@ def test_analysis_emits_the_lec_result_of_an_inserted_step(tmp_path):
     output = tmp_path / fields["directory"] / "output"
     output.mkdir(parents=True)
     (output / f"gcd_{STEP}_result.json").write_text("{}")
+    feature = output.parent / "feature"
+    feature.mkdir()
+    (feature / f"{STEP}.step.json").write_text("{}")
     workspace = SimpleNamespace(
         directory=tmp_path,
         flow=SimpleNamespace(
@@ -30,3 +33,8 @@ def test_analysis_emits_the_lec_result_of_an_inserted_step(tmp_path):
     )
     assert lec_artifact["reference"] == f"{fields['directory']}/output/gcd_{STEP}_result.json"
     assert lec_artifact["availability"] == "available"
+    feature_artifact = next(
+        item for item in projections["artifacts"] if item["kind"] == "lec_feature_facts"
+    )
+    assert feature_artifact["reference"] == f"{fields['directory']}/feature/{STEP}.step.json"
+    assert feature_artifact["availability"] == "available"

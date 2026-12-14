@@ -468,10 +468,12 @@ class FlowWorkspace:
         except (FileNotFoundError, JsonReadError):
             existing = {}
         payload = existing if isinstance(existing, dict) else {}
-        payload["run"] = {
-            "state": state.value,
-            "runtime_seconds": round(runtime_seconds, 3),
-            "peak_memory_mb": round(peak_memory_mb, 3),
-        }
+        # LEC measures the solver child directly, excluding worker setup and layout export.
+        if workspace_step.tool not in LEC_STEP_TOOLS or "run" not in payload:
+            payload["run"] = {
+                "state": state.value,
+                "runtime_seconds": round(runtime_seconds, 3),
+                "peak_memory_mb": round(peak_memory_mb, 3),
+            }
         payload["constraints"] = {"sdc": timing_constraints}
         return json_write(file_path=feature_path, data=payload, indent=2)
