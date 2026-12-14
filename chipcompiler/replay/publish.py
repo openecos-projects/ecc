@@ -256,14 +256,17 @@ def publish(
         if subflow not in subflows:
             subflows.append(subflow)
         folder = f"subflows/{subflows.index(subflow):03d}/frames"
-        checkpoint = sequence in {0, len(samples) - 1} or chain_frames >= 64
+        checkpoint = sequence in {0, len(samples) - 1} or chain_frames >= 32
         compact_upsert, translated = {}, {}
         if not checkpoint:
             compact_upsert, translated = translations(objects, upsert)
-            delta_bytes = len(
-                json.dumps([compact_upsert, translated, removed], separators=(",", ":"))
-            )
-            budget = min(64 * 1024 * 1024, max(256 * 1024, checkpoint_bytes // 2))
+            if len(compact_upsert) + len(translated) + len(removed) >= 10_000:
+                delta_bytes = 32 * len(compact_upsert) + 24 * len(translated) + 12 * len(removed)
+            else:
+                delta_bytes = len(
+                    json.dumps([compact_upsert, translated, removed], separators=(",", ":"))
+                )
+            budget = min(128 * 1024 * 1024, max(256 * 1024, checkpoint_bytes))
             chain_bytes += delta_bytes
             chain_frames += 1
             checkpoint = chain_bytes > budget
@@ -286,9 +289,17 @@ def publish(
         base_checkpoint = None
         if checkpoint and sequence:
             changed_from_input = {k: v for k, v in current.items() if baseline.get(k) != v}
-            if len(changed_from_input) < len(current) // 2:
+            removed_from_input = [k for k in baseline if k not in current]
+            changed_count = len(changed_from_input)
+            if len(current) < 10_000:
+                reuse = changed_count < len(current) // 2
+            else:
+                unchanged = len(current) - changed_count
+                diff_count = changed_count + len(removed_from_input)
+                reuse = unchanged >= 10_000 and diff_count < int(len(current) * 0.90)
+            if reuse:
                 checkpoint_objects = changed_from_input
-                checkpoint_removed = [k for k in baseline if k not in current]
+                checkpoint_removed = removed_from_input
                 base_checkpoint = 0
         relative, encoding, frame_size = write_frame_with_size(
             directory,
@@ -323,6 +334,7 @@ def publish(
                 "state_domain": sample["state_domain"],
                 "path": relative,
                 "encoding": encoding,
+                "object_count": len(current),
                 "checkpoint": checkpoint,
                 "iteration": sanitize_floats(sample.get("iteration")),
                 "logical": sanitize_floats(sample.get("logical")),
