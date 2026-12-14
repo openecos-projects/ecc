@@ -57,6 +57,10 @@ _ALLOWLIST = {
         "chipcompiler.tools.ecc_dreamplace.runner",
         "legalize_layout",
     ): "Sizer legalization inside worker",
+    (
+        "chipcompiler.engine.workspace.edit.worker",
+        "execute",
+    ): "one-shot layout edit worker",
 }
 
 

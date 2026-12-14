@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.analysis.qor.metrics_contract import index_metric_records
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.engine.snapshot.limits import CHECKLIST_READ_MAX_BYTES, read_bounded_json_object
 from chipcompiler.utility.tool_log import LeveledLine
 
@@ -57,7 +58,7 @@ class StepDiagnosticContext:
                 else {}
             )
 
-        checklist = read("checklist.json").get("checklist", [])
+        checklist = read(CHECKLIST_FILENAME).get("checklist", [])
         if isinstance(checklist, list):
             self.checklist_items = [
                 item

@@ -484,7 +484,7 @@ class EngineFlow(FlowWorkspace):
             workspace_step.log.file,
             log_since,
             step_name=workspace_step.name if step_error is None else None,
-            step_dir=workspace_step.directory,
+            step_dir=getattr(workspace_step, "directory", None),
             workspace_dir=self.workspace.directory,
             started_at=start_time,
             no_clock=self.workspace.parameters.data.get("_flow", {}).get("no_clock") is True,

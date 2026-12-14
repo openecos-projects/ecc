@@ -23,6 +23,8 @@ def _workspace(workspace_dir):
     parameters_path.parent.mkdir(parents=True)
     dreamplace_config = workspace_dir / "dreamplace_ecc.json"
     dreamplace_config.write_text('{"target_density": 0.2}')
+    db_config = workspace_dir / "db_ecc.json"
+    db_config.write_text('{"INPUT": {"thread_number": 4, "spef_path": "", "vcd_path": ""}}')
     return SimpleNamespace(
         directory=workspace_dir,
         pdk=PDK(name="ics55", version="v2"),
@@ -35,7 +37,7 @@ def _workspace(workspace_dir):
                 "clock": "clk",
             },
         ),
-        config={"dreamplace": dreamplace_config},
+        config={"dreamplace": dreamplace_config, "db": db_config},
         flow=SimpleNamespace(
             path=parameters_path.parent / "flow.json",
             data={

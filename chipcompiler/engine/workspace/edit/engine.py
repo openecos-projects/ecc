@@ -32,7 +32,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
-from chipcompiler.tools.ecc.builder import build_step
+from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -159,7 +159,7 @@ def mutate(
             "summary": {},
             "modified_nets": [],
             "modified_special_nets": [],
-            "geometry_manifest_path": str(geometry / "geometry.manifest"),
+            "geometry_manifest_path": str(geometry / GEOMETRY_MANIFEST_FILENAME),
             "edit_json_path": str(history),
             "edit_tcl_path": str(tcl),
         }

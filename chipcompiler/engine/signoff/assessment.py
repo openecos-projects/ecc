@@ -43,11 +43,14 @@ def build_signoff_assessment(
     *,
     checklist: dict[str, Any] | None = None,
     resolve_lineage: bool = True,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
 
     lineage = (
-        resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+        resolve_signoff_lineage(
+            workspace, resolve_lineage=resolve_lineage, workspace_id=workspace_id
+        )
         if getattr(workspace, "directory", None)
         else None
     )

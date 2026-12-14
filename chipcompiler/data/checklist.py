@@ -11,12 +11,13 @@ from chipcompiler.utility import json_read, json_write
 
 CHECKLIST_SCHEMA_VERSION = 3
 CHECKLIST_REVISION = "signoff-v1"
+CHECKLIST_FILENAME = "checklist.json"
 
 
 def workspace_checklist_path(workspace_dir: Path | str | None) -> Path:
     if workspace_dir is None:
         raise ValueError("Workspace directory is not set")
-    return Path(workspace_dir) / "home" / "checklist.json"
+    return Path(workspace_dir) / "home" / CHECKLIST_FILENAME
 
 
 class CheckState(StrEnum):

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import SkippableStepEnum, StateEnum, StepEnum, Workspace
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.workspace.provenance import (
@@ -16,6 +17,7 @@ from chipcompiler.engine.workspace.provenance import (
     verify_inherited_layout_integrity,
 )
 from chipcompiler.project.manifest import load_manifest
+from chipcompiler.tools.ecc.builder import QOR_SUMMARY_FILENAME
 from chipcompiler.utility import file_digest, json_read
 from chipcompiler.utility.filelist import resolve_initial_rtl
 from chipcompiler.utility.path import path_is_within
@@ -463,6 +465,7 @@ def resolve_signoff_lineage(
     workspace: Any,
     *,
     resolve_lineage: bool = True,
+    workspace_id: str | None = None,
 ) -> SignoffLineageContext:
     """Classify signoff package scope and resolve hash-verified upstream lineage."""
     workspace_dir = Path(workspace.directory).resolve()
@@ -475,7 +478,7 @@ def resolve_signoff_lineage(
 
     manifest = _load_project_manifest(workspace_dir)
     manifest_entry = _manifest_entry_for_workspace(manifest, workspace_dir)
-    workspace_id = (
+    workspace_id = workspace_id or (
         str(getattr(manifest_entry, "workspace_id", ""))
         if manifest_entry is not None and getattr(manifest_entry, "workspace_id", "")
         else workspace_dir.name
@@ -896,7 +899,7 @@ def lineage_checklist_items(
             lec_items = _lec_artifact_items(ancestor_proxy, step_name, result_json, None, None)
             items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in lec_items)
         else:
-            step_checklist = json_read(resolved.step_dir / "checklist.json")
+            step_checklist = json_read(resolved.step_dir / CHECKLIST_FILENAME)
             if (
                 step_checklist.get("schema_version") == 3
                 and step_checklist.get("kind") == "signoff_checklist"
@@ -911,7 +914,7 @@ def lineage_checklist_items(
                     ancestor_proxy,
                     step_name,
                     resolved.step_dir,
-                    resolved.step_dir / "analysis" / "qor_summary.json",
+                    resolved.step_dir / "analysis" / QOR_SUMMARY_FILENAME,
                     gate_ids=qor_step_gate_ids[step_name],
                 )
                 items.extend(

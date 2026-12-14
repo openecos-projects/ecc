@@ -23,6 +23,9 @@ from chipcompiler.data import (
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 
+GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
+QOR_SUMMARY_FILENAME = "qor_summary.json"
+
 
 def build_step(
     workspace: Workspace,

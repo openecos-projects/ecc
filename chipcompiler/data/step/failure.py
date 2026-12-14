@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.diagnostics.model import RemediationAction, StructuredStepError, make_action
 from chipcompiler.utility.tool_log import (
     LeveledLine,
@@ -175,10 +176,10 @@ def _blocked_items(
 ) -> dict[str, dict[str, object]]:
     items = {str(name): {} for name in status.get("failed_items") or []}
     source = status.get("source")
-    if isinstance(source, str) and Path(source).name == "checklist.json":
+    if isinstance(source, str) and Path(source).name == CHECKLIST_FILENAME:
         path = Path(source)
     elif isinstance(directory, (str, Path)):
-        path = Path(directory) / "checklist.json"
+        path = Path(directory) / CHECKLIST_FILENAME
     else:
         return items
     if not path.is_absolute() and workspace_dir is None:

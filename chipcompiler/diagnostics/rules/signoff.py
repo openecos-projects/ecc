@@ -2,6 +2,7 @@
 
 import re
 
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step.causes import Cause
 from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.diagnostics.model import ActionTier
@@ -121,7 +122,7 @@ def signoff(step: str, context: StepDiagnosticContext) -> Cause | None:
                 kind=FailureKind.OUTPUTS_MISSING,
             )
         if count is None and (
-            stale := [path for path in context.stale_reports if path != "checklist.json"]
+            stale := [path for path in context.stale_reports if path != CHECKLIST_FILENAME]
         ):
             return diagnosed(f"{step}.report_stale", step, {"paths": stale})
         report_path = f"report/{step}.rpt"

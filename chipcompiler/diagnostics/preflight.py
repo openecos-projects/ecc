@@ -12,6 +12,7 @@ from chipcompiler.cli.project.config import ProjectConfig
 from chipcompiler.cli.project.design_inputs import required_inputs_for_step
 from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
+from chipcompiler.data.types import ToolName
 from chipcompiler.data.workspace import Workspace, WorkspaceStep, load_workspace
 from chipcompiler.engine.step.chain import iter_workspace_steps
 
@@ -46,7 +47,7 @@ def readiness(
     first = names[0]
     path_problem = run.whitespace_path_problem(None, None, str(path), selected_steps=steps)
     if path_problem:
-        step = next(s.name for s in steps if s.tool == "sizer")
+        step = next(s.name for s in steps if s.tool == ToolName.SIZER.value)
         checks.report("plan", finding("workspace_path_whitespace", path_problem, step=step))
     seen_tools = set()
     for step in steps:
