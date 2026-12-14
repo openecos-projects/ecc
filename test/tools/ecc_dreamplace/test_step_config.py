@@ -3,6 +3,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from chipcompiler.data import PDK, OriginDesign, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.data.workspace import init_workspace_config
 from chipcompiler.data.workspace.config_manifest import (
@@ -109,6 +111,26 @@ def test_a_step_value_reaches_only_its_own_step_config(
         StepEnum.MACRO_PLACEMENT.value: baseline["target_density"],
     }
     assert json_read(workspace.config["dreamplace"]) == baseline
+
+
+def test_placement_uses_current_profile_for_an_inactive_legacy_candidate_default(
+    tmp_path, make_ics55_parameters
+):
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    baseline = json_read(workspace.config["dreamplace"])
+    baseline.update(buffering_mode="segment", buffering_candidate_drive_type_mode="single_fixed")
+    overrides: dict[str, float | str] = {"place.target_density": 0.55}
+    parameters = {"step_params": {"placement": overrides}}
+
+    resolved = builder.resolve_placement_parameters(baseline, parameters, "ics55")
+
+    assert resolved["buffering_candidate_drive_type_mode"] == "fast_buffers"
+    assert resolved["target_density"] == 0.55
+    assert baseline["buffering_candidate_drive_type_mode"] == "single_fixed"
+
+    overrides["place.buffering_candidate_drive_type_mode"] = "single_fixed"
+    with pytest.raises(ValueError, match="buffering_candidate_drive_type_mode"):
+        builder.resolve_placement_parameters(baseline, parameters, "ics55")
 
 
 def test_placement_and_diff_opt_keep_distinct_actions_through_profile_expansion(

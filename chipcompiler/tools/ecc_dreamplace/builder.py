@@ -411,7 +411,6 @@ def _resolve_profile(params: dict, explicit_keys: set[str]) -> dict:
             {
                 "buffering_fixed_buffer_master",
                 "openroad_vt_suffixes",
-                "buffering_candidate_drive_type_mode",
                 "buffering_candidate_drive_strength_table",
             }
             & params.keys()
