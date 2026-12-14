@@ -14,7 +14,9 @@ _TCL_SCRIPT_PATTERNS = ("*/data/*.tcl", "*/script/*.tcl")
 
 def replace_path_prefix(value: str, source: str, target: str) -> str:
     """Replace leading *source* prefix with *target* in a single path string."""
-    return target + value[len(source) :] if value.startswith(source) else value
+    if value == source or value.startswith(f"{source}/"):
+        return target + value[len(source) :]
+    return value
 
 
 def _rewrite_json_value(value: Any, relocate: Callable[[str], str]) -> Any:

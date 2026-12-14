@@ -43,6 +43,10 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
 
 
 def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: list[Any]) -> None:
+    from chipcompiler.data.flow.ledger import reset_step_record
+    from chipcompiler.data.handshake import clear_response
+    from chipcompiler.data.step import recorded_step_directory
+
     workspace_root = Path(workspace.directory).resolve()
     unique_steps = []
     known_step_keys = set()
@@ -67,19 +71,19 @@ def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: l
                 continue
             known_directories.add(resolved)
             artifact_directories.append((workspace_step.name, directory))
-    for step_name, directory in artifact_directories:
-        _clear_step_artifact_dir(workspace_root, directory, step_name)
-
-    updated_record = False
+    reset_records = []
     for workspace_step in unique_steps:
         record = engine_flow.get_step(workspace_step.name, workspace_step.tool)
-        if record is None:
-            continue
-        record.update({"state": "Unstart", "runtime": "", "peak memory (mb)": 0, "info": {}})
-        record.pop("checklist_waiver", None)
-        updated_record = True
-    if updated_record and not engine_flow.save():
+        if record is not None:
+            reset_records.append((record, workspace_root / recorded_step_directory(record)))
+    for record, _ in reset_records:
+        reset_step_record(record)
+    if reset_records and not engine_flow.save():
         raise WorkspaceLifecycleError("workspace_reset_failed", "Failed to persist flow reset")
+    for _, directory in reset_records:
+        clear_response(directory)
+    for step_name, directory in artifact_directories:
+        _clear_step_artifact_dir(workspace_root, directory, step_name)
     for workspace_step in unique_steps:
         _reset_step_subflow(workspace_step)
         _reset_step_checklist(workspace_step)

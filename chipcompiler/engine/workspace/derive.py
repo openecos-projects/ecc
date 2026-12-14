@@ -24,6 +24,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     write_workspace_command,
 )
 from chipcompiler.engine.workspace.paths import (
+    _rewrite_json_value,
     replace_path_prefix,
     rewrite_workspace_json_paths,
     rewrite_workspace_tcl_paths,
@@ -35,6 +36,31 @@ _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
 WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
+
+
+def _validate_fork_steps(source: Path) -> None:
+    """Check ownership before copytree follows links or reset removes any step's outputs."""
+    from chipcompiler.data.flow.document import load_flow_document
+    from chipcompiler.data.step import recorded_step_directory
+
+    names: set[str] = set()
+    reserved = {"home", "origin", "config", "log", "defview", ".agent"}
+    directories: set[str] = set()
+    for record in load_flow_document(source / "home/flow.json").get("steps", []):
+        name = record["name"]
+        directory = recorded_step_directory(record)
+        path = source / directory
+        if (
+            name in names
+            or directory in directories
+            or directory.lower() in reserved
+            or path.is_symlink()
+        ):
+            raise WorkspaceLifecycleError(
+                "workspace_invalid", f"Ambiguous or unsafe flow step: {name} ({directory})"
+            )
+        names.add(name)
+        directories.add(directory)
 
 
 def publish_copied_workspace(
@@ -85,6 +111,7 @@ def publish_copied_workspace(
                         return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
+        _validate_fork_steps(source)
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -205,7 +232,7 @@ def derive_workspace(
     }
 
     def prepare_workspace(workspace: Any) -> None:
-        _prepare_derived_flow(workspace, reset_from_step, through_step)
+        _prepare_derived_flow(workspace, reset_from_step, through_step, source, target)
         if step_subprocess is not None:
             from chipcompiler.data.workspace.execution import save_step_subprocess
 
@@ -246,13 +273,20 @@ def derive_workspace(
     )
 
 
-def _prepare_derived_flow(workspace, reset_from_step: str, through_step: str) -> None:
+def _prepare_derived_flow(
+    workspace, reset_from_step: str, through_step: str, source: Path, target: Path
+) -> None:
+    from chipcompiler.analysis.qor import report_path
     from chipcompiler.engine.workspace.reset import (
         build_flow_for_workspace,
         prepare_steps_for_rerun,
     )
 
-    engine_flow = build_flow_for_workspace(workspace)
+    # The source score summarizes outputs that are about to be invalidated.
+    report_path(workspace).unlink(missing_ok=True)
+    # Tool initialization regenerates checklists and subflows, including upstream ones.
+    engine_flow = build_flow_for_workspace(workspace, create_step_workspaces=False)
+    engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
     if through_step:
         from chipcompiler.engine.workspace.derive_range import bound_derived_flow
 
@@ -260,6 +294,11 @@ def _prepare_derived_flow(workspace, reset_from_step: str, through_step: str) ->
         _prune_derived_checklist(workspace, engine_flow.workspace_steps)
     elif reset_from_step:
         reset_steps = _reset_step_suffix(engine_flow, reset_from_step)
+        # Retained checklist evidence can contain absolute paths. Rebase them
+        # before save_ledger computes the digest shared with the snapshot.
+        workspace.flow.data = _rewrite_json_value(
+            workspace.flow.data, lambda value: replace_path_prefix(value, str(source), str(target))
+        )
         prepare_steps_for_rerun(workspace, engine_flow, reset_steps)
         _prune_derived_checklist(workspace, reset_steps)
     else:
