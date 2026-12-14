@@ -1,4 +1,5 @@
 from .cts import SCHEMAS as CTS_SCHEMAS
+from .db import SCHEMAS as DB_SCHEMAS
 from .dreamplace import SCHEMAS as DREAMPLACE_SCHEMAS
 from .dreamplace_buffering import SCHEMAS as DREAMPLACE_BUFFERING_SCHEMAS
 from .dreamplace_cooptimization import SCHEMAS as DREAMPLACE_COOPTIMIZATION_SCHEMAS
@@ -14,6 +15,7 @@ from .sizer import SCHEMAS as SIZER_SCHEMAS
 from .sta import SCHEMAS as STA_SCHEMAS
 
 CONFIG_PARAM_SCHEMAS = (
+    *DB_SCHEMAS,
     *CTS_SCHEMAS,
     *FLOORPLAN_SCHEMAS,
     *DREAMPLACE_SCHEMAS,

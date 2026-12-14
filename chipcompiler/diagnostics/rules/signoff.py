@@ -21,6 +21,11 @@ _INPUTS = {
     ),
     "rcx": (
         Pattern(
+            "rcx.geometry_invalid",
+            r"Invalid (?:capacitance|resistance) geometry|etch creates overlapping",
+            target="agent",
+        ),
+        Pattern(
             "rcx.spef_or_tech_missing",
             _SPEF + r"|(?:RC tech|layer.?map).*?(?:missing|not found)"
             r"|RCX extraction (?:artifact is missing|produced no SPEF)",

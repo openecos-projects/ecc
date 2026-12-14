@@ -5,7 +5,10 @@
         "def_path": "",
         "verilog_path": "",
         "lib_path": "",
-        "sdc_path": ""
+        "thread_number": 4,
+        "sdc_path": "",
+        "spef_path": "",
+        "vcd_path": ""
     },
     "OUTPUT": {
         "output_dir_path": ""

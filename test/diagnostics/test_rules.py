@@ -140,6 +140,12 @@ def classify(root: Path, step: str, text: str, *, message: str | None = None, **
         ),
         ("sta", "ERROR: 125 unconstrained endpoints", "sta.unconstrained", "sta"),
         ("rcx", "ERROR: RC tech file slow.tech missing", "rcx.spef_or_tech_missing", "rcx"),
+        (
+            "rcx",
+            "ERROR: Invalid capacitance geometry: etch creates overlapping adjacent wire geometry",
+            "rcx.geometry_invalid",
+            "rcx",
+        ),
     ],
 )
 def test_terminal_evidence(tmp_path, step, text, code, restart):
