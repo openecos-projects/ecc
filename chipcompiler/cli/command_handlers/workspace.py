@@ -350,6 +350,7 @@ def _manage_workspace_lifecycle(
         current = read_engineering_snapshot_from_directory(ctx.run_dir)
         expected = command_input.expected_revision or current["workspaceRevision"]
         command_id = command_input.command_id or str(uuid.uuid4())
+        lineage_dependents: list[str] = []
         if operation == "archive":
             workspace = archive_managed_workspace(
                 ctx.project_dir,
@@ -359,6 +360,9 @@ def _manage_workspace_lifecycle(
                 blocking=not command_input.no_wait,
             )
         else:
+            from chipcompiler.engine.signoff.lineage import find_lineage_dependents
+
+            lineage_dependents = find_lineage_dependents(ctx.project_dir, ctx.run_id)
             workspace = delete_managed_workspace(
                 ctx.project_dir,
                 ctx.run_id,
@@ -376,9 +380,24 @@ def _manage_workspace_lifecycle(
         )
     except Exception as exc:
         return CommandResult.err([error_record(f"workspace_{operation}_failed", reason=str(exc))])
-    return CommandResult.ok(
-        [{"workspace_id": ctx.run_id, "status": f"{operation}d", "workspace": str(workspace)}]
+    records: list[dict] = []
+    if operation == "delete" and lineage_dependents:
+        records.append(
+            {
+                "kind": "warning",
+                "warning": "lineage_dependents_present",
+                "workspace_id": ctx.run_id,
+                "dependent_workspaces": lineage_dependents,
+                "reason": (
+                    "Bounded workspace(s) still reference this workspace for upstream signoff "
+                    f"lineage: {', '.join(lineage_dependents)}"
+                ),
+            }
+        )
+    records.append(
+        {"workspace_id": ctx.run_id, "status": f"{operation}d", "workspace": str(workspace)}
     )
+    return CommandResult.ok(records)
 
 
 def _workspace_directory_missing(ctx: CommandContext) -> CommandResult:

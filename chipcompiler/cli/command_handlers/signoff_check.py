@@ -63,6 +63,8 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         )
     workspace, failure = resolve_loaded_workspace(command_input, ctx)
     selected_flow: dict | None = None
+    lineage = None
+    resolve_lineage = getattr(command_input, "resolve_lineage", True)
     if failure is not None:
         if (
             not ctx.manifest_error
@@ -77,7 +79,8 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
                 from chipcompiler.engine.signoff.assessment import build_signoff_assessment
 
                 review = build_signoff_assessment(
-                    SimpleNamespace(directory=root, flow=SimpleNamespace(data=candidate_flow))
+                    SimpleNamespace(directory=root, flow=SimpleNamespace(data=candidate_flow)),
+                    resolve_lineage=resolve_lineage,
                 )
             else:
                 return failure
@@ -90,29 +93,37 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         if isinstance(raw_flow, dict):
             selected_flow = raw_flow
         from chipcompiler.engine.signoff.export import inspect_signoff_package
+        from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
 
-        review = inspect_signoff_package(workspace)
+        lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+        review = (
+            inspect_signoff_package(workspace)
+            if resolve_lineage
+            else inspect_signoff_package(workspace, resolve_lineage=False)
+        )
     harden_dir = _step_directories(root, flow_data=selected_flow).name(StepEnum.HARDEN.value)
 
     gates = {
         "flow_complete": _flow_gate(root, flow_data=selected_flow),
         "qor_available": _qor_gate(root),
         "checklist_ready": _checklist_gate(review),
-        "drc_clean": _metric_checker_gate(root, "drc", flow_data=selected_flow),
-        "lvs_clean": _metric_checker_gate(root, "lvs", flow_data=selected_flow),
+        "drc_clean": _metric_checker_gate(root, "drc", flow_data=selected_flow, lineage=lineage),
+        "lvs_clean": _metric_checker_gate(root, "lvs", flow_data=selected_flow, lineage=lineage),
         "sta_setup_clean": _metric_checker_gate(
-            root, "sta", "sta_setup_violation_count", flow_data=selected_flow
+            root, "sta", "sta_setup_violation_count", flow_data=selected_flow, lineage=lineage
         ),
         "sta_hold_clean": _metric_checker_gate(
-            root, "sta", "sta_hold_violation_count", flow_data=selected_flow
+            root, "sta", "sta_hold_violation_count", flow_data=selected_flow, lineage=lineage
         ),
-        "lec_proven": _lec_gate(root, flow_data=selected_flow),
+        "lec_proven": _lec_gate(root, flow_data=selected_flow, lineage=lineage),
         "final_gds_available": _artifact_gate(
             root,
             "Harden GDS",
             f"{harden_dir}/checklist.json",
         ),
-        "final_netlist_available": _netlist_artifact_gate(root, flow_data=selected_flow),
+        "final_netlist_available": _netlist_artifact_gate(
+            root, flow_data=selected_flow, lineage=lineage
+        ),
     }
     status = _overall(gates, _REQUIRED_GATES[command_input.profile])
     records = [
@@ -286,7 +297,12 @@ def _checker_gate(root: Path, checker: str) -> dict:
 
 
 def _metric_checker_gate(
-    root: Path, checker: str, metric_id: str | None = None, *, flow_data: dict | None = None
+    root: Path,
+    checker: str,
+    metric_id: str | None = None,
+    *,
+    flow_data: dict | None = None,
+    lineage=None,
 ) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
     flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
@@ -300,6 +316,16 @@ def _metric_checker_gate(
         and isinstance(item.get("name"), str)
         and item["name"].lower() == checker
     ]
+    if not matching and lineage is not None:
+        resolved = getattr(lineage, "resolved_steps", {}).get(checker)
+        if resolved is not None:
+            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
+            result = _metric_checker_gate(
+                resolved.workspace_dir, checker, metric_id, flow_data=ancestor_flow
+            )
+            if result.get("source"):
+                result["source"] = f"{resolved.workspace_id}/{result['source']}"
+            return result
     # A checker without a single unambiguous recorded step row (empty snapshot,
     # skipped, duplicated, or outside a derived range) has no valid evidence,
     # whatever a step directory still holds.
@@ -389,7 +415,7 @@ def _sta_gate(root: Path, analysis: str) -> dict:
     }
 
 
-def _lec_gate(root: Path, *, flow_data: dict | None = None) -> dict:
+def _lec_gate(root: Path, *, flow_data: dict | None = None, lineage=None) -> dict:
     from chipcompiler.cli.core.output import flow_step_status
 
     lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
@@ -406,6 +432,14 @@ def _lec_gate(root: Path, *, flow_data: dict | None = None) -> dict:
         if isinstance(steps, list)
         else []
     )
+    if not lec_steps and lineage is not None:
+        resolved = getattr(lineage, "resolved_steps", {}).get(lec_name)
+        if resolved is not None:
+            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
+            result = _lec_gate(resolved.workspace_dir, flow_data=ancestor_flow)
+            if result.get("source"):
+                result["source"] = f"{resolved.workspace_id}/{result['source']}"
+            return result
     lec_step = lec_steps[0] if len(lec_steps) == 1 else None
     lec_state = lec_step.get("state") if isinstance(lec_step, dict) else None
     if not isinstance(lec_state, str) or flow_step_status(lec_state) != "success":
@@ -481,12 +515,19 @@ def _artifact_gate(root: Path, label: str, checklist: str) -> dict:
     }
 
 
-def _netlist_artifact_gate(root: Path, *, flow_data: dict | None = None) -> dict:
-    lec_dir = _step_directories(root, flow_data=flow_data).name(
-        SkippableStepEnum.POST_ROUTE_LEC.value
-    )
+def _netlist_artifact_gate(root: Path, *, flow_data: dict | None = None, lineage=None) -> dict:
+    lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
+    lec_dir = _step_directories(root, flow_data=flow_data).name(lec_name)
     result_path = root / lec_dir / "output"
     candidates = list(result_path.glob("*_result.json")) if result_path.is_dir() else []
+    if not candidates and lineage is not None:
+        resolved = getattr(lineage, "resolved_steps", {}).get(lec_name)
+        if resolved is not None:
+            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
+            result = _netlist_artifact_gate(resolved.workspace_dir, flow_data=ancestor_flow)
+            if result.get("source"):
+                result["source"] = f"{resolved.workspace_id}/{result['source']}"
+            return result
     if len(candidates) != 1:
         return {
             "status": "unknown",

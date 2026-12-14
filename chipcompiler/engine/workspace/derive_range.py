@@ -26,7 +26,14 @@ def bound_derived_flow(
     last_step = through_step
     if start:
         entry = flow.workspace_steps[start]
-        _freeze_entry_inputs(workspace, entry.input.verilog, entry.input.def_, entry.name)
+        synthesis_golden = _synthesis_golden_verilog(flow, start, entry.input.verilog)
+        _freeze_entry_inputs(
+            workspace,
+            entry.input.verilog,
+            entry.input.def_,
+            entry.name,
+            fallback_golden=synthesis_golden,
+        )
 
     # Clear every downstream artifact before dropping ledger entries, so stale
     # outputs beyond the new endpoint cannot be mistaken for results of this flow.
@@ -36,8 +43,8 @@ def bound_derived_flow(
     first.pop("input_step", None)
     info = first.get("info", {})
     info.pop("input_step", None)
-    if workspace.design.golden_verilog is not None and "golden_verilog" in info:
-        info["golden_verilog"] = str(workspace.design.golden_verilog)
+    if workspace.design.golden_verilog is not None:
+        first.setdefault("info", {})["golden_verilog"] = str(workspace.design.golden_verilog)
     config = {
         "start_step": names[start],
         "end_step": last_step,
@@ -93,8 +100,34 @@ def validate_entry_outputs(netlist: Path | None, def_path: Path | None, step: st
             )
 
 
+def _synthesis_golden_verilog(
+    flow: EngineFlow, start: int, entry_verilog: Path | None
+) -> Path | None:
+    """Return the upstream synthesis netlist when present and distinct from *entry_verilog*."""
+    from chipcompiler.data import StepEnum
+
+    entry_resolved = (
+        entry_verilog.resolve() if entry_verilog is not None and entry_verilog.exists() else None
+    )
+    for step in flow.workspace_steps[:start]:
+        if getattr(step, "name", "") != StepEnum.SYNTHESIS.value:
+            continue
+        verilog = getattr(getattr(step, "output", None), "verilog", None)
+        if verilog is not None and Path(verilog).is_file():
+            candidate = Path(verilog)
+            if entry_resolved is not None and candidate.resolve() == entry_resolved:
+                return None
+            return candidate
+    return None
+
+
 def _freeze_entry_inputs(
-    workspace: Workspace, netlist: Path | None, def_path: Path | None, step: str
+    workspace: Workspace,
+    netlist: Path | None,
+    def_path: Path | None,
+    step: str,
+    *,
+    fallback_golden: Path | None = None,
 ) -> None:
     validate_entry_outputs(netlist, def_path, step)
     origin = workspace.directory / "origin"
@@ -103,7 +136,8 @@ def _freeze_entry_inputs(
     origin.mkdir()
     workspace.pdk.sdc = _relocated_input(workspace.pdk.sdc, origin, backup)
     workspace.pdk.spef = _relocated_input(workspace.pdk.spef, origin, backup)
-    golden = _relocated_input(workspace.design.golden_verilog, origin, backup)
+    golden_source = workspace.design.golden_verilog or fallback_golden
+    golden = _relocated_input(golden_source, origin, backup)
     workspace.design.input_filelist = None
     workspace.parameters.data.pop("file_list", None)
     workspace.parameters.data["_input_mode"] = "postSynthesis"

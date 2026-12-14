@@ -23,6 +23,7 @@ class SignoffPackageOptions:
     allow_incomplete: bool = False
     materialize: bool = True
     refresh_analysis: bool = False
+    resolve_lineage: bool = True
 
 
 @dataclass

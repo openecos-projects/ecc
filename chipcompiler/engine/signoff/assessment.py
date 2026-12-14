@@ -42,7 +42,16 @@ def build_signoff_assessment(
     workspace: Any,
     *,
     checklist: dict[str, Any] | None = None,
+    resolve_lineage: bool = True,
 ) -> dict[str, Any]:
+    from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
+
+    lineage = (
+        resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+        if getattr(workspace, "directory", None)
+        else None
+    )
+    provenance = lineage.to_summary_dict() if lineage is not None else None
     flow = getattr(workspace, "flow", None)
     steps_fn = getattr(flow, "steps", None)
     if callable(steps_fn):
@@ -51,7 +60,7 @@ def build_signoff_assessment(
         flow_data = getattr(flow, "data", None)
         raw_steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
     if isinstance(raw_steps, list) and any(_step_blocks_assessment(step) for step in raw_steps):
-        return _unavailable_assessment()
+        return _unavailable_assessment(provenance=provenance)
     if checklist is None:
         checklist_result = read_bounded_json_object(
             workspace_checklist_path(workspace.directory),
@@ -64,7 +73,7 @@ def build_signoff_assessment(
         or checklist.get("kind") != "signoff_checklist"
         or not isinstance(checklist.get("checklist"), list)
     ):
-        return _unavailable_assessment()
+        return _unavailable_assessment(provenance=provenance)
 
     groups: dict[str, _ReviewGroup] = {}
     for group_id, label in _REVIEW_GROUPS:
@@ -130,11 +139,14 @@ def build_signoff_assessment(
         )
 
     status = checklist.get("status")
-    return {
+    result: dict[str, Any] = {
         "status": status if status in {"ready", "attention", "blocked"} else "blocked",
         "groups": review_groups,
         "risks": sorted(risks, key=lambda risk: risk["severity"] != "blocked"),
     }
+    if provenance is not None:
+        result["provenance"] = provenance
+    return result
 
 
 def _risk(group: _ReviewGroup, severity: str, details: list[dict], summary: str) -> dict:
@@ -200,8 +212,8 @@ def _group_for(item: dict) -> str:
     return "reports"
 
 
-def _unavailable_assessment() -> dict[str, Any]:
-    return {
+def _unavailable_assessment(*, provenance: dict[str, Any] | None = None) -> dict[str, Any]:
+    result: dict[str, Any] = {
         "status": "blocked",
         "groups": [
             {
@@ -225,3 +237,6 @@ def _unavailable_assessment() -> dict[str, Any]:
             }
         ],
     }
+    if provenance is not None:
+        result["provenance"] = provenance
+    return result

@@ -22,17 +22,26 @@ def inspect(command_input, ctx: CommandContext) -> CommandResult:
 
     from chipcompiler.engine.signoff.export import inspect_signoff_package
 
-    review = inspect_signoff_package(workspace)
+    resolve_lineage = getattr(command_input, "resolve_lineage", True)
+    review = (
+        inspect_signoff_package(workspace)
+        if resolve_lineage
+        else inspect_signoff_package(workspace, resolve_lineage=False)
+    )
+    provenance = review.get("provenance") if isinstance(review.get("provenance"), dict) else {}
     project = ctx.project
-    records = [
-        {
-            "signoff": "inspect",
-            "status": review.get("status", "blocked"),
-            "workspace": workspace_display(command_input, ctx),
-            "export": disclosure_cmd("ecc signoff export -o <path>", project, ctx.run_id),
-            "report": disclosure_cmd("ecc report summary", project, ctx.run_id),
-        }
-    ]
+    header: dict[str, Any] = {
+        "signoff": "inspect",
+        "status": review.get("status", "blocked"),
+        "workspace": workspace_display(command_input, ctx),
+        "export": disclosure_cmd("ecc signoff export -o <path>", project, ctx.run_id),
+        "report": disclosure_cmd("ecc report summary", project, ctx.run_id),
+    }
+    if provenance.get("packageScope"):
+        header["package_scope"] = provenance["packageScope"]
+    if provenance.get("sourceWorkspaceId"):
+        header["source_workspace_id"] = provenance["sourceWorkspaceId"]
+    records = [header]
     for group in review.get("groups", []):
         records.append(
             {
@@ -88,11 +97,15 @@ def export(command_input, ctx: CommandContext) -> CommandResult:
             )
             if revision_error is not None:
                 return revision_error
+            resolve_lineage = getattr(command_input, "resolve_lineage", True)
+            export_kwargs: dict[str, Any] = {"include_debug": command_input.include_debug}
+            if not resolve_lineage:
+                export_kwargs["resolve_lineage"] = False
             output_path = export_signoff_package_archive(
                 workspace,
                 command_input.output_path,
                 additional_files,
-                include_debug=command_input.include_debug,
+                **export_kwargs,
             )
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)

@@ -253,6 +253,7 @@ class SignoffInspectInput:
     output: OutputOptions
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,7 @@ class SignoffCheckInput:
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
     profile: str = "rtl2gds"
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -273,6 +275,7 @@ class SignoffExportInput:
     expected_revision: int | None = None
     no_wait: bool = False
     additional_files: str | None = None
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -460,6 +463,7 @@ class WorkspaceForkInput:
     target_workspace: str | None = None
     from_step: str | None = None
     to_step: str | None = None
+    bounded: bool | None = None
     command_id: str = ""
     no_wait: bool = False
     step_subprocess: bool | None = None

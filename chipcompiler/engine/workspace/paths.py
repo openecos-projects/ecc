@@ -42,6 +42,9 @@ def _workspace_json_paths(root: Path) -> Iterator[Path]:
             children.remove("replay")
         for name in files:
             if name.endswith(".json"):
+                if path == root / "home" and name == "upstream_provenance.json":
+                    # Provenance records the immutable source workspace reference and digests.
+                    continue
                 yield path / name
 
 

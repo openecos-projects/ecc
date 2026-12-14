@@ -238,6 +238,13 @@ def fork_cmd(
     to_step: Annotated[
         str | None, typer.Option("--to", help="Create only the inclusive --from/--to range")
     ] = None,
+    bounded: Annotated[
+        bool,
+        typer.Option(
+            "--bounded",
+            help="Force bounded range mode even when --to reaches harden",
+        ),
+    ] = False,
     step_subprocess: StepSubprocessOption = None,
     command_id: CommandIdOption = "",
     no_wait: NoWaitOption = False,
@@ -263,6 +270,7 @@ def fork_cmd(
         target_workspace=target_workspace,
         from_step=from_step,
         to_step=to_step,
+        bounded=True if bounded else None,
         step_subprocess=step_subprocess,
         command_id=command_id,
         no_wait=no_wait,

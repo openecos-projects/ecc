@@ -32,6 +32,13 @@ def _finish(subcommand: str, command_input, handler) -> None:
 @signoff_app.command("inspect", help="Review signoff package readiness")
 def inspect_cmd(
     *,
+    resolve_lineage: Annotated[
+        bool,
+        typer.Option(
+            "--resolve-lineage/--no-resolve-lineage",
+            help="Resolve hash-verified upstream deliverables from ancestor workspaces",
+        ),
+    ] = True,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -41,6 +48,7 @@ def inspect_cmd(
         output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         workspace=workspace,
+        resolve_lineage=resolve_lineage,
     )
     _finish("inspect", command_input, signoff_handlers.inspect)
 
@@ -56,6 +64,13 @@ def inspect_cmd(
 def check_cmd(
     *,
     profile: Annotated[str, typer.Option("--profile", help="Signoff gate profile")] = "rtl2gds",
+    resolve_lineage: Annotated[
+        bool,
+        typer.Option(
+            "--resolve-lineage/--no-resolve-lineage",
+            help="Resolve hash-verified upstream gates from ancestor workspaces",
+        ),
+    ] = True,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -66,6 +81,7 @@ def check_cmd(
         project=project_options(project),
         workspace=workspace,
         profile=profile,
+        resolve_lineage=resolve_lineage,
     )
     _finish("check", command_input, signoff_check.check)
 
@@ -78,6 +94,13 @@ def export_cmd(
         bool,
         typer.Option("--include-debug", help="Include debug artifacts in the package"),
     ] = False,
+    resolve_lineage: Annotated[
+        bool,
+        typer.Option(
+            "--resolve-lineage/--no-resolve-lineage",
+            help="Resolve hash-verified upstream deliverables from ancestor workspaces",
+        ),
+    ] = True,
     expected_revision: ExpectedRevisionOption = None,
     no_wait: NoWaitOption = False,
     additional_files: Annotated[str | None, typer.Option("--additional-files")] = None,
@@ -94,5 +117,6 @@ def export_cmd(
         expected_revision=expected_revision,
         no_wait=no_wait,
         additional_files=additional_files,
+        resolve_lineage=resolve_lineage,
     )
     _finish("export", command_input, signoff_handlers.export)

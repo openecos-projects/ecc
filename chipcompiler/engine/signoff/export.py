@@ -15,9 +15,22 @@ class SignoffAdditionalFileError(SignoffExportError):
     """An additional file cannot be placed in the collected signoff package."""
 
 
-def inspect_signoff_package(workspace) -> dict:
+def inspect_signoff_package(workspace, *, resolve_lineage: bool = True) -> dict:
     """Return the current Signoff Assessment without mutating the Workspace."""
-    return build_signoff_assessment(workspace)
+    from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
+
+    checklist = None
+    if getattr(workspace, "directory", None):
+        lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+        if lineage.resolved_steps or lineage.issues or not resolve_lineage:
+            from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
+
+            checklist = rebuild_home_checklist(
+                workspace, persist=False, resolve_lineage=resolve_lineage
+            )
+    return build_signoff_assessment(
+        workspace, checklist=checklist, resolve_lineage=resolve_lineage
+    )
 
 
 def export_signoff_package_archive(
@@ -26,6 +39,7 @@ def export_signoff_package_archive(
     additional_files: list[dict[str, str]] | None = None,
     *,
     include_debug: bool = False,
+    resolve_lineage: bool = True,
 ) -> str:
     raw_destination = Path(output_path).expanduser()
     destination = raw_destination.parent.resolve() / raw_destination.name
@@ -39,6 +53,7 @@ def export_signoff_package_archive(
                     include_debug=include_debug,
                     materialize=True,
                     refresh_analysis=False,
+                    resolve_lineage=resolve_lineage,
                 )
             )
         except (OSError, ValueError, TypeError, KeyError) as exc:

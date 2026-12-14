@@ -1012,10 +1012,20 @@ def _package_items(resource_issues) -> list[dict]:
 
 
 def rebuild_home_checklist(
-    workspace: Workspace, resource_issues=None, *, persist: bool = True
+    workspace: Workspace,
+    resource_issues=None,
+    *,
+    persist: bool = True,
+    resolve_lineage: bool = True,
 ) -> dict:
     """Replace the aggregate workspace checklist from current step snapshots."""
+    from chipcompiler.engine.signoff.lineage import (
+        lineage_checklist_items,
+        resolve_signoff_lineage,
+    )
+
     workspace_dir = Path(workspace.directory)
+    lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
     items = []
     loaded_step_checklists = set()
     # The recorded post_route_lec is recomputed fresh below.
@@ -1055,9 +1065,14 @@ def rebuild_home_checklist(
                 workspace, SkippableStepEnum.POST_ROUTE_LEC.value, result_json, golden, gate
             )
         )
+    lineage_items, lineage_resolved_steps = lineage_checklist_items(
+        workspace,
+        lineage,
+        qor_step_gate_ids=QOR_STEP_GATE_IDS,
+    )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
         step_directory = directories.path(step_name)
-        if step_directory.name in loaded_step_checklists:
+        if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
             continue
         items.extend(
             _quality_gate_items_from_summary(
@@ -1069,10 +1084,15 @@ def rebuild_home_checklist(
             )
         )
     emir = StepEnum.EMIR.value
-    if emir in directories.by_step and directories.name(emir) not in loaded_step_checklists:
+    if (
+        emir in directories.by_step
+        and directories.name(emir) not in loaded_step_checklists
+        and emir not in lineage_resolved_steps
+    ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
+    items.extend(lineage_items)
     items.extend(_package_items(resource_issues))
     items = reconcile_harden_gds_merge_items(workspace_dir, items)
 
