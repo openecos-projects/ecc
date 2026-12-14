@@ -542,7 +542,7 @@ def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path])
 
 
 def clear_hold_config(step: EccStep) -> None:
-    """Remove stale hold-pass scripts when no MIN corner is declared."""
+    """Remove unused or stale hold-pass scripts for a step without hold repair."""
     for path in (step.script.sizer_hold_env, step.script.sizer_hold_cmd):
         if path is not None:
             Path(path).unlink(missing_ok=True)
@@ -566,7 +566,8 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
     _append_text(env_path, _tech_text(workspace))
     _append_text(cmd_path, _cmd_text(workspace, step))
 
-    hold_libs = min_corner_libs(workspace)
+    # Preplace has no hold pass, so it does not consume STA Liberty or hold settings.
+    hold_libs = [] if step.name == StepEnum.PREPLACE.value else min_corner_libs(workspace)
     if hold_libs:
         build_hold_config(workspace, step, hold_libs)
     else:

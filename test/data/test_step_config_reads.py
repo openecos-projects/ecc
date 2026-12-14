@@ -30,7 +30,13 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.top_layer",
         "sta.liberty",
         "sta.max_parallel_corners",
+        "timing_opt.vt_suffixes",
         "timing_opt.hold_margin",
+        "timing_opt.hold_rc_mode",
+        "timing_opt.global_routing_rc",
+        "timing_opt.placement_wire_rc_corner",
+        "timing_opt.placement_wire_resistance_ohm_per_um",
+        "timing_opt.placement_wire_capacitance_pf_per_um",
     )
 
     assert {param: workspace_param_step(lookup_schema(param), workspace) for param in params} == {
@@ -38,9 +44,17 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.RT.-thread_number": "routing",
         # DreamPlace's GPU global router reads the layer bounds first.
         "route.top_layer": "macro_placement",
-        # Sizer reads the MIN-corner Liberty files at preplace.
-        "sta.liberty": "preplace",
+        # Timing-driven placement reads the STA config before Sizer's hold pass.
+        "sta.liberty": "placement",
         # Timing-driven placement hands the whole STA config to its timer.
         "sta.max_parallel_corners": "placement",
-        "timing_opt.hold_margin": "preplace",
+        # Preplace and timing optimization both read Sizer's VT suffixes.
+        "timing_opt.vt_suffixes": "preplace",
+        # Hold repair settings are read by timing optimization only.
+        "timing_opt.hold_margin": "timing_optimization",
+        "timing_opt.hold_rc_mode": "timing_optimization",
+        "timing_opt.global_routing_rc": "timing_optimization",
+        "timing_opt.placement_wire_rc_corner": "timing_optimization",
+        "timing_opt.placement_wire_resistance_ohm_per_um": "timing_optimization",
+        "timing_opt.placement_wire_capacitance_pf_per_um": "timing_optimization",
     }

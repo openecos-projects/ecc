@@ -105,6 +105,35 @@ def test_a_diff_opt_value_invalidates_from_diff_opt_and_keeps_placement(
     } == {"placement": baseline, "diff_opt": other}
 
 
+def test_a_sizer_hold_value_keeps_preplace_through_legalization_successful(
+    tmp_path, minimal_ics55_pdk_factory, monkeypatch
+) -> None:
+    from chipcompiler.tools import eda
+
+    load_tool = eda.load_tool
+    monkeypatch.setattr(
+        eda,
+        "load_tool",
+        lambda name, *, check_dependency=True: load_tool(name, check_dependency=False),
+    )
+    workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
+
+    updated = apply_workspace_parameters(
+        workspace.directory,
+        1,
+        {"timing_opt.hold_margin": 0.2},
+        (),
+        step_id="timing_optimization",
+    )
+
+    assert _states(updated) == _states_from(workspace, "timing_optimization")
+    states = _states(updated)
+    assert [
+        states[step] for step in ("preplace", "placement", "diff_sizing", "cts", "legalization")
+    ] == ["Success"] * 5
+    assert states["timing_optimization"] == "Unstart"
+
+
 @pytest.mark.parametrize(
     "edit",
     [

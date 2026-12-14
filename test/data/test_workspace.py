@@ -767,7 +767,7 @@ def test_step_config_keys_return_workspace_config_keys():
         "routing",
         "dreamplace",
     )
-    assert data_api.step_config_keys("preplace", "sizer") == ("db", "sizer", "sta", "routing")
+    assert data_api.step_config_keys("preplace", "sizer") == ("db", "sizer", "routing")
     assert data_api.step_config_keys("synthesis", "yosys") == ("db",)
     assert data_api.step_config_keys("post_route_lec", "kepler_formal") == ()
     assert data_api.step_config_keys("placement", None) == ()

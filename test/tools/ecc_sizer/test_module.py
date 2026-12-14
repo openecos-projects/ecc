@@ -209,7 +209,7 @@ def test_sizer_config_emits_global_routing_layer_rc_file(tmp_path, monkeypatch):
     "step_name, rc_mode",
     [(SkippableStepEnum.TIMING_OPT.value, "1"), (StepEnum.PREPLACE.value, "0")],
 )
-def test_sizer_step_config_writes_ff_hold_pass_from_sta_contract(
+def test_sizer_step_config_writes_ff_hold_pass_only_for_timing_optimization(
     tmp_path, monkeypatch, step_name, rc_mode
 ):
     from chipcompiler.tools.ecc_sizer import builder as sizer_builder
@@ -240,20 +240,28 @@ def test_sizer_step_config_writes_ff_hold_pass_from_sta_contract(
     sizer_builder.build_step_space(step)
     sizer_builder.build_step_config(workspace, step)
 
-    assert sizer_builder.min_corner_libs(workspace) == [min_lib]
+    setup_cmd_text = step.script.sizer_cmd.read_text(encoding="utf-8")
+    setup_use_gr_rc = next(
+        line for line in setup_cmd_text.splitlines() if line.startswith("-use_gr_rc ")
+    )
+    assert setup_use_gr_rc == f"-use_gr_rc {rc_mode}"
     hold_env = step.script.sizer_hold_env
     hold_cmd = step.script.sizer_hold_cmd
-    assert hold_env is not None and hold_env.is_file()
-    assert hold_cmd is not None and hold_cmd.is_file()
+    assert hold_env is not None and hold_cmd is not None
+    if step_name == StepEnum.PREPLACE.value:
+        assert not hold_env.exists()
+        assert not hold_cmd.exists()
+        return
+
+    assert sizer_builder.min_corner_libs(workspace) == [min_lib]
+    assert hold_env.is_file()
+    assert hold_cmd.is_file()
     hold_env_text = hold_env.read_text(encoding="utf-8")
     assert "-lib slow.lib" in hold_env_text
     assert f"-minlib {min_lib}" in hold_env_text
     hold_cmd_text = hold_cmd.read_text(encoding="utf-8")
-    setup_cmd_text = step.script.sizer_cmd.read_text(encoding="utf-8")
     assert {
-        "setup": next(
-            line for line in setup_cmd_text.splitlines() if line.startswith("-use_gr_rc ")
-        ),
+        "setup": setup_use_gr_rc,
         "hold": next(line for line in hold_cmd_text.splitlines() if line.startswith("-use_gr_rc ")),
     } == {"setup": f"-use_gr_rc {rc_mode}", "hold": "-use_gr_rc 0"}
     assert "-hold_only" in hold_cmd_text
