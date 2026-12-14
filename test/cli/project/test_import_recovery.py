@@ -248,17 +248,18 @@ def test_readers_work_on_readonly_project_directory(tmp_path):
         project.chmod(0o755)
 
     # Case 3: read-only directory WITH an incomplete journal refuses to serve uncommitted data.
-    (project / IMPORT_JOURNAL_FILENAME).write_text(
-        '{"version": 1, "entries": [], "created_dirs": []}\n', encoding="utf-8"
-    )
-    project.chmod(0o555)
-    try:
-        with pytest.raises(OSError):
-            load_project_config(str(project / "ecc.toml"))
-        with pytest.raises(ManifestError):
-            load_manifest(str(project))
-    finally:
-        project.chmod(0o755)
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        (project / IMPORT_JOURNAL_FILENAME).write_text(
+            '{"version": 1, "entries": [], "created_dirs": []}\n', encoding="utf-8"
+        )
+        project.chmod(0o555)
+        try:
+            with pytest.raises(OSError):
+                load_project_config(str(project / "ecc.toml"))
+            with pytest.raises(ManifestError):
+                load_manifest(str(project))
+        finally:
+            project.chmod(0o755)
 
 
 def test_recovery_retains_journal_when_rtl_dir_is_inaccessible(tmp_path):
