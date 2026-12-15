@@ -1,9 +1,14 @@
 #!/usr/bin/env python
 import os
 import subprocess
+import sys
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 from chipcompiler.data import KeplerFormalStep, StateEnum, Workspace
+from chipcompiler.tools.kepler_formal.feature_summary import read_log, write_feature_summary
 from chipcompiler.tools.kepler_formal.subflow import KeplerFormalSubFlow
 from chipcompiler.tools.kepler_formal.utility import get_kepler_formal_runtime
 from chipcompiler.tools.lec_result import write_step_result
@@ -16,12 +21,6 @@ from chipcompiler.utility.path import MissingPathError, require_path
 # "No binary-defined difference was found."
 _PROVEN_MARKERS = ("No difference was found.", "No binary-defined difference was found.")
 _DIFFERENCE_MARKER = "Difference was found."
-
-
-def _write_result(workspace: Workspace, step: KeplerFormalStep, *, proven: bool) -> None:
-    from chipcompiler.tools.kepler_formal.builder import golden_kind
-
-    write_step_result(step, proven=proven, golden_kind=golden_kind(workspace, step))
 
 
 def _unidentified_rtl(workspace: Workspace, step: KeplerFormalStep) -> str:
@@ -39,24 +38,12 @@ def _unidentified_rtl(workspace: Workspace, step: KeplerFormalStep) -> str:
     return ""
 
 
-def _read_text(path: Path | str | None) -> str:
-    if not path or not os.path.exists(path):
-        return ""
-    with open(path, encoding="utf-8", errors="ignore") as handle:
-        return handle.read()
-
-
-def _miter_verdict_lines(miter_log: Path | str | None) -> list[str]:
-    text = _read_text(miter_log)
-    return [line.strip() for line in text.splitlines() if "Circuits are" in line]
-
-
-def _write_equiv_status(step: KeplerFormalStep) -> bool:
+def _write_equiv_status(step: KeplerFormalStep, miter: str) -> bool:
     try:
         target = require_path(step.report.equiv_status, "equivalence status")
     except MissingPathError:
         return False
-    verdict_lines = _miter_verdict_lines(step.report.miter_log)
+    verdict_lines = [line.strip() for line in miter.splitlines() if "Circuits are" in line]
     target.write_text("\n".join(verdict_lines) + "\n", encoding="utf-8")
     return True
 
@@ -77,16 +64,24 @@ def _write_status_report(step: KeplerFormalStep, *, proven: bool, reason: str) -
     return True
 
 
-def _classify(log_text: str) -> tuple[bool, str]:
+def _classify(log_text: str, returncode: int) -> tuple[StateEnum, str]:
     """Classify a finished kepler-formal run from its captured stdout.
 
     A difference outranks any proof marker, so conflicting verdicts fail.
     """
     if _DIFFERENCE_MARKER in log_text:
-        return False, "kepler-formal found a difference; see the miter log for details"
+        return (
+            StateEnum.Imcomplete,
+            "kepler-formal found a difference; see the miter log for details",
+        )
+    if returncode:
+        return StateEnum.Imcomplete, f"kepler-formal exited with code {returncode}"
     if any(marker in log_text for marker in _PROVEN_MARKERS):
-        return True, ""
-    return False, "kepler-formal produced no equivalence verdict; inspect the step log"
+        return StateEnum.Success, ""
+    return (
+        StateEnum.Imcomplete,
+        "kepler-formal produced no equivalence verdict; inspect the step log",
+    )
 
 
 def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> tuple[Path, Path]:
@@ -128,101 +123,99 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
     return golden, gate
 
 
-def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> bool:
-    from chipcompiler.replay.log import open_step_log
-
-    sub_flow = KeplerFormalSubFlow(workspace=workspace, workspace_step=step)
-    log_path = step.log.file or ""
-
-    kepler_cmd, kepler_env = get_kepler_formal_runtime()
-    if not kepler_cmd:
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        with open_step_log(log_path, encoding="utf-8") as log_file:
-            log_file.write("Error: kepler-formal is not available.\n")
-        _write_result(workspace, step, proven=False)
-        _write_status_report(step, proven=False, reason="kepler-formal is not available")
-        return False
-
+def _prepare_inputs(workspace: Workspace, step: KeplerFormalStep) -> str:
     for label, path in (
         ("golden netlist", step.input.golden_verilog),
         ("gate netlist", step.input.gate_verilog),
     ):
-        if not path or not os.path.exists(path):
-            sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-            with open_step_log(log_path, encoding="utf-8") as log_file:
-                log_file.write(f"Error: missing {label}: {path}\n")
-            _write_result(workspace, step, proven=False)
-            _write_status_report(step, proven=False, reason=f"missing {label}: {path}")
-            return False
-
+        if not path or not path.is_file():
+            return f"missing {label}: {path}"
     if reason := _unidentified_rtl(workspace, step):
-        # A proof of RTL whose files cannot be identified could never be
-        # checked for freshness (lec_result.input_digest): fail up front.
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        with open_step_log(log_path, encoding="utf-8") as log_file:
-            log_file.write(f"Error: {reason}\n")
-        _write_result(workspace, step, proven=False)
-        _write_status_report(step, proven=False, reason=reason)
-        return False
-
+        return reason
     try:
         _prepare_compare_netlists(workspace, step)
     except (OSError, MissingPathError) as exc:
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Invalid)
-        with open_step_log(log_path, encoding="utf-8") as log_file:
-            log_file.write(f"Error: preparing compare netlists: {exc}\n")
-        _write_result(workspace, step, proven=False)
-        _write_status_report(step, proven=False, reason=f"preparing netlists failed: {exc}")
-        return False
+        return f"preparing netlists failed: {exc}"
+    return ""
 
+
+def _child_peak_mb() -> float | None:
+    # The one-shot step worker launches a single solver child.
     try:
-        cmd = kepler_cmd + [
-            "--config",
-            str(require_path(step.data.config, "kepler-formal config")),
-        ]
-        from chipcompiler.replay.capture import ENV_KEYS, anchor_native_capture
+        import resource
 
-        kepler_env = {k: v for k, v in kepler_env.items() if not k.startswith("ECC_REPLAY_")}
-        anchor_native_capture()
-        if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-            kepler_env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    except (ImportError, OSError):
+        return None
+    return peak / (1024**2 if sys.platform == "darwin" else 1024) if peak else None
+
+
+@dataclass(frozen=True)
+class _Run:
+    state: StateEnum
+    reason: str
+    runtime_seconds: float = 0.0
+    peak_memory_mb: float | None = None
+    miter: str = ""
+
+
+def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
+    from chipcompiler.replay.capture import ENV_KEYS, anchor_native_capture
+    from chipcompiler.replay.log import open_step_log
+
+    log_path = require_path(step.log.file, "LEC log")
+    cmd, env = get_kepler_formal_runtime()
+    reason = _prepare_inputs(workspace, step) if cmd else "kepler-formal is not available"
+    if reason:
         with open_step_log(log_path, encoding="utf-8") as log_file:
-            result = subprocess.run(
-                cmd,
+            log_file.write(f"Error: {reason}\n")
+        return _Run(StateEnum.Invalid, reason)
+
+    env = {k: v for k, v in env.items() if not k.startswith("ECC_REPLAY_")}
+    anchor_native_capture()
+    if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
+        env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
+    started = perf_counter()
+    try:
+        with open_step_log(log_path, encoding="utf-8") as log_file:
+            process = subprocess.run(
+                cmd + ["--config", str(require_path(step.data.config, "LEC config"))],
                 cwd=str(require_path(step.directory, "step directory")),
-                env=kepler_env,
+                env=env,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
             )
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        try:
-            with open(log_path, "a", encoding="utf-8") as log_file:
-                log_file.write(f"Error running kepler-formal LEC: {exc}\n")
-        except OSError:
-            pass
-        _write_result(workspace, step, proven=False)
-        _write_equiv_status(step)
-        _write_status_report(step, proven=False, reason=f"execution error: {exc}")
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Imcomplete)
-        return False
+        elapsed = perf_counter() - started
+        with suppress(OSError), log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"Error running kepler-formal LEC: {exc}\n")
+        return _Run(StateEnum.Imcomplete, f"execution error: {exc}", elapsed)
 
-    log_text = _read_text(log_path)
-    proven, reason = _classify(log_text)
-    if result.returncode != 0:
-        proven = False
-        # SEC exits 3 on a counterexample: keep that verdict over the code.
-        if _DIFFERENCE_MARKER not in log_text:
-            reason = f"kepler-formal exited with code {result.returncode}"
-    if not _write_equiv_status(step) or not _write_status_report(
-        step, proven=proven, reason=reason
+    elapsed = perf_counter() - started
+    state, reason = _classify(read_log(log_path), process.returncode)
+    # An appended log can contain complete verdicts from earlier attempts.
+    miter = read_log(step.report.miter_log).rpartition("MiterStrategy::run starting")[2]
+    return _Run(state, reason, elapsed, _child_peak_mb(), miter)
+
+
+def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> bool:
+    from chipcompiler.tools.kepler_formal.builder import golden_kind
+
+    sub_flow = KeplerFormalSubFlow(workspace=workspace, workspace_step=step)
+    run = _execute(workspace, step)
+    state, reason = run.state, run.reason
+    if not _write_equiv_status(step, run.miter):
+        state, reason = StateEnum.Imcomplete, "missing equivalence status path"
+    if not _write_status_report(step, proven=state == StateEnum.Success, reason=reason):
+        state = StateEnum.Imcomplete
+    result = write_step_result(
+        step, proven=state == StateEnum.Success, golden_kind=golden_kind(workspace, step)
+    )
+    if not write_feature_summary(
+        step, result, run.miter, state, run.runtime_seconds, run.peak_memory_mb
     ):
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Imcomplete)
-        return False
-    _write_result(workspace, step, proven=proven)
-    if proven:
-        sub_flow.update_step(step_name="run lec", state=StateEnum.Success)
-        sub_flow.update_step(step_name="analysis", state=StateEnum.Success)
-        return True
-
-    sub_flow.update_step(step_name="run lec", state=StateEnum.Imcomplete)
-    return False
+        state = StateEnum.Imcomplete
+    sub_flow.update_step(step_name="run lec", state=state)
+    if state == StateEnum.Success:
+        sub_flow.update_step(step_name="analysis", state=state)
+    return state == StateEnum.Success

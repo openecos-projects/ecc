@@ -9,7 +9,8 @@ loudly in tests instead of silently downstream.
 
 from math import isfinite
 
-from chipcompiler.analysis.qor.models import SCHEMA_VERSION
+from chipcompiler.analysis.qor.models import SCHEMA_VERSION, SUPPORTED_SCORING_ENGINES
+from chipcompiler.utility.json import JsonObject
 
 FEASIBILITY_STATUSES = ("PASS", "PHYSICAL_FAIL", "NOT_VERIFIED", "UNKNOWN")
 GATE_STATES = ("passed", "failed", "unavailable")
@@ -91,7 +92,7 @@ def validate_report(report: dict) -> list:
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
     require(report["schema_version"] == SCHEMA_VERSION, "schema_version must be 3")
-    require(report["scoring_engine"] == "qor-v3", "scoring_engine must be qor-v3")
+    require(report["scoring_engine"] in SUPPORTED_SCORING_ENGINES, "unsupported scoring_engine")
     for field in ("design", "workspace", "timestamp", "profile"):
         require(isinstance(report[field], str), f"{field} must be a string")
     require(finite_number(report["tclk_ns"], low=0, nullable=True), "tclk_ns invalid")
@@ -164,6 +165,7 @@ def validate_report(report: dict) -> list:
         if not isinstance(feature, dict):
             errors.append(f"{label} must be an object")
             return
+        fields = JsonObject(feature)
         for field in (
             "feature_id",
             "unit",
@@ -171,19 +173,19 @@ def validate_report(report: dict) -> list:
             "classification",
             "semantic_class",
         ):
-            require(isinstance(feature.get(field), str), f"{label}.{field} must be a string")
-        require(finite_number(feature.get("value"), nullable=True), f"{label}.value invalid")
+            require(isinstance(fields.get(field), str), f"{label}.{field} must be a string")
+        require(finite_number(fields.get("value"), nullable=True), f"{label}.value invalid")
         require(
-            feature.get("state")
+            fields.get("state")
             in ("PASS", "FAIL", "WATCH", "OPPORTUNITY", "UNKNOWN", "NOT_APPLICABLE"),
             f"{label}.state invalid",
         )
         require(
-            string_list(feature.get("input_metric_ids")),
+            string_list(fields.get("input_metric_ids")),
             f"{label}.input_metric_ids invalid",
         )
         require(
-            isinstance(feature.get("input_source_artifacts"), list),
+            isinstance(fields.get("input_source_artifacts"), list),
             f"{label}.input_source_artifacts invalid",
         )
 
@@ -234,29 +236,38 @@ def validate_report(report: dict) -> list:
             "power.corner invalid",
         )
 
-    summary = report["scalar_summary"]
-    require(isinstance(summary, dict), "scalar_summary must be an object")
-    if isinstance(summary, dict):
-        require(summary.get("status") in SCALAR_STATUSES, "scalar_summary.status invalid")
-        require(
-            finite_number(summary.get("score"), low=0, high=100, nullable=True),
-            "scalar_summary.score out of range",
-        )
-        require(isinstance(summary.get("profile"), str), "scalar_summary.profile must be a string")
-        require(
-            isinstance(summary.get("weights"), dict), "scalar_summary.weights must be an object"
-        )
-        # Optional (added without a schema bump): older reports omit them.
-        if "coverage" in summary:
+    if "calibration_preset" in report:
+        preset = report["calibration_preset"]
+        require(isinstance(preset, str) and bool(preset.strip()), "invalid calibration_preset")
+
+    for field in ("scalar_summary", "interim_summary"):
+        summary = report.get(field)
+        if field == "interim_summary" and summary is None:
+            continue
+        require(isinstance(summary, dict), f"{field} must be an object")
+        if isinstance(summary, dict):
             require(
-                finite_number(summary["coverage"], low=0, high=1, nullable=True),
-                "scalar_summary.coverage out of range",
+                {"score", "status", "profile", "weights"} <= summary.keys(),
+                f"{field} missing required keys",
             )
-        if "band_provisional" in summary:
+            require(summary.get("status") in SCALAR_STATUSES, f"{field}.status invalid")
             require(
-                isinstance(summary["band_provisional"], bool),
-                "scalar_summary.band_provisional must be a boolean",
+                finite_number(summary.get("score"), low=0, high=100, nullable=True),
+                f"{field}.score out of range",
             )
+            require(isinstance(summary.get("profile"), str), f"{field}.profile must be a string")
+            require(isinstance(summary.get("weights"), dict), f"{field}.weights must be an object")
+            # Optional (added without a schema bump): older reports omit them.
+            if "coverage" in summary:
+                require(
+                    finite_number(summary["coverage"], low=0, high=1, nullable=True),
+                    f"{field}.coverage out of range",
+                )
+            if "band_provisional" in summary:
+                require(
+                    isinstance(summary["band_provisional"], bool),
+                    f"{field}.band_provisional must be a boolean",
+                )
 
     diagnoses = report["diagnoses"]
     require(isinstance(diagnoses, list), "diagnoses must be a list")

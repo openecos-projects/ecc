@@ -373,3 +373,373 @@ def test_import_filelist_stops_at_directory_links_that_point_at_each_other(tmp_p
     imported = _files(project / "rtl")
     assert {"inc/a/a.vh", "inc/b/b.vh", "inc/a/to_b/b.vh", "inc/b/to_a/a.vh"} <= set(imported)
     assert max(name.count("/") for name in imported) <= 3
+
+
+def test_public_rtl_import_rejects_inline_design_table_without_copying_files(
+    tmp_path, capsys, plain_records
+):
+    from chipcompiler.cli import main as cli_main
+
+    project = tmp_path / "project"
+    _project(project)
+    (project / "ecc.toml").write_text("design = { rtl = [] }\n", encoding="utf-8")
+    source = tmp_path / "demo.v"
+    source.write_text("module demo; endmodule\n", encoding="utf-8")
+
+    rc = cli_main.run(
+        [
+            "rtl",
+            "import",
+            "--verilog",
+            str(source),
+            "--project",
+            str(project),
+            "--plain",
+        ]
+    )
+
+    assert rc == 1
+    records = plain_records(capsys.readouterr().out)
+    assert records[0]["error"] == "config_error"
+    assert _files(project / "rtl") == []
+    assert (project / "ecc.toml").read_text(encoding="utf-8") == "design = { rtl = [] }\n"
+
+
+def test_rtl_import_preserves_concurrent_config_edit_during_copy(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    import chipcompiler.cli.project.rtl_import as rtl_import_module
+
+    project = tmp_path / "project"
+    _project(project)
+    source = tmp_path / "new.v"
+    source.write_text("module new; endmodule\n", encoding="utf-8")
+    toml_path = project / "ecc.toml"
+    real_lock = rtl_import_module.manifest_lock
+    calls = 0
+
+    @contextmanager
+    def spy_lock(root, *, blocking=True, dir_fd=None):
+        nonlocal calls
+        calls += 1
+        # Simulate another process changing design.top after preflight while files were copying.
+        with real_lock(root, blocking=blocking, dir_fd=dir_fd):
+            if calls == 2:
+                toml_path.write_text(
+                    toml_path.read_text(encoding="utf-8").replace(
+                        'top = "demo"', 'top = "renamed"'
+                    ),
+                    encoding="utf-8",
+                )
+            yield
+
+    monkeypatch.setattr(rtl_import_module, "manifest_lock", spy_lock)
+
+    import_project_rtl(str(project), verilog=(str(source),))
+
+    assert calls == 2
+    updated = toml_path.read_text(encoding="utf-8")
+    assert 'top = "renamed"' in updated
+    assert 'rtl = ["rtl/new.v"]' in updated
+
+
+def test_public_rtl_import_translates_manifest_lock_errors(tmp_path, capsys, plain_records):
+    from chipcompiler.cli import main as cli_main
+
+    project = tmp_path / "project"
+    _project(project)
+    (project / ".manifest.lock").mkdir()
+    source = tmp_path / "demo.v"
+    source.write_text("module demo; endmodule\n", encoding="utf-8")
+
+    rc = cli_main.run(
+        [
+            "rtl",
+            "import",
+            "--verilog",
+            str(source),
+            "--project",
+            str(project),
+            "--plain",
+        ]
+    )
+
+    assert rc == 1
+    records = plain_records(capsys.readouterr().out)
+    assert records[0]["error"] == "manifest_lock_failed"
+    assert _files(project / "rtl") == []
+
+
+def test_rtl_import_second_lock_failure_and_manifest_failure_preserve_existing_bytes(
+    tmp_path, monkeypatch, capsys, plain_records
+):
+    import stat
+    from contextlib import contextmanager
+
+    import chipcompiler.cli.project.rtl_import as rtl_import_module
+    from chipcompiler.cli import main as cli_main
+
+    project = tmp_path / "project"
+    _project(project)
+    toml_path = project / "ecc.toml"
+    crlf_toml = b'[design]\r\nname = "demo"\r\ntop = "demo"\r\nrtl = ["rtl/demo.v"]\r\n'
+    toml_path.write_bytes(crlf_toml)
+    existing = project / "rtl" / "demo.v"
+    existing.write_bytes(b"module old_demo; endmodule\n")
+    existing.chmod(0o644)
+    before_mode = stat.S_IMODE(existing.stat().st_mode)
+    source = tmp_path / "demo.v"
+    source.write_bytes(b"module new_demo; endmodule\n")
+    source.chmod(0o444)
+    real_lock = rtl_import_module.manifest_lock
+
+    # Case 1: second lock acquisition fails during --force import; existing bytes and mode survive.
+    calls = 0
+
+    @contextmanager
+    def fail_second_lock(root, *, blocking=True, dir_fd=None):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("lock unavailable on publish")
+        with real_lock(root, blocking=blocking, dir_fd=dir_fd):
+            yield
+
+    monkeypatch.setattr(rtl_import_module, "manifest_lock", fail_second_lock)
+    rc = cli_main.run(
+        ["rtl", "import", "--verilog", str(source), "--force", "--project", str(project), "--plain"]
+    )
+    assert rc == 1
+    assert plain_records(capsys.readouterr().out)[0]["error"] == "manifest_lock_failed"
+    assert existing.read_bytes() == b"module old_demo; endmodule\n"
+    assert stat.S_IMODE(existing.stat().st_mode) == before_mode
+    assert toml_path.read_bytes() == crlf_toml
+
+    # Case 2: manifest update fails after replacing with a read-only 0444 source;
+    # replaced bytes, original mode, and CRLF ecc.toml bytes are all restored verbatim.
+    monkeypatch.setattr(rtl_import_module, "manifest_lock", real_lock)
+    monkeypatch.setattr(
+        rtl_import_module, "update_manifest_locked", lambda _root, _mut, **_kw: False
+    )
+    rc = cli_main.run(
+        ["rtl", "import", "--verilog", str(source), "--force", "--project", str(project), "--plain"]
+    )
+    assert rc == 1
+    assert plain_records(capsys.readouterr().out)[0]["error"] == "manifest_update_failed"
+    assert existing.read_bytes() == b"module old_demo; endmodule\n"
+    assert stat.S_IMODE(existing.stat().st_mode) == before_mode
+    assert toml_path.read_bytes() == crlf_toml
+
+
+def test_rtl_import_filelist_preserves_source_mode_and_backup_rename_failure_cleans_temp(
+    tmp_path, monkeypatch, capsys, plain_records
+):
+    import os
+    import stat
+
+    import chipcompiler.cli.project.rtl_import as rtl_import_module
+    from chipcompiler.cli import main as cli_main
+
+    # Case 1: --filelist preserves private 0600 mode on the rewritten filelist.
+    project = tmp_path / "project_mode"
+    _project(project)
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
+    filelist = src_dir / "design.f"
+    filelist.write_text("top.v\n", encoding="utf-8")
+    filelist.chmod(0o600)
+
+    rc = cli_main.run(["rtl", "import", "--filelist", str(filelist), "--project", str(project)])
+    capsys.readouterr()
+    assert rc == 0
+    assert stat.S_IMODE((project / "rtl" / "design.f").stat().st_mode) == 0o600
+
+    # Case 2: replacement keeps live dest intact until single os.replace, and failure
+    # cleans up both staged temp and rollback backup siblings with zero leftover files.
+    project2 = tmp_path / "project_replace_fail"
+    _project(project2)
+    existing = project2 / "rtl" / "demo.v"
+    existing.write_bytes(b"module old_demo; endmodule\n")
+    existing.chmod(0o600)
+    before_inode = existing.stat().st_ino
+    source = tmp_path / "demo.v"
+    source.write_bytes(b"module new_demo; endmodule\n")
+    real_replace = os.replace
+    saw_live_dest = []
+
+    def fail_install_replace(src, dst, *args, **kwargs):
+        if Path(dst).name == existing.name:
+            saw_live_dest.append((existing.exists(), existing.stat().st_ino, existing.read_bytes()))
+            raise OSError("install replace failed")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(rtl_import_module.os, "replace", fail_install_replace)
+    rc = cli_main.run(
+        [
+            "rtl",
+            "import",
+            "--verilog",
+            str(source),
+            "--force",
+            "--project",
+            str(project2),
+            "--plain",
+        ]
+    )
+    assert rc == 1
+    assert plain_records(capsys.readouterr().out)[0]["error"] == "rtl_copy_failed"
+    assert saw_live_dest == [(True, before_inode, b"module old_demo; endmodule\n")]
+    assert existing.stat().st_ino == before_inode
+    assert existing.read_bytes() == b"module old_demo; endmodule\n"
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o600
+    assert sorted(p.name for p in (project2 / "rtl").iterdir()) == ["demo.v"]
+
+    # Case 3: successful import inserting absent design.rtl preserves CRLF line endings.
+    monkeypatch.setattr(rtl_import_module.os, "replace", real_replace)
+    project3 = tmp_path / "project_crlf"
+    _project(project3)
+    toml_path = project3 / "ecc.toml"
+    toml_path.write_bytes(b'[design]\r\nname = "demo"\r\ntop = "demo"\r\n')
+    rc = cli_main.run(["rtl", "import", "--verilog", str(source), "--project", str(project3)])
+    capsys.readouterr()
+    assert rc == 0
+    written = toml_path.read_bytes()
+    assert b'rtl = ["rtl/demo.v"]\r\n' in written
+    assert b"\n" not in written.replace(b"\r\n", b"")
+
+    # Case 4: max-length 255-byte source basename imports and force-replaces without ENAMETOOLONG.
+    project4 = tmp_path / "project_long_name"
+    _project(project4)
+    long_name = "a" * 253 + ".v"
+    long_src = tmp_path / long_name
+    long_src.write_bytes(b"module long_v1; endmodule\n")
+    rc = cli_main.run(["rtl", "import", "--verilog", str(long_src), "--project", str(project4)])
+    capsys.readouterr()
+    assert rc == 0
+    long_src.write_bytes(b"module long_v2; endmodule\n")
+    rc = cli_main.run(
+        ["rtl", "import", "--verilog", str(long_src), "--force", "--project", str(project4)]
+    )
+    capsys.readouterr()
+    assert rc == 0
+    assert (project4 / "rtl" / long_name).read_bytes() == b"module long_v2; endmodule\n"
+
+
+def test_import_filelist_handles_multi_incdir_inline_comments_backticks_and_duplicates(tmp_path):
+    from chipcompiler.utility.filelist import parse_filelist, parse_incdir_directives
+
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    (source_root / "sub").mkdir(parents=True)
+    (source_root / "extra").mkdir()
+    (source_root / "inc").mkdir()
+    (tmp_path / "ext1").mkdir()
+    (tmp_path / "ext2").mkdir()
+    (tmp_path / "ext_top").mkdir()
+    (tmp_path / "ext1" / "a.vh").write_text("`define A 1\n", encoding="utf-8")
+    (tmp_path / "ext2" / "b.vh").write_text("`define B 2\n", encoding="utf-8")
+    (source_root / "inc" / "c.vh").write_text("`define C 3\n", encoding="utf-8")
+    (source_root / "sub" / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
+    (source_root / "mod#1.v").write_text("module mod1; endmodule\n", encoding="utf-8")
+    # Symlinked source inside `+incdir+.` targeting same basename tests resolved-path dedup.
+    ext_helper = tmp_path / "ext_top" / "helper.v"
+    ext_helper.write_text("module helper; endmodule\n", encoding="utf-8")
+    (source_root / "helper.v").symlink_to(ext_helper)
+    filelist = source_root / "design.f"
+    filelist.write_text(
+        "`define SYNTHESIS 1\n"
+        "+incdir+../ext1+../ext2  # external headers\n"
+        "+incdir+extra/../inc\n"
+        "+incdir+.\n"
+        "sub/top.v  # primary entry\n"
+        "./sub/top.v\n"
+        '"mod#1.v"  # quoted hash\n'
+        "helper.v\n",
+        encoding="utf-8",
+    )
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+
+    assert result["rtl"] == ["rtl/sub/top.v", "rtl/mod#1.v", "rtl/helper.v"]
+    assert set(result["include_dirs"]) == {"rtl/ext1", "rtl/ext2", "rtl/inc", "rtl"}
+    assert (project / "rtl" / "ext1" / "a.vh").is_file()
+    assert (project / "rtl" / "ext2" / "b.vh").is_file()
+    assert (project / "rtl" / "inc" / "c.vh").is_file()
+    assert (project / "rtl" / "helper.v").read_text(encoding="utf-8") == (
+        "module helper; endmodule\n"
+    )
+    imported_filelist = project / "rtl" / "design.f"
+    rewritten = imported_filelist.read_text(encoding="utf-8")
+    assert "`define SYNTHESIS 1\n" in rewritten
+    assert "+incdir+ext1+ext2  # external headers\n" in rewritten
+    assert "+incdir+inc\n" in rewritten
+    assert "extra/../inc" not in rewritten
+    assert "sub/top.v  # primary entry\n" in rewritten
+    assert parse_filelist(str(imported_filelist)) == ["sub/top.v", "mod#1.v", "helper.v"]
+    assert parse_incdir_directives(str(imported_filelist)) == ["ext1", "ext2", "inc", "."]
+
+
+def test_import_filelist_rejects_self_referencing_filelist(tmp_path):
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    filelist = source_root / "design.f"
+    filelist.write_text("design.f\n", encoding="utf-8")
+
+    with pytest.raises(RtlImportError) as exc_info:
+        import_project_rtl(str(project), filelist=str(filelist))
+
+    assert exc_info.value.code == "rtl_target_collision"
+
+
+def test_import_filelist_preserves_header_alias_and_rejects_unencodable_name(tmp_path):
+    from chipcompiler.utility.filelist import parse_filelist
+    from chipcompiler.utility.rtl_inputs import rtl_input_files
+
+    project = tmp_path / "project"
+    _project(project)
+    source_root = tmp_path / "sources"
+    (source_root / "defs").mkdir(parents=True)
+    (tmp_path / "ext_a").mkdir()
+    (tmp_path / "ext_b").mkdir()
+    real_hdr = source_root / "defs" / "real.vh"
+    real_hdr.write_text("`define IMPORT_OK 1\n", encoding="utf-8")
+    (source_root / "alias.vh").symlink_to(real_hdr)
+    (tmp_path / "ext_a" / "shared.vh").symlink_to(real_hdr)
+    (tmp_path / "ext_b" / "shared.vh").symlink_to(real_hdr)
+    (source_root / "top.v").write_text(
+        '`include "alias.vh"\nmodule top; endmodule\n', encoding="utf-8"
+    )
+    filelist = source_root / "design.f"
+    filelist.write_text(
+        f"top.v\nalias.vh\n"
+        f"{tmp_path / 'ext_a' / 'shared.vh'}\n{tmp_path / 'ext_b' / 'shared.vh'}\n",
+        encoding="utf-8",
+    )
+
+    result = import_project_rtl(str(project), filelist=str(filelist))
+    assert result["rtl"] == ["rtl/top.v", "rtl/alias.vh", "rtl/shared.vh"]
+    assert parse_filelist(str(project / "rtl" / "design.f")) == [
+        "top.v",
+        "alias.vh",
+        "shared.vh",
+    ]
+    assert rtl_input_files(str(project / "rtl" / "top.v"), filelist=False) == [
+        str((project / "rtl" / "top.v").resolve()),
+        str((project / "rtl" / "alias.vh").resolve()),
+    ]
+
+    bad_project = tmp_path / "bad_project"
+    _project(bad_project)
+    bad_root = tmp_path / "bad_sources"
+    bad_root.mkdir()
+    (bad_root / "o'h\"are.v").write_text("module bad; endmodule\n", encoding="utf-8")
+    bad_fl = bad_root / "design.f"
+    bad_fl.write_text("o'h\"are.v\n", encoding="utf-8")
+    with pytest.raises(RtlImportError) as exc_info:
+        import_project_rtl(str(bad_project), filelist=str(bad_fl))
+    assert exc_info.value.code == "filelist_invalid"
+    assert not (bad_project / "rtl" / "design.f").exists()

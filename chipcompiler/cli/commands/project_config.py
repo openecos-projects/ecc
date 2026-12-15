@@ -20,7 +20,7 @@ from chipcompiler.cli.core.inputs import (
     project_options,
 )
 from chipcompiler.cli.core.invocation import execute_command
-from chipcompiler.cli.core.options import PlainOption, ProjectOption
+from chipcompiler.cli.core.options import JsonOption, NoWaitOption, PlainOption, ProjectOption
 
 project_app = create_app(help="Edit project declarations in ecc.toml")
 
@@ -37,7 +37,7 @@ def apply_cmd(
     unsets: Annotated[list[str] | None, typer.Option("--unset")] = None,
     add_rtl: Annotated[list[str] | None, typer.Option("--add-rtl")] = None,
     remove_rtl: Annotated[list[str] | None, typer.Option("--remove-rtl")] = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     _finish(
@@ -79,13 +79,14 @@ def baseline_cmd(
 def reconcile_cmd(
     *,
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: NoWaitOption = False,
+    json_output: JsonOption = False,
     plain: PlainOption = False,
 ) -> None:
     _finish(
         "reconcile",
         ProjectReconcileInput(
-            output=output_options(plain=plain),
+            output=output_options(plain=plain, json_output=json_output),
             project=project_options(project),
             no_wait=no_wait,
         ),
@@ -197,6 +198,7 @@ def doctor_cmd(
         typer.Option("--fix", help="Repair every reported inconsistency explicitly"),
     ] = False,
     project: ProjectOption = None,
+    json_output: JsonOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Check manifest ↔ workspace-directory consistency.
@@ -213,7 +215,7 @@ def doctor_cmd(
     _finish(
         "doctor",
         ProjectDoctorInput(
-            output=output_options(plain=plain),
+            output=output_options(plain=plain, json_output=json_output),
             project=project_options(project),
             fix=fix,
         ),

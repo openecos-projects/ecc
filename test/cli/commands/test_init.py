@@ -1,12 +1,52 @@
 import errno
 import json
 import tomllib
+from pathlib import Path
 
 import pytest
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.project import project_init
 from chipcompiler.cli.project.timing_template import SDC_INPUT_FILENAME, SDC_INPUT_TEMPLATE
+
+
+def test_init_gcd_example_passes_check(tmp_path, minimal_ics55_pdk_factory, monkeypatch, capsys):
+    project = tmp_path / "first-project"
+    root = minimal_ics55_pdk_factory(tmp_path / "test-pdk")
+    monkeypatch.setenv("ECC_PDK_ROOT", str(root))
+
+    assert cli_main.run(["init", str(project), "--example", "gcd"]) == 0
+
+    source = Path(__file__).resolve().parents[3] / "docs/examples/gcd/gcd.v"
+    assert (project / "rtl/gcd.v").read_bytes() == source.read_bytes()
+    config = tomllib.loads((project / "ecc.toml").read_text())
+    assert config["design"] == {
+        "name": "first-project",
+        "top": "gcd",
+        "rtl": ["rtl/gcd.v"],
+        "clock_port": "clk",
+        "frequency_mhz": 100.0,
+        "sdc": SDC_INPUT_FILENAME,
+    }
+    capsys.readouterr()
+    monkeypatch.chdir(project / "rtl")
+    assert cli_main.run(["check", "--json"]) == 0
+    records = json.loads(capsys.readouterr().out)
+    assert [(row.get("check"), row["status"]) for row in records[:2]] == [
+        (None, "checked"),
+        ("rtl", "pass"),
+    ]
+
+
+def test_init_rejects_unknown_example(tmp_path, capsys, plain_records):
+    project = tmp_path / "missing-parent" / "first-project"
+
+    assert cli_main.run(["init", str(project), "--example", "unknown", "--plain"]) == 1
+
+    record = plain_records(capsys.readouterr().out)[0]
+    assert record["error"] == "unknown_example"
+    assert "Supported examples: gcd" in record["reason"]
+    assert not project.parent.exists()
 
 
 class TestInit:

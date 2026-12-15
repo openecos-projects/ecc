@@ -1,5 +1,8 @@
+import json
 import os
 from typing import Any
+
+import pytest
 
 from chipcompiler.cli import main as cli_main
 
@@ -96,16 +99,9 @@ class TestPdkSetRoot:
 
 class TestPdkShow:
     def test_show_reports_ecc_toml_source(
-        self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
+        self, tmp_path, capsys, minimal_ics55_pdk_factory, create_cli_project, plain_records
     ):
-        project_dir = create_cli_project(pdk_root=str(tmp_path / "pdk-a"))
-        (tmp_path / "pdk-a").mkdir()
-        ((tmp_path / "pdk-a") / "VERSION").write_text("ics55-v2\n")
-        monkeypatch.setattr(
-            "chipcompiler.cli.project.config._validate_pdk_contents",
-            lambda name, root, overrides=None: None,
-        )
-
+        project_dir = create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk-a"))
         rc = cli_main.run(["pdk", "show", "--project", project_dir, "--plain"])
 
         data = plain_records(capsys.readouterr().out)
@@ -262,3 +258,125 @@ def test_pdk_verify_fails_closed_for_incomplete_contents(monkeypatch):
 
     assert result.exit_code == 1
     assert result.records[1]["pdk"] == "verify"
+
+
+def test_pdk_show_and_verify_outside_project_work_for_ics55_and_sg13g2(
+    tmp_path, capsys, monkeypatch, minimal_ics55_pdk_factory, plain_records
+):
+    outside = tmp_path / "no_project"
+    outside.mkdir()
+    ics55_root = minimal_ics55_pdk_factory(tmp_path / "ics55_pdk")
+    monkeypatch.setenv("ECC_PDK_ROOT", str(ics55_root))
+
+    for subcmd, expected_key in (("show", "contents"), ("verify", "verify")):
+        rc = cli_main.run(["pdk", subcmd, "--project", str(outside), "--plain"])
+        assert rc == 0
+        records = plain_records(capsys.readouterr().out)
+        assert records[0]["name"] == "ics55"
+        assert records[0]["source"] == "ECC_PDK_ROOT"
+        assert records[1]["pdk"] == expected_key
+        assert records[1]["status"] == "pass"
+
+    sg13g2_root = tmp_path / "sg13g2_pdk"
+    for rel in (
+        "libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef",
+        "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef",
+        "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib",
+    ):
+        target = sg13g2_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("dummy\n", encoding="utf-8")
+    monkeypatch.setenv("ECC_PDK_ROOT", str(sg13g2_root))
+
+    rc = cli_main.run(["pdk", "verify", "--project", str(outside), "--plain"])
+    assert rc == 0
+    records = plain_records(capsys.readouterr().out)
+    assert records[0]["name"] == "sg13g2"
+    assert records[1]["status"] == "pass"
+
+    # Incomplete outside-project PDK fails verify closed and doctor remediation matches family.
+    from chipcompiler.cli.inspection import env_probe
+
+    incomplete_sg13 = tmp_path / "incomplete_sg13g2"
+    (incomplete_sg13 / "libs.ref" / "sg13g2_stdcell").mkdir(parents=True)
+    monkeypatch.setenv("ECC_PDK_ROOT", str(incomplete_sg13))
+    rc = cli_main.run(["pdk", "verify", "--project", str(outside), "--plain"])
+    assert rc == 1
+    assert plain_records(capsys.readouterr().out)[1]["status"] == "incomplete"
+    probe = env_probe.probe_pdk(None)
+    assert probe.status == env_probe.FAIL
+    assert "SG13G2" in probe.remediation
+    assert "ICS55" not in probe.remediation
+
+    # Inside a project with empty pdk.name, show/verify do not silently infer another family.
+    unnamed_proj = tmp_path / "unnamed_proj"
+    unnamed_proj.mkdir()
+    (unnamed_proj / "ecc.toml").write_text(
+        f'[design]\nname = "gcd"\n\n[pdk]\nname = ""\nroot = "{sg13g2_root}"\n',
+        encoding="utf-8",
+    )
+    rc = cli_main.run(["pdk", "show", "--project", str(unnamed_proj), "--plain"])
+    assert rc == 0
+    shown = plain_records(capsys.readouterr().out)
+    assert shown[0]["name"] == ""
+    assert shown[1]["status"] == "incomplete"
+
+
+def test_pdk_set_root_preserves_crlf_line_endings(tmp_path, capsys):
+    project = tmp_path / "crlf_proj"
+    project.mkdir()
+    pdk_dir = tmp_path / "pdk_dir"
+    pdk_dir.mkdir()
+    toml_path = project / "ecc.toml"
+    toml_path.write_bytes(
+        b'[design]\r\nname = "gcd"\r\n\r\n[pdk]\r\nname = "ics55"\r\nroot = ""\r\n'
+    )
+
+    rc = cli_main.run(["pdk", "set-root", str(pdk_dir), "--project", str(project), "--plain"])
+    capsys.readouterr()
+    assert rc == 0
+    written = toml_path.read_bytes()
+    assert f'root = "{pdk_dir}"\r\n'.encode() in written
+    assert b"\n" not in written.replace(b"\r\n", b"")
+
+
+@pytest.mark.parametrize(
+    "field,index", [("lefs", 1), ("lefs", 2), ("libs", 1), ("libs", 2), ("gds", 0), ("gds", -1)]
+)
+@pytest.mark.parametrize("release", ["v1", "v2"])
+def test_verify_root_reports_expected_views(tmp_path, capsys, field, index, release):
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    (tmp_path / "VERSION").write_text(f"ics55-{release}")
+    views = PDK_ICS55(tmp_path)
+    for path in [views.tech, *views.lefs, *views.libs, *views.gds]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    command = ["pdk", "verify", "--root", str(tmp_path), "--pdk", "ics55", "--json"]
+    assert cli_main.run(command) == 0
+    expected = {
+        "pdk": "verify",
+        "status": "pass",
+        "reason": None,
+        "tech_lef_path": str(views.tech),
+        "lef_paths": list(map(str, views.lefs)),
+        "lib_paths": list(map(str, views.libs)),
+        "gds_paths": list(map(str, views.gds)),
+        "missing_files": [],
+    }
+    assert json.loads(capsys.readouterr().out)[-1] == expected
+    missing = getattr(views, field)[index]
+    missing.unlink()
+    relative = str(missing.relative_to(tmp_path))
+    with pytest.raises(ValueError) as error:
+        views.validate()
+    assert relative in str(error.value)
+    assert cli_main.run(command) == 1
+    record = json.loads(capsys.readouterr().out)[-1]
+    assert relative in record["reason"]
+    assert record == {
+        **expected,
+        "status": "incomplete",
+        "reason": record["reason"],
+        "missing_files": [relative],
+    }

@@ -11,15 +11,20 @@ The `ecc` command-line tool ships bilingual guides (`.en.md` / `.cn.md`):
   - First project, the 22-step `rtl2gds` flow (plus the synthesis check inserted as `lec@synthesis`), signoff package, and reports
   - Tuning parameters, workspaces, and rerun scenarios
 - **[CLI User Guide](../chipcompiler/docs/ecc-user-guide.en.md)** / **[中文用户指南](../chipcompiler/docs/ecc-user-guide.cn.md)** - All currently supported commands
-  - Every command and option: `init`/`check`/`run`/`status`/`log`/`config`/`doctor`/`param`/`macro`/`doc`/`pdk`/`project`/`workspace`/`signoff`/`report`/`process`/`gdsview`
+  - Project and workspace management, execution, reports, viewers, experiments and diagnostics
   - Run selectors (`--resume`/`--from`/`--to`/`--only`), error-code reference, end-to-end workflows
 - **[CLI Config Reference](../chipcompiler/docs/ecc-config-ref.en.md)** / **[中文配置参考](../chipcompiler/docs/ecc-config-ref.cn.md)** - `ecc.toml`, workspace files, and the parameter system
 - **[Staged Floorplan Flow](../chipcompiler/docs/floorplan-flow.en.md)** / **[分阶段 Floorplan 流程](../chipcompiler/docs/floorplan-flow.cn.md)** - Pre-floorplan, macro placement, post-floorplan, and the macro-location Tcl handoff
 - **[ECC Parameter Lifecycle](../chipcompiler/docs/ecc-parameter-lifecycle.en.md)** / **[ECC 参数生命周期](../chipcompiler/docs/ecc-parameter-lifecycle.cn.md)** - Maintainer/integration contract for parameter precedence, effective timing, CLI/GUI differences, and schema versioning
-  - Priority matrix (`--set` > `ecc.toml [params]` > `project.json` `base_design.frequency_mhz` > schema defaults)
+  - Priority matrix (`--set` > `ecc.toml [params]` > explicit `[design] frequency_mhz` > manifest frequency > schema defaults)
   - Fresh vs existing runs, `skip_steps` convergence
   - Drift and overwrite guards (`workspace_spec_drift`, `derived_configs_modified`)
   - `schema_version` registry for `home/` files
+
+- **[Agent guide](../chipcompiler/docs/ecc-agent-guide.en.md)** / **[Agent 指南](../chipcompiler/docs/ecc-agent-guide.cn.md)** — run monitoring, failure evidence and recovery
+- **[QoR reference](../chipcompiler/docs/ecc-qor-ref.en.md)** / **[QoR 参考](../chipcompiler/docs/ecc-qor-ref.cn.md)** — scoring, feasibility gates and evidence
+- **[Sweep reference](../chipcompiler/docs/ecc-sweep-ref.en.md)** / **[Sweep 参考](../chipcompiler/docs/ecc-sweep-ref.cn.md)** — experiment plans, ranking and promotion
+- **[PPA exploration guide](../chipcompiler/docs/ecc-ppa-dse-guide.en.md)** / **[PPA 探索指南](../chipcompiler/docs/ecc-ppa-dse-guide.cn.md)** — comparing and revalidating candidates
 
 ## Core Documentation
 

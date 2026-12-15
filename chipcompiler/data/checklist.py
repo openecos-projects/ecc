@@ -11,12 +11,13 @@ from chipcompiler.utility import json_read, json_write
 
 CHECKLIST_SCHEMA_VERSION = 3
 CHECKLIST_REVISION = "signoff-v1"
+CHECKLIST_FILENAME = "checklist.json"
 
 
 def workspace_checklist_path(workspace_dir: Path | str | None) -> Path:
     if workspace_dir is None:
         raise ValueError("Workspace directory is not set")
-    return Path(workspace_dir) / "home" / "checklist.json"
+    return Path(workspace_dir) / "home" / CHECKLIST_FILENAME
 
 
 class CheckState(StrEnum):
@@ -113,6 +114,28 @@ def checklist_records(items: Iterable["ChecklistItem | Mapping"]) -> list[dict]:
     ]
 
 
+def summarize_checklist_records(items: Iterable[Mapping]) -> tuple[dict[str, int], str]:
+    """Compute canonical ``(summary, status)`` from validated checklist item records."""
+    summary = {"passed": 0, "blocked": 0, "attention": 0, "unavailable": 0}
+    for item in items:
+        if item["state"] == "pass":
+            summary["passed"] += 1
+        elif item["blocked"]:
+            summary["blocked"] += 1
+        elif item["state"] == "unavailable":
+            summary["unavailable"] += 1
+        else:
+            summary["attention"] += 1
+    status = (
+        "blocked"
+        if summary["blocked"]
+        else "attention"
+        if (summary["attention"] or summary["unavailable"])
+        else "ready"
+    )
+    return summary, status
+
+
 class Checklist:
     """Persist the workspace signoff checklist contract.
 
@@ -183,25 +206,10 @@ class Checklist:
     def _refresh_summary(cls, data: dict) -> None:
         items = checklist_records(data.get("checklist", []))
         data["checklist"] = items
-        summary = {"passed": 0, "blocked": 0, "attention": 0, "unavailable": 0}
-        for item in items:
-            if item["state"] == "pass":
-                summary["passed"] += 1
-            elif item["blocked"]:
-                summary["blocked"] += 1
-            elif item["state"] == "unavailable":
-                summary["unavailable"] += 1
-            else:
-                summary["attention"] += 1
+        summary, status = summarize_checklist_records(items)
         data["summary"] = summary
         data["requirements_status"] = "none" if not items else "present"
-        data["status"] = (
-            "blocked"
-            if summary["blocked"]
-            else "attention"
-            if (summary["attention"] or summary["unavailable"])
-            else "ready"
-        )
+        data["status"] = status
 
     def replace(self, items: Iterable[ChecklistItem | Mapping]) -> list[dict]:
         self.data = self._default_data()

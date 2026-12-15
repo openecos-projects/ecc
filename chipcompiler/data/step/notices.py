@@ -23,6 +23,7 @@ same thing, naming the steps.
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from chipcompiler.utility.tool_log import LineLevel, LogMark, leveled_lines, read_log_lines
@@ -65,6 +66,11 @@ def log_notices(
     log_file: str | os.PathLike | None,
     since: LogMark | None = None,
     *,
+    step_name: str | None = None,
+    step_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    started_at: float = 0,
+    no_clock: bool = False,
     is_default: Callable[[str, float], bool] | None = None,
 ) -> list[StepNotice]:
     """The notices of a step log after *since*; a missing or unreadable log has none.
@@ -85,6 +91,15 @@ def log_notices(
                 "values": notice.values,
             }
         )
+    if step_name in {"synthesis", "cts", "sta", "drc", "antenna_check"}:
+        from chipcompiler.diagnostics.degradation import degradation
+        from chipcompiler.diagnostics.rules.context import StepDiagnosticContext
+
+        context = StepDiagnosticContext(
+            step_name, "", lines, [], [], workspace_dir, step_dir, no_clock=no_clock
+        )
+        context.load_reports(started_at)
+        notices.extend(degradation(context))
     return notices
 
 

@@ -241,3 +241,33 @@ def test_concurrently_created_destination_is_preserved(committed_snapshot, tmp_p
 
     assert destination.read_text() == "created concurrently"
     assert not list(tmp_path.glob(".ecc-snapshot-*"))
+
+
+def test_snapshot_indexes_emir_reports_and_antenna_feature(tmp_path):
+    from chipcompiler.engine.snapshot.projections import collect_workspace_projections
+    from test.flow_fixture import step_fields
+
+    files = {
+        "emir": [
+            "report/ir_drop.json",
+            "report/ir.rpt",
+            "report/supply_coverage.rpt",
+            "report/gcd.ir.worst",
+            "report/em_summary.csv",
+        ],
+        "antenna_check": ["feature/antenna_check.step.json"],
+    }
+    steps = []
+    expected = set()
+    for name, paths in files.items():
+        steps.append({"name": name, "tool": "ecc", "state": "Success", **step_fields(name, "ecc")})
+        for relative in paths:
+            path = tmp_path / f"{name}_ecc" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            expected.add(str(path.relative_to(tmp_path)))
+    workspace = SimpleNamespace(directory=tmp_path, flow=SimpleNamespace(data={"steps": steps}))
+    artifacts = collect_workspace_projections(workspace, "trial")["artifacts"]
+    assert {
+        item["reference"] for item in artifacts if item["availability"] == "available"
+    } == expected

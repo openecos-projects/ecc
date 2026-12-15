@@ -17,6 +17,9 @@ from chipcompiler.cli.core.inputs import (
 )
 from chipcompiler.cli.core.invocation import CommandHandler, CommandInputT, execute_command
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -116,9 +119,9 @@ def import_cmd(
     ],
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     commit_step_output: Annotated[
         bool,
         typer.Option(

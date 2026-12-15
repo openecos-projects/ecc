@@ -1,20 +1,25 @@
 """Commands operating on declared managed workspaces."""
 
-from typing import Annotated
+import json
+from pathlib import Path
+from typing import Annotated, Literal
 
 import typer
 
 from chipcompiler.cli.command_handlers import project as project_handlers
+from chipcompiler.cli.command_handlers import workspace as workspace_handlers
 from chipcompiler.cli.command_handlers import workspace_execution as workspace_execution_handlers
 from chipcompiler.cli.command_handlers import workspace_fork as workspace_fork_handlers
 from chipcompiler.cli.core.apps import create_app
 from chipcompiler.cli.core.inputs import (
     WorkspaceArchiveInput,
+    WorkspaceCheckInput,
     WorkspaceCreateInput,
     WorkspaceDeleteInput,
     WorkspaceExecutionInput,
     WorkspaceForkInput,
     WorkspaceImportInput,
+    WorkspaceListInput,
     WorkspaceReconcileDeletesInput,
     WorkspaceRefreshInput,
     WorkspaceResetFlowInput,
@@ -22,9 +27,156 @@ from chipcompiler.cli.core.inputs import (
     project_options,
 )
 from chipcompiler.cli.core.invocation import execute_command
-from chipcompiler.cli.core.options import PlainOption, ProjectOption, StepSubprocessOption
+from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
+    JsonOption,
+    NoWaitOption,
+    PlainOption,
+    ProjectOption,
+    StepSubprocessOption,
+)
 
-workspace_app = create_app(help="Import or refresh managed workspaces")
+workspace_app = create_app(help="List or manage workspaces")
+
+
+def _inspect(command_input):
+    from chipcompiler.cli.core.invocation import build_context
+    from chipcompiler.cli.rendering.diagnostic import display
+    from chipcompiler.diagnostics.preflight import workspace_check
+    from chipcompiler.diagnostics.preview import preview
+    from chipcompiler.project.import_journal import read_without_recovery
+
+    with read_without_recovery():
+        ctx = build_context(command_input)
+        if isinstance(command_input, WorkspaceCheckInput):
+            report = workspace_check(ctx, command_input.mode)
+            ready = report["status"] != "blocked"
+        else:
+            report = preview(ctx, command_input)
+            ready = report["ready"]
+    display(report, json_output=command_input.output.json)
+    raise typer.Exit(0 if ready else 1)
+
+
+@workspace_app.command("check")
+def check_cmd(
+    workspace: Annotated[str | None, typer.Argument()] = None,
+    *,
+    mode: Annotated[Literal["fast", "deep"], typer.Option("--mode")] = "fast",
+    project: ProjectOption = None,
+    json_output: JsonOption = False,
+    plain: PlainOption = False,
+) -> None:
+    """Check the inputs and environment required by this workspace's flow."""
+    _inspect(
+        WorkspaceCheckInput(
+            output_options(plain=plain, json_output=json_output),
+            project_options(project),
+            workspace,
+            mode,
+        )
+    )
+
+
+@workspace_app.command("repair")
+def repair_cmd(
+    workspace: Annotated[str | None, typer.Argument()] = None,
+    *,
+    action: Annotated[str, typer.Option("--action")],
+    params: Annotated[str, typer.Option("--params")] = "{}",
+    expected_fingerprint: Annotated[str | None, typer.Option("--expected-fingerprint")] = None,
+    target_workspace: Annotated[str | None, typer.Option("--target-workspace")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    apply: Annotated[bool, typer.Option("--apply")] = False,
+    report: Annotated[Path | None, typer.Option("--report")] = None,
+    project: ProjectOption = None,
+    json_output: JsonOption = False,
+    plain: PlainOption = False,
+) -> None:
+    """Preview a repair, or apply it and verify the resulting workspace."""
+    from chipcompiler.cli.core.invocation import build_context
+    from chipcompiler.diagnostics.repair import repair
+    from chipcompiler.project.import_journal import read_without_recovery
+
+    request = WorkspaceCheckInput(
+        output_options(plain=plain, json_output=json_output),
+        project_options(project),
+        workspace,
+        no_wait=True,
+    )
+    try:
+        if dry_run and apply:
+            raise ValueError("--dry-run and --apply are mutually exclusive")
+        values = json.loads(params)
+        with read_without_recovery():
+            ctx = build_context(request)
+        result, code = repair(
+            ctx, request, action, values, expected_fingerprint, target_workspace, apply=apply
+        )
+    except BlockingIOError as exc:
+        result, code = (
+            {
+                "schema_version": 1,
+                "action": action,
+                "status": "rejected",
+                "error": "workspace_busy",
+                "reason": str(exc),
+            },
+            20,
+        )
+    except ValueError as exc:
+        result, code = (
+            {
+                "schema_version": 1,
+                "action": action,
+                "status": "rejected",
+                "error": "invalid_repair_plan",
+                "reason": str(exc),
+            },
+            1,
+        )
+    body = json.dumps(result, indent=2)
+    if report is not None:
+        from chipcompiler.utility.file import write_text_atomic
+
+        try:
+            write_text_atomic(report, body + "\n")
+        except OSError as exc:
+            result.update(report_error=str(exc))
+            body, code = json.dumps(result, indent=2), code or 1
+    if json_output or plain:
+        typer.echo(body)
+    else:
+        typer.echo(f"{action}  {result['status']}")
+        for entry in [
+            *result.get("changes", []),
+            *result.get("warnings", []),
+            result.get("command"),
+            result.get("reason") or result.get("error"),
+        ]:
+            if entry:
+                typer.echo(entry)
+    raise typer.Exit(code)
+
+
+@workspace_app.command("list")
+def list_cmd(
+    *,
+    project: ProjectOption = None,
+    json_output: JsonOption = False,
+    plain: PlainOption = False,
+) -> None:
+    """List the workspaces declared in project.json."""
+    execute_command(
+        "workspace",
+        WorkspaceListInput(
+            output=output_options(plain=plain, json_output=json_output),
+            project=project_options(project),
+        ),
+        workspace_handlers.list_workspaces,
+        render_key="workspace:list",
+    )
 
 
 @workspace_app.command("execution")
@@ -33,9 +185,9 @@ def execution_cmd(
     *,
     project: ProjectOption = None,
     step_subprocess: StepSubprocessOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Show or change execution mode in home/flow.json without resetting results."""
@@ -58,7 +210,7 @@ def execution_cmd(
 def reconcile_deletes_cmd(
     *,
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceReconcileDeletesInput(
@@ -66,7 +218,7 @@ def reconcile_deletes_cmd(
         project=project_options(project),
         no_wait=no_wait,
     )
-    execute_command("workspace", command_input, project_handlers.reconcile_workspace_deletes)
+    execute_command("workspace", command_input, workspace_handlers.reconcile_workspace_deletes)
 
 
 @workspace_app.command("fork")
@@ -86,9 +238,18 @@ def fork_cmd(
     to_step: Annotated[
         str | None, typer.Option("--to", help="Create only the inclusive --from/--to range")
     ] = None,
+    bounded: Annotated[
+        bool,
+        typer.Option(
+            "--bounded",
+            help="Force bounded range mode even when --to reaches harden",
+        ),
+    ] = False,
     step_subprocess: StepSubprocessOption = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    json_output: JsonOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Fork a workspace into a new one that continues from a step.
@@ -103,16 +264,19 @@ def fork_cmd(
     workspace. Scripts and agents pass SOURCE and TARGET.
     """
     command_input = WorkspaceForkInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         workspace=source_workspace,
         target_workspace=target_workspace,
         from_step=from_step,
         to_step=to_step,
+        bounded=True if bounded else None,
         step_subprocess=step_subprocess,
         command_id=command_id,
         no_wait=no_wait,
     )
+    if dry_run:
+        _inspect(command_input)
     execute_command("workspace", command_input, workspace_fork_handlers.fork_workspace)
 
 
@@ -125,9 +289,9 @@ def archive_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceArchiveInput(
@@ -138,7 +302,7 @@ def archive_cmd(
         command_id=command_id,
         no_wait=no_wait,
     )
-    execute_command("workspace", command_input, project_handlers.archive_workspace)
+    execute_command("workspace", command_input, workspace_handlers.archive_workspace)
 
 
 @workspace_app.command("delete")
@@ -146,9 +310,9 @@ def delete_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     delete_directory: Annotated[bool, typer.Option("--delete-directory")] = False,
     plain: PlainOption = False,
 ) -> None:
@@ -161,7 +325,7 @@ def delete_cmd(
         no_wait=no_wait,
         delete_directory=delete_directory,
     )
-    execute_command("workspace", command_input, project_handlers.delete_workspace)
+    execute_command("workspace", command_input, workspace_handlers.delete_workspace)
 
 
 @workspace_app.command("reset-flow")
@@ -169,9 +333,9 @@ def reset_flow_cmd(
     *,
     workspace: Annotated[str, typer.Argument(help="Workspace ID")],
     project: ProjectOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceResetFlowInput(
@@ -182,7 +346,7 @@ def reset_flow_cmd(
         command_id=command_id,
         no_wait=no_wait,
     )
-    execute_command("workspace", command_input, project_handlers.reset_workspace_flow)
+    execute_command("workspace", command_input, workspace_handlers.reset_workspace_flow)
 
 
 @workspace_app.command("create")
@@ -193,24 +357,34 @@ def create_cmd(
     path: Annotated[str | None, typer.Option("--path")] = None,
     from_step: Annotated[str | None, typer.Option("--from")] = None,
     to_step: Annotated[str | None, typer.Option("--to")] = None,
+    preset: Annotated[str | None, typer.Option("--preset")] = None,
+    skip: Annotated[list[str] | None, typer.Option("--skip")] = None,
+    insert: Annotated[list[str] | None, typer.Option("--insert")] = None,
     param_set: Annotated[list[str] | None, typer.Option("--set")] = None,
     step_subprocess: StepSubprocessOption = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    json_output: JsonOption = False,
     plain: PlainOption = False,
 ) -> None:
     command_input = WorkspaceCreateInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         workspace=workspace,
         path=path,
         from_step=from_step,
         to_step=to_step,
+        preset=preset,
+        skip=tuple(skip or ()),
+        insert=tuple(insert or ()),
         param_set=tuple(param_set or ()),
         step_subprocess=step_subprocess,
         command_id=command_id,
         no_wait=no_wait,
     )
+    if dry_run:
+        _inspect(command_input)
     execute_command("workspace", command_input, project_handlers.create_workspace)
 
 
@@ -223,7 +397,7 @@ def import_cmd(
         typer.Option("--path", help="Exact absolute directory of an existing workspace"),
     ],
     project: ProjectOption = None,
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Register an existing workspace without changing or running it.
@@ -238,7 +412,7 @@ def import_cmd(
         path=path,
         no_wait=no_wait,
     )
-    execute_command("workspace", command_input, project_handlers.import_workspace)
+    execute_command("workspace", command_input, workspace_handlers.import_workspace)
 
 
 @workspace_app.command("refresh")
@@ -261,9 +435,9 @@ def refresh_cmd(
     ] = False,
     project: ProjectOption = None,
     step_subprocess: StepSubprocessOption = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     plain: PlainOption = False,
 ) -> None:
     """Recreate a workspace from ecc.toml without running it.
@@ -294,6 +468,6 @@ def refresh_cmd(
     execute_command(
         "workspace",
         command_input,
-        project_handlers.refresh_workspace,
+        workspace_handlers.refresh_workspace,
         render_key="workspace:refresh",
     )

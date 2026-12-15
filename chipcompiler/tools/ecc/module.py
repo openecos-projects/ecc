@@ -510,6 +510,24 @@ class ECCToolsModule:
     def json_save(self, path: PathArg):
         self.ecc.json_save(path=path)
 
+    def layout_edit_inspect(self) -> dict[str, Any]:
+        return json.loads(self.ecc.layout_edit_inspect())
+
+    def layout_edit_apply(
+        self, patch: dict[str, Any], *, dry_run: bool = False, snap_to_grid: bool = True
+    ) -> dict[str, Any]:
+        return json.loads(
+            self.ecc.layout_edit_apply(
+                json.dumps(patch), dry_run=dry_run, snap_to_grid=snap_to_grid
+            )
+        )
+
+    def sync_net_geometry(self, net_name: str) -> bool:
+        return self.ecc.sync_net_geometry(net_name)
+
+    def sync_special_net_geometry(self, net_name: str) -> bool:
+        return self.ecc.sync_special_net_geometry(net_name)
+
     def geometry_snapshot_save(
         self,
         output_dir: PathArg,
@@ -722,7 +740,7 @@ class ECCToolsModule:
             warnings.warn(msg, DeprecationWarning, stacklevel=2)
             thread_number = therad_number
         threads = resolve_thread_count(thread_number, default=128)
-        self.ecc.init_drc(temp_directory_path=output_dir, thread_number=threads)
+        return self.ecc.init_drc(temp_directory_path=output_dir, thread_number=threads)
 
     def run_drc(self) -> bool:
         """run drc check"""
@@ -810,10 +828,14 @@ class ECCToolsModule:
             config_dict = {}
         return self.ecc.run_ert(config=config, config_dict=config_dict)
 
-    def run_routing(self, config: PathArg):
-        self.ecc.init_rt(config=config)
-        self.ecc.run_rt()
-        self.ecc.destroy_rt()
+    def run_routing(self, config: PathArg) -> bool:
+        from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
+
+        return run_native_lifecycle(
+            lambda: self.ecc.init_rt(config=config),
+            self.ecc.run_rt,
+            self.ecc.destroy_rt,
+        )
 
     def close_routing(self):
         self.ecc.destroy_rt()

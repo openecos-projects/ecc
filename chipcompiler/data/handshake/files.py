@@ -22,6 +22,7 @@ from chipcompiler.data.handshake.messages import (
 )
 from chipcompiler.data.step import is_step_directory_name
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
+from chipcompiler.diagnostics.model import StructuredStepError
 from chipcompiler.utility.file import write_text_atomic
 
 REQ_FILE: Final = "req.json"
@@ -148,6 +149,12 @@ def _response_json(response: StepResponse) -> dict[str, object]:
         },
         "design_source": _optional_link_json(response.design_source),
         "upstream": _upstream_json(response.upstream),
+        **({"substage": response.substage} if response.substage is not None else {}),
+        **(
+            {"structured_error": response.structured_error}
+            if response.structured_error is not None
+            else {}
+        ),
         "warnings": sorted(str(item) for item in response.warnings),
     }
 
@@ -298,7 +305,17 @@ def _response_from_json(data: Mapping[str, object]) -> StepResponse:
         if not isinstance(item, AnalysisData):
             raise HandshakeError(f"{name!r} is a design state, not analysis data")
         outputs[item] = tuple(Path(path) for path in _strings(paths, f"outputs.{name}"))
+    structured_error = None
+    if "structured_error" in data:
+        try:
+            structured_error = StructuredStepError.from_dict(
+                _table(data["structured_error"], "structured_error")
+            ).to_dict()
+        except ValueError as exc:
+            raise HandshakeError(str(exc)) from exc
     return StepResponse(
+        structured_error=structured_error,
+        substage=_text(data, "substage") if "substage" in data else None,
         step=_step(data),
         tool=_text(data, "tool"),
         attempt_id=_text(data, "attempt_id"),

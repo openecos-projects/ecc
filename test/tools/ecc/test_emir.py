@@ -194,13 +194,21 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ]
 
 
-def test_emir_placeholder_does_not_run_native_analysis(emir_case):
+def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkeypatch):
+    import shlex
+
     workspace, step, module, save_data = emir_case
     template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
     assert json_write(workspace.config[StepEnum.EMIR.value], json_read(template))
+    monkeypatch.setattr(workspace.logger.logger, "propagate", True)
 
     assert runner.run_step(workspace, step, module) is False
 
+    workspace_arg = shlex.quote(str(workspace.directory.resolve()))
+    assert (
+        f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}" in caplog.text
+    )
+    assert "Edit -> Config -> EMIR" in caplog.text
     assert module.method_calls == []
     save_data.assert_not_called()
     assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
@@ -208,6 +216,32 @@ def test_emir_placeholder_does_not_run_native_analysis(emir_case):
         ("run EMIR", "Incomplete"),
         ("save data", "Unstart"),
     ]
+
+
+def test_emir_synthetic_technology_warns_and_runs(emir_case, caplog, monkeypatch):
+    import shlex
+
+    workspace, step, module, _ = emir_case
+    technology_path = Path(__file__).resolve().parents[2] / "fixtures/emir/ics55_synthetic.tech"
+    config_path = workspace.config[StepEnum.EMIR.value]
+    config = json_read(config_path)
+    config["technology_file_path"] = str(technology_path)
+    assert json_write(config_path, config)
+    monkeypatch.setattr(workspace.logger.logger, "propagate", True)
+    write_native_emir_reports(step, "ir.rpt")
+
+    assert runner.run_step(workspace, step, module) is True
+
+    module.run_emir.assert_called_once_with()
+    workspace_arg = shlex.quote(str(workspace.directory.resolve()))
+    expected_cmd = f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}"
+    assert any(
+        record.levelname == "WARNING"
+        and "synthetic test data (ics55_synthetic.tech)" in record.message
+        and "cannot support foundry signoff" in record.message
+        and expected_cmd in record.message
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize("failed_method", ["init_emir", "run_emir"])
@@ -464,3 +498,139 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "pass"
+
+
+def test_completed_emir_saves_measured_qor(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.9 1.0 pin net\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    assert runner.run_step(workspace, step, module)
+    payload = json_read(step.analysis.qor_metrics)
+    assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
+        "emir_ir_drop_ratio": 0.1,
+        "emir_em_violation_count": 1,
+    }
+
+
+def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case, monkeypatch):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text(
+        "# iEMIR static IR report\n# EXPLORATORY: unmapped PG pins allowed\n"
+        "0.125000000  0.000000000  VSS (  1100.700, 196.200) MET1\n"
+        "0.750000000  1.000000000  VDD (   901.500, 817.200) MET2\n"
+    )
+    (native / "em.rpt").write_text(
+        "MET1  (411.800,550.800 412.100,550.800)\t0.30727%\t9.218102e-07  VDD  0.3  0.000\n"
+        "via VIA12 (413.100,551.000)\t111.25% 2.1e-03 VSS  (0,0 0.2,0.2) up  0.000\n"
+        "MET3 (0,0 1,1) N/A 1.0 VDD 0.5 0.000\n"
+    )
+    (native / "em_summary.csv").write_text(
+        "applicable,evaluated,no_rule,invalid_input,excluded,violations,coverage_percent,threshold_percent\n"
+        "4,3,1,0,0,1,75,99.5\n"
+    )
+    (native / "supply_coverage.rpt").write_text(
+        "allow_unmapped_pg_pins 0\ntotal_explicit_supply_power_w 0.002\n"
+        "power_side_analyzed_w 0.0015\nincomplete_supply_power_w 5e-04\n"
+        "unmapped_power_current_a 2e-05\nunmapped_ground_current_a 3e-05\n"
+        "supplies_without_both_contacts 2\n"
+    )
+    save = Mock(wraps=runner.save_step_metrics)
+    monkeypatch.setattr(runner, "save_step_metrics", save)
+    assert runner.run_step(workspace, step, module)
+    measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
+    assert save.call_args.args[2].data == measurements
+    assert json_read(step.feature.step)["emir"] == {
+        **measurements,
+        "technology_is_synthetic": False,
+        "exploratory": True,
+        "supply_coverage": {
+            "allow_unmapped_pg_pins": False,
+            "total_explicit_supply_power_w": 0.002,
+            "power_side_analyzed_w": 0.0015,
+            "incomplete_supply_power_w": 0.0005,
+            "coverage_percent": 75.0,
+            "unmapped_power_current_a": 2e-05,
+            "unmapped_ground_current_a": 3e-05,
+            "supplies_without_both_contacts": 2,
+        },
+        "em_summary": {
+            "applicable": 4,
+            "evaluated": 3,
+            "no_rule": 1,
+            "invalid_input": 0,
+            "excluded": 0,
+            "violations": 1,
+            "coverage_percent": 75.0,
+            "threshold_percent": 99.5,
+        },
+        "top_ir_hotspots": [
+            {
+                "voltage_v": 0.75,
+                "ideal_voltage_v": 1.0,
+                "drop_mv": 250.0,
+                "drop_percent": 25.0,
+                "net": "VDD",
+                "x_um": 901.5,
+                "y_um": 817.2,
+                "layer": "MET2",
+            },
+            {
+                "voltage_v": 0.125,
+                "ideal_voltage_v": 0.0,
+                "drop_mv": 125.0,
+                "drop_percent": 12.5,
+                "net": "VSS",
+                "x_um": 1100.7,
+                "y_um": 196.2,
+                "layer": "MET1",
+            },
+        ],
+        "top_em_hotspots": [
+            {
+                "kind": "via",
+                "layer": "VIA12",
+                "em_ratio_percent": 111.25,
+                "current_a": 0.0021,
+                "net": "VSS",
+                "width_um": None,
+                "x1_um": 413.1,
+                "y1_um": 551.0,
+                "x2_um": None,
+                "y2_um": None,
+            },
+            {
+                "kind": "wire",
+                "layer": "MET1",
+                "em_ratio_percent": 0.30727,
+                "current_a": 9.218102e-07,
+                "net": "VDD",
+                "width_um": 0.3,
+                "x1_um": 411.8,
+                "y1_um": 550.8,
+                "x2_um": 412.1,
+                "y2_um": 550.8,
+            },
+        ],
+    }
+
+
+def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_path):
+    from chipcompiler.tools.ecc.emir_artifacts import emir_feature_summary
+
+    (tmp_path / "ir.rpt").write_text("".join(f"-{n}e-3 0 VSS (0,0) M1\n" for n in range(25)))
+    (tmp_path / "em.rpt").write_text(
+        "".join(f"M2 (0,0 0,1) {n}% 1e-6 VSS 0.1 0\n" for n in range(25))
+    )
+    data = emir_feature_summary(tmp_path, technology_is_synthetic=True, allow_unmapped_pg_pins=True)
+    assert data["exploratory"] and data["technology_is_synthetic"]
+    assert [row["drop_mv"] for row in data["top_ir_hotspots"]] == pytest.approx(
+        list(range(24, 4, -1))
+    )
+    assert all(row["drop_percent"] is None for row in data["top_ir_hotspots"])
+    assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))

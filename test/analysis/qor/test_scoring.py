@@ -21,7 +21,7 @@ class TestScalarSummary:
         # Spec §12.1 with the D-C place ladder: all four evaluated dims
         # renormalize over weights (0.30+0.25+0.15+0.15)/0.85.
         summary, _ = _summary(make_inputs(gcd_metrics(), corners=gcd_corners(), tclk_ns=20.0))
-        assert summary.score == pytest.approx(98.96, abs=0.01)
+        assert summary.score == pytest.approx(94.119, abs=0.01)
         assert summary.status == "GREEN"
 
     def test_spec_reference_weighted_mean_formula(self):
@@ -50,8 +50,8 @@ class TestScalarSummary:
         metrics["core_utilization"].value = 1.0
         summary, dimensions = _summary(make_inputs(metrics, tclk_ns=20.0))
         assert dimensions["area"].value == pytest.approx(0.0)
-        assert summary.score == pytest.approx(82.35, abs=0.01)
-        assert summary.status == "YELLOW"
+        assert summary.score == pytest.approx(65.882, abs=0.01)
+        assert summary.status == "ORANGE"
 
     def test_not_verified_is_not_rated(self):
         states = {
@@ -70,7 +70,7 @@ class TestScalarSummary:
         metrics = {
             metric_id: record
             for metric_id, record in gcd_metrics().items()
-            if not metric_id.startswith(("clock_path_", "cts_buffer", "cts_inverter"))
+            if not metric_id.startswith(("clock_path_", "cts_buffer", "cts_inverter", "rcx_worst_"))
         }
         summary, _ = _summary(make_inputs(metrics, tclk_ns=20.0))
         assert summary.score == pytest.approx(100.0)

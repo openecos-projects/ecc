@@ -1,0 +1,270 @@
+"""Persisted upstream lineage and artifact fingerprint metadata for derived workspaces."""
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.data import StateEnum, StepEnum
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.utility import file_digest, json_read, json_write
+
+UPSTREAM_PROVENANCE_FILENAME = "upstream_provenance.json"
+UPSTREAM_PROVENANCE_SCHEMA_VERSION = 1
+
+_LAYOUT_INTEGRITY_ROLES = (
+    ("verilog", "_filler.v.gz"),
+    ("def", "_filler.def.gz"),
+    ("gds", "_filler.gds"),
+)
+
+
+def upstream_provenance_path(workspace_dir: Path | str) -> Path:
+    return Path(workspace_dir) / "home" / UPSTREAM_PROVENANCE_FILENAME
+
+
+def read_upstream_provenance(workspace_dir: Path | str) -> dict[str, Any] | None:
+    path = upstream_provenance_path(workspace_dir)
+    if not path.is_file():
+        return None
+    data = json_read(path)
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != UPSTREAM_PROVENANCE_SCHEMA_VERSION
+    ):
+        return None
+    return data
+
+
+def write_upstream_provenance(workspace_dir: Path | str, payload: Mapping[str, Any]) -> None:
+    path = upstream_provenance_path(workspace_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not json_write(path, dict(payload)):
+        raise OSError(f"Failed to write upstream provenance: {path}")
+
+
+def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return path.resolve().relative_to(workspace_dir.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _digest_entry(workspace_dir: Path, path: Path | None) -> dict[str, Any] | None:
+    if path is None or not path.is_file():
+        return None
+    digest = file_digest(path)
+    if digest is None:
+        return None
+    sha256, size_bytes = digest
+    return {
+        "path": _relative_text(workspace_dir, path),
+        "sha256": sha256,
+        "size_bytes": size_bytes,
+    }
+
+
+def _step_output_digests(workspace: Any, step_name: str, step_dir_name: str) -> dict[str, Any]:
+    """Hash critical physical outputs for inherited signoff integrity checks."""
+    if step_name != StepEnum.FILLER.value:
+        return {}
+    workspace_dir = Path(workspace.directory)
+    design = getattr(getattr(workspace, "design", None), "name", "") or ""
+    output_dir = workspace_dir / step_dir_name / "output"
+    if not output_dir.is_dir():
+        return {}
+    outputs: dict[str, Any] = {}
+    for role, suffix in _LAYOUT_INTEGRITY_ROLES:
+        candidate = output_dir / f"{design}{suffix}" if design else None
+        if candidate is None or not candidate.is_file():
+            matches = sorted(output_dir.glob(f"*{suffix}"))
+            candidate = matches[0] if len(matches) == 1 else None
+        entry = _digest_entry(workspace_dir, candidate)
+        if entry is not None:
+            outputs[role] = entry
+    return outputs
+
+
+def _inherited_step_map(
+    workspace: Any,
+    *,
+    source_workspace_id: str,
+    inherited_step_names: Sequence[str],
+    prior_provenance: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    prior_steps = (
+        prior_provenance.get("inherited_steps", {}) if isinstance(prior_provenance, Mapping) else {}
+    )
+    if not isinstance(prior_steps, Mapping):
+        prior_steps = {}
+    directories = StepDirectories.of(workspace)
+    records = {
+        str(record.get("name")): record
+        for record in workspace.flow.steps()
+        if isinstance(record, Mapping) and record.get("name")
+    }
+    inherited: dict[str, dict[str, Any]] = {}
+    for step_name in inherited_step_names:
+        record = records.get(step_name)
+        if not isinstance(record, Mapping):
+            continue
+        state = str(record.get("state", ""))
+        step_dir_name = directories.name(step_name)
+        prior_entry = prior_steps.get(step_name)
+        origin_ws = (
+            str(prior_entry.get("source_workspace_id"))
+            if isinstance(prior_entry, Mapping) and prior_entry.get("source_workspace_id")
+            else source_workspace_id
+        )
+        entry: dict[str, Any] = {
+            "source_workspace_id": origin_ws,
+            "state": state,
+            "directory": step_dir_name,
+        }
+        if state == StateEnum.Success.value:
+            digests = _step_output_digests(workspace, step_name, step_dir_name)
+            if digests:
+                entry["outputs"] = digests
+        inherited[step_name] = entry
+    return inherited
+
+
+def _extend_lineage_chain(
+    prior_provenance: Mapping[str, Any] | None,
+    *,
+    source_workspace_id: str,
+    source_workspace_path: Path,
+    branch_step: str,
+    mode: str,
+) -> list[dict[str, str]]:
+    chain: list[dict[str, str]] = []
+    if isinstance(prior_provenance, Mapping):
+        existing = prior_provenance.get("lineage_chain")
+        if isinstance(existing, list):
+            for hop in existing:
+                if isinstance(hop, Mapping) and hop.get("workspace_id"):
+                    chain.append(
+                        {
+                            "workspace_id": str(hop["workspace_id"]),
+                            "workspace_path": str(hop.get("workspace_path", "")),
+                            "branch_step": str(hop.get("branch_step", "")),
+                            "mode": str(hop.get("mode", "")),
+                        }
+                    )
+    chain.append(
+        {
+            "workspace_id": source_workspace_id,
+            "workspace_path": str(source_workspace_path),
+            "branch_step": branch_step,
+            "mode": mode,
+        }
+    )
+    return chain
+
+
+def build_upstream_provenance(
+    workspace: Any,
+    *,
+    mode: str,
+    source_workspace_id: str,
+    source_workspace_path: Path,
+    branch_step: str,
+    entry_step: str,
+    end_step: str,
+    inherited_step_names: Sequence[str],
+    entry_verilog: Path | None = None,
+    entry_def: Path | None = None,
+    golden_verilog: Path | None = None,
+    prior_provenance: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the ``home/upstream_provenance.json`` document for a derived workspace."""
+    workspace_dir = Path(workspace.directory)
+    entry_inputs: dict[str, Any] = {}
+    for key, path in (
+        ("verilog", entry_verilog),
+        ("def", entry_def),
+        ("golden_verilog", golden_verilog),
+    ):
+        digest = _digest_entry(workspace_dir, path)
+        if digest is not None:
+            entry_inputs[key] = digest
+
+    return {
+        "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+        "mode": mode,
+        "source_workspace_id": source_workspace_id,
+        "source_workspace_path": str(source_workspace_path),
+        "branch_step": branch_step,
+        "entry_step": entry_step,
+        "end_step": end_step,
+        "entry_inputs": entry_inputs,
+        "inherited_steps": _inherited_step_map(
+            workspace,
+            source_workspace_id=source_workspace_id,
+            inherited_step_names=inherited_step_names,
+            prior_provenance=prior_provenance,
+        ),
+        "lineage_chain": _extend_lineage_chain(
+            prior_provenance,
+            source_workspace_id=source_workspace_id,
+            source_workspace_path=source_workspace_path,
+            branch_step=branch_step,
+            mode=mode,
+        ),
+    }
+
+
+def verify_inherited_layout_integrity(
+    workspace: Any, provenance: Mapping[str, Any] | None
+) -> list[dict[str, str]]:
+    """Verify inherited filler layout outputs still match their recorded SHA-256 digests.
+
+    When a workspace forks after ``filler`` (for example from ``rcx``, ``sta``, or
+    ``harden``), inherited ``drc``/``lvs``/``post_route_lec`` results are only
+    valid while the filler DEF/Verilog/GDS remain byte-identical to what was
+    inherited from the source workspace.
+    """
+    if not isinstance(provenance, Mapping) or provenance.get("mode") != "continuation":
+        return []
+    inherited_steps = provenance.get("inherited_steps")
+    if not isinstance(inherited_steps, Mapping):
+        return []
+    filler_entry = inherited_steps.get(StepEnum.FILLER.value)
+    if not isinstance(filler_entry, Mapping):
+        return []
+    recorded_outputs = filler_entry.get("outputs")
+    if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
+        return []
+    workspace_dir = Path(workspace.directory)
+    mismatches: list[dict[str, str]] = []
+    for role, expected in recorded_outputs.items():
+        if not isinstance(expected, Mapping):
+            continue
+        rel_path = expected.get("path")
+        expected_sha = expected.get("sha256")
+        if not isinstance(rel_path, str) or not isinstance(expected_sha, str) or not expected_sha:
+            continue
+        candidate = workspace_dir / rel_path
+        if not candidate.is_file():
+            mismatches.append(
+                {
+                    "role": str(role),
+                    "path": rel_path,
+                    "reason": f"Inherited filler {role} output is missing.",
+                }
+            )
+            continue
+        actual = file_digest(candidate)
+        if actual is None or actual[0] != expected_sha:
+            mismatches.append(
+                {
+                    "role": str(role),
+                    "path": rel_path,
+                    "reason": (
+                        f"Inherited filler {role} output changed after fork; "
+                        "inherited DRC/LVS/LEC evidence is stale."
+                    ),
+                }
+            )
+    return mismatches

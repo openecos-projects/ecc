@@ -138,3 +138,34 @@ def test_sweep_run_does_not_carry_the_parent_registry_into_a_candidate(tmp_path,
     parent = json.loads(path.read_text(encoding="utf-8"))
     assert copied["runtime_processes"] == {}
     assert parent["runtime_processes"] == manifest["runtime_processes"]
+
+
+def test_sweep_run_does_not_create_corrupt_manifest_on_virgin_project(tmp_path, monkeypatch):
+    import subprocess
+
+    project = tmp_path / "virgin"
+    project.mkdir()
+    (project / "ecc.toml").write_text('[design]\nname = "gcd"\n', encoding="utf-8")
+    operations.create_sweep(project, "s1", {"design.frequency_mhz": ["100"]})
+    monkeypatch.setattr(
+        operations.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        operations,
+        "collect_candidate_evidence",
+        lambda *_args: {
+            "status": "passed",
+            "step_statuses": [],
+            "qor_score": None,
+            "violation_count": 0,
+            "signoff_exit_code": 0,
+            "workspace_status_exit_code": 0,
+        },
+    )
+
+    operations.run_sweep(project, "s1", None)
+
+    copy = project / "experiments" / "s1" / "candidates" / "candidate_0001" / "project"
+    assert not (copy / "project.json").exists()

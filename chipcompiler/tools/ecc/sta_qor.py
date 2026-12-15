@@ -352,7 +352,7 @@ class StaPowerSummary:
 
 
 # iSTA picks the unit by magnitude for each summary line (pW/nW/uW/mW/W).
-_POWER_UNIT_TO_UW = {
+POWER_UNIT_TO_UW = {
     "pW": 1e-6,
     "nW": 1e-3,
     "uW": 1.0,
@@ -373,7 +373,7 @@ def _power_value_uw(number_text: str, unit: str) -> float | None:
         return None
     if not isfinite(value) or value < 0:
         return None
-    return value * _POWER_UNIT_TO_UW[unit]
+    return value * POWER_UNIT_TO_UW[unit]
 
 
 def read_sta_power_summary(path: Path) -> StaPowerSummary | None:

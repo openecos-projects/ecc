@@ -11,9 +11,10 @@ from chipcompiler.cli.core.output import disclosure_cmd, flow_step_status
 from chipcompiler.cli.core.types import OutputMode
 from chipcompiler.cli.inspection.log_view import extract_error_context
 from chipcompiler.cli.rendering.failure_block import format_error_context, format_failure
-from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET
+from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW
 from chipcompiler.cli.rendering.pretty import style as _style
 from chipcompiler.data import StateEnum, is_finished_step_state
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 from chipcompiler.engine.observers import event_sink_for_workspace
 from chipcompiler.utility.log import flush_cstdio
 
@@ -295,7 +296,17 @@ class RunProgressRenderer:
         self._step_started = True
 
     def finish_step(
-        self, step, tool, status, runtime, log_path, inspect_cmd, success, *, skipped=False
+        self,
+        step,
+        tool,
+        status,
+        runtime,
+        log_path,
+        inspect_cmd,
+        success,
+        *,
+        skipped=False,
+        advisory=False,
     ):
         self.clear()
         if skipped:
@@ -303,14 +314,15 @@ class RunProgressRenderer:
         elif success:
             line = style(f"✓ {step} ({tool}) {runtime}", GREEN, self._color)
         else:
-            sym = style("✗", RED, self._color)
-            status_styled = style(status, RED, self._color)
-            line = f"{sym} {step} ({tool}) {status_styled} {runtime}"
+            sym, label, tint = (
+                ("!", f"{status} (advisory)", YELLOW) if advisory else ("✗", status, RED)
+            )
+            styled_sym = style(sym, tint, self._color)
+            styled_label = style(label, tint, self._color)
+            line = f"{styled_sym} {step} ({tool}) {styled_label} {runtime}"
         self._stream.write(f"{line}\n")
-        log_label = style("  log:", DIM, self._color)
-        self._stream.write(f"{log_label} {log_path}\n")
-        inspect_label = style("  inspect:", DIM, self._color)
-        self._stream.write(f"{inspect_label} {inspect_cmd}\n")
+        self._stream.write(f"{style('  log:', DIM, self._color)} {log_path}\n")
+        self._stream.write(f"{style('  inspect:', DIM, self._color)} {inspect_cmd}\n")
         self._stream.flush()
 
     def render_failure_context(self, block):
@@ -377,6 +389,7 @@ def _render_step_completion(
     state_value = getattr(state, "value", state)
     finished = is_finished_step_state(state_value)
     skipped = state_value == StateEnum.Skipped.value
+    advisory = step_token in ADVISORY_FLOW_STEPS and state_value == StateEnum.Imcomplete.value
     renderer.finish_step(
         step_token,
         step.tool,
@@ -386,8 +399,9 @@ def _render_step_completion(
         inspect,
         finished,
         skipped=skipped,
+        advisory=advisory,
     )
-    if not finished:
+    if not finished and not advisory:
         failure = _ledger_record(workspace, step.name).get("failure")
         if isinstance(failure, dict):
             renderer.render_failure_context(format_failure(failure, color=color))
@@ -627,21 +641,15 @@ def _start_log_monitor(
 ):
     if isolated:
         ctx = multiprocessing.get_context("fork")
-        stop_event = ctx.Event()
-        monitor = ctx.Process(
-            target=_monitor_log_progress,
-            args=(renderer, log_path, step_name, stop_event),
-            kwargs={"interval": interval, "stale_after": stale_after},
-            daemon=True,
-        )
+        stop_event, worker_cls = ctx.Event(), ctx.Process
     else:
-        stop_event = threading.Event()
-        monitor = threading.Thread(
-            target=_monitor_log_progress,
-            args=(renderer, log_path, step_name, stop_event),
-            kwargs={"interval": interval, "stale_after": stale_after},
-            daemon=True,
-        )
+        stop_event, worker_cls = threading.Event(), threading.Thread
+    monitor = worker_cls(
+        target=_monitor_log_progress,
+        args=(renderer, log_path, step_name, stop_event),
+        kwargs={"interval": interval, "stale_after": stale_after},
+        daemon=True,
+    )
     monitor.start()
     return stop_event, monitor
 

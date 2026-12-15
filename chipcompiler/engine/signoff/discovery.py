@@ -8,7 +8,7 @@ contracts. Shared through composition, so ``self`` is the composed
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from chipcompiler.data import (
     SkippableStepEnum,
@@ -132,7 +132,7 @@ class CollectorDiscoveryMixin:
         verilog = getattr(output, "verilog", None)
         return Path(verilog) if verilog else None
 
-    def _required_step_states(self, *, require_lec: bool) -> dict:
+    def _required_step_states(self, *, require_lec: bool, lineage: Any = None) -> dict:
         required = [
             StepEnum.HARDEN.value,
             StepEnum.RCX.value,
@@ -144,10 +144,16 @@ class CollectorDiscoveryMixin:
         ]
         if require_lec:
             required.append(SkippableStepEnum.POST_ROUTE_LEC.value)
+        resolved = getattr(lineage, "resolved_steps", {}) if lineage is not None else {}
         states = {}
         for step in required:
             entry = self.workspace.flow.get_step(step)
-            states[step] = entry.get("state", "") if entry else ""
+            if entry:
+                states[step] = entry.get("state", "")
+            elif step in resolved:
+                states[step] = resolved[step].state
+            else:
+                states[step] = ""
         return states
 
     def _requires_post_route_lec(

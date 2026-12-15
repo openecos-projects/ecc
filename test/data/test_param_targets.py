@@ -277,3 +277,25 @@ def test_carried_stored_tunables_are_validated_against_the_new_pdk() -> None:
     assert invalid_carried_parameters({"core": {"utilitization": 5.0}}, "sg13g2") == [
         "value 5.0 out of range [0.01, 1.0] for floorplan.core_util"
     ]
+
+
+def test_validate_value_checks_list_element_bounds_and_types() -> None:
+    bounded = ParamSchema(
+        "test.layers",
+        "test",
+        "layers",
+        "list[int]",
+        [],
+        "cts",
+        "Bounded test list",
+        range=(1, 6),
+    )
+
+    assert validate_value([], bounded) == []
+    assert validate_value([1, 6], bounded) == []
+    assert validate_value([0, 3], bounded) == ["element 0 (0) out of range [1, 6] for test.layers"]
+    assert validate_value([2, 7], bounded) == ["element 1 (7) out of range [1, 6] for test.layers"]
+    assert validate_value([True, 2], bounded) == ["element 0 (True) is not numeric for test.layers"]
+    assert validate_value("not-a-list", bounded) == [
+        "value 'not-a-list' is not a numeric list for test.layers"
+    ]

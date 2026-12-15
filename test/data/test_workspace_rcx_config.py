@@ -96,6 +96,7 @@ def test_process_paths_survive_workspace_and_step_override_replay(
 ):
     from chipcompiler.data import StepEnum, create_workspace
     from chipcompiler.data.workspace import refresh_workspace_config, update_step_config
+    from chipcompiler.data.workspace.tool_configs import _workspace_tool_config
     from chipcompiler.tools.ecc.builder import build_step, build_step_config
 
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
@@ -119,7 +120,7 @@ def test_process_paths_survive_workspace_and_step_override_replay(
         parameters=default_ics55_parameters | {"config_overrides": {"rcx": override}},
     )
     assert workspace is not None
-    expected = tool_config(CONFIGS, "rcx_ecc.json", PDK()) | deepcopy(override)
+    expected = _workspace_tool_config(CONFIGS, "rcx_ecc.json", PDK()) | deepcopy(override)
     expected["mapping_file"] = str(pdk_root / "custom.map")
     expected["corners"][0].update(
         process_file=str(pdk_root / "custom.itf"),

@@ -91,9 +91,9 @@ class TestHybridManifestFallbacks:
         original_materialize = run_prepare._materialize_rtl_filelist
 
         def capture_materialize(cfg):
-            path = original_materialize(cfg)
-            generated["content"] = Path(path).read_text()
-            return path
+            spec = original_materialize(cfg)
+            generated["content"] = spec.path.read_text()
+            return spec
 
         monkeypatch.setattr(run_prepare, "_materialize_rtl_filelist", capture_materialize)
 
@@ -219,7 +219,7 @@ class TestEffectiveConfigValidation:
         reasons = "\n".join(r.get("reason", "") for r in manifest_stubs.records())
         assert "design.top is required" in reasons
         assert "design.clock_port is required" not in reasons
-        assert "PDK tech LEF is missing" in reasons
+        assert "PDK tech LEF not found" in reasons
 
     def test_manifest_only_check_validates_every_rtl_source(
         self, tmp_path, capsys, minimal_ics55_pdk_factory, manifest_stubs
@@ -490,9 +490,9 @@ class TestHybridFrequencyProvenance:
         original_materialize = run_prepare._materialize_rtl_filelist
 
         def capture_materialize(cfg):
-            path = original_materialize(cfg)
-            generated["content"] = Path(path).read_text()
-            return path
+            spec = original_materialize(cfg)
+            generated["content"] = spec.path.read_text()
+            return spec
 
         monkeypatch.setattr(run_prepare, "_materialize_rtl_filelist", capture_materialize)
 

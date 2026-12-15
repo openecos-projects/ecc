@@ -14,6 +14,7 @@ from chipcompiler.data import (
     LogPaths,
     OutputPaths,
     ScriptPaths,
+    StepFeature,
     SubflowState,
     Workspace,
 )
@@ -87,6 +88,7 @@ def build_step(
     output_dir = directory / "output"
     data_dir = directory / "data"
     report_dir = directory / "report"
+    feature_dir = directory / "feature"
     gate_verilog = optional_path(input_verilog)
     golden_verilog = optional_path(input_db) or derive_golden_path(gate_verilog)
 
@@ -113,6 +115,7 @@ def build_step(
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
         ),
         data=KeplerFormalData(dir=data_dir, config=data_dir / "lec_config.yaml"),
+        feature=StepFeature(dir=feature_dir, step=feature_dir / f"{step_name}.step.json"),
         report=KeplerFormalReport(
             dir=report_dir,
             status=report_dir / "run_lec_status.rpt",

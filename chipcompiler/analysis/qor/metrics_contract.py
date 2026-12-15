@@ -12,6 +12,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from chipcompiler.utility.json import JsonObject
+
 QOR_METRICS_SCHEMA_VERSION = 3
 
 
@@ -40,7 +42,8 @@ def index_metric_records(metrics: Sequence[object]) -> MetricRecordIndex:
         if not isinstance(entry, dict):
             error = error or "qor_metrics.json contains a metric without a valid id"
             continue
-        metric_id = entry.get("id")
+        fields = JsonObject(entry)
+        metric_id = fields.get("id")
         if not isinstance(metric_id, str) or not metric_id:
             error = error or "qor_metrics.json contains a metric without a valid id"
             continue
@@ -48,7 +51,7 @@ def index_metric_records(metrics: Sequence[object]) -> MetricRecordIndex:
         if existing is None:
             records[metric_id] = entry
         elif metric_id not in conflicts and metric_values_conflict(
-            existing.get("value"), entry.get("value")
+            existing.get("value"), fields.get("value")
         ):
-            conflicts[metric_id] = (existing.get("value"), entry.get("value"))
+            conflicts[metric_id] = (existing.get("value"), fields.get("value"))
     return MetricRecordIndex(records=records, conflicts=conflicts, error=error)

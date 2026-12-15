@@ -19,13 +19,23 @@ def declared_insert_steps(cfg) -> list | None:
     return None
 
 
-def attach_insert_steps(flow_config: dict | None, insert_steps: list | None) -> dict | None:
+def attach_insert_steps(flow_config: dict | None, insert_steps: object) -> dict | None:
     """*flow_config* also inserting *insert_steps* (policy-only when it selects
-    no steps), beside any its range implies (:func:`entry_flow_config`)."""
+    no steps), beside any its range implies (:func:`entry_flow_config`).
+
+    An invalid non-list declaration rides along unchanged so validation and
+    ``resolve_insert_steps`` reject it with a structured error.
+    """
     if insert_steps is None:
         return flow_config
     flow_config = dict(flow_config or {})
-    flow_config["insert_steps"] = [*(flow_config.get("insert_steps") or []), *insert_steps]
+    if not isinstance(insert_steps, list):
+        flow_config["insert_steps"] = insert_steps
+        return flow_config
+    existing = flow_config.get("insert_steps")
+    if existing is not None and not isinstance(existing, list):
+        return flow_config
+    flow_config["insert_steps"] = [*(existing or []), *insert_steps]
     return flow_config
 
 

@@ -19,6 +19,7 @@ from chipcompiler.data import (
     CheckPolicy,
     CheckState,
     EccData,
+    EccOutput,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
@@ -32,6 +33,11 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
     antenna_diagnostics,
     read_antenna_check,
+)
+from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
+from chipcompiler.tools.ecc.gds_merge import (
+    harden_gds_merge_item,
+    reconcile_harden_gds_merge_items,
 )
 from chipcompiler.tools.ecc.lec_gates import (
     inserted_lec_results as _inserted_lec_results,
@@ -496,11 +502,19 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             *_design_output_items(workspace, step),
         ]
     if step.name == StepEnum.HARDEN.value:
+        output = step.output if isinstance(step.output, EccOutput) else EccOutput()
+        gds = output.gds
         artifacts = (
-            ("gds", "Harden GDS", getattr(step.output, "gds", None)),
-            ("lef", "Harden LEF", getattr(step.output, "lef", None)),
-            ("lib", "Harden LIB", getattr(step.output, "lib", None)),
+            ("gds", "Harden GDS", gds),
+            ("lef", "Harden LEF", output.lef),
+            ("lib", "Harden LIB", output.lib),
         )
+        items = _artifact_items(workspace, step, artifacts)
+        if gds and Path(gds).is_file():
+            merge_item = harden_gds_merge_item(Path(gds), _path_text(workspace, gds))
+            if merge_item is not None:
+                items.append(merge_item)
+        return items
     elif step.name == StepEnum.LVS.value:
         artifacts = (
             ("def", "LVS DEF", getattr(step.output, "def_", None)),
@@ -822,6 +836,8 @@ def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
     items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
+    if step.name == StepEnum.EMIR.value:
+        items.extend(emir_checklist_items(workspace, _step_directory(step)))
     if step.name in ADVISORY_FLOW_STEPS:
         items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
@@ -996,10 +1012,20 @@ def _package_items(resource_issues) -> list[dict]:
 
 
 def rebuild_home_checklist(
-    workspace: Workspace, resource_issues=None, *, persist: bool = True
+    workspace: Workspace,
+    resource_issues=None,
+    *,
+    persist: bool = True,
+    resolve_lineage: bool = True,
 ) -> dict:
     """Replace the aggregate workspace checklist from current step snapshots."""
+    from chipcompiler.engine.signoff.lineage import (
+        lineage_checklist_items,
+        resolve_signoff_lineage,
+    )
+
     workspace_dir = Path(workspace.directory)
+    lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
     items = []
     loaded_step_checklists = set()
     # The recorded post_route_lec is recomputed fresh below.
@@ -1039,9 +1065,14 @@ def rebuild_home_checklist(
                 workspace, SkippableStepEnum.POST_ROUTE_LEC.value, result_json, golden, gate
             )
         )
+    lineage_items, lineage_resolved_steps = lineage_checklist_items(
+        workspace,
+        lineage,
+        qor_step_gate_ids=QOR_STEP_GATE_IDS,
+    )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
         step_directory = directories.path(step_name)
-        if step_directory.name in loaded_step_checklists:
+        if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
             continue
         items.extend(
             _quality_gate_items_from_summary(
@@ -1052,9 +1083,18 @@ def rebuild_home_checklist(
                 gate_ids=gate_ids,
             )
         )
+    emir = StepEnum.EMIR.value
+    if (
+        emir in directories.by_step
+        and directories.name(emir) not in loaded_step_checklists
+        and emir not in lineage_resolved_steps
+    ):
+        items.extend(emir_checklist_items(workspace, directories.path(emir)))
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
+    items.extend(lineage_items)
     items.extend(_package_items(resource_issues))
+    items = reconcile_harden_gds_merge_items(workspace_dir, items)
 
     # Package errors are refreshed as a group.  Deduplicate by requirement id
     # so resource collection cannot leave stale copies behind.

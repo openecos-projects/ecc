@@ -22,26 +22,18 @@ def bound_derived_flow(
 ) -> None:
     records = workspace.flow.steps()
     names = [record["name"] for record in records]
-    start = _step_index(names, from_step) if from_step else 0
-    end = _step_index(names, through_step)
-    for index in (start, end):
-        if inserted_step_kind(names[index]):
-            raise WorkspaceLifecycleError(
-                "invalid_flow_range",
-                f"{names[index]} is an inserted step and cannot bound a flow range; "
-                "use the step it is inserted after",
-            )
-    last_step = names[end]
-    # The inserted steps after the last step check it and stay with it.
-    while end + 1 < len(names) and inserted_step_kind(names[end + 1]):
-        end += 1
-    if start > end:
-        raise WorkspaceLifecycleError(
-            "invalid_flow_range", f"Flow range is reversed: {from_step} -> {through_step}"
-        )
+    start, end = bounded_indices(names, from_step, through_step)
+    last_step = through_step
     if start:
         entry = flow.workspace_steps[start]
-        _freeze_entry_inputs(workspace, entry.input.verilog, entry.input.def_, entry.name)
+        synthesis_golden = _synthesis_golden_verilog(flow, start, entry.input.verilog)
+        _freeze_entry_inputs(
+            workspace,
+            entry.input.verilog,
+            entry.input.def_,
+            entry.name,
+            fallback_golden=synthesis_golden,
+        )
 
     # Clear every downstream artifact before dropping ledger entries, so stale
     # outputs beyond the new endpoint cannot be mistaken for results of this flow.
@@ -51,8 +43,8 @@ def bound_derived_flow(
     first.pop("input_step", None)
     info = first.get("info", {})
     info.pop("input_step", None)
-    if workspace.design.golden_verilog is not None and "golden_verilog" in info:
-        info["golden_verilog"] = str(workspace.design.golden_verilog)
+    if workspace.design.golden_verilog is not None:
+        first.setdefault("info", {})["golden_verilog"] = str(workspace.design.golden_verilog)
     config = {
         "start_step": names[start],
         "end_step": last_step,
@@ -71,6 +63,26 @@ def bound_derived_flow(
     flow.create_step_workspaces(executable_steps=set())
 
 
+def bounded_indices(names: list[str], from_step: str, through_step: str) -> tuple[int, int]:
+    start = _step_index(names, from_step) if from_step else 0
+    end = _step_index(names, through_step)
+    for index in (start, end):
+        if inserted_step_kind(names[index]):
+            raise WorkspaceLifecycleError(
+                "invalid_flow_range",
+                f"{names[index]} is an inserted step and cannot bound a flow range; "
+                "use the step it is inserted after",
+            )
+    # The inserted steps after the last step check it and stay with it.
+    while end + 1 < len(names) and inserted_step_kind(names[end + 1]):
+        end += 1
+    if start > end:
+        raise WorkspaceLifecycleError(
+            "invalid_flow_range", f"Flow range is reversed: {from_step} -> {through_step}"
+        )
+    return start, end
+
+
 def _step_index(names: list[str], name: str) -> int:
     identity = str(name)
     for index, candidate in enumerate(names):
@@ -79,22 +91,53 @@ def _step_index(names: list[str], name: str) -> int:
     raise WorkspaceLifecycleError("flow_step_not_found", f"Flow Step not found: {name}")
 
 
-def _freeze_entry_inputs(
-    workspace: Workspace, netlist: Path | None, def_path: Path | None, step: str
-) -> None:
+def validate_entry_outputs(netlist: Path | None, def_path: Path | None, step: str) -> None:
     for role, path in (("netlist", netlist), ("DEF", def_path)):
         required = role == "netlist" or step != "pre_floorplan"
         if required and (path is None or not path.is_file()):
             raise WorkspaceLifecycleError(
                 "step_input_missing", f"{step} requires an existing source output {role}: {path}"
             )
+
+
+def _synthesis_golden_verilog(
+    flow: EngineFlow, start: int, entry_verilog: Path | None
+) -> Path | None:
+    """Return the upstream synthesis netlist when present and distinct from *entry_verilog*."""
+    from chipcompiler.data import StepEnum
+
+    entry_resolved = (
+        entry_verilog.resolve() if entry_verilog is not None and entry_verilog.exists() else None
+    )
+    for step in flow.workspace_steps[:start]:
+        if getattr(step, "name", "") != StepEnum.SYNTHESIS.value:
+            continue
+        verilog = getattr(getattr(step, "output", None), "verilog", None)
+        if verilog is not None and Path(verilog).is_file():
+            candidate = Path(verilog)
+            if entry_resolved is not None and candidate.resolve() == entry_resolved:
+                return None
+            return candidate
+    return None
+
+
+def _freeze_entry_inputs(
+    workspace: Workspace,
+    netlist: Path | None,
+    def_path: Path | None,
+    step: str,
+    *,
+    fallback_golden: Path | None = None,
+) -> None:
+    validate_entry_outputs(netlist, def_path, step)
     origin = workspace.directory / "origin"
     backup = workspace.directory / ".derive-origin"
     origin.rename(backup)
     origin.mkdir()
     workspace.pdk.sdc = _relocated_input(workspace.pdk.sdc, origin, backup)
     workspace.pdk.spef = _relocated_input(workspace.pdk.spef, origin, backup)
-    golden = _relocated_input(workspace.design.golden_verilog, origin, backup)
+    golden_source = workspace.design.golden_verilog or fallback_golden
+    golden = _relocated_input(golden_source, origin, backup)
     workspace.design.input_filelist = None
     workspace.parameters.data.pop("file_list", None)
     workspace.parameters.data["_input_mode"] = "postSynthesis"

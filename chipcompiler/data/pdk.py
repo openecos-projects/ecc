@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 #: Default ABC output load (fF) when the PDK does not declare one.
 DEFAULT_ABC_LOAD = 0.015
 
+_VIEW_FIELDS = {"tech", "lefs", "libs", "gds"}
+
 # ICS55 IO Liberty views whose rise delay/transition tables still carry
 # ~200 ns values; the PDK corrected only the SS/125 C, TT/25 C and FF/0 C
 # views. Each maps to the corrected view of the same process corner.
@@ -81,6 +83,8 @@ class PDK:
     tbuf_pins: dict[str, str] = field(default_factory=dict)  # role: "data"
 
     def __post_init__(self) -> None:
+        # Readiness checks revalidate the resolved PDK without the original overrides.
+        self._configured_views: set[str] = set()
         self.root = optional_path(self.root)
         self.tech = optional_path(self.tech)
         self.lefs = path_list(self.lefs)
@@ -95,28 +99,65 @@ class PDK:
         """Key for `configs/pdk/<config_variant>/` overrides; empty when unversioned."""
         return f"{self.name}-{self.version}" if self.name and self.version else ""
 
-    def validate(self) -> None:
-        """Check that critical PDK paths exist. Raises ValueError if not."""
+    def _requires_gds(self, configured: set[str]) -> bool:
+        configured = self._configured_views | configured
+        if (
+            self.name == "ics55"
+            and {"tech", "lefs", "libs"} <= configured
+            and "gds" not in configured
+        ):
+            return False
+        return bool(self.gds) or (self.name == "ics55" and self.version in {"v1", "v2"})
+
+    def missing_files(self, configured_fields: Iterable[str] = ()) -> list[Path]:
+        """Declared technology and cell views missing from this installation."""
+        configured = set(configured_fields)
+        paths = ([self.tech] if self.tech else []) + self.lefs + self.libs
+        if self._requires_gds(configured):
+            paths.extend(self.gds)
+        paths.extend(
+            path
+            for key in _OPTIONAL_PATH_LABELS
+            if key in configured and (path := getattr(self, key)) is not None
+        )
+        return [path for path in paths if not path.is_file()]
+
+    def validate(self, configured_fields: Iterable[str] = (), *, check_gds: bool = True) -> None:
+        """Check the effective PDK after whole-field overrides have been applied."""
         errors = []
         if self.root and not self.root.is_dir():
             errors.append(f"PDK root directory not found: {self.root}")
+        configured = set(configured_fields)
+        missing = set(self.missing_files(configured))
+
+        def display(path: Path, field_name: str) -> Path:
+            if self.root and path.is_relative_to(self.root) and field_name not in configured:
+                return path.relative_to(self.root)
+            return path
+
         if not self.tech:
             errors.append("PDK tech LEF is missing")
-        elif not self.tech.is_file():
-            errors.append(f"PDK tech LEF not found: {self.tech}")
-        if not self.lefs:
+        elif self.tech in missing:
+            errors.append(f"PDK tech LEF not found: {display(self.tech, 'tech')}")
+        if check_gds and not self.gds and self._requires_gds(configured):
+            errors.append("PDK has no GDS files")
+        if all(path in missing for path in self.lefs):
             errors.append("PDK has no LEF files")
-        else:
-            for lef in self.lefs:
-                if not lef.is_file():
-                    errors.append(f"PDK LEF not found: {lef}")
-        if not self.libs:
+        if all(path in missing for path in self.libs):
             errors.append("PDK has no liberty files")
-        else:
-            for liberty in self.libs:
-                if not liberty.is_file():
-                    errors.append(f"PDK liberty file not found: {liberty}")
-            errors.extend(invalid_io_liberty_errors(self.libs))
+        for field_name, paths, label in (
+            ("lefs", self.lefs, "LEF"),
+            ("libs", self.libs, "liberty file"),
+            ("gds", self.gds if check_gds else [], "GDS file"),
+        ):
+            for path in paths:
+                if path in missing:
+                    errors.append(f"PDK {label} not found: {display(path, field_name)}")
+        for key, label in _OPTIONAL_PATH_LABELS.items():
+            path = getattr(self, key)
+            if path in missing:
+                errors.append(f"{label}: {path}")
+        errors.extend(invalid_io_liberty_errors(self.libs))
         _raise_pdk_validation_error(errors)
 
 
@@ -142,11 +183,7 @@ STRING_LIST_FIELDS = {f.name for f in fields(PDK) if f.type == list[str]}
 # the resolution anchor itself.
 PDK_CONTENT_PATH_FIELDS = {"tech", "lefs", "libs", "mapping_file", "gds"}
 
-# Optional path fields not covered by PDK.validate() (which only checks the
-# always-required root/tech/lefs/libs). When one of these is set through an
-# override, get_pdk checks its existence so a bad configured path fails before
-# a run; base and external PDKs are unaffected because the check is scoped to
-# override-supplied keys only.
+# Optional paths become validation requirements when supplied as overrides.
 _OPTIONAL_PATH_LABELS = {
     "mapping_file": "PDK mapping file not found",
     "sdc": "PDK SDC file not found",
@@ -220,7 +257,9 @@ def apply_pdk_overrides(pdk: PDK, overrides: dict) -> PDK:
                         f"got {type(element).__name__} at index {index}"
                     )
 
-    return replace(pdk, **overrides)
+    result = replace(pdk, **overrides)
+    result._configured_views = pdk._configured_views | (_VIEW_FIELDS & overrides.keys())
+    return result
 
 
 def PDK_EXTERNAL(pdk_config: str | Path, pdk_name: str = "") -> PDK:
@@ -302,7 +341,9 @@ def _merge_builtin_pdk_with_external_config(
     """Overlay only explicitly configured external fields on a built-in PDK."""
     configured = {field.name for field in fields(PDK)} & set(data)
     configured -= {"name", "root"}
-    return replace(builtin, **{field: getattr(external, field) for field in configured})
+    result = replace(builtin, **{field: getattr(external, field) for field in configured})
+    result._configured_views = _VIEW_FIELDS & configured
+    return result
 
 
 def get_pdk(
@@ -345,19 +386,7 @@ def get_pdk(
     overrides = overrides or {}
     pdk = apply_pdk_overrides(pdk, overrides)
     if validate:
-        pdk.validate()
-        errors = []
-        for key, label in _OPTIONAL_PATH_LABELS.items():
-            if key not in overrides:
-                continue
-            path = getattr(pdk, key)
-            if path and not path.is_file():
-                errors.append(f"{label}: {path}")
-        if "gds" in overrides:
-            for path in pdk.gds:
-                if not path.is_file():
-                    errors.append(f"PDK GDS file not found: {path}")
-        _raise_pdk_validation_error(errors)
+        pdk.validate(overrides)
     return pdk
 
 
@@ -440,11 +469,11 @@ def _PDK_ICS55_V1(resolved_root: Path) -> PDK:
         name="ics55",
         version="v1",
         root=resolved_root,
-        tech=tech_path if tech_path.is_file() else None,
-        lefs=[path for path in lef_paths if path.is_file()],
-        libs=[path for path in lib_paths if path.is_file()],
+        tech=tech_path,
+        lefs=lef_paths,
+        libs=lib_paths,
         mapping_file=mapping_file,
-        gds=[path for path in gds_paths if path.is_file()],
+        gds=gds_paths,
         corners=corners,
         site_core="core7",
         site_io="core7",
@@ -474,8 +503,10 @@ def _PDK_ICS55_V1(resolved_root: Path) -> PDK:
         abc_load=200.0,  # 200 fF = 0.2 pF, matching sdc_load below.
         sdc_load=0.2,
         dont_use=[
-            "DFFSRQX*",
+            # Include scan variants and ESDFFQ cells missing from the H7CH cold Liberty view.
+            "*DFFSRQX*",
             "DFFSRX*",
+            "ESDFFQX*",
             "*AO222*",
             "*2BB2*",
             "*AOI222*",
@@ -541,11 +572,11 @@ def _PDK_ICS55_V2(resolved_root: Path) -> PDK:
         name="ics55",
         version="v2",
         root=resolved_root,
-        tech=tech_path if tech_path.is_file() else None,
-        lefs=[path for path in lef_paths if path.is_file()],
-        libs=[path for path in lib_paths if path.is_file()],
+        tech=tech_path,
+        lefs=lef_paths,
+        libs=lib_paths,
         mapping_file=mapping_file,
-        gds=[path for path in gds_paths if path.is_file()],
+        gds=gds_paths,
         corners=corners,
         site_core="SC9T_site",
         site_io="IOSite",
@@ -618,9 +649,9 @@ def PDK_SG13G2(pdk_root: str | Path = "") -> PDK:
         name="sg13g2",
         version="1.0",
         root=resolved_root,
-        tech=tech_path if tech_path.is_file() else None,
-        lefs=[path for path in lef_paths if path.is_file()],
-        libs=[path for path in lib_paths if path.is_file()],
+        tech=tech_path,
+        lefs=lef_paths,
+        libs=lib_paths,
         site_core="CoreSite",
         buffers=["sg13g2_buf_1", "sg13g2_buf_2", "sg13g2_buf_4", "sg13g2_buf_8", "sg13g2_buf_16"],
         fillers=["sg13g2_fill_1", "sg13g2_fill_2", "sg13g2_decap_4", "sg13g2_decap_8"],

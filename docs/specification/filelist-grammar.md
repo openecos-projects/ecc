@@ -43,13 +43,14 @@ comment_line = [ whitespace ] line_comment_marker { any_char } ;
 line_comment_marker = "#" | "//" | "`" ;
 
 (* +incdir directive *)
-incdir_directive = [ whitespace ] "+incdir+" path_value [ inline_comment ] ;
+incdir_directive = [ whitespace ] "+incdir+" incdir_path { "+" incdir_path } [ "+" ] [ inline_comment ] ;
+incdir_path = [ whitespace ] path_value [ whitespace ] ;
 
 (* File path *)
 file_path = [ whitespace ] path_value [ inline_comment ] ;
 
 (* Unsupported options (raise ValueError) *)
-unsupported_option = [ whitespace ] unsupported_flag { any_char } ;
+unsupported_option = [ whitespace ] unsupported_flag [ whitespace { any_char } ] ;
 unsupported_flag = "-f" | "-v" | "-y" ;
 
 (* Other options (skipped silently) *)
@@ -59,21 +60,29 @@ unknown_option = [ whitespace ] ( "+" | "-" ) { any_char } ;
 path_value = quoted_path | unquoted_path ;
 quoted_path = ( '"' { any_char - '"' } '"' )
             | ( "'" { any_char - "'" } "'" ) ;
-unquoted_path = { any_char - whitespace - "#" - "//" } ;
+unquoted_path = ? nonempty path text up to the first inline comment, or
+                  unquoted "+" separator within an include directive ? ;
 
 (* Inline comment *)
 inline_comment = [ whitespace ] inline_comment_marker { any_char } ;
 inline_comment_marker = "#" | "//" ;
 
 (* Whitespace *)
-whitespace = " " | "\t" ;
+whitespace = space_char { space_char } ;
+space_char = ? Unicode whitespace within a line ? ;
 
 (* Any character *)
 any_char = ? any Unicode character ? ;
 ```
 
-Note: inline comment markers (`#`, `//`) are stripped before quotes are
-removed, so they also terminate a quoted path (`"a#b.v"` parses as `a`). Only
+A source line denotes one path. Leading and trailing whitespace is trimmed; internal spaces in an unquoted source path are retained. Use quotes for portability. Unsupported flags are matched as whole tokens (`-f list.f` raises an error; `-ffoo` is skipped).
+
+Inline comment markers (`#`, `//`) outside quotes start inline comments;
+inside a quoted path value (`"a#b.v"`, `'dir//1'`), `#`, `//`, whitespace, and
+(within `+incdir+`) `+` are preserved literally. Quotes only open at the start
+of a path value, so an apostrophe inside an unquoted filename (`o'hare.v # rtl`)
+does not swallow a trailing inline comment; when targeting shell-style front-end
+scanners such as `rtl_inputs.py`, quote paths that contain apostrophes. Only
 `#` and `//` start inline comments; a backtick only starts a comment at the
 beginning of a line.
 

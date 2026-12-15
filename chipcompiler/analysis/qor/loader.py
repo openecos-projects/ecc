@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
+from chipcompiler.analysis.qor import artifacts
+from chipcompiler.analysis.qor.calibration import CalibrationConfig, resolve_calibration
 from chipcompiler.analysis.qor.gate_catalog import gate_metric_ids
 from chipcompiler.analysis.qor.metric_registry import SCORED_STEP_VALUES, metric_range_violation
 from chipcompiler.analysis.qor.metrics_contract import index_metric_records
@@ -61,12 +63,12 @@ class QorInputs:
     design: str = ""
     workspace_path: str = ""
     flow_states: dict = dataclasses.field(default_factory=dict)
-    metrics: dict = dataclasses.field(default_factory=dict)  # metric id -> MetricRecord
+    metrics: dict[str, MetricRecord] = dataclasses.field(default_factory=dict)
     analyzed_steps: list = dataclasses.field(default_factory=list)
     parse_failures: int = 0
     invalid_selector_count: int = 0
     metric_integrity_failures: int = 0
-    corners: list = dataclasses.field(default_factory=list)  # CornerSlack records
+    corners: list[CornerSlack] = dataclasses.field(default_factory=list)
     sta_corner_parse_failures: int = 0
     sta_expected_corners: float | None = None
     rcx_spef_count: float | None = None
@@ -87,7 +89,15 @@ class QorInputs:
     egr_overflowed_gcell_count: int | None = None
     egr_grid_source_path: str | None = None
 
-    def value(self, metric_id):
+    calibration: CalibrationConfig = CalibrationConfig()
+    calibration_preset: str = "default"
+    power_baseline_uw: float | None = None
+    core_egr: artifacts.CoreEgrFacts | None = None
+    layout_route: artifacts.LayoutRouteFacts | None = None
+    emir: artifacts.EmirFacts | None = None
+    clock_skew: artifacts.ClockSkewFacts | None = None
+
+    def value(self, metric_id: str) -> float | None:
         record = self.metrics.get(metric_id)
         return record.value if record is not None else None
 
@@ -109,7 +119,8 @@ def _flow_records(workspace, workspace_root: Path) -> list[FlowStepEntry]:
         # source of truth and enforces the current schema.
         from chipcompiler.data.flow.document import load_flow_document
 
-        data = load_flow_document(workspace_root / "home" / "flow.json")
+        path = workspace_root / "home/flow.json"
+        data = load_flow_document(path) if path_is_within(path, workspace_root) else {}
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list):
         return []
@@ -135,7 +146,9 @@ def _parameters(workspace, workspace_root: Path) -> dict:
     from chipcompiler.data.workspace.config import load_workspace_config
 
     try:
-        return load_workspace_config(workspace_root)
+        if path_is_within(workspace_root / "home/params.toml", workspace_root):
+            return load_workspace_config(workspace_root)
+        return {}
     except (OSError, ValueError):
         return {}
 
@@ -162,7 +175,7 @@ def _evidence_problem(step_dir: Path, cache: Path, raw: dict) -> str | None:
     rel = source.get("path") if isinstance(source, dict) else None
     if not isinstance(rel, str) or not rel:
         return "no evidence path recorded"
-    if Path(rel).is_absolute():
+    if "\x00" in rel or Path(rel).is_absolute():
         return f"invalid evidence path: {rel}"
     artifact = step_dir / rel
     if not path_is_within(artifact, step_dir):
@@ -283,9 +296,14 @@ def _corner_slack(
         return [], False, 0
     corners = []
     feature_root = directories.path(StepEnum.STA.value) / "feature"
-    if not feature_root.is_dir():
+    if not path_is_within(feature_root, directories.root) or not feature_root.is_dir():
         return corners, False, 0
 
+    config = JsonObject(getattr(workspace, "config", None)).get(StepEnum.STA.value)
+    if config and (
+        not isinstance(config, (str, Path)) or not path_is_within(Path(config), directories.root)
+    ):
+        return corners, False, 1
     configured = configured_sta_artifact_directories(workspace, feature_root)
     if configured:
         candidates = [(label, path / "qor_summary.json") for label, path in configured]
@@ -299,6 +317,9 @@ def _corner_slack(
     setup_only = False
     parse_failures = 0
     for corner, path in candidates:
+        if not path_is_within(path, directories.root):
+            parse_failures += 1
+            continue
         summary = read_sta_qor_summary(corner, path, require_hold=False)
         if summary is None:
             if path.is_file():
@@ -324,7 +345,9 @@ def _power_summary(workspace, directories: StepDirectories, flow_states: dict):
         power_directory = directories.path(StepEnum.POWER_ANALYSIS.value)
         feature_dir = power_directory / "feature"
         path = power_step_path(feature_dir)
-        summary = read_power_step_summary_json(path)
+        summary = (
+            read_power_step_summary_json(path) if path_is_within(path, directories.root) else None
+        )
         if summary is not None:
             return (
                 summary.dynamic_uw + summary.leakage_uw,
@@ -340,7 +363,9 @@ def _power_summary(workspace, directories: StepDirectories, flow_states: dict):
             / POST_SYNTHESIS_STA_CORNER
             / STA_POWER_SUMMARY_FILENAME
         )
-        summary = read_sta_power_summary_json(path)
+        summary = (
+            read_sta_power_summary_json(path) if path_is_within(path, directories.root) else None
+        )
         if summary is not None:
             return (
                 summary.dynamic_uw + summary.leakage_uw,
@@ -468,12 +493,23 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     design = getattr(getattr(workspace, "design", None), "name", "") or getattr(
         workspace, "name", ""
     )
-    if not design:
-        parameters = _parameters(workspace, workspace_root)
-        design = parameters.get("design") or parameters.get("Design") or ""
-
     warnings: list = []
+    persisted = artifacts.workspace_params(workspace_root)
     parameters = _parameters(workspace, workspace_root)
+    parameters = {**persisted, **JsonObject(parameters.get("params")), **parameters}
+    if not design:
+        design = parameters.get("design") or parameters.get("Design") or ""
+    nested = JsonObject(parameters.get("qor"))
+    for key in ("profile", "power_budget_w", "power_baseline_w", "calibration_preset"):
+        if key in nested:
+            parameters.setdefault(f"qor_{key}", nested[key])
+    preset, calibration, warning = resolve_calibration(parameters.get("qor_calibration_preset"))
+    if warning:
+        warnings.append(warning)
+    baseline = finite_number(parameters.get("qor_power_baseline_w"))
+    baseline_uw = baseline * 1e6 if baseline is not None and baseline > 0 else None
+    if "qor_power_baseline_w" in parameters and baseline_uw is None:
+        warnings.append("qor_power_baseline_w must be a positive number")
     tclk_ns, profile, power_budget_uw = _resolve_parameters(parameters, warnings)
     records = _flow_records(workspace, workspace_root)
     flow_states = _flow_states(records)
@@ -489,7 +525,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
             continue
         step_dir = directories.path(step_value)
         cache = step_dir / "analysis" / "qor_metrics.json"
-        payload = json_read(cache)
+        payload = json_read(cache) if path_is_within(cache, workspace_root) else {}
         if step_value == StepEnum.PLACEMENT.value and isinstance(payload, dict):
             placement_payload = payload
         records = _payload_metrics(payload)
@@ -539,7 +575,25 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         sta_setup_only=sta_setup_only,
         tclk_ns=tclk_ns,
         profile=profile,
-        power_budget_uw=power_budget_uw,
+        power_budget_uw=power_budget_uw
+        if parameters.get("qor_power_budget_w") is not None
+        else baseline_uw,
+        power_baseline_uw=baseline_uw,
+        calibration=calibration,
+        calibration_preset=preset,
+        core_egr=artifacts.read_core_egr_facts(
+            workspace_root,
+            directories,
+            flow_states,
+            egr_source if egr_source and Path(egr_source).suffix == ".csv" else None,
+        ),
+        layout_route=artifacts.read_layout_and_route_facts(
+            workspace_root, directories, flow_states
+        ),
+        clock_skew=artifacts.read_clock_skew_facts(
+            workspace_root, directories, flow_states, metrics
+        ),
+        emir=artifacts.read_emir_facts(workspace_root, directories, flow_states),
         config_warnings=warnings,
         egr_gcell_count=egr_gcells,
         egr_overflowed_gcell_count=egr_overflowed,

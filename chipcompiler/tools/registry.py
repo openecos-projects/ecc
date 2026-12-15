@@ -37,7 +37,8 @@ TOOLS: dict[ToolName, ToolSpec] = {
         skip_dependency_check=True,
         closes_db_after_step=True,
     ),
-    ToolName.KEPLER_FORMAL: ToolSpec("kepler_formal"),
+    # The runner records an Invalid result and feature when the executable is missing.
+    ToolName.KEPLER_FORMAL: ToolSpec("kepler_formal", skip_dependency_check=True),
     ToolName.KLAYOUT: ToolSpec("klayout_tool"),
 }
 

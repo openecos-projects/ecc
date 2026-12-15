@@ -376,7 +376,9 @@ def _build_snapshot(
         "qorAssessment": {"metrics": deepcopy(projections["metrics"])},
         "metrics": projections["metrics"],
         "qorSnapshotExtension": qor_extension,
-        "signoffAssessment": build_signoff_assessment(workspace, checklist=checklist),
+        "signoffAssessment": build_signoff_assessment(
+            workspace, checklist=checklist, workspace_id=workspace_id
+        ),
         "timingPreview": projections["timingPreview"],
         "hotspotPreview": projections["hotspotPreview"],
         "checklist": _checklist_projection(checklist or {}),

@@ -19,7 +19,10 @@ from chipcompiler.cli.core.inputs import (
 )
 from chipcompiler.cli.core.invocation import execute_command
 from chipcompiler.cli.core.options import (
+    CommandIdOption,
+    ExpectedRevisionOption,
     JsonOption,
+    NoWaitOption,
     PlainOption,
     ProjectOption,
     WorkspaceOption,
@@ -74,6 +77,7 @@ def rtl_import_cmd(
 def init_cmd(
     *,
     name: Annotated[str, typer.Argument()],
+    example: Annotated[str | None, typer.Option("--example", help="Bundled example: gcd")] = None,
     project_name: Annotated[str | None, typer.Option("--project-name")] = None,
     design_name: Annotated[str | None, typer.Option("--design-name")] = None,
     mpc_resource_id: Annotated[str | None, typer.Option("--mpc-resource-id")] = None,
@@ -88,6 +92,7 @@ def init_cmd(
         output=output_options(plain=plain),
         project_name=project_name,
         design_name=design_name,
+        example=example,
         mpc_resource_id=mpc_resource_id,
         mpc_display_name=mpc_display_name,
         mpc_version=mpc_version,
@@ -139,7 +144,7 @@ def run_cmd(
         str | None,
         typer.Option(
             "--to",
-            help="Inclusive final step of a bounded range; requires --from",
+            help="Inclusive final step for --from or --resume",
             autocompletion=complete_flow_step,
         ),
     ] = None,
@@ -169,9 +174,9 @@ def run_cmd(
             help="Set parameter override (repeatable, e.g. --set place.target_density=0.65)",
         ),
     ] = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,
-    command_id: Annotated[str, typer.Option("--command-id")] = "",
-    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
     run_id: Annotated[str, typer.Option("--run-id")] = "",
     runtime_id: Annotated[str, typer.Option("--runtime-id")] = "",
     log_file: Annotated[str, typer.Option("--log-file")] = "",

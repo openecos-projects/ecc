@@ -648,15 +648,19 @@ def _workspace_commands(path: Path) -> dict[str, Any]:
     return payload
 
 
-def command_retry_matches(path: Path, command_id: str, fingerprint: str) -> bool:
+def command_retry_record(path: Path, command_id: str, fingerprint: str) -> dict | None:
     record = _workspace_commands(path)["commands"].get(command_id)
     if record is None:
-        return False
+        return None
     if not isinstance(record, dict) or record.get("fingerprint") != fingerprint:
         raise WorkspaceLifecycleError(
             "idempotency_conflict", f"command id reused with different input: {command_id}"
         )
-    return True
+    return record
+
+
+def command_retry_matches(path: Path, command_id: str, fingerprint: str) -> bool:
+    return command_retry_record(path, command_id, fingerprint) is not None
 
 
 def write_workspace_command(

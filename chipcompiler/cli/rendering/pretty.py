@@ -2,6 +2,7 @@ import json
 import os
 import sys
 
+from chipcompiler.cli.core.records import enrich_error_record
 from chipcompiler.cli.core.types import OutputMode
 
 # --- ANSI constants ---
@@ -153,7 +154,8 @@ def render_check(records, file=None, *, color=True):
         target.write(f"{render_header('check', color=color)}\n")
         for r in records:
             reason = r.get("reason", r.get("error", ""))
-            target.write(f"  {status_style('fail', color=color)} {reason}\n")
+            status = "warning" if r.get("kind") == "warning" else "fail"
+            target.write(f"  {status_style(status, color=color)} {reason}\n")
             if r.get("inspect"):
                 target.write(
                     render_field("inspect", r["inspect"], color=color, dim_label=True) + "\n"
@@ -325,10 +327,28 @@ def render_config(records, file=None, *, color=True):
     target.write("\n")
 
 
+def render_diagnostic_block(target, diagnostic, *, color=True):
+    for key in ("summary", "confidence", "substage", "cause_step", "recovery_start_step", "hint"):
+        if diagnostic.get(key):
+            target.write(
+                render_field(display_key(key), diagnostic[key], color=color, dim_label=True) + "\n"
+            )
+    for action in diagnostic.get("actions", []):
+        label = action.get("label_fallback")
+        if label:
+            target.write(
+                render_field(
+                    label, action.get("cli_command") or action.get("ui_target", ""), color=color
+                )
+                + "\n"
+            )
+
+
 def render_error(records, file=None, *, color=True):
     target = file or sys.stdout
     target.write(f"{render_header('error', color=color)}\n")
-    for record in records:
+    for raw in records:
+        record = enrich_error_record(raw)
         error = record.get("error", record.get("kind", "error"))
         reason = record.get("reason", "")
         target.write(f"  {style(error, RED, enabled=color)}")
@@ -339,6 +359,9 @@ def render_error(records, file=None, *, color=True):
             if key in ("kind", "error", "reason"):
                 continue
             if value is None:
+                continue
+            if key in ("failure", "diagnostic") and isinstance(value, dict):
+                render_diagnostic_block(target, value, color=color)
                 continue
             dk = display_key(key)
             target.write(render_field(dk, value, color=color, dim_label=True) + "\n")
@@ -391,6 +414,19 @@ def _render_step_disclosure(target, record, color, indent="      "):
 # ---------------------------------------------------------------------------
 
 
+def render_workspace_list_text(records, file=None):
+    target = file or sys.stdout
+    if not records:
+        print("No workspaces declared.", file=target)
+        return
+    for record in records:
+        default = " [default]" if record["default"] else ""
+        print(
+            f"{record['workspace_id']} ({record['status']}){default}  {record['path']}",
+            file=target,
+        )
+
+
 def render_param_list_text(records, file=None):
     target = file or sys.stdout
     groups: dict[str, list] = {}
@@ -437,22 +473,64 @@ def render_param_show_text(records, file=None):
             print(f"    {label:14s} {val}", file=target)
 
 
+def _param_scope_label(record: dict) -> str:
+    if record.get("source") == "workspace" or record.get("scope") == "workspace":
+        workspace = record.get("workspace_id") or record.get("workspace") or ""
+        return f"workspace {workspace}" if workspace else "workspace"
+    return str(record.get("source") or "ecc.toml")
+
+
 def render_param_set_text(records, file=None):
     target = file or sys.stdout
-    r = records[0]
+    warnings = [r for r in records if r.get("kind") == "warning"]
+    actions = [r for r in records if r.get("kind") != "warning"]
+    for warning in warnings:
+        code = warning.get("warning", "warning")
+        reason = warning.get("reason", "")
+        print(f"  warning ({code}): {reason}" if reason else f"  warning: {code}", file=target)
+    if len(actions) != 1:
+        if actions:
+            from chipcompiler.cli.rendering.render import render_text
+
+            render_text(tuple(actions), file=target)
+        return
+    r = actions[0]
     status = r.get("status", "")
+    location = _param_scope_label(r)
     if status == "set":
-        # A workspace-scope value goes to that workspace's home/params.toml.
-        where = f"workspace {r['workspace']}" if r.get("source") == "workspace" else "ecc.toml"
-        print(f"  set {r['param']} = {r['value']} ({where})", file=target)
+        print(f"  set {r['param']} = {r['value']} ({location})", file=target)
     elif status == "no_override":
-        print(f"  {r['param']}: no override to remove", file=target)
+        suffix = f" ({location})" if r.get("workspace") else ""
+        print(f"  {r['param']}: no override to remove{suffix}", file=target)
     elif status == "unset":
-        print(f"  unset {r['param']} (now default: {r['value']})", file=target)
+        if r.get("source") == "workspace":
+            print(f"  unset {r['param']} (restored {r['value']} in {location})", file=target)
+        else:
+            print(f"  unset {r['param']} (now default: {r['value']})", file=target)
+    elif status == "applied":
+        if r.get("scope") == "workspace":
+            rev = r.get("workspace_revision")
+            rev_suffix = f" (revision {rev})" if rev is not None else ""
+            print(f"  applied parameters to {location}{rev_suffix}", file=target)
+        else:
+            changed = r.get("changed", "")
+            detail = f": {changed}" if changed else ""
+            print(f"  applied parameters ({location}){detail}", file=target)
     else:
         from chipcompiler.cli.rendering.render import render_text
 
-        render_text(records, file=target)
+        render_text((r,), file=target)
+        return
+    if r.get("from_step"):
+        print(f"    from step: {r['from_step']}", file=target)
+    if "invalidated_steps" in r:
+        steps = r["invalidated_steps"]
+        inv = ", ".join(steps) if isinstance(steps, (list, tuple)) and steps else "none"
+        print(f"    invalidated steps: {inv}", file=target)
+    if r.get("registered_workspaces"):
+        print(f"    registered workspaces: {r['registered_workspaces']}", file=target)
+    if r.get("workspace_hint"):
+        print(f"    note: {r['workspace_hint']}", file=target)
 
 
 def render_param_diff_text(records, file=None):

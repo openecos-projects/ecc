@@ -95,12 +95,13 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
 
     tmp_path = None
     path = Path(file_path)
+    separators = (",", ":") if indent is None else None
     try:
         if path.suffix == ".gz":
             import gzip
 
             with gzip.open(path, "wt") as f:
-                json.dump(data, f, indent=indent)
+                json.dump(data, f, indent=indent, separators=separators)
         else:
             target_path = path.expanduser().resolve()
             directory = target_path.parent
@@ -115,7 +116,7 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
                 suffix=".tmp",
             ) as f:
                 tmp_path = Path(f.name)
-                json.dump(data, f, indent=indent)
+                json.dump(data, f, indent=indent, separators=separators)
                 f.flush()
                 os.fsync(f.fileno())
             if existing_mode is not None:

@@ -12,7 +12,12 @@ from chipcompiler.data.pdk import BUILTIN_PDK_NAMES
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
-from .config_fields import FREQUENCY_ERROR, project_field_type_errors
+from .config_fields import (
+    FREQUENCY_ERROR,
+    FREQUENCY_TYPE_ERROR,
+    declaration_errors,
+    project_field_type_errors,
+)
 from .timing_inputs import resolve_timing_input_metadata
 
 #: PDK names `pdk.name` accepts: the built-in profiles of chipcompiler.data.pdk.
@@ -77,6 +82,7 @@ class ProjectConfig:
     # ("project.json" / "ecc.toml"); None when never resolved.
     _skip_steps_source: str | None = field(default=None, init=False, repr=False)
     _toml_error: str | None = field(default=None, init=False, repr=False)
+    _declaration_errors: list[str] = field(default_factory=list, init=False, repr=False)
     _field_type_errors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _param_errors: list[str] = field(default_factory=list, init=False, repr=False)
     _timing_input_error: str | None = field(default=None, init=False, repr=False)
@@ -124,18 +130,73 @@ class ProjectNoClockDecisionResolver:
         return resolve_no_clock(self.flow_config(), materials=self.materials())
 
 
-def load_project_config(config_path: str) -> ProjectConfig:
+def load_project_config_in_dir(config_path: str, root_fd: int) -> ProjectConfig:
+    """Parse *config_path* and its project-relative timing metadata from an open *root_fd*."""
+    import io
+
+    filename = os.path.basename(os.path.abspath(config_path))
+    cfg_fd = os.open(filename, os.O_RDONLY, dir_fd=root_fd)
+    with os.fdopen(cfg_fd, "rb") as handle:
+        raw_bytes = handle.read()
     try:
-        with open(config_path, "rb") as f:
-            data = tomllib.load(f)
+        data = tomllib.load(io.BytesIO(raw_bytes))
     except tomllib.TOMLDecodeError as exc:
         cfg = ProjectConfig(config_path=config_path)
         cfg._toml_error = str(exc)
         return cfg
-    return _parse_config(data, config_path)
+    return _parse_config(data, config_path, root_fd=root_fd)
 
 
-def _parse_config(data: dict, config_path: str) -> ProjectConfig:
+def reload_project_config_in_dir(
+    project_dir: str, cfg: ProjectConfig | None, root_fd: int
+) -> ProjectConfig | None:
+    """Reload ``<project_dir>/ecc.toml`` inside an already-guarded *root_fd*.
+
+    Returns ``None`` when ``ecc.toml`` is absent, a freshly parsed config when
+    ``cfg`` was ``None``, or ``cfg`` updated in place when ``cfg`` came from
+    this project's ``ecc.toml``. Programmatic configs with another path pass
+    through unchanged. Raises :class:`ConfigUnreadableError` on read failure.
+    """
+    expected = os.path.join(os.path.abspath(project_dir), CONFIG_FILENAME)
+    if cfg is not None and (not cfg.config_path or os.path.abspath(cfg.config_path) != expected):
+        return cfg
+    try:
+        fresh = load_project_config_in_dir(expected, root_fd)
+    except FileNotFoundError as exc:
+        try:
+            os.lstat(CONFIG_FILENAME, dir_fd=root_fd)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    if cfg is None:
+        return fresh
+    cfg.__dict__.clear()
+    cfg.__dict__.update(fresh.__dict__)
+    return cfg
+
+
+def load_project_config(
+    config_path: str, *, dir_fd: int | None = None, blocking: bool = True
+) -> ProjectConfig:
+    from chipcompiler.project.import_journal import run_project_read_consistent
+
+    project_dir = os.path.dirname(os.path.abspath(config_path))
+    return run_project_read_consistent(
+        project_dir,
+        lambda root_fd: load_project_config_in_dir(config_path, root_fd),
+        dir_fd=dir_fd,
+        blocking=blocking,
+    )
+
+
+_CANONICAL_LOAD_PROJECT_CONFIG = load_project_config
+
+
+def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -> ProjectConfig:
     design = data.get("design", {})
     pdk = data.get("pdk", {})
     flow = data.get("flow", {})
@@ -149,17 +210,13 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
 
     project_dir = os.path.dirname(os.path.abspath(config_path))
 
+    errors = declaration_errors(data)
     raw_frequency = design.get("frequency_mhz", 0)
-    try:
-        # bool is an int subclass, but a Boolean is not a clock frequency.
-        freq = 0.0 if isinstance(raw_frequency, bool) else float(raw_frequency)
-    except (TypeError, ValueError):
-        freq = 0.0
-
+    if isinstance(raw_frequency, bool) or not isinstance(raw_frequency, (int, float)):
+        raw_frequency = 0
     rtl_raw = design.get("rtl", [])
-    if not isinstance(rtl_raw, list):
+    if not isinstance(rtl_raw, list) or not all(isinstance(path, str) for path in rtl_raw):
         rtl_raw = []
-    design_rtl = [v for v in rtl_raw if isinstance(v, str)]
 
     def _str(val, default=""):
         return val if isinstance(val, str) else default
@@ -180,14 +237,14 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
     cfg = ProjectConfig(
         design_name=_str(design.get("name", "")),
         design_top=_str(design.get("top", "")),
-        design_rtl=design_rtl,
+        design_rtl=rtl_raw,
         design_netlist=_str(design.get("netlist", "")),
         design_golden_netlist=_str(design.get("golden_netlist", "")),
         design_def=_str(design.get("def", "")),
         design_sdc=_str(design.get("sdc", "")),
         design_spef=_str(design.get("spef", "")),
         design_clock_port=_str(design.get("clock_port", "")),
-        design_frequency_mhz=freq,
+        design_frequency_mhz=float(raw_frequency),
         pdk_name=_str(pdk.get("name", "")),
         pdk_root=_str(pdk.get("root", "")),
         pdk_overrides=pdk_overrides,
@@ -200,6 +257,7 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
         config_path=config_path,
         project_dir=project_dir,
     )
+    cfg._declaration_errors = errors
     cfg._clock_material = design.get("clock_port", "")
     cfg._field_type_errors = project_field_type_errors(data)
 
@@ -225,7 +283,7 @@ def _parse_config(data: dict, config_path: str) -> ProjectConfig:
         if param_errors:
             cfg._param_errors = param_errors
 
-    resolve_timing_input_metadata(cfg)
+    resolve_timing_input_metadata(cfg, root_fd=root_fd)
     return cfg
 
 
@@ -251,7 +309,7 @@ class ConfigUnreadableError(ValueError):
     """The project's ecc.toml exists but cannot be read (I/O or encoding)."""
 
 
-def load_run_config(project_dir: str) -> ProjectConfig | None:
+def load_run_config(project_dir: str, *, blocking: bool = True) -> ProjectConfig | None:
     """Parse the project's ecc.toml.
 
     None only when the file is absent. An existing but unreadable file
@@ -263,7 +321,13 @@ def load_run_config(project_dir: str) -> ProjectConfig | None:
     if config_path is None:
         return None
     try:
-        return load_project_config(config_path)
+        return (
+            load_project_config(config_path)
+            if blocking
+            else load_project_config(config_path, blocking=False)
+        )
+    except BlockingIOError:
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigUnreadableError(f"unreadable project config: {config_path}: {exc}") from exc
 
@@ -278,6 +342,7 @@ def validate_project_config(
     cfg: ProjectConfig,
     *,
     validate_timing_input: bool = True,
+    validate_pdk_contents: bool = True,
     cli_overrides: dict[str, object] | None = None,
 ) -> list[str]:
     if cfg._toml_error:
@@ -285,9 +350,12 @@ def validate_project_config(
 
     project_timing_fields = {"design.sdc", "design.clock_port", "design.frequency_mhz"}
     errors = [
-        problem
-        for key, problem in cfg._field_type_errors.items()
-        if validate_timing_input or key not in project_timing_fields
+        *cfg._declaration_errors,
+        *(
+            problem
+            for key, problem in cfg._field_type_errors.items()
+            if validate_timing_input or key not in project_timing_fields
+        ),
     ]
 
     for pe in cfg._pdk_config_errors:
@@ -334,8 +402,9 @@ def validate_project_config(
                 errors.append("design.clock_port is required")
             if (
                 requires_timing
-                and (not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0)
+                and FREQUENCY_TYPE_ERROR not in errors
                 and FREQUENCY_ERROR not in errors
+                and (not isfinite(cfg.design_frequency_mhz) or cfg.design_frequency_mhz <= 0)
             ):
                 errors.append(FREQUENCY_ERROR)
     if not cfg.pdk_name:
@@ -347,7 +416,7 @@ def validate_project_config(
     if pdk_root:
         if not os.path.isdir(pdk_root):
             errors.append(f"pdk.root is not a directory: {cfg.pdk_root or '$(env)'}")
-        else:
+        elif validate_pdk_contents:
             pdk_err = _validate_pdk_contents(cfg.pdk_name, pdk_root, resolve_pdk_overrides(cfg))
             if pdk_err:
                 errors.append(pdk_err)
@@ -501,13 +570,20 @@ def resolve_pdk_overrides(
     for key, value in resolved.items():
         base = base_root if key in PDK_CONTENT_PATH_FIELDS else cfg.project_dir
         if key in PATH_SCALAR_FIELDS and isinstance(value, str):
-            resolved[key] = _resolve_path(base, value)
+            resolved[key] = _resolve_path(base, value) if value else ""
         elif key in PATH_LIST_FIELDS and isinstance(value, list):
             resolved[key] = [
                 _resolve_path(base, element) if isinstance(element, str) else element
                 for element in value
             ]
     return resolved
+
+
+def infer_pdk_name(pdk_root: str) -> str:
+    """Infer built-in PDK family for a root validated outside an ecc.toml project."""
+    if pdk_root and os.path.isdir(os.path.join(pdk_root, "libs.ref", "sg13g2_stdcell")):
+        return "sg13g2"
+    return "ics55"
 
 
 def _validate_pdk_contents(
@@ -524,8 +600,21 @@ def _validate_pdk_contents(
         return str(exc)
 
 
+PDK_ROOT_ENV_VARS = ("ECC_PDK_ROOT", "CHIPCOMPILER_ICS55_PDK_ROOT")
+
+
+def resolve_env_pdk_root(*, require_dir: bool = True) -> tuple[str, str]:
+    """Return ``(normalized_path, env_var)`` for the first configured PDK root env var."""
+    for env_var in PDK_ROOT_ENV_VARS:
+        raw = os.environ.get(env_var, "").strip()
+        if not raw:
+            continue
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+        if not require_dir or os.path.isdir(path):
+            return path, env_var
+        return "", ""
+    return "", ""
+
+
 def _pdk_root_from_env() -> str:
-    value = os.environ.get("ECC_PDK_ROOT", "").strip()
-    if value and os.path.isdir(value):
-        return os.path.abspath(value)
-    return ""
+    return resolve_env_pdk_root(require_dir=True)[0]

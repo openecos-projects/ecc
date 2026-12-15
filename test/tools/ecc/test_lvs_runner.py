@@ -217,9 +217,62 @@ def test_copy_lvs_outputs_removes_stale_results_and_reports_fresh_ones(tmp_path)
 
     reporter = tmp_path / "lvs" / "lvs_reporter"
     reporter.mkdir(parents=True)
-    (reporter / "ilvs.json").write_text('{"violations": [{"id": 1}]}')
+    (reporter / "ilvs.json").write_text(
+        json.dumps(
+            {
+                "entity": [{"entity": "Net", "netlist": 10, "def": 10, "difference": 0}],
+                "connectivity": [],
+                "non_routing_supply_terminals": {"u0/VNW": "VDD", "u0/VPW": "VSS"},
+                "violations": [
+                    {
+                        "id": idx,
+                        "type": "RoutingShort",
+                        "net": f"n{idx}",
+                        "shapes": [{"layer": 1, "rect": [0, 0, 10, 10]}],
+                    }
+                    for idx in range(120)
+                ],
+            }
+        )
+    )
     assert ecc_runner.copy_lvs_outputs(workspace, step) is True
-    assert step.feature.step.read_text() == '{"violations": [{"id": 1}]}'
+    published = json.loads(step.feature.step.read_text(encoding="utf-8"))
+    assert published["violation_count"] == 120
+    assert published["violation_summary"] == {"RoutingShort": 120}
+    assert published["violations_truncated"] is True
+    assert len(published["violations"]) == 100
+    assert all("shapes" not in item for item in published["violations"])
+    assert "non_routing_supply_terminals" not in published
+    assert published["non_routing_supply_summary"] == {
+        "total": 2,
+        "by_net": {"VDD": 1, "VSS": 1},
+        "by_pin": {"VNW": 1, "VPW": 1},
+    }
+
+
+def test_build_metrics_lvs_prefers_violation_count_and_supports_legacy_list(tmp_path):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
+    step = build_step(
+        workspace=workspace,
+        step_name=StepEnum.LVS.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    build_step_space(step)
+    assert step.feature.step is not None
+    step.feature.step.write_text(
+        json.dumps({"violation_count": 250, "violations": [{"type": "RoutingShort"}]}),
+        encoding="utf-8",
+    )
+    metrics = build_metrics_lvs(workspace, step)
+    assert metrics is not None and metrics.data["lvs_count"] == 250
+
+    step.feature.step.write_text(
+        json.dumps({"violations": [{"type": "RoutingShort"}, {"type": "RoutingOpen"}]}),
+        encoding="utf-8",
+    )
+    legacy_metrics = build_metrics_lvs(workspace, step)
+    assert legacy_metrics is not None and legacy_metrics.data["lvs_count"] == 2
 
 
 @pytest.mark.parametrize("feature", [None, {}, {"violations": None}, {"violations": "x"}])

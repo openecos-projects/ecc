@@ -1,5 +1,7 @@
 # Staged Floorplan Flow
 
+In workspace paths, `NN` denotes the step index. Read the actual directory name from the matching `steps[].directory` in `home/flow.json`.
+
 The `rtl2gds` preset persists floorplanning as three separate stages within this
 surrounding sequence:
 
@@ -9,7 +11,7 @@ flowchart LR
     LEC --> PRE[pre_floorplan\necc]
     PRE --> MACRO[macro_placement\nDreamPlace]
     MACRO --> POST[post_floorplan\necc]
-    POST --> PREPLACE[preplace\necc Sizer]
+    POST --> PREPLACE[preplace\nSizer]
     PREPLACE --> PLACE[placement\nDreamPlace]
 ```
 
@@ -21,9 +23,9 @@ The split does **not** add an automatic GUI pause protocol.
 
 | Persisted step | Tool | Workspace directory | What it does |
 | --- | --- | --- | --- |
-| `pre_floorplan` | ecc | `pre_floorplan_ecc/` | Marks the clock net when `clock` is set, builds the initial die/core plan, and runs the simple floorplan. It derives `config/floorplan_ecc_simple.json` from the shared configuration and clears `macro_placer.file_path`. |
-| `macro_placement` | DreamPlace | `macro_placement_dreamplace/` | Runs macro-only placement from the pre-floorplan database, then writes the Tcl macro-location handoff. Manual `macro.placements` skips DreamPlace and uses the Tcl rendered during configuration refresh. |
-| `post_floorplan` | ecc | `post_floorplan_ecc/` | Sets `macro_placer.file_path` in the shared `floorplan_ecc.json` to `macro_location.tcl`, then completes floorplanning: tracks, IO pins, tap/endcap cells, PDN, outputs, and analysis. |
+| `pre_floorplan` | ecc | `NN_pre_floorplan_ecc/` | Marks the clock net when `clock` is set, builds the initial die/core plan, and runs the simple floorplan. It derives `config/floorplan_ecc_simple.json` from the shared configuration and clears `macro_placer.file_path`. |
+| `macro_placement` | DreamPlace | `NN_macro_placement_dreamplace/` | Runs macro-only placement from the pre-floorplan database, then writes the Tcl macro-location handoff. Manual `macro.placements` skips DreamPlace and uses the Tcl rendered during configuration refresh. |
+| `post_floorplan` | ecc | `NN_post_floorplan_ecc/` | Sets `macro_placer.file_path` in the shared `floorplan_ecc.json` to `macro_location.tcl`, then completes floorplanning: tracks, IO pins, tap/endcap cells, PDN, outputs, and analysis. |
 
 `Floorplan` remains the shared configuration key; it is not an executable flow
 step. Use the three persisted names above when selecting steps in an existing
@@ -84,7 +86,7 @@ The normal command resumes from the first non-successful persisted step:
 ecc run --workspace default --resume
 ```
 
-For an existing workspace, `--from` and `--to` use the persisted camel-case
+For an existing workspace, `--from` and `--to` use the persisted snake_case
 names. For example:
 
 ```bash

@@ -43,6 +43,7 @@ def fork_workspace(command_input: WorkspaceForkInput, ctx: CommandContext) -> Co
         target_id=command_input.target_workspace,
         from_step=command_input.from_step or "",
         to_step=command_input.to_step or "",
+        bounded=command_input.bounded,
         command_id=command_input.command_id,
         no_wait=command_input.no_wait,
         step_subprocess=command_input.step_subprocess,
@@ -57,9 +58,11 @@ def fork(
     target_id: str,
     from_step: str,
     to_step: str,
+    bounded: bool | None = None,
     command_id: str = "",
     no_wait: bool = False,
     step_subprocess: bool | None = None,
+    parameters: dict[str, object] | None = None,
 ) -> CommandResult:
     """Fork *source_id* into *target_id* and register it; a failed fork leaves nothing."""
     import uuid
@@ -90,8 +93,8 @@ def fork(
     command_id = command_id or str(uuid.uuid4())
 
     def commit_workspace(publish):
-        with manifest_lock(project, blocking=not no_wait):
-            load_manifest(str(project))
+        with manifest_lock(project, blocking=not no_wait) as root_fd:
+            load_manifest(str(project), dir_fd=root_fd, blocking=not no_wait)
             mutation = {
                 "type": "register_workspace",
                 "workspace_id": target_id,
@@ -103,17 +106,25 @@ def fork(
                 },
             }
             with publish() as forked:
-                if not update_manifest_locked(project, project_manifest_mutator(project, mutation)):
+                if parameters:
+                    from chipcompiler.engine import apply_workspace_parameters
+
+                    revision = read_engineering_snapshot(forked)["workspaceRevision"]
+                    apply_workspace_parameters(target, revision, parameters, ())
+                if not update_manifest_locked(
+                    project, project_manifest_mutator(project, mutation), dir_fd=root_fd
+                ):
                     raise OSError("Project Manifest update failed")
                 return forked
 
     try:
-        project_manifest = load_manifest(str(project))
+        project_manifest = load_manifest(str(project), blocking=not no_wait)
         forked = derive_workspace(
             source_dir,
             target,
             reset_from_step=from_step,
             through_step=to_step,
+            bounded=bounded,
             command_id=command_id,
             blocking=not no_wait,
             project_id=project_manifest.project_id,
@@ -161,7 +172,9 @@ def _fork_interactively(command_input: WorkspaceForkInput, ctx: CommandContext) 
             ]
         )
     try:
-        manifest = load_manifest(ctx.project_dir)
+        manifest = load_manifest(ctx.project_dir, blocking=not command_input.no_wait)
+    except BlockingIOError:
+        return CommandResult.err([error_record("workspace_busy")], exit_code=20)
     except ManifestError as exc:
         reason = f"manifest_invalid: {exc}"
         return CommandResult.err(

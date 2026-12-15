@@ -167,6 +167,21 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
             unavailable.append(f"{category}: {error}")
             continue
         target = directory / relative / category.name
+        glayout = category / "layout.glayout"
+        gdisplays = sorted(category.glob("*.gdisplay"))
+        if (
+            glayout.is_file()
+            and gdisplays
+            and _copy_result_file(
+                glayout, target / glayout.name, started_unix_ns, workspace_dir, unavailable
+            )
+        ):
+            copied = True
+            for path in gdisplays:
+                _copy_result_file(
+                    path, target / path.name, started_unix_ns, workspace_dir, unavailable
+                )
+            continue
         layout = category / "layout.csv"
         if not _copy_result_file(
             layout, target / layout.name, started_unix_ns, workspace_dir, unavailable

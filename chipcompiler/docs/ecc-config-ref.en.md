@@ -1,5 +1,7 @@
 # ECC Flow Tool Configuration Reference (by step)
 
+In workspace paths, `NN` denotes the step index. Read the actual directory name from the matching `steps[].directory` in `home/flow.json`.
+
 This document consolidates **the tool configuration files actually used by each step of the ECC RTL-to-Harden flow, all of their parameters, and what each parameter means**. Configuration values and generation logic were rechecked against the v0.1.0-alpha.12 source (templates live in [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/)) and a real gcd@ics55 harden run.
 
 - For command usage, see the [ECC CLI User Guide](ecc-user-guide.en.md) (`ecc doc ug`); to get started from scratch, see the [Tutorial](ecc-tutorial.en.md) (`ecc doc tutorial`)
@@ -9,7 +11,7 @@ This document consolidates **the tool configuration files actually used by each 
 
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
-`signoff` list (for example, 13 combinations in the standard ICS55 configuration).
+`signoff` list (for example, 5 combinations in the shipped ICS55 profiles).
 The parameter catalog reports `[1, null]`, where `null` means no fixed upper bound. Set it with
 `ecc param set sta.max_parallel_corners 3 --workspace baseline`. Standard config
 refresh writes the value into the STA JSON's `max_parallel_corners`. ECC/Studio's
@@ -41,15 +43,15 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 │   ├── emir_ecc.json      # iEMIR technology-file selection
 │   ├── macro_location.tcl # macro-placement Tcl handoff (see §1.5; written by macro_placement or the macro.placements parameter)
 │   └── ics55_synthetic.tech # packaged default technology file copied for EMIR
-├── synthesis_yosys/
+├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # the synthesis step's "config" (Tcl variables, not JSON)
-├── lec@synthesis_kepler_formal/  # inserted RTL-vs-netlist SEC check (data/lec_config.yaml, data/rtl.f)
-├── placement_dreamplace/
+├── NN_lec@synthesis_kepler_formal/  # inserted RTL-vs-netlist SEC check (data/lec_config.yaml, data/rtl.f)
+├── NN_placement_dreamplace/
 │   └── config/dreamplace_ecc.json  # the step's own DreamPlace config (also macro_placement,
 │                                   # diff_opt, diff_sizing, legalization, timing_optimization)
-├── timing_optimization_sizer/
+├── NN_timing_optimization_sizer/
 │   └── script/<design>.{env_file,cmd_file}  # generated Sizer configuration
-└── post_route_lec_kepler_formal/  # post-route LEC step (default engine; YAML config)
+└── NN_post_route_lec_kepler_formal/  # post-route LEC step (default engine; YAML config)
 ```
 
 > History: the old `flow_ecc.json` (configuration-path aggregator) and `fixfanout_ecc.json` (high-fanout fixing, a standalone step) were removed along with an ecc-tools update. `cts.max_fanout` now feeds both the auto-generated SDC `set_max_fanout` constraint and CTS's `max_fanout` field.
@@ -166,7 +168,7 @@ The `place.*` rows are per-step DreamPlace parameters (§1.6): set them with a s
 ```bash
 ecc param list --step cts
 ecc param list --step pre_floorplan
-ecc param list --all              # full reviewed schema (pdk.* needs --all --plain in preset projects)
+ecc param list --all              # full reviewed schema
 ecc param list --all --plain      # complete catalog, including the pdk.* path parameters
 ecc param set cts.skew_bound 0.05
 ecc param set floorplan.phy_placer.well_tap.distance_micron 30.0
@@ -184,7 +186,7 @@ distance_micron = 30.0
 tech = "prtech/techLEF/N551P6M_ecos.lef"
 ```
 
-`die_builder` fields such as `die_util` and `margin` remain semantic parameters in §1.1 (`floorplan.core_util`, `floorplan.core_margin`, and `floorplan.aspect_ratio`). The allowed PDK path parameters are `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef`; `tech/lefs/libs/mapping_file` are PDK content paths resolved against `pdk.root`, while `pdk.sdc`/`pdk.spef` are design data resolved against the **project directory**; all six get file-existence validation. `pdk.root` still uses `ecc pdk set-root`. Workspace built-in paths (the DB's DEF/netlist/output, DreamPlace's input/result directories, per-step temporary directories, and the STA multi-corner liberty structure) are not exposed as CLI parameters.
+`die_builder` fields such as `die_util` and `margin` remain semantic parameters in §1.1 (`floorplan.core_util`, `floorplan.core_margin`, and `floorplan.aspect_ratio`). The allowed PDK path parameters are `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`, `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef`; `tech/lefs/libs/gds/mapping_file` are PDK content paths resolved against `pdk.root`, while `pdk.sdc`/`pdk.spef` are design data resolved against the **project directory**; supplied paths get file-existence validation. `pdk.root` still uses `ecc pdk set-root`. Workspace built-in paths (the DB's DEF/netlist/output, DreamPlace's input/result directories, per-step temporary directories, and the STA multi-corner liberty structure) are not exposed as CLI parameters.
 
 ### 1.3 The parameter hub: params.toml
 
@@ -392,12 +394,12 @@ Shared by all ecc tool steps. At step startup it is used to load LEF/DEF/netlist
 |---|---|---|---|
 | `INPUT.tech_lef_path` | `…/prtech/techLEF/N551P6M_ecos.lef` | PDK | Process LEF (layer definitions/rules) |
 | `INPUT.lef_paths` | `[H7CR_lef, H7CL_lef, H7CH_lef]` | PDK | Standard-cell LEFs (abstract views); IO LEFs are configured through `pdk.lefs` |
-| `INPUT.def_path` | `sta_ecc/output/gcd_sta.def.gz` | rewritten per step | Input DEF (previous step's layout) |
-| `INPUT.verilog_path` | `sta_ecc/output/gcd_sta.v.gz` | rewritten per step | Input gate-level netlist |
+| `INPUT.def_path` | `NN_sta_ecc/output/gcd_sta.def.gz` | rewritten per step | Input DEF (previous step's layout) |
+| `INPUT.verilog_path` | `NN_sta_ecc/output/gcd_sta.v.gz` | rewritten per step | Input gate-level netlist |
 | `INPUT.lib_path` | H7CR/H7CL/H7CH SS | PDK | Shared timing libraries; Yosys synthesis excludes H7CH |
 | `INPUT.sdc_path` | `origin/pre_CTS/TYP_25_TYPICAL.tcl` | workspace | Default generated timing entry; each step selects its phase/scenario |
 | `INPUT.spef` | `""` | PDK/workspace | Pre-set parasitics file (usually empty before RCX) |
-| `OUTPUT.output_dir_path` | `harden_ecc/output` | rewritten per step | Output directory for this step's artifacts |
+| `OUTPUT.output_dir_path` | `NN_harden_ecc/output` | rewritten per step | Output directory for this step's artifacts |
 | `LayerSettings.routing_layer_1st` | `MET2` | parameter `route.bottom_layer` | First usable routing layer (affects database layer settings) |
 
 ## 3. synthesis (Yosys)
@@ -420,10 +422,10 @@ No JSON configuration. Yosys is driven by two Tcl pieces: `script/yosys_synthesi
 | `tie_low_cell/port` | `TIELOH7R` / `Z` | PDK | Tie-low cell and its output port |
 | `tie_high_cell/port` | `TIEHIH7R` / `Z` | PDK | Tie-high cell and its output port |
 | `abc_driver_cell` | `BUFX0P5H7L` | PDK | Driver cell assumed by ABC mapping |
-| `abc_load` | `0.015` | PDK | Load capacitance for ABC mapping (pF) |
+| `abc_load` | `0.015` | PDK | Load capacitance for ABC mapping (fF) |
 | `lib_stdcell_list` | H7CR/H7CL | PDK (excluding H7CH) | Libraries passed to ABC, DFF and clockgate mapping; IO libraries configured in `pdk.libs` are passed through without an additional filter |
 | `lib_list` | H7CR/H7CL | PDK / workspace DB | Models loaded by `read_liberty -lib`; configured IO libraries describe existing IO instances, while H7CH remains excluded |
-| `tmp_dir` | `synthesis_yosys/data/tmp` | step scheduling | Intermediate file directory |
+| `tmp_dir` | `NN_synthesis_yosys/data/tmp` | step scheduling | Intermediate file directory |
 
 The built-in ICS55 PDK does not load IO cell LEFs or Liberty files by
 default. Designs that use IO cells add
@@ -452,7 +454,7 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `temp_directory_path` | generated per step → `pre_floorplan_ecc/data/fp` or `post_floorplan_ecc/data/fp` | iFP intermediate data directory |
+| `temp_directory_path` | generated per step → `NN_pre_floorplan_ecc/data/fp` or `NN_post_floorplan_ecc/data/fp` | iFP intermediate data directory |
 | `thread_number` | 16 | Number of parallel threads |
 
 ### macro_placer (macro placement)
@@ -554,7 +556,7 @@ power mesh is changed, and native connectivity checks remain enabled.
 
 ## 5. macro placement / placement / diff_sizing / legalization (DreamPlace)
 
-Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. `macro_placement` uses `macro_placement_dreamplace/data/macro`, placement reads the post-floorplan output and uses `placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `legalization_dreamplace/data/pl`. The parameters are exactly the upstream DreamPlace JSON parameter set, explained group by group below (defaults = template values; `*` marks user-parameter mapping points).
+Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. `macro_placement` uses `NN_macro_placement_dreamplace/data/macro`, placement reads the post-floorplan output and uses `NN_placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `NN_legalization_dreamplace/data/pl`. The parameters are exactly the upstream DreamPlace JSON parameter set, explained group by group below (defaults = template values; `*` marks user-parameter mapping points).
 
 ### Inputs and outputs
 
@@ -1022,10 +1024,10 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 
 | Generated file or option | Source | Meaning |
 |---|---|---|
-| `timing_optimization_sizer/script/<design>.env_file` | Sizer `submit/env_base_file` when present, otherwise `-num_vt 1`; plus PDK | Sizer environment: appends tech/cell LEFs (`-lef`), liberty files (`-lib`), and `<sizer-root>/src/sizer_os.tcl` (`-tclFile`) |
-| `timing_optimization_sizer/script/<design>.cmd_file` | workspace step + PDK | Sizer command: `-useOpenSTA`, top module, input `-def`/`-v`, `-sdc`, optional `-spef`, and staging output paths |
-| `timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `MIN` Liberty entries in `sta_ecc.json` | Optional dual-corner (`-lib` + `-minlib`) `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
-| `timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `-corner min`-scoped `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization (primary corner keeps Tech LEF unit RC) |
+| `NN_timing_optimization_sizer/script/<design>.env_file` | Sizer `submit/env_base_file` when present, otherwise `-num_vt 1`; plus PDK | Sizer environment: appends tech/cell LEFs (`-lef`), liberty files (`-lib`), and `<sizer-root>/src/sizer_os.tcl` (`-tclFile`) |
+| `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace step + PDK | Sizer command: `-useOpenSTA`, top module, input `-def`/`-v`, `-sdc`, optional `-spef`, and staging output paths |
+| `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `MIN` Liberty entries in `sta_ecc.json` | Optional dual-corner (`-lib` + `-minlib`) `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
+| `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `-corner min`-scoped `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization (primary corner keeps Tech LEF unit RC) |
 | `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC-owned Sizer controls grouped under `hold_stage`; the selected RC mode and source are emitted in the hold scripts |
 
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP output | Snapshot consumed by the hold pass; final legalization proceeds only after the hold pass writes its outputs |
@@ -1063,13 +1065,13 @@ Configuration file `routing_ecc.json`; the `RT` group holds the router parameter
 | `RT.-thread_number` | `"50"` | 50 | Router parallel thread count |
 | `RT.-enable_timing` | `"0"` | 0 | Timing-driven routing (off by default) |
 | `RT.-output_csv` / `-output_inter_result` | `"0"` | 0 | Export CSV / intermediate results |
-| `RT.-temp_directory_path` | generated per step → `routing_ecc/data/rt` | Router intermediate data directory |
+| `RT.-temp_directory_path` | generated per step → `NN_routing_ecc/data/rt` | Router intermediate data directory |
 
 ## 9. drc / lvs (ecc-tools)
 
 - **drc**: `drc_ecc.json` is an empty object `{}` — the check rules come from the tech LEF's layer definitions and rules; there is nothing to tune.
 - **lvs**: no configuration file; the tool compares layout against netlist with its default flow (inputs/outputs are chained via `db_ecc.json`).
-- **antenna_check**: uses the same post-route physical database input as DRC. ECC writes the native `antenna_check.rpt` report, copies it to `antenna_check_ecc/report/antenna_check.rpt`, and passes the feature path to ecc-tools through `-step_json`; ecc-tools writes the structured `feature/antenna_check.step.json` file. The JSON uses `schema_version: 1`, identifies the step as `antenna_check`, records `antenna_check.violation_count` and diagnostic counters, and includes detailed entries in `violations`. A successful ECC step requires both the native report and the structured JSON file; the signoff checklist checks the canonical report as a non-blocking report item.
+- **antenna_check**: uses the same post-route physical database input as DRC. ECC writes the native `antenna_check.rpt` report, copies it to `NN_antenna_check_ecc/report/antenna_check.rpt`, and passes the feature path to ecc-tools through `-step_json`; ecc-tools writes the structured `feature/antenna_check.step.json` file. The JSON uses `schema_version: 1`, identifies the step as `antenna_check`, records `antenna_check.violation_count` and diagnostic counters, and includes detailed entries in `violations`. A successful ECC step requires both the native report and the structured JSON file; the signoff checklist checks the canonical report as a non-blocking report item.
 
 The native interfaces accept the output path as follows:
 
@@ -1108,7 +1110,7 @@ Every LEC step uses the result contract `output/<design>_<step>_result.json`: `s
 | Item | Content |
 |---|---|
 | `lec@synthesis` input | The golden side is the RTL Synthesis read: its filelist, else its RTL file; the gate is the synthesized netlist. kepler-formal reads RTL only for sequential equivalence, so the config is `format: sv2v`, `verification: sec`, with no reset sequence. The RTL is passed as `sv_design1_flist` through a generated `data/rtl.f` that defines `SYNTHESIS` as Synthesis does and nests a filelist with `-F`, so its relative sources and `+incdir+` resolve against its own directory. The result records the identity of every file reading the RTL reads: the RTL file, or the filelist with its sources, the files under its include directories and each filelist it nests with `-F`, plus every file they `` `include `` (every file of that name in the including file's directory or an include directory, whichever the front end picks). Paths resolve as the operating system opens them, symbolic links followed. Editing any of them makes the proof stale; When the files the RTL reads cannot be identified (a filelist option other than `-F`, `+incdir+`, `-I`/`--include-directory`/`--isystem` and `+define+`, such as `-f`, `-v`, `-y` or `--libmap`; a path with an environment variable; an `` `include `` of a macro), the step fails before kepler-formal runs and names the entry. |
-| `post_route_lec` input | Golden priority: explicit step override → `design.golden_netlist` → synthesis-mapped netlist → original input. The `filler` output netlist is the gate (`filler_ecc/output/<design>_filler.v.gz`). It sits after `antenna_check` and before `rcx`; post-route LEC is the only exception to checker-result chaining. |
+| `post_route_lec` input | Golden priority: explicit step override → `design.golden_netlist` → synthesis-mapped netlist → original input. The `filler` output netlist is the gate (`NN_filler_ecc/output/<design>_filler.v.gz`). It sits after `antenna_check` and before `rcx`; post-route LEC is the only exception to checker-result chaining. |
 | Other `lec@<step>` input | Golden as for `post_route_lec`; the gate is the output netlist of the step it follows (any step from `pre_floorplan` to `routing`). The steps after it keep reading that step. Netlist checks are combinational (`format: verilog`, `verification: lec`). |
 | Signoff | A current `status=proven` counts toward the signoff checklist; post-route LEC results go into the signoff package under `final/reports/post_route_lec/`. Inserted LEC results stay in their step checklists. |
 
@@ -1130,12 +1132,12 @@ The `synthesis_lec` preset runs Synthesis and `lec@synthesis` alone.
 
 ## 12. rcx (ecc-tools)
 
-The `rcx_ecc.json` configuration contains only runtime parameters; **the corner set is decided internally by the PDK** (ecc-tools loads the matching extraction rules by PDK name), so no corner list appears in the config. Sub-phases: load data → run rcx.
+ECC builds `rcx_ecc.json` from tool defaults and PDK overrides. Native iRCX reads the layer `mapping_file` and the explicit `corners` array. Each entry specifies a name, temperatures, process file and capacitance table. Relative input paths resolve under the PDK root.
 
 | Parameter | Template default | Example (gcd) | Meaning |
 |---|---|---|---|
 | `thread_num` | 64 | 64 | Extraction parallel thread count |
-| `output` | `/rcx_ecc/output` | `rcx_ecc/data` | Output directory for extraction results (SPEF) |
+| `output` | `/rcx_ecc/output` | `NN_rcx_ecc/data` | Output directory for extraction results (SPEF) |
 
 Output SPEFs are named `<design>_<RCcorner>_<temp>C.spef` (e.g. `gcd_Cworst_125C.spef`); the corner set aligns with STA's `signoff` (the STA step validates SPEF completeness against sta_ecc.json).
 
@@ -1203,7 +1205,7 @@ the PVT-only group for that scenario, so include all standard-cell, IO and macro
 libraries. Without an exact match, the PVT-only default is used. Duplicate
 groups are rejected, not resolved by list order. Never relabel a TYP model as MIN.
 
-For each corner, ecc-tools splits the reports by path type (`sta_ecc/report/<lib_corner>_<temp>/<RCcorner>/`):
+For each corner, ecc-tools splits the reports by path type (`NN_sta_ecc/report/<lib_corner>_<temp>/<RCcorner>/`):
 
 | File | Description |
 |---|---|
@@ -1213,13 +1215,13 @@ For each corner, ecc-tools splits the reports by path type (`sta_ecc/report/<lib
 
 Power is produced by the separate `power_analysis` iPW step, not by each STA
 corner. It uses the TYP/TYPICAL signoff item's Liberty and SPEF. Its native outputs are
-`power_analysis_ecc/data/pw/power_reporter/power.rpt` and
-`power_analysis_ecc/data/pw/power_reporter/instance_power.bin`; ECC atomically
-copies the report to `power_analysis_ecc/report/power_analysis.rpt`, derives
-`power_analysis_ecc/feature/power_analysis.step.json` from the report for QoR, and
+`NN_power_analysis_ecc/data/pw/power_reporter/power.rpt` and
+`NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`; ECC atomically
+copies the report to `NN_power_analysis_ecc/report/power_analysis.rpt`, derives
+`NN_power_analysis_ecc/feature/power_analysis.step.json` from the report for QoR, and
 stores the payload under its `power_summary` key. The signoff checklist also
 checks the canonical report. The legacy
-`power_analysis_ecc/feature/power_summary.json` is retained as a compatibility
+`NN_power_analysis_ecc/feature/power_summary.json` is retained as a compatibility
 fallback. The step artifact has no
 duplicate top-level `metrics` object. When
 present, the signoff package includes the report once at
@@ -1244,7 +1246,7 @@ ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace 
 ```
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
-PDN location file (`post_floorplan_ecc/data/fp/pdn_generator/power.ploc`), and
+PDN location file (`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`), and
 the per-instance power from `power_analysis`. An empty `ploc_file_path` keeps
 this upstream lookup. A nonempty value overrides it, allowing an imported
 floorplan's PLOC to be used in a separate continuation workspace. Use an
@@ -1259,19 +1261,19 @@ only where Liberty leaves them unspecified; it neither overrides a known
 Liberty association nor changes voltages, power, or DEF connectivity. Nonzero
 per-supply current without a known return is rejected. iPW's native V2 TSV
 preserves each supply's voltage and power; ECC forwards it without conversion.
-iEMIR writes `emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` to show which
+iEMIR writes `NN_emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` to show which
 rails have analyzed power and ground contacts. A successful run with omitted
 PLOC domains is not a full-chip power signoff.
 
 Sub-phases are load data → run
 EMIR → save data. Native reports under
-`emir_ecc/data/emir/emir_reporter/` are copied into `emir_ecc/report/`.
+`NN_emir_ecc/data/emir/emir_reporter/` are copied into `NN_emir_ecc/report/`.
 `emir` is an advisory flow step: an incomplete analysis is recorded, but does
 not by itself stop the remaining flow.
 
 ## 14. harden (ecc-tools)
 
-No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`harden_ecc/output`). Sub-phases are just load data → run harden. Current artifacts are `<design>_harden.gds`, `<design>_harden.lef`, and `<design>_harden.lib` (layout / abstract LEF / timing LIB). Harden writes the timing LIB from the TYP/TYPICAL signoff item's Liberty and SPEF. Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
+No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Current artifacts are `<design>_harden.gds`, `<design>_harden.lef`, and `<design>_harden.lib` (layout / abstract LEF / timing LIB). Harden writes the timing LIB from the TYP/TYPICAL signoff item's Liberty and SPEF. Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
 
 ## 15. ECC CLI configuration commands by step
 
@@ -1284,7 +1286,7 @@ The DEF, netlist, and output paths in `db_ecc.json` are generated by step schedu
 ```bash
 ecc param list --all --plain   # pdk is a config owner, not a flow step: --step pdk lists nothing
 ecc param show pdk.tech
-ecc param set pdk.tech VALUE   # likewise pdk.lefs, pdk.libs, pdk.mapping_file, pdk.sdc, pdk.spef
+ecc param set pdk.tech VALUE   # likewise pdk.lefs, pdk.libs, pdk.gds, pdk.mapping_file, pdk.sdc, pdk.spef
 ```
 
 Use `ecc pdk set-root PATH` for `pdk.root`; it is not an `ecc param` field. The first routing layer is set by `route.bottom_layer` in the routing step; see §15.6.

@@ -1,5 +1,7 @@
 # 分阶段 Floorplan 流程
 
+下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
+
 `rtl2gds` 预设将 floorplan 持久化为三个独立阶段，其前后流程顺序如下：
 
 ```mermaid
@@ -8,7 +10,7 @@ flowchart LR
     LEC --> PRE[pre_floorplan\necc]
     PRE --> MACRO[macro_placement\nDreamPlace]
     MACRO --> POST[post_floorplan\necc]
-    POST --> PREPLACE[preplace\necc Sizer]
+    POST --> PREPLACE[preplace\nSizer]
     PREPLACE --> PLACE[placement\nDreamPlace]
 ```
 
@@ -19,9 +21,9 @@ flowchart LR
 
 | 持久化步骤名 | 工具 | workspace 目录 | 工作内容 |
 | --- | --- | --- | --- |
-| `pre_floorplan` | ecc | `pre_floorplan_ecc/` | 设置 `clock` 时先标记时钟网络，再建立初始 die/core 规划并执行 simple floorplan。它从共享配置生成 `config/floorplan_ecc_simple.json`，并清空 `macro_placer.file_path`。 |
-| `macro_placement` | DreamPlace | `macro_placement_dreamplace/` | 基于 pre-floorplan 数据库运行仅宏单元摆放，然后写出 Tcl 宏位置交接文件。若设置了手工 `macro.placements`，则跳过 DreamPlace，使用配置刷新时渲染的 Tcl。 |
-| `post_floorplan` | ecc | `post_floorplan_ecc/` | 令共享 `floorplan_ecc.json` 的 `macro_placer.file_path` 指向 `macro_location.tcl`；随后完成 tracks、IO pin、tap/endcap、PDN、输出和分析。 |
+| `pre_floorplan` | ecc | `NN_pre_floorplan_ecc/` | 设置 `clock` 时先标记时钟网络，再建立初始 die/core 规划并执行 simple floorplan。它从共享配置生成 `config/floorplan_ecc_simple.json`，并清空 `macro_placer.file_path`。 |
+| `macro_placement` | DreamPlace | `NN_macro_placement_dreamplace/` | 基于 pre-floorplan 数据库运行仅宏单元摆放，然后写出 Tcl 宏位置交接文件。若设置了手工 `macro.placements`，则跳过 DreamPlace，使用配置刷新时渲染的 Tcl。 |
+| `post_floorplan` | ecc | `NN_post_floorplan_ecc/` | 令共享 `floorplan_ecc.json` 的 `macro_placer.file_path` 指向 `macro_location.tcl`；随后完成 tracks、IO pin、tap/endcap、PDN、输出和分析。 |
 
 `Floorplan` 仍只是共享配置键，不是可执行的 flow 步骤。在已有 workspace 上选择
 步骤时，请使用上表中的三个持久化名称。
@@ -75,7 +77,7 @@ Viewer 保存布局或执行 `ecc macro` 后重跑该步骤即可继续。应使
 ecc run --workspace default --resume
 ```
 
-已有 workspace 中，`--from` 和 `--to` 需要使用持久化的驼峰步骤名。例如：
+已有 workspace 中，`--from` 和 `--to` 需要使用持久化的snake_case 步骤名。例如：
 
 ```bash
 # 重新生成初始规划和宏位置交接文件。

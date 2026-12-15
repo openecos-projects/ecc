@@ -31,7 +31,7 @@ replacement of a baseline workspace.
 
 ```bash
 ecc sweep create --project /path/to/project --name density \
-  --param placement:place.target_density=0.60,0.65 \
+  --param floorplan.core_util=0.60,0.65 \
   --param cts.max_fanout=16,32
 ecc sweep run   --project /path/to/project --name density
 ecc sweep compare --project /path/to/project --name density
@@ -63,8 +63,7 @@ All commands accept `--project DIR` (default: the project discovered from the cu
 directory). `sweep create`, `sweep list`, `sweep show`, `sweep run`, `sweep verify`, and
 `explore rank`/`promote` emit JSON. `sweep compare` prints a table by default and JSON
 with `--json`; `explore export` prints the selected format unless `--output` is given.
-`sweep show` accepts `--json` for CLI compatibility but always prints JSON. Usage or
-validation errors exit `2` with the message on stderr.
+`sweep show` accepts `--json` for CLI compatibility but always prints JSON. Malformed arguments exit `2` with the message on stderr.
 
 ### 4.1 sweep create
 
@@ -75,9 +74,7 @@ ecc sweep create --name NAME --param KEY=V1[,V2,...] [--param KEY=... ...] [--pr
 Freezes the plan. `--param` is repeatable; each takes `KEY=VALUE[,VALUE...]` with at
 least one value. Keys are the reviewed `ecc param` keys and values are passed verbatim to
 `ecc run --set` at execution time, so the same validation applies (an invalid value fails
-the candidate's run, not the create). Step-scoped keys such as the DreamPlace `place.*`
-parameters carry their step, e.g. `placement:place.target_density`; an unqualified key
-fails the candidate's run with `parameter_step_required`. Creating an existing name, a malformed `--param`,
+the candidate's run, not the create). Use workspace-wide keys for sweeps. A qualified key such as `placement:place.target_density` fails at creation with `unknown_parameter` (exit 1). Its unqualified form passes the name check but fails when the candidate runs. Use a fresh `ecc run --set placement:place.target_density=0.60` for that experiment. Creating an existing name, a malformed `--param`,
 or an empty parameter set exits `2`.
 
 The emitted plan JSON is also what `sweep show` prints later.
@@ -222,7 +219,7 @@ invalid explicit candidate or weight vector exits `2` before either file is writ
 
 Candidate ids are `candidate_0001`… in grid order: the parameter keys are sorted, and
 the product enumerates the last key's values fastest (in the example above:
-`cts.max_fanout=16 + placement:place.target_density=0.60` → `candidate_0001`).
+`cts.max_fanout=16 + floorplan.core_util=0.60` → `candidate_0001`).
 
 `plan_fingerprint` lets two plans be compared for equality independent of creation time:
 same parameters and same candidate order ⇒ same fingerprint.
@@ -293,6 +290,7 @@ signoff decision (see the [QoR Reference](ecc-qor-ref.en.md) for what the score 
 | Code | Meaning |
 |---|---|
 | 0 | Success (including an empty compare/rank result — an unknown or not-yet-run sweep name compares as empty) |
+| 1 | Unknown parameter name at sweep creation |
 | 2 | Usage error or validation failure: unknown sweep name, unknown or non-passed candidate in candidate promotion, invalid objective/weight/export settings, duplicate name, or malformed `--param` |
 | 6 | `sweep verify` found an integrity failure |
 | 7 | Pareto mode produced no verified front |

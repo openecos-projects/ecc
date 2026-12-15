@@ -1,9 +1,15 @@
 """Publication policy for iEMIR's native report artifacts."""
 
+import csv
 import hashlib
 import json
+import os
 import shutil
+from collections.abc import Iterator
+from heapq import nlargest
+from math import isfinite
 from pathlib import Path
+from typing import Literal, TypedDict
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
@@ -55,7 +61,7 @@ def refresh_ir_snapshot(step) -> None:
 
 
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
-    """Copy iEMIR's native reports into the step report directory."""
+    """Publish native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
@@ -64,12 +70,235 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     if not report_paths:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
+    has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
     report_root = Path(report_dir)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue
+        if has_binary_display and source_path.name == "ir_drop.json":
+            continue
         target_path = report_root / source_path.relative_to(reporter_dir)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-        shutil.copy2(source_path, temporary_path)
+        temporary_path.unlink(missing_ok=True)
+        try:
+            os.link(source_path, temporary_path)
+        except OSError:
+            shutil.copy2(source_path, temporary_path)
         temporary_path.replace(target_path)
+
+
+class IrHotspot(TypedDict):
+    voltage_v: float
+    ideal_voltage_v: float
+    drop_mv: float
+    drop_percent: float | None
+    net: str
+    x_um: float
+    y_um: float
+    layer: str
+
+
+class EmHotspot(TypedDict):
+    kind: Literal["wire", "via"]
+    layer: str
+    em_ratio_percent: float
+    current_a: float
+    net: str
+    width_um: float | None
+    x1_um: float
+    y1_um: float
+    x2_um: float | None
+    y2_um: float | None
+
+
+def _lines(path: Path) -> Iterator[str]:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            yield from stream
+    except OSError:
+        return
+
+
+def _number(text: str) -> float:
+    value = float(text)
+    if not isfinite(value):
+        raise ValueError("non-finite report value")
+    return value
+
+
+def _ir_hotspots(path: Path) -> list[IrHotspot]:
+    nominal = None
+
+    def rows() -> Iterator[IrHotspot]:
+        nonlocal nominal
+        for line in _lines(path):
+            before, _, tail = line.partition("(")
+            coords, end, layer = tail.partition(")")
+            if not end or not layer.strip():
+                continue
+            try:
+                voltage, ideal, net = before.split()
+                v, ref = _number(voltage), _number(ideal)
+                x, y = map(_number, coords.split(","))
+            except ValueError:
+                continue
+            if ref > 0:
+                nominal = min(nominal, ref) if nominal is not None else ref
+            yield IrHotspot(
+                voltage_v=v,
+                ideal_voltage_v=ref,
+                drop_mv=round(abs(ref - v) * 1000, 12),
+                drop_percent=None,
+                net=net,
+                x_um=x,
+                y_um=y,
+                layer=layer.strip(),
+            )
+
+    worst = nlargest(20, rows(), key=lambda row: row["drop_mv"])
+    for row in worst:
+        # Match QoR's lowest positive supply for ground bounce on multi-rail designs.
+        reference = abs(row["ideal_voltage_v"]) or nominal
+        if reference:
+            row["drop_percent"] = row["drop_mv"] / (10 * reference)
+    return worst
+
+
+def _em_rows(path: Path) -> Iterator[EmHotspot]:
+    for line in _lines(path):
+        before, _, tail = line.partition("(")
+        coords, end, details = tail.partition(")")
+        if not end or line.startswith("#"):
+            continue
+        layer = before.strip().removeprefix("via ").strip()
+        try:
+            ratio, current, net, *dimensions = details.split()
+            if not ratio.endswith("%"):
+                continue
+            points = list(map(_number, coords.replace(",", " ").split()))
+            if len(points) == 2:
+                x1, y1 = points
+                width = x2 = y2 = None
+            else:
+                x1, y1, x2, y2 = points
+                width = _number(dimensions[0]) if dimensions else None
+            yield EmHotspot(
+                kind="via" if x2 is None else "wire",
+                layer=layer,
+                em_ratio_percent=_number(ratio[:-1]),
+                current_a=_number(current),
+                net=net,
+                width_um=width,
+                x1_um=x1,
+                y1_um=y1,
+                x2_um=x2,
+                y2_um=y2,
+            )
+        except ValueError:
+            continue
+
+
+def _em_summary(path: Path) -> dict[str, int | float]:
+    try:
+        row = next(csv.DictReader(_lines(path)), {})
+    except csv.Error:
+        return {}
+    summary: dict[str, int | float] = {}
+    for key in (
+        "applicable",
+        "evaluated",
+        "no_rule",
+        "invalid_input",
+        "excluded",
+        "violations",
+        "coverage_percent",
+        "threshold_percent",
+    ):
+        if value := row.get(key):
+            try:
+                summary[key] = _number(value) if key.endswith("_percent") else int(value)
+            except ValueError:
+                continue
+    return summary
+
+
+class SupplyCoverage(TypedDict):
+    allow_unmapped_pg_pins: bool
+    total_explicit_supply_power_w: float | None
+    power_side_analyzed_w: float | None
+    incomplete_supply_power_w: float | None
+    coverage_percent: float | None
+    unmapped_power_current_a: float | None
+    unmapped_ground_current_a: float | None
+    supplies_without_both_contacts: int | None
+
+
+def _supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
+    values: dict[str, str] = {}
+    for line in _lines(path):
+        fields = line.split()
+        if len(fields) == 2:
+            values[fields[0]] = fields[1]
+
+    def measure(name: str) -> float | None:
+        try:
+            return _number(values[name])
+        except (ValueError, KeyError):
+            return None
+
+    total = measure("total_explicit_supply_power_w")
+    analyzed = measure("power_side_analyzed_w")
+    missing = measure("supplies_without_both_contacts")
+    return {
+        "allow_unmapped_pg_pins": allow_unmapped or values.get("allow_unmapped_pg_pins") == "1",
+        "total_explicit_supply_power_w": total,
+        "power_side_analyzed_w": analyzed,
+        "incomplete_supply_power_w": measure("incomplete_supply_power_w"),
+        "coverage_percent": 100 * analyzed / total
+        if total is not None and total > 0 and analyzed is not None
+        else None,
+        "unmapped_power_current_a": measure("unmapped_power_current_a"),
+        "unmapped_ground_current_a": measure("unmapped_ground_current_a"),
+        "supplies_without_both_contacts": int(missing)
+        if missing is not None and missing.is_integer()
+        else None,
+    }
+
+
+def _exploratory_header(path: Path) -> bool:
+    for line in _lines(path):
+        if not line.startswith("#"):
+            break
+        if "EXPLORATORY" in line:
+            return True
+    return False
+
+
+class EmirFeatureSummary(TypedDict):
+    technology_is_synthetic: bool
+    exploratory: bool
+    supply_coverage: SupplyCoverage
+    em_summary: dict[str, int | float]
+    top_ir_hotspots: list[IrHotspot]
+    top_em_hotspots: list[EmHotspot]
+
+
+def emir_feature_summary(
+    report_dir: Path, *, technology_is_synthetic: bool, allow_unmapped_pg_pins: bool
+) -> EmirFeatureSummary:
+    """Read published reports, bounding hotspot memory even for full native dumps."""
+    ir, em = report_dir / "ir.rpt", report_dir / "em.rpt"
+    supply = _supply_coverage(
+        report_dir / "supply_coverage.rpt", allow_unmapped=allow_unmapped_pg_pins
+    )
+    return {
+        "technology_is_synthetic": technology_is_synthetic,
+        "exploratory": supply["allow_unmapped_pg_pins"]
+        or _exploratory_header(ir)
+        or _exploratory_header(em),
+        "supply_coverage": supply,
+        "em_summary": _em_summary(report_dir / "em_summary.csv"),
+        "top_ir_hotspots": _ir_hotspots(ir),
+        "top_em_hotspots": nlargest(20, _em_rows(em), key=lambda row: row["em_ratio_percent"]),
+    }

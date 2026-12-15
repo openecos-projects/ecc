@@ -81,3 +81,5 @@ class StepResponse:
     upstream: Mapping[DesignData, UpstreamResponse]
     #: Optional design data the step ran without (its results are degraded).
     warnings: frozenset[DesignData]
+    substage: str | None = None
+    structured_error: dict[str, object] | None = None

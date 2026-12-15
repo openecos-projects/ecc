@@ -27,7 +27,7 @@ workspace_dir = "./gcd_workspace"
 input_verilog = "./docs/examples/gcd/gcd.v"
 
 # 加载 PDK 和设计参数
-# 在执行 git submodule update --init --recursive 后会自动下载 ICS55 PDK
+# 将 ECC_PDK_ROOT 指向已解包并包含 Liberty 和 GDS 的 ICS55 PDK 目录。
 pdk = get_pdk("ics55")
 parameters = get_design_parameters("ics55", "gcd")
 ```
@@ -48,8 +48,7 @@ workspace = create_workspace(
 # workspace = load_workspace(directory=workspace_dir)
 ```
 
-工作空间将从零开始创建，结构如下。这里展示的是上方调用生成的单 RTL
-文件工作空间：`create_workspace` 会将 RTL 文件按 basename 复制到 `origin/`，
+添加步骤并调用下文的 `create_step_workspaces()` 后，单 RTL 文件工作区的目录结构如下。`create_workspace` 会将 RTL 文件按 basename 复制到 `origin/`，
 不会隐式创建 `origin/rtl/`。这与 `ecc init` 创建的项目源文件布局不同；项目
 目录仍然包含 `<project>/rtl/`。
 
@@ -59,7 +58,7 @@ gcd_workspace/
 │   ├── flow.json          # 流程状态文件
 │   ├── params.toml        # 工作区配置文件（设计参数、流程目标）
 │   └── checklist.json     # 检查清单状态
-├── cts_ecc                # CTS 步骤工作空间
+├── 06_cts_ecc                # CTS 步骤工作空间
 │   ├── analysis    # 从指标数据中提取的分析数据文件
 │   ├── data        # 步骤生成的数据文件
 │   ├── feature     # 指标数据特征文件
@@ -68,33 +67,34 @@ gcd_workspace/
 │   ├── report      # 步骤生成的报告
 │   └── script      # 步骤脚本
 ├── config/                # 工作区级工具配置文件
-├── filler_ecc
+├── 09_filler_ecc
 │   ...
 │   └── script
-├── legalization_dreamplace
+├── 07_legalization_dreamplace
 │   ...
 │   └── script
 ├── log
 │   └── gcd.xxxx-01-22_16-05-25 # 全局日志文件
-├── macro_placement_dreamplace
+├── 03_macro_placement_dreamplace
 │   ...
 │   └── script
 ├── origin
-│   ├── gcd.sdc            # 约束文件
+│   ├── pre_CTS/
+│   ├── post_CTS/
 │   └── gcd.v              # RTL 源文件
-├── placement_dreamplace
+├── 05_placement_dreamplace
 │   ...
 │   └── script
-├── post_floorplan_ecc
+├── 04_post_floorplan_ecc
 │   ...
 │   └── script
-├── pre_floorplan_ecc
+├── 02_pre_floorplan_ecc
 │   ...
 │   └── script
-├── routing_ecc
+├── 08_routing_ecc
 │   ...
 │   └── script
-└── synthesis_yosys
+└── 01_synthesis_yosys
     ...
     └── script
 ```
@@ -119,7 +119,8 @@ if not engine_flow.has_init():
 
 # 创建步骤工作空间并运行
 engine_flow.create_step_workspaces()
-engine_flow.run_steps()
+if not engine_flow.run_steps():
+    raise SystemExit(1)
 ```
 
 定义的流程如下：
@@ -216,7 +217,8 @@ gcd_workspace_with_filelist/
 ├── origin/
 │   ├── filelist.f        # 复制的 filelist
 │   ├── gcd.v             # filelist 中引用的 RTL 源文件
-│   └── gcd.sdc           # 约束文件
+│   ├── pre_CTS/
+│   └── post_CTS/
 └── ...
 ```
 

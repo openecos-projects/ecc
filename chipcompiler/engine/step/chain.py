@@ -3,29 +3,53 @@
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import EccOutput, StepEnum
+from chipcompiler.data import (
+    LEC_STEP_TOOLS,
+    EccOutput,
+    SkippableStepEnum,
+    StepEnum,
+    inserted_step_kind,
+)
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.tools.registry import load_builder
 
 
-def build_workspace_step_for_info(workspace, flow_step: FlowStepEntry, input_source):
+def chain_inputs(workspace, record, source, synthesis):
+    """Resolve origin and upstream arguments identically for execution and inspection."""
+    design = workspace.design
+    def_path = source.output.def_ if source else design.origin_def
+    verilog = source.output.verilog if source else design.origin_verilog
+    db = source.output.db if source else None
+    if record["tool"] in LEC_STEP_TOOLS:
+        inserted = inserted_step_kind(record["name"]) is not None
+        if explicit := (record.get("info") or {}).get("golden_verilog"):
+            db = explicit
+        elif source is None and design.golden_verilog:
+            db = design.golden_verilog
+        elif inserted and source and source.name == StepEnum.SYNTHESIS.value:
+            from chipcompiler.tools.yosys.builder import synthesis_rtl
+
+            db = synthesis_rtl(workspace, source)
+        elif inserted or record["name"] == SkippableStepEnum.POST_ROUTE_LEC.value:
+            db = (
+                design.golden_verilog
+                or (synthesis.output.verilog if synthesis else None)
+                or design.origin_verilog
+            )
+    return def_path, verilog, db
+
+
+def build_workspace_step_for_info(
+    workspace, flow_step: FlowStepEntry, input_source, synthesis=None
+):
     """Build the step for *flow_step*, wiring *input_source* (None = origin)."""
     step_name = flow_step.get("name")
     tool = flow_step.get("tool")
     if not step_name or not tool:
         return None
-
-    if input_source is None:
-        input_def = workspace.design.origin_def
-        input_verilog = workspace.design.origin_verilog
-        input_db = None
-    else:
-        input_def = input_source.output.def_ or ""
-        input_verilog = input_source.output.verilog or ""
-        input_db = input_source.output.db or ""
-
+    input_def, input_verilog, input_db = chain_inputs(workspace, flow_step, input_source, synthesis)
     builder = load_builder(tool)
     if builder is None or not hasattr(builder, "build_step"):
         return None
@@ -77,7 +101,10 @@ def iter_workspace_steps(workspace):
     for index, flow_step in enumerate(records):
         try:
             workspace_step = build_workspace_step_for_info(
-                workspace, flow_step, resolver.input_source(index)
+                workspace,
+                flow_step,
+                resolver.input_source(index),
+                resolver.created_step(StepEnum.SYNTHESIS.value),
             )
         except (ImportError, AttributeError, TypeError, ValueError):
             workspace_step = None

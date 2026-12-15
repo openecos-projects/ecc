@@ -1,6 +1,8 @@
 """Compact v2 translations preserve exact geometry and pin positions."""
 
+import contextlib
 import math
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -55,6 +57,9 @@ def translation(old, new):
     return offset
 
 
+BINARY_MIN_OBJECTS = 10_000
+
+
 def write_frame(directory, relative, payload):
     relative, encoding, _ = write_frame_with_size(directory, relative, payload)
     return relative, encoding
@@ -66,13 +71,33 @@ def write_frame_with_size(directory, relative, payload):
     import json
     import tempfile
 
-    data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-    size = len(data)
-    encoding = "json"
-    if len(data) >= 1024 * 1024:
-        data = gzip.compress(data, compresslevel=1, mtime=0)
-        relative += ".gz"
-        encoding = "gzip+json"
+    from .binary_frame import BinaryLimit, encode_binary_delta
+
+    binary = None
+    if (
+        isinstance(payload, dict)
+        and isinstance(payload.get("upsert"), dict)
+        and "sequence" in payload
+        and len(payload["upsert"]) + len(payload.get("remove", ()))
+        >= int(os.getenv("ECC_REPLAY_BINARY_MIN_OBJECTS", BINARY_MIN_OBJECTS))
+    ):
+        with contextlib.suppress(BinaryLimit):
+            binary = encode_binary_delta(payload)
+    if binary is not None:
+        size = len(binary)
+        data = gzip.compress(binary, compresslevel=1, mtime=0)
+        relative = relative.removesuffix(".json") + ".bin.gz"
+        encoding = "gzip+bin"
+    else:
+        data = json.dumps(
+            payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+        size = len(data)
+        encoding = "json"
+        if len(data) >= 1024 * 1024:
+            data = gzip.compress(data, compresslevel=1, mtime=0)
+            relative += ".gz"
+            encoding = "gzip+json"
     if payload.get("base_checkpoint") is not None:
         # Older v2 readers reject the explicit encoding instead of silently
         # treating this compact checkpoint as the complete physical scene.

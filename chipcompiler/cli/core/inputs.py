@@ -63,6 +63,7 @@ class InitInput:
     mpc_version: str | None = None
     mpc_root: str | None = None
     mpc_design_index: int | None = None
+    example: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,8 @@ class RunInput:
     runtime_id: str = ""
     log_file: str = ""
     step_subprocess: bool | None = None
+    skip: tuple[str, ...] = ()
+    insert: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,8 @@ class PdkSetRootInput:
 class PdkShowInput:
     output: OutputOptions
     project: ProjectOptions = ProjectOptions()
+    root: str | None = None
+    pdk: str | None = None
 
 
 @dataclass(frozen=True)
@@ -248,6 +253,7 @@ class SignoffInspectInput:
     output: OutputOptions
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -256,6 +262,7 @@ class SignoffCheckInput:
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
     profile: str = "rtl2gds"
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -268,6 +275,7 @@ class SignoffExportInput:
     expected_revision: int | None = None
     no_wait: bool = False
     additional_files: str | None = None
+    resolve_lineage: bool = True
 
 
 @dataclass(frozen=True)
@@ -411,6 +419,21 @@ class ProjectDoctorInput:
 
 
 @dataclass(frozen=True)
+class WorkspaceCheckInput:
+    output: OutputOptions
+    project: ProjectOptions
+    workspace: str | None = None
+    mode: str = "fast"
+    no_wait: bool = False
+
+
+@dataclass(frozen=True)
+class WorkspaceListInput:
+    output: OutputOptions
+    project: ProjectOptions
+
+
+@dataclass(frozen=True)
 class WorkspaceRefreshInput:
     output: OutputOptions
     project: ProjectOptions
@@ -440,6 +463,7 @@ class WorkspaceForkInput:
     target_workspace: str | None = None
     from_step: str | None = None
     to_step: str | None = None
+    bounded: bool | None = None
     command_id: str = ""
     no_wait: bool = False
     step_subprocess: bool | None = None
@@ -495,6 +519,9 @@ class WorkspaceCreateInput:
     command_id: str = ""
     no_wait: bool = False
     step_subprocess: bool | None = None
+    preset: str | None = None
+    skip: tuple[str, ...] = ()
+    insert: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -556,3 +583,20 @@ def output_options(
 
 def project_options(project: str | None) -> ProjectOptions:
     return ProjectOptions(project=project)
+
+
+@dataclass(frozen=True)
+class EditInput:
+    output: OutputOptions
+    project: ProjectOptions
+    workspace: str | None
+    action: str
+    step: str
+    path: str = ""
+    fmt: str = "json"
+    operation: dict | None = None
+    units: str = "um"
+    expected_revision: int | None = None
+    command_id: str = ""
+    no_wait: bool = False
+    commit_step_output: bool = True

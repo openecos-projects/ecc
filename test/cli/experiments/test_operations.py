@@ -135,3 +135,27 @@ def test_collect_candidate_evidence_keeps_incomplete_steps_out_of_passed(tmp_pat
     assert evidence["step_statuses"] == [
         {"name": "sta", "status": "incomplete", "checklist": "unknown"}
     ]
+
+
+def test_summarize_evidence_reads_current_v3_flow_checklist_and_qor_schemas():
+    summary = operations.summarize_evidence(
+        flow={"schema_version": 3, "steps": [{"name": "synthesis", "state": "Success"}]},
+        checklist={
+            "schema_version": 3,
+            "kind": "signoff_checklist",
+            "status": "attention",
+            "checklist": [
+                {"id": "a", "state": "pass", "policy": "block"},
+                {"id": "b", "state": "warning", "policy": "warn"},
+            ],
+        },
+        qor={"schema_version": 3, "scalar_summary": {"status": "RATED", "score": 88.5}},
+        payloads={"drc": {"violation_count": 2}},
+    )
+
+    assert summary == {
+        "flow_status": "success",
+        "checklist_status": "attention",
+        "qor": 88.5,
+        "violation_count": 2,
+    }

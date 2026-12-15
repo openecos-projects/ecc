@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from chipcompiler.cli.rendering.pretty import (
     render_signoff_check_text,
     render_signoff_inspect_text,
     render_status,
+    render_workspace_list_text,
 )
 from chipcompiler.cli.rendering.project_matrix import render_project_plain, render_project_text
 from chipcompiler.cli.rendering.render import render_result
@@ -85,7 +87,9 @@ def _pretty(render_text: PrettyRenderer) -> Callable[..., None]:
     return renderer
 
 
-def _plain_text(render_text: PlainTextRenderer) -> Callable[..., None]:
+def _plain_text(
+    render_text: PlainTextRenderer, *, render_empty: bool = False
+) -> Callable[..., None]:
     """Adapt a plain text renderer (records, file=None) to the registry."""
 
     def renderer(
@@ -96,9 +100,9 @@ def _plain_text(render_text: PlainTextRenderer) -> Callable[..., None]:
         color: bool,
     ) -> None:
         records = result.records
-        if not records:
+        if not records and not render_empty:
             return
-        if result.exit_code != 0 and records[0].get("kind") == "error":
+        if result.exit_code != 0 and records and records[0].get("kind") == "error":
             render_error(records, color=color)
             return
         render_text(records)
@@ -246,7 +250,17 @@ def _render_log_plain(
     render_result(result, OutputMode.PLAIN)
 
 
+def _show_edit(records):
+    record = records[0]
+    if "tcl" in record:
+        print(record["tcl"], end="")
+    else:
+        print(json.dumps(record, indent=2))
+
+
 RENDERERS: dict[RendererKey, Renderer] = {
+    ("edit:show", OutputMode.TEXT): _plain_text(_show_edit),
+    ("workspace:list", OutputMode.TEXT): _plain_text(render_workspace_list_text, render_empty=True),
     ("report:project", OutputMode.TEXT): render_project_text,
     ("report:project", OutputMode.PLAIN): render_project_plain,
     ("compare:run", OutputMode.TEXT): _pretty(render_compare_run_text),
@@ -266,6 +280,7 @@ RENDERERS: dict[RendererKey, Renderer] = {
     ("param:show", OutputMode.TEXT): _plain_text(render_param_show_text),
     ("param:set", OutputMode.TEXT): _plain_text(render_param_set_text),
     ("param:unset", OutputMode.TEXT): _plain_text(render_param_set_text),
+    ("param:apply", OutputMode.TEXT): _plain_text(render_param_set_text),
     ("param:diff", OutputMode.TEXT): _plain_text(render_param_diff_text),
     ("signoff:inspect", OutputMode.TEXT): _plain_text(render_signoff_inspect_text),
     ("signoff:check", OutputMode.TEXT): _plain_text(render_signoff_check_text),
