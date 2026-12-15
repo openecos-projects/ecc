@@ -30,39 +30,56 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 
 ## Installation
 
-### Installer (recommended)
+### Install a test release with ecosup
 
-Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb):
-
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-To also install Yosys (OSS CAD Suite) and the ICS55 PDK:
+Use [ecosup](https://github.com/openecos-projects/ecos-installer) on Linux
+x86_64 (glibc 2.34+, fontconfig, libxcb). Alpha is the default test channel.
+`stable` is an alias for `alpha`. Nightly publishes daily when components change.
+Choose one of these installs.
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+ecosup install --channel alpha                       # default backend and standard 9T
+ecosup install --channel nightly --pdk-profile lite
+ecosup install --channel nightly --version v0.1.0-nightly.20261215 --pdk-profile full
 ```
 
-To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the
-ICS55 PDK) instead of the pinned stable release:
+Use a published tag for `--version`. Add `--ecc-only` for just the compiler.
+The managed backend includes Yosys, Sizer and Kepler Formal. Its wrapper sets
+the PDK root. See [development and distribution checks](docs/development.md#kepler-formal-lec-engine)
+for the Kepler Apache-2.0 history and the KLayout GPL audit.
+
+### ICS55 9T profiles
+
+All NLDM profiles use the `ics55-v2` base, LEF, RCX and four GDS groups
+(three standard-cell files and two IO files). Each corner covers HVT, LVT and SVT.
+
+| Profile | Coverage | Add to an existing installation |
+|---|---|---|
+| `lite` | MAX, TYP and MIN (9 libraries) | `ecosup pdk add lite` |
+| `standard` (default) | Lite plus WCL and ML (15 libraries) | `ecosup pdk add standard` |
+| `full` | All 16 NLDM corners (48 libraries) | `ecosup pdk add extra` from standard, or `ecosup pdk add full` |
+| `ccs` | Optional current-source models, nine packages across Vt and process | `ecosup pdk add ccs` |
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+ecosup pdk status
+ecc pdk verify --profile standard --json
+ecc pdk verify --root /path/to/icsprout55-pdk --profile auto --json
+ecc doctor
+ecc version --json
+ecc check-update
 ```
 
-Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite)
-as well. Re-running the installer without `--nightly` switches back to the
-stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific
-nightly — browse the available tags on the [ecos-installer releases
-page](https://github.com/openecos-projects/ecos-installer/releases).
+Verification defaults to `standard`. Choose `lite`, `standard` or `full` to require
+that level. `auto` accepts at least lite and reports the highest complete
+NLDM profile, including legacy seven-package installations as full. CCS
+is checked separately. On failure, read the final JSON record for
+`missing_files`, `missing_pdk_tier` and `install_hint`. See [PDK validation](docs/pdk.md#9t-installation-validation).
 
-The wrapper is installed to `~/.local/bin` by default. If that directory is not
-on `PATH`, add it:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
+`ecc version --json` reports the build, protocol versions, supported PDK
+profiles and the PDK schema. `ecc --version` prints one line. `ecc check-update`
+checks the static Nightly index by default. Set `ECC_UPDATE_CHANNEL_URL`
+to an Alpha or Nightly index URL (or comma-separated mirrors) or set
+`ECC_OFFLINE=1` to skip network access.
 
 ### Nix
 
@@ -113,10 +130,8 @@ ecc --help            # verify the expected commands are listed
 The commands below use the installed `ecc`. Without installing, prefix each
 command with `nix run . --` (e.g. `nix run . -- init gcd`).
 
-If you installed with `--with-toolchain`, Yosys and the ICS55 PDK are already
-configured by the `ecc` wrapper. Otherwise re-run the installer with
-`--with-toolchain`. The Nix flake provides Yosys itself; set `pdk.root` if you
-are not using the installer toolchain.
+The default ecosup backend configures Yosys and the ICS55 PDK.
+The Nix flake provides Yosys. Set `pdk.root` for an external PDK.
 
 Create a project and add your RTL:
 
@@ -129,8 +144,7 @@ ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/example
 `gcd/timing_constraints_template.tcl` (default clock: `clk`, 100 MHz). Edit the
 template for your design; complete SDC files must first be converted to this input format.
 `pdk.root` is required
-unless `ECC_PDK_ROOT` is already set (the installer
-`--with-toolchain` wrapper does this):
+unless the wrapper or shell sets `ECC_PDK_ROOT`.
 
 ```toml
 [design]
@@ -191,7 +205,7 @@ new project and workspace with this ECC.
 | `ecc log [step]` | Show available logs or step log content |
 | `ecc config [step]` | Show resolved project or step configuration |
 | `ecc param` | Manage parameter overrides (`list`, `show`, `set`, `unset`, `diff`) |
-| `ecc pdk` | Manage the PDK path (`set-root`, `show`, `unset`) |
+| `ecc pdk` | Manage and verify PDK contents (`set-root`, `show`, `verify`, `unset`) |
 | `ecc project` | Edit project declarations in `ecc.toml` (`set`, `unset`, `add`, `remove`, `show`) |
 | `ecc workspace` | Import existing workspaces or refresh them from project configuration |
 | `ecc signoff` | Inspect readiness and export the signoff package |
@@ -202,7 +216,7 @@ new project and workspace with this ECC.
 | `ecc version` | Show ECC runtime and component versions |
 | `ecc gdsview` | Open a workspace step's GDS in the KLayout viewer |
 | `ecc chipview` | Open a workspace step's geometry snapshot in Chip Viewer |
-| `ecc check-update` | Check whether a newer nightly build is available |
+| `ecc check-update` | Check the configured static test channel for updates |
 | `ecc fe ...` | Run the ECC-FE RTL frontend; arguments go to `ecc-fe` unchanged |
 
 Project commands accept `--project <dir>` (defaults to the current directory).

@@ -604,23 +604,26 @@ def render_check_update_text(records, file=None, *, color=True):
     target = file or sys.stdout
     record = records[0]
 
+    latest = record.get("latest") or {}
+    channel = "alpha" if latest and not latest.get("date") else "nightly"
     current = record.get("current_version", "")
     build_date = record.get("current_build_date")
     commit = record.get("current_commit")
     if build_date and commit:
-        current = f"{current} (nightly {_format_nightly_date(build_date)}, g{commit[:7]})"
+        current = f"{current} ({channel} {_format_nightly_date(build_date)}, g{commit[:7]})"
 
     lines = [f"Current version : {current}"]
-    latest = record.get("latest") or {}
     if latest:
         label = latest.get("ecc_version") or latest.get("tag") or ""
-        lines.append(f"Latest nightly  : {label} ({_format_nightly_date(latest.get('date', ''))})")
+        if latest.get("date"):
+            label += f" ({_format_nightly_date(latest['date'])})"
+        lines.append(f"Latest {channel:<9}: {label}")
     status = str(record.get("status", "")).replace("_", " ")
     lines.append(f"Status          : {status_style(status, color=color)}")
     print("\n".join(lines), file=target)
     _render_disclosure_fields(target, record, color)
     if record.get("status") != STATUS_UP_TO_DATE:
         print(file=target)
-        print("Get the latest nightly build:", file=target)
+        print(f"Get the latest {channel} build:", file=target)
         for url in record.get("installer_urls", ()):
             print(f"  {url}", file=target)

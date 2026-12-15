@@ -344,10 +344,14 @@ def test_pdk_set_root_preserves_crlf_line_endings(tmp_path, capsys):
     "field,index", [("lefs", 1), ("lefs", 2), ("libs", 1), ("libs", 2), ("gds", 0), ("gds", -1)]
 )
 @pytest.mark.parametrize("release", ["v1", "v2"])
-def test_verify_root_reports_expected_views(tmp_path, capsys, field, index, release):
+def test_verify_root_reports_expected_views(
+    tmp_path, capsys, field, index, release, minimal_ics55_pdk_factory
+):
     from chipcompiler.data.pdk import PDK_ICS55
 
     (tmp_path / "VERSION").write_text(f"ics55-{release}")
+    if release == "v2":
+        minimal_ics55_pdk_factory(tmp_path)
     views = PDK_ICS55(tmp_path)
     for path in [views.tech, *views.lefs, *views.libs, *views.gds]:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -364,6 +368,18 @@ def test_verify_root_reports_expected_views(tmp_path, capsys, field, index, rele
         "gds_paths": list(map(str, views.gds)),
         "missing_files": [],
     }
+    if release == "v2":
+        from chipcompiler.data.pdk.profiles import CORNERS
+
+        expected.update(
+            detected_pdk_profile="ics55-9t-standard",
+            available_corners=list(CORNERS["standard"]),
+            detected_pdk_extensions=[],
+            available_ccs_packages=[],
+            missing_pdk_tier=None,
+            install_hint=None,
+            invalid_files=[],
+        )
     assert json.loads(capsys.readouterr().out)[-1] == expected
     missing = getattr(views, field)[index]
     missing.unlink()
@@ -373,6 +389,13 @@ def test_verify_root_reports_expected_views(tmp_path, capsys, field, index, rele
     assert relative in str(error.value)
     assert cli_main.run(command) == 1
     record = json.loads(capsys.readouterr().out)[-1]
+    if release == "v2":
+        expected.update(detected_pdk_profile=None)
+        if field == "libs":
+            expected["available_corners"].remove("ss_v1p08_125c")
+            expected.update(
+                missing_pdk_tier="ics55-9t-nldm-core", install_hint="ecosup pdk add lite"
+            )
     assert relative in record["reason"]
     assert record == {
         **expected,

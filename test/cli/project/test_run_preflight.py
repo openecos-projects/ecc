@@ -341,3 +341,25 @@ def test_macro_gds_check_is_advisory_and_limited_to_streamout(tmp_path):
     pdk.gds = [bad_gds]
     (warning,) = run_preflight_module.streamout_warnings(pdk, ["filler"])
     assert warning["warning"] == "macro_gds_unverified"
+
+
+def test_preflight_carries_selected_missing_pdk_tier(tmp_path, minimal_ics55_pdk_factory):
+    from chipcompiler.cli.project.config import ProjectConfig
+    from chipcompiler.data.pdk.profiles import liberty_path
+
+    root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    path = liberty_path("LVT", "ss_v0p9_125c")
+    config = ProjectConfig(
+        pdk_name="ics55",
+        pdk_root=str(root),
+        params_overrides={
+            "sta.liberty": [{"corner": "LOW", "temperature": 125, "path": [f"/{path}"]}],
+            "sta.signoff": [{"LOW": ["Cworst"]}],
+        },
+    )
+    assert pdk_issues_for_config(config, ["synthesis"]) == []
+    issues = pdk_issues_for_config(config, ["sta"])
+    assert len(issues) == 1
+    assert issues[0]["missing_pdk_tier"] == "ics55-9t-nldm-extra"
+    assert issues[0]["missing_files"] == [str(path)]
+    assert issues[0]["install_hint"] == "ecosup pdk add extra"

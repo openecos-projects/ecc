@@ -271,11 +271,11 @@ sizer 0.1.0-alpha
 klayout 0.30.2
 ```
 
-`--json` emits the machine-readable contract: `schema_version` versions this JSON payload, `cli_contract` versions the CLI command-surface/exit-code contract (ECOS Studio checks both, plus `runtime`, to decide runtime compatibility), and `tools` lists tool versions resolved from the environment the same way a flow run resolves them:
+`--json` reports the seven fields of the ADR-D7 compatibility contract. Run `ecc version` for the tool inventory.
 
 ```console
 $ ecc version --json
-{"schema_version": 2, "runtime": "ECC CLI", "ecc": "0.1.0a12", "dreamplace": "0.1.0a7", "ecc_tools": "0.1.0a13", "cli_contract": 1, "tools": {"yosys": "0.69+24", "sizer": "0.1.0-alpha", "klayout": "0.30.2"}}
+{"schema_version": 2, "version": "0.1.0a12", "commit": "unknown", "cli_protocol_version": 2, "workspace_schema_version": 3, "pdk_schema": "ics55-v2", "supported_pdk_profiles": ["ics55-9t-lite", "ics55-9t-standard", "ics55-9t-full"]}
 ```
 
 ## 2.5. check-update — check for a newer nightly build

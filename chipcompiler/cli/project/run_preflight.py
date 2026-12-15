@@ -217,32 +217,18 @@ def _preflight_failures(
     from chipcompiler.cli.inspection import env_probe
 
     failures = [p for p in probes if p.status == env_probe.FAIL]
-    failures.extend(extra_issues)
-    if not failures:
+    issues = [_issue(p.component, p.detail, p.remediation, required=p.required) for p in failures]
+    issues.extend(extra_issues)
+    failure = preflight_failure({"issues": issues})
+    if not failure:
         return None
-
-    def field(item, name, default: object = ""):
-        return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
 
     records = [
         error_record(
-            "env_not_ready",
-            reason="; ".join(
-                f"{field(item, 'component')}: {field(item, 'remediation') or field(item, 'detail')}"
-                for item in failures
-            ),
+            **failure,
             preset=preset,
             doctor=disclosure_cmd("ecc doctor", project),
-        )
+        ),
+        *issues,
     ]
-    records.extend(
-        {
-            "component": field(item, "component"),
-            "status": field(item, "status", "fail"),
-            "required": field(item, "required", default=True),
-            "detail": field(item, "detail"),
-            "remediation": field(item, "remediation"),
-        }
-        for item in failures
-    )
     return CommandResult.err(records)

@@ -348,3 +348,69 @@ def test_check_update_json_propagates_handler_exit_code(monkeypatch, capsys):
 
     assert cli_main.run(["check-update", "--json"]) == 1
     assert json.loads(capsys.readouterr().out) == {"status": "error"}
+
+
+def test_signed_channel_falls_back_and_normalizes_build_metadata(monkeypatch):
+    from io import BytesIO
+
+    requests = []
+    payload = {
+        "channel": "nightly",
+        "latest": {
+            "tag": "v0.1.0-nightly.20261013.2",
+            "ecc_version": "0.1.0-alpha.13+nightly.20261013",
+            "ecc_commit": LATEST_COMMIT,
+        },
+    }
+
+    def fetch(request, timeout):
+        requests.append(request.full_url)
+        if len(requests) == 1:
+            raise TimeoutError
+        return BytesIO(
+            json.dumps({"kind": "channel", "payload": payload, "signatures": []}).encode()
+        )
+
+    monkeypatch.setattr("chipcompiler.update_check.urllib.request.urlopen", fetch)
+    result = check_for_update("0.1.0-alpha.13", LATEST_COMMIT, "20261012")
+    assert result.status == STATUS_UP_TO_DATE
+    assert result.latest == latest(ecc_version="0.1.0-alpha.13+nightly.20261013")
+    assert len(requests) == 2
+    assert all(url.endswith("/v1/channels/nightly.json") for url in requests)
+
+
+def test_bare_alpha_index_overrides_legacy_url_and_skips_malformed_mirror(
+    monkeypatch, tmp_path, capsys
+):
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"payload":{"latest":{"tag":false}}}')
+    good = tmp_path / "alpha.json"
+    good.write_text(
+        json.dumps(
+            {
+                "channel": "alpha",
+                "latest": {
+                    "tag": "v0.1.0-alpha.13",
+                    "ecc_version": "0.1.0-alpha.13",
+                    "ecc_commit": LATEST_COMMIT,
+                },
+            }
+        )
+    )
+    monkeypatch.setenv("ECC_UPDATE_CHANNEL_URL", f"{bad.as_uri()}, {good.as_uri()}")
+    monkeypatch.setenv("ECC_UPDATE_RELEASES_URL", bad.as_uri())
+    assert check_for_update("0.1.0-alpha.12", None, None).status == STATUS_UPDATE_AVAILABLE
+    assert check_for_update("0.1.0-alpha.13", None, None).status == STATUS_UP_TO_DATE
+    assert cli_main.run(["check-update"]) == 0
+    assert "Latest alpha" in capsys.readouterr().out
+
+
+def test_offline_never_contacts_an_index(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("offline check attempted network access")
+
+    monkeypatch.setenv("ECC_OFFLINE", "1")
+    monkeypatch.setattr("chipcompiler.update_check.urllib.request.urlopen", unexpected)
+    assert check_for_update("0.1.0-alpha.13", None, None) == UpdateCheckResult(
+        STATUS_UNKNOWN, "0.1.0-alpha.13", None, None, None
+    )

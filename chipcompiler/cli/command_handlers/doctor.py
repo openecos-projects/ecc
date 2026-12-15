@@ -1,4 +1,5 @@
 import pathlib
+from dataclasses import asdict
 
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandContext, CommandResult
@@ -48,6 +49,8 @@ def doctor(command_input, ctx: CommandContext) -> CommandResult:
             "status": result.status,
             "required": result.required,
         }
+        if result.pdk_profile:
+            record.update(asdict(result.pdk_profile))
         if result.detail:
             record["detail"] = result.detail
         if result.installed_at:

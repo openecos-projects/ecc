@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -70,12 +70,17 @@ def show_cmd(
 def verify_cmd(
     *,
     root: Annotated[str | None, typer.Option(help="Verify this PDK directory directly")] = None,
+    profile: Annotated[
+        Literal["auto", "lite", "standard", "full"],
+        typer.Option(help="Required ICS55 9T profile (auto requires at least lite)"),
+    ] = "standard",
     pdk: Annotated[str | None, typer.Option(help="PDK family name")] = None,
     project: ProjectOption = None,
     plain: PlainOption = False,
     json_output: JsonOption = False,
 ) -> None:
     command_input = PdkShowInput(
+        profile=profile,
         root=root,
         pdk=pdk,
         output=output_options(plain=plain, json_output=json_output),

@@ -30,37 +30,50 @@ GUI（ECOS Studio）已迁移至 [ecos-studio](https://github.com/openecos-proje
 
 ## 安装
 
-### 安装脚本（推荐）
+### 用 ecosup 安装测试版
 
-安装 `ecc` CLI（Linux x86_64，glibc 2.34+，fontconfig，libxcb）：
-
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-同时安装 Yosys（OSS CAD Suite）和 ICS55 PDK：
+Linux x86_64 需要 glibc 2.34+、fontconfig 和 libxcb。使用
+[ecosup](https://github.com/openecos-projects/ecos-installer) 任选以下一种安装方式。
+默认渠道为 Alpha，`stable` 是 `alpha` 的兼容别名。Nightly 每日检查组件变更，有更新时发布。
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+ecosup install --channel alpha                       # 默认后端和 9T 标准档
+ecosup install --channel nightly --pdk-profile lite
+ecosup install --channel nightly --version v0.1.0-nightly.20261215 --pdk-profile full
 ```
 
-如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55
-PDK），替代固定的 stable 版本：
+`--version` 请替换为已发布的标签。只装编译器可用 `--ecc-only`。
+默认后端包含 Yosys、Sizer 和 Kepler Formal。
+[开发指南](docs/development.md#kepler-formal-lec-engine) 记录了 Kepler Apache-2.0 重授权历史和 KLayout GPL 审计项。
+
+### ICS55 9T 分档
+
+各 NLDM 档位共享 `ics55-v2` 基础包、LEF、RCX 和 4 组 GDS（3 个标准单元文件与 2 个 IO 文件）。
+每个角均覆盖 HVT、LVT、SVT。
+
+| 档位 | 覆盖范围 | 增量补装 |
+|---|---|---|
+| `lite` | MAX、TYP、MIN，共 9 个库 | `ecosup pdk add lite` |
+| `standard`（默认） | 在 lite 上增加 WCL、ML，共 15 个库 | `ecosup pdk add standard` |
+| `full` | 全部 16 个 NLDM 角，共 48 个库 | 标准档用 `ecosup pdk add extra`，也可用 `ecosup pdk add full` |
+| `ccs` | 任一档可叠加的 9 个电流源模型包 | `ecosup pdk add ccs` |
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+ecosup pdk status
+ecc pdk verify --profile standard --json
+ecc pdk verify --root /path/to/icsprout55-pdk --profile auto --json
+ecc doctor
+ecc version --json
+ecc check-update
 ```
 
-在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。
-不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用
-`--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见
-[ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
+`ecc pdk verify` 默认要求标准档，可指定 `lite`、`standard` 或 `full`。
+`auto` 至少要求 lite，返回最高完整档位，兼容上游 7 包完整安装。CCS 单独检测。
+失败时在 JSON 最后一条记录中查看 `missing_files`、`missing_pdk_tier` 和 `install_hint`。
 
-wrapper 默认安装到 `~/.local/bin`。如果该目录不在 `PATH` 中，请加入：
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
+`ecc version --json` 返回构建身份、协议版本、PDK 档位和 PDK 模式版本，`ecc --version` 保留单行输出。
+`ecc check-update` 默认读取 Nightly 静态索引，可用 `ECC_UPDATE_CHANNEL_URL`
+指定 Alpha 或 Nightly 索引，多个镜像用逗号分隔。离线时设置 `ECC_OFFLINE=1`。
 
 ### Nix
 
@@ -108,9 +121,7 @@ ecc --help            # 验证应有的命令已列出
 以下命令使用已安装的 `ecc`。未安装时，在每条命令前加 `nix run . --`
 （例如 `nix run . -- init gcd`）。
 
-如果安装时加了 `--with-toolchain`，Yosys 和 ICS55 PDK 已由 `ecc` wrapper
-配置好。否则请带 `--with-toolchain` 重新运行安装脚本。Nix flake 已自带
-Yosys；未使用安装脚本工具链时需要设置 `pdk.root`。
+ecosup 默认后端会配置 Yosys 和 ICS55 PDK。Nix flake 自带 Yosys，外部 PDK 可通过 `pdk.root` 指定。
 
 创建项目并添加 RTL：
 
@@ -120,8 +131,7 @@ cp /path/to/gcd.v gcd/rtl/gcd.v  # 示例设计：docs/examples/gcd/gcd.v
 ```
 
 `ecc init` 会生成 `gcd/ecc.toml`，按需编辑。未设置
-`ECC_PDK_ROOT` 时必须填写 `pdk.root`（安装脚本
-`--with-toolchain` 的 wrapper 会设置该环境变量）：
+`ECC_PDK_ROOT` 时必须填写 `pdk.root`（ecosup 默认后端会设置该环境变量）。
 
 ```toml
 [design]
@@ -178,7 +188,7 @@ ecc run --project gcd --workspace recovered --resume
 | `ecc config [step]` | 显示解析后的项目或步骤配置 |
 | `ecc migrate` | 将旧版 `runs/` 项目迁移到 manifest 布局 |
 | `ecc param` | 管理参数覆盖（`list`、`show`、`set`、`unset`、`diff`） |
-| `ecc pdk` | 管理 PDK 路径（`set-root`、`show`、`unset`） |
+| `ecc pdk` | 管理路径和校验 PDK（`set-root`、`show`、`verify`、`unset`） |
 | `ecc project` | 编辑 `ecc.toml` 中的项目声明（`set`、`unset`、`add`、`remove`、`show`） |
 | `ecc workspace` | 导入已有 workspace，或从项目配置刷新受管 workspace |
 | `ecc signoff` | 检查签核就绪度并导出签核包 |
@@ -189,7 +199,7 @@ ecc run --project gcd --workspace recovered --resume
 | `ecc version` | 显示 ECC 运行时和组件版本 |
 | `ecc gdsview` | 打开 workspace 指定 step 的 GDS 版图查看器 |
 | `ecc chipview` | 打开 workspace 指定 step 的 geometry 版图数据 |
-| `ecc check-update` | 检查是否有更新的 nightly 构建 |
+| `ecc check-update` | 检查指定测试渠道是否有更新 |
 | `ecc fe ...` | 运行 ECC-FE RTL 前端；参数原样交给 `ecc-fe` |
 
 项目命令均接受 `--project <dir>`（默认为当前目录）。大多数命令支持

@@ -163,13 +163,10 @@ def _PDK_ICS55_V2(resolved_root: Path) -> PDK:
         stdcell_dir / f"ICsprout55_SC9T_BASIC_{vt}" / "lef" / f"ICsprout55_9T{vt}_basic.lef"
         for vt in variants
     ]
-    lib_paths = [
-        stdcell_dir
-        / f"ICsprout55_SC9T_BASIC_{vt}"
-        / "liberty"
-        / f"ICsprout55_9T{vt}_ss_v1p08_125c_basic_nldm.lib"
-        for vt in variants
-    ]
+    from .profiles import CORE, liberty_path
+
+    # Keep synthesis on MAX even when the installation has other corners.
+    lib_paths = [resolved_root / liberty_path(vt, CORE[0]) for vt in variants]
     mapping_path = resolved_root / "techfile" / "icsprout55.layermap"
     mapping_file = mapping_path if mapping_path.is_file() else None
     gds_paths = [

@@ -466,7 +466,7 @@ def test_pdk_validate_optional_paths_absent_ok(tmp_path, minimal_ics55_pdk_facto
 def test_get_pdk_detects_layer_map_directly(tmp_path, minimal_ics55_pdk_factory):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"
-    layer_map.parent.mkdir()
+    layer_map.parent.mkdir(exist_ok=True)
     layer_map.write_text("MET1 drawing 11 0\n", encoding="utf-8")
 
     pdk = get_pdk("ics55", pdk_root=pdk_root)
