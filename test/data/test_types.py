@@ -23,20 +23,32 @@ def test_skippable_step_enum_members_are_marked_skippable():
         "DIFF_OPT",
         "POST_ROUTE_LEC",
         "TIMING_OPT",
+        "CHIP_FINISH",
+        "DUMMY_FILL",
+        "GDS_DRC",
+        "DENSITY_CHECK",
+        "GDS_ANTENNA",
+        "GDS_LVS",
     }
     assert all(member.is_skippable() is True for member in SkippableStepEnum)
     assert {member.value for member in SkippableStepEnum} == {
         "diff_opt",
         "post_route_lec",
         "timing_optimization",
+        "chip_finish",
+        "dummy_fill",
+        "gds_drc",
+        "density_check",
+        "gds_antenna",
+        "gds_lvs",
     }
 
 
 def test_core_enum_no_longer_carries_the_skippable_members():
-    for name in ("DIFF_OPT", "POST_ROUTE_LEC", "TIMING_OPT"):
-        assert not hasattr(StepEnum, name)
+    for member in SkippableStepEnum:
+        assert not hasattr(StepEnum, member.name)
         with pytest.raises(ValueError):
-            StepEnum(getattr(SkippableStepEnum, name).value)
+            StepEnum(member.value)
 
 
 def test_both_enums_share_the_memberless_base():

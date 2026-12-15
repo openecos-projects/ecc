@@ -36,23 +36,31 @@ _STEP_HANDLERS: dict[str, tuple[str, str]] = {
 }
 
 
-def run_step(workspace: Workspace, step: EccStep, ecc_module: object | None = None) -> bool:
-    """Dispatch a KLayout post-harden step to its registered submodule handler."""
-    _ = ecc_module
-    target = _STEP_HANDLERS.get(step.name)
+def _load_step_handler(step_name: str):
+    target = _STEP_HANDLERS.get(step_name)
     if target is None:
-        raise NotImplementedError(f"KLayout step {step.name!r} handler is not installed")
+        return None
     module_name, func_name = target
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
         if exc.name == module_name:
-            raise NotImplementedError(
-                f"KLayout step {step.name!r} handler is not installed"
-            ) from None
+            return None
         raise
     handler = getattr(module, func_name, None)
-    if not callable(handler):
+    return handler if callable(handler) else None
+
+
+def is_klayout_step_installed(step_name: str) -> bool:
+    """Return True iff the Wave 2 handler submodule for *step_name* is installed."""
+    return _load_step_handler(step_name) is not None
+
+
+def run_step(workspace: Workspace, step: EccStep, ecc_module: object | None = None) -> bool:
+    """Dispatch a KLayout post-harden step to its registered submodule handler."""
+    _ = ecc_module
+    handler = _load_step_handler(step.name)
+    if handler is None:
         raise NotImplementedError(f"KLayout step {step.name!r} handler is not installed")
     return bool(handler(workspace, step))
 

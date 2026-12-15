@@ -90,7 +90,8 @@ for name in [*tool_module_members(), *mod.__all__]:
 assert mod.STEP_CONFIG_READS == {{}}
 from chipcompiler.data import EccStep, Workspace
 try:
-    mod.run_step(Workspace(directory="."), EccStep(name="gds_drc", tool="klayout"))
+    step = EccStep(name="unregistered_klayout_step", tool="klayout")
+    mod.run_step(Workspace(directory="."), step)
 except NotImplementedError:
     pass
 else:

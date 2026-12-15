@@ -6,7 +6,7 @@ from .image import save_snapshot_image
 from .lvsdb import LvsdbReport, parse_lvsdb
 from .lyrdb import LyrdbReport, parse_lyrdb
 from .module import KlayoutModule
-from .runner import run_step, save_gds_image
+from .runner import is_klayout_step_installed, run_step, save_gds_image
 from .utility import is_eda_exist
 from .viewer import view_gds
 
@@ -16,6 +16,7 @@ STEP_CONFIG_READS: dict[str, tuple[ConfigRead, ...]] = {}
 __all__ = [
     "STEP_CONFIG_READS",
     "is_eda_exist",
+    "is_klayout_step_installed",
     "build_step",
     "build_step_space",
     "build_step_config",

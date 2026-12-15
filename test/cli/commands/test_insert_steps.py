@@ -77,11 +77,14 @@ def test_an_inserted_lec_is_skipped_with_its_step(capsys, create_cli_project):
     enabled = {
         record["step"]: record["enabled"] for record in records if record["record"] == "flow_step"
     }
+    from chipcompiler.rtl2gds import rtl2gds_step_names
+
+    expected_skips = [step for step in rtl2gds_step_names() if step in {*DEFAULT_SKIP_STEPS, "cts"}]
     assert (rc, enabled["cts"], enabled["lec@cts"], records[0]["skip_steps"]) == (
         0,
         False,
         False,
-        [*DEFAULT_SKIP_STEPS, "cts"],
+        expected_skips,
     )
 
 

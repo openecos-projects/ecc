@@ -11,6 +11,7 @@ from chipcompiler.data import (
     LEC_STEP_TOOLS,
     FlowStepCategory,
     StateEnum,
+    ToolName,
     WorkspaceStep,
     is_finished_step_state,
     log_flow,
@@ -395,6 +396,29 @@ class EngineFlow(FlowWorkspace):
             with ledger_lock(ledger):
                 _refresh_qor_report(self.workspace, step_tag)
             return finished_state
+
+        if workspace_step.tool == ToolName.KLAYOUT:
+            from chipcompiler.tools.klayout_tool.runner import is_klayout_step_installed
+
+            if not is_klayout_step_installed(workspace_step.name):
+                with ledger_lock(ledger):
+                    _reset_unfinished_terminal_state(self, workspace_step, step_tag)
+                    flow_step = self.get_step(workspace_step.name, workspace_step.tool)
+                    if flow_step is not None:
+                        self.set_state(
+                            name=workspace_step.name,
+                            tool=workspace_step.tool,
+                            state=StateEnum.Skipped,
+                            clear_runtime_operation=True,
+                        )
+                self.workspace.logger.info(
+                    "[SKIP] %s: KLayout step handler is not installed", step_tag
+                )
+                self.clear_db_engine_after_step(workspace_step, StateEnum.Skipped)
+                notify_flow_observer(observer, "on_step_skipped", workspace_step)
+                with ledger_lock(ledger):
+                    _refresh_qor_report(self.workspace, step_tag)
+                return StateEnum.Skipped
 
         with ledger_lock(ledger):
             _reset_unfinished_terminal_state(self, workspace_step, step_tag)

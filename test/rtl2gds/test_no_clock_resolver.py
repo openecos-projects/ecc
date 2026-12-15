@@ -77,9 +77,23 @@ def test_explicit_flag_precedence_does_not_inspect_materials(flag, expected):
     assert resolve_no_clock({"no_clock": flag}, materials=_INVALID_MATERIALS) == expected
 
 
-@pytest.mark.parametrize("flow_config", [{}, {"skip_steps": []}])
-def test_inferred_no_clock_folds_clock_dependent_skips(flow_config):
-    assert resolve_skip_steps(flow_config, materials={"clock_port": ""}) == _NO_CLOCK_SKIPS
+@pytest.mark.parametrize(
+    ("flow_config", "expected"),
+    [
+        (
+            {},
+            tuple(
+                step
+                for step in (*_NO_CLOCK_SKIPS, *DEFAULT_SKIP_STEPS)
+                if step in _NO_CLOCK_SKIPS or step in DEFAULT_SKIP_STEPS
+            ),
+        ),
+        ({"skip_steps": []}, _NO_CLOCK_SKIPS),
+    ],
+)
+def test_inferred_no_clock_folds_clock_dependent_skips(flow_config, expected):
+    expected_dedup = tuple(dict.fromkeys(expected))
+    assert resolve_skip_steps(flow_config, materials={"clock_port": ""}) == expected_dedup
 
 
 def test_explicit_no_clock_folds_skips_and_preserves_requested_steps():

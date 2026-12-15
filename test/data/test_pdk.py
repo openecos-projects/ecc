@@ -151,6 +151,7 @@ def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_
         inverter_cell="INVX1_9TLVT",
         tbuf_cell="TBUFX1_9TLVT",
         tbuf_pins={"data": "A"},
+        bondpad_gds=resolved_root / "IP" / "IO" / "gds" / "IC055L_PAD_1P6M_5IM_T4M2.gds",
     )
 
     assert pdk == expected

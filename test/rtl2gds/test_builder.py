@@ -193,7 +193,16 @@ def test_resolve_skip_steps_absent_key_yields_the_code_default():
     assert builder_module.resolve_skip_steps(None) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({}) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({"start_step": "synthesis"}) == DEFAULT_SKIP_STEPS
-    assert (SkippableStepEnum.DIFF_OPT.value,) == DEFAULT_SKIP_STEPS
+    expected_defaults = (
+        SkippableStepEnum.DIFF_OPT.value,
+        SkippableStepEnum.CHIP_FINISH.value,
+        SkippableStepEnum.DUMMY_FILL.value,
+        SkippableStepEnum.GDS_DRC.value,
+        SkippableStepEnum.DENSITY_CHECK.value,
+        SkippableStepEnum.GDS_ANTENNA.value,
+        SkippableStepEnum.GDS_LVS.value,
+    )
+    assert expected_defaults == DEFAULT_SKIP_STEPS
 
 
 def test_resolve_skip_steps_explicit_empty_list_runs_everything():
@@ -244,16 +253,18 @@ def test_filter_flow_steps_removes_entries_without_reordering():
 def test_all_creation_paths_build_the_same_ledger_for_one_policy(declared_policy):
     from chipcompiler.data.workspace import build_dynamic_flow_data
 
-    policy = {"start_step": "synthesis", "end_step": "harden", **declared_policy}
+    last_step = builder_module.rtl2gds_step_names()[-1]
+    policy = {"start_step": "synthesis", "end_step": last_step, **declared_policy}
 
     # Sidecar/direct flow_config path: the dynamic ledger.
     sidecar = [step["name"] for step in build_dynamic_flow_data(policy).get("steps", [])]
 
     # CLI ranged path: build_flow_range with the resolved policy.
+    ranged_end = "harden" if not declared_policy else last_step
     ranged = [
         step.value
         for step, _tool, _state in builder_module.build_flow_range(
-            "synthesis", "harden", skip=builder_module.resolve_skip_steps(policy)
+            "synthesis", ranged_end, skip=builder_module.resolve_skip_steps(policy)
         )
     ]
 

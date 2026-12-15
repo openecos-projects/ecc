@@ -467,14 +467,18 @@ class TestEccRunStepReturnType:
 
 
 class TestKlayoutRunStep:
-    """Regression: klayout run_step was a no-op pass returning None."""
+    """KLayout run_step dispatches post-harden steps and fails closed when unhandled."""
 
-    def test_returns_false(self):
+    def test_uninstalled_step_raises_not_implemented(self, tmp_path):
         pytest.importorskip("klayout")
+        from chipcompiler.data import EccStep, ToolName, Workspace
         from chipcompiler.tools.klayout_tool.runner import run_step
 
-        result = run_step()
-        assert result is False
+        with pytest.raises(NotImplementedError, match="unregistered_klayout_step"):
+            run_step(
+                Workspace(directory=tmp_path),
+                EccStep(name="unregistered_klayout_step", tool=ToolName.KLAYOUT.value),
+            )
 
 
 class TestMandatoryArtifactFailure:

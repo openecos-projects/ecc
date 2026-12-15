@@ -412,15 +412,23 @@ def _preflight_environment(
     None means ready.
     """
     from chipcompiler.cli.inspection import env_probe
-    from chipcompiler.rtl2gds import resolve_insert_steps, resolve_lec_engine, resolve_skip_steps
+    from chipcompiler.rtl2gds import (
+        effective_post_harden_skips,
+        resolve_insert_steps,
+        resolve_lec_engine,
+        resolve_skip_steps,
+    )
 
     if preset is None:
         return None
     from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
 
-    skip = resolve_skip_steps(
+    skip = effective_post_harden_skips(
         flow_config,
-        materials=ProjectNoClockDecisionResolver(cfg).materials(),
+        resolve_skip_steps(
+            flow_config,
+            materials=ProjectNoClockDecisionResolver(cfg).materials(),
+        ),
     )
     lec_engine = resolve_lec_engine(flow_config)
     insert = resolve_insert_steps(flow_config)

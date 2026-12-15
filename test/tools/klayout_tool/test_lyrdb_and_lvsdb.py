@@ -9,12 +9,14 @@ import pytest
 
 from chipcompiler.data import (
     EccStep,
+    FlowStepCategory,
     OriginDesign,
     SkippableStepEnum,
     StateEnum,
     ToolName,
     Workspace,
 )
+from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.workspace import Flow
 from chipcompiler.tools.ecc.post_harden_checklist import (
     post_harden_step_checklist_items,
@@ -268,9 +270,9 @@ def test_resolve_klayout_bin_and_batch_invocation(tmp_path, monkeypatch):
 
 def test_runner_raises_not_implemented_for_uninstalled_wave2_handler(tmp_path):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
-    step = EccStep(name=SkippableStepEnum.GDS_DRC.value, tool=ToolName.KLAYOUT.value)
+    step = EccStep(name="unregistered_klayout_step", tool=ToolName.KLAYOUT.value)
 
-    with pytest.raises(NotImplementedError, match="gds_drc"):
+    with pytest.raises(NotImplementedError, match="unregistered_klayout_step"):
         run_step(workspace, step)
 
 
@@ -279,25 +281,21 @@ def test_post_harden_checklist_omits_skipped_and_fails_closed_when_enabled(tmp_p
     (drc_dir / "feature").mkdir(parents=True)
     (drc_dir / "report").mkdir(parents=True)
 
-    flow = Flow(
-        data={
-            "steps": [
-                {
-                    "name": SkippableStepEnum.GDS_DRC.value,
-                    "tool": ToolName.KLAYOUT.value,
-                    "state": StateEnum.Skipped.value,
-                    "directory": drc_dir.name,
-                }
-            ]
-        }
-    )
+    step_entry: FlowStepEntry = {
+        "name": SkippableStepEnum.GDS_DRC.value,
+        "tool": ToolName.KLAYOUT.value,
+        "category": FlowStepCategory.CHECKER.value,
+        "state": StateEnum.Skipped.value,
+        "directory": drc_dir.name,
+    }
+    flow = Flow(data={"steps": [step_entry]})
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"), flow=flow)
 
     # Skipped post-harden step emits nothing.
     assert post_harden_workspace_checklist_items(workspace) == []
 
     # Enable step with no summary yet -> fails closed.
-    flow.data["steps"][0]["state"] = StateEnum.Success.value
+    step_entry["state"] = StateEnum.Success.value
     missing_items = post_harden_workspace_checklist_items(workspace)
     assert [item["id"] for item in missing_items] == ["qor.gds_drc.clean", "artifact.gds_drc.lyrdb"]
     assert all(item["blocked"] is True for item in missing_items)

@@ -17,6 +17,7 @@ from chipcompiler.data import (
     ToolName,
     Workspace,
 )
+from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.plan import flow_target, plan_flow, preset_chain
 from chipcompiler.data.flow.policy import FlowInputResolver, analysis_wave_end
 from chipcompiler.data.flow.stages import plan_stages
@@ -150,53 +151,59 @@ def test_rtl2gds_flow_target_stays_harden_and_stages_group_post_harden_checkers(
     )
 
 
+def _flow_entry(
+    name: str, tool: str, directory: str, category: FlowStepCategory = FlowStepCategory.PNR
+) -> FlowStepEntry:
+    return {
+        "name": name,
+        "tool": tool,
+        "category": category.value,
+        "state": StateEnum.Unstart.value,
+        "directory": directory,
+    }
+
+
 def test_gds_and_def_verilog_preserved_across_harden_chip_finish_and_dummy_fill(tmp_path):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     filler_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": StepEnum.FILLER.value,
-            "tool": ToolName.ECC.value,
-            "directory": "13_filler_ecc",
-        },
+        _flow_entry(StepEnum.FILLER.value, ToolName.ECC.value, "13_filler_ecc"),
         None,
     )
     harden_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": StepEnum.HARDEN.value,
-            "tool": ToolName.ECC.value,
-            "directory": "22_harden_ecc",
-        },
+        _flow_entry(StepEnum.HARDEN.value, ToolName.ECC.value, "22_harden_ecc"),
         filler_step,
     )
     chip_finish_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": SkippableStepEnum.CHIP_FINISH.value,
-            "tool": ToolName.KLAYOUT.value,
-            "directory": "23_chip_finish_klayout",
-        },
+        _flow_entry(
+            SkippableStepEnum.CHIP_FINISH.value, ToolName.KLAYOUT.value, "23_chip_finish_klayout"
+        ),
         harden_step,
     )
     dummy_fill_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": SkippableStepEnum.DUMMY_FILL.value,
-            "tool": ToolName.KLAYOUT.value,
-            "directory": "24_dummy_fill_klayout",
-        },
+        _flow_entry(
+            SkippableStepEnum.DUMMY_FILL.value, ToolName.KLAYOUT.value, "24_dummy_fill_klayout"
+        ),
         chip_finish_step,
     )
     lvs_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": SkippableStepEnum.GDS_LVS.value,
-            "tool": ToolName.KLAYOUT.value,
-            "directory": "28_gds_lvs_klayout",
-        },
+        _flow_entry(
+            SkippableStepEnum.GDS_LVS.value,
+            ToolName.KLAYOUT.value,
+            "28_gds_lvs_klayout",
+            FlowStepCategory.CHECKER,
+        ),
         dummy_fill_step,
     )
+    assert filler_step is not None
+    assert harden_step is not None
+    assert chip_finish_step is not None
+    assert dummy_fill_step is not None
+    assert lvs_step is not None
 
     assert chip_finish_step.input.gds == harden_step.output.gds
     assert chip_finish_step.input.def_ == filler_step.output.def_
@@ -261,13 +268,10 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
     fill_dir = tmp_path / "24_dummy_fill_klayout"
     fill_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": SkippableStepEnum.DUMMY_FILL.value,
-            "tool": ToolName.KLAYOUT.value,
-            "directory": fill_dir.name,
-        },
+        _flow_entry(SkippableStepEnum.DUMMY_FILL.value, ToolName.KLAYOUT.value, fill_dir.name),
         None,
     )
+    assert fill_step is not None
     assert engine.check_step_result(fill_step) is False
 
     fill_step.output.gds.parent.mkdir(parents=True, exist_ok=True)
@@ -281,13 +285,15 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
     drc_dir = tmp_path / "25_gds_drc_klayout"
     drc_step = build_workspace_step_for_info(
         workspace,
-        {
-            "name": SkippableStepEnum.GDS_DRC.value,
-            "tool": ToolName.KLAYOUT.value,
-            "directory": drc_dir.name,
-        },
+        _flow_entry(
+            SkippableStepEnum.GDS_DRC.value,
+            ToolName.KLAYOUT.value,
+            drc_dir.name,
+            FlowStepCategory.CHECKER,
+        ),
         fill_step,
     )
+    assert drc_step is not None
     assert engine.check_step_result(drc_step) is False
     drc_step.feature.step.parent.mkdir(parents=True, exist_ok=True)
     drc_step.feature.step.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
@@ -295,6 +301,61 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
 
     # KLayout steps never initialize native iDB.
     assert engine.init_db_engine_for_step(drc_step) is True
+
+
+def test_engine_flow_skips_uninstalled_klayout_step_cleanly(tmp_path):
+    step_entry = _flow_entry(
+        SkippableStepEnum.CHIP_FINISH.value,
+        ToolName.KLAYOUT.value,
+        "23_chip_finish_klayout",
+    )
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    flow_path = home / "flow.json"
+    flow_path.write_text(json.dumps({"schema_version": 3, "steps": [step_entry]}), encoding="utf-8")
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd"),
+        flow=Flow(path=flow_path),
+    )
+    engine = EngineFlow(workspace)
+    step = build_workspace_step_for_info(workspace, step_entry, None)
+    assert step is not None
+
+    state = engine.run_step(step)
+    assert state == StateEnum.Skipped
+    persisted = engine.get_step(SkippableStepEnum.CHIP_FINISH.value, ToolName.KLAYOUT.value)
+    assert persisted is not None
+    assert persisted["state"] == StateEnum.Skipped.value
+
+
+def test_legacy_skip_steps_keeps_post_harden_klayout_steps_opt_in():
+    from chipcompiler.data.flow.build import build_dynamic_flow_data
+    from chipcompiler.rtl2gds import POST_HARDEN_KLAYOUT_STEPS, effective_post_harden_skips
+
+    legacy = {"preset": "rtl2gds", "skip_steps": ["diff_opt"]}
+    effective = effective_post_harden_skips(legacy, ("diff_opt",))
+    assert set(effective) >= POST_HARDEN_KLAYOUT_STEPS
+
+    ledger = build_dynamic_flow_data(legacy)
+    step_names = [step["name"] for step in ledger.get("steps", [])]
+    assert step_names[-1] == StepEnum.HARDEN.value
+    assert POST_HARDEN_KLAYOUT_STEPS.isdisjoint(step_names)
+
+    opted_in = {
+        "preset": "rtl2gds",
+        "skip_steps": [
+            "diff_opt",
+            "chip_finish",
+            "dummy_fill",
+            "density_check",
+            "gds_antenna",
+            "gds_lvs",
+        ],
+    }
+    opted_ledger = build_dynamic_flow_data(opted_in)
+    opted_names = [step["name"] for step in opted_ledger.get("steps", [])]
+    assert SkippableStepEnum.GDS_DRC.value in opted_names
 
 
 def test_pdk_signoff_schema_auto_populates_and_supports_overrides(tmp_path):

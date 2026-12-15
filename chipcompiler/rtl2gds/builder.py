@@ -32,6 +32,40 @@ _NO_CLOCK_SKIP_STEPS: Final = frozenset(
     }
 )
 
+POST_HARDEN_KLAYOUT_STEPS: Final[frozenset[str]] = frozenset(
+    {
+        SkippableStepEnum.CHIP_FINISH.value,
+        SkippableStepEnum.DUMMY_FILL.value,
+        SkippableStepEnum.GDS_DRC.value,
+        SkippableStepEnum.DENSITY_CHECK.value,
+        SkippableStepEnum.GDS_ANTENNA.value,
+        SkippableStepEnum.GDS_LVS.value,
+    }
+)
+
+
+def effective_post_harden_skips(
+    flow_config: Mapping[str, object] | None,
+    skip: Collection[str],
+) -> tuple[str, ...]:
+    """Keep post-harden KLayout steps opt-in for legacy ``skip_steps`` policies."""
+    if isinstance(flow_config, Mapping):
+        if flow_config.get("klayout_signoff") is True:
+            return tuple(skip)
+        if (
+            flow_config.get("end_step") in POST_HARDEN_KLAYOUT_STEPS
+            or flow_config.get("end") in POST_HARDEN_KLAYOUT_STEPS
+        ):
+            return tuple(skip)
+        raw_skip = flow_config.get("skip_steps")
+        if raw_skip == [] or (
+            isinstance(raw_skip, (list, tuple, set, frozenset))
+            and any(entry in POST_HARDEN_KLAYOUT_STEPS for entry in raw_skip)
+        ):
+            return tuple(skip)
+    merged = set(skip) | POST_HARDEN_KLAYOUT_STEPS
+    return tuple(name for name in rtl2gds_step_names() if name in merged)
+
 
 @dataclass(frozen=True)
 class NoClockDecision:
