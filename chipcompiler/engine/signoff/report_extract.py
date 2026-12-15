@@ -191,7 +191,7 @@ def _find_metric_in_record(metrics_record, aliases, stage_name):
                 if (item_id == norm_alias or display_name == norm_alias) and item.get(
                     "value"
                 ) is not None:
-                    return item.get("value"), item.get("id") or alias, stage_name
+                    return item, item.get("id") or alias, stage_name
 
     for alias in aliases:  # direct root keys
         if metrics_record.get(alias) is not None:
@@ -216,6 +216,46 @@ def _find_metric_in_record(metrics_record, aliases, stage_name):
                 return val, key, stage_name
 
     return None
+
+
+def _report_number(raw, key, metric, schema_version=None):
+    """Normalize measured areas and utilization before recording their provenance."""
+    value = _parse_number(raw)
+    if value is None:
+        return None
+    unit = str(raw.get("unit") or "").lower() if _is_record(raw) else ""
+    # Historical unversioned metric arrays used display units even for iDB keys.
+    legacy = not unit and schema_version is None and _is_record(raw) and "id" in raw
+    if metric in (
+        "Core Utilization",
+        "Die Utilization",
+        "Effective Cell Density",
+        "Core Physical Occupancy",
+        "Die Physical Occupancy",
+    ):
+        if unit in ("%", "percent", "pct") or (not unit and key.endswith("_pct")):
+            return value
+        if unit == "ratio" or (
+            not legacy
+            and (
+                metric != "Core Utilization"
+                or key in ("Design Layout.core_usage", "core_utilization")
+            )
+        ):
+            return round(value * 100, 2)
+        # Older, untyped utilization aliases carried either a fraction or a percentage.
+        return round(value * 100, 2) if 0 < value <= 1 else value
+    if metric in ("Die Area", "Core Area"):
+        if unit in ("mm2", "mm^2", "mm²") or (not unit and key.endswith("_mm2")):
+            return value * 1e6
+        if (
+            unit
+            or key.endswith(("_um2", "_um"))
+            or (not legacy and key.startswith("Design Layout."))
+        ):
+            return value
+        return value * 1e6 if value < 100 else value
+    return value
 
 
 def _parse_number(val) -> float | None:
@@ -255,7 +295,9 @@ class StepMetricStore:
                 continue
             finding = _find_metric_in_record(step_data, aliases, stage)
             if finding is not None:
-                number = _parse_number(finding[0])
+                number = _report_number(
+                    finding[0], finding[1], display_name, step_data.get("schema_version")
+                )
                 if number is not None:
                     if provenance is not None:
                         provenance.append(
@@ -297,11 +339,12 @@ def _query(store, params, provenance, category, display_name, stage_priority, al
     value, stage, source_key = store.query(
         category, display_name, stage_priority, aliases, unit, provenance
     )
-    if value is not None:
+    # A configured floorplan target is not a measured utilization.
+    if value is not None or (category == "Physical" and unit == "%"):
         return value, stage, source_key
     for alias in aliases:
         if _is_record(params) and params.get(alias) is not None:
-            number = _parse_number(params[alias])
+            number = _report_number(params[alias], alias, display_name)
             if number is not None:
                 if provenance is not None:
                     provenance.append(

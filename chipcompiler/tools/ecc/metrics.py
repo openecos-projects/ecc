@@ -167,6 +167,27 @@ QOR_METRIC_MAP = {
         "dimension": "area_cost",
         "polarity": "target_range",
     },
+    "effective_std_cell_utilization": {
+        "name": "effective_std_cell_utilization",
+        "display_name": "Effective Cell Density",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
+    },
+    "core_physical_occupancy": {
+        "name": "core_physical_occupancy",
+        "display_name": "Core Physical Occupancy",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
+    },
+    "die_physical_occupancy": {
+        "name": "die_physical_occupancy",
+        "display_name": "Die Physical Occupancy",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
+    },
     "Total io pins": {
         "name": "io_pin_count",
         "display_name": "IO Pin Count",
@@ -2018,6 +2039,9 @@ _DB_FEATURE_SELECTORS = {
     "die_height": "/Design Layout/die_bounding_height",
     "die_utilization": "/Design Layout/die_usage",
     "core_utilization": "/Design Layout/core_usage",
+    "die_physical_occupancy": "/Design Layout/die_physical_occupancy",
+    "core_physical_occupancy": "/Design Layout/core_physical_occupancy",
+    "effective_std_cell_utilization": "/Design Layout/std_cell_utilization",
     "io_pin_count": "/Design Statis/num_iopins",
     "instance_count": "/Design Statis/num_instances",
     "instance_area": "/Instances/total/area",
@@ -3381,8 +3405,11 @@ def build_metrics_db(workspace: Workspace, step: EccStep) -> dict:
             ("Core area [μm^2]", "core_area", 3),
             ("Die width [um]", "die_bounding_width", None),
             ("Die height [um]", "die_bounding_height", None),
-            ("Die util", "die_usage", 2),
-            ("Core util", "core_usage", 2),
+            ("Die util", "die_usage", None),
+            ("Core util", "core_usage", None),
+            ("die_physical_occupancy", "die_physical_occupancy", None),
+            ("core_physical_occupancy", "core_physical_occupancy", None),
+            ("effective_std_cell_utilization", "std_cell_utilization", None),
         ):
             value = _qor_number(layout.get(key))
             if value is None:
