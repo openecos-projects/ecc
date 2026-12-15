@@ -410,12 +410,9 @@ def execute_fresh_run(
                 for step, tool, state in rtl2gds_api.insert_flow_steps(
                     rtl2gds_api.filter_flow_steps(
                         seeded,
-                        rtl2gds_api.effective_post_harden_skips(
+                        rtl2gds_api.resolve_run_skip_steps(
                             flow_config,
-                            rtl2gds_api.resolve_skip_steps(
-                                flow_config,
-                                materials=ProjectNoClockDecisionResolver(cfg).materials(),
-                            ),
+                            materials=ProjectNoClockDecisionResolver(cfg).materials(),
                         ),
                     ),
                     rtl2gds_api.resolve_insert_steps(flow_config),

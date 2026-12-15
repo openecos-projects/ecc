@@ -29,9 +29,9 @@ FlowConfig = Mapping[str, object]
 def effective_skip_steps(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> tuple[str, ...]:
     """Canonical skipped step names; raises ``ValueError`` for an invalid policy."""
     from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
-    from chipcompiler.rtl2gds import resolve_skip_steps
+    from chipcompiler.rtl2gds import resolve_run_skip_steps
 
-    return resolve_skip_steps(
+    return resolve_run_skip_steps(
         _policy_probe(cfg, flow_config) or None,
         materials=ProjectNoClockDecisionResolver(cfg).materials(),
     )

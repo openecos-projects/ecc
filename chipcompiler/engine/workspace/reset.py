@@ -29,7 +29,7 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
         persisted_flow = parameters.get("_flow") if isinstance(parameters, dict) else None
         policy = persisted_flow if isinstance(persisted_flow, dict) else None
         for step, tool, state in rtl2gds_api.build_rtl2gds_flow(
-            skip=rtl2gds_api.resolve_skip_steps(policy),
+            skip=rtl2gds_api.resolve_run_skip_steps(policy),
             lec_engine=rtl2gds_api.resolve_lec_engine(policy),
             insert=rtl2gds_api.resolve_insert_steps(policy),
         ):

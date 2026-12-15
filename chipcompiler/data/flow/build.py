@@ -92,10 +92,7 @@ def build_dynamic_flow_data(
     import chipcompiler.rtl2gds as rtl2gds_api
     from chipcompiler.data.flow.plan import inserted_chain, plan_flow
 
-    skip = rtl2gds_api.effective_post_harden_skips(
-        flow_config,
-        rtl2gds_api.resolve_skip_steps(flow_config, materials=materials),
-    )
+    skip = rtl2gds_api.resolve_run_skip_steps(flow_config, materials=materials)
     lec_engine = rtl2gds_api.resolve_lec_engine(flow_config)
     plan = plan_flow(
         [(name, tool) for name, tool, _state in entries],

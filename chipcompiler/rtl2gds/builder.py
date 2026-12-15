@@ -44,25 +44,34 @@ POST_HARDEN_KLAYOUT_STEPS: Final[frozenset[str]] = frozenset(
 )
 
 
-def effective_post_harden_skips(
+def resolve_run_skip_steps(
     flow_config: Mapping[str, object] | None,
-    skip: Collection[str],
+    *,
+    materials: Mapping[str, object] | None = None,
 ) -> tuple[str, ...]:
-    """Keep post-harden KLayout steps opt-in for legacy ``skip_steps`` policies."""
+    """The steps a run skips: :func:`resolve_skip_steps` with post-harden steps opt-in.
+
+    A non-empty ``skip_steps`` naming none of the post-harden KLayout steps was
+    written before they existed, so the run skips them too, unless the config
+    sets ``klayout_signoff = true`` or ends the flow on one of them. Every path
+    that builds or mirrors a run's ledger resolves its skips here;
+    :func:`resolve_skip_steps` stays the normalizer of a declared list.
+    """
+    skip = resolve_skip_steps(flow_config, materials=materials)
     if isinstance(flow_config, Mapping):
         if flow_config.get("klayout_signoff") is True:
-            return tuple(skip)
+            return skip
         if (
             flow_config.get("end_step") in POST_HARDEN_KLAYOUT_STEPS
             or flow_config.get("end") in POST_HARDEN_KLAYOUT_STEPS
         ):
-            return tuple(skip)
+            return skip
         raw_skip = flow_config.get("skip_steps")
         if raw_skip == [] or (
-            isinstance(raw_skip, (list, tuple, set, frozenset))
+            isinstance(raw_skip, list)
             and any(entry in POST_HARDEN_KLAYOUT_STEPS for entry in raw_skip)
         ):
-            return tuple(skip)
+            return skip
     merged = set(skip) | POST_HARDEN_KLAYOUT_STEPS
     return tuple(name for name in rtl2gds_step_names() if name in merged)
 

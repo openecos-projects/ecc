@@ -331,11 +331,10 @@ def test_engine_flow_skips_uninstalled_klayout_step_cleanly(tmp_path):
 
 def test_legacy_skip_steps_keeps_post_harden_klayout_steps_opt_in():
     from chipcompiler.data.flow.build import build_dynamic_flow_data
-    from chipcompiler.rtl2gds import POST_HARDEN_KLAYOUT_STEPS, effective_post_harden_skips
+    from chipcompiler.rtl2gds import POST_HARDEN_KLAYOUT_STEPS, resolve_run_skip_steps
 
     legacy = {"preset": "rtl2gds", "skip_steps": ["diff_opt"]}
-    effective = effective_post_harden_skips(legacy, ("diff_opt",))
-    assert set(effective) >= POST_HARDEN_KLAYOUT_STEPS
+    assert set(resolve_run_skip_steps(legacy)) >= POST_HARDEN_KLAYOUT_STEPS
 
     ledger = build_dynamic_flow_data(legacy)
     step_names = [step["name"] for step in ledger.get("steps", [])]

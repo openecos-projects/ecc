@@ -205,9 +205,9 @@ def _insertions_differ(persisted: list[tuple[str, str]], target: list[tuple[str,
 
 def _resolved_skip_steps(flow_section: dict) -> tuple[str, ...]:
     """The skip policy a [flow] section carries (default when undeclared)."""
-    from chipcompiler.rtl2gds import effective_post_harden_skips, resolve_skip_steps
+    from chipcompiler.rtl2gds import resolve_run_skip_steps
 
-    return effective_post_harden_skips(flow_section, resolve_skip_steps(flow_section))
+    return resolve_run_skip_steps(flow_section)
 
 
 def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
