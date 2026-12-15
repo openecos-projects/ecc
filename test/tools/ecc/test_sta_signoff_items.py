@@ -16,8 +16,8 @@ from test.tools.ecc.sta_requests import sta_step_with_request
 _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
 
 
-def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
+def _default_sta_config(version: str = "v2"):
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version=version))
 
 
 def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
@@ -131,14 +131,15 @@ def test_derived_sta_workspace_reads_the_rcx_outputs_it_inherited(tmp_path):
     assert AnalysisData.PARASITICS not in missing_design_data(request, step, declared_spef=None)
 
 
-def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path):
+@pytest.mark.parametrize("pdk_version", ["v1", "v2"])
+def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path, pdk_version):
     sta_config = tmp_path / "config" / "sta_ecc.json"
     sta_config.parent.mkdir()
-    sta_config.write_text(json.dumps(_default_sta_config()), encoding="utf-8")
+    sta_config.write_text(json.dumps(_default_sta_config(pdk_version)), encoding="utf-8")
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(spef=tmp_path / "design.spef"),
+        pdk=PDK(name="ics55", version=pdk_version, spef=tmp_path / "design.spef"),
     )
 
     step = sta_step_with_request(tmp_path, {})

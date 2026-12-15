@@ -42,6 +42,20 @@ def _default_sta_config():
     return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
 
 
+def _multicorner_sta_config():
+    config = _default_sta_config()
+    config["signoff"] = [
+        {
+            "MAX": ["Cworst", "RCworst"],
+            "WCL": ["Cworst", "RCworst"],
+            "TYP": ["TYPICAL"],
+            "MIN": ["Cbest", "RCbest"],
+            "ML": ["Cbest", "RCbest"],
+        }
+    ]
+    return config
+
+
 class FakePowerModule:
     def __init__(self):
         self.calls = []
@@ -225,7 +239,9 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(tmp
     sdc.write_text("# ECC-generated SDC file\n", encoding="utf-8")
     config_path = tmp_path / "config/sta_ecc.json"
     config_path.parent.mkdir()
-    config_path.write_text(json.dumps(_default_sta_config()))
+    config_path.write_text(json.dumps(_multicorner_sta_config()))
+    workspace.config["sta"] = config_path
+    generate_timing_scripts(workspace)
     monkeypatch.setattr(
         ecc_runner,
         "collect_sta_signoff_items",
@@ -417,3 +433,386 @@ def test_power_rerun_invalidates_geometry_without_touching_live_replay(tmp_path)
         (geometry / name / "data").write_text("previous")
     discard_power_artifacts(tmp_path / "data", tmp_path / "feature", geometry_dir=geometry)
     assert sorted(p.name for p in geometry.iterdir()) == ["replay"]
+
+
+def _format_power_report(internal_mw: float, switching_mw: float, leakage_uw: float) -> str:
+    dynamic_mw = internal_mw + switching_mw
+    return (
+        f"Cell Internal Power  =    {internal_mw:.4f} mW\n"
+        f"Net Switching Power  =    {switching_mw:.4f} mW\n"
+        f"Total Dynamic Power  =    {dynamic_mw:.4f} mW\n"
+        f"Cell Leakage Power   =    {leakage_uw:.4f} uW\n"
+    )
+
+
+def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path, monkeypatch):
+    power_data_dir = tmp_path / "power_analysis_ecc" / "data" / "pw"
+    analysis_dir = tmp_path / "power_analysis_ecc" / "analysis"
+    analysis_dir.mkdir(parents=True)
+    step: Any = EccStep(
+        name=StepEnum.POWER_ANALYSIS.value,
+        directory=tmp_path / "power_analysis_ecc",
+        data=EccData(
+            dir=tmp_path / "power_analysis_ecc" / "data",
+            steps={StepEnum.POWER_ANALYSIS.value: power_data_dir},
+        ),
+        feature=EccFeature(dir=tmp_path / "power_analysis_ecc" / "feature"),
+        report=EccReport(
+            dir=tmp_path / "power_analysis_ecc" / "report",
+            step=tmp_path / "power_analysis_ecc" / "report" / "power_analysis.rpt",
+        ),
+        analysis=EccAnalysis(qor_metrics=analysis_dir / "qor_metrics.json"),
+    )
+
+    corner_specs = [
+        ("MAX", 125, "Cworst", _format_power_report(0.8, 1.4, 250.0)),
+        ("WCL", -40, "RCworst", _format_power_report(0.7, 1.3, 15.0)),
+        ("TYP", 25, "TYPICAL", _format_power_report(1.0, 2.0, 40.0)),
+        ("MIN", -40, "Cbest", _format_power_report(1.3, 2.2, 30.0)),
+        ("ML", 125, "RCbest", _format_power_report(1.5, 2.6, 900.0)),
+    ]
+    report_by_spef: dict[str, str] = {}
+    signoff_items: list[dict] = []
+    for corner, temp, rc, report_text in corner_specs:
+        lib_path = tmp_path / f"{corner}_{rc}.lib"
+        spef_path = tmp_path / f"gcd_{rc}_{temp}C.spef"
+        lib_path.write_text("lib\n", encoding="utf-8")
+        spef_path.write_text("*SPEF\n", encoding="utf-8")
+        report_by_spef[str(spef_path)] = report_text
+        signoff_items.append(
+            {
+                "corner": corner,
+                "temperature": temp,
+                "rcx_corner": rc,
+                "liberty_files": [str(lib_path)],
+                "spef_file": str(spef_path),
+            }
+        )
+
+    class MultiCornerFakePowerModule(FakePowerModule):
+        def __init__(self):
+            super().__init__()
+            self.current_spef = ""
+
+        def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+            self.current_spef = str(spef_path)
+            return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
+
+        def run_pw(self):
+            self.calls.append(("run_pw",))
+            assert self.output_dir is not None
+            power_report_dir = self.output_dir / "power_reporter"
+            power_report_dir.mkdir(parents=True, exist_ok=True)
+            (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(
+                report_by_spef[self.current_spef],
+                encoding="utf-8",
+            )
+            (power_report_dir / "instance_power.tsv").write_text("inst\t1.0\n", encoding="utf-8")
+            return True
+
+    workspace, _lib, sdc, _spef = _power_workspace(tmp_path, monkeypatch)
+    config_path = tmp_path / "config" / "sta_ecc.json"
+    config_path.parent.mkdir(exist_ok=True)
+    config_path.write_text(json.dumps(_multicorner_sta_config()), encoding="utf-8")
+    workspace.config["sta"] = config_path
+    generate_timing_scripts(workspace)
+    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda _w, _s: signoff_items)
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(ecc_runner, "save_data", lambda **_kwargs: True)
+    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
+
+    module: Any = MultiCornerFakePowerModule()
+    assert ecc_runner.run_power_analysis(workspace, step, module) is True
+
+    init_calls = [entry[1] for entry in module.calls if entry[0] == "init_pw"]
+    assert len(init_calls) == 5
+    # Nominal TYP/TYPICAL runs first into data/pw and is not re-run.
+    assert init_calls[0]["output_dir"] == power_data_dir
+    assert init_calls[0]["sdc_path"] == workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl"
+    assert (power_data_dir / "power_reporter" / "instance_power.tsv").is_file()
+
+    # Non-nominal corners run into data/pw_corners/<corner>_<temp>/<rc> with per-corner SDCs.
+    assert [call_args["output_dir"] for call_args in init_calls[1:]] == [
+        step.data.dir / "pw_corners" / "MAX_125" / "Cworst",
+        step.data.dir / "pw_corners" / "WCL_m40" / "RCworst",
+        step.data.dir / "pw_corners" / "MIN_m40" / "Cbest",
+        step.data.dir / "pw_corners" / "ML_125" / "RCbest",
+    ]
+    assert [call_args["sdc_path"] for call_args in init_calls[1:]] == [
+        workspace.directory / "origin/post_CTS/MAX_125_Cworst.tcl",
+        workspace.directory / "origin/post_CTS/WCL_m40_RCworst.tcl",
+        workspace.directory / "origin/post_CTS/MIN_m40_Cbest.tcl",
+        workspace.directory / "origin/post_CTS/ML_125_RCbest.tcl",
+    ]
+
+    # Nominal top-level report and summary stay at TYP/TYPICAL.
+    assert step.report.step.read_text(encoding="utf-8") == corner_specs[2][3]
+    nominal_summary = read_sta_power_summary_json(step.feature.dir / STA_POWER_SUMMARY_FILENAME)
+    assert nominal_summary is not None
+    assert nominal_summary.internal_uw == 1000.0
+    assert nominal_summary.leakage_uw == 40.0
+
+    # Per-corner reports and summaries exist for every corner (including TYP_25/TYPICAL).
+    for corner_dir in (
+        "MAX_125/Cworst",
+        "WCL_m40/RCworst",
+        "TYP_25/TYPICAL",
+        "MIN_m40/Cbest",
+        "ML_125/RCbest",
+    ):
+        assert (step.report.dir / corner_dir / STA_POWER_REPORT_FILENAME).is_file()
+        assert (
+            read_sta_power_summary_json(step.feature.dir / corner_dir / STA_POWER_SUMMARY_FILENAME)
+            is not None
+        )
+
+    power_step = json.loads(
+        (step.feature.dir / "power_analysis.step.json").read_text(encoding="utf-8")
+    )
+    assert power_step["corner"] == "TYP"
+    assert power_step["rc"] == "TYPICAL"
+    assert power_step["temp"] == 25
+    assert power_step["vcd_used"] is None
+    assert power_step["power_summary"]["internal_uw"] == 1000.0
+    assert [(c["corner"], c["rc"]) for c in power_step["corners"]] == [
+        ("MAX", "Cworst"),
+        ("WCL", "RCworst"),
+        ("TYP", "TYPICAL"),
+        ("MIN", "Cbest"),
+        ("ML", "RCbest"),
+    ]
+    assert power_step["worst_case"] == {
+        "max_total_power_mw": 5.0,
+        "max_total_corner": "ML_125/RCbest",
+        "max_leakage_power_mw": 0.9,
+        "max_leakage_corner": "ML_125/RCbest",
+        "max_internal_power_mw": 1.5,
+        "max_switching_power_mw": 2.6,
+    }
+
+
+def test_power_analysis_fails_closed_when_any_signoff_corner_spef_is_missing(tmp_path, monkeypatch):
+    power_data_dir = tmp_path / "power_analysis_ecc" / "data" / "pw"
+    step: Any = EccStep(
+        name=StepEnum.POWER_ANALYSIS.value,
+        data=EccData(
+            dir=tmp_path / "power_analysis_ecc" / "data",
+            steps={StepEnum.POWER_ANALYSIS.value: power_data_dir},
+        ),
+        feature=EccFeature(dir=tmp_path / "power_analysis_ecc" / "feature"),
+        report=EccReport(
+            dir=tmp_path / "power_analysis_ecc" / "report",
+            step=tmp_path / "power_analysis_ecc" / "report" / "power_analysis.rpt",
+        ),
+    )
+    workspace, liberty, _sdc, typ_spef = _power_workspace(tmp_path, monkeypatch)
+    missing_ml_spef = tmp_path / "gcd_RCbest_125C.spef"
+    monkeypatch.setattr(
+        ecc_runner,
+        "collect_sta_signoff_items",
+        lambda _w, _s: [
+            {
+                "corner": "TYP",
+                "temperature": 25,
+                "rcx_corner": "TYPICAL",
+                "liberty_files": [str(liberty)],
+                "spef_file": str(typ_spef),
+            },
+            {
+                "corner": "ML",
+                "temperature": 125,
+                "rcx_corner": "RCbest",
+                "liberty_files": [str(liberty)],
+                "spef_file": str(missing_ml_spef),
+            },
+        ],
+    )
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    module: Any = FakePowerModule()
+
+    assert ecc_runner.run_power_analysis(workspace, step, module) is False
+    assert all(entry[0] != "init_pw" for entry in module.calls)
+
+
+def test_power_analysis_isolates_non_nominal_corners_in_subprocesses_for_native_module(
+    tmp_path, monkeypatch
+):
+    from chipcompiler.tools.ecc import power_multicorner
+
+    power_data_dir = tmp_path / "power_analysis_ecc" / "data" / "pw"
+    log_dir = tmp_path / "power_analysis_ecc" / "log"
+    analysis_dir = tmp_path / "power_analysis_ecc" / "analysis"
+    analysis_dir.mkdir(parents=True)
+    step: Any = EccStep(
+        name=StepEnum.POWER_ANALYSIS.value,
+        directory=tmp_path / "power_analysis_ecc",
+        data=EccData(
+            dir=tmp_path / "power_analysis_ecc" / "data",
+            steps={StepEnum.POWER_ANALYSIS.value: power_data_dir},
+        ),
+        feature=EccFeature(dir=tmp_path / "power_analysis_ecc" / "feature"),
+        report=EccReport(
+            dir=tmp_path / "power_analysis_ecc" / "report",
+            step=tmp_path / "power_analysis_ecc" / "report" / "power_analysis.rpt",
+        ),
+        analysis=EccAnalysis(qor_metrics=analysis_dir / "qor_metrics.json"),
+    )
+    step.log.dir = log_dir
+
+    workspace, liberty, _sdc, typ_spef = _power_workspace(tmp_path, monkeypatch)
+    ml_spef = tmp_path / "gcd_RCbest_125C.spef"
+    ml_spef.write_text("*SPEF\n", encoding="utf-8")
+    config_path = tmp_path / "config" / "sta_ecc.json"
+    config_path.parent.mkdir(exist_ok=True)
+    config_path.write_text(json.dumps(_multicorner_sta_config()), encoding="utf-8")
+    workspace.config["sta"] = config_path
+    generate_timing_scripts(workspace)
+
+    monkeypatch.setattr(
+        ecc_runner,
+        "collect_sta_signoff_items",
+        lambda _w, _s: [
+            {
+                "corner": "TYP",
+                "temperature": 25,
+                "rcx_corner": "TYPICAL",
+                "liberty_files": [str(liberty)],
+                "spef_file": str(typ_spef),
+            },
+            {
+                "corner": "ML",
+                "temperature": 125,
+                "rcx_corner": "RCbest",
+                "liberty_files": [str(liberty)],
+                "spef_file": str(ml_spef),
+            },
+        ],
+    )
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(ecc_runner, "save_data", lambda **_kwargs: True)
+    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
+
+    native = Mock()
+    native.init_pw.return_value = True
+    native.destroy_pw.return_value = True
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = native
+    monkeypatch.setattr(
+        module,
+        "feature_sammry",
+        lambda json_path: Path(json_path).write_text(
+            json.dumps({"Instances": {"iopads": {"num": 0}}}),
+            encoding="utf-8",
+        )
+        or True,
+    )
+
+    def _run_pw_nominal():
+        report_dir = power_data_dir / "power_reporter"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / STA_POWER_REPORT_FILENAME).write_text(POWER_REPORT_TEXT, encoding="utf-8")
+        return True
+
+    native.run_pw.side_effect = _run_pw_nominal
+    monkeypatch.setattr(
+        module, "save_data", lambda path: Path(path).mkdir(parents=True, exist_ok=True)
+    )
+    monkeypatch.setattr(module, "is_db_data_exists", lambda path: Path(path).is_dir())
+
+    subprocess_calls: list[dict[str, Any]] = []
+
+    def _fake_subprocess(
+        _workspace,
+        *,
+        db_config,
+        snapshot,
+        corner,
+        rc,
+        output_dir,
+        lib_paths,
+        sdc_path,
+        spef_path,
+        log_path,
+    ):
+        subprocess_calls.append(
+            {
+                "db_config": db_config,
+                "snapshot_exists": Path(snapshot).is_dir(),
+                "corner": corner,
+                "rc": rc,
+                "output_dir": output_dir,
+                "lib_paths": lib_paths,
+                "sdc_path": sdc_path,
+                "spef_path": spef_path,
+                "log_path": log_path,
+            }
+        )
+        report_dir = Path(output_dir) / "power_reporter"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / STA_POWER_REPORT_FILENAME).write_text(
+            _format_power_report(1.5, 2.5, 800.0),
+            encoding="utf-8",
+        )
+        return True
+
+    monkeypatch.setattr(power_multicorner, "_run_ipw_subprocess", _fake_subprocess)
+
+    assert ecc_runner.run_power_analysis(workspace, step, module) is True
+    # Only the nominal corner ran in-process.
+    native.run_pw.assert_called_once_with()
+    assert len(subprocess_calls) == 1
+    assert subprocess_calls[0]["corner"] == "ML"
+    assert subprocess_calls[0]["rc"] == "RCbest"
+    assert subprocess_calls[0]["snapshot_exists"] is True
+    assert subprocess_calls[0]["log_path"] == log_dir / "pw-corner-ML_125_RCbest.log"
+
+
+def test_run_ipw_subprocess_fails_closed_on_nonzero_exit(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc import power_multicorner
+
+    class _CrashedProcess:
+        def __init__(self, target, args):
+            self.target = target
+            self.args = args
+            self.exitcode = -6
+
+        def start(self):
+            return None
+
+        def join(self, timeout=None):
+            return None
+
+        def is_alive(self):
+            return False
+
+        def terminate(self):
+            return None
+
+        def kill(self):
+            return None
+
+        def close(self):
+            return None
+
+    class _FakeContext:
+        def Process(self, target, args):
+            return _CrashedProcess(target, args)
+
+    monkeypatch.setattr(power_multicorner.multiprocessing, "get_context", lambda _m: _FakeContext())
+    workspace = Workspace(directory=tmp_path)
+    out_dir = tmp_path / "pw_corners" / "ML_125" / "RCbest"
+    assert (
+        power_multicorner._run_ipw_subprocess(
+            workspace,
+            db_config="",
+            snapshot=tmp_path / "snapshot",
+            corner="ML",
+            rc="RCbest",
+            output_dir=out_dir,
+            lib_paths=["ml.lib"],
+            sdc_path="ml.tcl",
+            spef_path="ml.spef",
+            log_path=tmp_path / "pw-corner.log",
+        )
+        is False
+    )
