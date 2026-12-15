@@ -17,6 +17,7 @@ from chipcompiler.tools.klayout_tool.spice_netlist import (
     _extract_def_section,
     _split_def_statements,
     _unescape_def_name,
+    read_text_maybe_gzip,
 )
 
 #: Mapping from DEF metal/poly layer names to ICS55 GDS ``(layer, datatype=6)`` text layers.
@@ -125,7 +126,7 @@ def extract_def_port_labels(def_path: Path | str) -> list[PortLabel]:
     path = Path(def_path)
     if not path.is_file():
         raise FileNotFoundError(f"DEF file not found: {path}")
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = read_text_maybe_gzip(path)
     dbu_per_um = _parse_units_dbu_per_um(text)
 
     labels: list[PortLabel] = []

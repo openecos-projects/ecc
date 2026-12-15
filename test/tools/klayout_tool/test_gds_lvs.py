@@ -1,5 +1,6 @@
 """Unit and live KLayout 0.30.7 integration tests for post-harden GDS LVS."""
 
+import gzip
 import json
 import subprocess
 from pathlib import Path
@@ -269,6 +270,46 @@ def test_gds_labels_stamps_datatype_6_with_chip_finish_origin_shift(tmp_path):
     assert texts["VSS"] == (30.8, 30.0)
 
 
+def test_gzipped_def_and_cdl_supported_for_netlist_and_labels(tmp_path):
+    db = pytest.importorskip("klayout.db")
+
+    cdl_gz = tmp_path / "stdcells.cdl.gz"
+    with gzip.open(cdl_gz, "wt", encoding="utf-8") as handle:
+        handle.write(
+            ".SUBCKT INVX1_9TSVT A VDD VSS Y VNW VPW\n"
+            "MNM0 Y A VSS VPW nm1p2_svt_lp W=470e-9 L=60e-9\n"
+            "MPM0 Y A VDD VNW pm1p2_svt_lp W=590e-9 L=60e-9\n"
+            ".ENDS\n"
+            ".SUBCKT FILLCAP4_9TSVT VDD VSS VNW VPW\n"
+            "MPM0 n1 n2 VDD VNW pm1p2_svt_lp W=590e-9 L=60e-9\n"
+            ".ENDS\n"
+            ".SUBCKT TAPX1_9TSVT VDD VSS VNW VPW\n"
+            ".ENDS\n"
+        )
+
+    def_gz = tmp_path / "mini_inv.def.gz"
+    with gzip.open(def_gz, "wt", encoding="utf-8") as handle:
+        handle.write(_MINI_BLOCK_DEF)
+
+    spice_out = tmp_path / "mini_inv.spice"
+    res = generate_spice_netlist(def_gz, [cdl_gz], spice_out)
+    assert res.emitted_instances == 2
+    assert res.omitted_physical_instances == 1
+    assert "Xu_inv A VDD VSS Y VDD VSS INVX1_9TSVT" in spice_out.read_text(encoding="utf-8")
+
+    labels = extract_def_port_labels(def_gz)
+    assert {lbl.name for lbl in labels} == {"A", "Y", "VDD", "VSS"}
+
+    ly = db.Layout()
+    ly.dbu = 0.001
+    ly.create_cell("mini_inv")
+    in_gds = tmp_path / "in.gds"
+    ly.write(str(in_gds))
+    out_gds = tmp_path / "out.gds"
+    stamped = stamp_def_port_labels_on_gds(in_gds, def_gz, out_gds, "mini_inv")
+    assert len(stamped) == 4
+
+
 def test_run_gds_lvs_preconditions_and_nonzero_exit_fail_closed(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="mini_inv"))
     step = EccStep(
@@ -349,11 +390,16 @@ def _build_mini_inv_gds(out_gds: Path, *, inject_short: bool = False) -> None:
     or not (_ICS55_LVS_DECK.is_file() and _ICS55_SVT_GDS.is_file() and _ICS55_SVT_CDL.is_file()),
     reason="Requires live KLayout binary (KLAYOUT_BIN) and PR-PDK-1 ICS55 assets",
 )
-def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path):
+@pytest.mark.parametrize("def_filename", ["mini_inv.def", "mini_inv.def.gz"])
+def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path, def_filename):
     pytest.importorskip("klayout.db")
 
-    in_def = tmp_path / "mini_inv.def"
-    in_def.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
+    in_def = tmp_path / def_filename
+    if def_filename.endswith(".gz"):
+        with gzip.open(in_def, "wt", encoding="utf-8") as handle:
+            handle.write(_MINI_BLOCK_DEF)
+    else:
+        in_def.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
 
     pdk = PDK(
         name="ics55-v2",
@@ -377,6 +423,7 @@ def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path):
     build_step_space(clean_step)
     assert run_step(clean_ws, clean_step) is True
 
+    assert clean_step.feature.step is not None
     summary_path = Path(clean_step.feature.step)
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["matched"] is True
@@ -410,6 +457,7 @@ def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path):
     build_step_space(bad_step)
     assert run_step(bad_ws, bad_step) is True
 
+    assert bad_step.feature.step is not None
     bad_summary = json.loads(Path(bad_step.feature.step).read_text(encoding="utf-8"))
     assert bad_summary["matched"] is False
     assert bad_summary["status"] == "Mismatch"

@@ -5,6 +5,7 @@ signal nets, pins, and special nets from a post-route/harden DEF file to emit
 a deterministic SPICE schematic with double-quoted ``.INCLUDE`` paths.
 """
 
+import gzip
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -72,6 +73,19 @@ class SpiceNetlistResult:
     top_ports: list[str]
 
 
+def read_text_maybe_gzip(path: Path) -> str:
+    """Read UTF-8 text from *path*, transparently decompressing gzip files."""
+    if path.suffix.lower() == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    with path.open("rb") as raw:
+        magic = raw.read(2)
+    if magic == b"\x1f\x8b":
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def _unescape_def_name(token: str) -> str:
     """Normalize DEF backslash-escaped identifiers (e.g. ``a\\[0\\]`` -> ``a[0]``)."""
     out = re.sub(r"\\([^\s])", r"\1", token)
@@ -105,7 +119,7 @@ def parse_cdl_subckts(cdl_paths: Sequence[Path | str]) -> dict[str, CdlSubckt]:
         path = Path(raw_path).resolve()
         if not path.is_file():
             raise FileNotFoundError(f"PDK CDL file not found: {path}")
-        lines = _join_spice_lines(path.read_text(encoding="utf-8", errors="replace"))
+        lines = _join_spice_lines(read_text_maybe_gzip(path))
         current_name: str | None = None
         current_ports: tuple[str, ...] = ()
         has_devices = False
@@ -161,7 +175,7 @@ def parse_def_for_lvs(def_path: Path | str) -> DefNetlistData:
     path = Path(def_path)
     if not path.is_file():
         raise FileNotFoundError(f"DEF file not found: {path}")
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = read_text_maybe_gzip(path)
 
     design_match = re.search(r"^\s*DESIGN\s+(\S+)\s*;", text, re.MULTILINE)
     design = _unescape_def_name(design_match.group(1)) if design_match else ""
