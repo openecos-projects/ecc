@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER
 from chipcompiler.data.artifacts.names import temperature_token as temperature_token
+from chipcompiler.data.pdk.profiles import require_installed_liberty
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
@@ -236,6 +237,7 @@ def run_sta_without_spef(
             liberty_path for liberty_path in liberty_paths if not os.path.isfile(liberty_path)
         ]
         if not liberty_paths or missing_liberty_paths:
+            require_installed_liberty(missing_liberty_paths)
             raise FileNotFoundError(
                 f"STA liberty files are missing: {missing_liberty_paths or liberty_paths}"
             )

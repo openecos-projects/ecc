@@ -5,6 +5,7 @@ from pathlib import Path
 from chipcompiler.data.artifacts.names import temperature_token
 from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.handshake.messages import ParasiticsSource
+from chipcompiler.data.pdk.profiles import require_installed_liberty
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
@@ -63,6 +64,7 @@ def collect_sta_signoff_items(workspace: Workspace, step: EccStep) -> list[dict]
                     return []
                 temperature = liberty["temperature"]
                 liberty_files = liberty["path"]
+                require_installed_liberty([*liberty_files, *liberty.get("min_path", [])])
                 spef_file = (
                     str(declared_spef)
                     if source.rcx_output_dir is None

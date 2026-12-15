@@ -229,6 +229,7 @@ class PdkShowInput:
     project: ProjectOptions = ProjectOptions()
     root: str | None = None
     pdk: str | None = None
+    profile: str | None = None
 
 
 @dataclass(frozen=True)

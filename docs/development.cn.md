@@ -254,7 +254,7 @@ chipcompiler/cli/commands/        # typer 命令定义层（薄）
   ├── param.py                    # param 子应用（list/show/set/unset/diff）
   ├── macro.py                    # macro 子应用（set/remove/show/import）
   ├── doc.py                      # doc 命令（在终端渲染内置指南）
-  ├── pdk.py                      # pdk 子应用（set-root/show/unset）
+  ├── pdk.py                      # pdk 子应用（set-root/show/verify/unset）
   ├── project_config.py           # project 子应用（set/unset/add/remove/show）
   ├── workspace.py                # workspace 子应用（import/refresh）
   ├── signoff.py                  # signoff 子应用（inspect/export）
@@ -266,7 +266,7 @@ chipcompiler/cli/command_handlers/  # 业务处理层（唯一的处理器包，
   ├── inspect.py                  # status / log / config
   ├── doctor.py                   # doctor（组装 env_probe 结果为 records）
   ├── param.py                    # param 五子命令（校验 + 经 cli/project/toml_edit.py 做 TOML 定点改写）
-  ├── pdk.py                      # pdk 三子命令（TOML 定点改写 + root 来源解析）
+  ├── pdk.py                      # pdk 子命令（TOML 定点改写 + root 来源解析）
   ├── project_config.py           # project 五子命令（声明 schema + 经 cli/project/config_fields.py 做 TOML 定点改写）
   ├── workspace_params.py         # workspace 局部 param set/unset/list/diff（改 home/params.toml + 失效后缀步骤）
   ├── macro.py                    # macro set/remove/show/import（渲染 macro_location.tcl + 写 params.toml）
@@ -639,11 +639,22 @@ filelist 模式下把 `design.rtl` 设为单个 filelist 路径，如 `rtl = ["r
 - `get_yosys_runtime()` 返回供子进程使用的 `(command, env)`；
 - `check_slang_support()` 执行 slang 前端预检：先探测内置前端（`yosys -p "help read_slang"`），再回退到旧式插件构建的 `yosys -p "plugin -i slang"`。
 
-找不到 Yosys 时，用 ECC 安装脚本的 `--with-toolchain` 安装受管工具链（见 [README](../README.cn.md#安装)）。安装脚本的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`。指向已有的 OSS CAD Suite：
+找不到 Yosys 时，用 `ecosup install --channel alpha` 安装受管工具链（见 [README](../README.cn.md#安装)）。安装脚本的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`。指向已有的 OSS CAD Suite：
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
 ```
+
+### 协议、PDK 校验与发布审计
+
+`ecc version --json` 仅返回七个字段，分别为 `schema_version`（2）、`version`、`commit`、`cli_protocol_version`（2）、`workspace_schema_version`（3）、`pdk_schema`（`ics55-v2`）和 `supported_pdk_profiles`（lite、standard、full）。CCS 是独立扩展。
+`ecc pdk verify --profile standard --json` 默认校验 5 组角，也可选择 `lite`、`full` 或 `auto`，详见 [9T 校验说明](pdk.md#9t-installation-validation)。
+`ecc check-update` 默认查询 Nightly 静态索引，支持 `ECC_UPDATE_CHANNEL_URL`、旧变量 `ECC_UPDATE_RELEASES_URL` 和离线模式 `ECC_OFFLINE=1`。
+
+Kepler Formal 第一方代码于 2026-09-14（`a6577824`）改为 Apache-2.0，2026-12-04（`252f7172`）完成 `regress/*` 重授权。
+发布前仍需核验第三方子模块，特别是 Glucose 源码头的竞赛使用条款。
+`gds_merge.py` 及 post-harden 物理签核（GDS DRC/LVS）在进程内导入 `klayout 0.30.2`（GPL-3.0-or-later），需审计打包与对应源码分发，并评估独立合并/签核解耦方案。
+详见[发布审计与解耦路线](development.md#kepler-formal-lec-engine)。
 
 ### Sizer
 

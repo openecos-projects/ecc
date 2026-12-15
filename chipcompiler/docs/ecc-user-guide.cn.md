@@ -301,11 +301,11 @@ sizer 0.1.0-alpha
 klayout 0.30.2
 ```
 
-`--json` 输出机器可读契约：`schema_version` 是该 JSON 的版本，`cli_contract` 是 CLI 命令面/退出码契约的版本号（ECOS Studio 用它与 `runtime` 字段判定 runtime 兼容性），`tools` 是按 flow 运行时相同方式从当前环境解析的工具版本：
+`--json` 仅输出 ADR-D7 兼容性契约的七个字段。查看工具版本请运行 `ecc version`。
 
 ```console
 $ ecc version --json
-{"schema_version": 2, "runtime": "ECC CLI", "ecc": "0.1.0a12", "dreamplace": "0.1.0a7", "ecc_tools": "0.1.0a13", "cli_contract": 1, "tools": {"yosys": "0.69+24", "sizer": "0.1.0-alpha", "klayout": "0.30.2"}}
+{"schema_version": 2, "version": "0.1.0a12", "commit": "unknown", "cli_protocol_version": 2, "workspace_schema_version": 3, "pdk_schema": "ics55-v2", "supported_pdk_profiles": ["ics55-9t-lite", "ics55-9t-standard", "ics55-9t-full"]}
 ```
 
 ## 2.5. check-update — 检查 nightly 更新

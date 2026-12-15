@@ -5,9 +5,10 @@ policies. Keep tool execution, subprocesses and CLI output outside this package.
 
 ## Layout
 
-- flow/ owns flow vocabulary, planning and ledger parsing. workspace/ owns workspace
-  models, configuration and paths. step/ owns directory names, metrics and result projection.
-  handshake/ owns request and response types and codecs.
+- pdk/ owns process descriptions and installation profiles. flow/ owns flow vocabulary,
+  planning and ledger parsing. workspace/ owns workspace models, configuration and paths.
+  step/ owns directory names, metrics and result projection. handshake/ owns request and
+  response types and codecs.
 - signoff/ owns ancestry records and read-only evidence checks. tool/ owns the
   manifest model, built-in tool identities and config reads. It can read plugin
   declarations without loading executable code or changing package paths.

@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import output_verilog_path
+from chipcompiler.data.pdk.profiles import require_installed_liberty
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
@@ -179,9 +180,11 @@ def _tech_text(
     env = cmdfile.CommandFile(prefix="-", dialect=cmdfile.PLAIN_DIALECT)
     env.option("lef", workspace.pdk.tech, value_type=cmdfile.ValueType.PATH, omit_empty=True)
     env.options("lef", workspace.pdk.lefs, value_type=cmdfile.ValueType.PATH)
+    setup_libs = workspace.pdk.libs if libs is None else libs
+    require_installed_liberty(setup_libs)
     env.options(
         "lib",
-        workspace.pdk.libs if libs is None else libs,
+        setup_libs,
         value_type=cmdfile.ValueType.PATH,
     )
     if min_libs:

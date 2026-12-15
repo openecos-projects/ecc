@@ -4,7 +4,7 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
 
 ## Root and release
 
-- `ECC_PDK_ROOT` is the only PDK-root environment variable. A project's
+- The CLI checks `ECC_PDK_ROOT` then `CHIPCOMPILER_ICS55_PDK_ROOT`. A project's
   `[pdk] root` (or `--pdk-root`/`pdk_root` parameter where accepted) takes
   precedence over it; for ICS55 the source-tree fallback is
   `<ecc checkout>/../pdk/icsprout55-pdk`. Install the extracted Liberty and GDS
@@ -17,6 +17,37 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
   re-run (`pdk_root_not_persisted`) instead of silently re-resolving against
   whatever `ECC_PDK_ROOT` happens to be set to; rerun with `ecc run
   --overwrite` to pin the resolved root into the workspace.
+
+## 9T installation validation
+
+`chipcompiler/data/pdk/profiles.py` defines the package dependencies and exact
+Liberty paths. The synthesis input remains MAX. Verification checks the
+technology and cell LEFs, four GDS groups (five files), RCX process files
+and capacitance tables, and all three Vt libraries for each required corner.
+
+| Option | Required NLDM corners |
+|---|---|
+| `--profile lite` | MAX `ss_v1p08_125c`, TYP `tt_v1p2_25c`, MIN `ff_v1p32_-40c` |
+| `--profile standard` (default) | Lite plus WCL `ss_v1p08_-40c` and ML `ff_v1p32_125c` |
+| `--profile full` | Standard plus 11 voltage and temperature corners (48 files total) |
+| `--profile auto` | At least lite, reporting the highest complete profile |
+
+`ecc pdk verify --root DIR --json` reports the selected root followed by a
+verification record. With `release-files.sha256` in the root, ECC checks the
+SHA-256 of every installed 9T release Liberty and GDS file and reports
+`invalid_files`. Unmanaged trees without this manifest get structural checks.
+Release packaging must always validate every derived file against the upstream
+manifest. The legacy base plus seven supplemental archives resolve to full.
+
+`detected_pdk_profile` describes NLDM coverage. `available_corners` includes
+only complete Vt triples. Optional CCS packages are grouped by Vt and process.
+`available_ccs_packages` lists complete groups and `detected_pdk_extensions`
+includes `ics55-9t-ccs` when all nine are present. A partially populated
+package fails verification. A project that selects extra signoff libraries
+also needs those files. Check `missing_files`, `missing_pdk_tier` and
+`install_hint` on failure, then use the suggested `ecosup pdk add` command.
+For example, adding `standard` supplies WCL and ML, `extra` adds low-voltage
+and 85 °C models, and `ccs` adds current-source models.
 
 ## Point-tool configs
 

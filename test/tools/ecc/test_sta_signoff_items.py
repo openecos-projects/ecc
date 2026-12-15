@@ -217,3 +217,16 @@ def test_sta_uses_macro_library_for_the_same_rc_corner(tmp_path):
             "spef_file": str(tmp_path / "rcx_ecc/output/top_RCworst_m40C.spef"),
         },
     ]
+
+
+def test_sta_names_missing_selected_sta_package(tmp_path):
+    config = sta_config(signoff=[{"WCL": ["Cworst"]}])
+    group = next(group for group in config["liberty"] if group["corner"] == "WCL")
+    group["path"] = [str(tmp_path / path.lstrip("/")) for path in group["path"]]
+    config_path = tmp_path / "config" / "sta_ecc.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps(config))
+    workspace = Workspace(directory=tmp_path, pdk=PDK(spef=tmp_path / "design.spef"))
+    step = sta_step_with_request(tmp_path, {})
+    with pytest.raises(ValueError, match="ics55-9t-nldm-sta.*ecosup pdk add standard"):
+        ecc_runner.collect_sta_signoff_items(workspace, step)

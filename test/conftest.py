@@ -75,16 +75,25 @@ def create_minimal_ics55_pdk(root, release="v2"):
             lef_path = flavor_dir / "lef" / f"ICsprout55_9T{vt}_basic.lef"
             lef_path.parent.mkdir(parents=True, exist_ok=True)
             lef_path.write_text("VERSION 5.8 ;\n")
-
-            lib_path = flavor_dir / "liberty" / f"ICsprout55_9T{vt}_ss_v1p08_125c_basic_nldm.lib"
-            lib_path.parent.mkdir(parents=True, exist_ok=True)
-            lib_path.write_text("library(test) { }\n")
     else:
         raise ValueError(f"unknown ICS55 release fixture: {release!r}")
 
     from chipcompiler.data.pdk import PDK_ICS55
+    from chipcompiler.data.pdk.profiles import rcx_paths
+    from chipcompiler.data.workspace.tool_configs import tool_config
 
-    for path in PDK_ICS55(root).gds:
+    pdk = PDK_ICS55(root)
+    paths = list(pdk.gds)
+    if release == "v2":
+        sta = tool_config(TEST_DIR.parent / "chipcompiler/tools/ecc/configs", "sta_ecc.json", pdk)
+        for group in sta["liberty"]:
+            for path in group["path"]:
+                library = root / path.lstrip("/")
+                library.parent.mkdir(parents=True, exist_ok=True)
+                library.write_text("library(test) { }\n")
+        paths.extend(root / path for path in rcx_paths(pdk))
+
+    for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 

@@ -341,7 +341,7 @@ chipcompiler/cli/commands/        # typer command definition layer (thin)
   ├── param.py                    # param sub-app (list/show/set/unset/diff)
   ├── macro.py                    # macro sub-app (set/remove/show/import)
   ├── doc.py                      # doc command (render the bundled guides in the terminal)
-  ├── pdk.py                      # pdk sub-app (set-root/show/unset)
+  ├── pdk.py                      # pdk sub-app (set-root/show/verify/unset)
   ├── project_config.py           # project sub-app (set/unset/add/remove/show)
   ├── workspace.py                # workspace sub-app (import/refresh)
   ├── signoff.py                  # signoff sub-app (inspect/export)
@@ -354,7 +354,7 @@ chipcompiler/cli/command_handlers/  # business logic layer (stateful / heavy)
   ├── inspect.py                  # status / log / config
   ├── doctor.py                   # doctor (assembles env_probe results into records)
   ├── param.py                    # the five param subcommands (validation + TOML edits via cli/project/toml_edit.py)
-  ├── pdk.py                      # the three pdk subcommands (surgical TOML edit + root source resolution)
+  ├── pdk.py                      # the pdk subcommands (surgical TOML edit + root source resolution)
   ├── project_config.py           # the five project subcommands (declaration schema + TOML edits via cli/project/config_fields.py)
   ├── workspace_params.py         # workspace-scoped param set/unset/list/diff (home/params.toml mutation + step invalidation)
   ├── macro.py                    # macro set/remove/show/import (macro_location.tcl render + params.toml writes)
@@ -436,6 +436,26 @@ Commands dispatched through `execute_command()` use a "list of records":
 `ecc version` formats version metadata directly; `--json` emits the versioned
 desktop CLI contract. `ecc gdsview` and `ecc chipview` use the normal result
 renderer and support `--plain`/`--json`.
+
+### Compatibility and update checks
+
+`ecc version --json` returns exactly seven fields under ADR-D7. They are
+`schema_version` (2), `version`, `commit`, `cli_protocol_version` (2),
+`workspace_schema_version` (3), `pdk_schema` (`ics55-v2`) and
+`supported_pdk_profiles` (`ics55-9t-lite`, `ics55-9t-standard`, `ics55-9t-full`).
+PDK verification reports CCS as an optional extension. The commit comes from
+the CI stamp, then the ECC checkout's Git HEAD, with `unknown` as the fallback.
+Run `ecc version` for the tool inventory.
+
+`ecc check-update` reads `/v1/channels/nightly.json` on GitHub Pages with OSS
+fallback. To select Alpha, point `ECC_UPDATE_CHANNEL_URL` at
+`https://openecos-projects.github.io/ecos-installer/v1/channels/alpha.json`.
+A comma-separated list tries mirrors in order. This override takes precedence
+over `ECC_UPDATE_RELEASES_URL`, which also accepts a static
+`/v1/compat/nightly-releases.json` array. `ECC_OFFLINE=1` skips all requests.
+Failures and offline checks report `unknown`. The advisory reads `payload.latest`
+or a bare channel payload. It makes no trust or installation decision.
+Use ecosup for signature verification, rollback protection and activation.
 
 ### Adding A New Command
 
@@ -1077,9 +1097,8 @@ Runtime handling:
   builtin frontend (`yosys -p "help read_slang"`), then falls back to
   `yosys -p "plugin -i slang"` for older plugin-based builds.
 
-If Yosys is not found, install the managed toolchain with the ECC installer
-`--with-toolchain` flag (see the [README](../README.md#installation)). The
-installer wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and
+Install the managed backend with `ecosup install --channel alpha` (see the
+[README](../README.md#installation)). Its wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and
 `ECC_PDK_ROOT`. To point at an existing OSS CAD Suite instead:
 
 ```bash
@@ -1090,16 +1109,32 @@ export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
 
 Every LEC step (inserted `lec@<step>` checks and `post_route_lec`) runs the
 kepler-formal equivalence checker
-(GPL-3.0, invoked as a separate process). Resolution priority in
+(Apache-2.0 first-party code, invoked as a separate process). Resolution priority in
 `chipcompiler/tools/kepler_formal/utility.py`:
 
 1. Release root through `CHIPCOMPILER_KEPLER_FORMAL_ROOT` (root-level
    `kepler-formal` launcher, then `bin/kepler-formal`).
 2. System PATH through `kepler-formal`.
 
-Manual install builds from source: kepler-formal is GPL-3.0-only, so ECOS
-does not redistribute built binaries — each user builds their own copy (see
-the upstream [build instructions](https://github.com/keplertech/kepler-formal#build-instructions)):
+Upstream `keplertech/kepler-formal` relicensed first-party code under
+**Apache-2.0** on 2026-09-14 in [a6577824](https://github.com/keplertech/kepler-formal/commit/a6577824).
+On 2026-12-04 [252f7172](https://github.com/keplertech/kepler-formal/commit/252f7172)
+moved the remaining `regress/*` CNF benchmarks to Apache-2.0 and removed
+`LICENSES/GPL-3.0-only.txt`. Check that the distribution fork includes the
+second change. Older checkouts can still label those benchmarks GPL-only.
+
+Audit each pinned dependency and the linked binary before redistribution.
+For example, the `f025fa2` checkout has Apache-2.0 in naja (`1d33c24`) and
+MIT notices in kissat (`8af8e56`), cadical (`7b99c07`) and yaml-cpp (`a83cd31`).
+Glucose (`7f887ab`) has a top-level MIT license, but
+[`core/Solver.cc`](https://github.com/audemard/glucose/blob/7f887abba7cf13636a5ac2d28653668a20a91b25/core/Solver.cc)
+also carries a competition-use condition for the parallel implementation.
+Reconcile the source headers with the actual objects linked, confirm terms with
+the maintainers and compliance owner, and inventory dynamic system libraries.
+Record versions, notices and source provenance in the release SBOM.
+
+For a manual build, follow the upstream
+[build instructions](https://github.com/keplertech/kepler-formal#build-instructions).
 
 ```bash
 git clone --recurse-submodules https://github.com/keplertech/kepler-formal.git
@@ -1119,6 +1154,23 @@ tool's stdout evidence (`No difference was found.`, or for SEC
 `No binary-defined difference was found.`); upgrading kepler-formal requires
 rerunning the LEC integration tests, because the tool exits 0 even for an
 unequal netlist pair.
+
+### KLayout distribution audit
+
+The [klayout 0.30.2 Python distribution](https://pypi.org/project/klayout/0.30.2/)
+declares **GPL-3.0-or-later**. PyInstaller bundles it, and
+[`gds_merge.py`](../chipcompiler/tools/ecc/gds_merge.py) and the post-harden
+physical signoff modules (GDS DRC/LVS) import `klayout.db` in-process. Changing
+the thumbnail renderer alone leaves that dependency in the bundle.
+
+Before distribution, inventory bundled Python and native libraries, review the
+in-process integration with the compliance owner, and archive notices, license
+texts and matching build sources. For network distribution, review applicable
+[GPLv3 section 6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6)
+Corresponding Source access and retention with counsel. Track an independent
+C++ or Rust GDS merger as the decoupling path. Compare hierarchy, cell naming,
+layers, units and geometry against the existing merger, rerun the GCD Harden
+flow and inspect the frozen import graph before dropping KLayout.
 
 ### LEC Engine (`lec_engine`)
 
@@ -1192,6 +1244,12 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 ```
 
 ### PDK
+
+The default `ecosup install` selects `ics55-9t-standard`.
+Run `ecc pdk verify --profile standard --json` for the default installation,
+or `ecc pdk verify --profile auto --json` to identify a local tree.
+The [9T validation guide](pdk.md#9t-installation-validation) describes
+`lite`, `standard`, `full` and the optional CCS packages.
 
 See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, ICS55
 `VERSION` release selection, and point-tool `configs/defaults` +

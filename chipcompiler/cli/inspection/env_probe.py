@@ -15,6 +15,10 @@ import shutil
 import sys
 import tempfile
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from chipcompiler.data.pdk.profiles import ProfileReport
 
 PASS = "pass"
 FAIL = "fail"
@@ -29,6 +33,7 @@ class ProbeResult:
     detail: str = ""
     remediation: str = ""
     installed_at: str = ""
+    pdk_profile: "ProfileReport | None" = None
 
 
 def installed_at_for_path(path: str | os.PathLike[str] | None) -> str:
@@ -293,6 +298,26 @@ def probe_pdk(cfg) -> ProbeResult:
             root,
             resolve_pdk_overrides(cfg) if cfg is not None else None,
         )
+        from chipcompiler.data.pdk import get_pdk
+        from chipcompiler.data.pdk.profiles import SCHEMA, inspect_profile
+        from chipcompiler.utility import JsonReadError
+
+        report = None
+        if pdk_name == "ics55":
+            try:
+                views = get_pdk(
+                    pdk_name,
+                    root,
+                    overrides=resolve_pdk_overrides(cfg) if cfg else {},
+                    validate=False,
+                )
+                if views.config_variant == SCHEMA:
+                    report = inspect_profile(
+                        views, "standard", params=cfg.params_overrides if cfg else {}
+                    )
+                    problem = problem or report.problem
+            except (JsonReadError, OSError, ValueError) as exc:
+                problem = str(exc)
         if problem is None and cfg is not None:
             from chipcompiler.cli.project.readiness import pdk_problem_for_project
 
@@ -314,6 +339,7 @@ def probe_pdk(cfg) -> ProbeResult:
         FAIL,
         detail=root,
         remediation=problem,
+        pdk_profile=report,
         installed_at=installed_at_for_path(root),
     )
 

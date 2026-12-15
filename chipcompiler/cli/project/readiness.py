@@ -1,5 +1,6 @@
 """PDK and workspace checks shared by environment probes and run preflight."""
 
+from dataclasses import asdict
 from pathlib import Path
 
 from chipcompiler.diagnostics.core.catalog import warning_record
@@ -58,7 +59,9 @@ def pdk_issues_for_config(cfg, step_names, *, warnings=None) -> list[dict]:
         return []
 
     from chipcompiler.cli.project.config import resolve_pdk_overrides, resolve_pdk_root
-    from chipcompiler.data.pdk import get_pdk
+    from chipcompiler.data.pdk import PDK, get_pdk
+    from chipcompiler.data.pdk.profiles import SCHEMA, project_sta
+    from chipcompiler.utility import JsonReadError
 
     root = resolve_pdk_root(cfg)
     if not root:
@@ -72,14 +75,29 @@ def pdk_issues_for_config(cfg, step_names, *, warnings=None) -> list[dict]:
         ]
     try:
         pdk = get_pdk(cfg.pdk_name, root, overrides=resolve_pdk_overrides(cfg), validate=False)
-    except (OSError, ValueError) as exc:
+        # SDC is generated during workspace creation, so only the PDK contents
+        # and target-specific mapping requirement can be checked here.
+        issues = pdk_issues(pdk, step_names, check_sdc=False)
+        if (
+            isinstance(pdk, PDK)
+            and pdk.config_variant == SCHEMA
+            and _PDK_SDC_STEPS.intersection(step_names)
+        ):
+            issues.extend(_signoff_issues(pdk, project_sta(pdk, cfg.params_overrides)))
+        if not issues and warnings is not None:
+            warnings.extend(streamout_warnings(pdk, step_names))
+        return issues
+    except (JsonReadError, OSError, ValueError) as exc:
         return [_issue("pdk", root, str(exc))]
-    # SDC is generated during workspace creation, so only the PDK contents
-    # and target-specific mapping requirement can be checked here.
-    issues = pdk_issues(pdk, step_names, check_sdc=False)
-    if not issues and warnings is not None:
-        warnings.extend(streamout_warnings(pdk, step_names))
-    return issues
+
+
+def _signoff_issues(pdk, sta: dict) -> list[dict]:
+    from chipcompiler.data.pdk.profiles import missing_signoff, missing_tier
+
+    tier = missing_tier(missing_signoff(pdk, sta))
+    if not tier:
+        return []
+    return [{**_issue("pdk-liberty", str(pdk.root), str(tier)), **asdict(tier)}]
 
 
 def pdk_problem_for_project(
@@ -238,6 +256,17 @@ def config_issues(workspace, selected_steps) -> list[dict]:
                         raise JsonReadError(f"Expected a JSON object in {path}.")
                 except (JsonReadError, OSError) as exc:
                     issues.append(_issue("config", str(path), str(exc)))
+
+    from chipcompiler.data.pdk import PDK
+    from chipcompiler.data.pdk.profiles import SCHEMA
+
+    if config.get("sta") and any(step.name in _PDK_SDC_STEPS for step in selected_steps):
+        pdk = workspace.pdk
+        if isinstance(pdk, PDK) and pdk.root and pdk.config_variant == SCHEMA:
+            try:
+                issues.extend(_signoff_issues(pdk, json_read(config["sta"])))
+            except ValueError as exc:
+                issues.append(_issue("config-sta", str(config["sta"]), str(exc)))
 
     selected_names = {step.name for step in selected_steps}
     if "emir" in selected_names:

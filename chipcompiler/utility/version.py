@@ -5,8 +5,10 @@ Exposes four independent version axes: ``version``, ``cli_protocol_version``,
 ``workspace_schema_version``, and ``pdk_schema``.
 """
 
+import subprocess
 from collections.abc import Callable, Mapping
 from importlib import import_module, metadata
+from pathlib import Path
 
 UNKNOWN_VERSION = "unknown"
 RUNTIME_LABEL = "ECC CLI"
@@ -57,6 +59,23 @@ def ecc_version(
     return resolver("ecc", fallback)
 
 
+def _source_commit() -> str | None:
+    """Read HEAD only from the ECC checkout, including linked worktrees."""
+    root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists():
+        return None
+    try:
+        return subprocess.check_output(
+            ["git", "--git-dir=.git", "rev-parse", "--verify", "HEAD"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def version_payload(
     *,
     ecc_version_fn: Callable[[], str] | None = None,
@@ -67,7 +86,7 @@ def version_payload(
     return {
         "schema_version": VERSION_SCHEMA,
         "version": (ecc_version_fn or ecc_version)(),
-        "commit": build_commit or UNKNOWN_VERSION,
+        "commit": build_commit or _source_commit() or UNKNOWN_VERSION,
         "cli_protocol_version": CLI_PROTOCOL_VERSION,
         "workspace_schema_version": WORKSPACE_SCHEMA_VERSION,
         "pdk_schema": PDK_SCHEMA,

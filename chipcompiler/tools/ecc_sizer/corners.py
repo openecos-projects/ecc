@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 
+from chipcompiler.data.pdk.profiles import require_installed_liberty
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
@@ -149,4 +150,6 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
 
     # OpenSTA remaps scene cells as libraries are read. Load explicit early
     # models last so they override the base models in Sizer's min scene.
-    return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
+    paths = [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
+    require_installed_liberty(paths)
+    return paths

@@ -88,6 +88,8 @@ def test_version_command_returns_stable_text_lines(monkeypatch, capsys):
 
 
 def test_version_command_returns_json_payload(capsys):
+    from chipcompiler.data.pdk.profiles import PROFILES
+
     rc = cli_main.run(["version", "--json"])
 
     data = json.loads(capsys.readouterr().out)
@@ -106,8 +108,7 @@ def test_version_command_returns_json_payload(capsys):
     assert data["cli_protocol_version"] == 2
     assert data["workspace_schema_version"] == 3
     assert data["pdk_schema"] == "ics55-v2"
-    assert isinstance(data["supported_pdk_profiles"], list)
-    assert len(data["supported_pdk_profiles"]) >= 1
+    assert data["supported_pdk_profiles"] == list(PROFILES)
 
 
 def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
@@ -127,6 +128,14 @@ def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
     assert data["commit"] == "27084f4779d7e8ddb69ea9c25f9c116aaaab29c7"
 
 
+def test_version_uses_checkout_commit_without_stamp(monkeypatch, capsys):
+    monkeypatch.setattr("chipcompiler.cli.core.version_info.build_identity", lambda: (None, None))
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: "a" * 40)
+
+    assert cli_main.run(["version", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["commit"] == "a" * 40
+
+
 def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
     def missing_version(distribution):
         raise metadata.PackageNotFoundError(distribution)
@@ -137,6 +146,7 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
         lambda: (None, None),
     )
     monkeypatch.setattr("chipcompiler.__version__", "source-fallback")
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: None)
 
     rc = cli_main.run(["version", "--json"])
 
