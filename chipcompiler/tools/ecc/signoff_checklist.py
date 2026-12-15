@@ -832,14 +832,22 @@ def _lec_artifact_items(
 
 def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Replace one step checklist with its current signoff-relevant evidence."""
+    from chipcompiler.tools.ecc.post_harden_checklist import (
+        POST_HARDEN_STEPS,
+        post_harden_step_checklist_items,
+    )
+
     checklist_path = Path(step.checklist.path or _step_directory(step) / "checklist.json")
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
-    items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
-    if step.name == StepEnum.EMIR.value:
-        items.extend(emir_checklist_items(workspace, _step_directory(step)))
-    if step.name in ADVISORY_FLOW_STEPS:
-        items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
+    if step.name in POST_HARDEN_STEPS:
+        items = post_harden_step_checklist_items(workspace, step)
+    else:
+        items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
+        if step.name == StepEnum.EMIR.value:
+            items.extend(emir_checklist_items(workspace, _step_directory(step)))
+        if step.name in ADVISORY_FLOW_STEPS:
+            items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
     rebuild_home_checklist(workspace)
     return not any(item["blocked"] for item in step.checklist.checklist)
@@ -1065,12 +1073,19 @@ def rebuild_home_checklist(
                 workspace, SkippableStepEnum.POST_ROUTE_LEC.value, result_json, golden, gate
             )
         )
+    from chipcompiler.tools.ecc.post_harden_checklist import (
+        POST_HARDEN_STEPS,
+        post_harden_workspace_checklist_items,
+    )
+
     lineage_items, lineage_resolved_steps = lineage_checklist_items(
         workspace,
         lineage,
         qor_step_gate_ids=QOR_STEP_GATE_IDS,
     )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
+        if step_name in POST_HARDEN_STEPS:
+            continue
         step_directory = directories.path(step_name)
         if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
             continue
@@ -1090,6 +1105,7 @@ def rebuild_home_checklist(
         and emir not in lineage_resolved_steps
     ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
+    items.extend(post_harden_workspace_checklist_items(workspace))
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
     items.extend(lineage_items)

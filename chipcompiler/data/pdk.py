@@ -7,6 +7,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
+from chipcompiler.data.pdk_signoff import (
+    SIGNOFF_CONTENT_PATH_FIELDS,
+    SIGNOFF_OPTIONAL_PATH_LABELS,
+    external_signoff_fields,
+    ics55_v2_signoff_paths,
+)
 from chipcompiler.utility.path import optional_path, path_list
 
 logger = logging.getLogger(__name__)
@@ -81,6 +87,15 @@ class PDK:
     inverter_cell: str = ""  # inverter master used by latch/tie techmaps
     tbuf_cell: str = ""  # tri-state buffer master for $_TBUF_
     tbuf_pins: dict[str, str] = field(default_factory=dict)  # role: "data"
+    klayout_drc_deck: Path | None = None
+    klayout_density_deck: Path | None = None
+    klayout_antenna_deck: Path | None = None
+    klayout_lvs_deck: Path | None = None
+    klayout_filler_script: Path | None = None
+    klayout_sealring_script: Path | None = None
+    cdl: list[Path] = field(default_factory=list[Path])
+    bondpad_lef: Path | None = None
+    bondpad_gds: Path | None = None
 
     def __post_init__(self) -> None:
         # Readiness checks revalidate the resolved PDK without the original overrides.
@@ -93,6 +108,15 @@ class PDK:
         self.gds = path_list(self.gds)
         self.sdc = optional_path(self.sdc)
         self.spef = optional_path(self.spef)
+        self.klayout_drc_deck = optional_path(self.klayout_drc_deck)
+        self.klayout_density_deck = optional_path(self.klayout_density_deck)
+        self.klayout_antenna_deck = optional_path(self.klayout_antenna_deck)
+        self.klayout_lvs_deck = optional_path(self.klayout_lvs_deck)
+        self.klayout_filler_script = optional_path(self.klayout_filler_script)
+        self.klayout_sealring_script = optional_path(self.klayout_sealring_script)
+        self.cdl = path_list(self.cdl)
+        self.bondpad_lef = optional_path(self.bondpad_lef)
+        self.bondpad_gds = optional_path(self.bondpad_gds)
 
     @property
     def config_variant(self) -> str:
@@ -181,13 +205,21 @@ STRING_LIST_FIELDS = {f.name for f in fields(PDK) if f.type == list[str]}
 # Path fields holding PDK content: relative override values resolve against
 # the PDK root. sdc/spef are design data and stay project-relative; root is
 # the resolution anchor itself.
-PDK_CONTENT_PATH_FIELDS = {"tech", "lefs", "libs", "mapping_file", "gds"}
+PDK_CONTENT_PATH_FIELDS = {
+    "tech",
+    "lefs",
+    "libs",
+    "mapping_file",
+    "gds",
+    *SIGNOFF_CONTENT_PATH_FIELDS,
+}
 
 # Optional paths become validation requirements when supplied as overrides.
 _OPTIONAL_PATH_LABELS = {
     "mapping_file": "PDK mapping file not found",
     "sdc": "PDK SDC file not found",
     "spef": "PDK SPEF file not found",
+    **SIGNOFF_OPTIONAL_PATH_LABELS,
 }
 
 
@@ -317,6 +349,7 @@ def _pdk_from_external_config(data: dict, pdk_name: str = "") -> PDK:
         inverter_cell=str(data.get("inverter_cell", "")),
         tbuf_cell=str(data.get("tbuf_cell", "")),
         tbuf_pins=data.get("tbuf_pins", {}),
+        **external_signoff_fields(data),
     )
 
 
@@ -387,6 +420,11 @@ def get_pdk(
     pdk = apply_pdk_overrides(pdk, overrides)
     if validate:
         pdk.validate(overrides)
+        if "cdl" in overrides:
+            cdl_errors = [
+                f"PDK CDL file not found: {path}" for path in pdk.cdl if not path.is_file()
+            ]
+            _raise_pdk_validation_error(cdl_errors)
     return pdk
 
 
@@ -632,6 +670,7 @@ def _PDK_ICS55_V2(resolved_root: Path) -> PDK:
         inverter_cell="INVX1_9TLVT",
         tbuf_cell="TBUFX1_9TLVT",
         tbuf_pins={"data": "A"},
+        **ics55_v2_signoff_paths(resolved_root),
     )
 
 

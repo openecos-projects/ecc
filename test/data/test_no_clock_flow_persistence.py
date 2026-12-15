@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+from chipcompiler.data import DEFAULT_SKIP_STEPS
 from chipcompiler.data.flow.build import build_dynamic_flow_data
 from chipcompiler.data.workspace.config import (
     WorkspaceFlowTargetError,
@@ -14,7 +15,8 @@ from chipcompiler.data.workspace.config import (
 )
 from chipcompiler.rtl2gds import resolve_skip_steps
 
-_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
+_NO_CLOCK_ONLY_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
+_NO_CLOCK_SKIPS = resolve_skip_steps({"no_clock": True})
 
 
 def test_validate_flow_config_preserves_explicit_true_and_folds_skips():
@@ -60,7 +62,7 @@ def test_validate_flow_config_preserves_explicit_false_as_policy():
             {"clock_port": "clk"},
             "clk",
             {"preset": "rtl2gds"},
-            ("diff_opt",),
+            DEFAULT_SKIP_STEPS,
         ),
     ],
 )
@@ -123,7 +125,7 @@ def test_retained_clock_and_explicit_false_preserve_the_existing_ledger():
     )
 
 
-@pytest.mark.parametrize("boundary", _NO_CLOCK_SKIPS)
+@pytest.mark.parametrize("boundary", _NO_CLOCK_ONLY_SKIPS)
 def test_no_clock_steps_cannot_bound_a_persisted_range(boundary):
     with pytest.raises(WorkspaceFlowTargetError, match="cannot bound the flow range"):
         validate_flow_config({"start": boundary, "end": "routing", "no_clock": True})
@@ -137,7 +139,7 @@ def test_no_clock_steps_cannot_bound_a_persisted_range(boundary):
         (
             True,
             ["placement", "legalization", "routing"],
-            list(_NO_CLOCK_SKIPS),
+            list(_NO_CLOCK_ONLY_SKIPS),
         ),
         (
             False,

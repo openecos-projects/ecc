@@ -42,6 +42,12 @@ STEP_TOOLS: Final[dict[str, ToolName]] = {
     StepEnum.DRC: ToolName.ECC,
     StepEnum.ANTENNA_CHECK: ToolName.ECC,
     StepEnum.HARDEN: ToolName.ECC,
+    SkippableStepEnum.CHIP_FINISH: ToolName.KLAYOUT,
+    SkippableStepEnum.DUMMY_FILL: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_DRC: ToolName.KLAYOUT,
+    SkippableStepEnum.DENSITY_CHECK: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_ANTENNA: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_LVS: ToolName.KLAYOUT,
     StepEnum.DEFVIEW: ToolName.ECC,
 }
 STEP_DIRECTORIES: Final[dict[str, str]] = {

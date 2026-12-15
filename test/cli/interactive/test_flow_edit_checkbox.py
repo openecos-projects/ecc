@@ -63,15 +63,27 @@ def _moves_to(step: str) -> list[str]:
 def test_space_toggles_the_step_under_the_cursor_and_enter_saves():
     result, output = _edit([*_moves_to("cts"), _SPACE, _ENTER])
 
-    assert result == EditedSelection((*DEFAULT_SKIP_STEPS, "cts"), (), 4)
+    expected_skips = tuple(
+        step for step in rtl2gds_step_names() if step in {*DEFAULT_SKIP_STEPS, "cts"}
+    )
+    assert result == EditedSelection(expected_skips, (), 4)
     assert "routing runs with degraded results without clock_tree; enable cts" in output
 
 
 def test_the_flow_target_stays_enabled():
-    result, output = _edit([_UP, _SPACE, _ENTER])
+    result, output = _edit([*_moves_to("harden"), _SPACE, _ENTER])
 
     assert result == EditedSelection(DEFAULT_SKIP_STEPS, (), 4)
     assert "harden ends the flow and stays enabled" in output
+
+
+def test_post_harden_optional_steps_can_be_toggled():
+    result, _output = _edit([*_moves_to("dummy_fill"), _SPACE, _DOWN, _SPACE, _ENTER])
+
+    assert result is not None
+    assert "dummy_fill" not in result.skip_steps
+    assert "gds_drc" not in result.skip_steps
+    assert "chip_finish" in result.skip_steps
 
 
 def test_a_selection_missing_required_data_cannot_be_saved():
@@ -145,7 +157,8 @@ def test_the_default_bounds_the_value_when_no_stage_is_parallel():
 def test_toggles_alone_keep_the_value_the_editor_started_with():
     result, _output = _edit([*_moves_to("diff_opt"), _SPACE, _ENTER], view_of=_view_of_project(2))
 
-    assert result == EditedSelection((), (), 2)
+    expected_skips = tuple(step for step in DEFAULT_SKIP_STEPS if step != "diff_opt")
+    assert result == EditedSelection(expected_skips, (), 2)
 
 
 def test_the_legend_and_key_hint_follow_the_value():
@@ -218,7 +231,8 @@ def test_windows_arrow_keys_move_the_cursor():
     # \xe0 + P is the Windows down arrow: enable diff_opt (row 7), then save.
     result, _output = _edit([*(["\xe0", "P"] * 6), _SPACE, _ENTER])
 
-    assert result == EditedSelection((), (), 4)
+    expected_skips = tuple(step for step in DEFAULT_SKIP_STEPS if step != "diff_opt")
+    assert result == EditedSelection(expected_skips, (), 4)
 
 
 @pytest.mark.parametrize(

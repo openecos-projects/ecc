@@ -106,6 +106,12 @@ _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
     (StepEnum.POWER_ANALYSIS, ToolName.ECC.value),
     (StepEnum.EMIR, ToolName.ECC.value),
     (StepEnum.HARDEN, ToolName.ECC.value),
+    (SkippableStepEnum.CHIP_FINISH, ToolName.KLAYOUT.value),
+    (SkippableStepEnum.DUMMY_FILL, ToolName.KLAYOUT.value),
+    (SkippableStepEnum.GDS_DRC, ToolName.KLAYOUT.value),
+    (SkippableStepEnum.DENSITY_CHECK, ToolName.KLAYOUT.value),
+    (SkippableStepEnum.GDS_ANTENNA, ToolName.KLAYOUT.value),
+    (SkippableStepEnum.GDS_LVS, ToolName.KLAYOUT.value),
 )
 
 

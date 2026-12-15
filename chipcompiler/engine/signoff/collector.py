@@ -342,9 +342,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 )
 
         harden_output = self._directories().path(StepEnum.HARDEN.value) / "output"
+        tapeout_gds_source, gds_source_step = self._resolve_tapeout_gds(design, harden_output)
         add_file(
             role="harden.gds",
-            source=harden_output / f"{design}_harden.gds",
+            source=tapeout_gds_source,
             destination=f"harden/{design}.gds",
             required=True,
         )
@@ -569,7 +570,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         )
         add_file(
             role="final.design.gds",
-            source=filler_output / f"{design}_filler.gds",
+            source=(
+                tapeout_gds_source
+                if gds_source_step != StepEnum.HARDEN.value
+                else filler_output / f"{design}_filler.gds"
+            ),
             destination=f"final/design/{design}.gds",
             required=True,
             source_workspace_id=filler_ws_id,
@@ -696,6 +701,14 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         add_file("status.flow", flow_path, "final/reports/flow.json", required=True)
 
+        post_harden_steps = {
+            SkippableStepEnum.CHIP_FINISH.value,
+            SkippableStepEnum.DUMMY_FILL.value,
+            SkippableStepEnum.GDS_DRC.value,
+            SkippableStepEnum.DENSITY_CHECK.value,
+            SkippableStepEnum.GDS_ANTENNA.value,
+            SkippableStepEnum.GDS_LVS.value,
+        }
         report_step_names = list(self._step_dirs())
         for resolved_name in lineage.resolved_steps:
             if resolved_name not in report_step_names:
@@ -704,7 +717,12 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
                 continue
             step_path, step_ws_id, step_inherited = step_source(step_name)
-            for kind in ("analysis", "report"):
+            kinds = (
+                ("analysis", "report", "feature")
+                if step_name in post_harden_steps
+                else ("analysis", "report")
+            )
+            for kind in kinds:
                 self._copy_tree_files(
                     workspace_dir=workspace_dir,
                     package_dir=package_dir,
@@ -827,6 +845,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "top_module": top_module,
             "pdk": pdk_name,
             "provenance": provenance_summary,
+            "gds_source_step": gds_source_step,
             "flow": {
                 "source": "home/flow.json",
                 "all_required_steps_success": flow_success,
@@ -881,6 +900,27 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             warnings=warnings,
             issues=issues,
         )
+
+    def _resolve_tapeout_gds(self, design: str, harden_output: Path) -> tuple[Path, str]:
+        """Select the latest completed post-harden GDS: dummy_fill -> chip_finish -> harden."""
+        states = {
+            str(step.get("name") or ""): str(step.get("state") or "")
+            for step in self.workspace.flow.steps()
+        }
+        for step_name in (
+            SkippableStepEnum.DUMMY_FILL.value,
+            SkippableStepEnum.CHIP_FINISH.value,
+        ):
+            if states.get(step_name) != StateEnum.Success.value:
+                continue
+            step_output = self._directories().path(step_name) / "output"
+            for candidate in (
+                step_output / f"{design}_{step_name}.gds",
+                step_output / f"{design}.gds",
+            ):
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate, step_name
+        return harden_output / f"{design}_harden.gds", StepEnum.HARDEN.value
 
     def _add_file(
         self,

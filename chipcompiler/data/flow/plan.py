@@ -117,10 +117,11 @@ def preset_chain(
 
 
 def flow_target(chain: Sequence[ChainStep]) -> str:
-    """The step *chain* ends with: its last step that is not an inserted check."""
+    """The step *chain* ends with: its last required step that is not an inserted check."""
     from chipcompiler.rtl2gds import parse_inserted_step
 
-    return next(name for name, _tool in reversed(chain) if parse_inserted_step(name) is None)
+    plain = [name for name, _tool in chain if parse_inserted_step(name) is None]
+    return next((name for name in reversed(plain) if name not in _OPTIONAL_STEPS), plain[-1])
 
 
 def inserted_chain(

@@ -88,7 +88,13 @@ for name in [*tool_module_members(), *mod.__all__]:
     assert inspect.getattr_static(mod, name, missing) is not missing, name
 
 assert mod.STEP_CONFIG_READS == {{}}
-assert mod.run_step() is False
+from chipcompiler.data import EccStep, Workspace
+try:
+    mod.run_step(Workspace(directory="."), EccStep(name="gds_drc", tool="klayout"))
+except NotImplementedError:
+    pass
+else:
+    raise AssertionError("expected NotImplementedError for uninstalled wave-2 handler")
 assert mod.save_snapshot_image("", "") is False
 assert not any("missing interface" in msg for msg in records), records
 assert "klayout" not in sys.modules

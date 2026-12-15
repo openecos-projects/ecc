@@ -73,6 +73,12 @@ class SkippableStepEnum(StepBaseEnum):
     DIFF_OPT = "diff_opt"
     POST_ROUTE_LEC = "post_route_lec"
     TIMING_OPT = "timing_optimization"
+    CHIP_FINISH = "chip_finish"
+    DUMMY_FILL = "dummy_fill"
+    GDS_DRC = "gds_drc"
+    DENSITY_CHECK = "density_check"
+    GDS_ANTENNA = "gds_antenna"
+    GDS_LVS = "gds_lvs"
 
     def is_skippable(self) -> bool:
         return True
@@ -87,6 +93,8 @@ class FlowInputSource(StrEnum):
     CHECKER_BATCH = "checker_batch"
     #: The output of ``filler`` for physical signoff analyses.
     FILLER = "filler"
+    #: The latest non-skipped, non-LEC, non-advisory PNR step before this step.
+    LATEST_PNR = "latest_pnr"
 
 
 class DesignState(StrEnum):
@@ -107,6 +115,9 @@ class DesignState(StrEnum):
     LEGAL = "legal"
     ROUTED = "routed"
     FILLED = "filled"
+    TAPEOUT_GDS = "tapeout_gds"
+    CHIP_FINISHED = "chip_finished"
+    DUMMY_FILLED = "dummy_filled"
 
 
 class AnalysisData(StrEnum):
@@ -292,6 +303,39 @@ FLOW_STEP_POLICIES: Final[dict[str, FlowStepPolicy]] = {
         FlowInputSource.FILLER,
         requires=_data(DesignState.FILLED, AnalysisData.PARASITICS),
         uses=_data(DesignState.CLOCK_TREE),
+        provides=_data(DesignState.TAPEOUT_GDS),
+    ),
+    SkippableStepEnum.CHIP_FINISH.value: FlowStepPolicy(
+        FlowStepCategory.PNR,
+        FlowInputSource.PREVIOUS,
+        requires=_data(DesignState.TAPEOUT_GDS),
+        provides=_data(DesignState.CHIP_FINISHED),
+    ),
+    SkippableStepEnum.DUMMY_FILL.value: FlowStepPolicy(
+        FlowStepCategory.PNR,
+        FlowInputSource.PREVIOUS,
+        requires=_data(DesignState.TAPEOUT_GDS),
+        provides=_data(DesignState.DUMMY_FILLED),
+    ),
+    SkippableStepEnum.GDS_DRC.value: FlowStepPolicy(
+        FlowStepCategory.CHECKER,
+        FlowInputSource.LATEST_PNR,
+        requires=_data(DesignState.TAPEOUT_GDS),
+    ),
+    SkippableStepEnum.DENSITY_CHECK.value: FlowStepPolicy(
+        FlowStepCategory.CHECKER,
+        FlowInputSource.LATEST_PNR,
+        requires=_data(DesignState.TAPEOUT_GDS),
+    ),
+    SkippableStepEnum.GDS_ANTENNA.value: FlowStepPolicy(
+        FlowStepCategory.CHECKER,
+        FlowInputSource.LATEST_PNR,
+        requires=_data(DesignState.TAPEOUT_GDS),
+    ),
+    SkippableStepEnum.GDS_LVS.value: FlowStepPolicy(
+        FlowStepCategory.CHECKER,
+        FlowInputSource.LATEST_PNR,
+        requires=_data(DesignState.TAPEOUT_GDS, DesignState.NETLIST),
     ),
     StepEnum.SIGNOFF.value: FlowStepPolicy(FlowStepCategory.PNR),
     StepEnum.GDS.value: FlowStepPolicy(FlowStepCategory.PNR),
@@ -377,9 +421,18 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
-# New flows skip placement-parasitic diff_opt by default. An explicit skip
-# list replaces this policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
+# New flows skip placement-parasitic diff_opt and optional post-harden KLayout
+# finishing/signoff steps by default. An explicit skip list replaces this
+# policy; existing ledgers are preserved.
+DEFAULT_SKIP_STEPS: Final[tuple[str, ...]] = (
+    SkippableStepEnum.DIFF_OPT.value,
+    SkippableStepEnum.CHIP_FINISH.value,
+    SkippableStepEnum.DUMMY_FILL.value,
+    SkippableStepEnum.GDS_DRC.value,
+    SkippableStepEnum.DENSITY_CHECK.value,
+    SkippableStepEnum.GDS_ANTENNA.value,
+    SkippableStepEnum.GDS_LVS.value,
+)
 
 # Upper bound on independent analysis steps a run executes at once; the
 # project ``[flow] max_parallel_steps`` key overrides it for a run.
@@ -394,7 +447,7 @@ class ToolName(StrEnum):
     DREAMPLACE = "dreamplace"
     SIZER = "sizer"
     KEPLER_FORMAL = "kepler_formal"
-    # Not a flow-step tool: the layout-image backend behind save_layout_image.
+    # Post-harden physical signoff/finishing tool and layout-image backend.
     KLAYOUT = "klayout"
 
 
