@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from chipcompiler.cli.project.config import resolve_pdk_root
+from chipcompiler.cli.project.config import resolve_pdk_root, resolve_rtl
 from chipcompiler.cli.project.design_inputs import resolve_design_inputs
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
 
@@ -47,11 +47,13 @@ def workspace_update_spec(workspace_path: str, cfg, flow_config: dict | None):
 
     entry_step = fresh_entry_step(cfg, flow_config)
     rtl_mode = str(entry_step or "") == "synthesis"
-    if rtl_mode:
+    if not rtl_mode:
+        add("netlist", inputs.netlist)
+    elif len(inputs.rtl) == 1 and resolve_rtl(cfg)[0] == "filelist":
+        add("filelist", inputs.rtl[0])
+    else:
         for index, path in enumerate(inputs.rtl):
             add("rtl", path, index)
-    else:
-        add("netlist", inputs.netlist)
     add("def", inputs.def_)
     add("goldenNetlist", inputs.golden_netlist)
     add("sdc", inputs.sdc)
