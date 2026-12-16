@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -12,15 +13,21 @@ from chipcompiler.data import (
     EccStep,
     OriginDesign,
     SkippableStepEnum,
+    StateEnum,
     ToolName,
     Workspace,
 )
+from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.workspace import Flow
 from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
+from chipcompiler.tools.klayout_tool import step_io
 from chipcompiler.tools.klayout_tool.builder import build_step, build_step_space
 from chipcompiler.tools.klayout_tool.cli import resolve_klayout_bin_or_none
+from chipcompiler.tools.klayout_tool.def_text import split_def_statements
 from chipcompiler.tools.klayout_tool.gds_labels import (
+    chip_finish_origin_shift,
     extract_def_port_labels,
-    read_chip_finish_origin_shift,
+    restore_library_cell_names,
     stamp_def_port_labels_on_gds,
 )
 from chipcompiler.tools.klayout_tool.lvs import run_gds_lvs
@@ -30,10 +37,10 @@ from chipcompiler.tools.klayout_tool.spice_netlist import (
     load_global_connect,
 )
 
-_PR_PDK_1_ROOT = Path("/home/hp013579/ecos-work/prs_signoff/PR-PDK-1")
-_ICS55_LVS_DECK = _PR_PDK_1_ROOT / "pv" / "klayout" / "lvs" / "ics55.lvs"
+_PDK_ROOT = Path(os.environ.get("ECC_PDK_ROOT") or "/nonexistent-ecc-pdk-root")
+_ICS55_LVS_DECK = _PDK_ROOT / "pv" / "klayout" / "lvs" / "ics55.lvs"
 _ICS55_SVT_GDS = (
-    _PR_PDK_1_ROOT
+    _PDK_ROOT
     / "IP"
     / "STD_cell"
     / "ICsprout55_SC9T_BASIC_SVT"
@@ -41,7 +48,7 @@ _ICS55_SVT_GDS = (
     / "ICsprout55_9TSVT_basic.gds"
 )
 _ICS55_SVT_CDL = (
-    _PR_PDK_1_ROOT
+    _PDK_ROOT
     / "IP"
     / "STD_cell"
     / "ICsprout55_SC9T_BASIC_SVT"
@@ -216,7 +223,75 @@ def test_spice_netlist_fails_closed_on_unknown_active_cell(tmp_path):
         generate_spice_netlist(def_path, [cdl_path], tmp_path / "bad.spice")
 
 
-def test_gds_labels_stamps_datatype_6_with_chip_finish_origin_shift(tmp_path):
+def _flow_workspace(tmp_path: Path, *steps: tuple[str, str]) -> Workspace:
+    records = [
+        FlowStepEntry(
+            name=name,
+            tool=ToolName.KLAYOUT.value,
+            state=state,
+            directory=f"{name}_klayout",
+            category="pnr",
+        )
+        for name, state in steps
+    ]
+    return Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="mini_inv"),
+        flow=Flow(data={"steps": records}),
+    )
+
+
+def _write_chip_finish_summary(tmp_path: Path, payload: dict) -> Path:
+    feature = tmp_path / "chip_finish_klayout" / "feature"
+    output = tmp_path / "chip_finish_klayout" / "output"
+    feature.mkdir(parents=True)
+    output.mkdir(parents=True)
+    (feature / "chip_finish.step.json").write_text(json.dumps(payload), encoding="utf-8")
+    gds = output / "mini_inv.gds"
+    gds.write_bytes(b"gds")
+    return gds
+
+
+def test_origin_shift_applies_only_to_the_chip_finish_output_lineage(tmp_path):
+    finish_gds = _write_chip_finish_summary(tmp_path, {"origin_shift_um": [30.0, 30.0]})
+    harden_gds = tmp_path / "harden" / "mini_inv.gds"
+    harden_gds.parent.mkdir()
+    harden_gds.write_bytes(b"gds")
+    fill_gds = tmp_path / "dummy_fill_klayout" / "output" / "mini_inv.gds"
+    fill_gds.parent.mkdir(parents=True)
+    fill_gds.write_bytes(b"gds")
+    success = StateEnum.Success.value
+
+    workspace = _flow_workspace(tmp_path, ("chip_finish", success), ("dummy_fill", success))
+    assert chip_finish_origin_shift(workspace, finish_gds) == (30.0, 30.0)
+    assert chip_finish_origin_shift(workspace, fill_gds) == (30.0, 30.0)
+    # An unshifted GDS never inherits a stale chip_finish shift.
+    assert chip_finish_origin_shift(workspace, harden_gds) == (0.0, 0.0)
+
+    # dummy_fill recorded before chip_finish did not consume its output.
+    reordered = _flow_workspace(tmp_path, ("dummy_fill", success), ("chip_finish", success))
+    assert chip_finish_origin_shift(reordered, fill_gds) == (0.0, 0.0)
+
+    # chip_finish not part of this flow: a leftover summary is ignored.
+    without = _flow_workspace(tmp_path, ("harden", success))
+    assert chip_finish_origin_shift(without, finish_gds) == (0.0, 0.0)
+
+
+def test_origin_shift_fails_closed_on_unverified_chip_finish(tmp_path):
+    finish_gds = _write_chip_finish_summary(tmp_path, {"origin_shift_um": [30.0, 30.0]})
+    failed = _flow_workspace(tmp_path, ("chip_finish", StateEnum.Imcomplete.value))
+    with pytest.raises(ValueError, match="did not succeed"):
+        chip_finish_origin_shift(failed, finish_gds)
+
+    (tmp_path / "chip_finish_klayout" / "feature" / "chip_finish.step.json").write_text(
+        json.dumps({"origin_shift_um": ["x", 1]}), encoding="utf-8"
+    )
+    bad = _flow_workspace(tmp_path, ("chip_finish", StateEnum.Success.value))
+    with pytest.raises(ValueError, match="origin_shift_um"):
+        chip_finish_origin_shift(bad, finish_gds)
+
+
+def test_gds_labels_stamps_datatype_6_with_origin_shift(tmp_path):
     db = pytest.importorskip("klayout.db")
 
     ly = db.Layout()
@@ -228,17 +303,7 @@ def test_gds_labels_stamps_datatype_6_with_chip_finish_origin_shift(tmp_path):
 
     def_path = tmp_path / "mini_inv.def"
     def_path.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
-
-    # Simulate chip_finish +30.0 um origin shift metadata in workspace.
-    cf_feature = tmp_path / "23_chip_finish_klayout" / "feature"
-    cf_feature.mkdir(parents=True)
-    (cf_feature / "chip_finish.step.json").write_text(
-        json.dumps({"origin_shift_um": [30.0, 30.0]}),
-        encoding="utf-8",
-    )
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="mini_inv"))
-    shift = read_chip_finish_origin_shift(workspace)
-    assert shift == (30.0, 30.0)
+    shift = (30.0, 30.0)
 
     raw_labels = extract_def_port_labels(def_path)
     assert {lbl.name for lbl in raw_labels} == {"A", "Y", "VDD", "VSS"}
@@ -268,6 +333,45 @@ def test_gds_labels_stamps_datatype_6_with_chip_finish_origin_shift(tmp_path):
     assert texts["Y"] == (30.5, 30.8)
     assert texts["VDD"] == (30.8, 31.8)
     assert texts["VSS"] == (30.8, 30.0)
+
+
+def test_def_comments_are_stripped_before_splitting_statements():
+    body = (
+        "# a note; with a semicolon\n"
+        "- u0 INVX1 + PLACED ( 0 0 ) N ; # trailing; comment\n"
+        "# comment-only line;\n"
+        "- u\\#1 INVX1 + PLACED ( 10 0 ) N ;\n"
+    )
+    statements = split_def_statements(body)
+    assert statements == [
+        "- u0 INVX1 + PLACED ( 0 0 ) N",
+        "- u\\#1 INVX1 + PLACED ( 10 0 ) N",
+    ]
+
+
+def test_spice_netlist_ignores_def_comments_with_semicolons(tmp_path):
+    cdl = tmp_path / "std.cdl"
+    cdl.write_text(".SUBCKT INVX1_9TSVT A VDD VSS Y VNW VPW\nM0 Y A VSS VPW nm\n.ENDS\n")
+    def_path = tmp_path / "block.def"
+    def_path.write_text(
+        "DESIGN block ;\n"
+        "COMPONENTS 1 ;\n"
+        "# placed by hand; do not move\n"
+        "- u0 INVX1_9TSVT + PLACED ( 0 0 ) N ; # inverter; main\n"
+        "END COMPONENTS\n"
+        "PINS 2 ;\n"
+        "- A + NET A ;\n"
+        "- Y + NET Y ;\n"
+        "END PINS\n"
+        "NETS 2 ;\n"
+        "- A ( PIN A ) ( u0 A ) ;\n"
+        "- Y ( PIN Y ) ( u0 Y ) ;\n"
+        "END NETS\n"
+        "END DESIGN\n"
+    )
+    res = generate_spice_netlist(def_path, [cdl], tmp_path / "block.spice")
+    assert res.emitted_instances == 1
+    assert "Xu0 A VDD VSS Y VDD VSS INVX1_9TSVT" in (tmp_path / "block.spice").read_text()
 
 
 def test_gzipped_def_and_cdl_supported_for_netlist_and_labels(tmp_path):
@@ -310,20 +414,27 @@ def test_gzipped_def_and_cdl_supported_for_netlist_and_labels(tmp_path):
     assert len(stamped) == 4
 
 
-def test_run_gds_lvs_preconditions_and_nonzero_exit_fail_closed(tmp_path, monkeypatch):
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="mini_inv"))
-    step = EccStep(
-        name=SkippableStepEnum.GDS_LVS.value,
-        tool=ToolName.KLAYOUT.value,
-        directory=tmp_path / "lvs_step",
-    )
-    with pytest.raises(FileNotFoundError, match="input GDS"):
-        run_gds_lvs(workspace, step)
+def test_lvs_copy_gets_library_cell_names_back():
+    db = pytest.importorskip("klayout.db")
+    layout = db.Layout()
+    top = layout.create_cell("top")
+    master = layout.create_cell("Master_INVX1_9TSVT")
+    top.insert(db.CellInstArray(master.cell_index(), db.Trans()))
 
+    assert restore_library_cell_names(layout) == 1
+    assert layout.has_cell("INVX1_9TSVT")
+    assert not layout.has_cell("Master_INVX1_9TSVT")
+
+    layout.create_cell("Master_INVX1_9TSVT")
+    with pytest.raises(ValueError, match="already has a cell 'INVX1_9TSVT'"):
+        restore_library_cell_names(layout)
+
+
+def _lvs_setup(tmp_path: Path, *, top_module: str = "") -> tuple[Workspace, EccStep]:
     db = pytest.importorskip("klayout.db")
     ly = db.Layout()
     ly.dbu = 0.001
-    ly.create_cell("mini_inv")
+    ly.create_cell(top_module or "mini_inv")
     in_gds = tmp_path / "in.gds"
     ly.write(str(in_gds))
     in_def = tmp_path / "in.def"
@@ -337,8 +448,11 @@ def test_run_gds_lvs_preconditions_and_nonzero_exit_fail_closed(tmp_path, monkey
         ".SUBCKT TAPX1_9TSVT VDD VSS VNW VPW\n.ENDS\n",
         encoding="utf-8",
     )
-
-    workspace.pdk = PDK(name="ics55-v2", klayout_lvs_deck=deck, cdl=[cdl])
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="mini_inv", top_module=top_module),
+        pdk=PDK(name="ics55-v2", klayout_lvs_deck=deck, cdl=[cdl]),
+    )
     step = build_step(
         workspace=workspace,
         step_name=SkippableStepEnum.GDS_LVS.value,
@@ -348,13 +462,113 @@ def test_run_gds_lvs_preconditions_and_nonzero_exit_fail_closed(tmp_path, monkey
         step_directory=tmp_path / "lvs_step",
     )
     build_step_space(step)
+    return workspace, step
 
-    monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.lvs.run_klayout_batch",
-        lambda **_kwargs: subprocess.CompletedProcess(args=["klayout"], returncode=1),
+
+def _fake_klayout(monkeypatch, *, returncode: int = 0, lvsdb: str | None = None) -> list[dict]:
+    calls: list[dict] = []
+
+    def run(script, rd_vars, log_path, timeout_s):
+        calls.append({**rd_vars, "timeout_s": timeout_s})
+        if lvsdb is not None:
+            Path(rd_vars["report"]).write_text(lvsdb)
+        return subprocess.CompletedProcess([str(script)], returncode, "", "")
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", run)
+    return calls
+
+
+def _stale_outputs(workspace: Workspace, step: EccStep) -> list[Path]:
+    files = step_io.step_files(step)
+    stale = [
+        files.data_dir / "mini_inv_lvs_input.gds",
+        files.output_gds.parent / "mini_inv_schematic.spice",
+        files.report_dir / "mini_inv.lvsdb",
+        files.report_dir / "mini_inv_extracted.cir",
+        files.report_dir / "gds_lvs_summary.rpt",
+        files.feature_json,
+    ]
+    for path in stale:
+        path.write_text("stale pass\n")
+    return stale
+
+
+def _assert_no_stale(stale: list[Path]) -> None:
+    """Regenerated inputs may exist; nothing may still hold the earlier passing run."""
+    assert not any(p.exists() and p.read_bytes() == b"stale pass\n" for p in stale)
+    assert not stale[-1].exists()  # the step JSON the checklist gates on
+
+
+def test_run_gds_lvs_missing_inputs_raise_with_reason(tmp_path):
+    workspace, step = _lvs_setup(tmp_path)
+    workspace.pdk.cdl = []
+    with pytest.raises(FileNotFoundError, match="CDL"):
+        run_gds_lvs(workspace, step)
+
+    workspace.pdk.cdl = [tmp_path / "std.cdl"]
+    Path(str(step.input.def_)).unlink()
+    with pytest.raises(FileNotFoundError, match="input DEF"):
+        run_gds_lvs(workspace, step)
+
+    Path(str(step.input.gds)).unlink()
+    with pytest.raises(FileNotFoundError, match="input GDS"):
+        run_gds_lvs(workspace, step)
+
+
+def test_run_gds_lvs_klayout_failure_raises_and_discards_stale_outputs(tmp_path, monkeypatch):
+    workspace, step = _lvs_setup(tmp_path)
+    stale = _stale_outputs(workspace, step)
+    _fake_klayout(monkeypatch, returncode=1)
+    with pytest.raises(RuntimeError, match="exited with status 1"):
+        run_gds_lvs(workspace, step)
+    _assert_no_stale(stale)
+
+
+def test_run_gds_lvs_unparseable_lvsdb_raises_and_discards_stale_outputs(tmp_path, monkeypatch):
+    pytest.importorskip("klayout.db")
+    workspace, step = _lvs_setup(tmp_path)
+    stale = _stale_outputs(workspace, step)
+    _fake_klayout(monkeypatch, lvsdb="not an lvsdb\n")
+    with pytest.raises(ValueError, match="lvsdb"):
+        run_gds_lvs(workspace, step)
+    _assert_no_stale(stale)
+
+
+def test_run_gds_lvs_stale_outputs_discarded_when_inputs_missing(tmp_path):
+    workspace, step = _lvs_setup(tmp_path)
+    stale = _stale_outputs(workspace, step)
+    workspace.pdk.cdl = []
+    with pytest.raises(FileNotFoundError):
+        run_gds_lvs(workspace, step)
+    assert not any(path.exists() for path in stale)
+
+
+def test_run_gds_lvs_timeout_is_a_registered_option_and_failure_reason(tmp_path, monkeypatch):
+    workspace, step = _lvs_setup(tmp_path)
+    workspace.parameters.data["gds_lvs"] = {"timeout_s": 0}
+    with pytest.raises(ValueError, match="timeout_s"):
+        run_gds_lvs(workspace, step)
+
+    workspace.parameters.data["gds_lvs"] = {"timeout_s": 7}
+
+    def hang(script, rd_vars, log_path, timeout_s):
+        raise subprocess.TimeoutExpired("klayout", timeout_s)
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", hang)
+    with pytest.raises(RuntimeError, match="timed out after 7 s"):
+        run_gds_lvs(workspace, step)
+
+
+def test_run_gds_lvs_uses_the_top_module_not_the_design_name(tmp_path, monkeypatch):
+    workspace, step = _lvs_setup(tmp_path, top_module="mini_top")
+    calls = _fake_klayout(monkeypatch, returncode=1)
+    with pytest.raises(RuntimeError):
+        run_gds_lvs(workspace, step)
+    assert calls[0]["topcell"] == "mini_top"
+    assert (
+        ".SUBCKT mini_top "
+        in (step_io.step_files(step).output_gds.parent / "mini_inv_schematic.spice").read_text()
     )
-    assert run_gds_lvs(workspace, step) is False
-    assert not (tmp_path / "lvs_step" / "feature" / "gds_lvs.step.json").exists()
 
 
 def _build_mini_inv_gds(out_gds: Path, *, inject_short: bool = False) -> None:
@@ -388,7 +602,7 @@ def _build_mini_inv_gds(out_gds: Path, *, inject_short: bool = False) -> None:
 @pytest.mark.skipif(
     resolve_klayout_bin_or_none() is None
     or not (_ICS55_LVS_DECK.is_file() and _ICS55_SVT_GDS.is_file() and _ICS55_SVT_CDL.is_file()),
-    reason="Requires live KLayout binary (KLAYOUT_BIN) and PR-PDK-1 ICS55 assets",
+    reason="Requires live KLayout binary (KLAYOUT_BIN) and ICS55 assets under ECC_PDK_ROOT",
 )
 @pytest.mark.parametrize("def_filename", ["mini_inv.def", "mini_inv.def.gz"])
 def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path, def_filename):

@@ -5,7 +5,6 @@ signal nets, pins, and special nets from a post-route/harden DEF file to emit
 a deterministic SPICE schematic with double-quoted ``.INCLUDE`` paths.
 """
 
-import gzip
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -14,6 +13,13 @@ from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
 from chipcompiler.data.workspace import workspace_config_key_path
+from chipcompiler.tools.klayout_tool.def_text import (
+    extract_def_section,
+    read_def_text,
+    split_def_statements,
+    unescape_def_name,
+)
+from chipcompiler.utility.gzip import read_text_maybe_gzip
 
 _PHYSICAL_ONLY_RE = re.compile(
     r"^(?:PCORNER|PFILL\w*|FILL[0-9]+\w*|TAP\w*|ENDCAP\w*|PAD_P50_\w*|ics55_sealring)$",
@@ -73,25 +79,6 @@ class SpiceNetlistResult:
     top_ports: list[str]
 
 
-def read_text_maybe_gzip(path: Path) -> str:
-    """Read UTF-8 text from *path*, transparently decompressing gzip files."""
-    if path.suffix.lower() == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    with path.open("rb") as raw:
-        magic = raw.read(2)
-    if magic == b"\x1f\x8b":
-        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    return path.read_text(encoding="utf-8", errors="replace")
-
-
-def _unescape_def_name(token: str) -> str:
-    """Normalize DEF backslash-escaped identifiers (e.g. ``a\\[0\\]`` -> ``a[0]``)."""
-    out = re.sub(r"\\([^\s])", r"\1", token)
-    return out.strip()
-
-
 def _spice_instance_name(inst: str) -> str:
     """Return a SPICE ``X...`` instance identifier without whitespace."""
     cleaned = re.sub(r"\s+", "_", inst)
@@ -119,7 +106,7 @@ def parse_cdl_subckts(cdl_paths: Sequence[Path | str]) -> dict[str, CdlSubckt]:
         path = Path(raw_path).resolve()
         if not path.is_file():
             raise FileNotFoundError(f"PDK CDL file not found: {path}")
-        lines = _join_spice_lines(read_text_maybe_gzip(path))
+        lines = _join_spice_lines(read_text_maybe_gzip(path, errors="replace"))
         current_name: str | None = None
         current_ports: tuple[str, ...] = ()
         has_devices = False
@@ -150,69 +137,49 @@ def parse_cdl_subckts(cdl_paths: Sequence[Path | str]) -> dict[str, CdlSubckt]:
     return subckts
 
 
-def _extract_def_section(def_text: str, section: str) -> str:
-    """Return the body between ``<SECTION> <N> ;`` and ``END <SECTION>``."""
-    pattern = re.compile(
-        rf"^\s*{section}\s+\d+\s*;(.*?)^\s*END\s+{section}\b",
-        re.MULTILINE | re.DOTALL,
-    )
-    match = pattern.search(def_text)
-    return match.group(1) if match else ""
-
-
-def _split_def_statements(section_body: str) -> list[str]:
-    """Split a DEF section body into ``;``-terminated statements."""
-    statements: list[str] = []
-    for chunk in section_body.split(";"):
-        cleaned = re.sub(r"#[^\n]*", "", chunk).strip()
-        if cleaned.startswith("-"):
-            statements.append(cleaned)
-    return statements
-
-
 def parse_def_for_lvs(def_path: Path | str) -> DefNetlistData:
     """Parse ``DESIGN``, ``PINS``, ``COMPONENTS``, ``NETS``, and ``SPECIALNETS`` from DEF."""
     path = Path(def_path)
     if not path.is_file():
         raise FileNotFoundError(f"DEF file not found: {path}")
-    text = read_text_maybe_gzip(path)
+    text = read_def_text(path)
 
     design_match = re.search(r"^\s*DESIGN\s+(\S+)\s*;", text, re.MULTILINE)
-    design = _unescape_def_name(design_match.group(1)) if design_match else ""
+    design = unescape_def_name(design_match.group(1)) if design_match else ""
 
     pins: list[str] = []
-    for stmt in _split_def_statements(_extract_def_section(text, "PINS")):
+    for stmt in split_def_statements(extract_def_section(text, "PINS")):
         net_match = re.search(r"\+\s*NET\s+(\S+)", stmt)
         if net_match:
-            pin_name = _unescape_def_name(net_match.group(1))
+            pin_name = unescape_def_name(net_match.group(1))
         else:
             parts = stmt.split()
-            pin_name = _unescape_def_name(parts[1]) if len(parts) > 1 else ""
+            pin_name = unescape_def_name(parts[1]) if len(parts) > 1 else ""
         if pin_name and pin_name not in pins:
             pins.append(pin_name)
 
     components: list[DefComponent] = []
-    for stmt in _split_def_statements(_extract_def_section(text, "COMPONENTS")):
+    for stmt in split_def_statements(extract_def_section(text, "COMPONENTS")):
         parts = stmt.split()
         if len(parts) >= 3:
             components.append(
                 DefComponent(
-                    instance=_unescape_def_name(parts[1]),
-                    master=_unescape_def_name(parts[2]),
+                    instance=unescape_def_name(parts[1]),
+                    master=unescape_def_name(parts[2]),
                 )
             )
 
     pin_connections: dict[str, dict[str, str]] = {}
     conn_re = re.compile(r"\(\s*(\S+)\s+(\S+)\s*\)")
-    for stmt in _split_def_statements(_extract_def_section(text, "NETS")):
+    for stmt in split_def_statements(extract_def_section(text, "NETS")):
         header = stmt.split("+", 1)[0]
         parts = header.split()
         if len(parts) < 2:
             continue
-        net_name = _unescape_def_name(parts[1])
+        net_name = unescape_def_name(parts[1])
         for raw_inst, raw_pin in conn_re.findall(header):
-            inst = _unescape_def_name(raw_inst)
-            pin = _unescape_def_name(raw_pin)
+            inst = unescape_def_name(raw_inst)
+            pin = unescape_def_name(raw_pin)
             if inst == "PIN":
                 if net_name not in pins:
                     pins.append(net_name)
@@ -222,17 +189,17 @@ def parse_def_for_lvs(def_path: Path | str) -> DefNetlistData:
     special_nets: dict[str, str] = {}
     special_net_pins: dict[str, dict[str, str]] = {}
     wildcard_special_pins: dict[str, str] = {}
-    for stmt in _split_def_statements(_extract_def_section(text, "SPECIALNETS")):
+    for stmt in split_def_statements(extract_def_section(text, "SPECIALNETS")):
         header = stmt.split("+", 1)[0]
         parts = header.split()
         if len(parts) < 2:
             continue
-        net_name = _unescape_def_name(parts[1])
+        net_name = unescape_def_name(parts[1])
         use_match = re.search(r"\+\s*USE\s+(\S+)", stmt)
         special_nets[net_name] = use_match.group(1).upper() if use_match else ""
         for raw_inst, raw_pin in conn_re.findall(header):
-            inst = _unescape_def_name(raw_inst)
-            pin = _unescape_def_name(raw_pin)
+            inst = unescape_def_name(raw_inst)
+            pin = unescape_def_name(raw_pin)
             if inst == "*":
                 wildcard_special_pins[pin] = net_name
             elif inst != "PIN":
@@ -257,8 +224,8 @@ def load_global_connect(workspace: Workspace) -> dict[str, str]:
         if fp_path is not None and fp_path.is_file():
             try:
                 payload = json.loads(fp_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                payload = {}
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"unreadable floorplan config {fp_path}: {exc}") from exc
             entries = (payload.get("pdn_generator") or {}).get("global_connect") or []
             for entry in entries:
                 if not isinstance(entry, dict):

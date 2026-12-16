@@ -4,21 +4,30 @@
 (``(81, 6)``..``(85, 6)``, ``(103, 6)``, ``(123, 6)``). This module reads pin
 and PG rail coordinates from DEF and stamps ``klayout.db.Text`` labels into a
 working copy of the GDS without mutating the upstream GDS in place.
+
+The copy also gets its library cell names back: the harden GDS keeps the ECC
+writer's ``Master_<cell>`` names, which no schematic subcircuit carries, so
+KLayout could not pair the cells and compared the whole design flat.
 """
 
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from chipcompiler.data import SkippableStepEnum, Workspace
+from chipcompiler.data import SkippableStepEnum, StateEnum, Workspace
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.tools.klayout_tool.spice_netlist import (
-    _extract_def_section,
-    _split_def_statements,
-    _unescape_def_name,
-    read_text_maybe_gzip,
+from chipcompiler.tools.ecc.gds_merge import MASTER_PREFIX
+from chipcompiler.tools.klayout_tool.def_text import (
+    extract_def_section,
+    read_def_text,
+    split_def_statements,
+    unescape_def_name,
 )
+
+if TYPE_CHECKING:
+    import klayout.db as db
 
 #: Mapping from DEF metal/poly layer names to ICS55 GDS ``(layer, datatype=6)`` text layers.
 DEF_LAYER_TO_TEXT_GDS: dict[str, tuple[int, int]] = {
@@ -126,7 +135,7 @@ def extract_def_port_labels(def_path: Path | str) -> list[PortLabel]:
     path = Path(def_path)
     if not path.is_file():
         raise FileNotFoundError(f"DEF file not found: {path}")
-    text = read_text_maybe_gzip(path)
+    text = read_def_text(path)
     dbu_per_um = _parse_units_dbu_per_um(text)
 
     labels: list[PortLabel] = []
@@ -136,11 +145,11 @@ def extract_def_port_labels(def_path: Path | str) -> list[PortLabel]:
     )
     placed_re = re.compile(r"\+\s*(?:PLACED|FIXED|COVER)\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*(\S+)")
 
-    for stmt in _split_def_statements(_extract_def_section(text, "PINS")):
+    for stmt in split_def_statements(extract_def_section(text, "PINS")):
         net_match = re.search(r"\+\s*NET\s+(\S+)", stmt)
         parts = stmt.split()
         raw_name = net_match.group(1) if net_match else (parts[1] if len(parts) > 1 else "")
-        pin_name = _unescape_def_name(raw_name)
+        pin_name = unescape_def_name(raw_name)
         layer_match = layer_re.search(stmt)
         placed_match = placed_re.search(stmt)
         if not pin_name or layer_match is None or placed_match is None:
@@ -161,12 +170,12 @@ def extract_def_port_labels(def_path: Path | str) -> list[PortLabel]:
             )
         )
 
-    for stmt in _split_def_statements(_extract_def_section(text, "SPECIALNETS")):
+    for stmt in split_def_statements(extract_def_section(text, "SPECIALNETS")):
         header = stmt.split("+", 1)[0]
         parts = header.split()
         if len(parts) < 2:
             continue
-        net_name = _unescape_def_name(parts[1])
+        net_name = unescape_def_name(parts[1])
         special_label = _extract_special_net_label(net_name, stmt, dbu_per_um)
         if special_label is not None:
             labels.append(special_label)
@@ -174,26 +183,67 @@ def extract_def_port_labels(def_path: Path | str) -> list[PortLabel]:
     return labels
 
 
-def read_chip_finish_origin_shift(workspace: Workspace) -> tuple[float, float]:
-    """Read ``origin_shift_um`` from ``chip_finish.step.json`` if present, else ``(0.0, 0.0)``."""
-    if not workspace.directory:
+def _is_inside(path: Path, directory: Path) -> bool:
+    return path.resolve().is_relative_to(directory.resolve())
+
+
+def chip_finish_origin_shift(workspace: Workspace, input_gds: Path) -> tuple[float, float]:
+    """The origin shift (um) of the ``chip_finish`` run that produced *input_gds*.
+
+    The shift applies only when *input_gds* is this flow's ``chip_finish`` output,
+    or the output of a ``dummy_fill`` step recorded after it (which consumes it).
+    Any other GDS (for example the unshifted harden GDS, when ``chip_finish`` was
+    skipped on this run) gets ``(0.0, 0.0)``. When the lineage matches, the
+    ``chip_finish`` step must have succeeded and its summary must carry a valid
+    ``origin_shift_um``; otherwise this raises instead of guessing.
+    """
+    names = [str(entry.get("name")) for entry in workspace.flow.steps()]
+    finish = SkippableStepEnum.CHIP_FINISH.value
+    fill = SkippableStepEnum.DUMMY_FILL.value
+    if finish not in names:
         return (0.0, 0.0)
-    chip_finish_dir = StepDirectories.of(workspace).path(SkippableStepEnum.CHIP_FINISH.value)
-    summary_path = chip_finish_dir / "feature" / f"{SkippableStepEnum.CHIP_FINISH.value}.step.json"
-    if not summary_path.is_file():
+    directories = StepDirectories.of(workspace)
+    finish_dir = directories.path(finish)
+    produced_by_finish = _is_inside(input_gds, finish_dir / "output")
+    produced_by_fill = (
+        fill in names
+        and names.index(fill) > names.index(finish)
+        and _is_inside(input_gds, directories.path(fill) / "output")
+    )
+    if not (produced_by_finish or produced_by_fill):
         return (0.0, 0.0)
+
+    entry = workspace.flow.get_step(finish)
+    if entry is None or entry.get("state") != StateEnum.Success.value:
+        raise ValueError(f"{finish} did not succeed in this flow; its origin shift is unverified")
+    summary_path = finish_dir / "feature" / f"{finish}.step.json"
     try:
         payload = json.loads(summary_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return (0.0, 0.0)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"unreadable {finish} summary {summary_path}: {exc}") from exc
     raw = payload.get("origin_shift_um")
-    if (
+    if not (
         isinstance(raw, list)
         and len(raw) == 2
         and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in raw)
     ):
-        return (float(raw[0]), float(raw[1]))
-    return (0.0, 0.0)
+        raise ValueError(f"{finish} summary has no valid origin_shift_um: {summary_path}")
+    return (float(raw[0]), float(raw[1]))
+
+
+def restore_library_cell_names(layout: "db.Layout") -> int:
+    """Rename every ``Master_<cell>`` in *layout* to ``<cell>``; return how many were renamed.
+
+    Raises ValueError when ``<cell>`` already names another cell, since two
+    cells cannot share a name in the GDS.
+    """
+    masters = [cell for cell in layout.each_cell() if cell.name.startswith(MASTER_PREFIX)]
+    for cell in masters:
+        name = cell.name.removeprefix(MASTER_PREFIX)
+        if layout.has_cell(name):
+            raise ValueError(f"Cannot rename {cell.name!r}: the GDS already has a cell {name!r}")
+        cell.name = name
+    return len(masters)
 
 
 def stamp_def_port_labels_on_gds(
@@ -204,7 +254,11 @@ def stamp_def_port_labels_on_gds(
     *,
     origin_shift_um: tuple[float, float] = (0.0, 0.0),
 ) -> list[PortLabel]:
-    """Stamp DEF ``PINS`` and ``SPECIALNETS`` text labels on datatype 6 into *output_gds*."""
+    """Stamp DEF ``PINS`` and ``SPECIALNETS`` text labels on datatype 6 into *output_gds*.
+
+    The written copy also has its library cell names restored
+    (:func:`restore_library_cell_names`), so LVS compares it cell by cell.
+    """
     in_path = Path(input_gds)
     if not in_path.is_file() or in_path.stat().st_size == 0:
         raise FileNotFoundError(f"Input GDS file not found or empty: {in_path}")
@@ -219,6 +273,7 @@ def stamp_def_port_labels_on_gds(
     cell = layout.cell(top_cell)
     if cell is None:
         raise ValueError(f"Top cell {top_cell!r} not found in GDS {in_path}")
+    restore_library_cell_names(layout)
 
     stamped: list[PortLabel] = []
     for label in labels:
