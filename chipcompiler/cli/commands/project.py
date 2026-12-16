@@ -197,7 +197,7 @@ def run_cmd(
     `--set KEY=VALUE` applies a one-off parameter override; it is accepted
     only when the run creates a workspace (including `--overwrite`) and is
     recorded in `home/cli-param-overrides.json`. On an existing workspace it
-    fails with `set_requires_fresh_run` — use
+    fails with `set_requires_fresh_run`. Use
     `ecc param set KEY VALUE --workspace NAME` instead. Precedence:
     `--set` > `ecc.toml` `[params]` > defaults.
 
