@@ -127,7 +127,10 @@ def _number(text: str) -> float:
     return value
 
 
-def _ir_hotspots(path: Path) -> list[IrHotspot]:
+def _ir_hotspots(path: Path) -> tuple[list[IrHotspot], list[IrHotspot], float | None]:
+    # Track each net before selecting a bounded global sample. A rail's
+    # worst node need not be in the global top 20.
+    rails: dict[str, IrHotspot] = {}
     nominal = None
 
     def rows() -> Iterator[IrHotspot]:
@@ -145,7 +148,7 @@ def _ir_hotspots(path: Path) -> list[IrHotspot]:
                 continue
             if ref > 0:
                 nominal = min(nominal, ref) if nominal is not None else ref
-            yield IrHotspot(
+            row = IrHotspot(
                 voltage_v=v,
                 ideal_voltage_v=ref,
                 drop_mv=round(abs(ref - v) * 1000, 12),
@@ -156,13 +159,18 @@ def _ir_hotspots(path: Path) -> list[IrHotspot]:
                 layer=layer.strip(),
             )
 
+            if net not in rails or rails[net]["drop_mv"] < row["drop_mv"]:
+                rails[net] = row
+            yield row
+
     worst = nlargest(20, rows(), key=lambda row: row["drop_mv"])
-    for row in worst:
+    by_net = nlargest(32, rails.values(), key=lambda row: row["drop_mv"])
+    for row in worst + by_net:
         # Match QoR's lowest positive supply for ground bounce on multi-rail designs.
         reference = abs(row["ideal_voltage_v"]) or nominal
         if reference:
             row["drop_percent"] = row["drop_mv"] / (10 * reference)
-    return worst
+    return worst, by_net, nominal
 
 
 def _em_rows(path: Path) -> Iterator[EmHotspot]:
@@ -281,6 +289,8 @@ class EmirFeatureSummary(TypedDict):
     supply_coverage: SupplyCoverage
     em_summary: dict[str, int | float]
     top_ir_hotspots: list[IrHotspot]
+    ir_worst_nets: list[IrHotspot]
+    ground_reference_v: float | None
     top_em_hotspots: list[EmHotspot]
 
 
@@ -289,6 +299,7 @@ def emir_feature_summary(
 ) -> EmirFeatureSummary:
     """Read published reports, bounding hotspot memory even for full native dumps."""
     ir, em = report_dir / "ir.rpt", report_dir / "em.rpt"
+    worst, by_net, nominal = _ir_hotspots(ir)
     supply = _supply_coverage(
         report_dir / "supply_coverage.rpt", allow_unmapped=allow_unmapped_pg_pins
     )
@@ -299,6 +310,8 @@ def emir_feature_summary(
         or _exploratory_header(em),
         "supply_coverage": supply,
         "em_summary": _em_summary(report_dir / "em_summary.csv"),
-        "top_ir_hotspots": _ir_hotspots(ir),
+        "top_ir_hotspots": worst,
+        "ir_worst_nets": by_net,
+        "ground_reference_v": nominal,
         "top_em_hotspots": nlargest(20, _em_rows(em), key=lambda row: row["em_ratio_percent"]),
     }

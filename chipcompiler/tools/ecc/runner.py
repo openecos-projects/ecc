@@ -10,7 +10,6 @@ from chipcompiler.data import (
     SkippableStepEnum,
     StateEnum,
     StepEnum,
-    StepMetrics,
     Workspace,
     WorkspaceStep,
     workspace_config_key_path,
@@ -37,15 +36,14 @@ from chipcompiler.tools.ecc.lvs_artifacts import (
     wipe_stale_lvs_outputs,
 )
 from chipcompiler.tools.ecc.metrics import (
+    build_metrics_power,
     build_step_metrics,
     save_cts_timing_feature_facts,
     save_rcx_spef_feature_facts,
-    save_step_metrics,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_artifacts import (
     discard_power_artifacts,
-    power_step_path,
     publish_power_report,
     publish_power_summary,
 )
@@ -57,9 +55,7 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
-    read_power_step_summary_json,
     sta_artifact_directory,
-    sta_power_summary_payload,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
@@ -1244,20 +1240,7 @@ def run_power_analysis(
         )
         return False
 
-    power_summary = read_power_step_summary_json(power_step_path(power_feature_dir))
-    if power_summary is None:
-        workspace.logger.error("Merged power analysis step artifact is invalid")
-        return False
-    power_payload = sta_power_summary_payload(power_summary)
-    power_metrics = StepMetrics(
-        data={
-            "Power internal [uW]": power_payload.get("internal_uw"),
-            "Power switching [uW]": power_payload.get("switching_uw"),
-            "Power dynamic [uW]": power_payload.get("dynamic_uw"),
-            "Power leakage [uW]": power_payload.get("leakage_uw"),
-        }
-    )
-    if not save_step_metrics(workspace, step, power_metrics):
+    if build_metrics_power(workspace, step) is None:
         workspace.logger.error("Failed to save power QoR metrics")
         return False
 

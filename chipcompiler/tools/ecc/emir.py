@@ -4,7 +4,7 @@ import shlex
 from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
-from chipcompiler.data import EccStep, StateEnum, StepEnum, StepMetrics, Workspace
+from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
@@ -138,10 +138,12 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         technology_is_synthetic=synthetic,
         allow_unmapped_pg_pins=allow_unmapped,
     )
+    from chipcompiler.tools.ecc.metrics import build_metrics_emir
+
     saved = (
         step.feature.step is not None
         and json_write(step.feature.step, {"emir": {**measurements, **details}})
-        and runner.save_step_metrics(workspace, step, StepMetrics(data=measurements))
+        and build_metrics_emir(workspace, step) is not None
     )
     return finalize_save_stage(
         sub_flow,

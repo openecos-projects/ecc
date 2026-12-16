@@ -213,6 +213,7 @@ def test_lvs_qor_metrics_include_connectivity_summary(tmp_path):
                         "kind": "feature",
                         "path": "feature/lvs.step.json",
                         "selector": "/violations",
+                        "aggregation": "length",
                     },
                 }
             ],
@@ -221,6 +222,7 @@ def test_lvs_qor_metrics_include_connectivity_summary(tmp_path):
                     "kind": "feature",
                     "path": "feature/lvs.step.json",
                     "selector": "/violations",
+                    "aggregation": "length",
                 }
             ],
         }
