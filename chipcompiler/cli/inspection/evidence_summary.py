@@ -86,6 +86,18 @@ def step_status(step: dict) -> str:
     return normalized if normalized in _KNOWN_STEP_STATES else "unknown"
 
 
+def step_checklist_projection(step: dict) -> dict | None:
+    """Older resets left verdicts behind. A prerequisite can still block an unstarted step."""
+    projection = step.get("checklist_status")
+    if not isinstance(projection, dict):
+        return None
+    if step_status(step) == "unstart" and not (
+        projection.get("blocked") or projection.get("status") == "blocked"
+    ):
+        return None
+    return projection
+
+
 def checklist_items(checklist: dict) -> list[dict]:
     items = checklist.get("checklist", checklist.get("items", []))
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []

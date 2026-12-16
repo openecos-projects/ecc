@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from chipcompiler.cli.core.output import flow_step_status
+from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_flow, read_workspace_qor
 from chipcompiler.data.flow.policy import ledger_category
@@ -45,6 +46,7 @@ def build_project_matrix(manifest: ProjectManifest) -> dict:
                 warnings.append(
                     f"{workspace.workspace_id}: {step['name']} checker {checker['availability']}"
                 )
+            projection = step_checklist_projection(step) or {}
             cells.append(
                 {
                     "step": step["name"],
@@ -52,19 +54,9 @@ def build_project_matrix(manifest: ProjectManifest) -> dict:
                     "state": state,
                     "category": category,
                     "checker": checker,
-                    "checklist_status": (
-                        step.get("checklist_status", {}).get("status")
-                        if isinstance(step.get("checklist_status"), dict)
-                        else None
-                    ),
-                    "checklist_blocked": bool(step.get("checklist_status", {}).get("blocked"))
-                    if isinstance(step.get("checklist_status"), dict)
-                    else False,
-                    "checklist_failed_items": (
-                        step.get("checklist_status", {}).get("failed_items", [])
-                        if isinstance(step.get("checklist_status"), dict)
-                        else []
-                    ),
+                    "checklist_status": projection.get("status"),
+                    "checklist_blocked": bool(projection.get("blocked")),
+                    "checklist_failed_items": projection.get("failed_items", []),
                 }
             )
         rows.append(

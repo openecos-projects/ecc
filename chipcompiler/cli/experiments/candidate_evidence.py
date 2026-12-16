@@ -4,24 +4,26 @@ from chipcompiler.cli.inspection.evidence_summary import (
     flow_status,
     item_blocked,
     qor_score,
+    step_checklist_projection,
     step_status,
 )
 
 
 def step_checklist(step: dict, checklist: dict) -> str:
-    projection = step.get("checklist_status")
-    if isinstance(projection, dict):
+    projection = step_checklist_projection(step)
+    if projection is not None:
         if projection.get("blocked") is True:
             return "blocked"
         return checklist_status(projection)
     items = step.get("checklist")
-    if isinstance(items, dict):
-        return checklist_status(items)
-    if not isinstance(items, list):
+    if not isinstance(items, (list, dict)):
         items = [
             item for item in checklist_items(checklist) if item.get("step") == step.get("name")
         ]
-    return checklist_status({"checklist": items})
+    status = checklist_status(items if isinstance(items, dict) else {"checklist": items})
+    if step_status(step) == "unstart" and status != "blocked":
+        return "unknown"
+    return status
 
 
 def status_step_records(payload: object) -> list[dict]:
