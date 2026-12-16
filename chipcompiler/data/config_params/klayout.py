@@ -76,4 +76,24 @@ SCHEMAS: tuple[ParamSchema, ...] = (
         ),
         example="blackbox",
     ),
+    flag_option(
+        "gds_drc",
+        "feol",
+        default=True,
+        description="Run the front-end-of-line rules of the GDS DRC deck.",
+    ),
+    flag_option(
+        "gds_drc",
+        "beol",
+        default=True,
+        description="Run the back-end-of-line rules of the GDS DRC deck.",
+    ),
+    flag_option(
+        "gds_drc",
+        "offgrid",
+        default=True,
+        description="Run the off-grid rules of the GDS DRC deck.",
+    ),
+    timeout_option("gds_drc"),
+    timeout_option("gds_antenna"),
 )

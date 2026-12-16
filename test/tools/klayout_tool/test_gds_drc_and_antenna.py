@@ -15,33 +15,36 @@ from chipcompiler.data import (
     StateEnum,
     ToolName,
     Workspace,
+    get_pdk,
 )
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.workspace import Flow, Parameters
-from chipcompiler.tools.ecc.post_harden_checklist import (
-    post_harden_step_checklist_items,
-    post_harden_workspace_checklist_items,
-)
+from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 from chipcompiler.tools.klayout_tool import build_step, build_step_space, run_step
 from chipcompiler.tools.klayout_tool.cli import resolve_klayout_bin_or_none
-from chipcompiler.tools.klayout_tool.drc import (
-    format_lyrdb_summary,
-    run_gds_antenna,
-    run_gds_drc,
-)
-from chipcompiler.tools.klayout_tool.lyrdb import LyrdbReport
+from chipcompiler.tools.klayout_tool.drc import run_gds_antenna, run_gds_drc
 
-_PR_PDK_1_ROOT = Path("/home/hp013579/ecos-work/prs_signoff/PR-PDK-1")
-_ICS55_DRC_DECK = _PR_PDK_1_ROOT / "pv" / "klayout" / "drc" / "ics55.drc"
-_ICS55_ANT_DECK = _PR_PDK_1_ROOT / "pv" / "klayout" / "drc" / "ics55_ant.drc"
-_ICS55_SVT_GDS = (
-    _PR_PDK_1_ROOT
-    / "IP"
-    / "STD_cell"
-    / "ICsprout55_SC9T_BASIC_SVT"
-    / "gds"
-    / "ICsprout55_9TSVT_basic.gds"
-)
+
+def _live_pdk() -> PDK | None:
+    """The ics55-v2 PDK resolved through ``ECC_PDK_ROOT``, or None when it is absent."""
+    try:
+        return get_pdk("ics55", validate=False)
+    except (OSError, ValueError):
+        return None
+
+
+def _live_inputs() -> tuple[Path, Path, Path] | None:
+    """The DRC deck, antenna deck and standard-cell GDS of the PDK, when all exist."""
+    pdk = _live_pdk()
+    if pdk is None or resolve_klayout_bin_or_none() is None:
+        return None
+    gds = next((path for path in pdk.gds if "9TSVT_basic" in path.name and path.is_file()), None)
+    decks = (pdk.klayout_drc_deck, pdk.klayout_antenna_deck)
+    if gds is None or any(deck is None or not deck.is_file() for deck in decks):
+        return None
+    assert pdk.klayout_drc_deck is not None and pdk.klayout_antenna_deck is not None
+    return pdk.klayout_drc_deck, pdk.klayout_antenna_deck, gds
+
 
 _CLEAN_LYRDB = """<?xml version="1.0" encoding="utf-8"?>
 <report-database>
@@ -93,6 +96,7 @@ def _make_workspace_and_step(
     *,
     step_name: str,
     design_name: str = "gcd",
+    top_module: str = "",
     input_gds: Path | None = None,
     drc_deck: Path | None = None,
     antenna_deck: Path | None = None,
@@ -114,7 +118,7 @@ def _make_workspace_and_step(
     flow = Flow(data={"steps": [step_entry]})
     workspace = Workspace(
         directory=tmp_path,
-        design=OriginDesign(name=design_name),
+        design=OriginDesign(name=design_name, top_module=top_module),
         pdk=pdk,
         flow=flow,
         parameters=Parameters(data=parameters or {}),
@@ -164,26 +168,6 @@ def _fake_batch_runner(
     return _runner
 
 
-def test_format_lyrdb_summary_sorts_rules_descending(tmp_path):
-    report = LyrdbReport(
-        total_violations=4,
-        by_category={"M1.W.1": 1, "M1.S.1": 3},
-        cell_name="gcd",
-        description="ics55_drc",
-    )
-    text = format_lyrdb_summary(
-        title="Full-Mask GDS DRC Summary",
-        top_cell="gcd",
-        input_gds=tmp_path / "gcd.gds",
-        deck=tmp_path / "ics55.drc",
-        report_lyrdb=tmp_path / "gcd_gds_drc.lyrdb",
-        report=report,
-    )
-    assert "Status:           VIOLATIONS" in text
-    assert "Total violations: 4" in text
-    assert text.index("M1.S.1") < text.index("M1.W.1")
-
-
 def test_run_gds_drc_clean_and_checklist_pass(monkeypatch, tmp_path):
     input_gds = tmp_path / "gcd.gds"
     input_gds.write_bytes(b"fake-gds-bytes")
@@ -198,7 +182,7 @@ def test_run_gds_drc_clean_and_checklist_pass(monkeypatch, tmp_path):
     )
     captured: dict = {}
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
         _fake_batch_runner(_CLEAN_LYRDB, captured=captured),
     )
 
@@ -243,14 +227,14 @@ def test_run_gds_drc_dirty_records_violations_and_blocks_qor_gate(monkeypatch, t
             "gds_drc": {
                 "feol": False,
                 "beol": True,
-                "offgrid": "false",
+                "offgrid": False,
                 "timeout_s": 120,
             }
         },
     )
     captured: dict = {}
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
         _fake_batch_runner(_DIRTY_DRC_LYRDB, captured=captured),
     )
 
@@ -267,7 +251,7 @@ def test_run_gds_drc_dirty_records_violations_and_blocks_qor_gate(monkeypatch, t
     assert list(payload["violations_by_rule"].items()) == [("M1.S.1", 3), ("M1.W.1", 1)]
     assert payload["clean"] is False
 
-    items = post_harden_workspace_checklist_items(workspace)
+    items = post_harden_step_checklist_items(workspace, step)
     gate = next(item for item in items if item["id"] == "qor.gds_drc.clean")
     artifact = next(item for item in items if item["id"] == "artifact.gds_drc.lyrdb")
     assert gate["state"] == "failed"
@@ -289,7 +273,7 @@ def test_run_gds_antenna_clean_and_dirty_gating(monkeypatch, tmp_path):
     )
     captured: dict = {}
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
         _fake_batch_runner(_CLEAN_LYRDB, captured=captured),
     )
 
@@ -305,7 +289,7 @@ def test_run_gds_antenna_clean_and_dirty_gating(monkeypatch, tmp_path):
     assert all(item["state"] == "pass" and item["blocked"] is False for item in items)
 
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
         _fake_batch_runner(_DIRTY_ANT_LYRDB),
     )
     assert run_gds_antenna(workspace, step) is True
@@ -322,73 +306,149 @@ def test_run_gds_antenna_clean_and_dirty_gating(monkeypatch, tmp_path):
     assert gate["blocked"] is True
 
 
-def test_fail_closed_on_missing_deck_missing_gds_nonzero_exit_and_corrupt_lyrdb(
-    monkeypatch, tmp_path
-):
+def _gds_and_deck(tmp_path: Path) -> tuple[Path, Path]:
     input_gds = tmp_path / "gcd.gds"
     input_gds.write_bytes(b"fake-gds-bytes")
     deck = tmp_path / "ics55.drc"
     deck.write_text("# mock drc deck\n", encoding="utf-8")
+    return input_gds, deck
 
-    # 1. Missing PDK deck -> fail closed.
-    ws_no_deck, step_no_deck = _make_workspace_and_step(
+
+def test_the_top_cell_is_the_top_module_not_the_design_name(monkeypatch, tmp_path):
+    input_gds, deck = _gds_and_deck(tmp_path)
+    workspace, step = _make_workspace_and_step(
+        tmp_path,
+        step_name=SkippableStepEnum.GDS_DRC.value,
+        design_name="project",
+        top_module="gcd_top",
+        input_gds=input_gds,
+        drc_deck=deck,
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
+        _fake_batch_runner(_CLEAN_LYRDB, captured=captured),
+    )
+
+    assert run_gds_drc(workspace, step) is True
+    assert captured["rd_vars"]["topcell"] == "gcd_top"
+    payload = json.loads(
+        (_step_dir(step) / "feature" / "gds_drc.step.json").read_text(encoding="utf-8")
+    )
+    assert payload["top_cell"] == "gcd_top"
+    assert payload["report_lyrdb"] == "report/project_gds_drc.lyrdb"
+    assert payload["report_summary"] == "report/gds_drc_summary.rpt"
+
+
+def test_a_missing_deck_or_input_gds_raises(tmp_path):
+    input_gds, deck = _gds_and_deck(tmp_path)
+    workspace, step = _make_workspace_and_step(
         tmp_path / "no_deck",
         step_name=SkippableStepEnum.GDS_DRC.value,
         input_gds=input_gds,
         drc_deck=None,
     )
-    assert run_gds_drc(ws_no_deck, step_no_deck) is False
-    assert not (_step_dir(step_no_deck) / "feature" / "gds_drc.step.json").exists()
+    with pytest.raises(ValueError, match="klayout_drc_deck is not configured"):
+        run_gds_drc(workspace, step)
+    assert not (_step_dir(step) / "feature" / "gds_drc.step.json").exists()
 
-    # 2. Missing input GDS -> fail closed.
-    ws_no_gds, step_no_gds = _make_workspace_and_step(
+    workspace, step = _make_workspace_and_step(
+        tmp_path / "missing_deck",
+        step_name=SkippableStepEnum.GDS_ANTENNA.value,
+        input_gds=input_gds,
+        antenna_deck=tmp_path / "absent.drc",
+    )
+    with pytest.raises(FileNotFoundError, match="klayout_antenna_deck not found"):
+        run_gds_antenna(workspace, step)
+
+    workspace, step = _make_workspace_and_step(
         tmp_path / "no_gds",
         step_name=SkippableStepEnum.GDS_DRC.value,
         input_gds=tmp_path / "missing.gds",
         drc_deck=deck,
     )
-    assert run_gds_drc(ws_no_gds, step_no_gds) is False
+    with pytest.raises(FileNotFoundError, match="input GDS is missing or empty"):
+        run_gds_drc(workspace, step)
 
-    # 3. Non-zero exit removes stale passing summary -> checklist fails closed.
-    ws_crash, step_crash = _make_workspace_and_step(
-        tmp_path / "crash",
+
+def test_a_failed_run_removes_stale_outputs_and_blocks_the_checklist(monkeypatch, tmp_path):
+    input_gds, deck = _gds_and_deck(tmp_path)
+    workspace, step = _make_workspace_and_step(
+        tmp_path,
         step_name=SkippableStepEnum.GDS_DRC.value,
         input_gds=input_gds,
         drc_deck=deck,
     )
-    stale_json = _step_dir(step_crash) / "feature" / "gds_drc.step.json"
-    stale_json.write_text('{"clean": true, "total_violations": 0}\n', encoding="utf-8")
+    stale = [
+        _step_dir(step) / "feature" / "gds_drc.step.json",
+        _step_dir(step) / "report" / "gds_drc_summary.rpt",
+        _step_dir(step) / "report" / "gcd_gds_drc.lyrdb",
+    ]
+    for path in stale:
+        path.write_text('{"clean": true, "total_violations": 0}\n', encoding="utf-8")
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
-        _fake_batch_runner(_CLEAN_LYRDB, returncode=1),
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
+        _fake_batch_runner(None, returncode=1),
     )
-    assert run_gds_drc(ws_crash, step_crash) is False
-    assert not stale_json.exists()
-    crash_items = post_harden_step_checklist_items(ws_crash, step_crash)
-    assert all(item["blocked"] is True for item in crash_items)
 
-    # 4. Corrupt XML .lyrdb -> fail closed.
-    ws_corrupt, step_corrupt = _make_workspace_and_step(
-        tmp_path / "corrupt",
+    with pytest.raises(RuntimeError, match="exited with status 1"):
+        run_gds_drc(workspace, step)
+    assert not any(path.exists() for path in stale)
+    items = post_harden_step_checklist_items(workspace, step)
+    assert all(item["blocked"] is True for item in items)
+
+
+def test_a_corrupt_lyrdb_raises(monkeypatch, tmp_path):
+    input_gds, deck = _gds_and_deck(tmp_path)
+    workspace, step = _make_workspace_and_step(
+        tmp_path,
         step_name=SkippableStepEnum.GDS_ANTENNA.value,
         input_gds=input_gds,
         antenna_deck=deck,
     )
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.drc.run_klayout_batch",
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
         _fake_batch_runner("<report-database><broken"),
     )
-    assert run_gds_antenna(ws_corrupt, step_corrupt) is False
-    assert not (_step_dir(step_corrupt) / "feature" / "gds_antenna.step.json").exists()
+    with pytest.raises(ValueError):
+        run_gds_antenna(workspace, step)
+    assert not (_step_dir(step) / "feature" / "gds_antenna.step.json").exists()
 
 
-_LIVE_SKIP_REASON = "Requires KLAYOUT_BIN and PR-PDK-1 decks/GDS"
-_HAS_LIVE_DEPS = (
-    resolve_klayout_bin_or_none() is not None
-    and _ICS55_DRC_DECK.is_file()
-    and _ICS55_ANT_DECK.is_file()
-    and _ICS55_SVT_GDS.is_file()
+@pytest.mark.parametrize(
+    ("step_name", "option", "value"),
+    [
+        ("gds_drc", "feol", "maybe"),
+        ("gds_drc", "beol", 1),
+        ("gds_drc", "timeout_s", "abc"),
+        ("gds_antenna", "timeout_s", 0),
+    ],
 )
+def test_invalid_options_raise_before_klayout_runs(monkeypatch, tmp_path, step_name, option, value):
+    input_gds, deck = _gds_and_deck(tmp_path)
+    workspace, step = _make_workspace_and_step(
+        tmp_path,
+        step_name=step_name,
+        input_gds=input_gds,
+        drc_deck=deck,
+        antenna_deck=deck,
+        parameters={step_name: {option: value}},
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
+        _fake_batch_runner(_CLEAN_LYRDB, captured=captured),
+    )
+    handler = run_gds_drc if step_name == "gds_drc" else run_gds_antenna
+    with pytest.raises(ValueError, match=f"option {option} must be"):
+        handler(workspace, step)
+    assert not captured
+
+
+_LIVE = _live_inputs()
+_LIVE_SKIP_REASON = "Requires KLayout and the ics55-v2 PDK decks/GDS (set ECC_PDK_ROOT)"
+_ICS55_DRC_DECK, _ICS55_ANT_DECK, _ICS55_SVT_GDS = _LIVE or (Path(), Path(), Path())
+_HAS_LIVE_DEPS = _LIVE is not None
 
 
 @pytest.mark.skipif(not _HAS_LIVE_DEPS, reason=_LIVE_SKIP_REASON)
@@ -396,7 +456,8 @@ def test_live_klayout_clean_invx1_passes_drc_and_antenna(tmp_path):
     ws_drc, step_drc = _make_workspace_and_step(
         tmp_path / "drc",
         step_name=SkippableStepEnum.GDS_DRC.value,
-        design_name="INVX1_9TSVT",
+        design_name="gcd",
+        top_module="INVX1_9TSVT",
         input_gds=_ICS55_SVT_GDS,
         drc_deck=_ICS55_DRC_DECK,
     )
@@ -412,7 +473,8 @@ def test_live_klayout_clean_invx1_passes_drc_and_antenna(tmp_path):
     ws_ant, step_ant = _make_workspace_and_step(
         tmp_path / "ant",
         step_name=SkippableStepEnum.GDS_ANTENNA.value,
-        design_name="INVX1_9TSVT",
+        design_name="gcd",
+        top_module="INVX1_9TSVT",
         input_gds=_ICS55_SVT_GDS,
         antenna_deck=_ICS55_ANT_DECK,
     )
@@ -443,7 +505,8 @@ def test_live_klayout_detects_m1_spacing_drc_violation(tmp_path):
     workspace, step = _make_workspace_and_step(
         tmp_path / "run",
         step_name=SkippableStepEnum.GDS_DRC.value,
-        design_name="m1_bad",
+        design_name="gcd",
+        top_module="m1_bad",
         input_gds=gds_path,
         drc_deck=_ICS55_DRC_DECK,
     )
@@ -486,7 +549,8 @@ def test_live_klayout_detects_m1_antenna_violation(tmp_path):
     workspace, step = _make_workspace_and_step(
         tmp_path / "run",
         step_name=SkippableStepEnum.GDS_ANTENNA.value,
-        design_name="ant_bad",
+        design_name="gcd",
+        top_module="ant_bad",
         input_gds=gds_path,
         antenna_deck=_ICS55_ANT_DECK,
     )
@@ -502,3 +566,28 @@ def test_live_klayout_detects_m1_antenna_violation(tmp_path):
     gate = next(item for item in items if item["id"] == "qor.gds_antenna.clean")
     assert gate["state"] == "failed"
     assert gate["blocked"] is True
+
+
+@pytest.mark.parametrize("klayout_signoff", [False, True])
+def test_param_set_accepts_gds_drc_options_only_with_klayout_signoff(
+    tmp_path, capsys, klayout_signoff
+):
+    from chipcompiler.cli import main as cli_main
+
+    (tmp_path / "rtl").mkdir()
+    (tmp_path / "rtl" / "gcd.v").write_text("module gcd(input clk); endmodule\n")
+    (tmp_path / "pdk").mkdir()
+    (tmp_path / "pdk" / "VERSION").write_text("ics55-v2\n")
+    (tmp_path / "ecc.toml").write_text(
+        '[design]\nname = "gcd"\ntop = "gcd"\nrtl = ["rtl/gcd.v"]\nclock_port = "clk"\n'
+        f'frequency_mhz = 100.0\n\n[pdk]\nname = "ics55"\nroot = "{tmp_path / "pdk"}"\n\n'
+        f'[flow]\npreset = "rtl2gds"\nklayout_signoff = {str(klayout_signoff).lower()}\n'
+    )
+
+    rc = cli_main.run(
+        ["param", "set", "gds_drc.beol", "false", "--project", str(tmp_path), "--plain"]
+    )
+
+    out = capsys.readouterr().out
+    assert rc == (0 if klayout_signoff else 1), out
+    assert ("parameter_not_in_flow" in out) is not klayout_signoff
