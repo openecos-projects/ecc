@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 from pathlib import Path
 
 import klayout.db as db
@@ -14,7 +15,7 @@ from chipcompiler.data import (
     ToolName,
     Workspace,
 )
-from chipcompiler.data.pdk import PDK
+from chipcompiler.data.pdk import PDK, get_pdk
 from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 from chipcompiler.tools.klayout_tool import (
     build_step,
@@ -24,19 +25,31 @@ from chipcompiler.tools.klayout_tool import (
     run_klayout_batch,
     run_step,
 )
+from chipcompiler.tools.klayout_tool.bondpads import SCHEME_CELLS
 from chipcompiler.tools.klayout_tool.chip_finish import (
-    OSC_BONDPAD_CELL,
-    STANDARD_BONDPAD_CELL,
     classify_io_bondpad,
     is_io_ring_cell,
     parse_def_diearea_um,
 )
 
-_PR_PDK_ROOT = Path("/home/hp013579/ecos-work/prs_signoff/PR-PDK-1")
-_PDK_IO_GDS = _PR_PDK_ROOT / "IP" / "IO" / "gds" / "IC055L_GPIO3P3V_CDG_6M_0901.gds"
-_PDK_BONDPAD_GDS = _PR_PDK_ROOT / "IP" / "IO" / "gds" / "IC055L_PAD_1P6M_5IM_T4M2.gds"
-_PDK_SEALRING_SCRIPT = _PR_PDK_ROOT / "pv" / "klayout" / "scripts" / "sealring.py"
-_PDK_DRC_DECK = _PR_PDK_ROOT / "pv" / "klayout" / "drc" / "ics55.drc"
+_ICS55_ROOT = os.environ.get("ECC_PDK_ROOT", "").strip()
+_PDK_IO_GDS = Path(_ICS55_ROOT) / "IP" / "IO" / "gds" / "IC055L_GPIO3P3V_CDG_6M_0901.gds"
+_PDK_DRC_DECK = Path(_ICS55_ROOT) / "pv" / "klayout" / "drc" / "ics55.drc"
+
+
+STANDARD_BONDPAD_CELL = SCHEME_CELLS["single_row"]["standard"][0]
+OSC_BONDPAD_CELL = SCHEME_CELLS["single_row"]["osc"][0]
+
+
+def _live_pdk() -> PDK | None:
+    """The ICS55 PDK under ``ECC_PDK_ROOT`` with its bondpad GDS and sealring script, if any."""
+    if not _ICS55_ROOT:
+        return None
+    pdk = get_pdk("ics55", pdk_root=_ICS55_ROOT, validate=False)
+    files = (pdk.bondpad_gds, pdk.klayout_sealring_script, _PDK_IO_GDS)
+    if any(path is None or not Path(path).is_file() for path in files):
+        return None
+    return pdk
 
 
 def _write_def(path: Path, width_um: float, height_um: float, *, units: int = 1000) -> Path:
@@ -59,6 +72,7 @@ def _make_chip_finish_workspace(
     tmp_path: Path,
     *,
     design_name: str = "top_chip",
+    top_module: str = "",
     input_gds: Path | None,
     input_def: Path | None = None,
     pdk: PDK | None = None,
@@ -66,7 +80,7 @@ def _make_chip_finish_workspace(
 ):
     workspace = Workspace(
         directory=tmp_path,
-        design=OriginDesign(name=design_name),
+        design=OriginDesign(name=design_name, top_module=top_module),
         pdk=pdk if pdk is not None else PDK(name="ics55-empty"),
     )
     if parameters:
@@ -88,14 +102,17 @@ def _write_synthetic_bondpad_gds(path: Path) -> Path:
     m4 = layout.layer(84, 1)
     pa = layout.layer(124, 1)
 
+    base = layout.create_cell("PAD_P50_BASE")
+    base.shapes(pa).insert(db.Box(1500, 1500, 43500, 66500))
+
     std_pad = layout.create_cell(STANDARD_BONDPAD_CELL)
     std_pad.shapes(m4).insert(db.Box(4500, 68600, 25500, 72415))
-    std_pad.shapes(pa).insert(db.Box(-6000, 1100, 36000, 66100))
+    std_pad.insert(db.CellInstArray(base.cell_index(), db.Trans(-7500, -400)))
 
     osc_pad = layout.create_cell(OSC_BONDPAD_CELL)
     osc_pad.shapes(m4).insert(db.Box(4500, 68600, 55500, 72415))
-    osc_pad.shapes(pa).insert(db.Box(-16000, 1100, 26000, 66100))
-    osc_pad.shapes(pa).insert(db.Box(34000, 1100, 76000, 66100))
+    for x in (-17500, 32500):
+        osc_pad.insert(db.CellInstArray(base.cell_index(), db.Trans(x, -400)))
 
     layout.write(str(path))
     return path
@@ -149,11 +166,11 @@ def test_classify_io_bondpad_and_io_ring_detection():
         "PVSS2",
         "PVSSANA1",
     ):
-        assert classify_io_bondpad(name) == STANDARD_BONDPAD_CELL
+        assert classify_io_bondpad(name) == "standard"
         assert is_io_ring_cell(name) is True
 
     for name in ("POSCX", "POSCXFR", "POSCX1", "Master_POSCX1", "POSCX3"):
-        assert classify_io_bondpad(name) == OSC_BONDPAD_CELL
+        assert classify_io_bondpad(name) == "osc"
         assert is_io_ring_cell(name) is True
 
     for name in ("PCORNER", "Master_PCORNER", "PFILL01", "PFILL10", "Master_PFILL10", "PCUT"):
@@ -171,7 +188,8 @@ def test_parse_def_diearea_um_plain_and_gzipped(tmp_path):
 
     assert parse_def_diearea_um(plain) == pytest.approx((320.5, 240.0))
     assert parse_def_diearea_um(gzipped) == pytest.approx((500.0, 600.0))
-    assert parse_def_diearea_um(tmp_path / "missing.def") is None
+    with pytest.raises(FileNotFoundError, match="DEF does not exist"):
+        parse_def_diearea_um(tmp_path / "missing.def")
 
 
 def test_core_passthrough_mode_copies_gds_without_shift(tmp_path):
@@ -212,6 +230,21 @@ def test_core_passthrough_mode_copies_gds_without_shift(tmp_path):
     assert len(items) == 1
     assert items[0]["id"] == "artifact.chip_finish.gds"
     assert items[0]["state"] == CheckState.PASS.value
+
+
+def test_a_step_without_an_input_def_raises(tmp_path):
+    input_gds = tmp_path / "core_in.gds"
+    layout = db.Layout()
+    layout.create_cell("core_block")
+    layout.write(str(input_gds))
+    workspace, step = _make_chip_finish_workspace(
+        tmp_path / "ws", design_name="core_block", input_gds=input_gds
+    )
+    step.input.def_ = None
+
+    # No DIEAREA source means no die size: never fall back to the GDS bbox.
+    with pytest.raises(ValueError, match="no input DEF"):
+        run_step(workspace, step)
 
 
 def test_io_chip_bondpad_overlay_all_four_edges_rotations(tmp_path):
@@ -320,7 +353,8 @@ def test_io_chip_fails_closed_when_bondpad_gds_or_sealring_missing(tmp_path):
         input_def=input_def,
         pdk=PDK(name="ics55-test", bondpad_gds=bondpad_gds, klayout_sealring_script=None),
     )
-    assert run_step(ws_no_sr, step_no_sr) is False
+    with pytest.raises(ValueError, match="klayout_sealring_script"):
+        run_step(ws_no_sr, step_no_sr)
 
     # 2. Missing bondpad GDS -> fail closed.
     sealring_script = _write_mock_sealring_script(tmp_path / "sealring.py")
@@ -331,7 +365,8 @@ def test_io_chip_fails_closed_when_bondpad_gds_or_sealring_missing(tmp_path):
         input_def=input_def,
         pdk=PDK(name="ics55-test", bondpad_gds=None, klayout_sealring_script=sealring_script),
     )
-    assert run_step(ws_no_pad, step_no_pad) is False
+    with pytest.raises(FileNotFoundError, match="bondpad"):
+        run_step(ws_no_pad, step_no_pad)
 
     # 3. Missing input GDS -> fail closed.
     ws_no_in, step_no_in = _make_chip_finish_workspace(
@@ -345,12 +380,155 @@ def test_io_chip_fails_closed_when_bondpad_gds_or_sealring_missing(tmp_path):
             klayout_sealring_script=sealring_script,
         ),
     )
-    assert run_step(ws_no_in, step_no_in) is False
+    with pytest.raises(FileNotFoundError, match="input GDS"):
+        run_step(ws_no_in, step_no_in)
+
+
+def test_parse_def_diearea_um_handles_comments_late_header_and_unmarked_gzip(tmp_path):
+    text = (
+        "# DIEAREA ( 0 0 ) ( 1 1 ) ;\n"
+        + "# filler comment\n" * 500
+        + "UNITS DISTANCE MICRONS 2000 ;\n"
+        + "DIEAREA ( 0 0 ) ( 1000000 400000 ) ; # trailing\nCOMPONENTS 0 ;\n"
+    )
+    plain = tmp_path / "late.def"
+    plain.write_text(text, encoding="utf-8")
+    unmarked = tmp_path / "unmarked.def"  # gzip content without a .gz suffix
+    unmarked.write_bytes(gzip.compress(text.encode()))
+
+    assert parse_def_diearea_um(plain) == pytest.approx((500.0, 200.0))
+    assert parse_def_diearea_um(unmarked) == pytest.approx((500.0, 200.0))
+
+
+def test_parse_def_diearea_um_rejects_a_def_without_units_or_diearea(tmp_path):
+    no_units = tmp_path / "no_units.def"
+    no_units.write_text("DIEAREA ( 0 0 ) ( 10 10 ) ;\n", encoding="utf-8")
+    no_die = tmp_path / "no_die.def"
+    no_die.write_text("UNITS DISTANCE MICRONS 1000 ;\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="UNITS"):
+        parse_def_diearea_um(no_units)
+    with pytest.raises(ValueError, match="DIEAREA"):
+        parse_def_diearea_um(no_die)
+
+
+def _io_chip_inputs(tmp_path: Path, *, top: str = "io_chip") -> tuple[Path, Path]:
+    input_gds = tmp_path / "io_chip.gds"
+    layout = db.Layout()
+    layout.dbu = 0.001
+    top_cell = layout.create_cell(top)
+    io_cell = layout.create_cell("Master_PDBSDU")
+    io_cell.shapes(layout.layer(84, 1)).insert(db.Box(0, 0, 30000, 119500))
+    top_cell.insert(db.CellInstArray(io_cell.cell_index(), db.Trans(0, 0)))
+    layout.write(str(input_gds))
+    return input_gds, _write_def(tmp_path / "io_chip.def", 400.0, 400.0)
+
+
+def _io_chip_workspace(tmp_path: Path, script: Path, **kwargs):
+    input_gds, input_def = _io_chip_inputs(tmp_path, top=kwargs.get("top_module") or "io_chip")
+    bondpad_gds = _write_synthetic_bondpad_gds(tmp_path / "bondpad.gds")
+    return _make_chip_finish_workspace(
+        tmp_path / "ws",
+        design_name="io_chip",
+        input_gds=input_gds,
+        input_def=input_def,
+        pdk=PDK(name="ics55-test", bondpad_gds=bondpad_gds, klayout_sealring_script=script),
+        **kwargs,
+    )
+
+
+def test_force_sealring_must_be_a_boolean(tmp_path):
+    input_gds = tmp_path / "core.gds"
+    layout = db.Layout()
+    layout.create_cell("top_chip")
+    layout.write(str(input_gds))
+    workspace, step = _make_chip_finish_workspace(
+        tmp_path / "ws",
+        input_gds=input_gds,
+        parameters={"chip_finish": {"force_sealring": "false"}},
+    )
+
+    with pytest.raises(ValueError, match="force_sealring must be a boolean"):
+        run_step(workspace, step)
+
+
+def test_chip_finish_force_sealring_option_is_registered():
+    from chipcompiler.data.parameter_schema import PARAM_REGISTRY
+
+    schemas = {schema.param: schema for schema in PARAM_REGISTRY}
+    assert schemas["chip_finish.force_sealring"].type == "bool"
+
+
+def test_chip_finish_looks_up_the_top_module_not_the_design_name(tmp_path):
+    script = _write_mock_sealring_script(tmp_path / "sealring.py")
+    workspace, step = _io_chip_workspace(tmp_path, script, top_module="io_chip_core")
+
+    assert run_step(workspace, step) is True
+    assert step.feature.step is not None
+    payload = json.loads(Path(step.feature.step).read_text(encoding="utf-8"))
+    assert payload["top_cell"] == "io_chip_core"
+    finished = db.Layout()
+    finished.read(str(step.output.gds))
+    assert finished.has_cell("io_chip_core")
+
+
+def test_chip_finish_missing_top_cell_raises(tmp_path):
+    script = _write_mock_sealring_script(tmp_path / "sealring.py")
+    workspace, step = _io_chip_workspace(tmp_path, script)
+    workspace.design.top_module = "other_top"
+
+    with pytest.raises(ValueError, match="other_top"):
+        run_step(workspace, step)
+
+
+def test_chip_finish_failed_sealring_raises_and_removes_stale_outputs(tmp_path):
+    script = _write_mock_sealring_script(tmp_path / "sealring.py")
+    workspace, step = _io_chip_workspace(tmp_path, script)
+    assert run_step(workspace, step) is True
+    assert step.output.gds is not None and step.feature.step is not None
+    assert step.log.file is not None
+    output, summary = Path(step.output.gds), Path(step.feature.step)
+    assert output.is_file() and summary.is_file()
+
+    script.write_text("import sys\nprint('boom')\nsys.exit(3)\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="sealring.py exited with 3"):
+        run_step(workspace, step)
+
+    assert not output.exists()
+    assert not summary.exists()
+    assert "boom" in Path(step.log.file).read_text(encoding="utf-8")
+
+
+def test_chip_finish_sealring_exception_and_missing_output_raise(tmp_path):
+    script = _write_mock_sealring_script(tmp_path / "sealring.py")
+    workspace, step = _io_chip_workspace(tmp_path, script)
+
+    script.write_text("raise OSError('disk full')\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="OSError: disk full"):
+        run_step(workspace, step)
+
+    script.write_text("pass\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="wrote no output GDS"):
+        run_step(workspace, step)
+
+
+def test_sealring_runs_in_process_without_spawning_the_interpreter(tmp_path, monkeypatch):
+    import subprocess
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("sealring.py must not be spawned through sys.executable")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    script = _write_mock_sealring_script(tmp_path / "sealring.py")
+    workspace, step = _io_chip_workspace(tmp_path, script)
+
+    assert run_step(workspace, step) is True
 
 
 @pytest.mark.skipif(
-    not (_PDK_IO_GDS.is_file() and _PDK_BONDPAD_GDS.is_file() and _PDK_SEALRING_SCRIPT.is_file()),
-    reason="PR-PDK-1 IO/bondpad GDS or sealring.py not available on host",
+    _live_pdk() is None,
+    reason="ECC_PDK_ROOT does not hold the ICS55 IO/bondpad GDS and sealring.py",
 )
 def test_live_chip_finish_io_pad_ring_with_pdk_and_drc(tmp_path):
     # Build a real 400 x 400 um IO pad-ring GDS from PR-PDK-1's GPIO GDS.
@@ -386,11 +564,8 @@ def test_live_chip_finish_io_pad_ring_with_pdk_and_drc(tmp_path):
     layout.write(str(design_gds))
 
     input_def = _write_def(tmp_path / "mini_chip.def", die_w_um, die_h_um)
-    pdk = PDK(
-        name="ics55-v2-live",
-        bondpad_gds=_PDK_BONDPAD_GDS,
-        klayout_sealring_script=_PDK_SEALRING_SCRIPT,
-    )
+    pdk = _live_pdk()
+    assert pdk is not None
     workspace, step = _make_chip_finish_workspace(
         tmp_path / "ws",
         design_name="mini_chip",
@@ -485,7 +660,7 @@ def test_live_chip_finish_io_pad_ring_with_pdk_and_drc(tmp_path):
             input_gds=sr_only_in,
             input_def=sr_def,
             pdk=pdk,
-            parameters={"chip_finish.force_sealring": True},
+            parameters={"chip_finish": {"force_sealring": True}},
         )
         assert run_step(ws_sr, step_sr) is True
         drc_lyrdb = tmp_path / "sr_frame_drc.lyrdb"

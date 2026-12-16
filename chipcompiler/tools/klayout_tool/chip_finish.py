@@ -3,10 +3,10 @@
 For full-chip ``io_cell`` runs (where ICS55 IO pad ring cells are placed in the top
 cell), this module:
 
-1. Overlays ``PAD_P50_DUP_LINE_B`` on standard 30x119.5 um bondable IO cells and
-   ``PAD_P50_OSC_DUP_LINE`` on 60x119.5 um ``POSCX*`` oscillator IO cells at the
-   exact ``cplx_trans`` placement of each IO instance (skipping ``PCORNER``,
-   ``PFILL*``, ``PCUT``, and ``PCLAMP*``).
+1. Overlays a bondpad on every bondable IO cell at the exact ``cplx_trans`` of
+   the IO instance (skipping ``PCORNER``, ``PFILL*``, ``PCUT``, and ``PCLAMP*``).
+   ``bondpads.plan_bondpads`` picks single-row P50 pads when the IO cells are spread
+   enough, else staggered P55 pads, and fails when neither fits.
 2. Shifts the top cell by ``(+30.0 um, +30.0 um)`` to provide the pad-ring edge
    clearance inside the 24.0 um seal ring.
 3. Runs the PDK's ``sealring.py`` script on the expanded ``(W + 60, H + 60)`` um
@@ -17,35 +17,34 @@ is explicitly enabled), the input GDS is passed through unchanged with
 ``origin_shift_um == [0.0, 0.0]``.
 """
 
-import gzip
-import json
-import logging
+import contextlib
+import io
 import math
-import os
 import re
+import runpy
 import shutil
-import subprocess
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Any
 
-from chipcompiler.data import EccStep, SkippableStepEnum, ToolName, Workspace
+import klayout.db as db
+
+from chipcompiler.data import EccStep, Workspace
 from chipcompiler.data.pdk import PDK
+from chipcompiler.tools.ecc.gds_merge import MASTER_PREFIX
+from chipcompiler.tools.klayout_tool import step_io
+from chipcompiler.tools.klayout_tool.bondpads import BondpadTarget, PadKind, plan_bondpads
+from chipcompiler.tools.klayout_tool.def_text import read_def_text
 
-MASTER_PREFIX = "Master_"
 DEFAULT_HALO_UM = 30.0
-STANDARD_BONDPAD_CELL = "PAD_P50_DUP_LINE_B"
-OSC_BONDPAD_CELL = "PAD_P50_OSC_DUP_LINE"
 
 _NON_BONDABLE_IO_EXACT: frozenset[str] = frozenset({"PCORNER", "PCUT", "PCLAMP", "PCLAMPC"})
 _STANDARD_IO_EXACT: frozenset[str] = frozenset({"PDBSDU", "PDISDU"})
 _STANDARD_IO_PREFIXES: tuple[str, ...] = ("PANA", "PVDD", "PVSS")
 _OSC_IO_PREFIX = "POSCX"
 
-_UNITS_RE = re.compile(r"\bUNITS\s+DISTANCE\s+MICRONS\s+(\d+)\b", re.IGNORECASE)
-_DIEAREA_RE = re.compile(r"\bDIEAREA\s+([^;]+);", re.IGNORECASE | re.DOTALL)
+_UNITS_RE = re.compile(r"\bUNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", re.IGNORECASE)
+_DIEAREA_RE = re.compile(r"\bDIEAREA\b([^;]*);", re.IGNORECASE)
 _POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
 
 
@@ -53,17 +52,17 @@ def _strip_master_prefix(cell_name: str) -> str:
     return cell_name.removeprefix(MASTER_PREFIX)
 
 
-def classify_io_bondpad(cell_name: str) -> str | None:
-    """Return the bondpad master name for an ICS55 IO cell, or ``None`` if unbonded."""
+def classify_io_bondpad(cell_name: str) -> PadKind | None:
+    """Return the bondpad kind an ICS55 IO cell takes, or ``None`` if unbonded."""
     base = _strip_master_prefix(cell_name)
     if not base or base in _NON_BONDABLE_IO_EXACT:
         return None
     if base.startswith("PFILL") or base.startswith("PAD_"):
         return None
     if base.startswith(_OSC_IO_PREFIX):
-        return OSC_BONDPAD_CELL
+        return "osc"
     if base in _STANDARD_IO_EXACT or base.startswith(_STANDARD_IO_PREFIXES):
-        return STANDARD_BONDPAD_CELL
+        return "standard"
     return None
 
 
@@ -79,54 +78,30 @@ def is_io_ring_cell(cell_name: str) -> bool:
     )
 
 
-def parse_def_diearea_um(def_path: Path | None) -> tuple[float, float] | None:
-    """Parse ``DIEAREA`` width and height in microns from a plain or gzipped DEF file."""
-    if def_path is None or not def_path.is_file():
-        return None
-    opener = gzip.open if def_path.suffix == ".gz" else open
-    try:
-        with opener(def_path, "rt", encoding="utf-8", errors="replace") as handle:
-            head_lines: list[str] = []
-            for _ in range(200):
-                line = handle.readline()
-                if not line:
-                    break
-                head_lines.append(line)
-                if "COMPONENTS" in line:
-                    break
-    except OSError:
-        return None
+def parse_def_diearea_um(def_path: Path) -> tuple[float, float]:
+    """The ``DIEAREA`` width and height in microns of a plain or gzipped DEF.
 
-    text = "".join(head_lines)
+    A missing DEF raises ``FileNotFoundError``; a DEF without a valid ``UNITS``
+    or ``DIEAREA`` raises ``ValueError``.
+    """
+    if not def_path.is_file():
+        raise FileNotFoundError(f"DEF does not exist: {def_path}")
+    text = read_def_text(def_path)
     units_match = _UNITS_RE.search(text)
-    units = int(units_match.group(1)) if units_match else 1000
-    if units <= 0:
-        return None
+    if units_match is None or int(units_match.group(1)) <= 0:
+        raise ValueError(f"DEF has no valid UNITS DISTANCE MICRONS: {def_path}")
     die_match = _DIEAREA_RE.search(text)
-    if not die_match:
-        return None
-    points = [(int(x), int(y)) for x, y in _POINT_RE.findall(die_match.group(1))]
+    points = (
+        [(int(x), int(y)) for x, y in _POINT_RE.findall(die_match.group(1))] if die_match else []
+    )
     if len(points) < 2:
-        return None
-    xs = [pt[0] for pt in points]
-    ys = [pt[1] for pt in points]
-    width_um = (max(xs) - min(xs)) / units
-    height_um = (max(ys) - min(ys)) / units
+        raise ValueError(f"DEF has no valid DIEAREA: {def_path}")
+    units = int(units_match.group(1))
+    width_um = (max(x for x, _ in points) - min(x for x, _ in points)) / units
+    height_um = (max(y for _, y in points) - min(y for _, y in points)) / units
     if width_um <= 0.0 or height_um <= 0.0:
-        return None
+        raise ValueError(f"DEF DIEAREA is empty: {def_path}")
     return (width_um, height_um)
-
-
-def _force_sealring_enabled(workspace: Workspace) -> bool:
-    params = getattr(workspace, "parameters", None)
-    data = getattr(params, "data", params)
-    if isinstance(data, dict):
-        if bool(data.get("chip_finish.force_sealring")):
-            return True
-        nested = data.get("chip_finish")
-        if isinstance(nested, dict) and bool(nested.get("force_sealring")):
-            return True
-    return False
 
 
 def _resolve_bondpad_gds_candidates(pdk: PDK) -> list[Path]:
@@ -143,13 +118,11 @@ def _resolve_bondpad_gds_candidates(pdk: PDK) -> list[Path]:
 
 
 def _load_bondpad_cells(
-    layout: Any,
+    layout: db.Layout,
     required_names: set[str],
     pdk: PDK,
 ) -> tuple[dict[str, int], Path | None]:
     """Copy required bondpad masters into *layout*; return cell-index map and source path."""
-    import klayout.db as db
-
     cell_indices: dict[str, int] = {}
     remaining = set(required_names)
     for name in list(remaining):
@@ -186,38 +159,6 @@ def _load_bondpad_cells(
     return cell_indices, source_path
 
 
-def _resolve_top_cell(layout: Any, design_name: str) -> Any:
-    if design_name and layout.has_cell(design_name):
-        return layout.cell(design_name)
-    top_cells = layout.top_cells()
-    if len(top_cells) == 1:
-        return top_cells[0]
-    raise ValueError(
-        f"Cannot resolve unique top cell for design {design_name!r} "
-        f"(found {[cell.name for cell in top_cells]})"
-    )
-
-
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".json")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _step_rel(step_dir: Path, path: Path) -> str:
-    try:
-        return path.resolve().relative_to(step_dir.resolve()).as_posix()
-    except ValueError:
-        return str(path)
-
-
 def _run_sealring_script(
     *,
     script_path: Path,
@@ -227,10 +168,15 @@ def _run_sealring_script(
     die_height_um: float,
     top_cell_name: str,
     log_path: Path,
-    timeout_s: int = 600,
-) -> subprocess.CompletedProcess[str]:
-    cmd = [
-        sys.executable,
+) -> None:
+    """Run the PDK ``sealring.py`` in this process, through the ``klayout`` module.
+
+    ``sys.executable`` is the frozen ``ecc`` app in packaged builds, not a Python
+    interpreter, so the script cannot be spawned with it; ``runpy`` works in
+    editable and frozen builds alike. Raises with the script's own message when
+    it exits non-zero, raises or writes no output.
+    """
+    argv = [
         str(script_path),
         "--input",
         str(input_gds),
@@ -243,90 +189,75 @@ def _run_sealring_script(
         "--top-cell",
         top_cell_name,
     ]
-    completed = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
+    captured = io.StringIO()
+    saved_argv = sys.argv
+    failure: str | None = None
+    try:
+        sys.argv = argv
+        with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+            runpy.run_path(str(script_path), run_name="__main__")
+    except SystemExit as exit_request:
+        if exit_request.code not in (None, 0):
+            failure = f"exited with {exit_request.code!r}"
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+    finally:
+        sys.argv = saved_argv
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_text = completed.stdout or ""
-    if completed.stderr:
-        if log_text and not log_text.endswith("\n"):
-            log_text += "\n"
-        log_text += completed.stderr
-    log_path.write_text(log_text, encoding="utf-8")
-    return completed
+    log_path.write_text(captured.getvalue(), encoding="utf-8")
+    if failure is None and (not output_gds.is_file() or output_gds.stat().st_size == 0):
+        failure = "wrote no output GDS"
+    if failure is not None:
+        raise RuntimeError(f"{script_path.name} {failure} (log: {log_path})")
 
 
 def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
-    """Execute the post-harden ``chip_finish`` KLayout step."""
-    import klayout.db as db
+    """Execute the post-harden ``chip_finish`` KLayout step.
 
-    log = getattr(workspace, "logger", None) or logging.getLogger(__name__)
-    design_name = getattr(getattr(workspace, "design", None), "name", "") or ""
-    step_dir = Path(step.directory) if step.directory else Path(workspace.directory)
-
-    input_gds = Path(step.input.gds) if step.input and step.input.gds else None
-    if input_gds is None or not input_gds.is_file() or input_gds.stat().st_size == 0:
-        log.error("chip_finish: missing or empty input GDS: %s", input_gds)
-        return False
-
-    output_gds = (
-        Path(step.output.gds)
-        if step.output and step.output.gds
-        else step_dir / "output" / f"{design_name or 'design'}.gds"
+    Earlier outputs are removed first and every failure raises, so a failed rerun
+    never leaves a stale finished GDS or summary behind.
+    """
+    files = step_io.step_files(step)
+    cell_name = step_io.top_cell(workspace)
+    input_gds = step_io.input_gds(step)
+    force_sealring = step_io.bool_option(
+        step_io.step_options(workspace, step.name), "force_sealring", default=False
     )
-    feature_step = (
-        Path(step.feature.step)
-        if step.feature and step.feature.step
-        else step_dir / "feature" / f"{SkippableStepEnum.CHIP_FINISH.value}.step.json"
-    )
-    data_dir = Path(step.data.dir) if step.data and step.data.dir else step_dir / "data"
-    log_dir = Path(step.log.dir) if step.log and step.log.dir else step_dir / "log"
-    for directory in (output_gds.parent, feature_step.parent, data_dir, log_dir):
-        directory.mkdir(parents=True, exist_ok=True)
+    shifted_gds = files.data_dir / f"{cell_name}_bondpad_shifted.gds"
+    step_io.discard(files.output_gds, files.feature_json, shifted_gds)
 
     layout = db.Layout()
     layout.read(str(input_gds))
-    try:
-        top_cell = _resolve_top_cell(layout, design_name)
-    except ValueError as exc:
-        log.error("chip_finish: %s", exc)
-        return False
+    if not layout.has_cell(cell_name):
+        raise ValueError(f"{step.name}: top cell {cell_name!r} not found in {input_gds}")
+    top_cell = layout.cell(cell_name)
 
     io_ring_present = False
-    bondpad_targets: list[tuple[str, Any]] = []
+    bondpad_targets: list[BondpadTarget] = []
     for inst in top_cell.each_inst():
         child_name = layout.cell_name(inst.cell_index)
         if is_io_ring_cell(child_name):
             io_ring_present = True
-        pad_name = classify_io_bondpad(child_name)
-        if pad_name is not None:
-            bondpad_targets.append((pad_name, inst.cplx_trans))
+        pad_kind = classify_io_bondpad(child_name)
+        if pad_kind is not None:
+            bondpad_targets.append(BondpadTarget(child_name, pad_kind, inst.cplx_trans))
 
-    input_def = Path(step.input.def_) if step.input and step.input.def_ else None
-    die_um = parse_def_diearea_um(input_def)
-    if die_um is None:
-        bbox = top_cell.dbbox()
-        if not bbox.empty() and bbox.width() > 0.0 and bbox.height() > 0.0:
-            die_um = (bbox.width(), bbox.height())
+    if not step.input.def_:
+        raise ValueError(f"{step.name}: the step has no input DEF to read DIEAREA from")
+    die_um = parse_def_diearea_um(Path(step.input.def_))
 
-    force_sealring = _force_sealring_enabled(workspace)
     if not io_ring_present and not force_sealring:
-        shutil.copy2(input_gds, output_gds)
-        inner_list = [round(die_um[0], 6), round(die_um[1], 6)] if die_um else [0.0, 0.0]
-        _write_json_atomic(
-            feature_step,
+        shutil.copy2(input_gds, files.output_gds)
+        inner_list = [round(die_um[0], 6), round(die_um[1], 6)]
+        step_io.write_step_json(
+            workspace,
+            step,
+            files,
             {
-                "schema_version": 1,
-                "step": SkippableStepEnum.CHIP_FINISH.value,
-                "tool": ToolName.KLAYOUT.value,
                 "mode": "core_passthrough",
-                "top_cell": top_cell.name,
                 "input_gds": str(input_gds),
-                "output_gds": _step_rel(step_dir, output_gds),
+                "output_gds": files.relative(files.output_gds),
+                "bondpad_scheme": None,
                 "bondpads_placed": 0,
                 "bondpads_by_type": {},
                 "sealring_generated": False,
@@ -338,36 +269,30 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
         return True
 
     pdk = workspace.pdk
-    if pdk is None:
-        log.error("chip_finish: workspace.pdk is required for full-chip finishing")
-        return False
-    sealring_script = (
-        Path(pdk.klayout_sealring_script) if pdk.klayout_sealring_script is not None else None
-    )
-    if sealring_script is None or not sealring_script.is_file():
-        log.error("chip_finish: missing PDK klayout_sealring_script: %s", sealring_script)
-        return False
-    if die_um is None:
-        log.error("chip_finish: cannot determine inner die size from DEF DIEAREA or GDS bbox")
-        return False
+    sealring_script = step_io.pdk_file(workspace, "klayout_sealring_script")
 
     bondpad_counts: Counter[str] = Counter()
     bondpad_source: Path | None = None
+    bondpad_scheme: str | None = None
     if bondpad_targets:
-        required_pads = {pad_name for pad_name, _ in bondpad_targets}
-        try:
-            pad_indices, bondpad_source = _load_bondpad_cells(layout, required_pads, pdk)
-        except (FileNotFoundError, ValueError, RuntimeError) as exc:
-            log.error("chip_finish: %s", exc)
-            return False
-        for pad_name, trans in bondpad_targets:
+
+        def load_library(names: set[str]) -> db.Layout:
+            library = db.Layout()
+            library.dbu = layout.dbu
+            _load_bondpad_cells(library, names, pdk)
+            return library
+
+        plan = plan_bondpads(layout, top_cell, bondpad_targets, load_library, is_io_ring_cell)
+        bondpad_scheme = plan.scheme
+        required_pads = {pad_name for pad_name, _ in plan.placements}
+        pad_indices, bondpad_source = _load_bondpad_cells(layout, required_pads, pdk)
+        for pad_name, trans in plan.placements:
             top_cell.insert(db.CellInstArray(pad_indices[pad_name], trans))
             bondpad_counts[pad_name] += 1
 
     shift_dbu = round(DEFAULT_HALO_UM / layout.dbu)
     top_cell.transform(db.Trans(shift_dbu, shift_dbu))
 
-    shifted_gds = data_dir / f"{top_cell.name}_bondpad_shifted.gds"
     save_opts = db.SaveLayoutOptions()
     save_opts.write_context_info = False
     layout.write(str(shifted_gds), save_opts)
@@ -376,35 +301,27 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
     outer_w_um = inner_w_um + 2.0 * DEFAULT_HALO_UM
     outer_h_um = inner_h_um + 2.0 * DEFAULT_HALO_UM
 
-    completed = _run_sealring_script(
+    _run_sealring_script(
         script_path=sealring_script,
         input_gds=shifted_gds,
-        output_gds=output_gds,
+        output_gds=files.output_gds,
         die_width_um=outer_w_um,
         die_height_um=outer_h_um,
-        top_cell_name=top_cell.name,
-        log_path=log_dir / "chip_finish_sealring.log",
+        top_cell_name=cell_name,
+        log_path=files.log,
     )
-    if completed.returncode != 0 or not output_gds.is_file() or output_gds.stat().st_size == 0:
-        log.error(
-            "chip_finish: sealring.py failed (rc=%d): %s",
-            completed.returncode,
-            (completed.stderr or completed.stdout or "").strip(),
-        )
-        return False
 
-    _write_json_atomic(
-        feature_step,
+    step_io.write_step_json(
+        workspace,
+        step,
+        files,
         {
-            "schema_version": 1,
-            "step": SkippableStepEnum.CHIP_FINISH.value,
-            "tool": ToolName.KLAYOUT.value,
             "mode": "io_chip",
-            "top_cell": top_cell.name,
             "input_gds": str(input_gds),
-            "output_gds": _step_rel(step_dir, output_gds),
+            "output_gds": files.relative(files.output_gds),
             "bondpad_gds": str(bondpad_source) if bondpad_source else None,
             "sealring_script": str(sealring_script),
+            "bondpad_scheme": bondpad_scheme,
             "bondpads_placed": sum(bondpad_counts.values()),
             "bondpads_by_type": dict(sorted(bondpad_counts.items())),
             "sealring_generated": True,
