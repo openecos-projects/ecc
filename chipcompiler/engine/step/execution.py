@@ -26,19 +26,6 @@ class StepExecutionResult:
     publication_degraded: bool = False
 
 
-def get_process_rss_mb(pid: int) -> float:
-    rss_mb = 0.0
-    try:
-        with open(f"/proc/{pid}/status") as status:
-            for line in status:
-                if line.startswith("VmRSS:"):
-                    rss_mb = int(line.split()[1]) / 1024
-                    break
-    except (OSError, ValueError):
-        pass
-    return rss_mb
-
-
 def _execute_in_worker(
     workspace: Workspace,
     workspace_step: WorkspaceStep,

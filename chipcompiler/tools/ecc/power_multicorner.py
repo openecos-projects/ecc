@@ -1,45 +1,43 @@
 """Multi-corner iPW power analysis orchestration."""
 
-import multiprocessing
+import logging
 import os
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import EccStep, StateEnum, StepEnum, StepMetrics, Workspace
-from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
+from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.tools.ecc.corner_runner import (
+    check_cancelled,
+    corner_workers,
+    isolated_corner_module,
+    run_corner_processes,
+)
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
-from chipcompiler.tools.ecc.metrics import save_step_metrics
+from chipcompiler.tools.ecc.metrics import build_metrics_power
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_artifacts import (
-    _power_details,
     aggregate_worst_case_power,
     discard_power_artifacts,
     parse_power_summary,
     parse_power_summary_payload,
-    power_step_path,
+    power_details,
+    publish_instance_power,
     publish_power_report,
     write_power_step_artifact,
     write_power_summary,
 )
 from chipcompiler.tools.ecc.sta_qor import (
     STA_POWER_REPORT_FILENAME,
-    read_power_step_summary_json,
     sta_artifact_directory,
-    sta_power_summary_payload,
     temperature_token,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
-from chipcompiler.utility.log import redirect_stdio_to_file
+from chipcompiler.utility.compressed_io import link_or_copy_atomic
 
-
-def _item_temperature(item: dict) -> int | float | str:
-    temperature = item.get("temperature")
-    if temperature is not None:
-        return temperature
-    return 25 if item.get("corner") == "TYP" else "unknown"
+CornerRunner = Callable[[list[tuple], int, Callable[[], None]], None]
 
 
 def _corner_key(item: dict) -> tuple[str, str]:
@@ -76,7 +74,7 @@ def _validate_signoff_item(workspace: Workspace, item: dict) -> bool:
 
 
 def _run_ipw_once(
-    workspace: Workspace,
+    log_error: Callable[[str], None],
     ecc_module: ECCToolsModule,
     *,
     output_dir: str | Path,
@@ -92,135 +90,141 @@ def _run_ipw_once(
         spef_path=spef_path,
         replay_geometry_dir=replay_geometry_dir,
     ):
-        workspace.logger.error("Failed to initialize power analysis")
+        log_error("Failed to initialize power analysis")
         return False
 
     try:
         if not ecc_module.run_pw():
-            workspace.logger.error("Power analysis failed")
+            log_error("Power analysis failed")
             return False
     finally:
         ecc_module.destroy_pw()
     return True
 
 
-def _power_corner_worker(
-    db_config: str,
-    snapshot: Path,
-    work_dir: Path,
-    feature_dir: Path,
-    output_dir: Path,
-    lib_paths: list[str],
-    sdc_path: str,
-    spef_path: str,
-    log_path: Path,
-) -> None:
-    from chipcompiler.replay.capture import anchor_native_capture
-
-    _arm_parent_death_signal()
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    redirect_stdio_to_file(str(log_path))
-    anchor_native_capture()
-    module = ECCToolsModule()
-    try:
-        module.init_config(db_config, work_dir, feature_dir)
-        if not module.load_data(snapshot):
-            raise RuntimeError("Power worker failed to load candidate database snapshot")
-        if not module.init_pw(
-            output_dir=output_dir,
-            lib_paths=lib_paths,
-            sdc_path=sdc_path,
-            spef_path=spef_path,
+def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Path) -> None:
+    """Run one non-nominal iPW corner in a spawned process so the OS reclaims C++ state."""
+    with isolated_corner_module(
+        db_config, snapshot, job["work_dir"], job["feature_dir"], log_path
+    ) as module:
+        if not _run_ipw_once(
+            logging.getLogger(__name__).error,
+            module,
+            output_dir=job["output_dir"],
+            lib_paths=job["lib_paths"],
+            sdc_path=job["sdc_path"],
+            spef_path=job["spef_file"],
         ):
-            raise RuntimeError("Power worker failed to initialize power analysis")
-        try:
-            if not module.run_pw():
-                raise RuntimeError("Power worker failed during run_pw")
-        finally:
-            module.destroy_pw()
-    finally:
-        module.close()
+            raise RuntimeError("Power worker failed during iPW analysis")
 
 
-def _run_ipw_subprocess(
-    workspace: Workspace,
-    *,
-    db_config: str,
-    snapshot: Path,
-    corner: str,
-    rc: str,
-    output_dir: Path,
-    lib_paths: list[str],
-    sdc_path: str | Path,
-    spef_path: str,
-    log_path: Path,
-) -> bool:
-    """Run one non-nominal iPW corner in a spawned process so OS reclaims C++ state."""
-    work_dir = output_dir / "work"
-    feature_dir = output_dir / "feature"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    feature_dir.mkdir(parents=True, exist_ok=True)
-
-    context = multiprocessing.get_context("spawn")
-    process = context.Process(
-        target=_power_corner_worker,
-        args=(
-            db_config,
-            snapshot,
-            work_dir,
-            feature_dir,
-            output_dir,
-            list(lib_paths),
-            os.fspath(sdc_path),
-            spef_path,
-            log_path,
-        ),
-    )
-    try:
-        process.start()
-        process.join()
-        exitcode = process.exitcode
-    finally:
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=5)
-            if process.is_alive():
-                process.kill()
-                process.join()
-        process.close()
-
-    if exitcode != 0:
-        workspace.logger.error(
-            "Power analysis corner %s/%s worker exited with %s; log: %s",
-            corner,
-            rc,
-            exitcode,
-            log_path,
-        )
-        return False
-    return True
+def run_power_corner_processes(jobs: list[tuple], workers: int, check: Callable[[], None]) -> None:
+    """Run power corner jobs through the shared isolated corner runner."""
+    run_corner_processes(_power_corner_worker, jobs, workers, check)
 
 
 def _publish_corner_outputs(
     *,
     data_dir: str | Path,
+    source_report: Path | None = None,
     report_root: str | Path | None,
     feature_root: str | Path,
     corner: str,
     temperature: int | float | str,
     rc: str,
-    summary_payload: dict | None = None,
-) -> dict:
-    payload = (
-        summary_payload if summary_payload is not None else parse_power_summary_payload(data_dir)
-    )
+    payload: dict,
+) -> None:
     corner_report_dir = sta_artifact_directory(report_root, corner, temperature, rc)
     if corner_report_dir is not None:
-        publish_power_report(data_dir, corner_report_dir / STA_POWER_REPORT_FILENAME)
+        target = corner_report_dir / STA_POWER_REPORT_FILENAME
+        if source_report is not None:
+            link_or_copy_atomic(source_report, target)
+        else:
+            publish_power_report(data_dir, target)
     corner_feature_dir = sta_artifact_directory(feature_root, corner, temperature, rc)
     if corner_feature_dir is not None:
         write_power_summary(corner_feature_dir, payload)
-    return payload
+
+
+def _corner_job(
+    workspace: Workspace, step: EccStep, item: dict, data_dir: Path
+) -> tuple[dict, Path]:
+    work_dir = data_dir / "work"
+    feature_dir = data_dir / "feature"
+    corner, rc = item["corner"], item["rcx_corner"]
+    log_dir = step.log.dir
+    log_path = (
+        Path(log_dir) / f"pw-corner-{corner}_{temperature_token(item['temperature'])}_{rc}.log"
+        if log_dir
+        else data_dir / "pw-corner.log"
+    )
+    for directory in (work_dir, feature_dir, log_path.parent):
+        directory.mkdir(parents=True, exist_ok=True)
+    job = {
+        "work_dir": work_dir,
+        "feature_dir": feature_dir,
+        "output_dir": data_dir,
+        "lib_paths": list(item["liberty_files"]),
+        "sdc_path": step_tcl_path(workspace, step, corner=corner, rc=rc) or "",
+        "spef_file": item["spef_file"],
+    }
+    return job, log_path
+
+
+def _run_corner_analyses(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule,
+    *,
+    nominal_item: dict,
+    nominal_data_dir: str | Path,
+    staging_root: Path,
+    corner_plan: list[tuple[dict, Path]],
+    replay_geometry_dir: str,
+    run_corners_fn: CornerRunner,
+) -> bool:
+    """Run the nominal corner in-process and the rest through the injected corner runner.
+
+    Raw outputs stay in staging data directories; nothing is published here.
+    """
+
+    def check() -> None:
+        check_cancelled(workspace)
+
+    nominal_sdc = (
+        step_tcl_path(workspace, step, corner=nominal_item["corner"], rc=nominal_item["rcx_corner"])
+        or ""
+    )
+    with ExitStack() as stack:
+        tasks: list[tuple] = []
+        if corner_plan:
+            staging_root.mkdir(parents=True, exist_ok=True)
+            snapshot = (
+                Path(stack.enter_context(TemporaryDirectory(prefix="agent-pw-", dir=staging_root)))
+                / "snapshot"
+            )
+            ecc_module.save_data(snapshot)
+            if not ecc_module.is_db_data_exists(snapshot):
+                workspace.logger.error("Power analysis database snapshot is incomplete")
+                return False
+            db_config = os.fspath(workspace.config.get("db", ""))
+            for item, data_dir in corner_plan:
+                job, log_path = _corner_job(workspace, step, item, data_dir)
+                tasks.append((db_config, snapshot, job, log_path))
+
+        check()
+        if not _run_ipw_once(
+            workspace.logger.error,
+            ecc_module,
+            output_dir=nominal_data_dir,
+            lib_paths=nominal_item["liberty_files"],
+            sdc_path=nominal_sdc,
+            spef_path=nominal_item["spef_file"],
+            replay_geometry_dir=replay_geometry_dir,
+        ):
+            return False
+        run_corners_fn(tasks, corner_workers(workspace), check)
+    return True
 
 
 def run_multicorner_power_analysis(
@@ -233,8 +237,13 @@ def run_multicorner_power_analysis(
     nominal_item: dict | None,
     save_data_fn: Callable[..., bool],
     run_analysis_fn: Callable[..., None],
+    run_corners_fn: CornerRunner,
 ) -> bool:
-    """Run iPW across all configured signoff corners while preserving nominal artifacts."""
+    """Run iPW across all configured signoff corners while preserving nominal artifacts.
+
+    Corners run into raw staging data; artifacts are published only after every corner
+    succeeded, and every published artifact is discarded again if anything fails.
+    """
     if not signoff_items:
         workspace.logger.error("No signoff STA items found for power analysis")
         return _mark_incomplete(sub_flow)
@@ -268,206 +277,130 @@ def run_multicorner_power_analysis(
 
     data_root = Path(step.data.dir) if step.data.dir else Path(power_data_dir).parent
     pw_corners_root = data_root / "pw_corners"
-    corner_dirs: list[Path] = []
+    nominal_key = _corner_key(nominal_item)
+    corner_plan: list[tuple[dict, Path]] = []
     for item in signoff_items:
-        temp = _item_temperature(item)
-        for root in (step.report.dir, power_feature_dir):
-            corner_dir = sta_artifact_directory(root, item["corner"], temp, item["rcx_corner"])
-            if corner_dir is not None:
-                corner_dirs.append(corner_dir)
+        if _corner_key(item) == nominal_key:
+            continue
+        corner_data_dir = sta_artifact_directory(
+            pw_corners_root, item["corner"], item["temperature"], item["rcx_corner"]
+        )
+        if corner_data_dir is None:
+            workspace.logger.error(
+                "Power analysis corner directory is not configured for %s/%s",
+                item["corner"],
+                item["rcx_corner"],
+            )
+            return _mark_incomplete(sub_flow)
+        corner_plan.append((item, corner_data_dir))
 
     # Replay owns its spatial power evidence even when layout snapshots are disabled.
     geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
-    discard_power_artifacts(
-        power_data_dir,
-        power_feature_dir,
-        power_report_path,
-        geometry_dir,
-        corners_data_dir=pw_corners_root,
-        corner_dirs=corner_dirs,
-    )
-
-    nominal_key = _corner_key(nominal_item)
-    nominal_temp = _item_temperature(nominal_item)
-    nominal_sdc = (
-        step_tcl_path(workspace, step, corner=nominal_item["corner"], rc=nominal_item["rcx_corner"])
-        or ""
-    )
     replay_geometry_dir = (
         str(geometry_dir / "power")
         if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
         else ""
     )
 
+    def discard() -> None:
+        discard_power_artifacts(
+            power_data_dir,
+            power_feature_dir,
+            power_report_path,
+            geometry_dir,
+            corners_data_dir=pw_corners_root,
+            report_dir=step.report.dir,
+        )
+
     from chipcompiler.replay.events import analysis_event
 
-    has_extra_corners = any(_corner_key(item) != nominal_key for item in signoff_items)
-    use_subprocess = isinstance(ecc_module, ECCToolsModule) and has_extra_corners
-    db_config = os.fspath(workspace.config.get("db", ""))
-
-    with ExitStack() as stack:
-        snapshot: Path | None = None
-        if use_subprocess:
-            data_root.mkdir(parents=True, exist_ok=True)
-            snapshot_root = Path(
-                stack.enter_context(TemporaryDirectory(prefix="agent-pw-", dir=data_root))
-            )
-            snapshot = snapshot_root / "snapshot"
-            ecc_module.save_data(snapshot)
-            if not ecc_module.is_db_data_exists(snapshot):
-                workspace.logger.error("Power analysis database snapshot is incomplete")
-                return _mark_incomplete(sub_flow)
-
+    discard()
+    succeeded = False
+    try:
         analysis_event("power_analysis_started", "run power analysis")
-        if not _run_ipw_once(
+        if not _run_corner_analyses(
             workspace,
+            step,
             ecc_module,
-            output_dir=power_data_dir,
-            lib_paths=nominal_item["liberty_files"],
-            sdc_path=nominal_sdc,
-            spef_path=nominal_item["spef_file"],
+            nominal_item=nominal_item,
+            nominal_data_dir=power_data_dir,
+            staging_root=data_root,
+            corner_plan=corner_plan,
             replay_geometry_dir=replay_geometry_dir,
+            run_corners_fn=run_corners_fn,
         ):
             analysis_event("power_analysis_failed", "run power analysis")
-            return _mark_incomplete(sub_flow)
+            return False
+        analysis_event("power_analysis_completed", "run power analysis")
 
+        corner_dirs = {_corner_key(item): data_dir for item, data_dir in corner_plan}
         try:
-            published = publish_power_report(power_data_dir, power_report_path)
-            nominal_summary, nominal_payload = parse_power_summary(
-                power_data_dir, report_path=published
-            )
-            nominal_details = _power_details(nominal_summary)
-            write_power_summary(power_feature_dir, nominal_payload)
-            _publish_corner_outputs(
-                data_dir=power_data_dir,
-                report_root=step.report.dir,
-                feature_root=power_feature_dir,
-                corner=nominal_item["corner"],
-                temperature=nominal_temp,
-                rc=nominal_item["rcx_corner"],
-                summary_payload=nominal_payload,
-            )
-        except (FileNotFoundError, OSError, ValueError) as error:
-            workspace.logger.error("Power analysis artifact publication failed: %s", error)
-            analysis_event("power_analysis_failed", "run power analysis")
-            return _mark_incomplete(sub_flow)
-
-        corner_entries: list[dict] = []
-        for item in signoff_items:
-            corner = item["corner"]
-            rc = item["rcx_corner"]
-            temp = _item_temperature(item)
-            spef_file = item["spef_file"]
-
-            if _corner_key(item) == nominal_key:
-                corner_payload = nominal_payload
-            else:
-                corner_data_dir = sta_artifact_directory(pw_corners_root, corner, temp, rc)
-                if corner_data_dir is None:
-                    workspace.logger.error(
-                        "Power analysis corner directory is not configured for %s/%s", corner, rc
-                    )
-                    analysis_event("power_analysis_failed", "run power analysis")
-                    return _mark_incomplete(sub_flow)
-                corner_sdc = step_tcl_path(workspace, step, corner=corner, rc=rc) or ""
-                if use_subprocess:
-                    assert snapshot is not None
-                    log_dir = step.log.dir
-                    log_path = (
-                        Path(log_dir) / f"pw-corner-{corner}_{temperature_token(temp)}_{rc}.log"
-                        if log_dir
-                        else corner_data_dir / "pw-corner.log"
-                    )
-                    corner_ok = _run_ipw_subprocess(
-                        workspace,
-                        db_config=db_config,
-                        snapshot=snapshot,
-                        corner=corner,
-                        rc=rc,
-                        output_dir=corner_data_dir,
-                        lib_paths=item["liberty_files"],
-                        sdc_path=corner_sdc,
-                        spef_path=spef_file,
-                        log_path=log_path,
-                    )
-                else:
-                    corner_ok = _run_ipw_once(
-                        workspace,
-                        ecc_module,
-                        output_dir=corner_data_dir,
-                        lib_paths=item["liberty_files"],
-                        sdc_path=corner_sdc,
-                        spef_path=spef_file,
-                    )
-                if not corner_ok:
-                    analysis_event("power_analysis_failed", "run power analysis")
-                    return _mark_incomplete(sub_flow)
-                try:
-                    corner_payload = _publish_corner_outputs(
-                        data_dir=corner_data_dir,
-                        report_root=step.report.dir,
-                        feature_root=power_feature_dir,
-                        corner=corner,
-                        temperature=temp,
-                        rc=rc,
-                    )
-                except (FileNotFoundError, OSError, ValueError) as error:
-                    workspace.logger.error(
-                        "Power analysis corner artifact publication failed for %s/%s: %s",
-                        corner,
-                        rc,
-                        error,
-                    )
-                    analysis_event("power_analysis_failed", "run power analysis")
-                    return _mark_incomplete(sub_flow)
-
-            corner_entries.append(
+            nominal_summary, nominal_payload = parse_power_summary(power_data_dir)
+            nominal_details = power_details(nominal_summary)
+            corner_entries = [
                 {
-                    "corner": corner,
-                    "rc": rc,
-                    "temp": temp,
-                    "spef_used": spef_file,
-                    "power_summary": corner_payload,
+                    "corner": item["corner"],
+                    "rc": item["rcx_corner"],
+                    "temp": item["temperature"],
+                    "spef_used": item["spef_file"],
+                    "power_summary": (
+                        nominal_payload
+                        if _corner_key(item) == nominal_key
+                        else parse_power_summary_payload(corner_dirs[_corner_key(item)])
+                    ),
                 }
+                for item in signoff_items
+            ]
+            supports = getattr(
+                getattr(ecc_module, "ecc", None), "supports_gzip_instance_power", None
             )
+            publish_instance_power(
+                Path(power_data_dir),
+                Path(power_feature_dir).parent / "output",
+                compress=callable(supports) and supports() is True,
+            )
+            published = publish_power_report(power_data_dir, power_report_path)
+            write_power_summary(power_feature_dir, nominal_payload)
+            for item, entry in zip(signoff_items, corner_entries, strict=True):
+                key = _corner_key(item)
+                _publish_corner_outputs(
+                    data_dir=corner_dirs.get(key, power_data_dir),
+                    source_report=published if key == nominal_key else None,
+                    report_root=step.report.dir,
+                    feature_root=power_feature_dir,
+                    corner=item["corner"],
+                    temperature=item["temperature"],
+                    rc=item["rcx_corner"],
+                    payload=entry["power_summary"],
+                )
+            write_power_step_artifact(
+                power_feature_dir,
+                {
+                    "schema_version": 1,
+                    "step": StepEnum.POWER_ANALYSIS.value,
+                    "corner": nominal_item["corner"],
+                    "rc": nominal_item["rcx_corner"],
+                    "temp": nominal_item["temperature"],
+                    "spef_used": nominal_item["spef_file"],
+                    "vcd_used": None,
+                    "power_summary": nominal_payload,
+                    **nominal_details,
+                    "corners": corner_entries,
+                    "worst_case": aggregate_worst_case_power(corner_entries),
+                },
+            )
+        except (OSError, ValueError) as error:
+            workspace.logger.error("Power analysis artifact publication failed: %s", error)
+            return False
 
-    analysis_event("power_analysis_completed", "run power analysis")
-
-    step_payload = {
-        "schema_version": 1,
-        "step": StepEnum.POWER_ANALYSIS.value,
-        "corner": nominal_item["corner"],
-        "rc": nominal_item["rcx_corner"],
-        "temp": nominal_temp,
-        "spef_used": nominal_item["spef_file"],
-        "vcd_used": None,
-        "power_summary": nominal_payload,
-        **nominal_details,
-        "corners": corner_entries,
-        "worst_case": aggregate_worst_case_power(corner_entries),
-    }
-    try:
-        write_power_step_artifact(power_feature_dir, step_payload)
-    except OSError as error:
-        workspace.logger.error("Power analysis step artifact publication failed: %s", error)
-        return _mark_incomplete(sub_flow)
-
-    power_summary = read_power_step_summary_json(power_step_path(power_feature_dir))
-    if power_summary is None:
-        workspace.logger.error("Merged power analysis step artifact is invalid")
-        return False
-    power_payload = sta_power_summary_payload(power_summary)
-    power_metrics = StepMetrics(
-        data={
-            "Power internal [uW]": power_payload.get("internal_uw"),
-            "Power switching [uW]": power_payload.get("switching_uw"),
-            "Power dynamic [uW]": power_payload.get("dynamic_uw"),
-            "Power leakage [uW]": power_payload.get("leakage_uw"),
-        }
-    )
-    if not save_step_metrics(workspace, step, power_metrics):
-        workspace.logger.error("Failed to save power QoR metrics")
-        return False
+        if build_metrics_power(workspace, step) is None:
+            workspace.logger.error("Failed to save power QoR metrics")
+            return False
+        succeeded = True
+    finally:
+        if not succeeded:
+            discard()
+            _mark_incomplete(sub_flow)
 
     sub_flow.update_step(
         step_name=EccSubFlowEnum.run_power_analysis.value,

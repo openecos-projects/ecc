@@ -1135,9 +1135,13 @@ ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读�
 | `signoff[0]` | TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest] | 默认签核要跑的「liberty corner × RC corner」组合，共 5 个分析 corner |
 
 默认最终 STA 只检查 TYP（TT、1.2 V、25°C）和 MIN（FF、1.32 V、-40°C）的上述组合。
-`liberty` 中保留 MAX/WCL/ML 库组，供显式覆盖 `sta.signoff` 时选择；这不会让最终 STA
-自动检查这些库组，也不改变综合、CTS、Sizer 等前序阶段的用库。
-power_analysis 使用 TYP/TYPICAL 签核项对应的 Liberty、SPEF 和 SDC；
+`liberty` 中保留 MAX（SS、1.08 V、125°C）、WCL（SS、1.08 V、-40°C）和 ML（FF、1.32 V、125°C）库组，
+供显式覆盖 `sta.signoff` 时选择；再加入 MAX:[Cworst,RCworst]、WCL:[Cworst,RCworst] 和
+ML:[Cbest,RCbest] 即得到全部 11 个组合。覆盖 `sta.signoff` 会改变被分析的组合集合，
+但不改变综合、CTS、Sizer 等前序阶段的用库。
+power_analysis 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出，
+其余项发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
+`feature/<corner>_<temp>/<rc>/power_summary.json`。
 Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入口。
 若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，这两个步骤会失败，
 不会静默改用其他 corner；列表顺序不影响默认模型选择。

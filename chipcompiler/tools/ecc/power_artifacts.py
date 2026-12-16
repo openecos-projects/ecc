@@ -78,6 +78,13 @@ def publish_instance_power(data_dir: Path, output_dir: Path, *, compress: bool) 
     return target
 
 
+def _discard_subdirectories(root: str | Path | None) -> None:
+    if root and Path(root).is_dir():
+        for child in Path(root).iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+
+
 def discard_power_artifacts(
     data_dir: str | Path,
     feature_dir: str | Path,
@@ -85,9 +92,13 @@ def discard_power_artifacts(
     geometry_dir: str | Path | None = None,
     *,
     corners_data_dir: str | Path | None = None,
-    corner_dirs: list[Path] | None = None,
+    report_dir: str | Path | None = None,
 ) -> None:
-    """Invalidate raw and derived power artifacts before an iPW rerun."""
+    """Invalidate raw and derived power artifacts before an iPW rerun.
+
+    The power step owns every subdirectory of its report and feature roots (the
+    per-corner trees), so stale corners from a previous signoff set are removed too.
+    """
     power_report_path(data_dir).unlink(missing_ok=True)
     power_report_path(data_dir).with_name("instance_power.tsv").unlink(missing_ok=True)
     for name in ("instance_power.tsv", "instance_power.tsv.gz"):
@@ -105,9 +116,8 @@ def discard_power_artifacts(
     power_step_path(feature_dir).unlink(missing_ok=True)
     if report_path:
         Path(report_path).unlink(missing_ok=True)
-    for corner_dir in corner_dirs or ():
-        if corner_dir.exists():
-            shutil.rmtree(corner_dir)
+    _discard_subdirectories(report_dir)
+    _discard_subdirectories(feature_dir)
 
 
 def publish_power_report(data_dir: str | Path, report_path: str | Path) -> Path:
@@ -138,7 +148,7 @@ def _scaled(text: str, scale: float = 1.0) -> float:
     return value
 
 
-def _power_details(summary: StaPowerSummary) -> dict[str, float | None | list[PowerGroup]]:
+def power_details(summary: StaPowerSummary) -> dict[str, float | None | list[PowerGroup]]:
     """Read the per-column units independently of the auto-scaled summary lines."""
     voltage = dynamic = leakage = None
     total = summary.dynamic_uw + summary.leakage_uw
@@ -231,7 +241,7 @@ def publish_power_summary(
             "schema_version": 1,
             "step": StepEnum.POWER_ANALYSIS.value,
             "power_summary": payload,
-            **_power_details(summary),
+            **power_details(summary),
         },
     )
     return summary_path

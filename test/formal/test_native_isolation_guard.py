@@ -40,11 +40,10 @@ _ALLOWLIST = {
         "chipcompiler.replay.capture",
         "capture_step_database",
     ): "Replay database capture inside worker",
-    ("chipcompiler.tools.ecc.sta_parallel", "_run_corner"): "multiprocessing STA corner child",
     (
-        "chipcompiler.tools.ecc.power_multicorner",
-        "_power_corner_worker",
-    ): "multiprocessing power corner child",
+        "chipcompiler.tools.ecc.corner_runner",
+        "isolated_corner_module",
+    ): "shared multiprocessing STA and power corner child",
     (
         "chipcompiler.tools.ecc.timing_constraints",
         "prepare_timing_context",

@@ -13,6 +13,7 @@ import pytest
 
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.workspace.tool_configs import tool_config
+from chipcompiler.tools.ecc import corner_runner
 from chipcompiler.tools.ecc import sta_parallel as sta
 
 _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
@@ -26,8 +27,8 @@ def _guarded_worker(connection, stale_parent):
     import ctypes
 
     if stale_parent:
-        sta.multiprocessing.parent_process = lambda: SimpleNamespace(pid=-1)
-    sta._arm_parent_death_signal()
+        multiprocessing.parent_process = lambda: SimpleNamespace(pid=-1)
+    corner_runner.arm_parent_death_signal()
     value = ctypes.c_int()
     assert ctypes.CDLL(None).prctl(2, ctypes.byref(value), 0, 0, 0) == 0
     connection.send(value.value)
@@ -72,13 +73,13 @@ def test_explicit_parent_pid_mismatch_kills_corner_process():
 
 
 def _guarded_slow_worker(connection):
-    sta._arm_parent_death_signal()
+    corner_runner.arm_parent_death_signal()
     connection.send(os.getpid())
     time.sleep(30)
 
 
 def _guarded_parent(connection):
-    sta._arm_parent_death_signal()
+    corner_runner.arm_parent_death_signal()
     worker = multiprocessing.get_context("spawn").Process(
         target=_guarded_slow_worker, args=(connection,)
     )
@@ -156,9 +157,9 @@ def _sta_config(**overrides):
 
 
 def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch):
-    monkeypatch.setattr(sta.sys, "platform", "linux")
-    monkeypatch.setattr(sta.os, "cpu_count", lambda: 32)
-    monkeypatch.setattr(sta.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     workspace = _workspace(tmp_path)
     config_path = tmp_path / "sta.json"
     workspace.config["sta"] = config_path
@@ -193,16 +194,16 @@ def test_worker_limit_tracks_configured_signoff_jobs(
 ):
     config_path = tmp_path / "sta.json"
     config_path.write_text(json.dumps(_sta_config(max_parallel_corners=32, signoff=signoff)))
-    monkeypatch.setattr(sta.sys, "platform", "linux")
-    monkeypatch.setattr(sta.os, "cpu_count", lambda: cpu_count)
-    monkeypatch.setattr(sta.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "cpu_count", lambda: cpu_count)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     workspace = SimpleNamespace(config={"sta": config_path})
     step = SimpleNamespace(tool="ecc", name="sta")
     assert sta.sta_workers(workspace, step) == expected
 
 
 def test_non_linux_keeps_serial_default(tmp_path, monkeypatch):
-    monkeypatch.setattr(sta.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     workspace = _workspace(tmp_path)
     config_path = tmp_path / "sta.json"
     config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
@@ -216,8 +217,8 @@ def test_cpu_affinity_limits_corner_concurrency(tmp_path, monkeypatch):
     config_path = tmp_path / "sta.json"
     config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
-    monkeypatch.setattr(sta.sys, "platform", "linux")
-    monkeypatch.setattr(sta.os, "sched_getaffinity", lambda _: {0})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0})
     assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 1
 
 
@@ -225,7 +226,7 @@ def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
     config_path = tmp_path / "sta.json"
     config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
-    monkeypatch.setattr(sta.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("ECC_THREADS", "2")
     assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 2
 
@@ -237,9 +238,9 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers):
     config_path.write_text(json.dumps(config))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     step: Any = SimpleNamespace(name="sta", tool="ecc")
-    monkeypatch.setattr(sta.sys, "platform", "linux")
-    monkeypatch.setattr(sta.os, "cpu_count", lambda: 32)
-    monkeypatch.setattr(sta.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     monkeypatch.setattr(sta.runner, "is_eda_exist", lambda: True)
     calls = []
     monkeypatch.setattr(sta.runner, "run_sta", lambda **_: calls.append(1) or True)
@@ -276,7 +277,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
         job["sdc_path"].write_text(f"# corner {job['corner']}\n")
     calls = []
 
-    def run(jobs, workers, check):
+    def run(_target, jobs, workers, check):
         calls.append(jobs)
         assert workers == 2
         assert len(jobs) == 13
@@ -292,7 +293,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
             raise RuntimeError("corner failed")
         check()
 
-    monkeypatch.setattr(sta, "_run_processes", run)
+    monkeypatch.setattr(sta, "run_corner_processes", run)
     for job in originals[:-1]:
         proxy.run_timing({}, **job)
     assert not calls
@@ -343,9 +344,8 @@ def _short_worker(_db, _snapshot, _job, log_path):
 
 @pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
 def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected):
-    monkeypatch.setattr(sta, "_run_corner", _short_worker)
-    monkeypatch.setattr(sta, "_memory_headroom_mb", lambda: headroom)
-    monkeypatch.setattr(sta, "get_process_rss_mb", lambda _: 0)
+    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: headroom)
+    monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda _: 0)
     maximum = 0
 
     def check():
@@ -353,7 +353,7 @@ def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expect
         maximum = max(maximum, len(multiprocessing.active_children()))
 
     tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(5)]
-    sta._run_processes(tasks, 3, check)
+    corner_runner.run_corner_processes(_short_worker, tasks, 3, check)
     assert maximum == expected
     assert len(list(tmp_path.glob("*.log"))) == 5
 
@@ -375,11 +375,11 @@ def test_memory_reserves_host_and_cgroup_headroom(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     monkeypatch.setattr(memory_probe, "Path", mapped_path)
-    assert sta._memory_headroom_mb() == 1024
+    assert corner_runner.memory_headroom_mb() == 1024
     mapped_path("/proc/self/cgroup").write_text("5:memory:/test\n")
-    assert sta._memory_headroom_mb() == 0
+    assert corner_runner.memory_headroom_mb() == 0
     mapped_path("/proc/meminfo").unlink()
-    assert sta._memory_headroom_mb() == 0
+    assert corner_runner.memory_headroom_mb() == 0
 
 
 def _failed_worker(_db, _snapshot, _job, log_path):
@@ -390,10 +390,9 @@ def _failed_worker(_db, _snapshot, _job, log_path):
 
 def test_worker_crash_reaps_remaining_processes(tmp_path, monkeypatch):
     original_children = {child.pid for child in multiprocessing.active_children()}
-    monkeypatch.setattr(sta, "_run_corner", _failed_worker)
     tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
     with pytest.raises(RuntimeError, match="exited with 7"):
-        sta._run_processes(tasks, 2, lambda: None)
+        corner_runner.run_corner_processes(_failed_worker, tasks, 2, lambda: None)
     assert {child.pid for child in multiprocessing.active_children()} == original_children
 
 
@@ -404,15 +403,14 @@ def test_runtime_observer_cancellation_is_checked():
     observer = SimpleNamespace(raise_if_cancelled=cancel)
     workspace: Any = SimpleNamespace(_runtime_flow_observer=observer)
     with pytest.raises(RuntimeError, match="cancelled"):
-        sta._check_cancelled(workspace)
+        corner_runner.check_cancelled(workspace)
 
 
 def test_spawn_cancellation_reaps_all_workers(tmp_path, monkeypatch):
     original_children = {child.pid for child in multiprocessing.active_children()}
-    monkeypatch.setattr(sta, "_run_corner", _slow_worker)
     # Test cancellation independently of host memory; throttling has its own test.
-    monkeypatch.setattr(sta, "_memory_headroom_mb", lambda: 2048)
-    monkeypatch.setattr(sta, "get_process_rss_mb", lambda _: 0)
+    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: 2048)
+    monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda _: 0)
     tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
     started = time.monotonic()
 
@@ -422,7 +420,7 @@ def test_spawn_cancellation_reaps_all_workers(tmp_path, monkeypatch):
         assert time.monotonic() - started < 20
 
     with pytest.raises(RuntimeError, match="cancelled"):
-        sta._run_processes(tasks, 2, cancel)
+        corner_runner.run_corner_processes(_slow_worker, tasks, 2, cancel)
     assert len(list(tmp_path.glob("*.log"))) == 2
     assert {child.pid for child in multiprocessing.active_children()} == original_children
 
@@ -445,8 +443,8 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
     monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
     ticks = iter([110, 120, 130, 500])
     monkeypatch.setattr(time, "monotonic_ns", lambda: next(ticks))
-    monkeypatch.setattr(sta, "_arm_parent_death_signal", lambda: None)
-    monkeypatch.setattr(sta, "redirect_stdio_to_file", lambda *_: None)
+    monkeypatch.setattr(corner_runner, "arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(corner_runner, "redirect_stdio_to_file", lambda *_: None)
 
     def init(*_):
         assert os.environ["ECC_REPLAY_OFFSET_NS"] == "10"
@@ -457,7 +455,7 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
     module = SimpleNamespace(
         init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
     )
-    monkeypatch.setattr(sta, "ECCToolsModule", lambda: module)
+    monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
     context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}
     sta._run_corner({}, None, {"work_dir": "", "feature_dir": "", "replay_context": context}, "")
     events = sorted(

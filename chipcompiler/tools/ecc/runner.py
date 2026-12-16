@@ -41,7 +41,10 @@ from chipcompiler.tools.ecc.metrics import (
     save_rcx_spef_feature_facts,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.power_multicorner import run_multicorner_power_analysis
+from chipcompiler.tools.ecc.power_multicorner import (
+    run_multicorner_power_analysis,
+    run_power_corner_processes,
+)
 from chipcompiler.tools.ecc.rcx_artifacts import (
     copy_rcx_spef_outputs,
     resolve_rcx_dirs,
@@ -1161,6 +1164,7 @@ def run_power_analysis(
         nominal_item=typical_signoff_item(signoff_items),
         save_data_fn=save_data,
         run_analysis_fn=run_analysis,
+        run_corners_fn=run_power_corner_processes,
     )
 
 

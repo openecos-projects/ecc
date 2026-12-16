@@ -38,3 +38,16 @@ def read_memory_status() -> MemoryStatus:
         return MemoryStatus(max(0.0, total), max(0.0, available))
     except (OSError, ValueError, KeyError, IndexError):
         return MemoryStatus(0.0, 0.0)
+
+
+def get_process_rss_mb(pid: int) -> float:
+    rss_mb = 0.0
+    try:
+        with open(f"/proc/{pid}/status") as status:
+            for line in status:
+                if line.startswith("VmRSS:"):
+                    rss_mb = int(line.split()[1]) / 1024
+                    break
+    except (OSError, ValueError):
+        pass
+    return rss_mb
