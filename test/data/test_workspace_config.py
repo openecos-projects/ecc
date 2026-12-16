@@ -294,13 +294,13 @@ def test_chip_identity_rejects_legacy_long_keys():
 
 
 def test_preset_ranges():
-    assert flow_range_for_preset("rtl2gds") == ("synthesis", "gds_lvs")
+    assert flow_range_for_preset("rtl2gds") == ("synthesis", "harden")
     assert flow_range_for_preset("synthesis_lec") == ("synthesis", "lec@synthesis")
 
 
 def test_flow_range_of_section_forms():
     assert flow_range_of({}) is None
-    assert flow_range_of({"preset": "rtl2gds"}) == ("synthesis", "gds_lvs")
+    assert flow_range_of({"preset": "rtl2gds"}) == ("synthesis", "harden")
     assert flow_range_of({"start": "placement", "end": "routing"}) == ("placement", "routing")
 
 

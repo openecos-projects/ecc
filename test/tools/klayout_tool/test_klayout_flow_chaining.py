@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.data import (
-    DEFAULT_SKIP_STEPS,
+    POST_HARDEN_STEPS,
     EccOutput,
     EccStep,
     FlowStepCategory,
@@ -41,7 +41,7 @@ from chipcompiler.data.pdk import (
 )
 from chipcompiler.data.workspace import Flow
 from chipcompiler.engine.flow.runner import EngineFlow
-from chipcompiler.engine.step.chain import build_workspace_step_for_info, resolve_step_inputs
+from chipcompiler.engine.step.chain import build_workspace_step_for_info
 
 _POST_HARDEN_CHECKERS = (
     SkippableStepEnum.GDS_DRC.value,
@@ -130,13 +130,14 @@ def test_latest_pnr_chaining_and_parallel_wave_grouping(
 
 
 def test_rtl2gds_flow_target_stays_harden_and_stages_group_post_harden_checkers():
-    chain = preset_chain("rtl2gds")
-    assert flow_target(chain) == StepEnum.HARDEN.value
+    from chipcompiler.rtl2gds import resolve_skip_steps
 
-    default_plan = plan_flow(chain, skip_steps=DEFAULT_SKIP_STEPS)
+    default_plan = plan_flow(preset_chain("rtl2gds"), skip_steps=resolve_skip_steps(None))
     assert len(default_plan.enabled_steps) == 21
     assert default_plan.errors == ()
 
+    chain = preset_chain("rtl2gds", klayout_signoff=True)
+    assert flow_target(chain) == StepEnum.HARDEN.value
     full_plan = plan_flow(chain, skip_steps=(SkippableStepEnum.DIFF_OPT.value,))
     stages = {
         step.name: stage
@@ -217,11 +218,8 @@ def test_gds_and_def_verilog_preserved_across_harden_chip_finish_and_dummy_fill(
     assert lvs_step.input.def_ == filler_step.output.def_
     assert lvs_step.input.verilog == filler_step.output.verilog
 
-    # Sanity check resolve_step_inputs directly as well.
-    resolved_def, resolved_v, _db, resolved_gds = resolve_step_inputs(workspace, dummy_fill_step)
-    assert resolved_def == filler_step.output.def_
-    assert resolved_v == filler_step.output.verilog
-    assert resolved_gds == dummy_fill_step.output.gds
+    # Only the post-harden steps take a GDS from the chain.
+    assert harden_step.input.gds is None
 
 
 def test_handshake_roundtrips_design_gds(tmp_path):
@@ -303,58 +301,94 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
     assert engine.init_db_engine_for_step(drc_step) is True
 
 
-def test_engine_flow_skips_uninstalled_klayout_step_cleanly(tmp_path):
+def test_a_klayout_step_without_its_handler_fails_with_the_reason(tmp_path, monkeypatch):
+    from chipcompiler.tools.klayout_tool import runner as klayout_runner
+
     step_entry = _flow_entry(
         SkippableStepEnum.CHIP_FINISH.value,
         ToolName.KLAYOUT.value,
         "23_chip_finish_klayout",
     )
-    home = tmp_path / "home"
-    home.mkdir(parents=True)
-    flow_path = home / "flow.json"
-    flow_path.write_text(json.dumps({"schema_version": 3, "steps": [step_entry]}), encoding="utf-8")
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd"),
-        flow=Flow(path=flow_path),
-    )
-    engine = EngineFlow(workspace)
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     step = build_workspace_step_for_info(workspace, step_entry, None)
     assert step is not None
+    missing = "chipcompiler.tools.klayout_tool.not_landed"
+    monkeypatch.setitem(
+        klayout_runner._STEP_HANDLERS, SkippableStepEnum.CHIP_FINISH.value, (missing, "run")
+    )
 
-    state = engine.run_step(step)
-    assert state == StateEnum.Skipped
-    persisted = engine.get_step(SkippableStepEnum.CHIP_FINISH.value, ToolName.KLAYOUT.value)
-    assert persisted is not None
-    assert persisted["state"] == StateEnum.Skipped.value
+    with pytest.raises(RuntimeError, match=f"'chip_finish' has no handler: {missing}"):
+        klayout_runner.run_step(workspace, step)
 
 
-def test_legacy_skip_steps_keeps_post_harden_klayout_steps_opt_in():
+_AFTER_HARDEN_ALL = list(POST_HARDEN_STEPS)
+
+
+@pytest.mark.parametrize(
+    ("flow_config", "after_harden"),
+    [
+        pytest.param({"preset": "rtl2gds"}, [], id="flag-absent"),
+        pytest.param({"preset": "rtl2gds", "skip_steps": []}, [], id="flag-absent-nothing-skipped"),
+        pytest.param(
+            {"preset": "rtl2gds", "klayout_signoff": False, "skip_steps": []}, [], id="flag-off"
+        ),
+        pytest.param(
+            {"preset": "rtl2gds", "klayout_signoff": True}, _AFTER_HARDEN_ALL, id="flag-on"
+        ),
+        pytest.param(
+            {"preset": "rtl2gds", "klayout_signoff": True, "skip_steps": ["gds_lvs"]},
+            [name for name in _AFTER_HARDEN_ALL if name != "gds_lvs"],
+            id="flag-on-skip-one",
+        ),
+    ],
+)
+def test_klayout_signoff_decides_the_post_harden_steps_a_run_builds(flow_config, after_harden):
     from chipcompiler.data.flow.build import build_dynamic_flow_data
-    from chipcompiler.rtl2gds import POST_HARDEN_KLAYOUT_STEPS, resolve_run_skip_steps
 
-    legacy = {"preset": "rtl2gds", "skip_steps": ["diff_opt"]}
-    assert set(resolve_run_skip_steps(legacy)) >= POST_HARDEN_KLAYOUT_STEPS
+    names = [step["name"] for step in build_dynamic_flow_data(flow_config).get("steps", [])]
+    assert names[names.index(StepEnum.HARDEN.value) + 1 :] == after_harden
 
-    ledger = build_dynamic_flow_data(legacy)
-    step_names = [step["name"] for step in ledger.get("steps", [])]
-    assert step_names[-1] == StepEnum.HARDEN.value
-    assert POST_HARDEN_KLAYOUT_STEPS.isdisjoint(step_names)
 
-    opted_in = {
-        "preset": "rtl2gds",
-        "skip_steps": [
-            "diff_opt",
-            "chip_finish",
-            "dummy_fill",
-            "density_check",
-            "gds_antenna",
-            "gds_lvs",
-        ],
-    }
-    opted_ledger = build_dynamic_flow_data(opted_in)
-    opted_names = [step["name"] for step in opted_ledger.get("steps", [])]
-    assert SkippableStepEnum.GDS_DRC.value in opted_names
+@pytest.mark.parametrize("klayout_signoff", [False, True])
+def test_every_creation_path_follows_klayout_signoff(klayout_signoff):
+    from chipcompiler.data.flow.build import build_dynamic_flow_data
+    from chipcompiler.data.workspace.config import flow_range_for_preset
+    from chipcompiler.rtl2gds import build_flow_range
+
+    config = {"preset": "rtl2gds", "klayout_signoff": klayout_signoff}
+    last = StepEnum.HARDEN.value if not klayout_signoff else SkippableStepEnum.GDS_LVS.value
+    ledger = [step["name"] for step in build_dynamic_flow_data(config).get("steps", [])]
+    planned = [name for name, _tool in preset_chain("rtl2gds", klayout_signoff=klayout_signoff)]
+    ranged = [
+        str(step)
+        for step, _tool, _state in build_flow_range(
+            "synthesis", last, skip=("diff_opt",), klayout_signoff=klayout_signoff
+        )
+    ]
+
+    assert flow_range_for_preset("rtl2gds", klayout_signoff=klayout_signoff) == ("synthesis", last)
+    assert ledger[-1] == planned[-1] == ranged[-1] == last
+    assert ledger == ranged == [name for name in planned if name != "diff_opt"]
+
+    # A rerun (`ecc run --from`) reconciles against the same chain.
+    from chipcompiler.engine.reconcile import _target_entries
+
+    reconciled = [name for name, _tool in _target_entries({**config, "skip_steps": ["diff_opt"]})]
+    assert reconciled == ledger
+
+
+@pytest.mark.parametrize("flag", ["true", 1, None])
+def test_klayout_signoff_must_be_a_boolean(flag):
+    from chipcompiler.rtl2gds import resolve_klayout_signoff
+
+    with pytest.raises(ValueError, match="klayout_signoff must be a boolean"):
+        resolve_klayout_signoff({"klayout_signoff": flag})
+
+    # A rerun reconciles through the same resolver, so it rejects the flag too.
+    from chipcompiler.engine.reconcile import _target_entries
+
+    with pytest.raises(ValueError, match="klayout_signoff must be a boolean"):
+        _target_entries({"start": "synthesis", "end": "harden", "klayout_signoff": flag})
 
 
 def test_pdk_signoff_schema_auto_populates_and_supports_overrides(tmp_path):
@@ -414,3 +448,47 @@ def test_pdk_signoff_schema_auto_populates_and_supports_overrides(tmp_path):
     assert overridden.klayout_drc_deck == Path(custom_drc)
     assert isinstance(EccOutput(), EccOutput)
     assert isinstance(EccStep(), EccStep)
+
+
+@pytest.mark.parametrize("klayout_signoff", [False, True])
+def test_run_preflight_probes_the_klayout_cli_only_with_klayout_signoff(klayout_signoff):
+    from chipcompiler.cli.inspection import env_probe
+
+    components = env_probe.probe_components_for_preset("rtl2gds", klayout_signoff=klayout_signoff)
+
+    assert ("klayout-cli" in components) is klayout_signoff
+
+
+def test_a_missing_klayout_cli_fails_its_probe(monkeypatch):
+    from chipcompiler.cli.inspection import env_probe
+
+    monkeypatch.setenv("KLAYOUT_BIN", "/nonexistent/klayout")
+    [result] = env_probe.probe_environment(("klayout-cli",))
+
+    assert result.status == env_probe.FAIL
+    assert "KLAYOUT_BIN" in result.remediation
+
+
+@pytest.mark.parametrize("klayout_signoff", [None, False, True])
+def test_param_commands_see_the_klayout_steps_only_with_klayout_signoff(tmp_path, klayout_signoff):
+    from chipcompiler.cli.project.config import load_project_config
+    from chipcompiler.cli.project.flow_selection import project_preset_step_names
+
+    (tmp_path / "rtl").mkdir()
+    (tmp_path / "rtl" / "gcd.v").write_text("module gcd(input clk); endmodule\n")
+    (tmp_path / "pdk").mkdir()
+    (tmp_path / "pdk" / "VERSION").write_text("ics55-v2\n")
+    flag = "" if klayout_signoff is None else f"klayout_signoff = {str(klayout_signoff).lower()}\n"
+    config_path = tmp_path / "ecc.toml"
+    config_path.write_text(
+        '[design]\nname = "gcd"\ntop = "gcd"\nrtl = ["rtl/gcd.v"]\nclock_port = "clk"\n'
+        f'frequency_mhz = 100.0\n\n[pdk]\nname = "ics55"\nroot = "{tmp_path / "pdk"}"\n\n'
+        f'[flow]\npreset = "rtl2gds"\n{flag}'
+    )
+
+    # `ecc param set/list/edit` ask this which steps the flow has, so a
+    # KLayout step option is accepted exactly when the project opts in.
+    names = project_preset_step_names(load_project_config(str(config_path)))
+    assert names is not None
+    present = [step for step in POST_HARDEN_STEPS if step in names]
+    assert present == (list(POST_HARDEN_STEPS) if klayout_signoff else [])

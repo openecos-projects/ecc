@@ -466,21 +466,6 @@ class TestEccRunStepReturnType:
         assert isinstance(result, bool)
 
 
-class TestKlayoutRunStep:
-    """KLayout run_step dispatches post-harden steps and fails closed when unhandled."""
-
-    def test_uninstalled_step_raises_not_implemented(self, tmp_path):
-        pytest.importorskip("klayout")
-        from chipcompiler.data import EccStep, ToolName, Workspace
-        from chipcompiler.tools.klayout_tool.runner import run_step
-
-        with pytest.raises(NotImplementedError, match="unregistered_klayout_step"):
-            run_step(
-                Workspace(directory=tmp_path),
-                EccStep(name="unregistered_klayout_step", tool=ToolName.KLAYOUT.value),
-            )
-
-
 class TestMandatoryArtifactFailure:
     """Tool exits normally but required artifact missing → state must be Incomplete."""
 

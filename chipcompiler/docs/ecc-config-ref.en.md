@@ -63,7 +63,7 @@ Configuration files are copied from templates when the workspace is created, the
 ```mermaid
 graph LR
     A["ecc.toml [params]<br/>/ ecc run --set"] -->|"canonical params + per-step direct-config schema"| B["home/params.toml<br/>(params + config_overrides)"]
-    C["PDK description<br/>(data/pdk.py)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
+    C["PDK description<br/>(data/pdk/)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
     B -->|"param→field targets<br/>derive_parameter_configs"| D["config/*.json"]
     B -->|"step_params of the step"| G["&lt;step dir&gt;/config/dreamplace_ecc.json"]
     D -->|"DreamPlace baseline"| G
@@ -385,6 +385,20 @@ In no-clock mode:
 - `design.frequency_mhz` is the delay budget of the design: every path from an input to an output must fit one period, so 100 MHz is 10 ns. Without it, ECC uses 100 MHz. `ecc check` reports the budget and its source (`no_clock_budget_ns`, `no_clock_budget_source`).
 - Synthesis takes its ABC delay target from that frequency.
 - The generated constraints time the design against a virtual clock: `create_clock -name VCLK -period <1000 / frequency>` without a source, with `set_input_delay 0` and `set_output_delay 0` against it on all inputs and outputs. STA reports setup and hold for the input-to-output paths, and its checklist passes or fails on them. A virtual clock has no tree, so post-CTS constraints do not propagate it.
+
+### 1.9 KLayout GDS signoff (`flow.klayout_signoff`)
+
+After `harden`, ECC can finish and check the full-mask GDS with KLayout: `chip_finish`, `dummy_fill`, `gds_drc`, `density_check`, `gds_antenna` and `gds_lvs`. These steps need KLayout and the PDK's signoff decks, so a run builds them only when the project opts in:
+
+```bash
+ecc project set flow.klayout_signoff true
+```
+
+- Without `flow.klayout_signoff`, or with `false`, the flow ends at `harden` as before and none of the six steps appear in the run.
+- With `true`, the six steps run after `harden`. `flow.skip_steps` can still leave one out, for example `skip_steps = ["gds_lvs"]`.
+- `skip_steps = []` only lists no extra skips; it does not opt in to KLayout signoff.
+- An enabled step fails, with the reason in the ledger, when KLayout, its PDK deck or its handler is missing. It never passes silently.
+- The value must be a boolean; any other value is rejected.
 
 ## 2. Shared configuration: db_ecc.json
 

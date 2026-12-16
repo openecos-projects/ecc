@@ -28,7 +28,7 @@ def test_default_selection_lists_every_step_of_the_preset(capsys, create_cli_pro
         "flow": "rtl2gds",
         "status": "ok",
         "enabled_count": 21,
-        "step_count": 28,
+        "step_count": 22,
         "skip_steps": list(DEFAULT_SKIP_STEPS),
         "insert_steps": [],
         "max_parallel_steps": 4,
@@ -106,7 +106,7 @@ def test_the_summary_reports_the_projects_max_parallel_steps(capsys, create_cli_
         "flow": "rtl2gds",
         "status": "ok",
         "enabled_count": 21,
-        "step_count": 28,
+        "step_count": 22,
         "skip_steps": list(DEFAULT_SKIP_STEPS),
         "insert_steps": [],
         "max_parallel_steps": 2,
@@ -195,7 +195,7 @@ def test_text_mode_prints_the_checklist_and_its_warnings(capsys, create_cli_proj
 
     out = capsys.readouterr().out
     assert rc == 0
-    assert "rtl2gds · 20 of 28 steps enabled" in out
+    assert "rtl2gds · 20 of 22 steps enabled" in out
     assert "! warning: routing runs with degraded results without clock_tree; enable cts" in out
 
 

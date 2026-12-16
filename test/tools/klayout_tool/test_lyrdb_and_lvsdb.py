@@ -9,19 +9,12 @@ import pytest
 
 from chipcompiler.data import (
     EccStep,
-    FlowStepCategory,
     OriginDesign,
     SkippableStepEnum,
-    StateEnum,
     ToolName,
     Workspace,
 )
-from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.workspace import Flow
-from chipcompiler.tools.ecc.post_harden_checklist import (
-    post_harden_step_checklist_items,
-    post_harden_workspace_checklist_items,
-)
+from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 from chipcompiler.tools.klayout_tool.cli import (
     resolve_klayout_bin,
     resolve_klayout_bin_or_none,
@@ -268,35 +261,22 @@ def test_resolve_klayout_bin_and_batch_invocation(tmp_path, monkeypatch):
     assert "-rd input=a.gds" in log_path.read_text(encoding="utf-8")
 
 
-def test_runner_raises_not_implemented_for_uninstalled_wave2_handler(tmp_path):
+def test_runner_rejects_a_step_that_is_no_klayout_flow_step(tmp_path):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     step = EccStep(name="unregistered_klayout_step", tool=ToolName.KLAYOUT.value)
 
-    with pytest.raises(NotImplementedError, match="unregistered_klayout_step"):
+    with pytest.raises(ValueError, match="'unregistered_klayout_step' is not a KLayout flow step"):
         run_step(workspace, step)
 
 
-def test_post_harden_checklist_omits_skipped_and_fails_closed_when_enabled(tmp_path):
+def test_post_harden_checklist_fails_closed_without_a_summary(tmp_path):
     drc_dir = tmp_path / "25_gds_drc_klayout"
     (drc_dir / "feature").mkdir(parents=True)
     (drc_dir / "report").mkdir(parents=True)
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(name=SkippableStepEnum.GDS_DRC.value, directory=drc_dir)
 
-    step_entry: FlowStepEntry = {
-        "name": SkippableStepEnum.GDS_DRC.value,
-        "tool": ToolName.KLAYOUT.value,
-        "category": FlowStepCategory.CHECKER.value,
-        "state": StateEnum.Skipped.value,
-        "directory": drc_dir.name,
-    }
-    flow = Flow(data={"steps": [step_entry]})
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"), flow=flow)
-
-    # Skipped post-harden step emits nothing.
-    assert post_harden_workspace_checklist_items(workspace) == []
-
-    # Enable step with no summary yet -> fails closed.
-    step_entry["state"] = StateEnum.Success.value
-    missing_items = post_harden_workspace_checklist_items(workspace)
+    missing_items = post_harden_step_checklist_items(workspace, step)
     assert [item["id"] for item in missing_items] == ["qor.gds_drc.clean", "artifact.gds_drc.lyrdb"]
     assert all(item["blocked"] is True for item in missing_items)
 
@@ -315,7 +295,6 @@ def test_post_harden_checklist_omits_skipped_and_fails_closed_when_enabled(tmp_p
         ),
         encoding="utf-8",
     )
-    step = EccStep(name=SkippableStepEnum.GDS_DRC.value, directory=drc_dir)
     passing_items = post_harden_step_checklist_items(workspace, step)
     assert all(item["state"] == "pass" and item["blocked"] is False for item in passing_items)
 
@@ -337,3 +316,45 @@ def test_post_harden_checklist_omits_skipped_and_fails_closed_when_enabled(tmp_p
     assert gate["state"] == "failed"
     assert gate["blocked"] is True
     assert os.fspath(lyrdb_path)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"net_mismatches": -1, "device_mismatches": 1},
+        {"pin_mismatches": True},
+        {"layout_devices": True},
+        {},
+        {"layout_devices": -3},
+        {"net_mismatches": None},
+        {"pin_mismatches": None},
+        {"mismatched_circuits": None},
+        {"mismatched_circuits": "gcd"},
+    ],
+)
+def test_gds_lvs_gate_fails_closed_on_an_invalid_count(tmp_path, counts):
+    # The untouched summary is the passing control; every change to it fails.
+    expected = "pass" if not counts else "failed"
+    lvs_dir = tmp_path / "28_gds_lvs_klayout"
+    (lvs_dir / "feature").mkdir(parents=True)
+    (lvs_dir / "report").mkdir(parents=True)
+    (lvs_dir / "report" / "gcd.lvsdb").write_text("#%lvsdb-klayout\n", encoding="utf-8")
+    summary = {
+        "report_lvsdb": "report/gcd.lvsdb",
+        "matched": True,
+        "layout_devices": 10,
+        "net_mismatches": 0,
+        "device_mismatches": 0,
+        "pin_mismatches": 0,
+        "mismatched_circuits": [],
+        **counts,
+    }
+    # None stands for a key the summary leaves out: a missing count is never 0.
+    summary = {key: value for key, value in summary.items() if value is not None}
+    (lvs_dir / "feature" / "gds_lvs.step.json").write_text(json.dumps(summary), encoding="utf-8")
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(name=SkippableStepEnum.GDS_LVS.value, directory=lvs_dir)
+
+    items = post_harden_step_checklist_items(workspace, step)
+    gate = next(item for item in items if item["id"] == "qor.gds_lvs.clean")
+    assert (gate["state"], gate["blocked"]) == (expected, expected == "failed")

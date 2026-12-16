@@ -323,6 +323,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
 ) -> EccStep:
     step = ecc_builder.build_step(
         workspace=workspace,
@@ -335,6 +336,7 @@ def build_step(
         output_gds=output_gds,
         step_directory=step_directory,
         tool="dreamplace",
+        input_gds=input_gds,
     )
 
     return step

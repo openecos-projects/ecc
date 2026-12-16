@@ -9,6 +9,7 @@ from chipcompiler.data import (
     DEFAULT_SKIP_STEPS,
     INSERTABLE_FLOW_STEPS,
     LEC_STEP_TOOLS,
+    POST_HARDEN_STEPS,
     LECEngineEnum,
     SkippableStepEnum,
     StateEnum,
@@ -31,49 +32,6 @@ _NO_CLOCK_SKIP_STEPS: Final = frozenset(
         SkippableStepEnum.TIMING_OPT.value,
     }
 )
-
-POST_HARDEN_KLAYOUT_STEPS: Final[frozenset[str]] = frozenset(
-    {
-        SkippableStepEnum.CHIP_FINISH.value,
-        SkippableStepEnum.DUMMY_FILL.value,
-        SkippableStepEnum.GDS_DRC.value,
-        SkippableStepEnum.DENSITY_CHECK.value,
-        SkippableStepEnum.GDS_ANTENNA.value,
-        SkippableStepEnum.GDS_LVS.value,
-    }
-)
-
-
-def resolve_run_skip_steps(
-    flow_config: Mapping[str, object] | None,
-    *,
-    materials: Mapping[str, object] | None = None,
-) -> tuple[str, ...]:
-    """The steps a run skips: :func:`resolve_skip_steps` with post-harden steps opt-in.
-
-    A non-empty ``skip_steps`` naming none of the post-harden KLayout steps was
-    written before they existed, so the run skips them too, unless the config
-    sets ``klayout_signoff = true`` or ends the flow on one of them. Every path
-    that builds or mirrors a run's ledger resolves its skips here;
-    :func:`resolve_skip_steps` stays the normalizer of a declared list.
-    """
-    skip = resolve_skip_steps(flow_config, materials=materials)
-    if isinstance(flow_config, Mapping):
-        if flow_config.get("klayout_signoff") is True:
-            return skip
-        if (
-            flow_config.get("end_step") in POST_HARDEN_KLAYOUT_STEPS
-            or flow_config.get("end") in POST_HARDEN_KLAYOUT_STEPS
-        ):
-            return skip
-        raw_skip = flow_config.get("skip_steps")
-        if raw_skip == [] or (
-            isinstance(raw_skip, list)
-            and any(entry in POST_HARDEN_KLAYOUT_STEPS for entry in raw_skip)
-        ):
-            return skip
-    merged = set(skip) | POST_HARDEN_KLAYOUT_STEPS
-    return tuple(name for name in rtl2gds_step_names() if name in merged)
 
 
 @dataclass(frozen=True)
@@ -159,8 +117,15 @@ _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
 
 
 def rtl2gds_step_names() -> tuple[str, ...]:
-    """The canonical rtl2gds step names, in chain order."""
+    """The canonical rtl2gds step names, in chain order, post-harden steps included."""
     return tuple(step.value for step, _tool in _RTL2GDS_CHAIN)
+
+
+def _rtl2gds_chain(*, klayout_signoff: bool) -> tuple[tuple[StepBaseEnum, str | None], ...]:
+    """The chain a run builds: it ends at ``harden`` unless KLayout signoff is on."""
+    if klayout_signoff:
+        return _RTL2GDS_CHAIN
+    return tuple(entry for entry in _RTL2GDS_CHAIN if entry[0].value not in POST_HARDEN_STEPS)
 
 
 def resolve_lec_engine(flow_config: Mapping[str, object] | None) -> LECEngineEnum:
@@ -175,6 +140,20 @@ def resolve_lec_engine(flow_config: Mapping[str, object] | None) -> LECEngineEnu
     return LECEngineEnum.from_value(flow_config["lec_engine"])
 
 
+def resolve_klayout_signoff(flow_config: Mapping[str, object] | None) -> bool:
+    """Whether a flow runs the post-harden KLayout steps (``[flow] klayout_signoff``).
+
+    Absent means off. A declared flag must be a boolean; anything else is
+    rejected rather than coerced.
+    """
+    if not isinstance(flow_config, Mapping) or "klayout_signoff" not in flow_config:
+        return False
+    flag = flow_config["klayout_signoff"]
+    if not isinstance(flag, bool):
+        raise ValueError(f"klayout_signoff must be a boolean, not {type(flag).__name__}: {flag!r}")
+    return flag
+
+
 def resolve_skip_steps(
     flow_config: Mapping[str, object] | None,
     *,
@@ -183,32 +162,41 @@ def resolve_skip_steps(
     """The effective skip policy carried by a flow config.
 
     Presence-keyed: an absent ``skip_steps`` key starts from the code default;
-    an explicitly empty list starts empty. Entries must name steps of the
-    rtl2gds chain exactly and are returned deduplicated in canonical chain
-    order (idempotently). Effective no-clock mode folds the clock-dependent
-    placement and timing steps into either starting policy. ``lec`` is accepted
-    and dropped: it was a chain step, and existing ecc.toml, project.json and
-    params.toml files still list it; an LEC is inserted with ``insert_steps``
-    instead. Whether the remaining steps can run is decided by their
-    capabilities (:func:`chipcompiler.data.flow.plan.plan_flow`), not here.
+    an explicitly empty list starts empty (see :func:`normalize_skip_steps`).
+    Effective no-clock mode folds the clock-dependent placement and timing
+    steps into either starting policy. The post-harden KLayout steps are no
+    skip: they are in the chain only with ``klayout_signoff``
+    (:func:`build_rtl2gds_flow`). Whether the remaining steps
+    can run is decided by their capabilities
+    (:func:`chipcompiler.data.flow.plan.plan_flow`), not here.
     """
     no_clock = resolve_no_clock(flow_config, materials=materials).enabled
     if not isinstance(flow_config, Mapping) or "skip_steps" not in flow_config:
-        if not no_clock:
-            return DEFAULT_SKIP_STEPS
-        raw = list(DEFAULT_SKIP_STEPS)
+        requested: set[str] = set(DEFAULT_SKIP_STEPS)
     else:
-        raw = flow_config["skip_steps"]
-        if not isinstance(raw, list):
-            raise ValueError(f"skip_steps must be a list, not {type(raw).__name__}: {raw!r}")
+        requested = set(normalize_skip_steps(flow_config["skip_steps"]))
+    if no_clock:
+        requested.update(_NO_CLOCK_SKIP_STEPS)
+    return tuple(name for name in rtl2gds_step_names() if name in requested)
+
+
+def normalize_skip_steps(raw: object) -> tuple[str, ...]:
+    """A declared ``skip_steps`` list, validated and in canonical chain order.
+
+    Entries must name steps of the rtl2gds chain exactly and are returned
+    deduplicated (idempotently). ``lec`` is accepted and dropped: it was a
+    chain step, and existing ecc.toml, project.json and params.toml files still
+    list it; an LEC is inserted with ``insert_steps`` instead. No flow policy
+    is applied: :func:`resolve_skip_steps` gives what a flow skips.
+    """
+    if not isinstance(raw, list):
+        raise ValueError(f"skip_steps must be a list, not {type(raw).__name__}: {raw!r}")
     requested = set()
     for entry in raw:
         if not isinstance(entry, str):
             raise ValueError(f"skip_steps entries must be strings, not {entry!r}")
         requested.add(entry.strip())
     requested.discard(StepEnum.LEC.value)
-    if no_clock:
-        requested.update(_NO_CLOCK_SKIP_STEPS)
     chain_names = rtl2gds_step_names()
     unknown = sorted(requested - set(chain_names))
     if unknown:
@@ -366,11 +354,13 @@ def build_rtl2gds_flow(
     skip: Collection[str] = (),
     lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE,
     insert: Collection[str] = (),
+    klayout_signoff: bool = False,
 ) -> list:
+    """The rtl2gds chain; the post-harden KLayout steps join it with *klayout_signoff*."""
     lec_tool = LECEngineEnum.from_value(lec_engine).value
     steps = [
         (step, lec_tool if tool is None else tool, StateEnum.Unstart)
-        for step, tool in _RTL2GDS_CHAIN
+        for step, tool in _rtl2gds_chain(klayout_signoff=klayout_signoff)
     ]
     return insert_flow_steps(filter_flow_steps(steps, skip), insert, lec_engine)
 
@@ -382,6 +372,7 @@ def build_flow_range(
     skip: Collection[str] = (),
     lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE,
     insert: Collection[str] = (),
+    klayout_signoff: bool = False,
 ) -> list:
     """Return the inclusive canonical RTL-to-GDS range requested by a workspace.
 
@@ -391,7 +382,7 @@ def build_flow_range(
     serve as a range boundary (it is unknown in the filtered chain). Inserted
     steps follow their step inside the range, the range's last step included.
     """
-    steps = build_rtl2gds_flow(skip=skip, lec_engine=lec_engine)
+    steps = build_rtl2gds_flow(skip=skip, lec_engine=lec_engine, klayout_signoff=klayout_signoff)
     names = [str(step) for step, _tool, _state in steps]
     first = str(from_step)
     last = str(to_step)
@@ -446,3 +437,17 @@ def get_flow_builders() -> dict[str, Callable[[], list[BuiltStep]]]:
         if preset:
             builders[preset] = fn
     return builders
+
+
+def preset_flow(preset: str, *, klayout_signoff: bool = False) -> list[BuiltStep] | None:
+    """The steps of *preset*, ``None`` for an unknown preset.
+
+    The ``rtl2gds`` preset runs on to the post-harden KLayout steps with
+    *klayout_signoff*; the other presets never include them.
+    """
+    builder = get_flow_builders().get(preset)
+    if builder is None:
+        return None
+    if klayout_signoff and preset == "rtl2gds":
+        return build_rtl2gds_flow(klayout_signoff=True)
+    return builder()

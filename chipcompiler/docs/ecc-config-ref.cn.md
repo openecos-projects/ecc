@@ -62,7 +62,7 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 ```mermaid
 graph LR
     A["ecc.toml [params]<br/>/ ecc run --set"] -->|"规范参数 + 每步骤直配 schema"| B["home/params.toml<br/>(params + config_overrides)"]
-    C["PDK 描述<br/>(data/pdk.py)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
+    C["PDK 描述<br/>(data/pdk/)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
     B -->|"参数→字段目标<br/>derive_parameter_configs"| D["config/*.json"]
     B -->|"该步骤的 step_params"| G["&lt;step dir&gt;/config/dreamplace_ecc.json"]
     D -->|"DreamPlace 基线"| G
@@ -379,6 +379,20 @@ ECC-FE 报告设计没有时钟（交接清单中 `clock_port_source: "none"`）
 - `design.frequency_mhz` 是设计的延迟预算：每条从输入到输出的路径都必须在一个周期内完成，100 MHz 即 10 ns。未设置时，ECC 使用 100 MHz。`ecc check` 显示预算及其来源（`no_clock_budget_ns`、`no_clock_budget_source`）。
 - 综合以该频率作为 ABC 延迟目标。
 - 生成的约束用虚拟时钟检查设计：没有时钟源的 `create_clock -name VCLK -period <1000 / 频率>`，并对全部输入、输出设置相对它的 `set_input_delay 0` 和 `set_output_delay 0`。STA 给出输入到输出路径的 setup 和 hold 结果，检查清单据此判定通过或不通过。虚拟时钟没有时钟树，post-CTS 约束不对它做时钟传播。
+
+### 1.9 KLayout GDS 签核（`flow.klayout_signoff`）
+
+`harden` 之后，ECC 可以用 KLayout 完成并检查全掩模 GDS：`chip_finish`、`dummy_fill`、`gds_drc`、`density_check`、`gds_antenna` 和 `gds_lvs`。这些步骤需要 KLayout 和 PDK 的签核规则文件，因此只有项目显式开启时才会构建：
+
+```bash
+ecc project set flow.klayout_signoff true
+```
+
+- 未设置 `flow.klayout_signoff` 或设为 `false` 时，流程与以前一样在 `harden` 结束，运行中不会出现这六个步骤。
+- 设为 `true` 时，这六个步骤在 `harden` 之后运行。仍可用 `flow.skip_steps` 跳过其中某一步，例如 `skip_steps = ["gds_lvs"]`。
+- `skip_steps = []` 只表示没有额外跳过的步骤，并不会开启 KLayout 签核。
+- 已开启的步骤在缺少 KLayout、PDK 规则文件或其处理模块时会失败，并在 ledger 中记录原因，绝不会静默通过。
+- 该值必须是布尔值，其他值会被拒绝。
 
 ## 2. 公共配置：db_ecc.json
 

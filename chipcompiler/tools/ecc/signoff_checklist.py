@@ -13,6 +13,7 @@ from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_
 from chipcompiler.analysis.qor.summary_contract import summary_gates
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
+    POST_HARDEN_STEPS,
     Checklist,
     ChecklistItem,
     CheckOwner,
@@ -832,10 +833,7 @@ def _lec_artifact_items(
 
 def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Replace one step checklist with its current signoff-relevant evidence."""
-    from chipcompiler.tools.ecc.post_harden_checklist import (
-        POST_HARDEN_STEPS,
-        post_harden_step_checklist_items,
-    )
+    from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 
     checklist_path = Path(step.checklist.path or _step_directory(step) / "checklist.json")
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -918,12 +916,9 @@ def _flow_items(workspace: Workspace) -> list[dict]:
 
 def _canonical_flow_names() -> list[str]:
     try:
-        from chipcompiler.rtl2gds import build_rtl2gds_flow
+        from chipcompiler.rtl2gds import rtl2gds_step_names
 
-        return [
-            step.value if hasattr(step, "value") else str(step)
-            for step, _tool, _state in build_rtl2gds_flow()
-        ]
+        return list(rtl2gds_step_names())
     except Exception:
         return []
 
@@ -1073,11 +1068,6 @@ def rebuild_home_checklist(
                 workspace, SkippableStepEnum.POST_ROUTE_LEC.value, result_json, golden, gate
             )
         )
-    from chipcompiler.tools.ecc.post_harden_checklist import (
-        POST_HARDEN_STEPS,
-        post_harden_workspace_checklist_items,
-    )
-
     lineage_items, lineage_resolved_steps = lineage_checklist_items(
         workspace,
         lineage,
@@ -1105,7 +1095,6 @@ def rebuild_home_checklist(
         and emir not in lineage_resolved_steps
     ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
-    items.extend(post_harden_workspace_checklist_items(workspace))
     items.extend(_flow_items(workspace))
     items.extend(_workspace_items(workspace))
     items.extend(lineage_items)

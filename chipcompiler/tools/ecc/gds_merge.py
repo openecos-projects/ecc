@@ -50,9 +50,11 @@ _MISMATCHED_METADATA_ADVISORY = (
     " standard-cell and IO GDS layouts were merged"
 )
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
-# Preserve only the CHIPBLK boundary marker on matched Master_<cell> cells;
-# strip abstract LEFPIN/LEFOBS shapes on mask layers so they do not short
-# real PDK geometry during post-harden DRC, density, antenna, and LVS.
+# On a matched Master_<cell>, every abstract shape but the boundary marker is
+# cleared before the PDK layout is copied in, so LEF pin/obstruction rectangles
+# on mask layers do not short real geometry in post-harden DRC, density,
+# antenna and LVS. (351, 12) is ICS55's CHIPBLK layer; on a PDK whose boundary
+# marker sits elsewhere the marker is cleared too, which loses no mask geometry.
 _PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
 
 

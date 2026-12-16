@@ -421,13 +421,20 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
-# New flows skip placement-parasitic diff_opt and optional post-harden KLayout
-# finishing/signoff steps by default. An explicit skip list replaces this
-# policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final[tuple[str, ...]] = (
-    SkippableStepEnum.DIFF_OPT.value,
+# New flows skip placement-parasitic diff_opt by default. An explicit skip
+# list replaces this policy; existing ledgers are preserved.
+DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
+
+#: The post-harden steps that write a new tapeout GDS, in chain order.
+POST_HARDEN_GDS_STEPS: Final[tuple[str, ...]] = (
     SkippableStepEnum.CHIP_FINISH.value,
     SkippableStepEnum.DUMMY_FILL.value,
+)
+
+#: The post-harden KLayout finishing and signoff steps, in chain order. A flow
+#: runs them only with ``[flow] klayout_signoff = true``.
+POST_HARDEN_STEPS: Final[tuple[str, ...]] = (
+    *POST_HARDEN_GDS_STEPS,
     SkippableStepEnum.GDS_DRC.value,
     SkippableStepEnum.DENSITY_CHECK.value,
     SkippableStepEnum.GDS_ANTENNA.value,

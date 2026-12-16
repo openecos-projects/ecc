@@ -4,7 +4,6 @@ import json
 
 import pytest
 
-from chipcompiler.data import DEFAULT_SKIP_STEPS
 from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
 from chipcompiler.engine.reconcile import (
     compare_flows,
@@ -16,11 +15,8 @@ from test.flow_fixture import step_fields
 # Derived from the canonical builder so reconciliation tests always
 # exercise the real current topology, never a stale hand-copied chain.
 RTL2GDS_STEPS = [(name, tool) for name, tool, _state in _canonical_rtl2gds_flow_entries()]
-DEFAULT_RTL2GDS_STEPS = [
-    (name, tool) for name, tool in RTL2GDS_STEPS if name not in DEFAULT_SKIP_STEPS
-]
-LEGACY_RTL2GDS_STEPS = DEFAULT_RTL2GDS_STEPS[:-3]
-FULL_FLOW_SUFFIX = DEFAULT_RTL2GDS_STEPS[-3:]
+LEGACY_RTL2GDS_STEPS = RTL2GDS_STEPS[:-3]
+FULL_FLOW_SUFFIX = RTL2GDS_STEPS[-3:]
 
 
 def _write_workspace(tmp_path, steps, states=None, flow_section=None, params=None):
@@ -72,10 +68,10 @@ class TestCompareFlows:
         assert compare_flows(RTL2GDS_STEPS, RTL2GDS_STEPS) == "equal"
 
     def test_proper_prefix(self):
-        assert compare_flows(LEGACY_RTL2GDS_STEPS, DEFAULT_RTL2GDS_STEPS) == "proper_prefix"
+        assert compare_flows(LEGACY_RTL2GDS_STEPS, RTL2GDS_STEPS) == "proper_prefix"
 
     def test_target_prefix(self):
-        assert compare_flows(DEFAULT_RTL2GDS_STEPS, LEGACY_RTL2GDS_STEPS) == "target_prefix"
+        assert compare_flows(RTL2GDS_STEPS, LEGACY_RTL2GDS_STEPS) == "target_prefix"
 
     def test_divergent(self):
         diverged = [("synthesis", "ecc")] + RTL2GDS_STEPS[1:]
@@ -105,7 +101,7 @@ class TestReconcile:
         assert result.outcome == "extended"
         assert result.appended == tuple(name for name, _tool in FULL_FLOW_SUFFIX)
         steps = _flow_steps(workspace_dir)
-        assert [(s["name"], s["tool"]) for s in steps] == DEFAULT_RTL2GDS_STEPS
+        assert [(s["name"], s["tool"]) for s in steps] == RTL2GDS_STEPS
         assert all(s["state"] == "Success" for s in steps[: len(LEGACY_RTL2GDS_STEPS)])
         assert [s["state"] for s in steps[-3:]] == ["Unstart", "Unstart", "Unstart"]
         assert _flow_section(workspace_dir) == {"preset": "rtl2gds"}
@@ -224,7 +220,7 @@ class TestReconcile:
         states = ["Success"] * len(LEGACY_RTL2GDS_STEPS) + ["Unstart"] * len(FULL_FLOW_SUFFIX)
         workspace_dir = _write_workspace(
             tmp_path,
-            DEFAULT_RTL2GDS_STEPS,
+            RTL2GDS_STEPS,
             states=states,
             flow_section={"start": "synthesis", "end": "post_route_lec"},
         )
@@ -264,7 +260,7 @@ class TestReconcile:
         assert (workspace_dir / "home" / "params.toml").read_bytes() == config_before
 
     def test_missing_flow_section_derives_target_from_persisted(self, tmp_path):
-        workspace_dir = _write_workspace(tmp_path, DEFAULT_RTL2GDS_STEPS, flow_section=None)
+        workspace_dir = _write_workspace(tmp_path, RTL2GDS_STEPS, flow_section=None)
 
         result = reconcile_workspace(workspace_dir)
 
@@ -377,16 +373,10 @@ class TestSkipPolicyReconcile:
 
         result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds"})
 
-        expected_suffix = [
-            name
-            for name, _tool in DEFAULT_RTL2GDS_STEPS[
-                DEFAULT_RTL2GDS_STEPS.index(("cts", "ecc")) + 1 :
-            ]
-        ]
         assert result.outcome == "extended"
         names = [step["name"] for step in _flow_steps(workspace_dir)]
-        assert names == [name for name, _tool in prefix] + expected_suffix
-        assert result.appended == tuple(expected_suffix)
+        assert names == [name for name, _tool in RTL2GDS_STEPS]
+        assert result.appended == tuple(name for name, _tool in RTL2GDS_STEPS[len(prefix) :])
 
     def test_declared_policy_extends_the_target_chain(self, tmp_path):
         # A workspace declaring skip_steps=[] gets a target WITH diff_opt: a

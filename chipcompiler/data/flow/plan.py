@@ -102,17 +102,20 @@ class FlowPlan:
 
 
 def preset_chain(
-    preset: str, *, lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE
+    preset: str,
+    *,
+    lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE,
+    klayout_signoff: bool = False,
 ) -> tuple[ChainStep, ...]:
     """The full step chain of *preset*, LEC steps bound to *lec_engine*."""
     from chipcompiler import rtl2gds as rtl2gds_api
 
-    builder = rtl2gds_api.get_flow_builders().get(preset)
-    if builder is None:
+    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    if steps is None:
         raise ValueError(f"unknown flow preset: {preset!r}")
     return tuple(
         (str(step), str(tool))
-        for step, tool, _state in rtl2gds_api.substitute_lec_engine(builder(), lec_engine)
+        for step, tool, _state in rtl2gds_api.substitute_lec_engine(steps, lec_engine)
     )
 
 

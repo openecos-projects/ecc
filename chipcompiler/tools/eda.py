@@ -68,9 +68,8 @@ def create_step(
         output_verilog=output_verilog,
         output_gds=output_gds,
         step_directory=step_directory,
+        input_gds=input_gds,
     )
-    if input_gds and workspace_step is not None and workspace_step.input.gds is None:
-        workspace_step.input.gds = Path(input_gds)
 
     # build step sub workspace
     eda_module.build_step_space(workspace_step)

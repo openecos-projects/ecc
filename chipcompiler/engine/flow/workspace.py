@@ -370,23 +370,22 @@ class FlowWorkspace:
         resolver = FlowInputResolver(records)
         for index, step in enumerate(records):
             input_source = resolver.input_source(index)
-            from chipcompiler.engine.step.chain import chain_inputs, resolve_step_inputs
+            from chipcompiler.engine.step.chain import chain_inputs
             from chipcompiler.tools import create_step
 
-            input_def, input_verilog, input_db = chain_inputs(
+            inputs = chain_inputs(
                 self.workspace, step, input_source, resolver.created_step(StepEnum.SYNTHESIS.value)
             )
-            _, _, _, input_gds = resolve_step_inputs(self.workspace, input_source)
 
             # create workspace step
             eda_step = create_step(
                 workspace=self.workspace,
                 step=step["name"],
                 eda=step["tool"],
-                input_def=input_def,
-                input_verilog=input_verilog,
-                input_db=input_db,
-                input_gds=input_gds,
+                input_def=inputs.def_,
+                input_verilog=inputs.verilog,
+                input_db=inputs.db,
+                input_gds=inputs.gds,
                 step_directory=Path(self.workspace.directory) / recorded_step_directory(step),
                 initialize_config=initialize_config,
                 check_dependency=executable_steps is None or step["name"] in executable_steps,

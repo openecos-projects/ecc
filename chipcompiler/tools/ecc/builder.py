@@ -38,8 +38,8 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
-    tool: str = "ecc",
     input_gds: Path | None = None,
+    tool: str = "ecc",
 ) -> EccStep:
     """
     Build the given step in the specified workspace.

@@ -1,0 +1,61 @@
+"""Options of the post-harden KLayout steps.
+
+Each option is ``<step>.<option>`` and maps to ``parameters[<step>][<option>]``
+(``maps_to={"<step>": "<option>"}``), where the step reads it through
+:func:`chipcompiler.tools.klayout_tool.step_io.step_options`. The registry
+type-checks the value, so the step never receives an unchecked option.
+Each step adds its entries to :data:`SCHEMAS`, built with the helpers below.
+"""
+
+from .common import ParamSchema
+
+
+def timeout_option(step: str) -> ParamSchema:
+    """``<step>.timeout_s``: how long the step's KLayout run may take."""
+    return ParamSchema(
+        param=f"{step}.timeout_s",
+        group=step,
+        name="timeout_s",
+        type="int",
+        default=3600,
+        applies=step,
+        maps_to={step: "timeout_s"},
+        range=(1, None),
+        unit="s",
+        description=f"Seconds the {step} KLayout run may take before it fails.",
+        example="7200",
+    )
+
+
+def threads_option(step: str) -> ParamSchema:
+    """``<step>.threads``: the threads the step's KLayout script may use."""
+    return ParamSchema(
+        param=f"{step}.threads",
+        group=step,
+        name="threads",
+        type="int",
+        default=1,
+        applies=step,
+        maps_to={step: "threads"},
+        range=(1, None),
+        description=f"Threads the {step} KLayout script may use.",
+        example="4",
+    )
+
+
+def flag_option(step: str, name: str, *, default: bool, description: str) -> ParamSchema:
+    """``<step>.<name>``: a boolean switch of the step."""
+    return ParamSchema(
+        param=f"{step}.{name}",
+        group=step,
+        name=name,
+        type="bool",
+        default=default,
+        applies=step,
+        maps_to={step: name},
+        description=description,
+        example=str(not default).lower(),
+    )
+
+
+SCHEMAS: tuple[ParamSchema, ...] = ()

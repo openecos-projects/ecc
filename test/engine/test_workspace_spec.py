@@ -58,13 +58,15 @@ def test_workspace_spec_discovery_and_validation_are_canonical_and_side_effect_f
         "design.frequency_mhz",
         "floorplan.core_util",
     }
-    from chipcompiler.data import DEFAULT_SKIP_STEPS, SkippableStepEnum
-
     flows = {flow["flowId"]: flow for flow in discovery["flowDefinitions"]}
     rtl2gds = flows["rtl2gds"]
-    assert set(rtl2gds["skippableStepIds"]) == {member.value for member in SkippableStepEnum}
+    assert set(rtl2gds["skippableStepIds"]) == {
+        "diff_opt",
+        "post_route_lec",
+        "timing_optimization",
+    }
     assert set(rtl2gds["skippableStepIds"]) <= set(rtl2gds["stepIds"])
-    assert rtl2gds["defaultSkippedStepIds"] == list(DEFAULT_SKIP_STEPS)
+    assert rtl2gds["defaultSkippedStepIds"] == ["diff_opt"]
     assert result["issues"] == []
     assert len(result["resolvedWorkspaceSpec"]["pdk"]["contentHash"]) == 64
     assert str(pdk) not in json.dumps(result["resolvedWorkspaceSpec"])

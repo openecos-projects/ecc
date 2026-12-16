@@ -11,14 +11,6 @@ from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.command_handlers import flow_selection as flow_selection_handlers
 from chipcompiler.data import DEFAULT_SKIP_STEPS
 from chipcompiler.data.workspace import build_dynamic_flow_data
-from chipcompiler.rtl2gds import rtl2gds_step_names
-
-_POST_HARDEN_DEFAULT_SKIPS = [step for step in DEFAULT_SKIP_STEPS if step != "diff_opt"]
-
-
-def _with_default_skips(*steps: str, drop: tuple[str, ...] = ()) -> list[str]:
-    selected = (set(DEFAULT_SKIP_STEPS) | set(steps)) - set(drop)
-    return [step for step in rtl2gds_step_names() if step in selected]
 
 
 def _toml(project_dir):
@@ -44,7 +36,7 @@ def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
         "path": os.path.join(project_dir, "ecc.toml"),
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": _with_default_skips("cts", drop=("diff_opt",)),
+        "skip_steps": ["cts"],
         "insert_steps": [],
         "max_parallel_steps": 4,
         "enabled": ["diff_opt"],
@@ -64,7 +56,7 @@ def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
     assert after["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": _with_default_skips("cts", drop=("diff_opt",)),
+        "skip_steps": ["cts"],
         "max_parallel_steps": 4,
     }
     assert {key: value for key, value in after.items() if key != "flow"} == {
@@ -141,7 +133,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
             "path": os.path.join(project_dir, "ecc.toml"),
             "preset": "rtl2gds",
             "lec_engine": "kepler_formal",
-            "skip_steps": list(DEFAULT_SKIP_STEPS),
+            "skip_steps": ["diff_opt"],
             "insert_steps": [],
             "max_parallel_steps": 1,
             "enabled": [],
@@ -154,7 +146,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
     assert after["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": list(DEFAULT_SKIP_STEPS),
+        "skip_steps": ["diff_opt"],
         "max_parallel_steps": 1,
     }
     assert {key: value for key, value in after.items() if key != "flow"} == {
@@ -183,7 +175,7 @@ def test_the_flag_and_toggles_are_written_together(capsys, create_cli_project):
     assert rc == 0
     assert (records[0]["disabled"], records[0]["max_parallel_steps"]) == (["cts"], 3)
     flow = _toml(project_dir)["flow"]
-    assert (flow["skip_steps"], flow["max_parallel_steps"]) == (_with_default_skips("cts"), 3)
+    assert (flow["skip_steps"], flow["max_parallel_steps"]) == (["diff_opt", "cts"], 3)
 
 
 def test_max_parallel_steps_without_a_terminal_needs_yes(capsys, create_cli_project):
@@ -307,7 +299,7 @@ def test_terminal_selection_is_written_once_confirmed(
 
     assert rc == 0
     assert "✔ wrote [flow] to" in capsys.readouterr().out
-    assert _toml(project_dir)["flow"]["skip_steps"] == _POST_HARDEN_DEFAULT_SKIPS
+    assert _toml(project_dir)["flow"]["skip_steps"] == []
 
 
 def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, create_cli_project):
@@ -323,7 +315,7 @@ def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, c
     assert _toml(project_dir)["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": list(DEFAULT_SKIP_STEPS),
+        "skip_steps": ["diff_opt"],
         "max_parallel_steps": 2,
     }
 
@@ -431,10 +423,9 @@ def test_plain_records_state_the_written_selection(capsys, create_cli_project):
     )
 
     assert rc == 0
-    expected_skips_json = json.dumps(json.dumps(_with_default_skips("cts")))
     assert capsys.readouterr().out.splitlines() == [
         f"record=flow_edit status=written path={os.path.join(project_dir, 'ecc.toml')} "
-        f"preset=rtl2gds lec_engine=kepler_formal skip_steps={expected_skips_json} "
+        'preset=rtl2gds lec_engine=kepler_formal skip_steps="[\\"diff_opt\\", \\"cts\\"]" '
         'insert_steps=[] max_parallel_steps=4 enabled=[] disabled="[\\"cts\\"]" '
         "inserted=[] removed=[]",
         *(

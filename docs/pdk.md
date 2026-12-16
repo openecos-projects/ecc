@@ -53,7 +53,7 @@ outright and reports every net that needs it as unrouted. Keep
 `gpugr_bottom_routing_layer` above the rail layer named by
 `floorplan_ecc.json`.
 
-Adding a *new ICS55 release* takes two edits in `chipcompiler/data/pdk.py`,
+Adding a *new ICS55 release* takes two edits in `chipcompiler/data/pdk/builtins.py`,
 because the marker allowlist is closed by design:
 
 1. accept the new marker in `_ics55_release()`;

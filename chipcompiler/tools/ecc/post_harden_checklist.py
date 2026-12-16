@@ -1,22 +1,22 @@
 """Fail-closed checklist evaluation for post-harden KLayout finishing and signoff steps.
 
-Post-harden steps are optional and skipped by default. When a post-harden step is
-disabled or absent from ``home/flow.json``, it emits no checklist items (matching
-``post_route_lec``). When enabled, missing summaries, missing/empty ``.lyrdb`` or
-``.lvsdb`` databases, non-zero violation/mismatch counts, or zero extracted LVS
-devices fail closed with blocking checklist items.
+A post-harden step writes these items into its own step checklist when it
+finishes; the workspace checklist then picks them up like any other step's,
+from this workspace or through signoff lineage. Missing summaries, missing or
+empty ``.lyrdb``/``.lvsdb`` databases, invalid or non-zero violation/mismatch
+counts, and zero extracted LVS devices fail closed with blocking items.
 """
 
 from pathlib import Path
 from typing import Final
 
 from chipcompiler.data import (
+    POST_HARDEN_GDS_STEPS,
     ChecklistItem,
     CheckOwner,
     CheckPolicy,
     CheckState,
     SkippableStepEnum,
-    StateEnum,
     Workspace,
     WorkspaceStep,
 )
@@ -50,17 +50,6 @@ POST_HARDEN_CHECKER_SPECS: Final[dict[str, tuple[str, str, str, str]]] = {
         "lvsdb",
     ),
 }
-
-POST_HARDEN_GDS_STEPS: Final[frozenset[str]] = frozenset(
-    {
-        SkippableStepEnum.CHIP_FINISH.value,
-        SkippableStepEnum.DUMMY_FILL.value,
-    }
-)
-
-POST_HARDEN_STEPS: Final[frozenset[str]] = frozenset(
-    (*POST_HARDEN_GDS_STEPS, *POST_HARDEN_CHECKER_SPECS)
-)
 
 
 def _rel_path(workspace: Workspace, path: Path | None) -> str:
@@ -116,6 +105,13 @@ def _load_step_summary(summary_path: Path) -> tuple[dict | None, str | None]:
     return payload, None
 
 
+def _count(value: object) -> int | None:
+    """A non-negative integer count from a step summary; None when invalid."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path) -> list[dict]:
     gate_id, title, report_key, artifact_kind = POST_HARDEN_CHECKER_SPECS[step_name]
     summary_path = step_dir / "feature" / f"{step_name}.step.json"
@@ -154,45 +150,49 @@ def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path)
 
     if step_name == SkippableStepEnum.GDS_LVS.value:
         matched = payload.get("matched") is True
-        layout_devices = payload.get("layout_devices")
-        net_mismatches = payload.get("net_mismatches", 0)
-        device_mismatches = payload.get("device_mismatches", 0)
-        pin_mismatches = payload.get("pin_mismatches", 0)
-        mismatched_circuits = payload.get("mismatched_circuits") or []
-        valid_counts = (
-            isinstance(layout_devices, int)
-            and not isinstance(layout_devices, bool)
-            and isinstance(net_mismatches, int)
-            and isinstance(device_mismatches, int)
-            and isinstance(pin_mismatches, int)
-        )
+        layout_devices = _count(payload.get("layout_devices"))
+        # Every count is required: a missing key is an invalid summary, never 0.
+        mismatches = [
+            _count(payload.get(key))
+            for key in ("net_mismatches", "device_mismatches", "pin_mismatches")
+        ]
+        circuits = payload.get("mismatched_circuits")
+        circuit_count = len(circuits) if isinstance(circuits, list) else None
         total_mismatches = (
-            (net_mismatches + device_mismatches + pin_mismatches) if valid_counts else -1
+            sum(count for count in mismatches if count is not None)
+            if None not in mismatches and circuit_count is not None
+            else None
         )
         if not report_exists:
             gate_state = CheckState.FAILED
             gate_summary = "GDS LVS database is missing or empty."
-        elif not isinstance(layout_devices, int) or not valid_counts or layout_devices <= 0:
+        elif layout_devices is None or total_mismatches is None:
+            gate_state = CheckState.FAILED
+            gate_summary = "GDS LVS summary has a missing or invalid device or mismatch count."
+        elif layout_devices == 0:
             gate_state = CheckState.FAILED
             gate_summary = "GDS LVS extracted 0 layout devices (fail-closed vacuous check)."
-        elif matched and total_mismatches == 0 and not mismatched_circuits:
+        elif matched and total_mismatches == 0 and circuit_count == 0:
             gate_state = CheckState.PASS
             gate_summary = f"GDS LVS matched ({layout_devices} layout devices, 0 mismatches)."
         else:
             gate_state = CheckState.FAILED
             gate_summary = (
                 f"GDS LVS mismatch: status={payload.get('status', 'unknown')}, "
-                f"mismatches={total_mismatches}, circuits={len(mismatched_circuits)}."
+                f"mismatches={total_mismatches}, circuits={circuit_count}."
             )
     else:
-        violations = payload.get("total_violations")
+        violations = _count(payload.get("total_violations"))
         clean = payload.get("clean")
         if not report_exists:
             gate_state = CheckState.FAILED
             gate_summary = f"{step_name} {artifact_kind} database is missing or empty."
-        elif not isinstance(violations, int) or isinstance(violations, bool) or violations < 0:
+        elif violations is None:
             gate_state = CheckState.FAILED
-            gate_summary = f"{step_name} reported an invalid violation count: {violations!r}."
+            gate_summary = (
+                f"{step_name} reported an invalid violation count: "
+                f"{payload.get('total_violations')!r}."
+            )
         elif violations == 0 and clean is True:
             gate_state = CheckState.PASS
             gate_summary = f"{title}: 0 violations."
@@ -276,24 +276,3 @@ def post_harden_step_checklist_items(workspace: Workspace, step: WorkspaceStep) 
     if step.name in POST_HARDEN_GDS_STEPS:
         return _evaluate_gds_step(workspace, step.name, step_dir)
     return []
-
-
-def post_harden_workspace_checklist_items(workspace: Workspace) -> list[dict]:
-    """Build aggregate checklist items for all enabled post-harden steps in ``home/flow.json``."""
-    flow = getattr(workspace, "flow", None)
-    if flow is None:
-        return []
-    directories = StepDirectories.of(workspace)
-    items: list[dict] = []
-    for record in flow.steps():
-        step_name = str(record.get("name") or "")
-        if step_name not in POST_HARDEN_STEPS:
-            continue
-        if str(record.get("state") or "") == StateEnum.Skipped.value:
-            continue
-        step_dir = directories.path(step_name)
-        if step_name in POST_HARDEN_CHECKER_SPECS:
-            items.extend(_evaluate_checker_step(workspace, step_name, step_dir))
-        else:
-            items.extend(_evaluate_gds_step(workspace, step_name, step_dir))
-    return items

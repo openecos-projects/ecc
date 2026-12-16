@@ -29,9 +29,9 @@ FlowConfig = Mapping[str, object]
 def effective_skip_steps(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> tuple[str, ...]:
     """Canonical skipped step names; raises ``ValueError`` for an invalid policy."""
     from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
-    from chipcompiler.rtl2gds import resolve_run_skip_steps
+    from chipcompiler.rtl2gds import resolve_skip_steps
 
-    return resolve_run_skip_steps(
+    return resolve_skip_steps(
         _policy_probe(cfg, flow_config) or None,
         materials=ProjectNoClockDecisionResolver(cfg).materials(),
     )
@@ -48,6 +48,37 @@ def effective_no_clock(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> 
     ).enabled
 
 
+def effective_klayout_signoff(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> bool:
+    """Whether the run goes on to the post-harden KLayout steps."""
+    from chipcompiler.rtl2gds import resolve_klayout_signoff
+
+    return resolve_klayout_signoff(_policy_probe(cfg, flow_config) or None)
+
+
+def project_preset_step_names(cfg: "ProjectConfig | None") -> list[str] | None:
+    """The steps of the project's preset, with the KLayout steps under klayout_signoff.
+
+    ``None`` without a project config or for an unknown preset. Every command
+    that asks which steps a project's flow has goes through here, so
+    ``[flow] klayout_signoff = true`` adds the post-harden steps everywhere.
+    """
+    from chipcompiler.rtl2gds import preset_flow
+
+    if cfg is None:
+        return None
+    steps = preset_flow(cfg.flow_preset, klayout_signoff=effective_klayout_signoff(cfg, None))
+    return None if steps is None else [str(step) for step, _tool, _state in steps]
+
+
+def attach_klayout_signoff(
+    flow_config: dict[str, object] | None, cfg: "ProjectConfig"
+) -> dict[str, object] | None:
+    """Carry a declared [flow] klayout_signoff, raw, so every resolver validates it."""
+    if "flow.klayout_signoff" not in _explicit_keys(cfg):
+        return flow_config
+    return {**(flow_config or {}), "klayout_signoff": cfg.flow_klayout_signoff}
+
+
 def _policy_probe(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> dict[str, object]:
     explicit = _explicit_keys(cfg)
     probe: dict[str, object] = dict(flow_config or {})
@@ -55,6 +86,8 @@ def _policy_probe(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> dict[
         probe["skip_steps"] = cfg.flow_skip_steps
     if "no_clock" not in probe and "flow.no_clock" in explicit:
         probe["no_clock"] = cfg.flow_no_clock
+    if "klayout_signoff" not in probe and "flow.klayout_signoff" in explicit:
+        probe["klayout_signoff"] = cfg.flow_klayout_signoff
     return probe
 
 
@@ -98,18 +131,18 @@ def toggled_skip_steps(
     unknown step or a step both enabled and disabled.
     """
     from chipcompiler.data import StepEnum
-    from chipcompiler.rtl2gds import resolve_skip_steps
+    from chipcompiler.rtl2gds import normalize_skip_steps
 
     if any(str(name) == StepEnum.LEC.value for name in (*enable, *disable)):
         raise ValueError(
             "lec is not a flow step to enable or disable; insert it after a step with "
             "--insert lec@STEP (lec@synthesis checks synthesis)"
         )
-    enabled = set(resolve_skip_steps({"skip_steps": list(enable)}))
-    disabled = set(resolve_skip_steps({"skip_steps": list(disable)}))
+    enabled = set(normalize_skip_steps(list(enable)))
+    disabled = set(normalize_skip_steps(list(disable)))
     if conflict := sorted(enabled & disabled):
         raise ValueError(f"steps both enabled and disabled: {', '.join(conflict)}")
-    return resolve_skip_steps({"skip_steps": sorted((set(skip_steps) | disabled) - enabled)})
+    return normalize_skip_steps(sorted((set(skip_steps) | disabled) - enabled))
 
 
 def project_flow_plan(
@@ -128,6 +161,7 @@ def project_flow_plan(
     from chipcompiler import rtl2gds as rtl2gds_api
 
     lec_engine = effective_lec_engine(cfg, flow_config)
+    klayout_signoff = effective_klayout_signoff(cfg, flow_config)
     skip = effective_skip_steps(cfg, flow_config) if skip_steps is None else tuple(skip_steps)
     inserted = inserted_chain(
         effective_insert_steps(cfg, flow_config) if insert_steps is None else insert_steps,
@@ -136,7 +170,7 @@ def project_flow_plan(
     if (start := _flow_option(flow_config, "start_step")) is not None:
         end = _flow_option(flow_config, "end_step")
         return plan_flow(
-            preset_chain("rtl2gds", lec_engine=lec_engine),
+            preset_chain("rtl2gds", lec_engine=lec_engine, klayout_signoff=klayout_signoff),
             skip_steps=skip,
             inserted=inserted,
             start=str(start),
@@ -145,7 +179,9 @@ def project_flow_plan(
     if cfg.flow_preset not in rtl2gds_api.get_flow_builders():
         return None
     return plan_flow(
-        preset_chain(cfg.flow_preset, lec_engine=lec_engine), skip_steps=skip, inserted=inserted
+        preset_chain(cfg.flow_preset, lec_engine=lec_engine, klayout_signoff=klayout_signoff),
+        skip_steps=skip,
+        inserted=inserted,
     )
 
 
@@ -236,7 +272,7 @@ def _plan_or_error(
 def _policy_declared(cfg: "ProjectConfig", flow_config: FlowConfig | None) -> bool:
     if any(
         (flow_config is not None and key in flow_config) or f"flow.{key}" in _explicit_keys(cfg)
-        for key in ("skip_steps", "insert_steps", "no_clock")
+        for key in ("skip_steps", "insert_steps", "no_clock", "klayout_signoff")
     ):
         return True
     # Inferred no-clock is an effective policy too: it must reject skipped

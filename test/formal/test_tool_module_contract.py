@@ -104,6 +104,7 @@ def _conforming_fake_module() -> ModuleType:
         output_gds=None,
         *,
         step_directory=None,
+        input_gds=None,
     ):
         return None
 

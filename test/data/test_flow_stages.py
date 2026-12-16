@@ -8,7 +8,7 @@ from chipcompiler.data.flow.needs import plan_needs
 from chipcompiler.data.flow.plan import plan_flow, preset_chain
 from chipcompiler.data.flow.policy import analysis_wave_end
 from chipcompiler.data.flow.stages import StepStage, plan_stages
-from chipcompiler.rtl2gds import resolve_run_skip_steps
+from chipcompiler.rtl2gds import resolve_skip_steps
 
 _RTL2GDS = preset_chain("rtl2gds")
 
@@ -95,7 +95,7 @@ def test_the_stages_are_the_analysis_waves_of_the_ledger_a_fresh_run_builds(flow
     preset = flow_config.get("preset", "rtl2gds")
     plan = plan_flow(
         preset_chain(preset),
-        skip_steps=resolve_run_skip_steps(flow_config),
+        skip_steps=resolve_skip_steps(flow_config),
         start=flow_config.get("start_step"),
         end=flow_config.get("end_step"),
     )

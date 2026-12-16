@@ -29,8 +29,7 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.rtl2gds import NoClockDecision, resolve_skip_steps
 
 _DEFAULT_SKIPS = resolve_skip_steps(None)
-_NO_CLOCK_ONLY_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
-_NO_CLOCK_SKIPS = resolve_skip_steps({"no_clock": True})
+_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
 _NO_CLOCK_ADDED_SKIPS = frozenset(_NO_CLOCK_SKIPS).difference(_DEFAULT_SKIPS)
 _CLOCK_ERRORS = ("design.clock_port", "design.frequency_mhz")
 
@@ -188,7 +187,7 @@ def test_explicit_empty_skip_policy_is_preserved(tmp_path):
     )
 
     assert effective_skip_steps(cfg, None) == ()
-    assert effective_skip_steps(cfg, {"skip_steps": [], "no_clock": True}) == _NO_CLOCK_ONLY_SKIPS
+    assert effective_skip_steps(cfg, {"skip_steps": [], "no_clock": True}) == _NO_CLOCK_SKIPS
 
 
 @pytest.mark.parametrize(

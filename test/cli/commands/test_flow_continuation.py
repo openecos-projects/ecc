@@ -173,7 +173,7 @@ class TestFlowContinuation:
 
         assert rc == 0
         assert len(resume_calls) == 1
-        assert resume_calls[0] == "harden"
+        assert resume_calls[0] == RTL2GDS_NAMES[-1]
         records = _records(capsys, plain_records)
         assert records[0]["status"] == "success"
 

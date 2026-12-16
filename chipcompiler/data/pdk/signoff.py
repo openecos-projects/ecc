@@ -1,12 +1,9 @@
-"""PDK signoff and finishing asset discovery and validation metadata.
+"""The PDK's signoff and finishing assets: KLayout DRC/density/antenna/LVS decks,
+filler/sealring scripts, CDL netlists and IO bondpad views."""
 
-Kept separate from ``chipcompiler.data.pdk`` so the core PDK module stays compact
-while supporting KLayout DRC/density/antenna/LVS decks, filler/sealring scripts,
-CDL netlists, and IO bondpad assets.
-"""
-
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from chipcompiler.utility.path import optional_path
 
@@ -26,7 +23,21 @@ SIGNOFF_OPTIONAL_PATH_LABELS: dict[str, str] = {
 SIGNOFF_CONTENT_PATH_FIELDS: frozenset[str] = frozenset((*SIGNOFF_OPTIONAL_PATH_LABELS, "cdl"))
 
 
-def external_signoff_fields(data: dict[str, Any]) -> dict[str, Any]:
+class SignoffFields(TypedDict):
+    """The signoff fields of a :class:`~chipcompiler.data.pdk.PDK`."""
+
+    klayout_drc_deck: Path | None
+    klayout_density_deck: Path | None
+    klayout_antenna_deck: Path | None
+    klayout_lvs_deck: Path | None
+    klayout_filler_script: Path | None
+    klayout_sealring_script: Path | None
+    cdl: list[Path]
+    bondpad_lef: Path | None
+    bondpad_gds: Path | None
+
+
+def external_signoff_fields(data: Mapping[str, object]) -> SignoffFields:
     """Extract optional signoff/finishing fields from an external PDK JSON mapping."""
     return {
         "klayout_drc_deck": optional_path(str(data.get("klayout_drc_deck", ""))),
@@ -35,13 +46,19 @@ def external_signoff_fields(data: dict[str, Any]) -> dict[str, Any]:
         "klayout_lvs_deck": optional_path(str(data.get("klayout_lvs_deck", ""))),
         "klayout_filler_script": optional_path(str(data.get("klayout_filler_script", ""))),
         "klayout_sealring_script": optional_path(str(data.get("klayout_sealring_script", ""))),
-        "cdl": data.get("cdl", []),
+        "cdl": [Path(str(entry)) for entry in _list(data.get("cdl", []))],
         "bondpad_lef": optional_path(str(data.get("bondpad_lef", ""))),
         "bondpad_gds": optional_path(str(data.get("bondpad_gds", ""))),
     }
 
 
-def ics55_v2_signoff_paths(resolved_root: Path) -> dict[str, Any]:
+def _list(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise ValueError(f"PDK cdl must be a list of paths, not {type(value).__name__}")
+    return value
+
+
+def ics55_v2_signoff_paths(resolved_root: Path) -> SignoffFields:
     """Probe ICS55 v2 signoff/finishing assets under *resolved_root*.
 
     Missing files resolve to ``None`` (or are omitted from ``cdl``) so older
