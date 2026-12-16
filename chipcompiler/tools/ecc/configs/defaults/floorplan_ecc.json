@@ -30,6 +30,8 @@
     "mode": "auto",
     "file_path": "",
         "io_cell": {
+            "mode": "auto",
+            "file_path": "",
             "definition_file_path": "",
             "power": {
                 "target_group_spacing": 1000.0

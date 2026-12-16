@@ -28,6 +28,7 @@ from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
+from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
@@ -957,6 +958,7 @@ def run_pre_floorplan(
             floorplan_path.with_stem(f"{floorplan_path.stem}_simple")
         )
         simple_floorplan = json_read(floorplan_config)
+        io_cell_placement_file(simple_floorplan, floorplan_path.parent)
         simple_floorplan["macro_placer"].pop("mode", None)
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
@@ -1000,6 +1002,7 @@ def run_post_floorplan(
 
         floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
         floorplan = json_read(floorplan_config)
+        io_cell_placement_file(floorplan, Path(floorplan_config).parent)
         floorplan["macro_placer"].pop("mode", None)
         floorplan["macro_placer"]["file_path"] = os.fspath(
             workspace.config.get("macro_location", "")

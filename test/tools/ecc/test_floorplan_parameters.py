@@ -1,66 +1,17 @@
 """Floorplan inputs stay stable when native geometry is saved between stages."""
 
 from copy import deepcopy
-from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import StepEnum, create_workspace
+from chipcompiler.data import StepEnum
 from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults, pdn_defaults
-from chipcompiler.data.parameter import get_design_parameters, load_parameter, save_parameter
+from chipcompiler.data.parameter import load_parameter, save_parameter
 from chipcompiler.data.workspace import refresh_workspace_config
 from chipcompiler.params import lookup_schema, update_workspace_param_value
-from chipcompiler.tools.ecc import ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_config, build_step_space
 from chipcompiler.utility import json_read, json_write
-
-
-@pytest.fixture
-def floorplan_workspace(tmp_path, minimal_ics55_pdk_factory):
-    rtl = tmp_path / "gcd.v"
-    rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
-    parameters = get_design_parameters("ics55", "gcd").data
-    parameters["run_analysis"] = False
-    workspace = create_workspace(
-        directory=str(tmp_path / "workspace"),
-        origin_def="",
-        origin_verilog=str(rtl),
-        pdk="ics55",
-        parameters=parameters,
-        pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
-    )
-    assert workspace is not None
-    return workspace
-
-
-@pytest.fixture
-def native_geometry(monkeypatch):
-    # Site/row alignment makes this realized die non-square even when the
-    # requested aspect ratio is 1. It must remain an output, not a new input.
-    layout = {
-        "die_bounding_width": 1487.2,
-        "die_bounding_height": 1488.0,
-        "die_area": 2212953.6,
-        "core_bounding_width": 1483.2,
-        "core_bounding_height": 1484.0,
-        "core_area": 2201068.8,
-    }
-    module = Mock(spec=ECCToolsModule)
-    module.feature_sammry.side_effect = lambda json_path: json_write(
-        json_path, {"Design Layout": layout}
-    )
-
-    def save_geometry(output_dir, **_kwargs):
-        directory = Path(output_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
-        return True
-
-    module.geometry_snapshot_save.side_effect = save_geometry
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
-    return module, layout
 
 
 @pytest.mark.parametrize("requested_ratio", [1.0, 1.25])
@@ -174,6 +125,8 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
         {
             "mode": "io_cell",
             "io_cell": {
+                "mode": "auto",
+                "file_path": "",
                 "definition_file_path": str(definition_path),
                 "power": {"target_group_spacing": 750.0},
                 "auto_resize": {"enable": False},
