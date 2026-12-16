@@ -99,3 +99,34 @@ def test_a_flow_that_writes_no_gds_needs_no_layer_map(project_dir, capsys, plain
     assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0
     assert _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)[0] == 0
     assert _probe_pdk(project_dir) == (env_probe.PASS, "")
+
+
+def test_macro_layout_warning_precedes_streamout(project_dir, pdk_root, capsys, plain_records):
+    import klayout.db as db
+
+    from chipcompiler.data.pdk import PDK_ICS55
+
+    views = PDK_ICS55(pdk_root)
+    layer_map = pdk_root / "techfile" / "icsprout55.layermap"
+    layer_map.parent.mkdir(exist_ok=True)
+    layer_map.touch()
+    views.lefs[0].write_text("MACRO MEM\n CLASS BLOCK ;\nEND MEM\n")
+    for path in views.gds:
+        layout = db.Layout()
+        layout.create_cell("INV")
+        layout.write(str(path))
+
+    for command in (["pdk", "verify"], ["check"]):
+        rc, records = _records([*command, "--project", project_dir], capsys, plain_records)
+        assert rc == 0
+        assert records[-1]["warning"] == "missing_macro_gds"
+        assert "MEM" in records[-1]["reason"]
+        assert "pdk.gds" in records[-1]["reason"]
+
+    assert not (Path(project_dir) / "default").exists()
+    layout.create_cell("MEM")
+    layout.write(str(views.gds[-1]))
+    for command in (["pdk", "verify"], ["check"]):
+        rc, records = _records([*command, "--project", project_dir], capsys, plain_records)
+        assert rc == 0
+        assert all(r.get("warning") != "missing_macro_gds" for r in records)

@@ -152,3 +152,26 @@ def test_merge_pdk_cell_layouts_and_run_filler_fail_closed(tmp_path, monkeypatch
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: FakeFiller())
     assert ecc_runner.run_filler(workspace, step) is False
+
+
+def test_macro_preflight_matches_cells_not_filenames(tmp_path):
+    import gzip
+
+    from chipcompiler.tools.ecc.gds_merge import missing_macro_layouts
+
+    lef = tmp_path / "blocks.lef.gz"
+    with gzip.open(lef, "wt") as stream:
+        stream.write(
+            "# MACRO COMMENT\n# CLASS BLOCK ;\n"
+            "MACRO inv\n CLASS CORE ;\nEND inv\n"
+            "MACRO pad\n CLASS PAD INPUT ;\nEND pad\n"
+            "MACRO mem\n CLASS BLOCK ;\nEND mem\n"
+            "MACRO Mem\n CLASS BLOCK BLACKBOX ;\nEND Mem\n"
+            "MACRO pll\n CLASS BLOCK ;\nEND pll\n"
+        )
+    lib = tmp_path / "Mem.gds"
+    _write_library(lib, ["mem"])
+    assert missing_macro_layouts([lef], [lib]) == ["Mem", "pll"]
+    more = tmp_path / "more.gds"
+    _write_library(more, ["pll", "Mem"])
+    assert missing_macro_layouts([lef], [lib, more]) == []

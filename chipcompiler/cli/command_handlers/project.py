@@ -106,7 +106,9 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
     )
     if not errors:
         # Hold the PDK to what `ecc run` requires of it for this flow target.
-        pdk_problem = run_preflight.pdk_problem_for_project(cfg, entry_flow_config)
+        pdk_problem = run_preflight.pdk_problem_for_project(
+            cfg, entry_flow_config, warnings=entry_warnings
+        )
         errors = [pdk_problem] if pdk_problem else []
 
     if errors:

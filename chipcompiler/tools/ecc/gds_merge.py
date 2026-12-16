@@ -6,9 +6,11 @@ poly, contacts, ...) of standard cells, IO cells and macros are missing. This
 module fills those cells from the PDK's own GDS libraries with KLayout.
 """
 
+import gzip
 import hashlib
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -98,6 +100,43 @@ def pdk_gds_files(pdk: PDK) -> list[Path]:
     if pdk.gds:
         return [Path(path) for path in pdk.gds if Path(path).is_file()]
     return derive_gds_from_lefs(pdk.lefs)
+
+
+def _block_masters(path: Path) -> set[str]:
+    """Collect LEF BLOCK declarations without treating standard cells or pads as macros."""
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+        text = re.sub(r"#[^\n]*", "", stream.read())
+    # CLASS is a macro attribute. Only the first CLASS in each MACRO belongs
+    # to that master, not a CLASS in a later macro.
+    masters = set()
+    for block in re.split(r"(?im)^\s*MACRO\s+", text)[1:]:
+        name = re.match(r"(\S+)", block)
+        kind = re.search(r"(?i)\bCLASS\s+(\w+)", block)
+        if name and kind and kind[1].upper() == "BLOCK":
+            masters.add(name[1])
+    return masters
+
+
+def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
+    """Check names available to stream-out, without loading layout geometry."""
+    missing = {name for lef in lefs for name in _block_masters(lef)}
+    if not missing:
+        return []
+
+    import klayout.db as db
+
+    options = db.LoadLayoutOptions()
+    options.create_other_layers = False
+    for path in libraries:
+        layout = db.Layout()
+        layout.read(str(path), options)
+        missing.difference_update(
+            cell.name for cell in layout.each_cell() if not cell.is_ghost_cell()
+        )
+        if not missing:
+            break
+    return sorted(missing)
 
 
 def merge_pdk_gds(
