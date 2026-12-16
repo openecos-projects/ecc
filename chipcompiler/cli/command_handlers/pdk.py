@@ -225,9 +225,12 @@ def verify(command_input, ctx: CommandContext) -> CommandResult:
         return CommandResult.err(
             [error_record("pdk_contents_unavailable", reason="resolved PDK root is unavailable")]
         )
+    from chipcompiler.cli.project.run_preflight import macro_gds_warnings
+
     contents["pdk"] = "verify"
     if contents.get("status") != "pass":
         return CommandResult.err(records, exit_code=1)
+    records.extend(macro_gds_warnings(contents["lef_paths"], contents["gds_paths"]))
     return CommandResult.ok(records)
 
 

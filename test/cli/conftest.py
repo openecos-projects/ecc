@@ -192,7 +192,7 @@ def _stub_run_preflight(monkeypatch):
     )
     monkeypatch.setattr(
         "chipcompiler.cli.project.run_preflight.pdk_issues_for_config",
-        lambda cfg, step_names: [],
+        lambda cfg, step_names, **kwargs: [],
     )
     monkeypatch.setattr(
         "chipcompiler.cli.project.run_preflight.pdk_issues",

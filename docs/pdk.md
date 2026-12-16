@@ -144,3 +144,17 @@ all three of `tech`, `lefs` and `libs` and omits `gds`, preflight skips
 the inherited GDS check. Supplying `gds` explicitly enables validation of
 that list. A manual view set that passes preflight still needs the matching
 GDS libraries for a complete stream-out.
+
+### Check macro layouts before stream-out
+
+`ecc pdk verify` compares the exact names of LEF `CLASS BLOCK` masters
+with cells in the GDS libraries used for merging. A file name alone cannot
+establish coverage. `ecc check` and run preflight perform this check for
+flows that include `filler` or `harden`. A missing layout produces a
+`missing_macro_gds` warning with the affected `masters`. An unreadable
+library produces `macro_gds_unverified`. Warnings are advisory because
+a LEF may also describe unused macros. Existing file validation still applies.
+
+For any listed block used by the design, include its physical layout in
+`pdk.gds`. Preserve the standard-cell and IO libraries when setting the full
+list. Repeat `ecc pdk verify --json` and review the merge report after hardening.

@@ -433,6 +433,15 @@ def execute_fresh_run(
                 missing = persisted_steps[len(created_steps)].get("name")
                 return failed_workspace(f"step workspace creation failed at {missing}")
 
+            # Workspace creation has now resolved project and command-line PDK overrides.
+            from chipcompiler.cli.project.run_preflight import streamout_warnings
+
+            warning_records.extend(
+                streamout_warnings(
+                    getattr(workspace, "pdk", None), (s["name"] for s in persisted_steps)
+                )
+            )
+
             # add_step saves the ledger without the options projection.
             # Write it once here, so the first workspace load finds a
             # complete flow.json and has nothing to rewrite.
