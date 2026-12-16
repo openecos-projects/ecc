@@ -151,10 +151,16 @@ def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path)
     if step_name == SkippableStepEnum.GDS_LVS.value:
         matched = payload.get("matched") is True
         layout_devices = _count(payload.get("layout_devices"))
+        layout_subcircuits = _count(payload.get("layout_subcircuits"))
         # Every count is required: a missing key is an invalid summary, never 0.
         mismatches = [
             _count(payload.get(key))
-            for key in ("net_mismatches", "device_mismatches", "pin_mismatches")
+            for key in (
+                "net_mismatches",
+                "device_mismatches",
+                "pin_mismatches",
+                "subcircuit_mismatches",
+            )
         ]
         circuits = payload.get("mismatched_circuits")
         circuit_count = len(circuits) if isinstance(circuits, list) else None
@@ -166,15 +172,23 @@ def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path)
         if not report_exists:
             gate_state = CheckState.FAILED
             gate_summary = "GDS LVS database is missing or empty."
-        elif layout_devices is None or total_mismatches is None:
+        elif layout_devices is None or layout_subcircuits is None or total_mismatches is None:
             gate_state = CheckState.FAILED
             gate_summary = "GDS LVS summary has a missing or invalid device or mismatch count."
-        elif layout_devices == 0:
+        elif layout_devices == 0 and layout_subcircuits == 0:
+            # Black-boxed cells hold no devices, but their instances are compared.
             gate_state = CheckState.FAILED
-            gate_summary = "GDS LVS extracted 0 layout devices (fail-closed vacuous check)."
+            gate_summary = (
+                "GDS LVS compared 0 layout devices and 0 subcircuit instances "
+                "(fail-closed vacuous check)."
+            )
         elif matched and total_mismatches == 0 and circuit_count == 0:
             gate_state = CheckState.PASS
-            gate_summary = f"GDS LVS matched ({layout_devices} layout devices, 0 mismatches)."
+            gate_summary = (
+                f"GDS LVS matched in {payload.get('mode')} mode "
+                f"({layout_devices} layout devices, {layout_subcircuits} subcircuit "
+                "instances, 0 mismatches)."
+            )
         else:
             gate_state = CheckState.FAILED
             gate_summary = (

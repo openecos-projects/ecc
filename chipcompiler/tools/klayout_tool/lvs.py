@@ -1,4 +1,4 @@
-"""Post-harden transistor-level GDS LVS runner using KLayout ``ics55.lvs``."""
+"""Post-harden GDS LVS runner (transistor-level or black-box) using KLayout ``ics55.lvs``."""
 
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from chipcompiler.tools.klayout_tool.spice_netlist import (
     load_global_connect,
 )
 from chipcompiler.tools.klayout_tool.step_io import (
+    choice_option,
     discard,
     input_gds,
     pdk_file,
@@ -25,11 +26,14 @@ from chipcompiler.tools.klayout_tool.step_io import (
 )
 
 STEP = SkippableStepEnum.GDS_LVS.value
+LVS_MODES = ("transistor", "blackbox")
 
 
 def _format_lvs_summary(
     *,
     top_cell: str,
+    mode: str,
+    blackbox_cells: int,
     report: LvsdbReport,
     input_gds: Path,
     input_def: Path,
@@ -44,6 +48,8 @@ def _format_lvs_summary(
     lines = [
         f"GDS LVS Summary: {top_cell}",
         f"Status: {report.status} (matched={report.matched})",
+        f"Mode: {mode}"
+        + (f" ({blackbox_cells} library cells black-boxed)" if blackbox_cells else ""),
         f"Input GDS: {input_gds}",
         f"Input DEF: {input_def}",
         f"LVS Deck: {deck}",
@@ -54,11 +60,14 @@ def _format_lvs_summary(
         "Counts:",
         f"  Layout devices:    {report.layout_devices}",
         f"  Schematic devices: {report.schematic_devices}",
+        f"  Layout subcircuits:    {report.layout_subcircuits}",
+        f"  Schematic subcircuits: {report.schematic_subcircuits}",
         f"  Layout nets:       {report.layout_nets}",
         f"  Schematic nets:    {report.schematic_nets}",
         f"  Net mismatches:    {report.net_mismatches}",
         f"  Device mismatches: {report.device_mismatches}",
         f"  Pin mismatches:    {report.pin_mismatches}",
+        f"  Subcircuit mismatches: {report.subcircuit_mismatches}",
         f"  SPICE instances:   {emitted_instances} "
         f"(omitted physical: {omitted_physical_instances})",
         f"  Stamped labels:    {stamped_labels}",
@@ -76,7 +85,10 @@ def _format_lvs_summary(
 
 
 def run_gds_lvs(workspace: Workspace, step: EccStep) -> bool:
-    """Run transistor-level GDS LVS and publish ``.lvsdb``, summary and step JSON.
+    """Run GDS LVS and publish ``.lvsdb``, summary and step JSON.
+
+    ``gds_lvs.mode`` is ``transistor`` (every library cell compared device by
+    device) or ``blackbox`` (library cells compared by their pins only).
 
     Every failure raises with its reason. All outputs are removed first, so a
     failed rerun never leaves a passing result behind.
@@ -98,7 +110,9 @@ def run_gds_lvs(workspace: Workspace, step: EccStep) -> bool:
         files.feature_json,
     )
 
-    timeout_s = positive_int_option(step_options(workspace, STEP), "timeout_s", default=3600)
+    options = step_options(workspace, STEP)
+    timeout_s = positive_int_option(options, "timeout_s", default=3600)
+    mode = choice_option(options, "mode", choices=LVS_MODES, default="transistor")
     gds = input_gds(step)
     if step.input.def_ is None:
         raise ValueError(f"{STEP}: step input DEF is not configured")
@@ -132,23 +146,26 @@ def run_gds_lvs(workspace: Workspace, step: EccStep) -> bool:
         origin_shift_um=origin_shift,
     )
 
-    run_batch(
-        deck,
-        {
-            "input": str(labeled_gds),
-            "topcell": cell,
-            "schematic": str(schematic_spice),
-            "report": str(lvsdb_path),
-            "target_netlist": str(extracted_netlist),
-        },
-        files.log,
-        timeout_s,
-    )
+    rd_vars = {
+        "input": str(labeled_gds),
+        "topcell": cell,
+        "schematic": str(schematic_spice),
+        "report": str(lvsdb_path),
+        "target_netlist": str(extracted_netlist),
+    }
+    # Black-box mode: the library cells this schematic uses are compared by
+    # their pins, so LVS checks the wiring between them (abstract LVS).
+    blackbox_cells = netlist_res.library_cells if mode == "blackbox" else []
+    if blackbox_cells:
+        rd_vars["blackbox_cells"] = ",".join(blackbox_cells)
+    run_batch(deck, rd_vars, files.log, timeout_s)
     report = parse_lvsdb(lvsdb_path)
 
     summary_rpt.write_text(
         _format_lvs_summary(
             top_cell=cell,
+            mode=mode,
+            blackbox_cells=len(blackbox_cells),
             report=report,
             input_gds=gds,
             input_def=input_def,
@@ -175,16 +192,21 @@ def run_gds_lvs(workspace: Workspace, step: EccStep) -> bool:
             "extracted_netlist": files.relative(extracted_netlist),
             "report_lvsdb": files.relative(lvsdb_path),
             "report_summary": files.relative(summary_rpt),
+            "mode": mode,
+            "blackbox_cells": blackbox_cells,
             "matched": report.matched,
             "status": report.status,
             "layout_devices": report.layout_devices,
             "schematic_devices": report.schematic_devices,
+            "layout_subcircuits": report.layout_subcircuits,
+            "schematic_subcircuits": report.schematic_subcircuits,
             "layout_nets": report.layout_nets,
             "schematic_nets": report.schematic_nets,
             "mismatched_circuits": report.mismatched_circuits,
             "net_mismatches": report.net_mismatches,
             "device_mismatches": report.device_mismatches,
             "pin_mismatches": report.pin_mismatches,
+            "subcircuit_mismatches": report.subcircuit_mismatches,
             "emitted_instances": netlist_res.emitted_instances,
             "omitted_physical_instances": netlist_res.omitted_physical_instances,
             "stamped_labels": len(stamped_labels),

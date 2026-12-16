@@ -58,4 +58,22 @@ def flag_option(step: str, name: str, *, default: bool, description: str) -> Par
     )
 
 
-SCHEMAS: tuple[ParamSchema, ...] = (timeout_option("gds_lvs"),)
+SCHEMAS: tuple[ParamSchema, ...] = (
+    timeout_option("gds_lvs"),
+    ParamSchema(
+        param="gds_lvs.mode",
+        group="gds_lvs",
+        name="mode",
+        type="str",
+        default="transistor",
+        choices=("transistor", "blackbox"),
+        applies="gds_lvs",
+        maps_to={"gds_lvs": "mode"},
+        description=(
+            "transistor compares every library cell device by device; blackbox"
+            " compares library cells by their pins only (abstract LVS) and checks"
+            " the wiring between them."
+        ),
+        example="blackbox",
+    ),
+)
