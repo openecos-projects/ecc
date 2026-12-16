@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -17,18 +18,16 @@ from chipcompiler.data import (
     ToolName,
     Workspace,
 )
-from chipcompiler.data.pdk import PDK_ICS55
+from chipcompiler.data.pdk import get_pdk
 from chipcompiler.data.workspace import Flow, FlowStepEntry
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc.post_harden_checklist import (
     post_harden_step_checklist_items,
-    post_harden_workspace_checklist_items,
 )
+from chipcompiler.tools.klayout_tool import step_io
 from chipcompiler.tools.klayout_tool.builder import build_step, build_step_space
 from chipcompiler.tools.klayout_tool.cli import resolve_klayout_bin_or_none
 from chipcompiler.tools.klayout_tool.runner import run_step
-
-_PR_PDK_ROOT = Path("/home/hp013579/ecos-work/prs_signoff/PR-PDK-1")
 
 _CLEAN_DENSITY_LYRDB = """<?xml version="1.0" encoding="utf-8"?>
 <report-database>
@@ -139,7 +138,7 @@ def test_run_dummy_fill_mocked_writes_summary_and_preserves_prefill_gds(tmp_path
         _write_minimal_gds(Path(rd_vars["output"]), rd_vars["topcell"], with_fill_cells=True)
         return subprocess.CompletedProcess(["klayout"], 0, "ok", "")
 
-    monkeypatch.setattr("chipcompiler.tools.klayout_tool.density.run_klayout_batch", fake_batch)
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
 
     assert run_step(workspace, step) is True
     assert captured["script"] == filler_script
@@ -147,6 +146,7 @@ def test_run_dummy_fill_mocked_writes_summary_and_preserves_prefill_gds(tmp_path
         "input": str(prefill_gds),
         "output": str(step.output.gds),
         "topcell": "top_chip",
+        "threads": "1",
     }
     assert _sha256(prefill_gds) == prefill_digest
     assert step.output.gds is not None and step.output.gds.is_file()
@@ -156,6 +156,8 @@ def test_run_dummy_fill_mocked_writes_summary_and_preserves_prefill_gds(tmp_path
     assert payload["schema_version"] == 1
     assert payload["step"] == SkippableStepEnum.DUMMY_FILL.value
     assert payload["tool"] == ToolName.KLAYOUT.value
+    assert payload["top_cell"] == "top_chip"
+    assert "topcell" not in payload
     assert payload["fill_instances_by_cell"] == {"M1_DM_FILL": 12}
     assert payload["total_fill_instances"] == 12
     assert payload["output_gds"] == "output/top_chip_dummy_fill.gds"
@@ -185,7 +187,7 @@ def test_run_dummy_fill_fails_closed_on_missing_assets_inplace_or_nonzero_exit(
         input_gds=prefill_gds,
         step_directory=tmp_path / "24_dummy_fill_klayout",
     )
-    with pytest.raises(FileNotFoundError, match="klayout_filler_script"):
+    with pytest.raises(ValueError, match="klayout_filler_script is not configured"):
         run_step(ws_no_script, step_no_script)
 
     # Missing input GDS -> FileNotFoundError.
@@ -226,10 +228,12 @@ def test_run_dummy_fill_fails_closed_on_missing_assets_inplace_or_nonzero_exit(
     build_step_space(step_fail)
 
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.density.run_klayout_batch",
+        step_io,
+        "run_klayout_batch",
         lambda *_a, **_kw: subprocess.CompletedProcess(["klayout"], 1, "", "boom"),
     )
-    assert run_step(ws_ok, step_fail) is False
+    with pytest.raises(RuntimeError, match="exited with status 1"):
+        run_step(ws_ok, step_fail)
     assert step_fail.feature.step is not None and not step_fail.feature.step.exists()
     checklist = post_harden_step_checklist_items(ws_ok, step_fail)
     assert checklist[0]["blocked"] is True
@@ -275,7 +279,7 @@ def test_run_density_check_mocked_clean_and_dirty_gating(tmp_path, monkeypatch):
         Path(rd_vars["report"]).write_text(_CLEAN_DENSITY_LYRDB, encoding="utf-8")
         return subprocess.CompletedProcess(["klayout"], 0, "ok", "")
 
-    monkeypatch.setattr("chipcompiler.tools.klayout_tool.density.run_klayout_batch", fake_clean)
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_clean)
     assert run_step(workspace, step) is True
     assert captured_rd["window_step"] == "50"
     assert captured_rd["thr"] == "2"
@@ -285,15 +289,17 @@ def test_run_density_check_mocked_clean_and_dirty_gating(tmp_path, monkeypatch):
     assert clean_payload["total_violations"] == 0
     assert clean_payload["clean"] is True
     assert clean_payload["violations_by_rule"] == {}
-    assert (step_dir / "report" / "density_summary.rpt").is_file()
-    assert "Status          : CLEAN" in (step_dir / "report" / "density_summary.rpt").read_text(
-        encoding="utf-8"
-    )
+    assert (step_dir / "report" / "density_check_summary.rpt").is_file()
+    assert "Status:           CLEAN" in (
+        step_dir / "report" / "density_check_summary.rpt"
+    ).read_text(encoding="utf-8")
 
     assert EngineFlow(workspace).check_step_result(step) is True
-    workspace.flow = Flow(data={"steps": [density_entry]})
-    ws_items = post_harden_workspace_checklist_items(workspace)
-    gate = next(item for item in ws_items if item["id"] == "qor.density.clean")
+    gate = next(
+        item
+        for item in post_harden_step_checklist_items(workspace, step)
+        if item["id"] == "qor.density.clean"
+    )
     assert gate["state"] == "pass"
     assert gate["blocked"] is False
 
@@ -304,17 +310,17 @@ def test_run_density_check_mocked_clean_and_dirty_gating(tmp_path, monkeypatch):
         Path(rd_vars["report"]).write_text(_DIRTY_DENSITY_LYRDB, encoding="utf-8")
         return subprocess.CompletedProcess(["klayout"], 0, "ok", "")
 
-    monkeypatch.setattr("chipcompiler.tools.klayout_tool.density.run_klayout_batch", fake_dirty)
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_dirty)
     assert run_step(workspace, step) is True
 
     dirty_payload = json.loads(step.feature.step.read_text(encoding="utf-8"))
     assert dirty_payload["total_violations"] == 3
     assert dirty_payload["clean"] is False
     assert dirty_payload["violations_by_rule"] == {"MET1_D_1_min": 2, "ACT_D_4_min": 1}
-    summary_text = (step_dir / "report" / "density_summary.rpt").read_text(encoding="utf-8")
-    assert "Status          : FAILED" in summary_text
-    assert "MET1_D_1_min: 2" in summary_text
-    assert "ACT_D_4_min: 1" in summary_text
+    summary_text = (step_dir / "report" / "density_check_summary.rpt").read_text(encoding="utf-8")
+    assert "Status:           VIOLATIONS" in summary_text
+    assert "MET1_D_1_min  2" in summary_text
+    assert "ACT_D_4_min   1" in summary_text
 
     failing_items = post_harden_step_checklist_items(workspace, step)
     fail_gate = next(item for item in failing_items if item["id"] == "qor.density.clean")
@@ -340,7 +346,7 @@ def test_run_density_check_fails_closed_on_missing_deck_nonzero_and_corrupt_lyrd
         input_gds=input_gds,
         step_directory=tmp_path / "26_density_check_klayout",
     )
-    with pytest.raises(FileNotFoundError, match="klayout_density_deck"):
+    with pytest.raises(ValueError, match="klayout_density_deck is not configured"):
         run_step(ws_no_deck, step_no_deck)
 
     workspace = _make_workspace(
@@ -359,10 +365,12 @@ def test_run_density_check_fails_closed_on_missing_deck_nonzero_and_corrupt_lyrd
 
     # Non-zero exit -> returns False and fails closed.
     monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.density.run_klayout_batch",
+        step_io,
+        "run_klayout_batch",
         lambda *_a, **_kw: subprocess.CompletedProcess(["klayout"], 2, "", "crash"),
     )
-    assert run_step(workspace, step) is False
+    with pytest.raises(RuntimeError, match="exited with status 2"):
+        run_step(workspace, step)
     assert step.feature.step is not None and not step.feature.step.exists()
 
     # Corrupt .lyrdb -> returns False and fails closed.
@@ -372,8 +380,9 @@ def test_run_density_check_fails_closed_on_missing_deck_nonzero_and_corrupt_lyrd
         Path(rd_vars["report"]).write_text("<report-database><broken", encoding="utf-8")
         return subprocess.CompletedProcess(["klayout"], 0, "ok", "")
 
-    monkeypatch.setattr("chipcompiler.tools.klayout_tool.density.run_klayout_batch", fake_corrupt)
-    assert run_step(workspace, step) is False
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_corrupt)
+    with pytest.raises(ValueError):
+        run_step(workspace, step)
     assert not step.feature.step.exists()
     checklist = post_harden_step_checklist_items(workspace, step)
     gate = next(item for item in checklist if item["id"] == "qor.density.clean")
@@ -381,12 +390,23 @@ def test_run_density_check_fails_closed_on_missing_deck_nonzero_and_corrupt_lyrd
     assert gate["blocked"] is True
 
 
-@pytest.mark.skipif(
-    resolve_klayout_bin_or_none() is None or not _PR_PDK_ROOT.is_dir(),
-    reason="Requires live KLayout CLI binary (KLAYOUT_BIN) and PR-PDK-1 assets",
-)
+def _live_ics55_pdk() -> PDK:
+    root = os.environ.get("ECC_PDK_ROOT", "").strip()
+    if not root:
+        pytest.skip("ECC_PDK_ROOT is not set")
+    try:
+        pdk = get_pdk("ics55", pdk_root=root, validate=False)
+    except (OSError, ValueError) as exc:
+        pytest.skip(f"ICS55 PDK is unavailable: {exc}")
+    if pdk.klayout_filler_script is None or pdk.klayout_density_deck is None:
+        pytest.skip("PDK has no KLayout filler script or density deck")
+    return pdk
+
+
 def test_live_klayout_dummy_fill_and_density_check_on_250um_frame(tmp_path):
-    pdk = PDK_ICS55(pdk_root=_PR_PDK_ROOT)
+    if resolve_klayout_bin_or_none() is None:
+        pytest.skip("requires the KLayout CLI (KLAYOUT_BIN)")
+    pdk = _live_ics55_pdk()
     assert pdk.klayout_filler_script is not None and pdk.klayout_filler_script.is_file()
     assert pdk.klayout_density_deck is not None and pdk.klayout_density_deck.is_file()
 
@@ -477,3 +497,152 @@ def test_live_klayout_dummy_fill_and_density_check_on_250um_frame(tmp_path):
     assert post_gate["blocked"] is False
     assert post_art["state"] == "pass"
     assert post_art["blocked"] is False
+
+
+def _fill_workspace(tmp_path: Path, top_module: str = ""):
+    prefill_gds = tmp_path / "harden" / "gcd_harden.gds"
+    _write_minimal_gds(prefill_gds, "gcd_top")
+    filler_script = tmp_path / "filler.rb"
+    filler_script.write_text("# mock filler\n", encoding="utf-8")
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module=top_module),
+        pdk=PDK(name="mock", klayout_filler_script=filler_script),
+        parameters=Parameters(data={}),
+        flow=Flow(data={"steps": []}),
+    )
+    step = build_step(
+        workspace=workspace,
+        step_name=SkippableStepEnum.DUMMY_FILL.value,
+        input_def=None,
+        input_verilog=None,
+        input_gds=prefill_gds,
+        step_directory=tmp_path / "24_dummy_fill_klayout",
+    )
+    build_step_space(step)
+    return workspace, step
+
+
+def test_dummy_fill_uses_top_module_not_design_name(tmp_path, monkeypatch):
+    workspace, step = _fill_workspace(tmp_path, top_module="gcd_top")
+    seen: dict[str, str] = {}
+
+    def fake_batch(script, rd_vars, log_path, timeout_s=3600):
+        seen.update(rd_vars)
+        _write_minimal_gds(Path(rd_vars["output"]), "gcd_top", with_fill_cells=True)
+        return subprocess.CompletedProcess(["klayout"], 0, "", "")
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
+
+    assert run_step(workspace, step) is True
+    assert seen["topcell"] == "gcd_top"
+    assert step.feature.step is not None
+    assert json.loads(step.feature.step.read_text(encoding="utf-8"))["top_cell"] == "gcd_top"
+
+
+def test_dummy_fill_failure_removes_stale_filled_gds_and_summary(tmp_path, monkeypatch):
+    workspace, step = _fill_workspace(tmp_path, top_module="gcd_top")
+    assert step.output.gds is not None and step.feature.step is not None
+    _write_minimal_gds(step.output.gds, "gcd_top", with_fill_cells=True)
+    step.feature.step.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        step_io,
+        "run_klayout_batch",
+        lambda *_a, **_kw: subprocess.CompletedProcess(["klayout"], 1, "", ""),
+    )
+    with pytest.raises(RuntimeError, match="exited with status 1"):
+        run_step(workspace, step)
+
+    assert not step.output.gds.exists()
+    assert not step.feature.step.exists()
+
+
+def test_dummy_fill_wrong_top_cell_discards_the_filled_gds(tmp_path, monkeypatch):
+    workspace, step = _fill_workspace(tmp_path, top_module="gcd_top")
+
+    def fake_batch(script, rd_vars, log_path, timeout_s=3600):
+        _write_minimal_gds(Path(rd_vars["output"]), "gcd", with_fill_cells=True)
+        return subprocess.CompletedProcess(["klayout"], 0, "", "")
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
+    with pytest.raises(ValueError, match="'gcd_top' not found"):
+        run_step(workspace, step)
+
+    assert step.output.gds is not None and not step.output.gds.exists()
+
+
+def test_dummy_fill_timeout_raises(tmp_path, monkeypatch):
+    workspace, step = _fill_workspace(tmp_path)
+
+    def fake_batch(script, rd_vars, log_path, timeout_s=3600):
+        raise subprocess.TimeoutExpired(["klayout"], timeout_s)
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
+    with pytest.raises(RuntimeError, match="timed out"):
+        run_step(workspace, step)
+
+
+def test_dummy_fill_json_write_failure_is_a_failure(tmp_path, monkeypatch):
+    workspace, step = _fill_workspace(tmp_path, top_module="gcd_top")
+
+    def fake_batch(script, rd_vars, log_path, timeout_s=3600):
+        _write_minimal_gds(Path(rd_vars["output"]), "gcd_top", with_fill_cells=True)
+        return subprocess.CompletedProcess(["klayout"], 0, "", "")
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
+    monkeypatch.setattr(step_io, "json_write", lambda *_a, **_kw: False)
+    with pytest.raises(OSError, match="could not write"):
+        run_step(workspace, step)
+
+
+@pytest.mark.parametrize("option", ["timeout_s", "threads"])
+def test_dummy_fill_rejects_invalid_options(tmp_path, option):
+    workspace, step = _fill_workspace(tmp_path)
+    workspace.parameters.data["dummy_fill"] = {option: 0}
+
+    with pytest.raises(ValueError, match=f"option {option} must be a positive integer"):
+        run_step(workspace, step)
+
+
+def test_density_check_rejects_invalid_window_step_and_uses_top_module(tmp_path, monkeypatch):
+    input_gds = tmp_path / "gcd.gds"
+    input_gds.write_bytes(b"mock-gds")
+    deck = tmp_path / "ics55_density.drc"
+    deck.write_text("# deck\n", encoding="utf-8")
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd_top"),
+        pdk=PDK(name="mock", klayout_density_deck=deck),
+        parameters=Parameters(data={"density_check": {"window_step": -1}}),
+        flow=Flow(data={"steps": []}),
+    )
+    step = build_step(
+        workspace=workspace,
+        step_name=SkippableStepEnum.DENSITY_CHECK.value,
+        input_def=None,
+        input_verilog=None,
+        input_gds=input_gds,
+        step_directory=tmp_path / "26_density_check_klayout",
+    )
+    build_step_space(step)
+    with pytest.raises(ValueError, match="option window_step must be a positive number"):
+        run_step(workspace, step)
+
+    workspace.parameters.data["density_check"] = {"window_step": 50.0}
+    seen: dict[str, str] = {}
+
+    def fake_batch(script, rd_vars, log_path, timeout_s=3600):
+        seen.update(rd_vars)
+        Path(rd_vars["report"]).write_text(_CLEAN_DENSITY_LYRDB, encoding="utf-8")
+        return subprocess.CompletedProcess(["klayout"], 0, "", "")
+
+    monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)
+    assert run_step(workspace, step) is True
+    assert seen["topcell"] == "gcd_top"
+    assert step.feature.step is not None
+    payload = json.loads(step.feature.step.read_text(encoding="utf-8"))
+    assert payload["top_cell"] == "gcd_top"
+    assert payload["window_step"] == 50.0
+    assert payload["report_summary"] == "report/density_check_summary.rpt"
+    assert "topcell" not in payload and "summary_report" not in payload
