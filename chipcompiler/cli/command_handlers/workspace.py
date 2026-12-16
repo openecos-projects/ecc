@@ -165,7 +165,10 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         return CommandResult.err([error_record("workspace_refresh_failed", reason=str(exc))])
 
     backup_id = None
-    if backup_directory is not None:
+    # As in refresh recovery, only project-local backups can be archive entries.
+    if backup_directory is not None and backup_directory.is_relative_to(
+        Path(ctx.project_dir).resolve()
+    ):
         from chipcompiler.project import register_workspace_backup
 
         try:
