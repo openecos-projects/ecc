@@ -119,6 +119,33 @@ uv run ecc --help
 - Step names are the flow step names recorded in `home/flow.json`; `ecc status` / `ecc log` / `ecc report step` show and accept the same names: `synthesis / pre_floorplan / macro_placement / post_floorplan / preplace / placement / diff_opt / diff_sizing / cts / legalization / timing_optimization / routing / filler / lvs / drc / antenna_check / post_route_lec / rcx / sta / power_analysis / emir / harden`. Commands also accept aliases (`synth`, `place`, `route`, `timingopt`, `antenna`, `postlec`, …) and resolve them to these names. An inserted LEC (`[flow] insert_steps`) is named `lec@<step>` (`lec@synthesis`, `lec@timing_optimization`).
   A misspelled name returns `unknown_step` with the full list of available step names — copy one of them as printed.
 
+### 1.1 Current directory defaults
+
+```bash
+cd /path/to/project
+ecc status --workspace trial_a
+cd trial_a
+ecc status
+ecc report project --json
+```
+
+Explicit `--project` and `--workspace` selectors take precedence. Relative paths,
+including `--output`, are resolved from the directory where you invoke ECC.
+
+- At a project root, commands that allow automatic selection can use the single active
+  workspace. Specify the workspace when several are active.
+- At a managed workspace root, ECC matches the directory path to the owning project's
+  manifest, even if the workspace ID differs from the directory name or the first run
+  has yet to create `home/flow.json`. For an external workspace, pass `--project /path/to/owner`.
+- At a standalone workspace root, commands that accept a workspace path can use the
+  current directory. A project report requires an owning project.
+- From a subdirectory such as `home/` or `output/`, supply the selectors explicitly.
+
+At a workspace root, parameter and macro edits default to that workspace. Run them at
+the project root to edit project settings. At a workspace root, `process` commands can
+infer the workspace. `process cancel` still requires `--run-id`. Positional
+workspace names, such as the target of `workspace create`, remain required.
+
 Command overview:
 
 ```
@@ -128,6 +155,7 @@ Commands:
   doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
   chipview       Open a workspace step's saved geometry snapshot in Chip Viewer
   gdsview       Open a workspace step's GDS in the KLayout viewer
+  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
   init          Create a new ECC project
   check         Validate the current project setup
   run           Run the configured RTL-to-GDS flow
@@ -191,6 +219,7 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc version` | show runtime, component, and tool versions (`--json` emits the machine-readable contract) | §2 |
 | `ecc doc TOPIC` | read the bundled guides in the terminal (`config` / `ug` / `tutorial`) | §1.5 |
 | `ecc gdsview` | open a workspace step's GDS in KLayout | §13 |
+| `ecc defview` | generate geometry from a DEF or DEF.GZ | §13.5 |
 | `ecc chipview` | open a workspace step's geometry snapshot in Chip Viewer | §14 |
 | `ecc fe ...` | run the ECC-FE RTL frontend; the arguments go to `ecc-fe` unchanged | §14.5 |
 | `ecc init NAME` | create a project skeleton | §3 |
@@ -956,6 +985,8 @@ supplies the clock target and frequency. `project set` and `project apply` still
 `[design] clock_port` / `frequency_mhz`, but print `warning=timing_inputs_override_design`
 because these declarations do not override the timing file. Edit its `create_clock`
 command and create a new workspace to change the clock.
+Older workspace snapshots may store clocks in `sdc.clock_list`. Use `primary_clocks`
+in new timing input files. ECC rejects simultaneous definitions in both fields.
 
 For manifest projects, `project set`/`unset`/`add`/`remove` use the same atomic update path
 and immediately sync `project.json.base_design`. `project apply` batches multiple edits so
@@ -1510,6 +1541,11 @@ parameters configurable at that step (`parameter_not_applicable` otherwise) and 
 step-scoped keys with that step (`--step placement --set place.target_density=0.7`), and
 `--expected-revision`/`--command-id`/`--no-wait` carry the automation contract (§5.1).
 
+Use `ecc param apply --workspace NAME --step STEP --set KEY=VALUE --commit-step-output`
+when the published output already reflects the edit. The selected step must have succeeded
+and be the earliest step affected by the batch. ECC keeps its output current and marks
+only downstream steps pending.
+
 `param edit` is the interactive form of `param apply`, for the project (`ecc.toml`) or, with
 `--workspace NAME`, one workspace. It lists the parameter groups (with how many each holds,
 overrides, and pending edits), then a group's parameters with their value, their base value
@@ -1660,16 +1696,20 @@ rerun the affected floorplan and downstream steps.
 ```bash
 ecc macro set INSTANCE --x X --y Y --orient ORIENT [--project DIR] [--workspace NAME] [--plain]
 ecc macro remove INSTANCE [--project DIR] [--workspace NAME] [--plain]
-ecc macro import PATH [--project DIR] [--workspace NAME] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
+ecc macro import PATH [--project DIR] [--workspace NAME] [--commit-step-output] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
 ecc macro show [--project DIR] [--workspace NAME] [--plain]
 ```
+
+With `ecc macro import PATH --workspace NAME --commit-step-output`, the imported placements
+replace the output of a successful `macro_placement` step. ECC checks the generated Tcl against the
+placements and marks only downstream steps pending when the placements change.
 
 A design with hard macros (SRAMs, analog blocks) places them automatically with DreamPlace in the `macro_placement` step, writing `config/macro_location.tcl`. `ecc macro` manages the manual-placement parameter `macro.placements`: coordinates are in microns and instances are committed `fixed`. While the parameter is non-empty, `macro_placement` keeps its load/save flow but skips DreamPlace, and `post_floorplan` commits the macros from the file. Orientations: `R0`, `R90`, `R180`, `R270`, `MX`, `MY`, `MX90`, `MY90`; setting the same instance again updates it in place. `import` parses a `placeInstance` handoff file (microns, R-notation; comments and `setInstancePlacementStatus` lines are skipped) and replaces `macro.placements` wholesale; an empty file clears the parameter, and a malformed statement fails the import without writing anything.
 
 Both `ecc param` scopes apply:
 
 - project (default): stored in `ecc.toml` `[params.macro]`, rendered into the Tcl on the next fresh workspace (`ecc run` / `--overwrite`) or `ecc workspace refresh`;
-- `--workspace NAME`: written to that workspace's `home/params.toml`; the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending, so the next `ecc run --workspace NAME` resumes from `macro_placement`.
+- `--workspace NAME`: written to that workspace's `home/params.toml`; by default the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending, so the next `ecc run --workspace NAME` resumes from `macro_placement`.
 
 `ecc macro show --workspace NAME` additionally parses the current `config/macro_location.tcl` and reports `file_placements` plus `diverged` (whether the file disagrees with the parameter), which surfaces hand-edited files or an import that has not landed.
 
@@ -2206,7 +2246,14 @@ failures return 1; argument errors return 2. Publication is atomic and never ove
 destination, with no non-atomic fallback. Temporary files are removed on failure.
 Prefer saving while the workspace is idle; this command does not wait for EDA completion.
 
-## 12.6. compare run — compare two saved run snapshots
+| Snapshot error | Code |
+| --- | --- |
+| Missing, invalid, oversized or mismatched snapshot | `snapshot_read_failed` |
+| Destination inside the workspace, invalid parent or compressed output | `report_destination_invalid` |
+| Destination already exists or another writer creates it first | `report_destination_exists` |
+| I/O failure while saving the snapshot | `report_write_failed` |
+
+### 12.6 compare run — compare two saved run snapshots
 
 ```bash
 ecc compare run --baseline before.json --current after.json
@@ -2236,6 +2283,10 @@ duplicate comparison keys return 1; argument errors return 2. Compressed JSON is
 the existing 16 MiB snapshot limit applies, and older schemas are not migrated.
 Use `--json` for nested automation results; it cannot be combined with `--plain`.
 
+A `snapshot_read_failed` error identifies the input by `role` and `path` and includes a
+`reason`. A `snapshot_compare_failed` error explains why the saved data could not be
+compared, for example because two metrics have the same comparison key.
+
 ### 12.7 project — workspace QoR / step / checker matrix
 
 ```bash
@@ -2247,6 +2298,10 @@ ecc report project --plain
 
 Lists all manifest-declared workspaces, including archived entries, in descending saved
 QoR score order, with overall flow, manifest status and per-step/tool state columns.
+For run progress, read **Flow** (`flow_status`) from `home/flow.json`. **Manifest**
+(`manifest_status`) shows the legacy status stored in `project.json`. This field
+can still read `not_started` after the flow finishes.
+
 Ties retain manifest order. Real zero scores remain valid; missing, invalid, NOT_RATED
 or stale scores come last without fabricated zeros or ranks. Columns form the union of
 flow steps: absent steps show N/A; unreadable flows show unknown. This is a wide table;
@@ -2315,6 +2370,16 @@ another step.
 ```bash
 ecc gdsview --workspace default --step harden
 ```
+
+## 13.5. defview — generate geometry from a DEF
+
+```bash
+ecc defview --def layout.def.gz --workspace baseline --json
+```
+
+Pass a `.def` or `.def.gz` file to `--def`. ECC uses the selected workspace's LEF and
+parameters to write geometry under `<workspace>/defview/`. On success, the JSON record
+includes paths for `geometry`, `geometry_manifest`, and `log`.
 
 ## 14. chipview — open a saved geometry snapshot
 
