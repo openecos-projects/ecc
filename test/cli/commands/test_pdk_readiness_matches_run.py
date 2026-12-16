@@ -111,9 +111,9 @@ def test_macro_layout_warning_precedes_streamout(project_dir, pdk_root, capsys, 
     layer_map.parent.mkdir(exist_ok=True)
     layer_map.touch()
     views.lefs[0].write_text("MACRO MEM\n CLASS BLOCK ;\nEND MEM\n")
+    layout = db.Layout()
+    layout.create_cell("INV")
     for path in views.gds:
-        layout = db.Layout()
-        layout.create_cell("INV")
         layout.write(str(path))
 
     for command in (["pdk", "verify"], ["check"]):
