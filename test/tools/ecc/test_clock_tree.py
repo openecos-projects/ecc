@@ -184,6 +184,7 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
             self.calls.append(("init_rcx", config))
             payload = json.loads(Path(config).read_text(encoding="utf-8"))
             assert payload == rcx_payload | {
+                "corners": [rcx_payload["corners"][0] | {"temperature": [25.0]}],
                 "thread_num": thread_budget(default=64),
                 "output": str(tmp_path / "filler_ecc/data/clock_tree/rcx"),
             }
@@ -228,6 +229,7 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
     assert module.native.calls[3][1]["config_dict"]["-thread_number"] == str(
         thread_budget(default=64)
     )
+    assert module.native.calls[3][1]["config_dict"]["-output_sdf"] == "0"
     assert graph is not None
     assert graph["stage"] == "filler"
     assert graph["analysis_source"] == "ista_typical"
@@ -240,7 +242,10 @@ def test_capture_filler_clock_tree_runs_rcx_then_ista_and_attaches_provenance(
 def test_capture_filler_clock_tree_honors_ecc_threads(tmp_path, monkeypatch):
     sta_config, _liberty = _sta_config(tmp_path)
     rcx_config = tmp_path / "rcx_ecc.json"
-    rcx_config.write_text(json.dumps({"thread_num": 64}), encoding="utf-8")
+    rcx_config.write_text(
+        json.dumps({"thread_num": 64, "corners": [{"name": "TYPICAL", "temperature": [25]}]}),
+        encoding="utf-8",
+    )
     sdc = tmp_path / "gcd.sdc"
     sdc.write_text("create_clock -period 10 clk\n", encoding="utf-8")
     monkeypatch.setenv("ECC_THREADS", "5")
@@ -310,3 +315,38 @@ def test_capture_filler_clock_tree_honors_ecc_threads(tmp_path, monkeypatch):
 
     assert module.rcx_thread_num == 5
     assert module.native.calls[0]["config_dict"]["-thread_number"] == "5"
+
+
+def test_clock_tree_config_narrows_the_execution_copy_only(tmp_path):
+    from chipcompiler.tools.ecc.clock_tree import _prepare_rcx_config
+
+    path = tmp_path / "formal.json"
+    corner = {
+        "name": "TYPICAL",
+        "temperature": [0, 25, 125],
+        "process_file": "typ.itf",
+        "spef_file": [{"0": "cold.spef", "25": "typ.spef"}, {"125": "hot.spef"}],
+    }
+    formal = {"corners": [{"name": "RCbest"}, corner], "mapping_file": "layers.map"}
+    path.write_text(json.dumps(formal))
+    workspace = SimpleNamespace(config={"rcx": path})
+    scratch = tmp_path / "capture"
+    config, _ = _prepare_rcx_config(
+        workspace, scratch, native=SimpleNamespace(supports_gzip_spef=lambda: True)
+    )
+    payload = json.loads(config.read_text())
+    assert payload["compress_spef"] is True
+    assert payload["mapping_file"] == str(tmp_path / "layers.map")
+    assert payload["corners"] == [
+        corner
+        | {
+            "temperature": [25.0],
+            "process_file": str(tmp_path / "typ.itf"),
+            "spef_file": [{"25": "typ.spef"}],
+        }
+    ]
+    assert json.loads(path.read_text()) == formal
+    corner["temperature"] = [0, 125]
+    path.write_text(json.dumps(formal))
+    with pytest.raises(ClockTreeCaptureError, match="25"):
+        _prepare_rcx_config(workspace, scratch)

@@ -186,16 +186,10 @@ def build_step_space(step: WorkspaceStep) -> None:
     Path(step.script.dir or step_directory / "script").mkdir(parents=True, exist_ok=True)
     Path(step.analysis.dir or step_directory / "analysis").mkdir(parents=True, exist_ok=True)
 
-    # build data directory
-    for directory in step.data.iter_directories():
-        Path(directory).mkdir(parents=True, exist_ok=True)
-
-    # create pl sub dir
-    (step_directory / "data" / "pl" / "density").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "gui").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "log").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "plot").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "report").mkdir(parents=True, exist_ok=True)
+    if isinstance(step.data, EccData):
+        active = step.data.steps.get(step.name)
+        if isinstance(active, Path):
+            active.mkdir(parents=True, exist_ok=True)
 
 
 def build_step_config(workspace: Workspace, step: EccStep):
@@ -220,6 +214,8 @@ def build_step_config(workspace: Workspace, step: EccStep):
     if step.name == StepEnum.RCX.value:
         from chipcompiler.utility import json_read
 
+        from .spef_io import is_spef_path
+
         rcx_config = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         step.output.spef = [
             Path(spef_path)
@@ -230,5 +226,5 @@ def build_step_config(workspace: Workspace, step: EccStep):
                 else [corner.get("spef_file", "")]
             )
             for spef_path in (spef_item.values() if isinstance(spef_item, dict) else [spef_item])
-            if spef_path
+            if spef_path and is_spef_path(spef_path)
         ]

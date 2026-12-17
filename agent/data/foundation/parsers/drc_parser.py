@@ -1,6 +1,9 @@
 import json
+import zlib
 from pathlib import Path
 from typing import Any
+
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 
 def parse_drc_artifacts(stage_dir: Path) -> dict[str, Any]:
@@ -21,13 +24,15 @@ def parse_drc_artifacts(stage_dir: Path) -> dict[str, Any]:
 
 
 def _drc_artifact_paths(stage_dir: Path) -> tuple[Path, Path]:
+    from chipcompiler.tools.ecc.artifact_resolvers import resolve_drc_violations
+
     if stage_dir.name == "drc_final_ecc":
         return (
-            stage_dir / "data" / "drc_final" / "violation_map.json",
+            resolve_drc_violations(stage_dir),
             stage_dir / "analysis" / "drc_final_metrics.json",
         )
     return (
-        stage_dir / "data" / "drc" / "violation_map.json",
+        resolve_drc_violations(stage_dir),
         stage_dir / "analysis" / f"{stage_dir.name.split('_', 1)[0]}_metrics.json",
     )
 
@@ -36,8 +41,9 @@ def _parse_violation_map(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            payload = json.load(stream)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
         return []
     raw_items = (
         payload
@@ -97,8 +103,9 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            data = json.load(stream)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
 

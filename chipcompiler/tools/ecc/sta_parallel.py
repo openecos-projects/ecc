@@ -237,6 +237,7 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
             return False
         try:
             data_dir = require_path(step.data.dir, "STA data directory")
+            data_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="agent-sta-", dir=data_dir) as directory:
                 proxy = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)

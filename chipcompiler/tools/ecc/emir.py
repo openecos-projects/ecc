@@ -1,6 +1,7 @@
 """Run iEMIR on the routed database using iPW's per-instance power output."""
 
 import shlex
+from contextlib import ExitStack
 from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
@@ -17,9 +18,11 @@ from chipcompiler.tools.ecc.emir_artifacts import (
 )
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read, json_write
+from chipcompiler.utility.gzip import uncompressed_path
+
+from .artifact_resolvers import resolve_power_ploc
 
 #: The packaged placeholder technology file the workspace injects when none is
 #: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
@@ -76,33 +79,37 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     spef_path = _typical_spef_path(workspace, step, runner)
 
     sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Ongoing)
-    initialized = False
     try:
-        pdn_directory, power_directory = _upstream_directories(workspace, step)
-        initialized = ecc_module.init_emir(
-            output_dir=step.data.steps[StepEnum.EMIR.value],
-            instance_power_file_path=instance_power_path(power_directory),
-            technology_file_path=technology_file,
-            ploc_file_path=config.get("ploc_file_path")
-            or pdn_directory / "data" / "fp" / "pdn_generator" / "power.ploc",
-            spef_path=spef_path,
-            supply_ground_pins=config.get("supply_ground_pins", {}),
-            allow_unmapped_pg_pins=allow_unmapped,
-        )
-        if not initialized:
-            workspace.logger.error("Failed to initialize EMIR")
-            sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
-            return False
-        if not ecc_module.run_emir():
-            workspace.logger.error("EMIR analysis failed")
-            sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
-            return False
+        with ExitStack() as resources:
+            pdn_directory, power_file = _upstream_directories(workspace, step)
+            supports = getattr(
+                getattr(ecc_module, "ecc", None), "supports_gzip_instance_power", None
+            )
+            if power_file.suffix == ".gz" and not (callable(supports) and supports() is True):
+                power_file = Path(
+                    resources.enter_context(uncompressed_path(power_file, step.data.dir))
+                )
+            initialized = ecc_module.init_emir(
+                output_dir=step.data.steps[StepEnum.EMIR.value],
+                instance_power_file_path=power_file,
+                technology_file_path=technology_file,
+                ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
+                spef_path=spef_path,
+                supply_ground_pins=config.get("supply_ground_pins", {}),
+                allow_unmapped_pg_pins=allow_unmapped,
+            )
+            if not initialized:
+                workspace.logger.error("Failed to initialize EMIR")
+                sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
+                return False
+            resources.callback(ecc_module.destroy_emir)
+            if not ecc_module.run_emir():
+                workspace.logger.error("EMIR analysis failed")
+                sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
+                return False
     except Exception:
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         raise
-    finally:
-        if initialized:
-            ecc_module.destroy_emir()
 
     sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Success)
     if not runner.save_data(
@@ -116,8 +123,10 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         if step.output.geometry_manifest is not None:
             publish_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
     except (OSError, ValueError, KeyError) as error:
+        workspace._runtime_publication_degraded = True
         workspace.logger.warning("Failed to publish IR spatial data: %s", error)
     if report_dir is None:
+        workspace._runtime_publication_degraded = True
         workspace.logger.warning("EMIR report directory is not configured")
     else:
         try:
@@ -126,9 +135,10 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
                 report_dir=report_dir,
             )
         except Exception as error:
+            workspace._runtime_publication_degraded = True
             report_dir = None
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    facts = read_emir_report(workspace.directory, native)
+    facts = read_emir_report(workspace.directory, report_dir or native)
     measurements = {
         "emir_ir_drop_ratio": facts.max_ir_drop_pct,
         "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
@@ -170,8 +180,8 @@ def _upstream_directories(workspace: Workspace, step: EccStep) -> tuple[Path, Pa
     if step.directory is None:
         raise ValueError(f"{step.name} step directory is not configured")
     request = load_request(Path(step.directory))
-    power_directory = power_source(request)
-    if power_directory is None:
+    power_file = power_source(request)
+    if power_file is None:
         raise ValueError(
             f"{step.name} has no power analysis: no successful upstream power_analysis "
             "run and no inherited power outputs"
@@ -182,4 +192,4 @@ def _upstream_directories(workspace: Workspace, step: EccStep) -> tuple[Path, Pa
         if pdn is not None
         else StepDirectories.of(workspace).path(StepEnum.POST_FLOORPLAN.value)
     )
-    return pdn_directory, power_directory
+    return pdn_directory, power_file

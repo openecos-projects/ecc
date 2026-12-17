@@ -253,7 +253,9 @@ def _step_artifact(path: Path) -> bool:
     if len(parts) == 2:
         return parts[1] == "state.json"
     return _geometry_directory(path) or (
-        len(parts) == 3 and parts[1] == "output" and path.name.endswith((".def.gz", ".png"))
+        len(parts) == 3
+        and parts[1] == "output"
+        and path.name.endswith((".def.gz", ".png", ".gds", ".merge.json", ".provenance.json"))
     )
 
 

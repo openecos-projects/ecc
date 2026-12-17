@@ -7,22 +7,18 @@ them to the per-corner report/feature directories.
 """
 
 import os
-import shutil
 from pathlib import Path
+
+from chipcompiler.utility.compressed_io import (
+    compress_file_atomic,
+    link_or_copy_atomic,
+)
 
 STA_REQUIRED_STRUCTURED_FILENAMES = ("qor_summary.json",)
 
 
 def copy_sta_artifact(source_path: Path, destination_dir: Path) -> None:
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    target_path = destination_dir / source_path.name
-    temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-    temporary_path.unlink(missing_ok=True)
-    try:
-        os.link(source_path, temporary_path)
-    except OSError:
-        shutil.copy2(source_path, temporary_path)
-    temporary_path.replace(target_path)
+    link_or_copy_atomic(source_path, destination_dir / source_path.name)
 
 
 def discard_sta_outputs(directory) -> None:
@@ -32,7 +28,7 @@ def discard_sta_outputs(directory) -> None:
     root = Path(directory) if directory else None
     if root is None or not root.is_dir():
         return
-    for pattern in ("*.rpt", "*.json", "*.sdf", "*.gdisplay"):
+    for pattern in ("*.rpt", "*.json", "*.sdf", "*.sdf.gz", "*.gdisplay"):
         for stale_path in root.glob(pattern):
             if stale_path.is_file():
                 stale_path.unlink()
@@ -61,6 +57,8 @@ def publish_sta_artifacts(
     report_dir: str | os.PathLike[str],
     feature_dir: str | os.PathLike[str],
     modes: tuple[str, ...],
+    *,
+    output_sdf: bool = True,
 ) -> None:
     """Validate iSTA outputs under work_dir and copy them to the corner directories."""
     timing_report_dir = Path(work_dir) / "timing_reporter"
@@ -76,9 +74,9 @@ def publish_sta_artifacts(
     # Validate every requested mode before mutating any destination, so a
     # failed run cannot leave a partially updated artifact set behind.
     sdf_paths: list[Path] = []
-    if "report" in modes:
-        if not report_paths:
-            raise FileNotFoundError("iSTA did not produce requested text reports")
+    if "report" in modes and not report_paths:
+        raise FileNotFoundError("iSTA did not produce requested text reports")
+    if "report" in modes and output_sdf:
         sdf_paths = sorted((Path(work_dir) / "sdf_writer").glob("*.sdf"))
         if not sdf_paths:
             raise FileNotFoundError(
@@ -91,22 +89,30 @@ def publish_sta_artifacts(
             raise FileNotFoundError(
                 f"iSTA did not produce requested structured artifacts: {', '.join(missing)}"
             )
+    published_sources: list[Path] = []
     try:
         if "report" in modes:
             report_root = Path(report_dir)
             for source_path in report_paths:
                 copy_sta_artifact(source_path, report_root)
+                published_sources.append(source_path)
             for sdf_path in sdf_paths:
-                copy_sta_artifact(sdf_path, report_root)
+                target = report_root / f"{sdf_path.name}.gz"
+                compress_file_atomic(sdf_path, target, verify=True)
+                published_sources.append(sdf_path)
         if "structured" in modes:
             feature_root = Path(feature_dir)
             for source_path in structured_paths:
                 copy_sta_artifact(source_path, feature_root)
+                published_sources.append(source_path)
     except Exception:
         # Publication is all-or-nothing: a partial set left behind by a
-        # failed run must not remain visible as current artifacts.
+        # failed run must not remain visible as current artifacts, while the
+        # native scratch sources remain intact for inspection.
         if "report" in modes:
             discard_sta_outputs(report_dir)
         if "structured" in modes:
             discard_sta_outputs(feature_dir)
         raise
+    for source_path in published_sources:
+        source_path.unlink(missing_ok=True)

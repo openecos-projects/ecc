@@ -39,6 +39,7 @@ from chipcompiler.engine.workspace.provenance import (
 from chipcompiler.project.runtime_processes import is_run_history_file
 from chipcompiler.utility.path import path_is_within
 
+_REPLAY_VIEW_FILENAME = "replay-view.json"
 _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
@@ -82,6 +83,7 @@ def publish_copied_workspace(
     source_workspace_id: str = "",
     target_workspace_id: str = "",
     hardlink_top_dirs: frozenset[str] = frozenset(),
+    reset_dirs: frozenset[str] = frozenset(),
     prepare_workspace: Callable[[Any], None] | None = None,
     rewrite_target: Callable[[Path, Path], None] | None = None,
     commit_workspace: WorkspacePublisher | None = None,
@@ -128,6 +130,15 @@ def publish_copied_workspace(
                 directory = Path(path)
                 if directory == source:
                     return [".agent"]
+                if directory.parent == source and directory.name in reset_dirs:
+                    return [
+                        name
+                        for name in names
+                        if name in {"output", "data", "feature", "analysis", "report", "log"}
+                        and (directory / name).is_dir()
+                    ]
+                if directory == source / "home":
+                    return [name for name in names if name == _REPLAY_VIEW_FILENAME]
                 if directory == source / "log":
                     return [name for name in names if is_run_history_file(name)]
                 return []
@@ -251,7 +262,7 @@ def derive_workspace(
     }
     prior_provenance = read_upstream_provenance(source)
     source_id = source_workspace_id or source.name
-    hardlink_top_dirs = _plan_hardlink_top_dirs(
+    hardlink_top_dirs, reset_dirs = _plan_copy_dirs(
         source,
         reset_from_step=reset_from_step,
         through_step=through_step,
@@ -305,6 +316,7 @@ def derive_workspace(
         source_workspace_id=source_workspace_id,
         target_workspace_id=target_workspace_id,
         hardlink_top_dirs=hardlink_top_dirs,
+        reset_dirs=reset_dirs,
         prepare_workspace=prepare_workspace,
         rewrite_target=rewrite_target,
         commit_workspace=commit_workspace,
@@ -326,15 +338,15 @@ def _use_bounded_derive(step_names: list[str], through_step: str, *, bounded: bo
     )
 
 
-def _plan_hardlink_top_dirs(
+def _plan_copy_dirs(
     source: Path,
     *,
     reset_from_step: str,
     through_step: str,
     bounded: bool | None,
-) -> frozenset[str]:
+) -> tuple[frozenset[str], frozenset[str]]:
     if not reset_from_step:
-        return frozenset()
+        return frozenset(), frozenset()
     from chipcompiler.data import StateEnum
     from chipcompiler.data.flow.document import load_flow_document
     from chipcompiler.data.step import recorded_step_directory
@@ -342,17 +354,17 @@ def _plan_hardlink_top_dirs(
     try:
         document = load_flow_document(source / "home" / "flow.json")
     except Exception:
-        return frozenset()
+        return frozenset(), frozenset()
     records = document.get("steps", [])
     if not isinstance(records, list):
-        return frozenset()
+        return frozenset(), frozenset()
     step_names = [
         str(record.get("name", ""))
         for record in records
         if isinstance(record, dict) and record.get("name")
     ]
     if reset_from_step not in step_names:
-        return frozenset()
+        return frozenset(), frozenset()
     start_index = step_names.index(reset_from_step)
     use_bounded = _use_bounded_derive(step_names, through_step, bounded=bounded)
     dirs: set[str] = set()
@@ -365,7 +377,8 @@ def _plan_hardlink_top_dirs(
             continue
     if not use_bounded:
         dirs.add("origin")
-    return frozenset(dirs)
+    suffix = frozenset(recorded_step_directory(row) for row in records[start_index:])
+    return frozenset(dirs), suffix
 
 
 def _prepare_derived_flow(

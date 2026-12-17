@@ -19,7 +19,6 @@ from chipcompiler.data import (
     CheckOwner,
     CheckPolicy,
     CheckState,
-    EccData,
     EccOutput,
     SkippableStepEnum,
     StateEnum,
@@ -471,12 +470,11 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     layout; a run without a recorded result leaves whatever violations the
     antenna check then reports.
     """
-    data_dir = (
-        step.data.steps.get(StepEnum.FILLER.value) if isinstance(step.data, EccData) else None
-    )
-    repair_json = (
-        Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
-    )
+    from .artifact_resolvers import resolve_antenna_repair_step
+
+    data_dir = step.data.workdir_for(step.name)
+    root = step.directory or (data_dir.parents[1] if data_dir else None)
+    repair_json = resolve_antenna_repair_step(root) if root else None
     repaired = repair_json is not None and repair_json.is_file()
     return _item(
         item_id="quality.antenna.repair",
@@ -531,9 +529,11 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
     elif step.name == StepEnum.RCX.value:
         spefs = getattr(step.output, "spef", []) or []
         files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
-        if not files:
-            output_dir = step.output.dir
-            files = sorted(Path(output_dir).glob("*.spef")) if output_dir else []
+        if step.output.dir:
+            from .spef_io import published_spefs, spef_logical_stem
+
+            found = published_spefs(Path(step.output.dir))
+            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
         state = (
             "pass" if files and all(_file_state(path)[0] == "pass" for path in files) else "failed"
         )

@@ -178,7 +178,7 @@ def test_parasitics_source_names_where_the_step_reads_parasitics(tmp_path):
         ParasiticsSource(None),
         ParasiticsSource(None),
         ParasiticsSource(inherited),
-        ParasiticsSource(tmp_path / "rcx_ecc" / "output"),
+        ParasiticsSource(tmp_path / "rcx_ecc" / "output", (inherited / "gcd.spef",)),
     ]
 
 

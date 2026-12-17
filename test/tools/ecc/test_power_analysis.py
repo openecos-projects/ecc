@@ -80,6 +80,9 @@ class FakePowerModule:
             power_report_dir = self.output_dir / "power_reporter"
             power_report_dir.mkdir(parents=True)
             (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(POWER_REPORT_TEXT)
+            (power_report_dir / "instance_power.tsv").write_text(
+                "instance_name\ttotal_power_w\na\t1.0\n"
+            )
         return True
 
     def destroy_pw(self):
@@ -177,7 +180,7 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
         ("save_data",),
         ("run_analysis",),
     ]
-    assert (power_data_dir / "power_reporter" / STA_POWER_REPORT_FILENAME).is_file()
+    assert not (power_data_dir / "power_reporter" / STA_POWER_REPORT_FILENAME).exists()
     assert step.report.step.read_text(encoding="utf-8") == POWER_REPORT_TEXT
     assert read_sta_power_summary_json(step.feature.dir / STA_POWER_SUMMARY_FILENAME) is not None
     power_step = json.loads(
@@ -338,6 +341,7 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
 
 def test_power_analysis_native_module_methods_forward_to_ecc(tmp_path):
     native = Mock()
+    native.spef_init.return_value = True
     native.init_pw.return_value = True
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = native

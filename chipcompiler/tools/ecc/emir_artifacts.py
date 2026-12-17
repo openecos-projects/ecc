@@ -3,13 +3,13 @@
 import csv
 import hashlib
 import json
-import os
-import shutil
 from collections.abc import Iterator
 from heapq import nlargest
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
+
+from chipcompiler.utility.compressed_io import move_file_atomic
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
@@ -26,12 +26,18 @@ def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path | No
             path.unlink(missing_ok=True)
 
 
-def publish_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> None:
+def publish_ir_snapshot(
+    data_dir: str | Path, geometry_manifest: str | Path, *, fallback_dir: str | Path | None = None
+) -> None:
     """Bind native structured IR samples to the just-saved geometry snapshot."""
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     if any(reporter.glob("*.gdisplay")):
         return  # Native binary assets are bound by the shared geometry publisher.
     source = reporter / "ir_drop.json"
+    if not source.is_file() and fallback_dir is not None:
+        candidate = Path(fallback_dir) / "ir_drop.json"
+        if candidate.is_file():
+            source = candidate
     if not source.is_file():
         return  # Older ecc-tools runtimes still publish their textual reports.
     manifest = Path(geometry_manifest)
@@ -57,11 +63,15 @@ def refresh_ir_snapshot(step) -> None:
     """Rebind legacy IR when another reporter updated the shared geometry manifest."""
     manifest = step.output.geometry_manifest
     if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
-        publish_ir_snapshot(step.data.steps["emir"], manifest)
+        publish_ir_snapshot(
+            step.data.steps["emir"],
+            manifest,
+            fallback_dir=getattr(getattr(step, "report", None), "dir", None),
+        )
 
 
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
-    """Publish native iEMIR reports into report_dir without duplicating large blobs."""
+    """Move native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
@@ -78,14 +88,7 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
         if has_binary_display and source_path.name == "ir_drop.json":
             continue
         target_path = report_root / source_path.relative_to(reporter_dir)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-        temporary_path.unlink(missing_ok=True)
-        try:
-            os.link(source_path, temporary_path)
-        except OSError:
-            shutil.copy2(source_path, temporary_path)
-        temporary_path.replace(target_path)
+        move_file_atomic(source_path, target_path)
 
 
 class IrHotspot(TypedDict):

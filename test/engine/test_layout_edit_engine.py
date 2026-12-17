@@ -103,6 +103,18 @@ def test_atomic_edit_reset(edit_workspace):
     )
 
 
+def test_filler_edit_invalidates_gds_and_metadata(edit_workspace):
+    output = next(edit_workspace.glob("*/output/gcd_filler.def.gz")).parent
+    files = [
+        output / name
+        for name in ("gcd_filler.gds", "gcd_filler.merge.json", "gcd_filler.gds.provenance.json")
+    ]
+    for path in files:
+        path.write_bytes(b"stale")
+    mutate(edit_workspace, "filler", action="apply", patch=PATCH)
+    assert not any(path.exists() for path in files)
+
+
 def test_failure_after_publication_rolls_back(edit_workspace, monkeypatch):
     root = edit_workspace
     before = files(root)

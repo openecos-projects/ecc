@@ -914,8 +914,9 @@ def test_load_workspace_restores_pdk_root_from_parameters(
     assert all(path.is_relative_to(resolved_root) for path in loaded.pdk.libs)
 
 
+@pytest.mark.parametrize("compressed", [False, True])
 def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
-    tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
+    tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters, compressed
 ):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     tech = next((pdk_root / "prtech").rglob("*.lef"))
@@ -923,8 +924,10 @@ def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
     lib = next(pdk_root.rglob("*.lib"))
     sdc_source = tmp_path / "source.sdc"
     sdc_source.write_text(SDC_INPUT_TEMPLATE)
-    spef_source = tmp_path / "source.spef"
-    spef_source.write_text("# spef\n")
+    import gzip
+
+    spef_source = tmp_path / ("source.spef.gz" if compressed else "source.spef")
+    spef_source.write_bytes(gzip.compress(b"# spef\n") if compressed else b"# spef\n")
     pdk_json = tmp_path / "pdk.json"
     pdk_json.write_text(
         json.dumps(
@@ -953,7 +956,7 @@ def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
     )
 
     origin_sdc = (workspace_dir / "origin" / "source.sdc").resolve()
-    origin_spef = (workspace_dir / "origin" / "source.spef").resolve()
+    origin_spef = (workspace_dir / "origin" / spef_source.name).resolve()
     assert origin_sdc.is_file()
     assert origin_spef.is_file()
 

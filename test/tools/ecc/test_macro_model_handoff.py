@@ -29,7 +29,7 @@ def test_model_pair_is_extracted_once_and_published_without_losing_hold(tmp_path
     native.lib_init.assert_called_once_with(lib_paths=["std.lib", "child_max.lib", "child_min.lib"])
     native.init_sta.assert_called_once_with(
         config="",
-        config_dict={"-temp_directory_path": str(tmp_path / "work")},
+        config_dict={"-output_sdf": "0", "-temp_directory_path": str(tmp_path / "work")},
         min_lib_paths=["child_min.lib"],
     )
     native.extract_lib.assert_called_once()
@@ -38,6 +38,8 @@ def test_model_pair_is_extracted_once_and_published_without_losing_hold(tmp_path
         "core.lib": "setup model",
         "core_min.lib": "hold model",
     }
+    assert not (raw / "core_max.lib").exists()
+    assert not (raw / "core_min.lib").exists()
 
 
 @pytest.mark.parametrize("content", [None, ""])

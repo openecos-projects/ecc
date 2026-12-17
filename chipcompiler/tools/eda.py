@@ -4,7 +4,14 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
-from chipcompiler.data import StepMetrics, ToolName, Workspace, WorkspaceStep, log_workspace_step
+from chipcompiler.data import (
+    EccOutput,
+    StepMetrics,
+    ToolName,
+    Workspace,
+    WorkspaceStep,
+    log_workspace_step,
+)
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
 
@@ -169,6 +176,7 @@ def run_step_with_capture(
     try:
         display_started_ns = geometry_display.begin(step)
     except Exception:
+        workspace._runtime_publication_degraded = True
         logger.warning("Cannot prepare display data for %s", step.name, exc_info=True)
         display_started_ns = None
     with capture_step(
@@ -176,9 +184,14 @@ def run_step_with_capture(
     ) as outcome:
         outcome["ok"] = run_tool(workspace, step, ecc_module)
         if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
+            from chipcompiler.data.flow.options import geometry_snapshot_requested
+
             from .lec_layout import save_checked_layout
 
-            save_checked_layout(workspace, step, ecc_module)
+            if geometry_snapshot_requested(workspace) and not save_checked_layout(
+                workspace, step, ecc_module
+            ):
+                workspace._runtime_publication_degraded = True
         if display_started_ns is not None and (
             outcome["ok"] or (inserted_step_kind(step.name) or step.name) in CHECKS
         ):
@@ -191,6 +204,7 @@ def run_step_with_capture(
 
                     refresh_ir_snapshot(step)
             except Exception:
+                workspace._runtime_publication_degraded = True
                 logger.warning("Cannot publish display data for %s", step.name, exc_info=True)
         return outcome["ok"]
 
@@ -221,6 +235,11 @@ def save_layout_image(workspace: Workspace, step: WorkspaceStep) -> bool:
         return True
     if os.path.exists(image) and os.path.getsize(image) > 0:
         # Geometry snapshots already render the thumbnail; keep it.
+        return True
+
+    gds_file = step.output.gds if isinstance(step.output, EccOutput) else None
+    if gds_file is None or not os.path.exists(gds_file):
+        # Non-GDS steps (e.g. synthesis, preplace) have no KLayout fallback input.
         return True
 
     # check eda tool exist

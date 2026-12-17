@@ -89,7 +89,12 @@ class StepDiagnosticContext:
         if self.step_name == "drc" and not feature:
             feature = read("data/drc/drc_summary.json")
         if self.step_name == "lvs" and not feature:
-            feature = read("data/lvs/lvs_reporter/ilvs.json")
+            from chipcompiler.tools.ecc.artifact_resolvers import resolve_lvs_detail
+
+            detail = resolve_lvs_detail(directory)
+            current = self.current_report(detail.relative_to(directory).as_posix(), started_at)
+            if current:
+                feature = read_bounded_json_object(current, CHECKLIST_READ_MAX_BYTES).data or {}
         body = feature.get(self.step_name, feature)
         self.feature_data = body if isinstance(body, dict) else {}
 

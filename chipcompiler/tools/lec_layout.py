@@ -27,8 +27,15 @@ def save_checked_layout(
     )
     if view.output.geometry is None:
         return False
+    from chipcompiler.utility.compressed_io import link_or_copy_atomic
+
+    from .ecc.geometry_reuse import publish_reused_geometry
+
     owned = module is None
     try:
+        if publish_reused_geometry(workspace, view):
+            link_or_copy_atomic(step.input.def_, require_path(view.output.def_, "checked DEF"))
+            return True
         if module is None:
             module = create_db_engine(workspace, view)
         if module is None:

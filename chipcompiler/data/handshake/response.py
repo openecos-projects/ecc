@@ -83,14 +83,22 @@ def _analysis_outputs(
     for item in flow_step_policy(request.step).provides:
         match item:
             case AnalysisData.PARASITICS if isinstance(step.output, EccOutput):
-                outputs[item] = tuple(Path(path) for path in step.output.spef)
+                from chipcompiler.tools.ecc.spef_io import find_spef_files
+
+                outputs[item] = (
+                    tuple(find_spef_files(step.output.dir))
+                    if step.output.dir
+                    else tuple(Path(path) for path in step.output.spef)
+                )
             case AnalysisData.GOLDEN_NETLIST:
                 golden = getattr(step.output, "golden_verilog", None)
                 outputs[item] = (Path(golden),) if golden else ()
             case AnalysisData.POWER:
                 from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 
-                outputs[item] = (instance_power_path(request.directory),)
+                power = instance_power_path(request.directory)
+                if power.is_file():
+                    outputs[item] = (power,)
             case _:
                 pass
     return outputs

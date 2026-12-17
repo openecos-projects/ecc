@@ -1,7 +1,5 @@
 """Stale cleanup and bounded summary publication for LVS artifacts."""
 
-import os
-import shutil
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -9,6 +7,7 @@ from typing import Any
 
 from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
 from chipcompiler.utility.path import optional_path
 
 LVS_STEP_VIOLATION_PREVIEW_LIMIT = 100
@@ -17,15 +16,6 @@ LVS_STEP_VIOLATION_PREVIEW_LIMIT = 100
 def _unlink_file(path: Path | None) -> None:
     if path is not None and path.is_file():
         path.unlink()
-
-
-def _link_or_copy(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _unlink_file(target)
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copy2(source, target)
 
 
 def _lvs_reporter_dir(step: EccStep) -> Path | None:
@@ -113,7 +103,11 @@ def build_lvs_step_summary(
 def wipe_stale_lvs_outputs(step: EccStep) -> None:
     """Remove native and published LVS outputs before a run so old reports cannot survive."""
     _unlink_file(optional_path(step.report.step))
-    _unlink_file(optional_path(step.feature.step))
+    feature = optional_path(step.feature.step)
+    _unlink_file(feature)
+    if feature:
+        _unlink_file(feature.with_name("lvs_detail.json.gz"))
+        _unlink_file(feature.with_name("lvs_detail.json"))
     reporter_dir = _lvs_reporter_dir(step)
     if reporter_dir is not None:
         _unlink_file(reporter_dir / "ilvs.rpt")
@@ -133,34 +127,38 @@ def copy_lvs_outputs(workspace: Workspace, step: EccStep) -> bool:
         return False
 
     report_source = reporter_dir / "ilvs.rpt"
-    if report_target is not None and report_source.is_file():
-        _link_or_copy(report_source, report_target)
-        workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
-
     feature_source = reporter_dir / "ilvs.json"
     if feature_target is None or not feature_source.is_file():
+        if report_target is not None and report_source.is_file():
+            move_file_atomic(report_source, report_target)
+            workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
         return False
     try:
         raw = json_read_strict(feature_source)
     except (OSError, JsonReadError):
+        if report_target is not None and report_source.is_file():
+            move_file_atomic(report_source, report_target)
+            workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
         return False
     if not isinstance(raw, dict):
+        if report_target is not None and report_source.is_file():
+            move_file_atomic(report_source, report_target)
+            workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
         return False
 
-    detail_artifact = feature_source.name
-    step_dir = optional_path(getattr(step, "directory", None))
-    if step_dir is not None:
-        try:
-            detail_artifact = feature_source.resolve().relative_to(step_dir.resolve()).as_posix()
-        except ValueError:
-            detail_artifact = feature_source.name
-
-    summary = build_lvs_step_summary(raw, detail_artifact=detail_artifact)
+    summary = build_lvs_step_summary(raw, detail_artifact="feature/lvs_detail.json.gz")
     if summary is None:
+        if report_target is not None and report_source.is_file():
+            move_file_atomic(report_source, report_target)
+            workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
         return False
 
-    feature_target.parent.mkdir(parents=True, exist_ok=True)
+    compress_file_atomic(feature_source, feature_target.with_name("lvs_detail.json.gz"))
     if not json_write(feature_target, summary, indent=2):
         return False
+    feature_source.unlink(missing_ok=True)
+    if report_target is not None and report_source.is_file():
+        move_file_atomic(report_source, report_target)
+        workspace.logger.info("Published LVS report %s to %s", report_source, report_target)
     workspace.logger.info("Published LVS summary from %s to %s", feature_source, feature_target)
     return True

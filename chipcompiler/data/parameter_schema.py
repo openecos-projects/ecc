@@ -175,6 +175,17 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="1000",
     ),
     ParamSchema(
+        param="flow.keep_step_data",
+        group="flow",
+        name="keep_step_data",
+        type="bool",
+        default=False,
+        applies="all",
+        description="Keep intermediate step data after successful publication",
+        maps_to="keep_step_data",
+        example="true",
+    ),
+    ParamSchema(
         param="flow.run_analysis",
         group="flow",
         name="run_analysis",

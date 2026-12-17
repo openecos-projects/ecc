@@ -1,13 +1,12 @@
 """iMJ antenna verification runner and report/coverage helpers."""
 
-import os
-import shutil
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
-from chipcompiler.utility import json_read
+from chipcompiler.utility import json_read, json_read_strict, json_write
+from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
 from chipcompiler.utility.json import finite_number
 
 _DIAGNOSTIC_KEYS = (
@@ -102,6 +101,13 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsMod
     step_json = repair_dir / "antenna_repair.step.json"
     report_path = repair_dir / "antenna_repair.rpt"
     # A failed rerun must not expose an old repair as the current result.
+    root = Path(step.directory) if step.directory else Path(data_dir).parents[1]
+    publications = [
+        (step_json, root / "feature" / step_json.name),
+        (report_path, root / "report" / report_path.name),
+    ]
+    for _, target in publications:
+        target.unlink(missing_ok=True)
     step_json.unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
     try:
@@ -112,6 +118,9 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsMod
             exc,
         )
         return False
+    for source, target in publications:
+        if source.is_file():
+            move_file_atomic(source, target)
     if not repaired:
         workspace.logger.warning(
             "Antenna repair did not complete; the antenna check reports the remaining violations"
@@ -136,7 +145,10 @@ def run_antenna_check(
         raise ValueError("Antenna check step JSON path is not configured")
     # A failed rerun must not expose an old report as the current result.
     native_report.unlink(missing_ok=True)
-    (data_dir / "antenna_checker" / "antenna_violations.json").unlink(missing_ok=True)
+    detail = native_report.with_name("antenna_violations.json")
+    archive = step_json_path.with_name("antenna_violations.json.gz")
+    for stale in (detail, archive, archive.with_suffix("")):
+        stale.unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
     step_json_path.unlink(missing_ok=True)
     step_json_path.with_suffix(".gdisplay").unlink(missing_ok=True)
@@ -169,12 +181,14 @@ def run_antenna_check(
         if not step_json_path.is_file():
             workspace.logger.error("Antenna check step JSON is missing: %s", step_json_path)
             return False
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.unlink(missing_ok=True)
-        try:
-            os.link(native_report, report_path)
-        except OSError:
-            shutil.copy2(native_report, report_path)
+        move_file_atomic(native_report, report_path)
+        if detail.is_file():
+            compress_file_atomic(detail, archive)
+            payload = json_read_strict(step_json_path)
+            payload["detail_artifact"] = "feature/antenna_violations.json.gz"
+            if not json_write(step_json_path, payload):
+                return False
+            detail.unlink(missing_ok=True)
         # Success means execution/reporting completed, not zero violations
         # or complete antenna-rule coverage in the technology/cell LEFs.
         # Coverage is judged by the signoff checklist (quality.antenna.coverage);

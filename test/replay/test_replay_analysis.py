@@ -228,3 +228,24 @@ def test_harden_deliverables_isolate_escaping_paths(tmp_path):
 
     assert [item["label"] for item in result["items"]] == ["valid.lef"]
     assert len(unavailable) == 2
+
+
+def test_antenna_uses_one_current_valid_detail_source(tmp_path):
+    import gzip
+
+    step = SimpleNamespace(name="antenna_check", directory=tmp_path / "step")
+    archive = step.directory / "feature/antenna_violations.json.gz"
+    legacy = step.directory / "data/mj/antenna_checker/antenna_violations.json"
+    for path in (archive, legacy):
+        path.parent.mkdir(parents=True)
+    data = b'{"violations":[{"type":"antenna","ratio":1.5}]}'
+    archive.write_bytes(gzip.compress(data))
+    legacy.write_bytes(data)
+    archive.with_name("antenna_check.step.json").write_text('{"antenna_check":{}}')
+    for i, expected in enumerate((archive, legacy)):
+        attempt = tmp_path / str(i)
+        result = collect_analysis(step, attempt, 0)
+        payload = json.loads((attempt / result["analysis"]).read_text())
+        (view,) = payload["views"]
+        assert view["source"]["report"] == expected.relative_to(step.directory).as_posix()
+        archive.write_bytes(b"corrupt")

@@ -88,6 +88,10 @@ def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: l
     for workspace_step in unique_steps:
         _reset_step_subflow(workspace_step)
         _reset_step_checklist(workspace_step)
+    if unique_steps:
+        replay_view = workspace_root / "home" / "replay-view.json"
+        if replay_view.is_symlink() or replay_view.is_file():
+            replay_view.unlink(missing_ok=True)
 
 
 def reset_workspace_flow(

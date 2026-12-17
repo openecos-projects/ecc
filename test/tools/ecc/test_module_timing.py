@@ -104,7 +104,7 @@ def test_run_timing_splits_text_reports_and_structured_artifacts(tmp_path):
     )
 
     assert sorted(path.name for path in report_dir.iterdir()) == sorted(
-        ["gcd.sdf", *module.ecc.text_report_filenames]
+        ["gcd.sdf.gz", *module.ecc.text_report_filenames]
     )
     assert (feature_dir / "qor_summary.json").is_file()
     assert (feature_dir / "timing_paths.json").is_file()
@@ -113,6 +113,7 @@ def test_run_timing_splits_text_reports_and_structured_artifacts(tmp_path):
     )
     assert init_config["config_dict"] == {
         "-temp_directory_path": str(tmp_path / "data" / "sta"),
+        "-output_sdf": "1",
         "-output_timing_reports": "1",
         "-output_timing_features": "1",
         "-timing_path_limit": "7",
@@ -207,7 +208,7 @@ def test_run_timing_publishes_sdf_alongside_text_reports(tmp_path):
     )
 
     assert sorted(path.name for path in report_dir.iterdir()) == [
-        "gcd.sdf",
+        "gcd.sdf.gz",
         "qor_summary.rpt",
         "timing_max_in2out.rpt",
         "timing_max_in2reg.rpt",
@@ -261,7 +262,7 @@ def test_run_timing_removes_stale_sdf_when_rerun_fails(tmp_path):
         output_modes=("report",),
         corner="MAX_125/RCworst",
     )
-    assert (report_dir / "gcd.sdf").is_file()
+    assert (report_dir / "gcd.sdf.gz").is_file()
 
     module.ecc.emit_sdf = False
     with pytest.raises(FileNotFoundError, match="SDF"):
@@ -272,7 +273,7 @@ def test_run_timing_removes_stale_sdf_when_rerun_fails(tmp_path):
             corner="MAX_125/RCworst",
         )
 
-    assert not (report_dir / "gcd.sdf").exists()
+    assert not (report_dir / "gcd.sdf.gz").exists()
 
 
 def test_run_timing_publishes_nothing_when_structured_artifact_missing(tmp_path):
@@ -320,6 +321,7 @@ def test_run_timing_forwards_path_arguments(tmp_path):
                 "min_lib_paths": ["/macro/core_min.lib"],
                 "config_dict": {
                     "-temp_directory_path": str(tmp_path / "sta_work"),
+                    "-output_sdf": "1",
                     "-output_timing_reports": "1",
                     "-output_timing_features": "1",
                     "-timing_path_limit": "20",

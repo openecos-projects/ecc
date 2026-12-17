@@ -72,5 +72,6 @@ def test_binary_assets_bypass_legacy_reports_and_are_discarded_on_rerun(tmp_path
     reports = tmp_path / "reports"
     publish_emir_reports(data, reports)
     assert sorted(p.name for p in reports.iterdir()) == ["summary.rpt"]
+    assert not (reporter / "summary.rpt").exists()
     discard_ir_snapshot(data, manifest)
-    assert list(reporter.iterdir()) == [reporter / "summary.rpt"]
+    assert list(reporter.iterdir()) == []

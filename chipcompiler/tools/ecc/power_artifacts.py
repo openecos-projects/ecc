@@ -16,6 +16,9 @@ from chipcompiler.tools.ecc.sta_qor import (
     sta_power_summary_payload,
 )
 from chipcompiler.utility import json_write
+from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
+
+from .artifact_resolvers import resolve_instance_power
 
 
 def power_report_path(data_dir: str | Path) -> Path:
@@ -56,7 +59,22 @@ def step_power_summary_path(power_step_directory: str | Path) -> Path:
 
 def instance_power_path(power_step_directory: str | Path) -> Path:
     """Return iPW's per-instance power TSV consumed by iEMIR."""
-    return native_power_report_path(power_step_directory).with_name("instance_power.tsv")
+    return resolve_instance_power(Path(power_step_directory))
+
+
+def publish_instance_power(data_dir: Path, output_dir: Path, *, compress: bool) -> Path:
+    source = power_report_path(data_dir).with_name("instance_power.tsv")
+    with source.open(encoding="utf-8") as stream:
+        lines = (line.strip() for line in stream if line.strip() and not line.startswith("#"))
+        header = next(lines, "").split("\t")
+        if not {"instance_name", "total_power_w"} <= set(header) or not next(lines, ""):
+            raise ValueError(f"Empty or invalid instance power report: {source}")
+    target = output_dir / ("instance_power.tsv.gz" if compress else "instance_power.tsv")
+    if compress:
+        compress_file_atomic(source, target, remove_source=True)
+    else:
+        move_file_atomic(source, target)
+    return target
 
 
 def discard_power_artifacts(
@@ -67,6 +85,9 @@ def discard_power_artifacts(
 ) -> None:
     """Invalidate raw and derived power artifacts before an iPW rerun."""
     power_report_path(data_dir).unlink(missing_ok=True)
+    power_report_path(data_dir).with_name("instance_power.tsv").unlink(missing_ok=True)
+    for name in ("instance_power.tsv", "instance_power.tsv.gz"):
+        (Path(feature_dir).parent / "output" / name).unlink(missing_ok=True)
     if geometry_dir:
         for name in ("power", "power.tmp"):
             target = Path(geometry_dir) / name
@@ -79,16 +100,13 @@ def discard_power_artifacts(
 
 
 def publish_power_report(data_dir: str | Path, report_path: str | Path) -> Path:
-    """Atomically copy iPW's native report to the step report path."""
+    """Atomically move iPW's native report to the step report path."""
     source_path = power_report_path(data_dir)
     if not source_path.is_file():
         raise FileNotFoundError(f"iPW power report does not exist: {source_path}")
 
     target_path = Path(report_path)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-    shutil.copy2(source_path, temporary_path)
-    temporary_path.replace(target_path)
+    move_file_atomic(source_path, target_path)
     return target_path
 
 

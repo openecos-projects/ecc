@@ -133,3 +133,13 @@ def test_rtl_whose_inputs_cannot_be_identified_is_never_proven(tmp_path, option)
     result = _proven_result(tmp_path, golden, gate, golden_kind="rtl_filelist")
 
     assert lec_result_status(result, golden_verilog=golden, gate_verilog=gate) == "stale"
+
+
+@pytest.mark.parametrize("suffix", [".v", ".v.gz"])
+def test_golden_name_keeps_entire_netlist_suffix(tmp_path, suffix):
+    from chipcompiler.tools.lec_result import derive_golden_path
+
+    assert (
+        derive_golden_path(tmp_path / f"design_synthesis{suffix}")
+        == tmp_path / f"design_synthesis_golden{suffix}"
+    )
