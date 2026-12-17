@@ -4,55 +4,29 @@ Parallel STA applies to every workspace's `sta` step. The generated STA
 configuration supplies the upper bound; memory headroom limits dispatch.
 """
 
-import json
-import multiprocessing
-import os
 import shutil
-import sys
-import time
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import is_sta_step
-from chipcompiler.engine.memory import read_memory_status
-from chipcompiler.engine.step.execution import get_process_rss_mb
-from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
+from chipcompiler.engine.memory import get_process_rss_mb
 from chipcompiler.tools.ecc import runner
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.corner_runner import (
+    check_cancelled,
+    corner_workers,
+    isolated_corner_module,
+    run_corner_processes,
+)
 from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
-from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.path import MissingPathError, require_path
-from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
 
 def sta_workers(workspace, step) -> int:
     if not is_sta_step(step):
         return 1
-    path = workspace.config.get("sta")
-    if not path:
-        return 1
-    with open(path, encoding="utf-8") as stream:
-        config = json.load(stream)
-    value = config.get("max_parallel_corners", 1)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError("STA max_parallel_corners must be a positive integer")
-    corner_count = sum(
-        len(corners) for group in config.get("signoff", []) for corners in group.values()
-    )
-    if sys.platform != "linux":
-        return 1
-    env_budget = env_thread_budget()
-    if env_budget is not None:
-        return min(value, max(1, corner_count), env_budget)
-    cpu_count = min(max(1, os.cpu_count() or 1), thread_budget())
-    return min(value, max(1, corner_count), cpu_count)
-
-
-def _memory_headroom_mb():
-    status = read_memory_status()
-    return max(0, status.available_mb - max(1024, status.total_mb * 0.1))
+    return corner_workers(workspace)
 
 
 def run_timing_corner(module, context, **job):
@@ -66,20 +40,11 @@ def run_timing_corner(module, context, **job):
 
 
 def _run_corner(db_config, snapshot, job, log_path):
-    from chipcompiler.replay.capture import anchor_native_capture
-
-    _arm_parent_death_signal()
-    redirect_stdio_to_file(str(log_path))
-    anchor_native_capture()
-    module = ECCToolsModule()
-    try:
-        module.init_config(db_config, job["work_dir"], job["feature_dir"])
-        if not module.load_data(snapshot):
-            raise RuntimeError("STA worker failed to load candidate database snapshot")
+    with isolated_corner_module(
+        db_config, snapshot, job["work_dir"], job["feature_dir"], log_path
+    ) as module:
         context = job.pop("replay_context")
         run_timing_corner(module, context, **job)
-    finally:
-        module.close()
 
 
 def get_sta_process_rss_mb(pid):
@@ -103,69 +68,6 @@ def track_sta_process_memory(pid, stop_event, peak_memory):
         peak_memory[0] = max(peak_memory[0], get_sta_process_rss_mb(pid))
         if stop_event.wait(0.1):
             return
-
-
-def _check_cancelled(workspace):
-    observer = getattr(workspace, "_runtime_flow_observer", None)
-    callback = getattr(observer, "raise_if_cancelled", None)
-    if callable(callback):
-        callback()
-    event = getattr(workspace, "_ecc_cancel_event", None)
-    if event is not None and event.is_set():
-        raise RuntimeError("STA cancelled")
-
-
-def _run_processes(jobs, workers, check_cancelled):
-    context = multiprocessing.get_context("spawn")
-    active = []
-    pending = iter(jobs)
-    exhausted = False
-    estimated_memory = max(1024, get_process_rss_mb(os.getpid()) * 2)
-    try:
-        while active or not exhausted:
-            check_cancelled()
-            if active:
-                estimated_memory = max(
-                    estimated_memory,
-                    *(get_process_rss_mb(process.pid) * 1.5 for process, _ in active),
-                )
-            while len(active) < workers and not exhausted:
-                if active:
-                    pending_memory = sum(
-                        max(0, estimated_memory - get_process_rss_mb(process.pid))
-                        for process, _ in active
-                    )
-                    if _memory_headroom_mb() < estimated_memory + pending_memory:
-                        break
-                args = next(pending, None)
-                if args is None:
-                    exhausted = True
-                    break
-                process = context.Process(target=_run_corner, args=args)
-                process.start()
-                active.append((process, args[-1]))
-            for process, log_path in active[:]:
-                if process.exitcode is None:
-                    continue
-                process.join()
-                active.remove((process, log_path))
-                exitcode = process.exitcode
-                process.close()
-                if exitcode != 0:
-                    raise RuntimeError(f"STA corner worker exited with {exitcode}; log: {log_path}")
-            if active:
-                time.sleep(0.05)
-        check_cancelled()
-    finally:
-        for process, _log_path in active:
-            if process.is_alive():
-                process.terminate()
-        for process, _log_path in active:
-            process.join(timeout=5)
-            if process.is_alive():
-                process.kill()
-                process.join()
-            process.close()
 
 
 class _ParallelTiming:
@@ -202,7 +104,9 @@ class _ParallelTiming:
                 require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
             )
             tasks.append((self.workspace.config.get("db", ""), snapshot, job, log_path))
-        _run_processes(tasks, self.workers, lambda: _check_cancelled(self.workspace))
+        run_corner_processes(
+            _run_corner, tasks, self.workers, lambda: check_cancelled(self.workspace)
+        )
         for original, (_, _, job, _) in zip(self.jobs, tasks, strict=True):
             for key in ("report_dir", "feature_dir"):
                 for artifact in job[key].iterdir():

@@ -1031,3 +1031,21 @@ def test_collect_signoff_package_final_gds_is_the_last_post_harden_gds(
     sources = {item["role"]: item["source"] for item in manifest["files"]}
     assert sources["harden.gds"].endswith("output/gcd_harden.gds")
     assert sources["final.design.gds"].endswith(f"output/gcd_{final_source}.gds")
+
+
+def test_collect_signoff_package_archives_per_corner_power_reports(tmp_path):
+    workspace_dir = _make_signoff_workspace(tmp_path)
+    corner_power_report = (
+        workspace_dir / "power_analysis_ecc" / "report" / "MAX_125" / "RCworst" / "power.rpt"
+    )
+    corner_power_report.parent.mkdir(parents=True, exist_ok=True)
+    corner_power_report.write_text("Cell Internal Power = 1.0 mW\n", encoding="utf-8")
+
+    result = _make_engine_flow(workspace_dir).collect_signoff_package(
+        SignoffPackageOptions(archive=False, materialize=True)
+    )
+
+    assert result.ok is True
+    archived = Path(result.package_dir) / "final/timing/power/MAX_125/RCworst/power.rpt"
+    assert archived.is_file()
+    assert archived.read_text(encoding="utf-8") == "Cell Internal Power = 1.0 mW\n"

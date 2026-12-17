@@ -35,6 +35,7 @@ from chipcompiler.engine.signoff.models import (
 )
 from chipcompiler.tools.ecc.power_artifacts import power_report_source_path
 from chipcompiler.tools.ecc.sta_qor import (
+    STA_POWER_REPORT_FILENAME,
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
     STA_TIMING_PATHS_FILENAME,
@@ -677,6 +678,28 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=power_ws_id,
             inherited=power_inherited,
         )
+        for item in sta_matrix:
+            power_corner_dir = sta_artifact_directory(
+                power_dir / "report",
+                item["lib_corner"],
+                item["temperature"],
+                item["rcx_corner"],
+            )
+            if power_corner_dir is None:
+                continue
+            corner_report = power_corner_dir / STA_POWER_REPORT_FILENAME
+            if corner_report.is_file():
+                add_file(
+                    role="final.power_corner_report",
+                    source=corner_report,
+                    destination=(
+                        f"final/timing/power/{item['lib_corner']}_"
+                        f"{self._temperature_token(item['temperature'])}/"
+                        f"{item['rcx_corner']}/{STA_POWER_REPORT_FILENAME}"
+                    ),
+                    source_workspace_id=power_ws_id,
+                    inherited=power_inherited,
+                )
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
         rcx_output_dir = rcx_dir / "output"

@@ -16,8 +16,8 @@ from test.tools.ecc.sta_requests import sta_step_with_request
 _STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
 
 
-def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
+def _default_sta_config(version: str = "v2"):
+    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version=version))
 
 
 def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
@@ -131,15 +131,23 @@ def test_derived_sta_workspace_reads_the_rcx_outputs_it_inherited(tmp_path):
     assert AnalysisData.PARASITICS not in missing_design_data(request, step, declared_spef=None)
 
 
-def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path):
+def _signoff_workspace(tmp_path, pdk_version, signoff=None):
     sta_config = tmp_path / "config" / "sta_ecc.json"
     sta_config.parent.mkdir()
-    sta_config.write_text(json.dumps(_default_sta_config()), encoding="utf-8")
-    workspace = Workspace(
+    config = _default_sta_config(pdk_version)
+    if signoff is not None:
+        config["signoff"] = [signoff]
+    sta_config.write_text(json.dumps(config), encoding="utf-8")
+    return Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(spef=tmp_path / "design.spef"),
+        pdk=PDK(name="ics55", version=pdk_version, spef=tmp_path / "design.spef"),
     )
+
+
+@pytest.mark.parametrize("pdk_version", ["v1", "v2"])
+def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path, pdk_version):
+    workspace = _signoff_workspace(tmp_path, pdk_version)
 
     step = sta_step_with_request(tmp_path, {})
     items = ecc_runner.collect_sta_signoff_items(workspace, step)
@@ -151,6 +159,34 @@ def test_default_sta_signoff_items_use_typ_and_min_corners(tmp_path):
         ("MIN", "Cbest"),
         ("MIN", "RCbest"),
     ]
+
+
+@pytest.mark.parametrize("pdk_version", ["v1", "v2"])
+def test_sta_signoff_override_selects_all_eleven_ics55_corners(tmp_path, pdk_version):
+    # MAX, WCL and ML stay in the liberty catalog, so an explicit sta.signoff
+    # override reaches all eleven PVT/RC combinations.
+    signoff = {
+        "MAX": ["Cworst", "RCworst"],
+        "WCL": ["Cworst", "RCworst"],
+        "TYP": ["TYPICAL"],
+        "MIN": ["Cworst", "RCworst", "Cbest", "RCbest"],
+        "ML": ["Cbest", "RCbest"],
+    }
+    workspace = _signoff_workspace(tmp_path, pdk_version, signoff)
+
+    step = sta_step_with_request(tmp_path, {})
+    items = ecc_runner.collect_sta_signoff_items(workspace, step)
+
+    assert [(item["corner"], item["rcx_corner"]) for item in items] == [
+        (corner, rc) for corner, rcs in signoff.items() for rc in rcs
+    ]
+    assert {item["corner"]: item["temperature"] for item in items} == {
+        "MAX": 125,
+        "WCL": -40,
+        "TYP": 25,
+        "MIN": -40,
+        "ML": 125,
+    }
 
 
 def test_sta_uses_macro_library_for_the_same_rc_corner(tmp_path):

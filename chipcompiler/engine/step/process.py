@@ -39,12 +39,12 @@ from chipcompiler.data.types import AnalysisData
 from chipcompiler.diagnostics.model import StepDiagnosticError
 from chipcompiler.diagnostics.origin import missing_upstream
 from chipcompiler.engine import worker
+from chipcompiler.engine.memory import get_process_rss_mb
 from chipcompiler.engine.resource_observation import new_attempt_id, start_observation
 from chipcompiler.engine.step.execution import (
     STEP_WORKER_MODULE,
     StepExecutionResult,
     _prepare_log_file,
-    get_process_rss_mb,
 )
 from chipcompiler.params import write_step_parameter_evidence
 

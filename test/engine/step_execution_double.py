@@ -9,11 +9,11 @@ from threading import Event, RLock, Thread
 from chipcompiler.data import is_sta_step
 from chipcompiler.data.flow.ledger import ledger_lock
 from chipcompiler.data.workspace import Flow
+from chipcompiler.engine.memory import get_process_rss_mb
 from chipcompiler.engine.resource_observation import new_attempt_id, start_observation
 from chipcompiler.engine.step.execution import (
     StepExecutionResult,
     _prepare_log_file,
-    get_process_rss_mb,
     record_tool_failure,
 )
 from chipcompiler.utility.log import capture_stdio_to_file

@@ -4,7 +4,7 @@ from chipcompiler.data import Workspace, WorkspaceStep
 from chipcompiler.engine import memory as memory_probe
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.memory import MemoryStatus
-from chipcompiler.tools.ecc import sta_parallel as sta
+from chipcompiler.tools.ecc import corner_runner
 
 
 def _map_memory_files(tmp_path, monkeypatch):
@@ -41,7 +41,7 @@ def test_cgroup_capacity_bounds_checker_without_double_reserve(tmp_path, monkeyp
     _map_memory_files(tmp_path, monkeypatch)
 
     assert memory_probe.read_memory_status() == MemoryStatus(total_mb=16384, available_mb=16384)
-    assert sta._memory_headroom_mb() == pytest.approx(14745.6)
+    assert corner_runner.memory_headroom_mb() == pytest.approx(14745.6)
     assert _checker_workers(tmp_path) == 3
 
 
@@ -54,5 +54,5 @@ def test_probe_failure_forces_serial_checker_and_zero_sta_headroom(tmp_path, mon
         mapped_path("/proc/meminfo").unlink()
 
     assert memory_probe.read_memory_status() == MemoryStatus(0.0, 0.0)
-    assert sta._memory_headroom_mb() == 0
+    assert corner_runner.memory_headroom_mb() == 0
     assert _checker_workers(tmp_path) == 1

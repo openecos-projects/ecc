@@ -1227,10 +1227,15 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 | `signoff[0]` | TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest] | Default "liberty corner × RC corner" combinations for signoff — 5 analysis corners in total |
 
 Final STA defaults to the combinations above for TYP (TT, 1.2 V, 25°C) and MIN
-(FF, 1.32 V, -40°C). The `liberty` catalog retains MAX/WCL/ML for explicit
-`sta.signoff` overrides; retaining these groups does not enable their analysis
-or change the libraries used by synthesis, CTS, Sizer, or other earlier stages.
-power_analysis uses the TYP/TYPICAL signoff item for Liberty, SPEF, and SDC.
+(FF, 1.32 V, -40°C). The `liberty` catalog retains MAX (SS, 1.08 V, 125°C), WCL
+(SS, 1.08 V, -40°C) and ML (FF, 1.32 V, 125°C) for explicit `sta.signoff`
+overrides; listing MAX:[Cworst,RCworst], WCL:[Cworst,RCworst] and ML:[Cbest,RCbest]
+as well gives all eleven combinations. Overriding `sta.signoff` changes the analyzed
+set; it does not change the libraries used by synthesis, CTS, Sizer, or other
+earlier stages.
+power_analysis runs iPW once per signoff item. The TYP/TYPICAL item keeps the
+nominal `data/pw` outputs; every other item is published under
+`report/<corner>_<temp>/<rc>/power.rpt` and `feature/<corner>_<temp>/<rc>/power_summary.json`.
 Harden exports all selected combinations and retains TYP/TYPICAL as the default
 model entry. Both steps require TYP/TYPICAL; list order does not change that selection.
 
@@ -1286,7 +1291,7 @@ For each corner, ecc-tools splits the reports by path type (`NN_sta_ecc/report/<
 | `timing_min_{in2out,in2reg,reg2out,reg2reg}.rpt` | Hold reports (same split; not required for signoff) |
 
 Power is produced by the separate `power_analysis` iPW step, not by each STA
-corner. It uses the TYP/TYPICAL signoff item's Liberty and SPEF. Its native outputs are
+corner. The nominal outputs use the TYP/TYPICAL signoff item's Liberty and SPEF. Its native outputs are
 `NN_power_analysis_ecc/data/pw/power_reporter/power.rpt` and
 `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`; ECC atomically
 copies the report to `NN_power_analysis_ecc/report/power_analysis.rpt`, derives
