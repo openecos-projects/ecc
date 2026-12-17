@@ -116,4 +116,13 @@ SCHEMAS: tuple[ParamSchema, ...] = (
         ),
         example="25.0",
     ),
+    flag_option(
+        "chip_finish",
+        "force_sealring",
+        default=False,
+        description=(
+            "Generate the seal ring even when the layout has no IO pad ring. Core and "
+            "block-only runs otherwise pass the input GDS through unchanged."
+        ),
+    ),
 )
