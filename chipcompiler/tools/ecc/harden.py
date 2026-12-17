@@ -24,21 +24,9 @@ def export_harden_views(
     from chipcompiler.replay.events import export_phase
 
     if step.output.lib is None:
-        raise tool_error(
-            "harden.export_failed",
-            "timing_lib",
-            "harden",
-            "Harden Liberty output is not configured",
-            {"reason": "missing_output_path"},
-        )
+        raise ValueError("Harden Liberty output is not configured")
     if not workspace.pdk.mapping_file:
-        raise tool_error(
-            "harden.export_failed",
-            "gds_merge",
-            "harden",
-            "Cannot harden without a PDK GDS layer map",
-            {"reason": "missing_pdk_layermap"},
-        )
+        raise ValueError("Cannot harden without a PDK GDS layer map")
 
     default_lib = Path(step.output.lib)
     model_root = default_lib.parent / "timing_models"
@@ -63,7 +51,7 @@ def export_harden_views(
         min_model_path = model_path.with_name(f"{model_path.stem}_min.lib")
         sdc = step_tcl_path(workspace, step, corner=corner, rc=rc)
         assert sdc is not None
-        with harden_export("timing_lib", str(model_path)), export_phase("lib", str(model_path)):
+        with export_phase("lib", str(model_path)):
             ecc_module.write_timing_model(
                 output_lib_path=model_path,
                 output_min_lib_path=min_model_path,
@@ -77,14 +65,7 @@ def export_harden_views(
             )
         for path in (model_path, min_model_path):
             if not path.is_file() or path.stat().st_size == 0:
-                raise tool_error(
-                    "harden.export_failed",
-                    "timing_lib",
-                    "harden",
-                    f"Harden did not produce a timing model: {path}",
-                    {"reason": "output_missing", "path": str(path)},
-                    kind="outputs_missing",
-                )
+                raise RuntimeError(f"Harden did not produce a timing model: {path}")
         models.append(
             {
                 "corner": corner,
@@ -107,15 +88,6 @@ def export_harden_views(
     with export_phase("gds", str(step.output.gds or "")):
         export_step_gds(workspace, step, ecc_module)
     assert typical_model is not None
-    with harden_export("timing_lib", str(default_lib)):
-        link_or_copy_atomic(typical_model, default_lib)
+    shutil.copyfile(typical_model, default_lib)
     if not json_write(model_root / "manifest.json", {"schema_version": 2, "models": models}):
-        raise tool_error(
-            "harden.export_failed",
-            "timing_lib",
-            "harden",
-            "Failed to publish Harden timing-model manifest",
-            {"path": str(model_root / "manifest.json")},
-            kind="tool_error",
-        )
-    return reused
+        raise RuntimeError("Failed to publish Harden timing-model manifest")

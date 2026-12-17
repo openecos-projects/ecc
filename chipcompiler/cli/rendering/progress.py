@@ -11,7 +11,7 @@ from chipcompiler.cli.core.output import disclosure_cmd, flow_step_status
 from chipcompiler.cli.core.types import OutputMode
 from chipcompiler.cli.inspection.log_view import extract_error_context
 from chipcompiler.cli.rendering.failure_block import format_error_context, format_failure
-from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET
+from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW
 from chipcompiler.cli.rendering.pretty import style as _style
 from chipcompiler.data import StateEnum, is_finished_step_state
 from chipcompiler.data.types import ADVISORY_FLOW_STEPS
@@ -401,7 +401,7 @@ def _render_step_completion(
         skipped=skipped,
         advisory=advisory,
     )
-    if not finished:
+    if not finished and not advisory:
         failure = _ledger_record(workspace, step.name).get("failure")
         if isinstance(failure, dict):
             renderer.render_failure_context(format_failure(failure, color=color))

@@ -32,7 +32,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
-from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
+from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -63,6 +63,11 @@ def _load_step(workspace, name, *, resetting=False):
         raise WorkspaceLifecycleError("step_output_not_published", f"No recorded step {name}")
     directory = Path(workspace.directory) / recorded_step_directory(row)
     step = build_step(workspace, name, None, None, step_directory=directory)
+    if step.output.db and Path(step.output.db).is_file():
+        raise WorkspaceLifecycleError(
+            "layout_edit_failed",
+            "Workspace wire edits cannot update an ECCDB snapshot. Use standalone Save As.",
+        )
     output = step.output.def_
     if output is None or output.resolve() != output or output.parent != directory / "output":
         raise ValueError(f"Invalid {name} DEF output path: {output}")
@@ -159,7 +164,7 @@ def mutate(
             "summary": {},
             "modified_nets": [],
             "modified_special_nets": [],
-            "geometry_manifest_path": str(geometry / GEOMETRY_MANIFEST_FILENAME),
+            "geometry_manifest_path": str(geometry / "geometry.manifest"),
             "edit_json_path": str(history),
             "edit_tcl_path": str(tcl),
         }

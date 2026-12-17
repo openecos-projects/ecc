@@ -12,6 +12,11 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 def execute(request, stage):
     module = ECCToolsModule()
+    if hasattr(getattr(module, "ecc", None), "eccdb"):
+        raise RuntimeError(
+            "Workspace wire edits require the legacy geometry backend. "
+            "Use the standalone ECCDB viewer with a separate output snapshot."
+        )
     module.init_config(request["config"], str(stage), str(stage))
     module.init_techlef(request["tech"])
     module.init_lefs(request["lefs"])

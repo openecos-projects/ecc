@@ -23,6 +23,8 @@ from chipcompiler.data import (
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 
+QOR_SUMMARY_FILENAME = "qor_summary.json"
+
 SUBFLOW_FILE_NAME = "subflow.json"
 
 

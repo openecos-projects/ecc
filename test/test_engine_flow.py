@@ -549,6 +549,20 @@ def test_checklist_gate_blocks_the_step_after_a_synced_blocked_prerequisite(tmp_
             "summary": "blocked by the checklist of routing: routing",
             "message": "blocked by the checklist of routing: routing",
             "code": "checklist.prerequisite_blocked",
+            "confidence": "confirmed",
+            "cause_step": "routing",
+            "recovery_start_step": "routing",
+            "blocked_steps": ["filler"],
+            "affected_steps": ["filler"],
+            "actions": [
+                {
+                    "id": "inspect_checklist",
+                    "tier": "guided",
+                    "label_key": "diagnostic.action.inspect_checklist",
+                    "label_fallback": "Inspect the checklist",
+                    "cli_command": "ecc report checklist",
+                }
+            ],
             "hint": "The checklist of routing blocks the steps after it; ecc report checklist "
             "shows why. Fix the cause and run the flow again.",
         },

@@ -28,8 +28,10 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.pdk import PDK
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule, eccdb_capability
+from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 from chipcompiler.utility.log import Logger
 
+_NO_PDK_GDS_WARNING = "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells"
 MASTER_PREFIX = "Master_"
 HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
@@ -56,7 +58,6 @@ GdsMergeStatus = Literal["complete", "partial", "abstract"]
 # antenna and LVS. (351, 12) is ICS55's CHIPBLK layer; on a PDK whose boundary
 # marker sits elsewhere the marker is cleared too, which loses no mask geometry.
 _PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
-_NO_PDK_GDS_WARNING = "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells"
 
 
 @dataclass
@@ -107,6 +108,43 @@ def pdk_gds_files(pdk: PDK) -> list[Path]:
     if pdk.gds:
         return [Path(path) for path in pdk.gds if Path(path).is_file()]
     return derive_gds_from_lefs(pdk.lefs)
+
+
+def _block_masters(path: Path) -> set[str]:
+    """Collect LEF BLOCK declarations without treating standard cells or pads as macros."""
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+        text = re.sub(r"#[^\n]*", "", stream.read())
+    # CLASS is a macro attribute. Only the first CLASS in each MACRO belongs
+    # to that master, not a CLASS in a later macro.
+    masters = set()
+    for block in re.split(r"(?im)^\s*MACRO\s+", text)[1:]:
+        name = re.match(r"(\S+)", block)
+        kind = re.search(r"(?i)\bCLASS\s+(\w+)", block)
+        if name and kind and kind[1].upper() == "BLOCK":
+            masters.add(name[1])
+    return masters
+
+
+def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
+    """Check names available to stream-out, without loading layout geometry."""
+    missing = {name for lef in lefs for name in _block_masters(lef)}
+    if not missing:
+        return []
+
+    import klayout.db as db
+
+    options = db.LoadLayoutOptions()
+    options.create_other_layers = False
+    for path in libraries:
+        layout = db.Layout()
+        layout.read(str(path), options)
+        missing.difference_update(
+            cell.name for cell in layout.each_cell() if not cell.is_ghost_cell()
+        )
+        if not missing:
+            break
+    return sorted(missing)
 
 
 def _native_gds_merges_transitively(ecc_module: EccModule) -> bool:
@@ -392,16 +430,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
     libraries = pdk_gds_files(workspace.pdk)
-    if not libraries:
-        workspace.logger.warning(_NO_PDK_GDS_WARNING, gds_path)
+    if not libraries and metadata is None:
+        workspace.logger.warning(
+            "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
+        )
         return True
     try:
-        merge_pdk_gds(
-            gds_path,
-            libraries,
-            workspace.logger,
-            top_name=workspace.design.top_module or workspace.design.name,
-        )
+        result = merge_pdk_gds(gds_path, libraries, workspace.logger, top_name=workspace.design.top_module or workspace.design.name) if libraries else None
     except Exception as exc:
         if harden:
             from chipcompiler.diagnostics.origin import tool_error

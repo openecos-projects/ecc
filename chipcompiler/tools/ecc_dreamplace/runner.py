@@ -249,18 +249,17 @@ def _run_placement_mode(
 
     reslut = _save_placement(workspace, step, ecc_module)
 
-    if reslut:
-        ecc_module.feature_placement_map(json_path=step.feature.map or "")
-
-    return finalize_save_stage(
-        sub_flow,
-        saved=reslut,
-        on_saved=(
-            (lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow))
-            if mode is DreamplaceRunMode.PLACEMENT
-            else None
-        ),
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if reslut else StateEnum.Imcomplete,
     )
+    if not reslut:
+        return False
+
+    if mode is DreamplaceRunMode.PLACEMENT:
+        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+
+    return reslut
 
 
 def run_legalization(
@@ -313,10 +312,7 @@ def _prepare_inner_db_engine(
     owner_step: EccStep,
     input_def: Path | None,
     input_verilog: Path | None,
-    *,
-    database=None,
-):
-    """Legalize a layout for an owning step without owning that step's subflow."""
+) -> EccModule | None:
     import logging
 
     logger = logging.getLogger(__name__)
@@ -344,10 +340,7 @@ def _prepare_inner_db_engine(
         owner_step,
         input=StepInput(def_=input_def, verilog=input_verilog, db=None),
     )
-    if database is not None:
-        ecc_module = _placement_database(workspace, load_step, database)
-    else:
-        ecc_module = ecc_runner.create_db_engine(workspace, load_step)
+    ecc_module = ecc_runner.create_db_engine(workspace, load_step)
     if ecc_module is None:
         logger.error(
             "Failed to rebuild ECC database for inner legalization of %s",
@@ -402,7 +395,8 @@ def legalize_layout(
     input_verilog: Path | None,
     *,
     timing_driven_dp: bool = False,
-) -> ECCToolsModule | None:
+    database=None,
+) -> EccModule | None:
     """Legalize a layout for an owning step without owning that step's subflow."""
     import logging
 
@@ -436,7 +430,12 @@ def legalize_layout(
         finally:
             tdp_def.unlink(missing_ok=True)
 
-    ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
+    if database is not None:
+        load_step = replace(owner_step, input=StepInput(def_=input_def, verilog=input_verilog, db=None))
+        write_step_config(workspace, owner_step)
+        ecc_module = _placement_database(workspace, load_step, database)
+    else:
+        ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
     if ecc_module is None:
         return None
 

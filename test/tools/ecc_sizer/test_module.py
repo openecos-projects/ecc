@@ -350,8 +350,15 @@ def test_sizer_step_config_writes_ff_hold_pass_only_for_timing_optimization(
     assert setup_use_gr_rc == f"-use_gr_rc {rc_mode}"
     hold_env = step.script.sizer_hold_env
     hold_cmd = step.script.sizer_hold_cmd
-    assert hold_env is not None and hold_env.is_file()
-    assert hold_cmd is not None and hold_cmd.is_file()
+    assert hold_env is not None and hold_cmd is not None
+    if step_name == StepEnum.PREPLACE.value:
+        assert not hold_env.exists()
+        assert not hold_cmd.exists()
+        return
+
+    assert sizer_builder.min_corner_libs(workspace) == [min_lib]
+    assert hold_env.is_file()
+    assert hold_cmd.is_file()
     hold_env_text = hold_env.read_text(encoding="utf-8")
     assert "-lib slow.lib" in hold_env_text
     assert f"-minlib {min_lib}" in hold_env_text
