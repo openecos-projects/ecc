@@ -772,6 +772,10 @@ def test_step_configuration_update_invalidates_only_target_suffix(
     synthesis_params = {record["param"] for record in synthesis["parameters"]}
     assert {"design.frequency_mhz", "flow.run_analysis"} <= synthesis_params
     assert "floorplan.core_util" in records
+    assert {key for key in records if key.startswith("floorplan.macro_placer.")} == {
+        "floorplan.macro_placer.macro_placement_halo",
+        "floorplan.macro_placer.macro_routing_halo",
+    }
     assert set(records["floorplan.core_util"]) == {
         "param",
         "type",

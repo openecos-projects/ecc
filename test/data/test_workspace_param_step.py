@@ -58,7 +58,7 @@ def test_a_workspace_value_invalidates_from_the_first_step_reading_one_of_its_co
         for name, tool in (
             ("synthesis", "yosys"),
             ("pre_floorplan", "ecc"),
-            ("macro_placement", "dreamplace"),
+            ("macro_placement", "ecc"),
             ("placement", "dreamplace"),
             ("cts", "ecc"),
             ("routing", "ecc"),
@@ -67,7 +67,7 @@ def test_a_workspace_value_invalidates_from_the_first_step_reading_one_of_its_co
     workspace = SimpleNamespace(flow=SimpleNamespace(steps=lambda: steps))
 
     # bottom_layer is also written into the floorplan ``db`` config;
-    # top_layer into the DreamPlace baseline macro_placement reads.
+    # iFP reads top_layer for macro protection.
     assert {
         param: workspace_param_step(_schema(param), workspace)
         for param in ("route.bottom_layer", "route.top_layer", "cts.max_fanout")

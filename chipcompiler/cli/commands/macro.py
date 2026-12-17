@@ -66,7 +66,7 @@ def set_cmd(
 
     Coordinates are in micrometers and the instance is committed `fixed`.
     While `macro.placements` is non-empty the `macro_placement` step keeps
-    its load/save flow but skips DreamPlace macro placement.
+    its load/save flow but skips automatic macro placement.
 
     ```bash
     ecc macro set u_ram0 --x 10 --y 20.5 --orient R0
@@ -94,8 +94,8 @@ def remove_cmd(
 ) -> None:
     """Remove one macro instance placement.
 
-    Removing the last entry clears `macro.placements`, so the next
-    `macro_placement` run goes back to DreamPlace macro placement.
+    Removing the last entry clears `macro.placements`. The next run uses
+    `macro.engine` unless `macro.manual_placement` requires manual placements.
 
     ```bash
     ecc macro remove u_ram0

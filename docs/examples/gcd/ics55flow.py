@@ -42,7 +42,7 @@ parameters = get_design_parameters("ics55", "gcd")
 # │   └── script
 # ├── log
 # │   └── gcd.xxxx-01-22_16-05-25 # Global log file
-# ├── 03_macro_placement_dreamplace
+# ├── 03_macro_placement_ecc
 # │   ...
 # │   └── script
 # ├── origin
@@ -81,7 +81,7 @@ if not engine_flow.has_init():
     # Use `add_step` to add steps to the flow
     engine_flow.add_step(step=StepEnum.SYNTHESIS, tool="yosys", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PRE_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)

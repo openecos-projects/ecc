@@ -46,8 +46,10 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 ├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # the synthesis step's "config" (Tcl variables, not JSON)
 ├── NN_lec@synthesis_kepler_formal/  # inserted RTL-vs-netlist SEC check (data/lec_config.yaml, data/rtl.f)
+├── NN_macro_placement_ecc/
+│   └── data/macro/floorplan_ecc_macro.json  # iFP runtime inputs
 ├── NN_placement_dreamplace/
-│   └── config/dreamplace_ecc.json  # the step's own DreamPlace config (also macro_placement,
+│   └── config/dreamplace_ecc.json  # the step's own DreamPlace config (also
 │                                   # diff_opt, diff_sizing, legalization, timing_optimization)
 ├── NN_timing_optimization_sizer/
 │   └── script/<design>.{env_file,cmd_file}  # generated Sizer configuration
@@ -88,9 +90,9 @@ Distilled from real `ecc config <step>` output. Each tool package declares the w
 |---|---|---|---|
 | synthesis | ✓ (`INPUT.lib_path` only) | `global_var.tcl` (Tcl) | Yosys is driven by Tcl variables, not JSON; reads extra Liberty files from `db_ecc.json` |
 | lec@&lt;step&gt; | — | engine-generated config | Inserted LEC check (`[flow] insert_steps`); `lec@synthesis` compares the RTL with the synthesized netlist, any other compares the step's netlist with the synthesis one; kepler-formal (YAML); an unproven result fails the step and stops the flow, see §11 |
-| pre_floorplan | ✓ | `floorplan_ecc.json` | automatic macro floorplanning |
-| macro_placement | — | step `config/dreamplace_ecc.json` + `macro_location.tcl` | writes the Tcl macro-placement handoff (skips DreamPlace when `macro.placements` is set, see §1.5) |
-| post_floorplan | ✓ | `floorplan_ecc.json` + `macro_location.tcl` | reads the Tcl macro-placement handoff |
+| pre_floorplan | ✓ | `floorplan_ecc.json` | initial die and core |
+| macro_placement | ✓ | `floorplan_ecc.json` (`macro_placer`), `routing_ecc.json` (layer bounds), `macro_location.tcl` | ECC runs iFP by default or preserves a manual handoff (§1.5) |
+| post_floorplan | ✓ | `floorplan_ecc.json`, `routing_ecc.json` (layer bounds), `macro_location.tcl` | reads the Tcl macro-placement handoff |
 | preplace | ✓ | `sizer_ecc.json` + `sta_ecc.json` (`liberty`) + `routing_ecc.json` (layer bounds) | Sizer reads the MIN-corner Liberty files, the routing layer bounds and its hold-stage settings |
 | placement | — | step `config/dreamplace_ecc.json` + `sta_ecc.json` | resolved from the workspace baseline plus the step's own values; timing-driven placement hands `sta_ecc.json` to the native timer |
 | diff_sizing | — | step `config/dreamplace_ecc.json` + `sta_ecc.json` | standalone differentiable sizing with its own DreamPlace values |
@@ -268,7 +270,7 @@ are controlled separately by its per-step plotting parameters.
 
 ### 1.6 Per-step DreamPlace parameters
 
-Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**: macro_placement, placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
+Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**. The steps placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
 
 The step is part of the key, `<step>:<param>`:
 
@@ -284,11 +286,13 @@ ecc run --set placement:place.num_threads=12
 target_density = 0.7
 ```
 
-In a workspace the values live in `params.toml` under `[params.step_params.<step>]`, journal records carry their `step`, and a change invalidates from that step only. `route.bottom_layer`/`route.top_layer` stay workspace-wide (unqualified keys). A workspace-wide parameter edit invalidates from the earliest flow step that reads any of its target configs: `route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan, and `route.top_layer` feeds the DreamPlace gpugr layers, so it invalidates from macro_placement/placement.
+In a workspace the values live in `params.toml` under `[params.step_params.<step>]`, journal records carry their `step`, and a change invalidates from that step only. `route.bottom_layer`/`route.top_layer` stay workspace-wide (unqualified keys). A workspace-wide parameter edit invalidates from the earliest flow step that reads any of its target configs: `route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan, and `macro_placement` reads `route.top_layer` for iFP macro protection, so changing it invalidates from that step in the full flow.
 
-### 1.5 Manual macro placement (`ecc macro`)
+### 1.5 Macro engine and manual placement (`ecc macro`)
 
-`macro.placements` holds manual hard-macro placements as a JSON array of `{instance, x, y, orientation}` entries (micron coordinates; instances are committed `fixed`). It is a semantic parameter like the §1.1 set — it is not written to any `config/*.json` field but rendered into `config/macro_location.tcl` whenever the workspace configuration is created or refreshed. While it is non-empty, `macro_placement` keeps its load/save flow but skips DreamPlace macro placement and leaves the generated handoff untouched; `post_floorplan` then commits the macros from the file. Clearing the parameter restores automatic DreamPlace placement.
+The `ecc` tool owns `macro_placement` (`04_macro_placement_ecc/` when `lec@synthesis` is inserted). The default `macro.engine = "ifp"` runs native C++ iFP for analytical, DRC-aware macro placement on the CPU without a GPU or DreamPlace. To use DreamPlace, set `macro.engine = "dreamplace"` under `[params]` in `ecc.toml`. Only that automatic engine needs a step-local `config/dreamplace_ecc.json`.
+
+`macro.placements` is a JSON array of `{instance, x, y, orientation}` entries with coordinates in microns. Set it through `ecc macro`, Chip Viewer or `ecc.toml`. Workspace creation and refresh render it into `config/macro_location.tcl`. A non-empty list bypasses automatic placement while preserving design load and save. `post_floorplan` fixes the macros from the Tcl file and uses the configured halo and blockage settings. Clearing the list restores the selected engine unless manual placement is mandatory.
 
 | Command | What it does |
 |---|---|
@@ -471,21 +475,22 @@ Use `synthesis.strategy` (default `DELAY 4`; allowed: `DELAY 0`–`11`, `AREA 0`
 
 ## 4. floorplan (ecc-tools)
 
-Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `post_floorplan` steps. `pre_floorplan` marks the `clock` net when configured, derives `floorplan_ecc_simple.json` with an empty `macro_placer.file_path`, then runs load data → init simple floorplan → save data. `macro_placement` runs macro-only placement, writes `config/macro_location.tcl` through `tcl_save`, and forms the handoff checkpoint (when the `macro.placements` parameter is set, DreamPlace is skipped and the handoff is rendered during config refresh, see §1.5). `post_floorplan` sets `macro_placer.file_path` to that path, then runs load data → init/run floorplan → create tracks → placement IO pins → tap cells → PDN → save data → analysis. ECC uses only `file_path` to select the macro-location source and removes legacy `macro_placer.mode` when refreshing older configs. iFP's compatibility support for old `auto`/`file` values does not change that rule; IO placer modes are unchanged.
+All three ECC stages use `floorplan_ecc.json`. `pre_floorplan` marks the configured clock net and builds the initial floorplan with `floorplan_ecc_simple.json`. The iFP macro placer uses a step-local copy in `data/macro/`. Both copies clear `macro_placer.file_path`. Automatic placement writes `config/macro_location.tcl` via `tcl_save`. For manual placements, configuration refresh supplies the file (§1.5).
+
+`post_floorplan` sets `macro_placer.file_path` to the handoff and completes tracks, IO pins, tap cells, PDN, outputs and analysis. For an unmodified iFP handoff, ECC uses `floorplan_ecc_post.json` and enables adaptive spacing, dynamic placement halos and sole-layer blockages by default. It sets `macro_routing_halo` to zero for that run. Manual placement uses the configured halos. On refresh, ECC removes `macro_placer.mode` and uses only `macro_placer.file_path` to select the macro location source. This does not affect IO placer modes.
 
 ### ifp (the iFP floorplan engine)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `temp_directory_path` | generated per step → `NN_pre_floorplan_ecc/data/fp` or `NN_post_floorplan_ecc/data/fp` | iFP intermediate data directory |
+| `temp_directory_path` | `data/fp` for pre/post, `data/macro` for macro placement | iFP intermediate data under the step directory |
 | `thread_number` | 16 | Number of parallel threads |
 
 ### macro_placer (macro placement)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `mode` | `auto` | `auto` places macros automatically; `file` reads macro locations from `file_path` |
-| `file_path` | `""` | Macro-location file used when `mode=file`; the flow always points it at `config/macro_location.tcl` |
+| `file_path` | `""` | `post_floorplan` reads `config/macro_location.tcl` through this field |
 | `macro_placement_halo` | 3.0 | Placement halo around macros (µm; region where standard cells may not come close) |
 | `macro_routing_halo` | 3.0 | Routing halo around macros (µm; region where routing is banned) |
 
@@ -621,9 +626,9 @@ power mesh is changed, and native connectivity checks remain enabled.
 | `stripe` (MET4/MET5) | width 1.0, pitch 16.0, offset 0.5 | Power stripes: layer/width/pitch (spacing)/offset (µm) |
 | `connect_layers` | MET1–MET4, MET4–MET5 | Adjacent-layer via connection pairs for power |
 
-## 5. macro placement / placement / diff_sizing / legalization (DreamPlace)
+## 5. DreamPlace settings for placement, diff_sizing, legalization and optional macro placement
 
-Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. `macro_placement` uses `NN_macro_placement_dreamplace/data/macro`, placement reads the post-floorplan output and uses `NN_placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `NN_legalization_dreamplace/data/pl`. The parameters are exactly the upstream DreamPlace JSON parameter set, explained group by group below (defaults = template values; `*` marks user-parameter mapping points).
+Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. When selected for `macro_placement`, DreamPlace uses `NN_macro_placement_ecc/data/macro`. Standard-cell placement reads the post-floorplan output and uses `NN_placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `NN_legalization_dreamplace/data/pl`. The tables below group the JSON parameters by function. Defaults come from the template. An asterisk (`*`) marks a mapping to a user parameter.
 
 ### Inputs and outputs
 
@@ -647,7 +652,7 @@ Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` fro
 | `enable_fillers` | 0 | Do not insert fillers during standalone placement |
 | `routability_opt_flag` | 1 `*place.routability_opt_flag` | Routing-congestion-driven placement optimization |
 | `timing_opt_flag` / `timing_eval_flag` | 0 / 1 | Legacy timing optimization is off; timing evaluation is enabled |
-| `macro_place_flag` | 0 | Enabled for the dedicated `macro_placement` step |
+| `macro_place_flag` | 0 | Enabled when DreamPlace runs `macro_placement` |
 | `plot_flag` / `get_congestion_map` / `evaluate_pl` | 1 / 0 / 0 | Plotting / congestion-map export / placement evaluation |
 | `dump_global_place_solution_flag` / `dump_legalize_solution_flag` | 0 | Export intermediate solutions |
 

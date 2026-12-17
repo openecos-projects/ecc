@@ -6,24 +6,36 @@ into ``config/macro_location.tcl``; ``prune_macro_location_tcl`` clears a
 stale handoff after a committed write emptied the placements;
 ``parse_macro_location_tcl`` parses a handoff back into placements for
 ``ecc macro import``. An empty placement list leaves the file untouched on
-plain refreshes so the seeded template and DreamPlace's own handoff survive
+plain refreshes so the seeded template and the automatic placer's handoff survive
 parameter refreshes.
 """
 
+import json
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.file import file_digest, write_text_atomic
+from chipcompiler.utility.json import json_read
 
 if TYPE_CHECKING:
     from chipcompiler.data import Workspace
 
 MACRO_LOCATION_MARKER: Final[str] = "# Auto-generated macro location file"
+MACRO_ENGINES: Final[frozenset[str]] = frozenset({"ifp", "dreamplace"})
 
 MACRO_ORIENTATIONS: Final[frozenset[str]] = frozenset(
     {"R0", "R90", "R180", "R270", "MX", "MY", "MX90", "MY90"}
 )
+
+
+def macro_engine(workspace: "Workspace") -> str:
+    """Return the configured automatic macro placement engine."""
+    value = workspace.parameters.data.get("macro", {}).get("engine", "ifp")
+    engine = str(value).strip().lower() or "ifp"
+    if engine not in MACRO_ENGINES:
+        raise ValueError(f"Invalid macro.engine {value!r}, expected one of {sorted(MACRO_ENGINES)}")
+    return engine
 
 
 def macro_placements(workspace: "Workspace") -> list[dict]:
@@ -39,6 +51,52 @@ def manual_placement_required(workspace: "Workspace") -> bool:
     """Return whether the workspace requires hand-placed macro locations."""
     macro = workspace.parameters.data.get("macro", {})
     return isinstance(macro, dict) and macro.get("manual_placement") is True
+
+
+def ifp_macro_placement_provenance_path(workspace: "Workspace") -> Path | None:
+    """Locate the iFP provenance sidecar beside the configured Tcl handoff."""
+    target = workspace.config.get("macro_location")
+    if not target:
+        return None
+    path = Path(target)
+    return path.with_name(f".{path.name}.ifp_provenance.json")
+
+
+def _macro_location_sha256(workspace: "Workspace") -> str | None:
+    path = Path(workspace.config["macro_location"])
+    digest = file_digest(path) if path.is_file() else None
+    return digest[0] if digest else None
+
+
+def record_ifp_macro_placement_provenance(workspace: "Workspace") -> None:
+    """Record the SHA-256 digest of the iFP Tcl handoff."""
+    sidecar = ifp_macro_placement_provenance_path(workspace)
+    if sidecar is None:
+        return
+    digest = _macro_location_sha256(workspace)
+    if digest is not None:
+        write_text_atomic(sidecar, json.dumps({"engine": "ifp", "tcl_sha256": digest}))
+
+
+def clear_ifp_macro_placement_provenance(workspace: "Workspace") -> None:
+    """Remove the iFP provenance sidecar."""
+    sidecar = ifp_macro_placement_provenance_path(workspace)
+    if sidecar is not None:
+        sidecar.unlink(missing_ok=True)
+
+
+def has_valid_ifp_macro_placement_provenance(workspace: "Workspace") -> bool:
+    """Check that placement is automatic and the Tcl handoff matches the iFP digest."""
+    if manual_placement_required(workspace) or macro_placements(workspace):
+        return False
+    sidecar = ifp_macro_placement_provenance_path(workspace)
+    if sidecar is None:
+        return False
+    provenance = json_read(sidecar)
+    if provenance.get("engine") != "ifp":
+        return False
+    digest = _macro_location_sha256(workspace)
+    return digest is not None and provenance.get("tcl_sha256") == digest
 
 
 def validate_placements(placements: list[dict]) -> list[str]:
@@ -100,6 +158,7 @@ def refresh_generated_macro_location(workspace: "Workspace") -> None:
     target = workspace.config.get("macro_location")
     if not target:
         return
+    clear_ifp_macro_placement_provenance(workspace)
     write_text_atomic(Path(target), render_macro_location_tcl(placements))
 
 
@@ -110,11 +169,12 @@ def prune_macro_location_tcl(workspace: "Workspace") -> None:
     ``macro.placements`` so the generated Tcl stays consistent with an empty
     params table (§20.5.4): an existing file is rewritten header-only, a
     missing file stays absent. A non-empty placement set is the refresher's
-    job, and DreamPlace's own handoff is only ever pruned by a write that
+    job, and the automatic placer's handoff is only ever pruned by a write that
     actually emptied the placements.
     """
     if macro_placements(workspace):
         return
+    clear_ifp_macro_placement_provenance(workspace)
     target = workspace.config.get("macro_location")
     if not target:
         return

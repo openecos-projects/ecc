@@ -831,7 +831,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -1704,7 +1704,11 @@ With `ecc macro import PATH --workspace NAME --commit-step-output`, the imported
 replace the output of a successful `macro_placement` step. ECC checks the generated Tcl against the
 placements and marks only downstream steps pending when the placements change.
 
-A design with hard macros (SRAMs, analog blocks) places them automatically with DreamPlace in the `macro_placement` step, writing `config/macro_location.tcl`. `ecc macro` manages the manual-placement parameter `macro.placements`: coordinates are in microns and instances are committed `fixed`. While the parameter is non-empty, `macro_placement` keeps its load/save flow but skips DreamPlace, and `post_floorplan` commits the macros from the file. Orientations: `R0`, `R90`, `R180`, `R270`, `MX`, `MY`, `MX90`, `MY90`; setting the same instance again updates it in place. `import` parses a `placeInstance` handoff file (microns, R-notation; comments and `setInstancePlacementStatus` lines are skipped) and replaces `macro.placements` wholesale; an empty file clears the parameter, and a malformed statement fails the import without writing anything.
+ECC owns `macro_placement` (`04_macro_placement_ecc/` with `lec@synthesis` inserted). The default `macro.engine = "ifp"` runs native C++ iFP on the CPU for analytical, DRC-aware placement of hard macros such as SRAMs. This step requires neither a GPU nor DreamPlace. To select DreamPlace, run `ecc param set macro.engine dreamplace --workspace default` or set `macro.engine = "dreamplace"` under `[params]` in `ecc.toml`. Later steps such as standard-cell placement use DreamPlace.
+
+A non-empty `macro.placements` list from `ecc macro`, Chip Viewer, or `ecc.toml` bypasses both automatic engines. ECC loads and saves the design and preserves the generated `config/macro_location.tcl`. `post_floorplan` fixes the macros at the supplied positions in microns and uses the configured halo and blockage settings.
+
+Supported orientations include `R0`, `R90`, `R180`, `R270`, `MX`, `MY`, `MX90`, `MY90`; setting the same instance again updates it in place. `import` parses a `placeInstance` handoff file (microns, R-notation; comments and `setInstancePlacementStatus` lines are skipped) and replaces `macro.placements` wholesale; an empty file clears the parameter, and a malformed statement fails the import without writing anything.
 
 Both `ecc param` scopes apply:
 
@@ -1746,7 +1750,7 @@ Adjusting macro positions on an existing workspace and re-running the affected s
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
 ecc run --workspace default                 # resumes from macro_placement; downstream steps re-run
-ecc macro remove u_ram0 --workspace default # removing the last entry restores DreamPlace auto placement; resume again for the automatic result
+ecc macro remove u_ram0 --workspace default # resume with the configured engine if the list is empty and manual placement is optional
 ```
 
 Importing an existing `macro_location.tcl` (for example from another project or a Chip Viewer manual-placement export) as the manual placements:
@@ -1754,7 +1758,7 @@ Importing an existing `macro_location.tcl` (for example from another project or 
 ```bash
 ecc macro import /path/to/macro_location.tcl --workspace default
 ecc macro show --workspace default          # file_placements matches placements and diverged is False
-ecc run --workspace default                 # skips DreamPlace; post_floorplan commits the macros from the file
+ecc run --workspace default                 # post_floorplan fixes the macros from the manual handoff
 ```
 
 Instance names must exist in the design and every hard macro must be listed — `post_floorplan` fails with the missing instance names otherwise. `macro_location.tcl` is a generated file and hand-editing it is unsupported (re-running `macro_placement` without the parameter regenerates it). See [floorplan-flow.en.md](floorplan-flow.en.md) for the handoff format and staged-floorplan details, and the [Configuration Reference §1.5](ecc-config-ref.en.md) for the parameter.
@@ -2175,7 +2179,7 @@ $ ecc report step --workspace default
   synthesis              yosys        success   0:0:17   1165.89  10      pass     ready
   lec@synthesis          kepler_formal success   0:0:1    0.164    -       -        ready
   pre_floorplan          ecc          success   0:0:1    97.516   -       -        ready
-  macro_placement        dreamplace   success   0:0:5    97.516   -       -        ready
+  macro_placement        ecc          success   0:0:5    97.516   -       -        ready
   post_floorplan         ecc          success   0:0:1    97.516   11      pass     ready
   ...
   drc                    ecc          success   0:0:3    42.0     12      blocked  blocked (1 blocked)
@@ -2516,7 +2520,7 @@ A design with hard macros can switch to manual placement instead (full contract 
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0 --workspace default
-ecc run --workspace default   # resumes from macro_placement: DreamPlace is skipped, the manual positions are committed
+ecc run --workspace default   # resume from macro_placement with manual positions
 ecc macro show --workspace default
 ```
 

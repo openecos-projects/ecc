@@ -75,7 +75,7 @@ gcd_workspace/
 │   └── script
 ├── log
 │   └── gcd.xxxx-01-22_16-05-25 # 全局日志文件
-├── 03_macro_placement_dreamplace
+├── 03_macro_placement_ecc
 │   ...
 │   └── script
 ├── origin
@@ -109,7 +109,7 @@ if not engine_flow.has_init():
     # 使用 `add_step` 将步骤加入流程
     engine_flow.add_step(step=StepEnum.SYNTHESIS, tool="yosys", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PRE_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)
@@ -128,7 +128,7 @@ if not engine_flow.run_steps():
 ```mermaid
 graph LR
     A[synthesis<br/>Yosys] --> B[pre_floorplan<br/>ECC-Tools]
-    B --> C[macro_placement<br/>DreamPlace]
+    B --> C[macro_placement<br/>ECC-Tools]
     C --> D[post_floorplan<br/>ECC-Tools]
     D --> E[placement<br/>DreamPlace]
     E --> F[cts<br/>ECC-Tools]
@@ -136,6 +136,13 @@ graph LR
     G --> H[routing<br/>ECC-Tools]
     H --> I[filler<br/>ECC-Tools]
 ```
+
+本例中，`macro_placement` 是第 03 步，工具为 `ecc`。若像教程那样插入 `lec@synthesis`，
+该步骤的目录为 `04_macro_placement_ecc/`。GCD 没有硬宏。对于含硬宏的设计，默认使用原生
+C++ iFP 在 CPU 上进行考虑设计规则（DRC）的解析式摆放，无需 GPU 或 DreamPlace。
+设置 `macro.engine = "dreamplace"` 可选用 DreamPlace 引擎。通过 `ecc macro`、Chip Viewer 或 `ecc.toml`
+设置的 `macro.placements` 非空时，ECC 跳过自动摆放，`post_floorplan` 使用配置的
+halo 和阻挡设置。本例的标准单元布局和合法化使用 DreamPlace。
 
 随后流程引擎会按顺序执行各步骤，你可以在每个步骤工作空间中查看日志和输出结果。
 

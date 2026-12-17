@@ -334,7 +334,11 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     floorplan = json_read(config_path) if Path(config_path).exists() else {}
     if not _has_new_floorplan_schema(floorplan):
         floorplan = default_floorplan
-    floorplan["macro_placer"].pop("mode", None)
+    macro_placer = floorplan["macro_placer"]
+    for key in ("mode", "route_bottom_layer", "route_top_layer", "macro_placement_halo_explicit"):
+        macro_placer.pop(key, None)
+    for key, value in default_floorplan["macro_placer"].items():
+        macro_placer.setdefault(key, value)
 
     ifp = floorplan.setdefault("ifp", {})
     default_ifp = default_floorplan.get("ifp", {})

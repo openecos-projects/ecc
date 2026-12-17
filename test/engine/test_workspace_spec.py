@@ -502,7 +502,7 @@ def test_workspace_spec_create_and_update_materialize_step_directories(
     expected_directories = [
         "synthesis_yosys",
         "pre_floorplan_ecc",
-        "macro_placement_dreamplace",
+        "macro_placement_ecc",
         "preplace_sizer",
         "timing_optimization_sizer",
         "routing_ecc",

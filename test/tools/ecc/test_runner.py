@@ -182,6 +182,11 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
         {"mode": "file", "file_path": "old_locations.txt", "macro_placement_halo": 5.0}
     )
     original_config["io_placer"].update({"mode": "file", "file_path": "io_pins.txt"})
+    expected = deepcopy(original_config)
+    expected["macro_placer"].pop("mode")
+    original_config["macro_placer"].update(
+        route_bottom_layer="MET1", route_top_layer="MET6", macro_placement_halo_explicit=True
+    )
     floorplan_config.write_text(json.dumps(original_config))
     simple_floorplan_config = floorplan_config.with_stem("floorplan_ecc_simple")
     macro_location = tmp_path / "macro_location.tcl"
@@ -219,8 +224,6 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
         ("run_simple_fp",),
         ("destroy_fp",),
     ]
-    expected = deepcopy(original_config)
-    expected["macro_placer"].pop("mode")
     expected["macro_placer"]["file_path"] = ""
     assert json.loads(simple_floorplan_config.read_text()) == expected
     assert json.loads(floorplan_config.read_text()) == original_config

@@ -11,7 +11,7 @@ from chipcompiler.engine.step.outputs import resolve_workspace_step_outputs
 _STEPS: list[dict[str, str]] = [
     {"name": "synthesis", "tool": "yosys", "state": "Success"},
     {"name": "pre_floorplan", "tool": "ecc", "state": "Success"},
-    {"name": "macro_placement", "tool": "dreamplace", "state": "Unstart"},
+    {"name": "macro_placement", "tool": "ecc", "state": "Unstart"},
     {"name": "post_floorplan", "tool": "ecc", "state": "Unstart"},
     {"name": "cts", "tool": "ecc", "state": "Unstart"},
     {"name": "timing_optimization", "tool": "sizer", "state": "Unstart"},
@@ -61,7 +61,7 @@ def test_resolves_every_committed_step_with_builder_owned_paths(tmp_path, disabl
         "pre_floorplan_ecc/output/gcd_pre_floorplan.def.gz"
     )
     assert by_step["macro_placement"]["def"]["path"].endswith(
-        "macro_placement_dreamplace/output/gcd_macro_placement.def.gz"
+        "macro_placement_ecc/output/gcd_macro_placement.def.gz"
     )
     assert by_step["cts"]["verilog"]["path"].endswith("cts_ecc/output/gcd_cts.v.gz")
     assert by_step["timing_optimization"]["def"]["path"].endswith(

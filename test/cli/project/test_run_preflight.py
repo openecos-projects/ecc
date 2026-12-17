@@ -222,7 +222,7 @@ def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exi
     steps = [
         SimpleNamespace(name=name, tool=tool)
         for name, tool in (
-            ("macro_placement", "dreamplace"),
+            ("macro_placement", "ecc"),
             ("placement", "dreamplace"),
             ("diff_opt", "dreamplace"),
             ("diff_sizing", "dreamplace"),
