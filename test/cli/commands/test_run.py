@@ -1,11 +1,15 @@
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from chipcompiler.cli import main as cli_main
-from chipcompiler.engine import StepRunResult
+from chipcompiler.data.workspace.config import load_workspace_config
+from chipcompiler.engine import EngineFlow, StepRunResult
+from chipcompiler.rtl2gds.builder import build_flow_range
+from chipcompiler.utility import json_read
 from test.flow_fixture import step_fields
 
 PLACEMENT_CRASH = {
@@ -14,6 +18,18 @@ PLACEMENT_CRASH = {
     "message": "placement(dreamplace) worker exited with code -11.",
     "log": "06_placement_dreamplace/log/placement.log",
     "evidence": [{"line": 812, "level": "crash", "text": "Segmentation fault (core dumped)"}],
+}
+
+
+ROUTABILITY_ONLY_PLACEMENT = {
+    "place.timing_opt_enabled": 0,
+    "place.diff_timing_driven_placement": 0,
+    "place.differentiable_timing_obj": 0,
+    "place.with_sta": 0,
+    "place.timing_eval_flag": 0,
+    "place.enable_net_weighting": 0,
+    "place.pin2pin_net_weighting": 0,
+    "place.detailed_place_flag": 0,
 }
 
 
@@ -870,6 +886,33 @@ class TestWorkspaceNoOp:
         assert record["status"] == "success"
         assert record["no_op"] == "true"
         # The adopted narrower target replaced the stale wider one.
-        from chipcompiler.data.workspace.config import load_workspace_config
-
         assert load_workspace_config(workspace)["_flow"] == {"preset": "rtl2gds"}
+
+
+def test_routability_only_run_and_resume(
+    tmp_path, create_cli_project, minimal_ics55_pdk_factory, mock_pdk_validation, monkeypatch
+):
+    mock_pdk_validation()
+    project = Path(create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk")))
+    with (project / "ecc.toml").open("a") as config:
+        config.write('skip_steps = ["diff_opt"]\n')
+    create_steps = EngineFlow.create_step_workspaces
+    monkeypatch.setattr(
+        EngineFlow,
+        "create_step_workspaces",
+        lambda self, **_: create_steps(self, executable_steps=set(), initialize_config=False),
+    )
+    monkeypatch.setattr(EngineFlow, "run_steps", lambda self, **_: True)
+
+    workspace = project / "route"
+    run = ["run", "--project", str(project), "--workspace", str(workspace)]
+    bounds = ["--from", "synthesis", "--to", "routing"]
+    assert cli_main.run([*run, "--routability-only", *bounds, "--plain"]) == 0
+    params = load_workspace_config(workspace)
+    skipped = ["preplace", "diff_opt", "diff_sizing", "timing_optimization"]
+    assert params["_flow"] == {"start": "synthesis", "end": "routing", "skip_steps": skipped}
+    assert params["step_params"]["placement"] == ROUTABILITY_ONLY_PLACEMENT
+    expected = build_flow_range("synthesis", "routing", skip=skipped)
+    steps = json_read(workspace / "home" / "flow.json")["steps"]
+    assert [step["name"] for step in steps] == [str(name) for name, _, _ in expected]
+    assert cli_main.run([*run, "--resume", "--plain"]) == 0

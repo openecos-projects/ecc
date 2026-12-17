@@ -65,7 +65,7 @@ def _apply_placement_buffering_profile(
 ) -> tuple[dict, set[str]]:
     """Expand the small placement buffering mode into internal lane settings."""
 
-    if params.get("buffering_mode") != "candidate":
+    if not bool(params.get("timing_opt_enabled", 1)) or params.get("buffering_mode") != "candidate":
         return params, set()
     drive_type_mode = params.get("buffering_candidate_drive_type_mode") or "fast_buffers"
     candidate_policy = params.get("buffering_candidate_policy") or "rebuffer_sites"
@@ -375,7 +375,8 @@ def _apply_step_schema_defaults(base_params: dict, pdk: str | None, step_name: s
 
 def _candidate_drive_table_required(params: dict) -> bool:
     return (
-        params.get("buffering_mode") == "candidate"
+        bool(params.get("timing_opt_enabled", 1))
+        and params.get("buffering_mode") == "candidate"
         and params.get("buffering_candidate_drive_type_mode") == "four_strength_table"
     )
 
