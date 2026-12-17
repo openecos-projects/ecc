@@ -255,7 +255,7 @@ def _step_artifact(path: Path) -> bool:
     return _geometry_directory(path) or (
         len(parts) == 3
         and parts[1] == "output"
-        and path.name.endswith((".def.gz", ".png", ".gds", ".merge.json", ".provenance.json"))
+        and (path.name == "design.edb" or path.name.endswith((".def.gz", ".png")))
     )
 
 

@@ -114,6 +114,31 @@ def apply_cmd(
     )
 
 
+@edit_app.command("publish-routes")
+def publish_routes_cmd(
+    *,
+    step: StepOption,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
+    project: ProjectOption = None,
+    workspace: WorkspaceOption = None,
+    plain: PlainOption = False,
+    json_output: JsonOption = False,
+) -> None:
+    _run(
+        "publish-routes",
+        step,
+        project,
+        workspace,
+        plain,
+        json_output,
+        expected_revision=expected_revision,
+        command_id=command_id,
+        no_wait=no_wait,
+    )
+
+
 @edit_app.command("export")
 def export_cmd(
     *,

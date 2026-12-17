@@ -11,6 +11,18 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 
 def execute(request, stage):
+    if request["action"] == "publish_routes":
+        from chipcompiler.tools.ecc.eccdb_module import database_type
+        from chipcompiler.tools.ecc.route_snapshot import stage_route_snapshot
+
+        return stage_route_snapshot(request, stage, database_type())
+
+    if request["action"] == "publish_macros":
+        from chipcompiler.tools.ecc.eccdb_module import database_type
+        from chipcompiler.tools.ecc.macro_placement import stage_macro_snapshot
+
+        return stage_macro_snapshot(request, stage, database_type())
+
     module = ECCToolsModule()
     if hasattr(getattr(module, "ecc", None), "eccdb"):
         raise RuntimeError(
