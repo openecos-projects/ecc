@@ -367,10 +367,19 @@ class EccDbModule:
         return True
 
     def init_mj(self, output_dir):
-        self.mj_dir = str(output_dir)
+        self.mj_dir = str(output_dir or "")
         return True
 
     def run_mj(self, operation, config="", **options):
+        # iMJ clears its scratch directory. Validate both the lifecycle root
+        # and operation-specific overrides before entering native code.
+        scratch = options.get("temp_directory_path", self.mj_dir)
+        for directory in (self.mj_dir, scratch):
+            if not directory or not str(directory).strip():
+                raise ValueError("A dedicated iMJ output directory is required")
+            path = Path(directory).resolve()
+            if path == Path.cwd() or path in Path.cwd().parents:
+                raise ValueError("A dedicated iMJ output directory is required")
         self.eccdb_database.run_mj(
             config,
             {"temp_directory_path": self.mj_dir, "operation": operation, **options},
@@ -380,8 +389,6 @@ class EccDbModule:
     def run_filler(self, config):
         # Each iMJ invocation clears its own scratch directory at startup.
         # Keep it separate from the preceding antenna repair receipt.
-        if not self.mj_dir.strip() or Path(self.mj_dir).resolve() in {Path.cwd(), Path("/")}:
-            raise ValueError("Filler requires a dedicated iMJ output directory")
         return self.run_mj("filler", config, temp_directory_path=str(Path(self.mj_dir) / "filler"))
 
     def repair_antenna(self, *, step_json: Path, report_path: Path) -> bool:
