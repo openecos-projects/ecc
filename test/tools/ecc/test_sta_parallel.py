@@ -147,9 +147,7 @@ def test_terminating_rpc_parent_kills_corner_worker(death_signal):
 
 
 def _workspace(tmp_path):
-    return SimpleNamespace(
-        directory=tmp_path / ".agent" / "candidates" / "one", config={"db": "db.json"}
-    )
+    return SimpleNamespace(directory=tmp_path / "workspace", config={"db": "db.json"})
 
 
 def _sta_config(**overrides):
@@ -329,7 +327,7 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
     assert not list(tmp_path.rglob("*.json"))
-    assert not list(tmp_path.glob("agent-sta-*"))
+    assert not list(tmp_path.glob("ecc-sta-*"))
 
 
 def _slow_worker(_db, _snapshot, _job, log_path):
