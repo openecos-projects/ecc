@@ -394,6 +394,15 @@ ecc project set flow.klayout_signoff true
 - 已开启的步骤在缺少 KLayout、PDK 规则文件或其处理模块时会失败，并在 ledger 中记录原因，绝不会静默通过。
 - 该值必须是布尔值，其他值会被拒绝。
 
+`gds_lvs.mode` 决定 LVS 如何对待标准单元：
+
+- `transistor`（默认）逐个器件对比每个标准单元与 PDK CDL。
+- `blackbox` 只按引脚对比标准单元，检查单元之间的连线（抽象 LVS，即 LibreLane 的默认做法）。适用于标准单元已单独验证，或某个单元的 CDL 与版图的器件折叠方式不一致时。
+
+```bash
+ecc param set gds_lvs.mode blackbox
+```
+
 ## 2. 公共配置：db_ecc.json
 
 所有 ecc 工具步骤共用。每个步骤启动时先用它把 LEF/DEF/网表/LIB 载入内存数据库（subflow 的 "load data" 阶段）。`INPUT.def_path/verilog_path` 与 `OUTPUT.output_dir_path` 三个字段**每步运行前被重写**，实现步骤间文件链。

@@ -2,7 +2,6 @@
 
 import gzip
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -22,7 +21,6 @@ from chipcompiler.data.workspace import Flow
 from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 from chipcompiler.tools.klayout_tool import step_io
 from chipcompiler.tools.klayout_tool.builder import build_step, build_step_space
-from chipcompiler.tools.klayout_tool.cli import resolve_klayout_bin_or_none
 from chipcompiler.tools.klayout_tool.def_text import split_def_statements
 from chipcompiler.tools.klayout_tool.gds_labels import (
     chip_finish_origin_shift,
@@ -36,57 +34,15 @@ from chipcompiler.tools.klayout_tool.spice_netlist import (
     generate_spice_netlist,
     load_global_connect,
 )
-
-_PDK_ROOT = Path(os.environ.get("ECC_PDK_ROOT") or "/nonexistent-ecc-pdk-root")
-_ICS55_LVS_DECK = _PDK_ROOT / "pv" / "klayout" / "lvs" / "ics55.lvs"
-_ICS55_SVT_GDS = (
-    _PDK_ROOT
-    / "IP"
-    / "STD_cell"
-    / "ICsprout55_SC9T_BASIC_SVT"
-    / "gds"
-    / "ICsprout55_9TSVT_basic.gds"
+from test.tools.klayout_tool.lvs_support import (
+    ICS55_LVS_DECK,
+    ICS55_SVT_CDL,
+    LIVE_LVS_AVAILABLE,
+    MINI_BLOCK_DEF,
+    build_mini_inv_gds,
+    fake_klayout,
+    lvs_setup,
 )
-_ICS55_SVT_CDL = (
-    _PDK_ROOT
-    / "IP"
-    / "STD_cell"
-    / "ICsprout55_SC9T_BASIC_SVT"
-    / "cdl"
-    / "ICsprout55_9TSVT_basic.cdl"
-)
-
-_MINI_BLOCK_DEF = """VERSION 5.8 ;
-DIVIDERCHAR "/" ;
-BUSBITCHARS "[]" ;
-DESIGN mini_inv ;
-UNITS DISTANCE MICRONS 1000 ;
-DIEAREA ( 0 0 ) ( 2400 1800 ) ;
-COMPONENTS 3 ;
-- u_inv INVX1_9TSVT + PLACED ( 0 0 ) N ;
-- u_fcap FILLCAP4_9TSVT + PLACED ( 600 0 ) N ;
-- u_tap TAPX1_9TSVT + PLACED ( 1400 0 ) N ;
-END COMPONENTS
-PINS 2 ;
-- A + NET A + DIRECTION INPUT + USE SIGNAL
-  + LAYER MET1 ( -50 -50 ) ( 50 50 )
-  + FIXED ( 100 800 ) N ;
-- Y + NET Y + DIRECTION OUTPUT + USE SIGNAL
-  + LAYER MET1 ( -50 -50 ) ( 50 50 )
-  + FIXED ( 500 800 ) N ;
-END PINS
-SPECIALNETS 2 ;
-- VDD ( * VDD ) ( * VNW ) + USE POWER
-  + ROUTED MET1 100 ( 100 1800 ) ( 1500 * ) ;
-- VSS ( * VSS ) ( * VPW ) + USE GROUND
-  + ROUTED MET1 100 ( 100 0 ) ( 1500 * ) ;
-END SPECIALNETS
-NETS 2 ;
-- A ( PIN A ) ( u_inv A ) ;
-- Y ( PIN Y ) ( u_inv Y ) ;
-END NETS
-END DESIGN
-"""
 
 
 def test_spice_netlist_handles_fillcap_omits_physical_and_quotes_include(tmp_path):
@@ -302,7 +258,7 @@ def test_gds_labels_stamps_datatype_6_with_origin_shift(tmp_path):
     ly.write(str(in_gds))
 
     def_path = tmp_path / "mini_inv.def"
-    def_path.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
+    def_path.write_text(MINI_BLOCK_DEF, encoding="utf-8")
     shift = (30.0, 30.0)
 
     raw_labels = extract_def_port_labels(def_path)
@@ -393,7 +349,7 @@ def test_gzipped_def_and_cdl_supported_for_netlist_and_labels(tmp_path):
 
     def_gz = tmp_path / "mini_inv.def.gz"
     with gzip.open(def_gz, "wt", encoding="utf-8") as handle:
-        handle.write(_MINI_BLOCK_DEF)
+        handle.write(MINI_BLOCK_DEF)
 
     spice_out = tmp_path / "mini_inv.spice"
     res = generate_spice_netlist(def_gz, [cdl_gz], spice_out)
@@ -430,54 +386,6 @@ def test_lvs_copy_gets_library_cell_names_back():
         restore_library_cell_names(layout)
 
 
-def _lvs_setup(tmp_path: Path, *, top_module: str = "") -> tuple[Workspace, EccStep]:
-    db = pytest.importorskip("klayout.db")
-    ly = db.Layout()
-    ly.dbu = 0.001
-    ly.create_cell(top_module or "mini_inv")
-    in_gds = tmp_path / "in.gds"
-    ly.write(str(in_gds))
-    in_def = tmp_path / "in.def"
-    in_def.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
-    deck = tmp_path / "ics55.lvs"
-    deck.write_text("# dummy\n", encoding="utf-8")
-    cdl = tmp_path / "std.cdl"
-    cdl.write_text(
-        ".SUBCKT INVX1_9TSVT A VDD VSS Y VNW VPW\nM0 Y A VSS VPW nm\n.ENDS\n"
-        ".SUBCKT FILLCAP4_9TSVT VDD VSS VNW VPW\nM0 n1 n2 VSS VPW nm\n.ENDS\n"
-        ".SUBCKT TAPX1_9TSVT VDD VSS VNW VPW\n.ENDS\n",
-        encoding="utf-8",
-    )
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="mini_inv", top_module=top_module),
-        pdk=PDK(name="ics55-v2", klayout_lvs_deck=deck, cdl=[cdl]),
-    )
-    step = build_step(
-        workspace=workspace,
-        step_name=SkippableStepEnum.GDS_LVS.value,
-        input_def=in_def,
-        input_verilog=None,
-        input_gds=in_gds,
-        step_directory=tmp_path / "lvs_step",
-    )
-    build_step_space(step)
-    return workspace, step
-
-
-def _fake_klayout(monkeypatch, *, returncode: int = 0, lvsdb: str | None = None) -> list[dict]:
-    calls: list[dict] = []
-
-    def run(script, rd_vars, log_path, timeout_s):
-        calls.append({**rd_vars, "timeout_s": timeout_s})
-        if lvsdb is not None:
-            Path(rd_vars["report"]).write_text(lvsdb)
-        return subprocess.CompletedProcess([str(script)], returncode, "", "")
-
-    monkeypatch.setattr(step_io, "run_klayout_batch", run)
-    return calls
-
-
 def _stale_outputs(workspace: Workspace, step: EccStep) -> list[Path]:
     files = step_io.step_files(step)
     stale = [
@@ -500,7 +408,7 @@ def _assert_no_stale(stale: list[Path]) -> None:
 
 
 def test_run_gds_lvs_missing_inputs_raise_with_reason(tmp_path):
-    workspace, step = _lvs_setup(tmp_path)
+    workspace, step = lvs_setup(tmp_path)
     workspace.pdk.cdl = []
     with pytest.raises(FileNotFoundError, match="CDL"):
         run_gds_lvs(workspace, step)
@@ -516,9 +424,9 @@ def test_run_gds_lvs_missing_inputs_raise_with_reason(tmp_path):
 
 
 def test_run_gds_lvs_klayout_failure_raises_and_discards_stale_outputs(tmp_path, monkeypatch):
-    workspace, step = _lvs_setup(tmp_path)
+    workspace, step = lvs_setup(tmp_path)
     stale = _stale_outputs(workspace, step)
-    _fake_klayout(monkeypatch, returncode=1)
+    fake_klayout(monkeypatch, returncode=1)
     with pytest.raises(RuntimeError, match="exited with status 1"):
         run_gds_lvs(workspace, step)
     _assert_no_stale(stale)
@@ -526,16 +434,16 @@ def test_run_gds_lvs_klayout_failure_raises_and_discards_stale_outputs(tmp_path,
 
 def test_run_gds_lvs_unparseable_lvsdb_raises_and_discards_stale_outputs(tmp_path, monkeypatch):
     pytest.importorskip("klayout.db")
-    workspace, step = _lvs_setup(tmp_path)
+    workspace, step = lvs_setup(tmp_path)
     stale = _stale_outputs(workspace, step)
-    _fake_klayout(monkeypatch, lvsdb="not an lvsdb\n")
+    fake_klayout(monkeypatch, lvsdb="not an lvsdb\n")
     with pytest.raises(ValueError, match="lvsdb"):
         run_gds_lvs(workspace, step)
     _assert_no_stale(stale)
 
 
 def test_run_gds_lvs_stale_outputs_discarded_when_inputs_missing(tmp_path):
-    workspace, step = _lvs_setup(tmp_path)
+    workspace, step = lvs_setup(tmp_path)
     stale = _stale_outputs(workspace, step)
     workspace.pdk.cdl = []
     with pytest.raises(FileNotFoundError):
@@ -544,7 +452,7 @@ def test_run_gds_lvs_stale_outputs_discarded_when_inputs_missing(tmp_path):
 
 
 def test_run_gds_lvs_timeout_is_a_registered_option_and_failure_reason(tmp_path, monkeypatch):
-    workspace, step = _lvs_setup(tmp_path)
+    workspace, step = lvs_setup(tmp_path)
     workspace.parameters.data["gds_lvs"] = {"timeout_s": 0}
     with pytest.raises(ValueError, match="timeout_s"):
         run_gds_lvs(workspace, step)
@@ -560,8 +468,8 @@ def test_run_gds_lvs_timeout_is_a_registered_option_and_failure_reason(tmp_path,
 
 
 def test_run_gds_lvs_uses_the_top_module_not_the_design_name(tmp_path, monkeypatch):
-    workspace, step = _lvs_setup(tmp_path, top_module="mini_top")
-    calls = _fake_klayout(monkeypatch, returncode=1)
+    workspace, step = lvs_setup(tmp_path, top_module="mini_top")
+    calls = fake_klayout(monkeypatch, returncode=1)
     with pytest.raises(RuntimeError):
         run_gds_lvs(workspace, step)
     assert calls[0]["topcell"] == "mini_top"
@@ -571,37 +479,8 @@ def test_run_gds_lvs_uses_the_top_module_not_the_design_name(tmp_path, monkeypat
     )
 
 
-def _build_mini_inv_gds(out_gds: Path, *, inject_short: bool = False) -> None:
-    import klayout.db as db
-
-    ly = db.Layout()
-    ly.read(str(_ICS55_SVT_GDS))
-    inv_cell = ly.cell("INVX1_9TSVT")
-    fcap_cell = ly.cell("FILLCAP4_9TSVT")
-    tap_cell = ly.cell("TAPX1_9TSVT")
-    assert inv_cell is not None and fcap_cell is not None and tap_cell is not None
-
-    top = ly.create_cell("mini_inv")
-    top.insert(db.CellInstArray(inv_cell.cell_index(), db.Trans(0, 0)))
-    top.insert(db.CellInstArray(fcap_cell.cell_index(), db.Trans(round(0.6 / ly.dbu), 0)))
-    top.insert(db.CellInstArray(tap_cell.cell_index(), db.Trans(round(1.4 / ly.dbu), 0)))
-    if inject_short:
-        # Short input A (0.1, 0.8) to output Y (0.5, 0.8) on MET1 drawing (81, 1).
-        m1_li = ly.layer(81, 1)
-        top.shapes(m1_li).insert(
-            db.Box(
-                round(0.1 / ly.dbu),
-                round(0.75 / ly.dbu),
-                round(0.5 / ly.dbu),
-                round(0.85 / ly.dbu),
-            )
-        )
-    ly.write(str(out_gds))
-
-
 @pytest.mark.skipif(
-    resolve_klayout_bin_or_none() is None
-    or not (_ICS55_LVS_DECK.is_file() and _ICS55_SVT_GDS.is_file() and _ICS55_SVT_CDL.is_file()),
+    not LIVE_LVS_AVAILABLE,
     reason="Requires live KLayout binary (KLAYOUT_BIN) and ICS55 assets under ECC_PDK_ROOT",
 )
 @pytest.mark.parametrize("def_filename", ["mini_inv.def", "mini_inv.def.gz"])
@@ -611,21 +490,21 @@ def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path, def_filen
     in_def = tmp_path / def_filename
     if def_filename.endswith(".gz"):
         with gzip.open(in_def, "wt", encoding="utf-8") as handle:
-            handle.write(_MINI_BLOCK_DEF)
+            handle.write(MINI_BLOCK_DEF)
     else:
-        in_def.write_text(_MINI_BLOCK_DEF, encoding="utf-8")
+        in_def.write_text(MINI_BLOCK_DEF, encoding="utf-8")
 
     pdk = PDK(
         name="ics55-v2",
-        klayout_lvs_deck=_ICS55_LVS_DECK,
-        cdl=[_ICS55_SVT_CDL],
+        klayout_lvs_deck=ICS55_LVS_DECK,
+        cdl=[ICS55_SVT_CDL],
     )
 
     # 1. Clean match: INVX1_9TSVT + FILLCAP4_9TSVT + TAPX1_9TSVT.
     clean_ws = Workspace(directory=tmp_path / "clean_ws", design=OriginDesign(name="mini_inv"))
     clean_ws.pdk = pdk
     clean_gds = tmp_path / "mini_inv_clean.gds"
-    _build_mini_inv_gds(clean_gds, inject_short=False)
+    build_mini_inv_gds(clean_gds, inject_short=False)
 
     clean_step = build_step(
         workspace=clean_ws,
@@ -659,7 +538,7 @@ def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path, def_filen
     bad_ws = Workspace(directory=tmp_path / "bad_ws", design=OriginDesign(name="mini_inv"))
     bad_ws.pdk = pdk
     bad_gds = tmp_path / "mini_inv_short.gds"
-    _build_mini_inv_gds(bad_gds, inject_short=True)
+    build_mini_inv_gds(bad_gds, inject_short=True)
 
     bad_step = build_step(
         workspace=bad_ws,

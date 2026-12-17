@@ -113,6 +113,15 @@ def positive_float_option(options: Mapping[str, object], key: str, *, default: f
     return float(value)
 
 
+def choice_option(
+    options: Mapping[str, object], key: str, *, choices: tuple[str, ...], default: str
+) -> str:
+    value = options.get(key, default)
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"option {key} must be one of {', '.join(choices)}, not {value!r}")
+    return value
+
+
 def discard(*paths: Path) -> None:
     """Remove earlier outputs, so a failed rerun cannot leave them looking current."""
     for path in paths:

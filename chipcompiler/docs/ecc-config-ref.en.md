@@ -400,6 +400,15 @@ ecc project set flow.klayout_signoff true
 - An enabled step fails, with the reason in the ledger, when KLayout, its PDK deck or its handler is missing. It never passes silently.
 - The value must be a boolean; any other value is rejected.
 
+`gds_lvs.mode` picks how LVS treats library cells:
+
+- `transistor` (default) compares every library cell device by device against the PDK CDL.
+- `blackbox` compares library cells by their pins only and checks the wiring between them (abstract LVS, the LibreLane default). Use it when the library cells are verified on their own, or when a cell's CDL does not match its layout's device folding.
+
+```bash
+ecc param set gds_lvs.mode blackbox
+```
+
 ## 2. Shared configuration: db_ecc.json
 
 Shared by all ecc tool steps. At step startup it is used to load LEF/DEF/netlist/LIB into the in-memory database (the subflow's "load data" phase). `INPUT.def_path/verilog_path` and `OUTPUT.output_dir_path` are **rewritten before every step run**, implementing the file chain between steps.

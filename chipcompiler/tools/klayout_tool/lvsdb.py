@@ -2,7 +2,7 @@
 
 Reads ``.lvsdb`` via ``klayout.db.LayoutVsSchematic`` and fails closed when the
 database is missing, unreadable, lacks cross-reference data, has no top circuit,
-or extracted zero layout devices.
+or compared nothing (no layout devices and no layout subcircuit instances).
 """
 
 from dataclasses import dataclass
@@ -17,12 +17,16 @@ class LvsdbReport:
     status: str
     layout_devices: int
     schematic_devices: int
+    #: Subcircuit instances; with black-boxed cells these are what LVS compares.
+    layout_subcircuits: int
+    schematic_subcircuits: int
     layout_nets: int
     schematic_nets: int
     mismatched_circuits: list[str]
     net_mismatches: int
     device_mismatches: int
     pin_mismatches: int
+    subcircuit_mismatches: int
     log_messages: list[str]
 
 
@@ -83,6 +87,9 @@ def parse_lvsdb(path: Path | str) -> LvsdbReport:
 
     layout_devices = 0
     schematic_devices = 0
+    layout_subcircuits = 0
+    schematic_subcircuits = 0
+    subcircuit_mismatches = 0
     layout_nets = 0
     schematic_nets = 0
     net_mismatches = 0
@@ -110,16 +117,24 @@ def parse_lvsdb(path: Path | str) -> LvsdbReport:
         for pin_pair in xref.each_pin_pair(pair):
             if not _is_match(_call_or_attr(pin_pair, "status")):
                 pin_mismatches += 1
+        for subcircuit_pair in xref.each_subcircuit_pair(pair):
+            if _call_or_attr(subcircuit_pair, "first") is not None:
+                layout_subcircuits += 1
+            if _call_or_attr(subcircuit_pair, "second") is not None:
+                schematic_subcircuits += 1
+            if not _is_match(_call_or_attr(subcircuit_pair, "status")):
+                subcircuit_mismatches += 1
 
     log_messages = [str(entry) for entry in lvs.each_log_entry()]
-    if layout_devices == 0:
+    if layout_devices == 0 and layout_subcircuits == 0:
         matched = False
-        status = "NoLayoutDevices"
+        status = "NothingCompared"
     elif (
         not mismatched_circuits
         and net_mismatches == 0
         and device_mismatches == 0
         and pin_mismatches == 0
+        and subcircuit_mismatches == 0
     ):
         matched = True
         status = "Match"
@@ -132,11 +147,14 @@ def parse_lvsdb(path: Path | str) -> LvsdbReport:
         status=status,
         layout_devices=layout_devices,
         schematic_devices=schematic_devices,
+        layout_subcircuits=layout_subcircuits,
+        schematic_subcircuits=schematic_subcircuits,
         layout_nets=layout_nets,
         schematic_nets=schematic_nets,
         mismatched_circuits=mismatched_circuits,
         net_mismatches=net_mismatches,
         device_mismatches=device_mismatches,
         pin_mismatches=pin_mismatches,
+        subcircuit_mismatches=subcircuit_mismatches,
         log_messages=log_messages,
     )

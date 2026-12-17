@@ -77,6 +77,8 @@ class SpiceNetlistResult:
     emitted_instances: int
     omitted_physical_instances: int
     top_ports: list[str]
+    #: Library cells (CDL subcircuits with devices) the schematic instantiates, sorted.
+    library_cells: list[str]
 
 
 def _spice_instance_name(inst: str) -> str:
@@ -288,6 +290,7 @@ def generate_spice_netlist(
     used_cdls: list[Path] = []
     instance_lines: list[str] = []
     omitted_physical = 0
+    library_cells: set[str] = set()
 
     for comp in def_data.components:
         subckt = subckts.get(comp.master)
@@ -315,6 +318,7 @@ def generate_spice_netlist(
 
         inst_token = _spice_instance_name(comp.instance)
         instance_lines.append(f"{inst_token} {' '.join(bound_nets)} {subckt.name}")
+        library_cells.add(subckt.name)
 
     if not used_cdls:
         used_cdls = [Path(p).resolve() for p in cdl_paths]
@@ -339,4 +343,5 @@ def generate_spice_netlist(
         emitted_instances=len(instance_lines),
         omitted_physical_instances=omitted_physical,
         top_ports=top_ports,
+        library_cells=sorted(library_cells),
     )

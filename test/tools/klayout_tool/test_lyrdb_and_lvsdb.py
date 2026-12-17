@@ -234,8 +234,8 @@ def test_parse_lvsdb_match_mismatch_and_zero_devices(tmp_path):
     _write_synthetic_lvsdb(empty_db, match=True, empty_layout=True)
     zero_dev = parse_lvsdb(empty_db)
     assert zero_dev.matched is False
-    assert zero_dev.status == "NoLayoutDevices"
-    assert zero_dev.layout_devices == 0
+    assert zero_dev.status == "NothingCompared"
+    assert (zero_dev.layout_devices, zero_dev.layout_subcircuits) == (0, 0)
 
 
 def test_resolve_klayout_bin_and_batch_invocation(tmp_path, monkeypatch):
@@ -330,11 +330,17 @@ def test_post_harden_checklist_fails_closed_without_a_summary(tmp_path):
         {"pin_mismatches": None},
         {"mismatched_circuits": None},
         {"mismatched_circuits": "gcd"},
+        {"subcircuit_mismatches": None},
+        {"subcircuit_mismatches": 2},
+        {"layout_subcircuits": None},
+        {"layout_devices": 0},
+        # Black-box mode: no devices, but compared subcircuit instances pass.
+        {"layout_devices": 0, "layout_subcircuits": 5, "mode": "blackbox"},
     ],
 )
 def test_gds_lvs_gate_fails_closed_on_an_invalid_count(tmp_path, counts):
     # The untouched summary is the passing control; every change to it fails.
-    expected = "pass" if not counts else "failed"
+    expected = "pass" if not counts or counts.get("layout_subcircuits") == 5 else "failed"
     lvs_dir = tmp_path / "28_gds_lvs_klayout"
     (lvs_dir / "feature").mkdir(parents=True)
     (lvs_dir / "report").mkdir(parents=True)
@@ -346,7 +352,10 @@ def test_gds_lvs_gate_fails_closed_on_an_invalid_count(tmp_path, counts):
         "net_mismatches": 0,
         "device_mismatches": 0,
         "pin_mismatches": 0,
+        "layout_subcircuits": 0,
+        "subcircuit_mismatches": 0,
         "mismatched_circuits": [],
+        "mode": "transistor",
         **counts,
     }
     # None stands for a key the summary leaves out: a missing count is never 0.
