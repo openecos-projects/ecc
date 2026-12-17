@@ -66,7 +66,9 @@ class MultiCornerFakePowerModule(FakePowerModule):
         self.current_spef = str(spef_path)
         return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
 
-    def run_pw(self):
+    def run_pw(self, mode="average", *, window_ns=None):
+        from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
+
         self.calls.append(("run_pw",))
         assert self.output_dir is not None
         power_report_dir = self.output_dir / "power_reporter"
@@ -74,10 +76,13 @@ class MultiCornerFakePowerModule(FakePowerModule):
         (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(
             self.report_by_spef[self.current_spef], encoding="utf-8"
         )
-        (power_report_dir / "instance_power.tsv").write_text(
-            "instance_name\ttotal_power_w\ninst\t1.0\n", encoding="utf-8"
+        header = "\t".join(POWER_DATASET_COLUMNS)
+        power_dataset = power_report_dir / "power.tsv"
+        power_dataset.write_text(
+            f"# mode={mode}\n{header}\n0\t\t\tinst\tVDD\tVSS\t1.2\t0.4\t0.5\t0.1\n",
+            encoding="utf-8",
         )
-        return True
+        return power_dataset
 
 
 def _power_step(tmp_path) -> Any:
@@ -183,8 +188,8 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     # Nominal TYP/TYPICAL runs first into data/pw and is not re-run.
     assert init_calls[0]["output_dir"] == power_data_dir
     assert init_calls[0]["sdc_path"] == workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl"
-    assert (step.directory / "output" / "instance_power.tsv").is_file()
-    assert not (power_data_dir / "power_reporter" / "instance_power.tsv").exists()
+    assert (step.directory / "output" / "power.tsv.gz").is_file()
+    assert not (power_data_dir / "power_reporter" / "power.tsv").exists()
 
     # Non-nominal corners run into data/pw_corners/<corner>_<temp>/<rc> with per-corner SDCs.
     assert [call_args["output_dir"] for call_args in init_calls[1:]] == [
@@ -408,7 +413,7 @@ def _worker_module(monkeypatch, *, run_ok: bool) -> list[str]:
         init_config=lambda *_: events.append("init_config"),
         load_data=lambda *_: True,
         init_pw=lambda **kwargs: events.append(f"init_pw:{kwargs['output_dir']}") or True,
-        run_pw=lambda: events.append("run_pw") or run_ok,
+        run_pw=lambda: events.append("run_pw") or (Path("power.tsv") if run_ok else None),
         destroy_pw=lambda: events.append("destroy_pw"),
         close=lambda: events.append("close"),
     )

@@ -23,7 +23,7 @@ from chipcompiler.tools.ecc.power_artifacts import (
     parse_power_summary,
     parse_power_summary_payload,
     power_details,
-    publish_instance_power,
+    publish_power_dataset,
     publish_power_report,
     write_power_step_artifact,
     write_power_summary,
@@ -82,7 +82,7 @@ def _run_ipw_once(
     sdc_path: str | Path,
     spef_path: str,
     replay_geometry_dir: str = "",
-) -> bool:
+) -> Path | None:
     if not ecc_module.init_pw(
         output_dir=output_dir,
         lib_paths=lib_paths,
@@ -91,15 +91,16 @@ def _run_ipw_once(
         replay_geometry_dir=replay_geometry_dir,
     ):
         log_error("Failed to initialize power analysis")
-        return False
+        return None
 
     try:
-        if not ecc_module.run_pw():
+        dataset = ecc_module.run_pw()
+        if not dataset:
             log_error("Power analysis failed")
-            return False
+            return None
+        return Path(os.fspath(dataset))
     finally:
         ecc_module.destroy_pw()
-    return True
 
 
 def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Path) -> None:
@@ -107,13 +108,16 @@ def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Pa
     with isolated_corner_module(
         db_config, snapshot, job["work_dir"], job["feature_dir"], log_path
     ) as module:
-        if not _run_ipw_once(
-            logging.getLogger(__name__).error,
-            module,
-            output_dir=job["output_dir"],
-            lib_paths=job["lib_paths"],
-            sdc_path=job["sdc_path"],
-            spef_path=job["spef_file"],
+        if (
+            _run_ipw_once(
+                logging.getLogger(__name__).error,
+                module,
+                output_dir=job["output_dir"],
+                lib_paths=job["lib_paths"],
+                sdc_path=job["sdc_path"],
+                spef_path=job["spef_file"],
+            )
+            is None
         ):
             raise RuntimeError("Power worker failed during iPW analysis")
 
@@ -182,7 +186,7 @@ def _run_corner_analyses(
     corner_plan: list[tuple[dict, Path]],
     replay_geometry_dir: str,
     run_corners_fn: CornerRunner,
-) -> bool:
+) -> Path | None:
     """Run the nominal corner in-process and the rest through the injected corner runner.
 
     Raw outputs stay in staging data directories; nothing is published here.
@@ -206,14 +210,14 @@ def _run_corner_analyses(
             ecc_module.save_data(snapshot)
             if not ecc_module.is_db_data_exists(snapshot):
                 workspace.logger.error("Power analysis database snapshot is incomplete")
-                return False
+                return None
             db_config = os.fspath(workspace.config.get("db", ""))
             for item, data_dir in corner_plan:
                 job, log_path = _corner_job(workspace, step, item, data_dir)
                 tasks.append((db_config, snapshot, job, log_path))
 
         check()
-        if not _run_ipw_once(
+        nominal_dataset = _run_ipw_once(
             workspace.logger.error,
             ecc_module,
             output_dir=nominal_data_dir,
@@ -221,10 +225,11 @@ def _run_corner_analyses(
             sdc_path=nominal_sdc,
             spef_path=nominal_item["spef_file"],
             replay_geometry_dir=replay_geometry_dir,
-        ):
-            return False
+        )
+        if nominal_dataset is None:
+            return None
         run_corners_fn(tasks, corner_workers(workspace), check)
-    return True
+    return nominal_dataset
 
 
 def run_multicorner_power_analysis(
@@ -318,17 +323,22 @@ def run_multicorner_power_analysis(
     succeeded = False
     try:
         analysis_event("power_analysis_started", "run power analysis")
-        if not _run_corner_analyses(
-            workspace,
-            step,
-            ecc_module,
-            nominal_item=nominal_item,
-            nominal_data_dir=power_data_dir,
-            staging_root=data_root,
-            corner_plan=corner_plan,
-            replay_geometry_dir=replay_geometry_dir,
-            run_corners_fn=run_corners_fn,
-        ):
+        try:
+            nominal_dataset = _run_corner_analyses(
+                workspace,
+                step,
+                ecc_module,
+                nominal_item=nominal_item,
+                nominal_data_dir=power_data_dir,
+                staging_root=data_root,
+                corner_plan=corner_plan,
+                replay_geometry_dir=replay_geometry_dir,
+                run_corners_fn=run_corners_fn,
+            )
+        except Exception:
+            analysis_event("power_analysis_failed", "run power analysis")
+            raise
+        if nominal_dataset is None:
             analysis_event("power_analysis_failed", "run power analysis")
             return False
         analysis_event("power_analysis_completed", "run power analysis")
@@ -351,13 +361,10 @@ def run_multicorner_power_analysis(
                 }
                 for item in signoff_items
             ]
-            supports = getattr(
-                getattr(ecc_module, "ecc", None), "supports_gzip_instance_power", None
-            )
-            publish_instance_power(
-                Path(power_data_dir),
+            publish_power_dataset(
+                nominal_dataset,
                 Path(power_feature_dir).parent / "output",
-                compress=callable(supports) and supports() is True,
+                compress=True,
             )
             published = publish_power_report(power_data_dir, power_report_path)
             write_power_summary(power_feature_dir, nominal_payload)

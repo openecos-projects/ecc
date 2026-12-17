@@ -51,17 +51,21 @@ class FakePowerModule:
         self.output_dir = Path(output_dir)
         return True
 
-    def run_pw(self):
+    def run_pw(self, mode="average", *, window_ns=None):
+        from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
+
         self.calls.append(("run_pw",))
+        assert self.output_dir is not None
+        power_report_dir = self.output_dir / "power_reporter"
+        power_dataset = power_report_dir / "power.tsv"
         if self.emit_report:
-            assert self.output_dir is not None
-            power_report_dir = self.output_dir / "power_reporter"
-            power_report_dir.mkdir(parents=True)
+            power_report_dir.mkdir(parents=True, exist_ok=True)
             (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(POWER_REPORT_TEXT)
-            (power_report_dir / "instance_power.tsv").write_text(
-                "instance_name\ttotal_power_w\na\t1.0\n"
+            header = "\t".join(POWER_DATASET_COLUMNS)
+            power_dataset.write_text(
+                f"# mode={mode}\n{header}\n0\t\t\ta\tVDD\tVSS\t1.2\t0.4\t0.5\t0.1\n"
             )
-        return True
+        return power_dataset
 
     def destroy_pw(self):
         self.calls.append(("destroy_pw",))

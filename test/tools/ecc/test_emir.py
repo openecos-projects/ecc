@@ -166,13 +166,13 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
         call.update_step_paths(output_dir=step.data.dir, feature_dir=step.feature.dir),
         call.init_emir(
             output_dir=workspace.directory / "emir_ecc" / "data" / "emir",
-            instance_power_file_path=(
+            power=(
                 workspace.directory
                 / "power_analysis_ecc"
                 / "data"
                 / "pw"
                 / "power_reporter"
-                / "instance_power.tsv"
+                / "power.tsv"
             ),
             technology_file_path=str(workspace.directory / "process.tech"),
             ploc_file_path=Path(ploc_path),
@@ -333,7 +333,7 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
     assert (
         module.init_emir(
             tmp_path / "emir",
-            tmp_path / "instance_power.tsv",
+            tmp_path / "power.tsv",
             tmp_path / "process.tech",
             tmp_path / "power.ploc",
             supply_ground_pins=supply_returns,
@@ -346,8 +346,8 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
 
     assert module.ecc.method_calls == [
         call.init_emir(
+            tmp_path / "power.tsv",
             temp_directory_path=tmp_path / "emir",
-            instance_power_file_path=tmp_path / "instance_power.tsv",
             technology_file_path=tmp_path / "process.tech",
             ploc_file_path=tmp_path / "power.ploc",
             supply_ground_pins=supply_returns,
@@ -392,18 +392,18 @@ def test_emir_reads_the_typical_spef_a_derived_workspace_inherited(emir_case):
 def test_emir_reads_the_power_analysis_a_derived_workspace_inherited(emir_case, tmp_path):
     from chipcompiler.data.step import StepDirectories
     from chipcompiler.tools.ecc import emir
-    from chipcompiler.tools.ecc.power_artifacts import instance_power_path
+    from chipcompiler.tools.ecc.power_artifacts import power_dataset_path
 
     workspace, step, _module, _save_data = emir_case
     write_request(_emir_request(tmp_path, power=False))
     inherited = StepDirectories.of(workspace).path(StepEnum.POWER_ANALYSIS.value)
-    instance_power_path(inherited).parent.mkdir(parents=True)
-    instance_power_path(inherited).write_text("instance\tpower\n", encoding="utf-8")
+    power_dataset_path(inherited).parent.mkdir(parents=True)
+    power_dataset_path(inherited).write_text("# mode=average\n", encoding="utf-8")
 
     # The grid from the post_floorplan step req.json names, power from the inherited run.
     assert emir._upstream_directories(workspace, step) == (
         workspace.directory / "04_post_floorplan_ecc",
-        instance_power_path(inherited),
+        power_dataset_path(inherited),
     )
 
 

@@ -19,7 +19,21 @@ from chipcompiler.tools.ecc.sta_qor import (
 from chipcompiler.utility import json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
 
-from .artifact_resolvers import resolve_instance_power
+from .artifact_resolvers import resolve_power_dataset
+
+POWER_DATASET_COLUMNS = (
+    "window_index",
+    "begin_time_ns",
+    "end_time_ns",
+    "instance_name",
+    "power_pin",
+    "ground_pin",
+    "voltage_v",
+    "internal_power_w",
+    "switching_power_w",
+    "leakage_power_w",
+)
+POWER_DATASET_MODES = frozenset({"average", "windowed"})
 
 
 def power_report_path(data_dir: str | Path) -> Path:
@@ -58,19 +72,38 @@ def step_power_summary_path(power_step_directory: str | Path) -> Path:
     return power_summary_path(Path(power_step_directory) / "feature")
 
 
-def instance_power_path(power_step_directory: str | Path) -> Path:
-    """Return iPW's per-instance power TSV consumed by iEMIR."""
-    return resolve_instance_power(Path(power_step_directory))
+def power_dataset_path(power_step_directory: str | Path) -> Path:
+    """Return iPW's power dataset TSV consumed by iEMIR."""
+    return resolve_power_dataset(Path(power_step_directory))
 
 
-def publish_instance_power(data_dir: Path, output_dir: Path, *, compress: bool) -> Path:
-    source = power_report_path(data_dir).with_name("instance_power.tsv")
+def publish_power_dataset(source: Path, output_dir: Path, *, compress: bool = True) -> Path:
+    mode: str | None = None
+    header: list[str] | None = None
+    has_row = False
     with source.open(encoding="utf-8") as stream:
-        lines = (line.strip() for line in stream if line.strip() and not line.startswith("#"))
-        header = next(lines, "").split("\t")
-        if not {"instance_name", "total_power_w"} <= set(header) or not next(lines, ""):
-            raise ValueError(f"Empty or invalid instance power report: {source}")
-    target = output_dir / ("instance_power.tsv.gz" if compress else "instance_power.tsv")
+        for raw_line in stream:
+            line = raw_line.rstrip("\r\n")
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("#"):
+                if line.startswith("# mode="):
+                    if mode is not None or header is not None:
+                        raise ValueError(f"Duplicate power mode in dataset: {source}")
+                    candidate = line.removeprefix("# mode=").strip()
+                    if candidate not in POWER_DATASET_MODES:
+                        raise ValueError(f"Invalid power mode '{candidate}' in dataset: {source}")
+                    mode = candidate
+                continue
+            if header is None:
+                header = line.split("\t")
+                continue
+            has_row = True
+            break
+    if mode is None or tuple(header or ()) != POWER_DATASET_COLUMNS or not has_row:
+        raise ValueError(f"Empty or invalid power dataset: {source}")
+    target = output_dir / ("power.tsv.gz" if compress else "power.tsv")
     if compress:
         compress_file_atomic(source, target, remove_source=True)
     else:
@@ -99,9 +132,19 @@ def discard_power_artifacts(
     The power step owns every subdirectory of its report and feature roots (the
     per-corner trees), so stale corners from a previous signoff set are removed too.
     """
+    reporter_dir = power_report_path(data_dir).parent
     power_report_path(data_dir).unlink(missing_ok=True)
-    power_report_path(data_dir).with_name("instance_power.tsv").unlink(missing_ok=True)
-    for name in ("instance_power.tsv", "instance_power.tsv.gz"):
+    (reporter_dir / "power_peaks.tsv").unlink(missing_ok=True)
+    if reporter_dir.is_dir():
+        for pattern in ("power.tsv", "power_*.tsv"):
+            for path in reporter_dir.glob(pattern):
+                path.unlink(missing_ok=True)
+        for staging in reporter_dir.glob(".power*.tmp"):
+            if staging.is_dir():
+                shutil.rmtree(staging)
+            else:
+                staging.unlink(missing_ok=True)
+    for name in ("power.tsv", "power.tsv.gz"):
         (Path(feature_dir).parent / "output" / name).unlink(missing_ok=True)
     if corners_data_dir:
         corners_root = Path(corners_data_dir)

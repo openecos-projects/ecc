@@ -71,7 +71,7 @@ def publish_response(workspace_directory, step_directory: str, *, spefs=()):
 
     def products(item):
         if item == AnalysisData.POWER:
-            return (directory / "data/pw/power_reporter/instance_power.tsv",)
+            return (directory / "data/pw/power_reporter/power.tsv",)
         if item == AnalysisData.PARASITICS:
             root = directory / "output"
             return (

@@ -85,18 +85,20 @@ def test_sizer_output_cleanup_preserves_live_replay(tmp_path, monkeypatch):
 
 def test_power_components_keep_watts_and_reported_totals(tmp_path):
     from chipcompiler.replay.analysis import power
+    from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
 
-    path = tmp_path / "instance_power.tsv"
+    path = tmp_path / "power.tsv"
+    header = "\t".join(POWER_DATASET_COLUMNS)
     path.write_text(
-        "instance_name\tinternal_power_w\tswitching_power_w\tleakage_power_w\ttotal_power_w\n"
-        "a\t0.1\t0.2\t0.01\t0.31\n"
-        "b\t0.2\t0.4\t0.02\t0.62\n"
+        f"# mode=average\n{header}\n"
+        "0\t\t\ta\tVDD\tVSS\t1.2\t0.125\t0.125\t0.0625\n"
+        "0\t\t\tb\tVDD\tVSS\t1.2\t0.25\t0.25\t0.125\n"
     )
     views = power(path)
     assert [(v["summary"]["component"], v["unit"]) for v in views] == [
         (component, "W") for component in ["total", "internal", "switching", "leakage"]
     ]
-    assert [v["items"][0]["value"] for v in views] == [0.31, 0.1, 0.2, 0.01]
+    assert [v["items"][0]["value"] for v in views] == [0.3125, 0.125, 0.125, 0.0625]
     assert all(v["summary"]["reported_sum_w"] == sum(i["value"] for i in v["items"]) for v in views)
 
 
@@ -126,13 +128,16 @@ def test_formal_witness_stays_logical_and_is_frozen_before_staging_cleanup(tmp_p
 
 
 def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_back(tmp_path):
+    from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
+
     step = SimpleNamespace(name="power_analysis", directory=tmp_path / "powerAnalysis_ecc")
-    raw = step.directory / "data/pw/power_reporter/instance_power.tsv"
+    raw = step.directory / "data/pw/power_reporter/power.tsv"
     spatial = step.directory / "output/geometry/power/instance_power_geometry.tsv"
     raw.parent.mkdir(parents=True)
     spatial.parent.mkdir(parents=True)
-    raw.write_text("instance_name\ttotal_power_w\na\t0.31\n")
-    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t1\t2\t3\t4\t0.31\n")
+    header = "\t".join(POWER_DATASET_COLUMNS)
+    raw.write_text(f"# mode=average\n{header}\n0\t\t\ta\tVDD\tVSS\t1.2\t0.125\t0.125\t0.0625\n")
+    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t1\t2\t3\t4\t0.3125\n")
     metadata = {
         "schema": "ecos.power.geometry.v1",
         "matched_instances": 1,
@@ -142,19 +147,21 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
     attempt = tmp_path / "a"
     result = collect_analysis(step, attempt, 2)
     (view,) = json.loads((attempt / result["analysis"]).read_text())["views"]
-    assert view["items"] == [{"instance_ref": 0, "value": 0.31}]
+    assert view["items"] == [{"instance_ref": 0, "value": 0.3125}]
     assert json.loads((attempt / result["analysis"]).read_text())["instances"] == ["a"]
     assert view["summary"]["spatial_coverage"] == metadata
     source = attempt / result["analysis"]
     frozen = source.read_text()
     os.utime(spatial, ns=(1, 1))
     result = collect_analysis(step, tmp_path / "b", 2)
-    (fallback,) = json.loads((tmp_path / "b" / result["analysis"]).read_text())["views"]
-    assert fallback["items"] == [{"instance_ref": 0, "value": 0.31}]
-    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t3\t2\t1\t4\t0.31\n")
+    fallback = json.loads((tmp_path / "b" / result["analysis"]).read_text())["views"][0]
+    assert fallback["summary"]["component"] == "total"
+    assert fallback["items"] == [{"instance_ref": 0, "value": 0.3125}]
+    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t3\t2\t1\t4\t0.3125\n")
     result = collect_analysis(step, tmp_path / "c", 2)
-    (fallback,) = json.loads((tmp_path / "c" / result["analysis"]).read_text())["views"]
-    assert fallback["items"] == [{"instance_ref": 0, "value": 0.31}]
+    fallback = json.loads((tmp_path / "c" / result["analysis"]).read_text())["views"][0]
+    assert fallback["summary"]["component"] == "total"
+    assert fallback["items"] == [{"instance_ref": 0, "value": 0.3125}]
     assert source.read_text() == frozen
 
 
