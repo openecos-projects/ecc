@@ -13,11 +13,17 @@ from chipcompiler.utility.file import write_text_atomic
 def _write_pdk_root(config_path: str, value: str) -> None:
     """Set `root = "<value>"` under the existing [pdk] table, preserving layout.
 
+    The read-modify-write holds the project's exclusive lock, so a concurrent
+    ``ecc.toml`` writer cannot be overwritten by this stale read.
+
     Raises OSError when the config cannot be read or replaced; handlers map
     that to a structured config_error at the command boundary.
     """
-    original = Path(config_path).read_bytes().decode("utf-8")
-    write_text_atomic(config_path, set_pdk_root(original, value))
+    from chipcompiler.project.manifest_write import manifest_lock
+
+    with manifest_lock(Path(config_path).parent):
+        original = Path(config_path).read_bytes().decode("utf-8")
+        write_text_atomic(config_path, set_pdk_root(original, value))
 
 
 def _write_root_or_error(config_path: str, value: str, project: str | None) -> CommandResult | None:
