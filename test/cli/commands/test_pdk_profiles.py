@@ -94,14 +94,16 @@ def test_rcx_required_for_auto(standard, capsys):
     assert record["detected_pdk_profile"] is None
 
 
+def release_checksums(root, paths, marker=" "):
+    return "".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()} {marker}{path.relative_to(root)}\n"
+        for path in paths
+    )
+
+
 def test_release_integrity_covers_gds_and_liberty(standard, capsys):
     paths = [*standard.rglob("*.gds"), *standard.rglob("*.lib")]
-    (standard / "release-files.sha256").write_text(
-        "".join(
-            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(standard)}\n"
-            for path in paths
-        )
-    )
+    (standard / "release-files.sha256").write_text(release_checksums(standard, paths))
     verify(standard, capsys)
     for path in (paths[0], paths[-1]):
         path.write_text("changed")
@@ -110,6 +112,88 @@ def test_release_integrity_covers_gds_and_liberty(standard, capsys):
         str(p.relative_to(standard)) for p in (paths[0], paths[-1])
     )
     assert result["detected_pdk_profile"] is None
+
+
+@pytest.fixture
+def split_release(standard):
+    directory = standard / "sha256"
+    directory.mkdir()
+    base = directory / "release-files.sha256"
+    ccs = directory / "release-ccs-lib-files.sha256"
+    for corner in EXTRA:
+        for path in NLDM[corner]:
+            (standard / path).touch()
+    files = [*standard.rglob("*.gds"), *standard.rglob("*.lib")]
+    base.write_text(release_checksums(standard, files))
+
+    libraries = [standard / path for paths in CCS.values() for path in paths]
+    for library in libraries:
+        library.touch()
+    ccs.write_text(release_checksums(standard, libraries, marker="*./"))
+    return base, ccs
+
+
+def test_split_release_integrity(standard, split_release, capsys):
+    result = verify(standard, capsys, "--profile", "full")
+    assert result["status"] == "pass"
+    assert result["detected_pdk_profile"] == "ics55-9t-full"
+    assert result["detected_pdk_extensions"] == ["ics55-9t-ccs"]
+    assert result["invalid_files"] == []
+
+    changed = [
+        NLDM[CORE[0]][0],
+        next(standard.rglob("*.gds")).relative_to(standard),
+        liberty_path("SVT", CORE[0], "ccs"),
+    ]
+    for path in changed:
+        (standard / path).write_text("changed")
+    result = verify(standard, capsys, status=1)
+    assert result["invalid_files"] == sorted(map(str, changed))
+    assert result["detected_pdk_profile"] is None
+
+
+def test_split_release_requires_hashes_for_installed_ccs(standard, split_release, capsys):
+    _, ccs = split_release
+    ccs.unlink()
+    result = verify(standard, capsys, status=1)
+    assert result["invalid_files"] == sorted(str(path) for paths in CCS.values() for path in paths)
+
+
+def test_ambiguous_release_manifests(standard, split_release, capsys):
+    base, ccs = split_release
+    (standard / base.name).write_text(base.read_text() + ccs.read_text())
+    result = verify(standard, capsys, status=1)
+    assert result["status"] == "incomplete"
+    assert "Ambiguous" in result["reason"]
+
+
+def test_ccs_manifest_requires_base(standard, split_release, capsys):
+    base, ccs = split_release
+    base.unlink()
+    result = verify(standard, capsys, status=1)
+    assert result["status"] == "incomplete"
+    assert ccs.name in result["reason"] and base.name in result["reason"]
+
+
+@pytest.mark.parametrize("target", ["base", "ccs"])
+def test_duplicate_release_path(standard, split_release, capsys, target):
+    base, ccs = split_release
+    duplicate = base.read_text().splitlines()[0].replace("  ", " *./")
+    with (base if target == "base" else ccs).open("a") as stream:
+        stream.write(duplicate + "\n")
+    result = verify(standard, capsys, status=1)
+    assert result["status"] == "incomplete"
+    assert "duplicate path" in result["reason"]
+
+
+@pytest.mark.parametrize("line", ["A" * 64 + "  unused", "0" * 63 + "  unused", "0" * 64 + "  "])
+def test_malformed_manifest_entry(standard, split_release, capsys, line):
+    base, _ = split_release
+    with base.open("a") as stream:
+        stream.write(line + "\n")
+    result = verify(standard, capsys, status=1)
+    assert result["status"] == "incomplete"
+    assert "invalid SHA-256 entry" in result["reason"]
 
 
 @pytest.mark.parametrize("model,addition", [("nldm", "extra"), ("ccs", "ccs")])

@@ -33,11 +33,18 @@ and capacitance tables, and all three Vt libraries for each required corner.
 | `--profile auto` | At least lite, reporting the highest complete profile |
 
 `ecc pdk verify --root DIR --json` reports the selected root followed by a
-verification record. With `release-files.sha256` in the root, ECC checks the
-SHA-256 of every installed 9T release Liberty and GDS file and reports
-`invalid_files`. Unmanaged trees without this manifest get structural checks.
-Release packaging must always validate every derived file against the upstream
-manifest. The legacy base plus seven supplemental archives resolve to full.
+verification record. ECC checks installed 9T NLDM and GDS files against
+`sha256/release-files.sha256` and CCS libraries against
+`sha256/release-ccs-lib-files.sha256`. Paths in both manifests are relative to
+the PDK root. Files with missing or mismatched checksums appear in
+`invalid_files`, including installed CCS libraries when the CCS manifest is absent.
+
+ECC also accepts the legacy combined `release-files.sha256` at the PDK root.
+Verification fails if the two layouts coexist, the CCS manifest appears alone,
+an entry is malformed, or a path appears more than once. Unmanaged trees with
+no manifests get structural checks only. Release packaging must always validate
+every derived file against the upstream checksums. The legacy base plus seven
+supplemental archives resolve to full.
 
 `detected_pdk_profile` describes NLDM coverage. `available_corners` includes
 only complete Vt triples. Optional CCS packages are grouped by Vt and process.
