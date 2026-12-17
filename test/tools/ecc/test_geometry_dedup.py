@@ -6,52 +6,41 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import EccOutput, EccStep, StepEnum, Workspace
-from chipcompiler.tools.ecc import runner
+from chipcompiler.data.flow.options import geometry_snapshot_codec
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 
 
-@pytest.mark.parametrize("outcome", ["success", "failed", "missing_manifest", "disabled"])
-def test_snapshot_pipeline_deduplicates_only_completed_exports(tmp_path, monkeypatch, outcome):
-    workspace = Workspace(directory=tmp_path, logger=Mock())
-    geometry = tmp_path / "cts" / "output" / "geometry"
-    manifest = geometry / "geometry.manifest"
-    step = EccStep(
-        name=StepEnum.CTS.value,
-        output=EccOutput(
-            geometry=None if outcome == "disabled" else geometry,
-            geometry_manifest=manifest,
-        ),
-    )
-    module = Mock(spec=ECCToolsModule)
-    events = []
+@pytest.mark.parametrize("outcome", ["success", "failed", "incomplete", "disabled"])
+def test_snapshot_pipeline_deduplicates_only_completed_exports(tmp_path, outcome):
+    workspace = Workspace(directory=tmp_path)
+    source = tmp_path / "input.edb"
+    output = tmp_path / "output" / "design.edb"
+    output.parent.mkdir()
+    output.write_bytes(b"previous publication")
+    step = EccStep(name=StepEnum.STA.value, output=EccOutput(db=output))
+    step.input.db = source
+    database_type().create_empty().write_binary(source, codec=geometry_snapshot_codec(workspace))
+    module = EccDbModule()
+    assert module.load_data(source)
+    if outcome == "incomplete":
+        source.write_bytes(source.read_bytes()[:12])
+    module.save_data = Mock(wraps=module.save_data)
+    if outcome in {"failed", "incomplete"}:
+        module.save_data.return_value = False
+    if outcome == "failed":
+        module.loaded_from_bundle = Mock(return_value=False)
 
-    def export(**_kwargs):
-        events.append("export")
+    published = save_eccdb_snapshot(workspace, step, module, reuse_inputs=outcome != "disabled")
+    assert published == (outcome in {"success", "disabled"})
+    assert module.save_data.call_count == int(outcome != "success")
+    if published:
+        assert database_type().open_binary(output).info() == module.eccdb_database.info()
         if outcome == "success":
-            geometry.mkdir(parents=True)
-            manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
-        return outcome != "failed"
-
-    def deduplicate(directory, workspace_dir):
-        assert (directory, workspace_dir) == (geometry, tmp_path)
-        assert manifest.is_file()
-        events.append("deduplicate")
-
-    module.geometry_snapshot_save.side_effect = export
-    monkeypatch.setattr(runner, "deduplicate_step_geometry", deduplicate)
-    assert runner._save_geometry_snapshot(workspace, step, module) is (
-        outcome in {"success", "disabled"}
-    )
-    assert (
-        events
-        == {
-            "success": ["export", "deduplicate"],
-            "failed": ["export"],
-            "missing_manifest": ["export"],
-            "disabled": [],
-        }[outcome]
-    )
+            assert output.read_bytes() == source.read_bytes()
+    else:
+        assert output.read_bytes() == b"previous publication"
 
 
 def _write_step_geometry(

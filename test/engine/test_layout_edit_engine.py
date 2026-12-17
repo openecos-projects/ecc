@@ -181,6 +181,20 @@ END SPECIALNETS
 END DESIGN
 """)
     output.write_bytes(original)
+    from ecc_tools_bin import ecc_py
+
+    if hasattr(ecc_py, "eccdb"):
+        before = files(edit_workspace)
+        with pytest.raises(RuntimeError, match="require the legacy geometry backend"):
+            query(edit_workspace, "routing")
+        assert files(edit_workspace) == before
+        bundle = output.with_name("design.edb")
+        ecc_py.eccdb.Database.create_empty().write_binary(bundle)
+        before = files(edit_workspace)
+        with pytest.raises(WorkspaceLifecycleError, match="cannot update an ECCDB snapshot"):
+            mutate(edit_workspace, "routing", action="apply", patch=PATCH)
+        assert files(edit_workspace) == before
+        return
     try:
         design = query(edit_workspace, "routing")
     except RuntimeError as exc:

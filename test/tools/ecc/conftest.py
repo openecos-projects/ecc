@@ -79,7 +79,8 @@ def floorplan_workspace(tmp_path, minimal_ics55_pdk_factory):
 
 
 @pytest.fixture
-def native_geometry(monkeypatch):
+def native_geometry(monkeypatch, thumbnail_renderer):
+    thumbnail_renderer()
     # Site/row alignment makes this realized die non-square even when the
     # requested aspect ratio is 1. It must remain an output, not a new input.
     layout = {

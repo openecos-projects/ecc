@@ -76,9 +76,15 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             feature_step=False,
             reuse_inputs=reuse_inputs,
         ):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
+            )
             workspace.logger.error("Failed to save RCX data")
             return False
         if not save_rcx_spef_feature_facts(workspace=workspace, step=step):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
+            )
             workspace.logger.error("Failed to persist RCX SPEF feature facts")
             return False
 

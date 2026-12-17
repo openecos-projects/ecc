@@ -105,6 +105,11 @@ def run_macro_placement(
             )
             return False
         if manual_placements:
+            database = getattr(ecc_module, "eccdb_database", None)
+            if database is not None:
+                from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
+
+                apply_manual_placements(database, manual_placements)
             logger.info(
                 "macro.placements set (%d entries); skipping DreamPlace, using %s",
                 len(manual_placements),
@@ -142,7 +147,12 @@ def run_macro_placement(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success
             )
         reslut = _save_placement(workspace, step, ecc_module)
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if reslut else StateEnum.Imcomplete,
+        )
+        if not reslut:
+            return False
 
     return reslut
 
@@ -238,9 +248,9 @@ def _run_placement_mode(
         return True
 
     assert ecc_module is not None
-    if step.feature.map is None:
+    analysis = workspace.parameters.data.get("run_analysis", True)
+    if analysis and step.feature.map is None:
         raise ValueError("Placement map output is not configured")
-    ecc_module.feature_eval_map(step.feature.map)
 
     sub_flow.update_step(
         step_name=run_stage,
@@ -256,6 +266,11 @@ def _run_placement_mode(
     if not reslut:
         return False
 
+    # Evaluation can use scratch routing. Commit the live placement first.
+    if not analysis:
+        return True
+    assert step.feature.map is not None
+    ecc_module.feature_eval_map(step.feature.map)
     if mode is DreamplaceRunMode.PLACEMENT:
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
@@ -300,7 +315,12 @@ def run_legalization(
 
         reslut = _save_placement(workspace, step, ecc_module)
 
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if reslut else StateEnum.Imcomplete,
+        )
+        if not reslut:
+            return False
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
@@ -431,7 +451,9 @@ def legalize_layout(
             tdp_def.unlink(missing_ok=True)
 
     if database is not None:
-        load_step = replace(owner_step, input=StepInput(def_=input_def, verilog=input_verilog, db=None))
+        load_step = replace(
+            owner_step, input=StepInput(def_=input_def, verilog=input_verilog, db=None)
+        )
         write_step_config(workspace, owner_step)
         ecc_module = _placement_database(workspace, load_step, database)
     else:

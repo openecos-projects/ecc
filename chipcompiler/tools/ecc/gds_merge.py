@@ -162,6 +162,10 @@ def _warn_abstract_masters(logger: Logger | logging.Logger, missing: list[str]) 
         )
 
 
+class GdsSaveError(RuntimeError):
+    """The native exporter returned an explicit failure."""
+
+
 def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> None:
     """Export GDS through EccDB with the configured or derived PDK libraries."""
     output_path = step.output.gds or ""
@@ -174,6 +178,8 @@ def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
         layer_map_path=workspace.pdk.mapping_file or "",
         lib_gds_paths=libraries,
     )
+    if abstract_masters is False:
+        raise GdsSaveError(f"Failed to save GDS to {output_path}")
     if native_merge and isinstance(abstract_masters, list):
         _warn_abstract_masters(workspace.logger, abstract_masters)
     if not native_merge and not merge_pdk_cell_layouts(workspace, step):
@@ -370,7 +376,8 @@ def _harden_gds_evidence_path(items: Iterable[Mapping[str, object]]) -> str | No
             if isinstance(entry, str) and entry:
                 return entry
             if isinstance(entry, Mapping):
-                path = entry.get("path")
+                record = dict(entry.items())
+                path = record.get("path")
                 if isinstance(path, str) and path:
                     return path
     return None
@@ -436,7 +443,16 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         )
         return True
     try:
-        result = merge_pdk_gds(gds_path, libraries, workspace.logger, top_name=workspace.design.top_module or workspace.design.name) if libraries else None
+        result = (
+            merge_pdk_gds(
+                gds_path,
+                libraries,
+                workspace.logger,
+                top_name=workspace.design.top_module or workspace.design.name,
+            )
+            if libraries
+            else None
+        )
     except Exception as exc:
         if harden:
             from chipcompiler.diagnostics.origin import tool_error
