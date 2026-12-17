@@ -21,9 +21,9 @@ from chipcompiler.cli.project.flow_status_view import (
 )
 
 _SEVERITY_STYLE: dict[ProblemSeverity, str] = {"error": "bold red", "warning": "yellow"}
-_SEVERITY_MARK: dict[ProblemSeverity, str] = {"error": "✖", "warning": "!"}
+_SEVERITY_MARK: dict[ProblemSeverity, str] = {"error": "x", "warning": "!"}
 _UNBOUNDED = 10_000
-_LEGEND = "┐…┘ same number = "
+_LEGEND = "+...+ same number = "
 
 
 def _legend(max_parallel_steps: int) -> str:
@@ -47,7 +47,7 @@ def flow_selection_view(
 
     table = Table(
         title=Text(
-            f"{view.flow} · {view.enabled_count} of {len(view.steps)} steps enabled",
+            f"{view.flow} - {view.enabled_count} of {len(view.steps)} steps enabled",
             style="bold",
         ),
         title_justify="left",
@@ -87,7 +87,7 @@ def flow_selection_view(
         for problem in view.problems
     )
     if not view.problems:
-        lines.append(Text("✔ every enabled step has the design data it requires", style="green"))
+        lines.append(Text("+ every enabled step has the design data it requires", style="green"))
     if footer:
         lines.append(Text(footer, style="dim"))
     return Group(*lines)
@@ -133,11 +133,11 @@ def flow_edit_summary(records: Sequence[Mapping[str, object]], *, written: bool)
     summary = records[0]
     path = record_str(summary, "path")
     lines: list[RenderableType] = [
-        Text(f"✔ wrote [flow] to {path}", style="green")
+        Text(f"+ wrote [flow] to {path}", style="green")
         if written
         else Text(f"Write [flow] to {path}?", style="bold"),
         Text(
-            f"  preset = {record_str(summary, 'preset')} · "
+            f"  preset = {record_str(summary, 'preset')} - "
             f"lec_engine = {record_str(summary, 'lec_engine')}"
         ),
         Text(f"  skip_steps = {', '.join(record_strings(summary, 'skip_steps'))}"),
@@ -159,7 +159,7 @@ def flow_edit_summary(records: Sequence[Mapping[str, object]], *, written: bool)
 
 
 def _brackets(steps: Sequence[StepRow]) -> list[str]:
-    """The stage bracket glyph of every row: ``┐`` ``│`` ``┘`` across a parallel stage.
+    """The stage bracket glyph of every row: ``+`` ``|`` ``+`` across a parallel stage.
 
     A disabled row between the first and last row of a stage keeps the bracket
     continuous.
@@ -171,10 +171,10 @@ def _brackets(steps: Sequence[StepRow]) -> list[str]:
     glyphs = [""] * len(steps)
     for rows in span.values():
         first, last = rows[0], rows[-1]
-        glyphs[first] = "┐"
-        glyphs[last] = "┘"
+        glyphs[first] = "+"
+        glyphs[last] = "+"
         for index in range(first + 1, last):
-            glyphs[index] = "│"
+            glyphs[index] = "|"
     return glyphs
 
 
@@ -242,13 +242,13 @@ def _step_cells(
 ) -> tuple[Text, ...]:
     name_style = _SEVERITY_STYLE[severity] if severity else "bold" if step.enabled else ""
     return (
-        Text("[✔]" if step.enabled else "[ ]", style="green" if step.enabled else "dim"),
+        Text("[x]" if step.enabled else "[ ]", style="green" if step.enabled else "dim"),
         _label_cell(step.label, label_width, bracket),
         Text(step.step, style=name_style),
         Text(step.tool),
         _after_cell(step),
         Text(", ".join(step.provides)),
-        Text(" · ").join(_tags(step)),
+        Text(" - ").join(_tags(step)),
     )
 
 

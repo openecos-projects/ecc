@@ -194,4 +194,4 @@ def test_long_lines_are_clipped(tmp_path):
     failure = _failure(tmp_path, "ERROR: " + "x" * 400)
 
     assert len(failure["summary"]) == 300
-    assert failure["summary"].endswith("…")
+    assert failure["summary"].endswith("...")

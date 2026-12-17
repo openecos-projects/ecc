@@ -35,18 +35,18 @@ HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
 _LEF_SUFFIXES = ("_ecos", "_ant")
 _ABSTRACT_GDS_ADVISORY = (
-    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) — not foundry tapeout GDS"
+    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) - not foundry tapeout GDS"
 )
 _MISSING_METADATA_ADVISORY = (
-    "Harden GDS merge status was not recorded — cannot verify whether standard-cell and IO GDS"
+    "Harden GDS merge status was not recorded - cannot verify whether standard-cell and IO GDS"
     " layouts were merged"
 )
 _UNREADABLE_METADATA_ADVISORY = (
-    "Harden GDS merge metadata is unreadable — cannot verify whether standard-cell and IO GDS"
+    "Harden GDS merge metadata is unreadable - cannot verify whether standard-cell and IO GDS"
     " layouts were merged"
 )
 _MISMATCHED_METADATA_ADVISORY = (
-    "Harden GDS merge metadata does not match the current GDS file — cannot verify whether"
+    "Harden GDS merge metadata does not match the current GDS file - cannot verify whether"
     " standard-cell and IO GDS layouts were merged"
 )
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
@@ -243,7 +243,7 @@ def _merge_outcome(
         if result.merged:
             advisory = (
                 f"GDS has {len(result.missing)} unmerged abstract cell master(s)"
-                " — not foundry tapeout GDS"
+                " - not foundry tapeout GDS"
             )
             return GdsMergeOutcome(
                 "partial", len(result.merged), len(result.missing), gds_sha256, advisory

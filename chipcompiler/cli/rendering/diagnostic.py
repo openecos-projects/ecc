@@ -35,7 +35,7 @@ def display(report: dict, *, json_output: bool) -> None:
     typer.echo("\nImpact / Recovery")
     if plan := report.get("plan"):
         typer.echo("  Planned steps  " + ", ".join(plan["steps"]))
-    typer.echo("  Recovery step  " + (root.get("recovery_start_step") or "—"))
+    typer.echo("  Recovery step  " + (root.get("recovery_start_step") or "-"))
     if root.get("blocked_steps"):
         typer.echo("  Blocked steps  " + ", ".join(root["blocked_steps"]))
     actions = [
