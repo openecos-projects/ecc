@@ -34,6 +34,7 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
     antenna_diagnostics,
     read_antenna_check,
+    read_antenna_repair,
 )
 from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
 from chipcompiler.tools.ecc.gds_merge import (
@@ -471,26 +472,41 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     layout; a run without a recorded result leaves whatever violations the
     antenna check then reports.
     """
-    from .artifact_resolvers import resolve_antenna_repair_step
-
-    data_dir = step.data.workdir_for(step.name)
-    root = step.directory or (data_dir.parents[1] if data_dir else None)
-    repair_json = resolve_antenna_repair_step(root) if root else None
-    repaired = repair_json is not None and repair_json.is_file()
+    data_dir = (
+        step.data.steps.get(StepEnum.FILLER.value) if isinstance(step.data, EccData) else None
+    )
+    repair_json = (
+        Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
+    )
+    result = read_antenna_repair(repair_json)
+    if result is None:
+        summary = "Antenna repair has no valid result. Review the final antenna check."
+    elif not result["coverage_complete"]:
+        summary = (
+            "Antenna repair coverage is incomplete or unknown. Review the final antenna check."
+        )
+    elif (
+        not result["violations_before"]
+        and not result["diodes_inserted"]
+        and not result["violations_after"]
+    ):
+        summary = "No antenna violations before filler insertion. No diodes needed."
+    else:
+        summary = (
+            f"Antenna violations before and after repair: {result['violations_before']} and "
+            f"{result['violations_after']}. Diodes inserted: {result['diodes_inserted']}."
+        )
     return _item(
         item_id="quality.antenna.repair",
         step=step.name,
         category="quality",
         owner="checklist",
         policy="warn",
-        state="pass" if repaired else "warning",
+        state="pass"
+        if result and result["coverage_complete"] and not result["violations_after"]
+        else "warning",
         title="Antenna repair",
-        summary=(
-            "Antenna diodes and stubs were inserted before the signoff checkers ran."
-            if repaired
-            else "Antenna repair did not record a result; the antenna check reports "
-            "the remaining violations."
-        ),
+        summary=summary,
         source={"kind": "output", "path": _path_text(workspace, repair_json)},
     )
 

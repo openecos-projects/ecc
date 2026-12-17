@@ -1,9 +1,10 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from chipcompiler.data import PDK, EccData, EccOutput, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
@@ -15,6 +16,14 @@ def test_run_filler_uses_mj_lifecycle_and_exports_gds(tmp_path, monkeypatch, has
 
         def init_mj(self, output_dir):
             self.calls.append(("init_mj", output_dir))
+
+        def repair_antenna(self, *, step_json, report_path):
+            self.calls.append(("repair_antenna", step_json.parent))
+            step_json.write_text(
+                '{"schema_version": 1, "step": "antenna_repair", "antenna_repair": '
+                '{"violations_before": 0, "violations_after": 0, "diodes_inserted": 0}}'
+            )
+            return True
 
         def run_filler(self, config):
             self.calls.append(("run_filler", config))
@@ -60,6 +69,7 @@ def test_run_filler_uses_mj_lifecycle_and_exports_gds(tmp_path, monkeypatch, has
     assert ecc_runner.run_filler(workspace, step) is True
     assert module.calls == [
         ("init_mj", filler_data_dir),
+        ("repair_antenna", filler_data_dir / "antenna_repairer"),
         ("run_filler", filler_config),
         ("destroy_mj",),
         (
@@ -100,3 +110,31 @@ def test_run_filler_stops_when_gds_export_fails(tmp_path, monkeypatch):
     )
     save.assert_not_called()
     analysis.assert_not_called()
+
+
+def test_eccdb_repair_and_filler_use_separate_scratch_directories(tmp_path):
+    db = Mock()
+    module = EccDbModule(db)
+    with pytest.raises(ValueError, match="dedicated"):
+        module.run_filler("config.json")
+    db.run_mj.assert_not_called()
+    module.init_mj(tmp_path)
+    repair_dir = tmp_path / "antenna_repairer"
+    receipt = repair_dir / "antenna_repair.step.json"
+    report = repair_dir / "antenna_repair.rpt"
+    module.repair_antenna(step_json=receipt, report_path=report)
+    module.run_filler("config.json")
+    assert db.run_mj.call_args_list == [
+        call(
+            "",
+            {
+                "operation": "repair_antenna",
+                "temp_directory_path": str(repair_dir / "work"),
+                "step_json": str(receipt),
+                "report_path": str(report),
+            },
+        ),
+        call(
+            "config.json", {"operation": "filler", "temp_directory_path": str(tmp_path / "filler")}
+        ),
+    ]

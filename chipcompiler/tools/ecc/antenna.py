@@ -84,10 +84,40 @@ def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
     return metrics
 
 
+def read_antenna_repair(path: Path | None) -> dict[str, int] | None:
+    """Validate the iMJ receipt, including the zero-violation case."""
+    if not path or not path.is_file():
+        return None
+    data = json_read(str(path))
+    if (
+        not isinstance(data, dict)
+        or type(data.get("schema_version")) is not int
+        or data.get("schema_version") != 1
+        or data.get("step") != "antenna_repair"
+    ):
+        return None
+    repair = data.get("antenna_repair")
+    keys = ("violations_before", "violations_after", "diodes_inserted")
+    if not isinstance(repair, dict) or any(
+        type(repair.get(k)) is not int or repair[k] < 0 for k in keys
+    ):
+        return None
+    # Old receipts report counts but cannot establish whether ratios were evaluated.
+    covered = (
+        repair.get("checked") is True
+        and repair.get("coverage_complete") is True
+        and all(
+            type(repair.get(k)) is int and repair[k] > 0
+            for k in ("signal_net_count", "rule_layer_count")
+        )
+    )
+    return {**{k: repair[k] for k in keys}, "coverage_complete": covered}
+
+
 def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> bool:
     """Insert antenna diodes and stubs into the filler step's layout.
 
-    Repair runs after filler insertion and before the design is published, so
+    Repair runs before filler insertion while there are still free sites, so
     LVS, DRC and the antenna check all verify the repaired layout. A repair
     that does not complete is surfaced by the filler checklist and by the
     antenna check, which still measures what remains: it never stops the flow
@@ -111,6 +141,7 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
         target.unlink(missing_ok=True)
     step_json.unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
+    (repair_dir / "antenna_repair_diodes.json").unlink(missing_ok=True)
     try:
         repaired = ecc_module.repair_antenna(step_json=step_json, report_path=report_path)
     except Exception as exc:
@@ -118,13 +149,11 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
             "Antenna repair failed; the antenna check reports the remaining violations: %s",
             exc,
         )
-        return False
-    for source, target in publications:
-        if source.is_file():
-            move_file_atomic(source, target)
-    if not repaired:
+        repaired = False
+    if not repaired or read_antenna_repair(step_json) is None:
+        step_json.unlink(missing_ok=True)
         workspace.logger.warning(
-            "Antenna repair did not complete; the antenna check reports the remaining violations"
+            "Antenna repair did not record a valid result. Check remaining antenna violations."
         )
         return False
     return True
