@@ -34,6 +34,24 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
     if ctx.manifest_error:
         return CommandResult.err([error_record("workspace_invalid", reason=ctx.manifest_error)])
     try:
+        if args.action == "publish-routes":
+            from chipcompiler.engine.workspace.edit.routes import publish_routes
+
+            payload = sys.stdin.read(4097)
+            if len(payload) > 4096:
+                raise ValueError("Route publication request too large")
+            return CommandResult.ok(
+                [
+                    publish_routes(
+                        ctx.run_dir,
+                        args.step,
+                        json.loads(payload),
+                        expected_revision=args.expected_revision,
+                        command_id=args.command_id,
+                        no_wait=args.no_wait,
+                    )
+                ]
+            )
         patch = None
         if args.operation is not None:
             patch = _operation_patch(args)

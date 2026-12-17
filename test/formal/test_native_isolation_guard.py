@@ -27,6 +27,10 @@ _ALLOWLIST = {
     ): "worker-side workspace DB helper",
     ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker-side design and snapshot load",
     ("chipcompiler.tools.ecc_dreamplace.runner", "_placement_database"): "worker placement adapter",
+    (
+        "chipcompiler.tools.ecc_dreamplace.runner",
+        "_prepare_inner_db_engine",
+    ): "Sizer worker rebuilds a DEF for timing refinement or legalization",
     ("chipcompiler.tools.ecc_sizer.runner", "run_step"): "worker DEF and snapshot handoff",
     ("chipcompiler.tools.ecc.eccdb_module", "read_def"): "load LEF/DEF in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "load LEF/Verilog in a worker",

@@ -12,8 +12,9 @@ parameter refreshes.
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from chipcompiler.utility.file import file_digest, write_text_atomic
 from chipcompiler.utility.json import json_read
@@ -53,53 +54,7 @@ def manual_placement_required(workspace: "Workspace") -> bool:
     return isinstance(macro, dict) and macro.get("manual_placement") is True
 
 
-def ifp_macro_placement_provenance_path(workspace: "Workspace") -> Path | None:
-    """Locate the iFP provenance sidecar beside the configured Tcl handoff."""
-    target = workspace.config.get("macro_location")
-    if not target:
-        return None
-    path = Path(target)
-    return path.with_name(f".{path.name}.ifp_provenance.json")
-
-
-def _macro_location_sha256(workspace: "Workspace") -> str | None:
-    path = Path(workspace.config["macro_location"])
-    digest = file_digest(path) if path.is_file() else None
-    return digest[0] if digest else None
-
-
-def record_ifp_macro_placement_provenance(workspace: "Workspace") -> None:
-    """Record the SHA-256 digest of the iFP Tcl handoff."""
-    sidecar = ifp_macro_placement_provenance_path(workspace)
-    if sidecar is None:
-        return
-    digest = _macro_location_sha256(workspace)
-    if digest is not None:
-        write_text_atomic(sidecar, json.dumps({"engine": "ifp", "tcl_sha256": digest}))
-
-
-def clear_ifp_macro_placement_provenance(workspace: "Workspace") -> None:
-    """Remove the iFP provenance sidecar."""
-    sidecar = ifp_macro_placement_provenance_path(workspace)
-    if sidecar is not None:
-        sidecar.unlink(missing_ok=True)
-
-
-def has_valid_ifp_macro_placement_provenance(workspace: "Workspace") -> bool:
-    """Check that placement is automatic and the Tcl handoff matches the iFP digest."""
-    if manual_placement_required(workspace) or macro_placements(workspace):
-        return False
-    sidecar = ifp_macro_placement_provenance_path(workspace)
-    if sidecar is None:
-        return False
-    provenance = json_read(sidecar)
-    if provenance.get("engine") != "ifp":
-        return False
-    digest = _macro_location_sha256(workspace)
-    return digest is not None and provenance.get("tcl_sha256") == digest
-
-
-def validate_placements(placements: list[dict]) -> list[str]:
+def validate_placements(placements: Sequence[Any]) -> list[str]:
     """Return one error message per invalid placement entry."""
     errors = []
     instances: set[str] = set()
@@ -132,13 +87,21 @@ def validate_placements(placements: list[dict]) -> list[str]:
     return errors
 
 
+def _coordinate(value: float) -> str:
+    # Preserve enough digits to recover the exact DBU after a Tcl round trip.
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
 def render_macro_location_tcl(placements: list[dict]) -> str:
     """Render the placeInstance handoff consumed by post_floorplan (iFP)."""
     lines = [MACRO_LOCATION_MARKER, ""]
     for entry in placements:
         lines.append(
-            "placeInstance {} {:g} {:g} {}".format(
-                entry["instance"], entry["x"], entry["y"], entry["orientation"]
+            "placeInstance {} {} {} {}".format(
+                entry["instance"],
+                _coordinate(entry["x"]),
+                _coordinate(entry["y"]),
+                entry["orientation"],
             )
         )
         lines.append(f"setInstancePlacementStatus -status fixed -name {entry['instance']}")
