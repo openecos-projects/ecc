@@ -321,9 +321,6 @@ def rich_unicode_data_hiddenimports():
 ecc_datas, ecc_binaries, ecc_hiddenimports = collect_all(
     "chipcompiler", exclude_datas=["thirdparty/**"]
 )
-agent_datas, agent_binaries, agent_hiddenimports = collect_all(
-    "ecc_agent", exclude_datas=["**/AGENTS.md"]
-)
 ecc_tools_datas, ecc_tools_binaries, ecc_tools_hiddenimports = collect_all("ecc_tools_bin")
 klayout_datas, klayout_binaries, klayout_hiddenimports = collect_all("klayout")
 dreamplace_datas, dreamplace_binaries, dreamplace_hiddenimports = collect_all("dreamplace")
@@ -331,7 +328,6 @@ torch_datas, torch_binaries, torch_hiddenimports = collect_all("torch")
 
 datas = []
 datas.extend(ecc_datas)
-datas.extend(agent_datas)
 datas.extend(ecc_tools_datas)
 datas.extend(klayout_datas)
 datas.extend(dreamplace_datas)
@@ -345,7 +341,6 @@ datas.extend(collect_doc_guides())
 
 binaries = []
 binaries.extend(ecc_binaries)
-binaries.extend(agent_binaries)
 binaries.extend(ecc_tools_binaries)
 binaries.extend(collect_ecc_tools_extension_binaries())
 binaries.extend(klayout_binaries)
@@ -361,7 +356,6 @@ if (ECC_DIR / "chipcompiler" / "_build_info.py").is_file():
     hiddenimports.append("chipcompiler._build_info")
 hiddenimports.extend(rich_unicode_data_hiddenimports())
 hiddenimports.extend(ecc_hiddenimports)
-hiddenimports.extend(agent_hiddenimports)
 hiddenimports.extend(ecc_tools_hiddenimports)
 hiddenimports.extend(klayout_hiddenimports)
 hiddenimports.extend(dreamplace_hiddenimports)

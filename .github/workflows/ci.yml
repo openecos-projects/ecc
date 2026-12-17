@@ -18,7 +18,6 @@ on:
   pull_request:
     paths:
       - 'chipcompiler/**'
-      - 'ecc_agent/**'
       - 'test/**'
       - 'scripts/**'
       - 'docs/examples/**'
@@ -827,10 +826,10 @@ jobs:
           build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check chipcompiler test ecc_agent scripts/ci_queue
+        run: uv run --no-sync ruff format --check chipcompiler test scripts/ci_queue
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github chipcompiler test ecc_agent scripts/ci_queue
+        run: uv run --no-sync ruff check --output-format=github chipcompiler test scripts/ci_queue
 
       - name: Basedpyright
         run: |
