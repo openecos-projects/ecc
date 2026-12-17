@@ -10,6 +10,7 @@ from chipcompiler.data import (
     Workspace,
     WorkspaceStep,
 )
+from chipcompiler.tools.ecc.antenna import repair_antennas
 from chipcompiler.tools.ecc.artifact_reuse import (
     can_reuse_input_bundle,
     existing_input_path,
@@ -510,6 +511,13 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         ecc_module.init_mj(output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, ""))
         try:
             anchor_native_capture()
+            # Repair needs vacant sites. Both operations must use the same
+            # database before any layout, netlist or GDS is published.
+            repaired = repair_antennas(workspace, step, ecc_module)
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.repair_antenna.value,
+                state=StateEnum.Success if repaired else StateEnum.Imcomplete,
+            )
             ok = ecc_module.run_filler(config=workspace.config.get(StepEnum.FILLER.value, ""))
         finally:
             ecc_module.destroy_mj()

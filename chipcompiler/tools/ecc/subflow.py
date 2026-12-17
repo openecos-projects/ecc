@@ -92,8 +92,8 @@ _STAGES: dict[StepBaseEnum, tuple[EccSubFlowEnum, ...]] = {
     ),
     StepEnum.FILLER: (
         EccSubFlowEnum.load_data,
-        EccSubFlowEnum.run_filler,
         EccSubFlowEnum.repair_antenna,
+        EccSubFlowEnum.run_filler,
         EccSubFlowEnum.save_data,
         EccSubFlowEnum.analysis,
     ),

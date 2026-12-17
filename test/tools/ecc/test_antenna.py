@@ -307,7 +307,32 @@ def test_antenna_diagnostics_warn_on_dropped_geometry(tmp_path):
     assert "skipped_segments=2" in item["summary"]
 
 
-def test_repair_antennas_records_its_result_and_clears_stale_ones(tmp_path):
+@pytest.mark.parametrize(
+    ("before", "after", "diodes", "state", "text"),
+    [
+        (0, 0, 0, "pass", "No diodes needed"),
+        (2, 0, 2, "pass", "Diodes inserted: 2"),
+        (2, 1, 1, "warning", "2 and 1"),
+    ],
+)
+def test_repair_antennas_records_its_result_and_clears_stale_ones(
+    tmp_path, before, after, diodes, state, text
+):
+    receipt = json.dumps(
+        {
+            "schema_version": 1,
+            "step": "antenna_repair",
+            "antenna_repair": {
+                "checked": True,
+                "coverage_complete": True,
+                "signal_net_count": 5,
+                "rule_layer_count": 2,
+                "violations_before": before,
+                "violations_after": after,
+                "diodes_inserted": diodes,
+            },
+        }
+    )
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     data_dir = tmp_path / "filler_ecc" / "data" / "mj"
     step = EccStep(
@@ -320,17 +345,16 @@ def test_repair_antennas_records_its_result_and_clears_stale_ones(tmp_path):
 
     def repair_antenna(*, step_json, report_path, diode=""):
         assert not step_json.exists(), "a stale repair must never survive into the new run"
-        step_json.write_text('{"schema_version": 1}\n', encoding="utf-8")
+        step_json.write_text(receipt, encoding="utf-8")
         return True
 
     module.repair_antenna.side_effect = repair_antenna
 
     assert repair_antennas(workspace, step, module) is True
-    assert not stale.exists()
-    published = tmp_path / "filler_ecc" / "feature" / "antenna_repair.step.json"
-    assert published.read_text(encoding="utf-8") == '{"schema_version": 1}\n'
+    assert stale.read_text(encoding="utf-8") == receipt
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
-    assert items["quality.antenna.repair"]["state"] == "pass"
+    assert items["quality.antenna.repair"]["state"] == state
+    assert text in items["quality.antenna.repair"]["summary"]
 
 
 def test_repair_antennas_reports_a_repair_that_did_not_complete(tmp_path):
@@ -345,3 +369,56 @@ def test_repair_antennas_reports_a_repair_that_did_not_complete(tmp_path):
     assert repair_antennas(workspace, step, module) is False
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.antenna.repair"]["state"] == "warning"
+
+
+@pytest.mark.parametrize("payload", ["{", "{}", '{"schema_version": 1}', "null", "[]"])
+def test_malformed_antenna_result_is_not_success(tmp_path, payload):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(
+        name=StepEnum.FILLER.value, data=EccData(steps={StepEnum.FILLER.value: tmp_path})
+    )
+    module = Mock(spec=ECCToolsModule)
+
+    def repair_antenna(*, step_json, report_path):
+        step_json.write_text(payload)
+        return True
+
+    module.repair_antenna.side_effect = repair_antenna
+    assert repair_antennas(workspace, step, module) is False
+    assert not (tmp_path / "antenna_repairer" / "antenna_repair.step.json").exists()
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        {},
+        {"checked": False},
+        {"coverage_complete": False},
+        {"rule_layer_count": 0},
+        {"signal_net_count": 0},
+    ],
+)
+def test_zero_repairs_without_antenna_coverage_are_not_a_pass(tmp_path, coverage):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = EccStep(
+        name=StepEnum.FILLER.value, data=EccData(steps={StepEnum.FILLER.value: tmp_path})
+    )
+    receipt = tmp_path / "antenna_repairer" / "antenna_repair.step.json"
+    receipt.parent.mkdir()
+    data = {"violations_before": 0, "violations_after": 0, "diodes_inserted": 0}
+    if coverage:
+        data.update(
+            {
+                "checked": True,
+                "coverage_complete": True,
+                "signal_net_count": 5,
+                "rule_layer_count": 2,
+                **coverage,
+            }
+        )
+    receipt.write_text(
+        json.dumps({"schema_version": 1, "step": "antenna_repair", "antenna_repair": data})
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.antenna.repair"]["state"] == "warning"
+    assert "coverage" in items["quality.antenna.repair"]["summary"]
