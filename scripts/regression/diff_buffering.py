@@ -19,6 +19,7 @@ from scripts.regression.placement.common import (
     digest,
     effective_parameters,
     read,
+    read_debug,
     require,
     write,
     write_text,
@@ -43,7 +44,7 @@ def inspect_buffering(batch: Path, case: dict):
         [(row["name"], row["state"]) for row in flow] == [("diff_buffering", "Success")],
         f"Incomplete buffering flow: {name}",
     )
-    summary = read(step / "data/diff_buffering/diff_buffering_summary.json")
+    summary = read_debug(step, "diff_buffering/diff_buffering_summary.json")
     require(summary["status"] == "ok" and summary["legal"], f"Illegal buffering output: {name}")
     require(
         summary["new_gp_optimizer_steps"]

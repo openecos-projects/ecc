@@ -1307,102 +1307,11 @@ def spef_entry_value(tokens: list[str]) -> float | None:
     return float(value)
 
 
-def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
-    """Read bounded RC totals without retaining the SPEF's net-level content."""
-    try:
-        lines = spef_path.open(encoding="utf-8", errors="strict")
-    except (OSError, UnicodeError):
-        return None
-
-    has_header = False
-    capacitance_scale = None
-    resistance_scale = None
-    section = ""
-    net_count = 0
-    ground_capacitance_ff = 0.0
-    coupling_capacitance_ff = 0.0
-    resistance_ohm = 0.0
-    ground_capacitance_count = 0
-    coupling_capacitance_count = 0
-    resistance_count = 0
-
-    try:
-        with lines:
-            for raw_line in lines:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                tokens = line.split()
-                directive = tokens[0]
-                if directive == "*SPEF":
-                    has_header = True
-                    section = ""
-                    continue
-                if directive == "*C_UNIT":
-                    capacitance_scale = spef_unit_scale(tokens, SPEF_CAPACITANCE_UNIT_TO_FF)
-                    continue
-                if directive == "*R_UNIT":
-                    resistance_scale = spef_unit_scale(tokens, _SPEF_RESISTANCE_UNIT_TO_OHM)
-                    continue
-                if directive == "*D_NET":
-                    if len(tokens) < 3 or spef_entry_value(tokens) is None:
-                        return None
-                    net_count += 1
-                    section = ""
-                    continue
-                if directive == "*CAP":
-                    section = "cap"
-                    continue
-                if directive == "*RES":
-                    section = "res"
-                    continue
-                if directive == "*END":
-                    section = ""
-                    continue
-                if directive.startswith("*"):
-                    continue
-
-                if section == "cap":
-                    if len(tokens) not in (3, 4):
-                        return None
-                    value = spef_entry_value(tokens)
-                    if value is None or capacitance_scale is None:
-                        return None
-                    if len(tokens) == 3:
-                        ground_capacitance_ff += value * capacitance_scale
-                        ground_capacitance_count += 1
-                    else:
-                        coupling_capacitance_ff += value * capacitance_scale
-                        coupling_capacitance_count += 1
-                elif section == "res":
-                    if len(tokens) != 4:
-                        return None
-                    value = spef_entry_value(tokens)
-                    if value is None or resistance_scale is None:
-                        return None
-                    resistance_ohm += value * resistance_scale
-                    resistance_count += 1
-    except (OSError, UnicodeError):
-        return None
-
-    if not has_header or capacitance_scale is None or resistance_scale is None:
-        return None
-
-    return {
-        "net_count": net_count,
-        "ground_capacitance_count": ground_capacitance_count,
-        "ground_capacitance_ff": round(ground_capacitance_ff, 6),
-        "coupling_capacitance_count": coupling_capacitance_count,
-        "coupling_capacitance_ff": round(coupling_capacitance_ff, 6),
-        "total_capacitance_ff": round(ground_capacitance_ff + coupling_capacitance_ff, 6),
-        "resistance_count": resistance_count,
-        "total_resistance_ohm": round(resistance_ohm, 6),
-    }
-
-
 def _rcx_spef_corner_name(workspace: Workspace, spef_path: Path) -> str:
     design_name = workspace.design.top_module or workspace.design.name
-    name = spef_path.stem
+    from .spef_io import spef_logical_stem
+
+    name = spef_logical_stem(spef_path)
     prefix = f"{design_name}_" if design_name else ""
     return name[len(prefix) :] if prefix and name.startswith(prefix) else name
 
@@ -1512,15 +1421,18 @@ def _rcx_signoff_metrics(
 def save_rcx_spef_feature_facts(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Persist bounded RCX electrical summaries before QoR analysis reads them."""
     output_dir = step.output.dir or ""
-    actual_spef_paths = _existing_files_in(output_dir, "*.spef")
+    from .spef_io import find_spef_files, read_spef_electrical_summary, spef_logical_stem
+
+    actual_spef_paths = find_spef_files(Path(output_dir)) if output_dir else []
     expected_spef_paths = [
         Path(spef_path) for spef_path in getattr(step.output, "spef", []) or [] if spef_path
     ]
-    missing_spef_paths = [spef_path for spef_path in expected_spef_paths if not spef_path.is_file()]
+    present = {spef_logical_stem(path) for path in actual_spef_paths}
+    missing_spef_paths = [p for p in expected_spef_paths if spef_logical_stem(p) not in present]
     corner_summaries = []
     parse_failures = []
     for spef_path in actual_spef_paths:
-        summary = _read_spef_electrical_summary(spef_path)
+        summary = read_spef_electrical_summary(spef_path)
         corner = _rcx_spef_corner_name(workspace, spef_path)
         if summary is None:
             parse_failures.append({"corner": corner, "reason": "invalid_spef"})

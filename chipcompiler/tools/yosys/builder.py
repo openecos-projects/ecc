@@ -448,7 +448,7 @@ def build_step(
                 else output_dir / f"{design}_{step_name}.v.gz"
             ),
             sim_verilog=output_dir / f"{design}_{step_name}_sim.v.gz",
-            golden_verilog=output_dir / f"{design}_{step_name}_golden.v",
+            golden_verilog=output_dir / f"{design}_{step_name}_golden.v.gz",
             json=output_dir / f"{design}_{step_name}.json",
             report=output_dir / f"{design}_{step_name}.rpt",
             image=output_dir / f"{design}_{step_name}.png",
@@ -541,8 +541,7 @@ def build_step_config(workspace: Workspace, step: YosysStep):
 
     try:
         tcl_content = generate_global_var_tcl(workspace, step)
-        data_dir = step.data.dir or require_path(step.directory, "step directory") / "data"
-        global_var_path = data_dir / "global_var.tcl"
+        global_var_path = script_dir / "global_var.tcl"
         with global_var_path.open("w") as f:
             f.write(tcl_content)
     except (ValueError, OSError) as e:

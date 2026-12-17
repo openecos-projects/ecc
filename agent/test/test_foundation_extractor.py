@@ -5748,3 +5748,109 @@ def test_control_knobs_extract_active_cts_keys_and_ignore_retired_keys(tmp_path:
             "buffer_type": ["BUFX8_9TLVT", "BUFX12_9TLVT"],
         },
     }
+
+
+def test_foundation_published_evidence_preserves_legacy_results(tmp_path):
+    import shutil
+    from types import SimpleNamespace
+
+    from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
+    from chipcompiler.utility.compressed_io import compress_file_atomic
+
+    ws = _make_workspace(tmp_path)
+    placement = ws / "placement_dreamplace"
+    _write_sample_gcell_info(placement)
+    _write_sample_egr_demand_capacity(placement)
+    routing = ws / "routing_ecc"
+    _write_text(routing / "log/00_step.log", "unrelated")
+
+    def extract():
+        result = FoundationExtractor(ws, profile="iccd_full_v1").extract(export_legacy_debug=True)
+        files = [
+            "labels/route_native_demand_capacity.jsonl",
+            "vectors/timing_paths/routing.jsonl",
+            "vectors/patches/placement.jsonl",
+            "vectors/patches/drc.jsonl",
+        ]
+        rows = [_read_jsonl(result.foundation_dir / p) for p in files]
+        assert all(rows)
+        return [
+            [
+                (
+                    row.get("identity"),
+                    row.get("path_timing"),
+                    row.get("by_layer"),
+                    row.get("features"),
+                    row.get("drc_count"),
+                )
+                for row in group
+            ]
+            for group in rows
+        ]
+
+    before = extract()
+    drc = ws / "drc_ecc"
+    compress_file_atomic(
+        drc / "data/drc/violation_map.json", drc / "feature/drc_violations.json.gz"
+    )
+    for stage in ws.glob("*_*"):
+        if (stage / "data").is_dir():
+            publish_step_artifacts(SimpleNamespace(name=stage.name.split("_")[0], directory=stage))
+            shutil.rmtree(stage / "data")
+    assert extract() == before
+
+
+def test_foundation_ignores_output_sidecar_json_when_parsing_def_instances(tmp_path):
+    from chipcompiler.data.workspace.config import save_workspace_config
+
+    ws = _make_workspace(tmp_path)
+    assert save_workspace_config(
+        ws,
+        {
+            "pdk": "unit-test",
+            "pdk_root": str(ws / "pdk"),
+            "design": "gcd",
+            "core": {"utilitization": 0.5},
+        },
+    )
+    _write_text(
+        ws / "pdk" / "unit.lef",
+        """
+VERSION 5.8 ;
+MACRO NAND2
+  CLASS CORE ;
+  SIZE 20 BY 20 ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER MET2 ;
+        RECT 1 2 5 6 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER MET2 ;
+        RECT 10 10 14 14 ;
+    END
+  END Y
+END NAND2
+END LIBRARY
+""".strip()
+        + "\n",
+    )
+    routing_out = ws / "routing_ecc" / "output"
+    for p in routing_out.glob("*.json"):
+        p.unlink()
+    _write_json(routing_out / "gcd_routing.merge.json", {"schema_version": 1, "status": "complete"})
+    _write_json(
+        routing_out / "gcd_routing.gds.provenance.json",
+        {"schema_version": 1, "top_module": "gcd"},
+    )
+    result = FoundationExtractor(ws, profile="iccd_full_v1").extract()
+    summary = json.loads(
+        (result.foundation_dir / "views" / "agent" / "run_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["entity_counts"]["instances"]["routing"] == 1

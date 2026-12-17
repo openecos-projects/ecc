@@ -10,6 +10,7 @@ from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
+from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import MissingPathError, require_path
 
 from .builder import (
@@ -235,10 +236,10 @@ def run_step(
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Ongoing)
         try:
-            shutil.copy2(
+            move_file_atomic(
                 sizer_staging_def(step), require_path(step.output.def_, "sizer output DEF")
             )
-            shutil.copy2(
+            move_file_atomic(
                 sizer_staging_verilog(step),
                 require_path(step.output.verilog, "sizer output verilog"),
             )

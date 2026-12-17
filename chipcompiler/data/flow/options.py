@@ -65,3 +65,12 @@ def sync_flow_options_projection(workspace, *, persist: bool = False) -> bool:
         if not save_ledger(flow):
             raise OSError("Failed to persist flow options projection")
     return changed
+
+
+def keep_step_data(workspace) -> bool:
+    import os
+
+    if os.environ.get("ECC_KEEP_STEP_DATA") == "1":
+        return True
+    data = getattr(getattr(workspace, "parameters", None), "data", {})
+    return data.get("keep_step_data") is True or data.get("_flow", {}).get("keep_step_data") is True

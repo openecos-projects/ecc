@@ -138,14 +138,16 @@ def refresh_signoff_checklist(workspace, workspace_step) -> bool:
         return False
 
 
-def refresh_qor_report(workspace, step_tag: str) -> None:
+def refresh_qor_report(workspace, step_tag: str) -> bool:
     """Refresh the inspection report without changing flow completion policy."""
     try:
         from chipcompiler.analysis.qor import refresh_workspace_qor_report
 
         refresh_workspace_qor_report(workspace)
+        return True
     except Exception:
         workspace.logger.exception("[QOR] %s failed to refresh the workspace QoR report", step_tag)
+        return False
 
 
 def save_step_qor_facts(
@@ -157,7 +159,7 @@ def save_step_qor_facts(
     peak_memory_mb: float,
     timing_constraints: dict,
     placement_only: bool,
-) -> None:
+) -> bool:
     """Save a succeeded step's run facts and refresh its analysis; failures only warn.
 
     Runs after the ledger commits the step's Success, so a failure here never
@@ -175,13 +177,13 @@ def save_step_qor_facts(
                 "[QOR] %s has no step feature path; run facts were not saved",
                 step_tag,
             )
-            return
+            return False
     except Exception:
         flow.workspace.logger.exception(
             "[QOR] %s failed to save run facts after the step succeeded",
             step_tag,
         )
-        return
+        return False
     try:
         from chipcompiler.tools import build_step_metrics
 
@@ -198,3 +200,5 @@ def save_step_qor_facts(
             "[QOR] %s failed to refresh analysis after saving run facts",
             step_tag,
         )
+        return False
+    return True

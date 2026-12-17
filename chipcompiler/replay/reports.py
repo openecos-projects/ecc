@@ -9,13 +9,15 @@ from chipcompiler.tools.ecc.metrics import (
     spef_entry_value,
     spef_unit_scale,
 )
+from chipcompiler.tools.ecc.spef_io import spef_logical_stem
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 
 def rcx(path: Path):
     names, items = {}, []
     cap_scale = None
     section, current = "", None
-    with path.open(encoding="utf-8") as stream:
+    with open_text_maybe_gzip(path) as stream:
         for line in stream:
             tokens = line.split()
             if not tokens:
@@ -44,7 +46,7 @@ def rcx(path: Path):
                 section = ""
     return [
         {
-            "label": f"{path.stem} · SPEF extraction",
+            "label": f"{spef_logical_stem(path)} · SPEF extraction",
             "kind": "rcx",
             "unit": "fF",
             "items": items,

@@ -157,7 +157,7 @@ def test_copy_failure_keeps_old_manifest_and_removes_partial_publication(tmp_pat
     def fail(*args):
         raise OSError("disk full")
 
-    monkeypatch.setattr("chipcompiler.tools.geometry_display.shutil.copyfile", fail)
+    monkeypatch.setattr("chipcompiler.tools.geometry_display.link_or_copy_atomic", fail)
     with pytest.raises(OSError, match="disk full"):
         publish(step, 0)
     assert manifest.read_bytes() == before

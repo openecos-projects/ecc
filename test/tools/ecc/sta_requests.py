@@ -5,7 +5,7 @@ from chipcompiler.data.handshake import StepInputs, StepRequest, write_request
 from test.flow_fixture import publish_response
 
 
-def sta_step_with_request(workspace_dir, upstream):
+def sta_step_with_request(workspace_dir, upstream, *, spefs=()):
     """An STA step whose req.json links *upstream* ({item: directory}) to published runs."""
     request = StepRequest(
         workspace_directory=workspace_dir,
@@ -16,7 +16,8 @@ def sta_step_with_request(workspace_dir, upstream):
         inputs=StepInputs(),
         design_source=None,
         upstream={
-            item: publish_response(workspace_dir, directory) for item, directory in upstream.items()
+            item: publish_response(workspace_dir, directory, spefs=spefs)
+            for item, directory in upstream.items()
         },
         final_step=False,
         layout_image=False,

@@ -1,5 +1,8 @@
+import zlib
 from pathlib import Path
 from typing import Any
+
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 
 def parse_gcell_info(path: Path) -> list[dict[str, Any]]:
@@ -10,8 +13,9 @@ def parse_gcell_info(path: Path) -> list[dict[str, Any]]:
     """
     cells: list[dict[str, Any]] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            lines = stream.readlines()
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError):
         return []
     for line in lines:
         stripped = line.strip().rstrip(",")

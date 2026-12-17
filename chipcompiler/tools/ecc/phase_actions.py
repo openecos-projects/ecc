@@ -119,12 +119,25 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
         result.setdefault("reason", "missing_or_unverified_def_pair")
 
     if step.name in {"diff_sizing", "diff_opt"} and step.directory:
-        path = step.directory / "data" / step.name / f"{step.name}_summary.json"
+        step_dir = step.directory
         try:
-            usable = path.resolve().is_relative_to(step.directory.resolve()) and path.is_file()
+            step_root = step_dir.resolve()
         except (OSError, RuntimeError):
             return result
-        if usable:
+        path = None
+        for candidate in (
+            step_dir / "feature" / "debug" / step.name / f"{step.name}_summary.json.gz",
+            step_dir / "feature" / "debug" / step.name / f"{step.name}_summary.json",
+            step_dir / "data" / step.name / f"{step.name}_summary.json",
+        ):
+            try:
+                if candidate.resolve().is_relative_to(step_root) and candidate.is_file():
+                    path = candidate
+                    break
+            except (OSError, RuntimeError):
+                continue
+        if path is not None:
+            summary_rel = path.relative_to(step_dir).as_posix()
             data = json_read(path)
             if not isinstance(data, dict) or data.get("status") != "ok":
                 return result
@@ -137,9 +150,7 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                     and data.get("legal") is True
                     and isinstance(commit, dict)
                 ):
-                    result.update(
-                        terminal_legal=True, summary="data/diff_opt/diff_opt_summary.json"
-                    )
+                    result.update(terminal_legal=True, summary=summary_rel)
                     if commit.get("status") == "accepted":
                         requested = count(commit.get("requested_action_count"))
                         accepted = count(commit.get("accepted_action_count"))
@@ -165,6 +176,6 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                             requested_count=requested,
                             accepted_count=accepted,
                             timing_rc_mode=data.get("timing_rc_mode"),
-                            summary="data/diff_sizing/diff_sizing_summary.json",
+                            summary=summary_rel,
                         )
     return result

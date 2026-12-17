@@ -1,20 +1,28 @@
 import hashlib
 import json
 import re
+import zlib
 from pathlib import Path
 from typing import Any
+
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 CRITICALITY_THRESHOLD = 0.8
 
 
 def parse_sta_artifacts(stage_dir: Path) -> dict[str, Any]:
     """Parse ECC STA JSON and wire path artifacts into timing-path schema records."""
-    rpt_path = stage_dir / "data" / "sta" / "gcd.rpt.json"
+    published = stage_dir / "feature/sta"
+    legacy = stage_dir / "data/sta"
+    reports = sorted(published.glob("*.rpt.json.gz")) or sorted(legacy.glob("*.rpt.json"))
+    rpt_path = reports[0] if reports else legacy / "gcd.rpt.json"
     rpt = _read_json(rpt_path)
     summaries = rpt.get("summary", []) if isinstance(rpt.get("summary"), list) else []
     details = rpt.get("detail", []) if isinstance(rpt.get("detail"), list) else []
     slack_rows = rpt.get("slack", []) if isinstance(rpt.get("slack"), list) else []
-    wire_paths = sorted((stage_dir / "data" / "sta" / "wire_paths").glob("*.json"))
+    wire_paths = sorted((published / "wire_paths").glob("*.json.gz")) or sorted(
+        (legacy / "wire_paths").glob("*.json")
+    )
     slack_summaries = _stage_slack_summaries(slack_rows)
     slack_ranges = _slack_ranges_by_analysis_context(summaries, details)
     records: list[dict[str, Any]] = []
@@ -125,8 +133,9 @@ def _parse_wire_path(path: Path | None) -> dict[str, Any]:
     if path is None or not path.exists():
         return {"summary": _empty_electrical(), "nodes": []}
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            payload = json.load(stream)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
         return {"summary": _empty_electrical(), "nodes": []}
     nodes: list[dict[str, Any]] = []
     capacitance: list[float] = []
@@ -500,8 +509,9 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            data = json.load(stream)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
 

@@ -40,14 +40,14 @@ def test_preplace_publishes_native_pair_without_legalization(
 
     monkeypatch.setattr(runner.subprocess, "run", native_run)
     if publish_failure:
-        copy = runner.shutil.copy2
+        move = runner.move_file_atomic
 
         def fail_verilog(source, destination):
             if destination == step.output.verilog:
                 raise OSError("write failed")
-            return copy(source, destination)
+            return move(source, destination)
 
-        monkeypatch.setattr(runner.shutil, "copy2", fail_verilog)
+        monkeypatch.setattr(runner, "move_file_atomic", fail_verilog)
     state = runner.run_step(workspace, step)
     assert state is (not publish_failure)
     assert len(native_calls) == 1

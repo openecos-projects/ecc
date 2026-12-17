@@ -23,7 +23,7 @@ from chipcompiler.tools.ecc.clock_tree import (
     clock_tree_stage_for_step,
 )
 from chipcompiler.tools.ecc.cts_outputs import collect_cts_outputs
-from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
+from chipcompiler.tools.ecc.drc_artifacts import discard_drc_outputs, save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
@@ -44,6 +44,7 @@ from chipcompiler.tools.ecc.metrics import (
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_artifacts import (
     discard_power_artifacts,
+    publish_instance_power,
     publish_power_report,
     publish_power_summary,
 )
@@ -61,6 +62,11 @@ from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read, json_write
+from chipcompiler.utility.compressed_io import move_file_atomic
+
+from .gds_provenance import provenance_path, record_filler_provenance
+from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
+from .spef_io import resolve_corner_spef, supports_gzip_spef
 
 ECCToolsPlot: type | None = None
 
@@ -150,13 +156,18 @@ def collect_sta_signoff_items(workspace: Workspace, step: EccStep) -> list[dict]
                     return []
                 temperature = liberty["temperature"]
                 liberty_files = liberty["path"]
-                spef_name = (
-                    f"{spef_design_name}_{rcx_corner_name}_{temperature_token(temperature)}C.spef"
-                )
                 spef_file = (
                     str(declared_spef)
                     if source.rcx_output_dir is None
-                    else str(source.rcx_output_dir / spef_name)
+                    else str(
+                        resolve_corner_spef(
+                            source.rcx_output_dir,
+                            spef_design_name,
+                            rcx_corner_name,
+                            temperature_token(temperature),
+                            accepted=source.accepted,
+                        )
+                    )
                 )
                 items.append(
                     {
@@ -418,6 +429,7 @@ def run_sta_without_spef(
             feature_dir=feature_dir,
             lib_paths=liberty_paths,
             sdc_path=sdc_path,
+            output_sdf=True,
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
@@ -443,6 +455,9 @@ def _save_geometry_snapshot(
     if step.name not in _GEOMETRY_SNAPSHOT_STEPS or geometry_dir is None:
         return True
 
+    exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
+    if publish_reused_geometry(workspace, step, drc_display_exporter=exporter):
+        return True
     if not ecc_module.geometry_snapshot_save(
         output_dir=geometry_dir,
         thumbnail_path=step.output.image,
@@ -478,12 +493,13 @@ def save_data(
     """
     if ecc_module is None:
         return False
-    if ecc_module.def_save(def_path=step.output.def_ or "") is False:
-        workspace.logger.error("Failed to write DEF for %s", step.name)
-        return False
-    if ecc_module.verilog_save(output_verilog=step.output.verilog or "") is False:
-        workspace.logger.error("Failed to write Verilog for %s", step.name)
-        return False
+    if not publish_reused_design_files(workspace, step):
+        if ecc_module.def_save(def_path=step.output.def_ or "") is False:
+            workspace.logger.error("Failed to write DEF for %s", step.name)
+            return False
+        if ecc_module.verilog_save(output_verilog=step.output.verilog or "") is False:
+            workspace.logger.error("Failed to write Verilog for %s", step.name)
+            return False
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
@@ -743,6 +759,7 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     """
     run chip drc
     """
+    discard_drc_outputs(step)
     reslut = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
@@ -878,6 +895,8 @@ def run_filler(
             from chipcompiler.tools.ecc.antenna import repair_antennas
 
             repaired = repair_antennas(workspace, step, ecc_module)
+            if not repaired:
+                workspace._runtime_publication_degraded = True
             return True
 
         if not run_native_lifecycle(
@@ -904,11 +923,14 @@ def run_filler(
             try:
                 clock_tree_graph = capture_filler_clock_tree(workspace, step, ecc_module)
             except Exception as exc:
+                workspace._runtime_publication_degraded = True
                 workspace.logger.warning(
                     "filler clock-tree timing capture failed; geometry will keep topology only: %s",
                     exc,
                 )
 
+        if step.output.gds:
+            provenance_path(step.output.gds).unlink(missing_ok=True)
         if ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
@@ -920,6 +942,8 @@ def run_filler(
             ecc_module=ecc_module,
             clock_tree_graph=clock_tree_graph,
         )
+        if reslut:
+            record_filler_provenance(workspace, step)
         return finalize_save_stage(
             sub_flow,
             saved=reslut,
@@ -996,6 +1020,12 @@ def run_post_floorplan(
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+        fp = step.data.steps.get(step.name)
+        pdn = fp / "pdn_generator/power.ploc" if fp else None
+        published_ploc = fp.parents[1] / "output/power.ploc" if fp else None
+        if pdn and published_ploc:
+            for stale in (published_ploc, pdn):
+                stale.unlink(missing_ok=True)
         floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
         floorplan = json_read(floorplan_config)
         io_cell_placement_file(floorplan, Path(floorplan_config).parent)
@@ -1020,6 +1050,8 @@ def run_post_floorplan(
         sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.place_io_pins.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.tap_cell.value, state=StateEnum.Success)
+        if pdn and published_ploc and pdn.is_file():
+            move_file_atomic(pdn, published_ploc)
         sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
 
         reslut = save_data(
@@ -1058,7 +1090,16 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             wipe_stale_spef_artifacts(data_dir)
 
         try:
-            if not ecc_module.init_rcx(config=workspace.config.get(StepEnum.RCX.value, "")):
+            config = workspace.config.get(StepEnum.RCX.value, "")
+            if config and data_dir is not None:
+                from .rcx_artifacts import execution_rcx_config
+
+                config = execution_rcx_config(
+                    Path(config),
+                    data_dir,
+                    compress=supports_gzip_spef(getattr(ecc_module, "ecc", None)),
+                )
+            if not ecc_module.init_rcx(config=config):
                 workspace.logger.error("Failed to initialize RCX extraction")
                 sub_flow.update_step(
                     step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
@@ -1230,6 +1271,12 @@ def run_power_analysis(
         ecc_module.destroy_pw()
 
     try:
+        supports = getattr(getattr(ecc_module, "ecc", None), "supports_gzip_instance_power", None)
+        publish_instance_power(
+            Path(power_data_dir),
+            Path(power_feature_dir).parent / "output",
+            compress=callable(supports) and supports() is True,
+        )
         published = publish_power_report(power_data_dir, power_report_path)
         publish_power_summary(power_data_dir, power_feature_dir, report_path=published)
     except (FileNotFoundError, OSError, ValueError) as error:
@@ -1277,8 +1324,8 @@ def run_harden(
     from chipcompiler.replay.capture import capture_native
     from chipcompiler.tools.ecc.harden_layout import save_harden_layout
 
-    export_harden_views(workspace, step, ecc_module, items, sta_config)
-    if not merge_pdk_cell_layouts(workspace, step):
+    reused = export_harden_views(workspace, step, ecc_module, items, sta_config)
+    if not reused and not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
     save_harden_layout(workspace, step, ecc_module)
@@ -1412,6 +1459,7 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
             sdc_path=sdc_path,
             spef_path=spef_file,
             output_modes=("report", "structured"),
+            output_sdf=True,
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )

@@ -43,6 +43,8 @@ def derive_golden_path(gate_verilog: Path | str | None) -> Path | None:
     if not gate_verilog:
         return None
     gate = Path(gate_verilog)
+    if gate.name.endswith(".v.gz"):
+        return gate.with_name(gate.name.removesuffix(".v.gz") + "_golden.v.gz")
     return gate.with_name(f"{gate.stem}_golden{gate.suffix or '.v'}")
 
 

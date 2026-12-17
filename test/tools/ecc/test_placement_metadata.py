@@ -40,6 +40,7 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
             {
                 "config": "",
                 "config_dict": {
+                    "-output_sdf": "0",
                     "-output_timing_reports": "0",
                     "-output_timing_features": "0",
                     "-timing_path_limit": "20",

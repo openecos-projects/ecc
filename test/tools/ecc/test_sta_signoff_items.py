@@ -39,7 +39,9 @@ def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
         design=OriginDesign(name="project_gcd_ws_0002", top_module="gcd"),
         config={"sta": sta_config, "rcx": rcx_config},
     )
-    step = sta_step_with_request(tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"})
+    step = sta_step_with_request(
+        tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"}, spefs=("gcd_Cworst_125C.spef",)
+    )
 
     items = ecc_runner.collect_sta_signoff_items(workspace, step)
 
@@ -172,7 +174,11 @@ def test_sta_uses_macro_library_for_the_same_rc_corner(tmp_path):
         )
     )
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="top"))
-    step = sta_step_with_request(tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"})
+    step = sta_step_with_request(
+        tmp_path,
+        {AnalysisData.PARASITICS: "rcx_ecc"},
+        spefs=("top_Cbest_m40C.spef", "top_RCworst_m40C.spef"),
+    )
     assert ecc_runner.collect_sta_signoff_items(workspace, step) == [
         {
             "corner": "MIN",

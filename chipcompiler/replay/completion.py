@@ -37,17 +37,17 @@ def prepare(workspace, step) -> str | None:
 
 def finalize(
     workspace, step, attempt: str | None, state: str, *, checklist_current: bool = False
-) -> None:
+) -> bool:
     """Replay errors cannot change the EDA outcome. A late worker cannot publish."""
     if attempt is None:
-        return
+        return True
     root = replay_root(step)
     if root is None:
-        return
+        return False
     try:
         pointer = read_pointer(root)
         if pointer.get("attempt_id") != attempt:
-            return
+            return False
         if pointer.get("status") != "sealed":
             if pointer.get("status") == "recording":
                 update_pointer(
@@ -59,7 +59,7 @@ def finalize(
                     },
                     expected=attempt,
                 )
-            return
+            return False
         directory = root / "attempts" / attempt
         manifest = read_json(directory / "manifest.json")
         if manifest.get("attempt_id") != attempt or manifest.get("status") != "sealed":
@@ -75,7 +75,7 @@ def finalize(
                 },
                 expected=attempt,
             )
-            return
+            return False
         manifest["flow_state"] = state
         from chipcompiler.replay.results import completion_checklist, current_metrics
 
@@ -107,9 +107,9 @@ def finalize(
         # Only the short commit is locked. Artifact preparation happens outside it.
         with workspace_lock(root):
             if read_pointer(root).get("attempt_id") != attempt:
-                return
+                return False
             atomic_json(directory / "manifest.json", manifest)
-            update_pointer(
+            published = update_pointer(
                 root,
                 {
                     "schema": manifest["schema"],
@@ -120,6 +120,7 @@ def finalize(
                 },
                 expected=attempt,
             )
+        return published and not manifest.get("unavailable")
     except Exception as error:
         logger.warning("Cannot finalize Replay for %s: %s", step.name, error)
         try:
@@ -130,3 +131,4 @@ def finalize(
             )
         except OSError:
             logger.warning("Cannot record Replay publication failure", exc_info=True)
+        return False

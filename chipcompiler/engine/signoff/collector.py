@@ -604,7 +604,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
         sta_config = self._read_json(config_dir / "sta_ecc.json")
         sta_matrix = self._sta_matrix(sta_config)
-        expected_spefs = set()
+        expected_spefs: set[str] = set()
         for item in sta_matrix:
             expected_spefs.add(
                 f"{top_module}_{item['rcx_corner']}_{self._temperature_token(item['temperature'])}C.spef"
@@ -633,6 +633,17 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     role="final.sta_report",
                     source=report_dir / report_name,
                     destination=f"{report_dest}/{report_name}",
+                    required=True,
+                    source_workspace_id=sta_ws_id,
+                    inherited=sta_inherited,
+                )
+            sdf_files = sorted(report_dir.glob("*.sdf.gz")) or sorted(report_dir.glob("*.sdf"))
+            for sdf in sdf_files:
+                item["sdf"] = f"{report_dest}/{sdf.name}"
+                add_file(
+                    role="final.sdf",
+                    source=sdf,
+                    destination=item["sdf"],
                     required=True,
                     source_workspace_id=sta_ws_id,
                     inherited=sta_inherited,
@@ -669,7 +680,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
         rcx_output_dir = rcx_dir / "output"
-        spef_paths = sorted(rcx_output_dir.glob("*.spef")) if rcx_output_dir.is_dir() else []
+        from chipcompiler.tools.ecc.spef_io import published_spefs
+
+        spef_paths = published_spefs(rcx_output_dir)
+        published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}
+        expected_spefs = {published_names.get(name, name) for name in expected_spefs}
         if expected_spefs:
             for spef_name in sorted(expected_spefs):
                 add_file(
@@ -1004,6 +1019,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         if not source_dir.is_dir():
             return
         for source in sorted(path for path in source_dir.rglob("*") if path.is_file()):
+            if destination_dir == "final/reports/sta/report" and source.name.endswith(
+                (".sdf", ".sdf.gz")
+            ):
+                continue
             relative = source.relative_to(source_dir).as_posix()
             self._add_file(
                 workspace_dir=workspace_dir,

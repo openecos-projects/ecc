@@ -372,12 +372,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     gds_path = Path(step.output.gds) if step.output.gds else None
     if gds_path is None:
         return True
-    metadata = gds_merge_metadata_path(gds_path) if step.name == StepEnum.HARDEN.value else None
+    metadata = gds_merge_metadata_path(gds_path)
+    harden = step.name == StepEnum.HARDEN
+    if not harden or not gds_path.is_file():
+        metadata.unlink(missing_ok=True)
     if not gds_path.is_file():
-        if metadata is not None:
-            metadata.unlink(missing_ok=True)
         return True
-    if metadata is not None:
+    if harden:
         from chipcompiler.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
@@ -390,7 +391,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
     libraries = pdk_gds_files(workspace.pdk)
-    if not libraries and metadata is None:
+    if not libraries and not harden:
         workspace.logger.warning(
             "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
         )
@@ -398,7 +399,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     try:
         result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
-        if metadata is not None:
+        if harden:
             from chipcompiler.diagnostics.origin import tool_error
 
             raise tool_error(
@@ -411,11 +412,11 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
             ) from exc
         workspace.logger.error("Failed to merge PDK GDS into %s: %s", gds_path, exc)
         return False
-    if metadata is not None:
+    if harden or step.name == StepEnum.FILLER:
         outcome = _merge_outcome(libraries, result, _file_sha256(gds_path))
         if outcome.advisory:
             workspace.logger.warning("%s: %s", gds_path, outcome.advisory)
         if not json_write(metadata, outcome.to_dict()):
-            workspace.logger.error("Failed to record Harden GDS merge outcome in %s", metadata)
+            workspace.logger.error("Failed to record GDS merge outcome in %s", metadata)
             return False
     return True

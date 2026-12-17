@@ -1,10 +1,12 @@
 import csv
 from pathlib import Path
 
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
+
 
 def read_numeric_csv(path: Path) -> list[list[float]]:
     rows: list[list[float]] = []
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    with open_text_maybe_gzip(path) as handle:
         for row in csv.reader(handle):
             if not row:
                 continue

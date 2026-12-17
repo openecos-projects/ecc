@@ -1,7 +1,10 @@
 import json
+import zlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 
 def parse_route_native_demand_capacity_artifacts(
@@ -30,16 +33,24 @@ def _candidate_paths(stage_dir: Path) -> list[Path]:
             *root.glob("route_native_demand_capacity*.json"),
         ]
     )
-    return [path for path in [*preferred_paths, *globbed_paths] if path.exists()]
+    routing = stage_dir / "feature/routing"
+    candidates = [routing / (name + ".gz") for name in preferred_names]
+    candidates.extend(sorted(routing.glob("route_native_demand_capacity*.json*.gz")))
+    return list(
+        dict.fromkeys(
+            path for path in [*candidates, *preferred_paths, *globbed_paths] if path.is_file()
+        )
+    )
 
 
 def _iter_records(path: Path) -> Iterable[dict[str, Any]]:
     try:
-        if path.suffix == ".jsonl":
+        if path.name.removesuffix(".gz").endswith(".jsonl"):
             yield from _iter_jsonl_records(path)
             return
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        with open_text_maybe_gzip(path) as stream:
+            payload = json.load(stream)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
         return
     if isinstance(payload, list):
         yield from (item for item in payload if isinstance(item, dict))
@@ -53,7 +64,7 @@ def _iter_records(path: Path) -> Iterable[dict[str, Any]]:
 
 
 def _iter_jsonl_records(path: Path) -> Iterable[dict[str, Any]]:
-    with path.open("r", encoding="utf-8") as handle:
+    with open_text_maybe_gzip(path) as handle:
         for line in handle:
             if line.strip():
                 yield json.loads(line)

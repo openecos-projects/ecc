@@ -239,7 +239,13 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
             attempt_id="attempt-sta",
             inputs=StepInputs(),
             design_source=None,
-            upstream={AnalysisData.PARASITICS: publish_response(workspace.directory, "rcx_ecc")},
+            upstream={
+                AnalysisData.PARASITICS: publish_response(
+                    workspace.directory,
+                    "rcx_ecc",
+                    spefs=("gcd_Cworst_85C.spef", "gcd_RCbest_85C.spef"),
+                )
+            },
             final_step=False,
             layout_image=False,
         )
@@ -292,7 +298,13 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
             attempt_id="attempt-harden",
             inputs=StepInputs(),
             design_source=None,
-            upstream={AnalysisData.PARASITICS: publish_response(workspace.directory, "rcx_ecc")},
+            upstream={
+                AnalysisData.PARASITICS: publish_response(
+                    workspace.directory,
+                    "rcx_ecc",
+                    spefs=("gcd_Cworst_125C.spef", "gcd_TYPICAL_25C.spef"),
+                )
+            },
             final_step=False,
             layout_image=False,
         )

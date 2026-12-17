@@ -1,0 +1,186 @@
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data.handshake import (
+    DesignFiles,
+    ResponseStatus,
+    StepInputs,
+    StepRequest,
+    StepResponse,
+    UpstreamResponse,
+    write_request,
+    write_response,
+)
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.gds_merge import GdsMergeOutcome, _file_sha256, gds_merge_metadata_path
+from chipcompiler.tools.ecc.gds_provenance import (
+    provenance_path,
+    record_filler_provenance,
+    reuse_filler_gds,
+)
+from chipcompiler.tools.ecc.geometry_reuse import (
+    publish_reused_design_files,
+    publish_reused_geometry,
+)
+from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.utility import json_write
+
+
+def _case(root, name):
+    workspace = Workspace(directory=root, design=OriginDesign(name="chip", top_module="chip"))
+    filler = build_step(workspace, "filler", input_def=None, input_verilog=None)
+    build_step_space(filler)
+    for path in (filler.output.def_, filler.output.verilog, filler.output.image):
+        assert path
+        path.write_text(path.name)
+    design = DesignFiles(def_=filler.output.def_, verilog=filler.output.verilog)
+    step = build_step(workspace, name, input_def=design.def_, input_verilog=design.verilog)
+    build_step_space(step)
+    assert step.directory and filler.directory
+    write_response(
+        filler.directory,
+        StepResponse(
+            step="filler",
+            tool="ecc",
+            attempt_id="a",
+            status=ResponseStatus.SUCCESS,
+            design=design,
+            design_states=frozenset(),
+            outputs={},
+            design_source=None,
+            upstream={},
+            warnings=frozenset(),
+        ),
+    )
+    write_request(
+        StepRequest(
+            workspace_directory=root,
+            step=name,
+            tool="ecc",
+            step_directory=step.directory.name,
+            attempt_id="b",
+            inputs=StepInputs(design=design),
+            design_source=UpstreamResponse(filler.directory.name, "a"),
+            upstream={},
+            final_step=False,
+            layout_image=True,
+        )
+    )
+    return workspace, filler, step
+
+
+def _geometry(path: Path):
+    fields = {
+        "schema_version": "1",
+        "active_epoch": "2",
+        "dbu_per_micron": "1000",
+        "clock_tree_meta": "removed",
+        "display.0000": "removed",
+        "drc": "removed",
+    }
+    keys = (
+        "meta shapes owners payload names name_index sidmap delta view layers sites masters "
+        "vias grids connectivity nets buses groups"
+    )
+    for idx, key in enumerate(keys.split()):
+        value = f"epochs/{1 + idx % 2}/geometry.{key}.bin"
+        fields[key] = value
+        (path / value).parent.mkdir(parents=True, exist_ok=True)
+        (path / value).write_text(key)
+    (path / "geometry.manifest").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
+    return fields
+
+
+@pytest.mark.parametrize("name", ["sta", "drc"])
+def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name):
+    workspace, filler, step = _case(tmp_path, name)
+    src, dst = filler.output.geometry, step.output.geometry
+    assert src and dst
+    fields = _geometry(src)
+    assert publish_reused_design_files(workspace, step)
+    assert step.output.def_ and filler.output.def_ and step.output.verilog and filler.output.verilog
+    assert step.output.def_.samefile(filler.output.def_)
+    assert step.output.verilog.samefile(filler.output.verilog)
+
+    def export(path):
+        Path(path).write_text("drc")
+        return True
+
+    if name == "drc":
+        assert not publish_reused_geometry(workspace, step)
+    assert publish_reused_geometry(
+        workspace, step, drc_display_exporter=export if name == "drc" else None
+    )
+    manifest = dst / "geometry.manifest"
+    links = dict(row.split("=") for row in manifest.read_text().splitlines())
+    assert not manifest.samefile(src / "geometry.manifest")
+    assert {"clock_tree_meta", "display.0000"}.isdisjoint(links)
+    assert ("drc" in links) == (name == "drc")
+    for key in ("meta", "shapes", "groups"):
+        assert (dst / links[key]).samefile(src / fields[key])
+    assert (
+        step.output.image
+        and filler.output.image
+        and step.output.image.samefile(filler.output.image)
+    )
+    native = object.__new__(ECCToolsModule)
+    native.ecc = Mock()
+    native.ecc.def_save.side_effect = lambda def_name: def_name.write_text("new")
+    native.def_save(step.output.def_)
+    assert filler.output.def_.read_text() == filler.output.def_.name
+
+
+def test_rejects_manifest_escape_and_divergent_inputs(tmp_path):
+    workspace, filler, step = _case(tmp_path, "lvs")
+    assert filler.output.geometry
+    fields = _geometry(filler.output.geometry)
+    blob = filler.output.geometry / fields["owners"]
+    blob.unlink()
+    blob.symlink_to(tmp_path / "outside")
+    (tmp_path / "outside").write_text("external")
+    assert not publish_reused_geometry(workspace, step)
+    step.input.verilog = tmp_path / "other.v.gz"
+    assert not publish_reused_design_files(workspace, step)
+
+
+def test_gds_reuse_preserves_inode_mtime_and_checks_all_inputs(tmp_path):
+    from chipcompiler.replay.storage import current_artifact
+
+    workspace, filler, step = _case(tmp_path, "harden")
+    pdk = workspace.pdk
+    pdk.mapping_file = tmp_path / "layers.map"
+    pdk.lefs = [tmp_path / "a.lef", tmp_path / "b.lef"]
+    pdk.gds = [tmp_path / "a.gds", tmp_path / "b.gds"]
+    gds = filler.output.gds
+    target = step.output.gds
+    assert gds and target and filler.output.def_
+    files = [pdk.mapping_file, *pdk.lefs, *pdk.gds, gds]
+    for path in files:
+        path.write_text(path.name)
+    merge = GdsMergeOutcome("complete", 2, 0, _file_sha256(gds)).to_dict()
+    assert json_write(gds_merge_metadata_path(gds), merge)
+    record_filler_provenance(workspace, filler)
+    started = provenance_path(gds).stat().st_mtime_ns
+    old = gds.stat().st_mtime_ns
+    assert reuse_filler_gds(workspace, step)
+    assert target.samefile(gds) and gds.stat().st_mtime_ns == old
+    assert current_artifact(target, started, workspace_dir=tmp_path) == target
+    assert not gds_merge_metadata_path(target).samefile(gds_merge_metadata_path(gds))
+    target.unlink()
+    for path in [*files, filler.output.def_]:
+        before = path.read_bytes()
+        path.write_text("edited")
+        assert not reuse_filler_gds(workspace, step)
+        path.write_bytes(before)
+    for paths in [pdk.gds, pdk.lefs]:
+        paths.reverse()
+        assert not reuse_filler_gds(workspace, step)
+        paths.reverse()
+    workspace.design.top_module = "another"
+    assert not reuse_filler_gds(workspace, step)
+    workspace.design.top_module = "chip"
+    assert json_write(gds_merge_metadata_path(gds), merge | {"missing_count": 1})
+    assert not reuse_filler_gds(workspace, step)

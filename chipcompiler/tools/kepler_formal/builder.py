@@ -51,7 +51,7 @@ def golden_kind(workspace: Workspace, step: KeplerFormalStep) -> str:
 
 def sec_rtl_filelist(step: KeplerFormalStep) -> Path:
     """The filelist kepler-formal reads the ``lec@synthesis`` RTL from."""
-    return require_path(step.data.dir, "kepler-formal data directory") / "rtl.f"
+    return require_path(step.script.dir, "kepler-formal script directory") / "rtl.f"
 
 
 def sec_rtl_filelist_text(rtl: Path | str, defines: Sequence[str], *, filelist: bool) -> str:
@@ -116,7 +116,7 @@ def build_step(
             ),
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
         ),
-        data=KeplerFormalData(dir=data_dir, config=data_dir / "lec_config.yaml"),
+        data=KeplerFormalData(dir=data_dir, config=directory / "script/lec_config.yaml"),
         feature=StepFeature(dir=feature_dir, step=feature_dir / f"{step_name}.step.json"),
         report=KeplerFormalReport(
             dir=report_dir,
@@ -212,6 +212,7 @@ def write_step_config(
     golden_verilog: Path | str | None = None,
     gate_verilog: Path | str | None = None,
 ) -> None:
+    require_path(step.data.config, "LEC config").parent.mkdir(parents=True, exist_ok=True)
     if checks_rtl(step):
         from chipcompiler.tools.yosys.builder import synthesis_defines, synthesis_reads_filelist
 

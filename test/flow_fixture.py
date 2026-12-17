@@ -48,7 +48,7 @@ def step_directory(name, tool) -> StepDirectory:
     return {"directory": new_step_directory(step_name, str(tool))}
 
 
-def publish_response(workspace_directory, step_directory: str):
+def publish_response(workspace_directory, step_directory: str, *, spefs=()):
     """Publish the successful rsp.json a run of the step in *step_directory* writes.
 
     The design carries every design state, and each analysis item the step
@@ -68,6 +68,19 @@ def publish_response(workspace_directory, step_directory: str):
     tool = next(tool.value for tool in ToolName if name.endswith(f"_{tool.value}"))
     step = name.removesuffix(f"_{tool}")
     directory = workspace_directory / step_directory
+
+    def products(item):
+        if item == AnalysisData.POWER:
+            return (directory / "data/pw/power_reporter/instance_power.tsv",)
+        if item == AnalysisData.PARASITICS:
+            root = directory / "output"
+            return (
+                tuple(root / name for name in spefs)
+                or tuple(sorted(root.glob("*.spef*")))
+                or (root / "gcd_TYPICAL_25C.spef",)
+            )
+        return (directory / "output" / item.value,)
+
     attempt_id = f"attempt-{step}"
     write_response(
         directory,
@@ -79,7 +92,7 @@ def publish_response(workspace_directory, step_directory: str):
             design=DesignFiles(),
             design_states=frozenset(DesignState),
             outputs={
-                item: (directory / "output" / item.value,)
+                item: products(item)
                 for item in flow_step_policy(step).provides
                 if isinstance(item, AnalysisData)
             },

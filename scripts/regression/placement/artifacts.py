@@ -5,7 +5,15 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from .common import content_digest, digest, effective_parameters, read, require, workspace
+from .common import (
+    content_digest,
+    digest,
+    effective_parameters,
+    read,
+    read_debug,
+    require,
+    workspace,
+)
 
 
 @dataclass(frozen=True)
@@ -58,9 +66,9 @@ def inspect_placement(batch: Path, case: dict):
         ),
         f"Propagation settings changed: {name}",
     )
-    terminal = read(place / "data/pl" / f"{name}_inflation_s5b1_terminal.json")
-    debug = read(place / "data/pl" / f"{name}_placement_debug_summary.json")
-    windows = read(place / "data/pl" / f"{name}_inflation_s5b1.json")["windows"]
+    terminal = read_debug(place, f"pl/{name}_inflation_s5b1_terminal.json")
+    debug = read_debug(place, f"pl/{name}_placement_debug_summary.json")
+    windows = read_debug(place, f"pl/{name}_inflation_s5b1.json")["windows"]
     require(
         terminal["status"] == "ok" and terminal["legal"] and terminal["virtual_count"] == 0,
         f"Incomplete or illegal terminal placement: {name}",

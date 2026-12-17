@@ -15,10 +15,12 @@
 if {[info script] ne ""} {
     set script_dir "[file dirname [info script]]"
     set data_dir "[file normalize [file join $script_dir ../data]]"
-    set global_var_path "[file join $data_dir global_var.tcl]"
+    set global_var_path [file join $script_dir global_var.tcl]
+    if {![file exists $global_var_path]} {
+        set global_var_path [file join $data_dir global_var.tcl]
+    }
 
     # source global variables
-    # The global_var.tcl file is expected to be generated in the workspace/data/ directory
     if {[file exists $global_var_path]} {
         source $global_var_path
     } else {
@@ -691,6 +693,9 @@ opt_clean -purge
 # netlists are structurally identical and the LEC verifies the netlist
 # writers themselves.
 if {[info exists golden_netlist_file] && $golden_netlist_file ne ""} {
+    if {[string match "*.gz" $golden_netlist_file]} {
+        append golden_netlist_file ".tmp"
+    }
     yosys write_verilog -noattr -noexpr -nohex -nodec ${golden_netlist_file}
 }
 

@@ -319,3 +319,53 @@ def test_diff_opt_requires_terminal_commit(tmp_path):
     assert "buffer_actions_accepted" not in phase_actions(step, tmp_path)
     (directory / "diff_opt_summary.json").write_text(json.dumps(summary))
     assert phase_actions(step, tmp_path)["buffer_actions_accepted"] == 3
+
+
+def test_phase_actions_reads_published_gzip_debug_summaries(tmp_path):
+    from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
+    from chipcompiler.tools.ecc.phase_actions import phase_actions
+
+    _, diff_opt_step = make_step(tmp_path / "opt", "diff_opt")
+    assert diff_opt_step.directory
+    opt_dir = diff_opt_step.directory / "data/diff_opt"
+    opt_dir.mkdir(parents=True, exist_ok=True)
+    (opt_dir / "diff_opt_summary.json").write_text(
+        json.dumps(
+            {
+                "flow_kind": "diff_opt",
+                "status": "ok",
+                "legal": True,
+                "commit": {
+                    "status": "accepted",
+                    "requested_action_count": 4,
+                    "accepted_action_count": 2,
+                },
+            }
+        )
+    )
+    publish_step_artifacts(diff_opt_step)
+    assert not (opt_dir / "diff_opt_summary.json").exists()
+    opt_actions = phase_actions(diff_opt_step, tmp_path / "opt")
+    assert opt_actions["buffer_actions_accepted"] == 2
+    assert opt_actions["summary"] == "feature/debug/diff_opt/diff_opt_summary.json.gz"
+
+    _, diff_sizing_step = make_step(tmp_path / "sizing", "diff_sizing")
+    assert diff_sizing_step.directory
+    sizing_dir = diff_sizing_step.directory / "data/diff_sizing"
+    sizing_dir.mkdir(parents=True, exist_ok=True)
+    (sizing_dir / "diff_sizing_summary.json").write_text(
+        json.dumps(
+            {
+                "artifact": "diff_sizing",
+                "artifact_version": 1,
+                "status": "ok",
+                "timing_rc_mode": "elmore",
+                "sizing_commit": {"ok": True, "requested_count": 6, "accepted_count": 5},
+            }
+        )
+    )
+    publish_step_artifacts(diff_sizing_step)
+    assert not (sizing_dir / "diff_sizing_summary.json").exists()
+    sizing_actions = phase_actions(diff_sizing_step, tmp_path / "sizing")
+    assert sizing_actions["accepted_count"] == 5
+    assert sizing_actions["summary"] == "feature/debug/diff_sizing/diff_sizing_summary.json.gz"

@@ -175,7 +175,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
                 / "instance_power.tsv"
             ),
             technology_file_path=str(workspace.directory / "process.tech"),
-            ploc_file_path=ploc_path,
+            ploc_file_path=Path(ploc_path),
             spef_path="",
             supply_ground_pins=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
@@ -403,7 +403,7 @@ def test_emir_reads_the_power_analysis_a_derived_workspace_inherited(emir_case, 
     # The grid from the post_floorplan step req.json names, power from the inherited run.
     assert emir._upstream_directories(workspace, step) == (
         workspace.directory / "04_post_floorplan_ecc",
-        inherited,
+        instance_power_path(inherited),
     )
 
 

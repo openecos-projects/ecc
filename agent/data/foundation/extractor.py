@@ -651,6 +651,9 @@ class FoundationExtractor:
             candidates = sorted((stage.directory / "data" / "rt").rglob("rt.log")) + sorted(
                 (stage.directory / "log").glob("*.log")
             )
+            published = stage.directory / "log/rt.log"
+            if published.is_file():
+                candidates.insert(0, published)
             parsed = (
                 parse_rt_log(candidates[0])
                 if candidates
@@ -868,6 +871,11 @@ class FoundationExtractor:
     ) -> tuple[Path, list[dict[str, Any]]] | None:
         candidates: list[Path] = []
         for preferred in (StepEnum.ROUTING.value, StepEnum.CTS.value, StepEnum.PLACEMENT.value):
+            candidates.extend(
+                stage.directory / "feature/routing/gcell.info.gz"
+                for stage in stages
+                if stage.name == preferred
+            )
             candidates.extend(
                 stage.directory
                 / "data"
@@ -1945,6 +1953,8 @@ class FoundationExtractor:
             if component.get("name")
         }
         for layout_path in sorted((stage.directory / "output").glob("*.json")):
+            if layout_path.name.endswith((".merge.json", ".provenance.json")):
+                continue
             payload = self._read_json(layout_path)
             if not isinstance(payload.get("data"), list):
                 continue
@@ -1966,6 +1976,10 @@ class FoundationExtractor:
                 records.append(_ordered_instance_record(record, len(records)))
             if records:
                 break
+        if not records and parsed_def is not None and parsed_def.components and self._lef_macros:
+            records = self._instance_records_from_def(
+                stage, parsed_def, canonical_grid or {}, stage_maps or {}
+            )
         self._quality.setdefault("availability", {}).setdefault("instances", {})[stage.name] = (
             "available" if records else "missing"
         )
@@ -1984,7 +1998,11 @@ class FoundationExtractor:
             return False
         if not self._lef_macros:
             return False
-        layout_paths = sorted((stage.directory / "output").glob("*.json"))
+        layout_paths = [
+            path
+            for path in sorted((stage.directory / "output").glob("*.json"))
+            if not path.name.endswith((".merge.json", ".provenance.json"))
+        ]
         if not layout_paths:
             return True
         # KLayout JSON can be hundreds of MB on real ICCD workspaces.  When LEF
@@ -7366,9 +7384,13 @@ def _egr_demand_capacity_maps_from_stage(
     stage_dir: Path,
 ) -> tuple[dict[str, MapMatrix], list[Path]]:
     early_router = stage_dir / "data" / "rt" / "rt_temp_directory" / "early_router"
-    if not early_router.exists():
-        return {}, []
-    layer_directions = _layer_directions_from_route_guide(early_router / "route.guide")
+    from chipcompiler.utility.json import json_read
+    from chipcompiler.utility.route_guide import layer_directions as read_directions
+
+    routing = stage_dir / "feature/routing"
+    layer_directions = json_read(routing / "layer_directions.json.gz").get(
+        "layers"
+    ) or read_directions(early_router / "route.guide")
     if not layer_directions:
         return {}, []
     demand_by_direction: dict[str, list[MapMatrix]] = {"horizontal": [], "vertical": []}
@@ -7378,6 +7400,9 @@ def _egr_demand_capacity_maps_from_stage(
             continue
         demand_path = early_router / f"net_map_{layer}.csv"
         capacity_path = early_router / f"supply_map_{layer}.csv"
+        published = routing / (demand_path.name + ".gz"), routing / (capacity_path.name + ".gz")
+        if all(path.is_file() for path in published):
+            demand_path, capacity_path = published
         if not demand_path.exists() or not capacity_path.exists():
             continue
         demand = _read_early_router_csv_matrix(demand_path)
@@ -7406,28 +7431,6 @@ def _egr_demand_capacity_maps_from_stage(
 def _read_early_router_csv_matrix(path: Path) -> MapMatrix:
     matrix = read_numeric_csv(path)
     return list(reversed(matrix))
-
-
-def _layer_directions_from_route_guide(path: Path) -> dict[str, str]:
-    if not path.exists():
-        return {}
-    directions: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = line.split()
-        if len(parts) < 10 or parts[0] != "wire":
-            continue
-        layer = parts[9]
-        if layer in directions:
-            continue
-        try:
-            x1, y1, x2, y2 = (float(parts[index]) for index in (1, 2, 3, 4))
-        except ValueError:
-            continue
-        if x1 == x2 and y1 != y2:
-            directions[layer] = "vertical"
-        elif y1 == y2 and x1 != x2:
-            directions[layer] = "horizontal"
-    return directions
 
 
 def _matrix_subtract(lhs: MapMatrix, rhs: MapMatrix) -> MapMatrix:

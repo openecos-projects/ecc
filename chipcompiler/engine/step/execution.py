@@ -23,6 +23,7 @@ class StepExecutionResult:
     error_kind: FailureKind | None = None
     substage: str | None = None
     structured_error: dict[str, object] | None = None
+    publication_degraded: bool = False
 
 
 def get_process_rss_mb(pid: int) -> float:

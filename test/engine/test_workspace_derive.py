@@ -225,6 +225,11 @@ def test_derive_discards_only_invalidated_run_results(tmp_path, source_workspace
         )
         publish_response(source, record["directory"])
         (source / record["directory"] / "output/result").write_text(name)
+        for folder in ("output", "data", "feature", "analysis", "report", "log"):
+            directory = source / record["directory"] / folder
+            directory.mkdir(exist_ok=True)
+            (directory / "artifact").write_text(name)
+        (source / record["directory"] / "control.txt").write_text(name)
     (source / "home/qor_report.json").write_text('{"feasibility":{"status":"PASS"}}')
     records["sta"]["info"].update({"execution": {"started_at": 1}, "runtime_operation": {}})
     assert flow.save()
@@ -243,6 +248,9 @@ def test_derive_discards_only_invalidated_run_results(tmp_path, source_workspace
     for name in ("routing", "rcx", "sta"):
         step = copied[name]
         directory = target / step["directory"]
+        if start:
+            assert (directory / "control.txt").read_text() == name
+            assert len(list(directory.glob("*/artifact"))) == (6 if name == "routing" else 0)
         if start and name == "routing":
             assert step == records[name]
             assert load_response(directory) == load_response(source / step["directory"])
@@ -311,3 +319,31 @@ def test_derive_rejects_unsafe_step_directory_claims(tmp_path, source_workspace,
 
     assert path.read_bytes() == before
     assert not target.exists()
+
+
+def test_derive_and_rerun_reset_drop_stale_replay_view_cache(tmp_path, source_workspace):
+    from chipcompiler.data import prepare_workspace_for_rerun
+    from chipcompiler.engine.workspace.reset import prepare_steps_for_rerun
+
+    source = source_workspace.directory
+    source_replay = source / "home" / "replay-view.json"
+    source_replay.write_text('{"schema":"ecos.replay.catalog.v1","steps":[]}', encoding="utf-8")
+
+    # 1. derive_workspace omits source's GUI replay-view.json while leaving source untouched.
+    target = tmp_path / "forked"
+    derived = derive_workspace(source, target, reset_from_step="synthesis")
+    assert source_replay.is_file()
+    assert not (target / "home" / "replay-view.json").exists()
+
+    # 2. Step suffix rerun invalidates a cached replay-view.json.
+    target_replay = target / "home" / "replay-view.json"
+    target_replay.write_text('{"stale":true}', encoding="utf-8")
+    flow = build_flow_for_workspace(derived, create_step_workspaces=False)
+    flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
+    prepare_steps_for_rerun(derived, flow, flow.workspace_steps[:1])
+    assert not target_replay.exists()
+
+    # 3. Full workspace rerun reset also invalidates replay-view.json.
+    target_replay.write_text('{"stale":true}', encoding="utf-8")
+    prepare_workspace_for_rerun(derived, flow, preserve_user_inputs=True)
+    assert not target_replay.exists()
