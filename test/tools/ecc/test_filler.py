@@ -138,3 +138,16 @@ def test_eccdb_repair_and_filler_use_separate_scratch_directories(tmp_path):
             "config.json", {"operation": "filler", "temp_directory_path": str(tmp_path / "filler")}
         ),
     ]
+
+
+@pytest.mark.parametrize("directory", [None, "", ".", "..", "/"])
+def test_mj_rejects_unsafe_scratch_before_entering_native_code(tmp_path, directory):
+    db = Mock()
+    module = EccDbModule(db)
+    module.init_mj(directory)
+    with pytest.raises(ValueError, match="dedicated"):
+        module.check_antenna()
+    module.init_mj(tmp_path)
+    with pytest.raises(ValueError, match="dedicated"):
+        module.run_mj("antenna", temp_directory_path=directory)
+    db.run_mj.assert_not_called()
