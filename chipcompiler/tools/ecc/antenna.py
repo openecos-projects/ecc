@@ -1,5 +1,6 @@
 """iMJ antenna verification runner and report/coverage helpers."""
 
+import shutil
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
@@ -83,7 +84,7 @@ def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
     return metrics
 
 
-def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule) -> bool:
+def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> bool:
     """Insert antenna diodes and stubs into the filler step's layout.
 
     Repair runs after filler insertion and before the design is published, so
@@ -145,13 +146,8 @@ def run_antenna_check(
         raise ValueError("Antenna check step JSON path is not configured")
     # A failed rerun must not expose an old report as the current result.
     native_report.unlink(missing_ok=True)
-    detail = native_report.with_name("antenna_violations.json")
-    archive = step_json_path.with_name("antenna_violations.json.gz")
-    for stale in (detail, archive, archive.with_suffix("")):
-        stale.unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
     step_json_path.unlink(missing_ok=True)
-    step_json_path.with_suffix(".gdisplay").unlink(missing_ok=True)
 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
@@ -181,14 +177,8 @@ def run_antenna_check(
         if not step_json_path.is_file():
             workspace.logger.error("Antenna check step JSON is missing: %s", step_json_path)
             return False
-        move_file_atomic(native_report, report_path)
-        if detail.is_file():
-            compress_file_atomic(detail, archive)
-            payload = json_read_strict(step_json_path)
-            payload["detail_artifact"] = "feature/antenna_violations.json.gz"
-            if not json_write(step_json_path, payload):
-                return False
-            detail.unlink(missing_ok=True)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(native_report, report_path)
         # Success means execution/reporting completed, not zero violations
         # or complete antenna-rule coverage in the technology/cell LEFs.
         # Coverage is judged by the signoff checklist (quality.antenna.coverage);

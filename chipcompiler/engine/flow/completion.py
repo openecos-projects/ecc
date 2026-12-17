@@ -173,7 +173,6 @@ def save_step_qor_facts(
             peak_memory_mb=peak_memory_mb,
             timing_constraints=timing_constraints,
         ):
-            # LEC steps have no step features; nothing is lost.
             flow.workspace.logger.debug(
                 "[QOR] %s has no step feature path; run facts were not saved",
                 step_tag,

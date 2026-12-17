@@ -55,6 +55,7 @@ from chipcompiler.tools.ecc.signoff import (
 from chipcompiler.tools.ecc.signoff import (
     typical_signoff_item as typical_signoff_item,
 )
+from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
 from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
@@ -277,29 +278,20 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     result = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-    if ecc_module is None:
-        return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-    executed = False
-    try:
-        try:
-            configured = ecc_module.update_sta_data_config(
-                db_config=workspace.config.get("db", ""),
-                output_dir=step.data.dir or "",
-                lib_paths=[*workspace.pdk.libs],
-                sdc_path=step_tcl_path(workspace, step) or "",
-            )
-        except Exception as exc:
-            workspace.logger.error("Failed to configure CTS timing data: %s", exc)
-            raise
-        if configured is False:
-            workspace.logger.error("Failed to configure CTS timing data")
-            return False
+    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+
+    if ecc_module is not None:
+        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+
+        ecc_module.update_sta_data_config(
+            db_config=workspace.config.get("db", ""),
+            output_dir=step.data.dir or "",
+            lib_paths=[*workspace.pdk.libs],
+            sdc_path=step_tcl_path(workspace, step) or "",
+        )
         from chipcompiler.replay.capture import anchor_native_capture
 
-        cts_output = (step.data.steps or {}).get(StepEnum.CTS.value, "")
         anchor_native_capture()
         if not ecc_module.run_cts(
             config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
@@ -317,23 +309,10 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
 
-        executed = True
-    finally:
-        if not executed:
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
-    outputs = collect_cts_outputs(
-        workspace,
-        step,
-        ecc_module,
-        sub_flow,
-        cts_output,
-        run_ok=run_ok,
-        save_geometry_snapshot=lambda: _save_geometry_snapshot(
-            workspace, step, ecc_module, clock_tree_graph=None
-        ),
-    )
-    if outputs is None:
-        return False
+        if not save_cts_timing_feature_facts(step, ecc_module.feature_cts_timing()):
+            sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete)
+            workspace.logger.error("Failed to persist CTS timing feature facts")
+            return False
 
         result = save_data(
             workspace=workspace,
@@ -418,11 +397,11 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
     if step.feature.step is not None:
         Path(step.feature.step).unlink(missing_ok=True)
     with _record_native_failure(sub_flow, EccSubFlowEnum.run_DRC):
-        ecc_module.init_drc(output_dir=data_dir)
-        try:
-            ok = ecc_module.run_drc()
-        finally:
-            ecc_module.destroy_drc()
+        ok = run_native_lifecycle(
+            lambda: ecc_module.init_drc(output_dir=data_dir),
+            ecc_module.run_drc,
+            ecc_module.destroy_drc,
+        )
     if ok is False:
         sub_flow.update_step(EccSubFlowEnum.run_DRC.value, StateEnum.Imcomplete)
         return False
@@ -799,11 +778,11 @@ def run_post_floorplan(
     )
     anchor_native_capture()
     with _record_native_failure(sub_flow, *stages):
-        ecc_module.init_fp(config=floorplan_config)
-        try:
-            ok = ecc_module.run_fp()
-        finally:
-            ecc_module.destroy_fp()
+        ok = run_native_lifecycle(
+            lambda: ecc_module.init_fp(config=floorplan_config),
+            ecc_module.run_fp,
+            ecc_module.destroy_fp,
+        )
     state = StateEnum.Imcomplete if ok is False else StateEnum.Success
     for stage in stages:
         sub_flow.update_step(step_name=stage.value, state=state)

@@ -56,6 +56,7 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
         get_run_status,
         read_flow_json,
     )
+    from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
     from chipcompiler.cli.inspection.failure import failure_fields
     from chipcompiler.cli.inspection.notices import status_notice_fields
 

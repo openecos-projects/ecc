@@ -21,6 +21,7 @@ from chipcompiler.tools.ecc.antenna import (
     repair_antennas,
 )
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read
 

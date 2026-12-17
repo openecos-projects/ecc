@@ -106,6 +106,8 @@ def test_runner_always_calls_destroy_when_native_run_raises(
         config={StepEnum.FLOORPLAN.value: fp_cfg, "macro_location": tmp_path / "macro.tcl"},
     )
     step = EccStep(name=step_name)
+    if step_name == StepEnum.DRC.value:
+        step.data.steps = {step_name: tmp_path}
     step.input.verilog = verilog
     monkeypatch.setattr(ecc_runner, "EccSubFlow", _SubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
@@ -299,6 +301,7 @@ def test_real_module_init_drc_false_aborts_before_run_and_destroy(tmp_path, monk
     subflow_path = tmp_path / "drc" / "subflow.json"
     subflow_path.parent.mkdir()
     step = EccStep(name=StepEnum.DRC.value)
+    step.data.steps = {step.name: subflow_path.parent}
     step.subflow.path = subflow_path
     workspace = Workspace(directory=tmp_path)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: module)

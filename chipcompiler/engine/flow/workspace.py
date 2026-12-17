@@ -335,6 +335,14 @@ class FlowWorkspace:
             case _:
                 if os.path.exists(output.def_ or "") and os.path.exists(output.verilog or ""):
                     success = True
+        if success and ecc_output and ecc_output.db:
+            bundle = Path(ecc_output.db)
+            if (
+                bundle.suffix == ".edb"
+                and not bundle.is_file()
+                and not self._uses_openroad_placement_db(workspace_step)
+            ):
+                return False
         if success and workspace_step.name in _GEOMETRY_SNAPSHOT_STEPS:
             geometry_manifest = ecc_output.geometry_manifest if ecc_output else None
             # Geometry is an optional output selected by the builder. When
@@ -386,6 +394,7 @@ class FlowWorkspace:
                 input_verilog=inputs.verilog,
                 input_db=inputs.db,
                 input_gds=inputs.gds,
+                golden_verilog=inputs.golden_verilog,
                 step_directory=Path(self.workspace.directory) / recorded_step_directory(step),
                 initialize_config=initialize_config,
                 check_dependency=executable_steps is None or step["name"] in executable_steps,

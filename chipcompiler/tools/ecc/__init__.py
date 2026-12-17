@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from chipcompiler.data import EccStep, StepEnum, Workspace
+from chipcompiler.data import StepEnum
 from chipcompiler.data.step_config_reads import ConfigRead
 
 from .builder import build_step, build_step_config, build_step_space
@@ -27,22 +27,6 @@ else:
 
     def __dir__() -> list[str]:
         return sorted(set(globals()) | _PLOT_EXPORTS)
-
-
-def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
-    from chipcompiler.diagnostics.origin import reported_tool_error
-    from chipcompiler.diagnostics.rules.inputs import check_native_inputs
-    from chipcompiler.utility.tool_log import LogMark, read_log_lines
-
-    mark = LogMark.take(step.log.file)
-    ok = _run_step(workspace, step, ecc_module)
-    if not ok:
-        check_native_inputs(workspace, step)
-        if step.name in {"post_floorplan", "rcx"} and (
-            error := reported_tool_error(step.name, read_log_lines(step.log.file, mark) or [])
-        ):
-            raise error
-    return ok
 
 
 #: The workspace configs each ECC-Tools step reads (``ToolModule``).

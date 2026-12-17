@@ -33,6 +33,7 @@ from chipcompiler.cli.inspection.failure import (
     RESUMABLE_FAILURES,
     failure_fields,
 )
+from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME

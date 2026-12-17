@@ -33,6 +33,7 @@ class StepChainInputs:
     db: Path | str | None
     #: The latest GDS, wired to post-harden steps only.
     gds: Path | None
+    golden_verilog: Path | str | None = None
 
 
 def _path(value: Path | str | None) -> Path | None:
@@ -62,23 +63,30 @@ def chain_inputs(workspace, record, source, synthesis) -> StepChainInputs:
     gds = None
     if source is not None and record["name"] in POST_HARDEN_STEPS:
         gds = source.output.gds or source.input.gds
+    golden_verilog = None
     if record["tool"] in LEC_STEP_TOOLS:
         inserted = inserted_step_kind(record["name"]) is not None
         if explicit := (record.get("info") or {}).get("golden_verilog"):
-            db = explicit
+            golden_verilog = explicit
         elif source is None and design.golden_verilog:
-            db = design.golden_verilog
+            golden_verilog = design.golden_verilog
         elif inserted and source and source.name == StepEnum.SYNTHESIS.value:
             from chipcompiler.tools.yosys.builder import synthesis_rtl
 
-            db = synthesis_rtl(workspace, source)
+            golden_verilog = synthesis_rtl(workspace, source)
         elif inserted or record["name"] == SkippableStepEnum.POST_ROUTE_LEC.value:
-            db = (
+            golden_verilog = (
                 design.golden_verilog
                 or (synthesis.output.verilog if synthesis else None)
                 or design.origin_verilog
             )
-    return StepChainInputs(def_=_path(def_path), verilog=_path(verilog), db=db, gds=_path(gds))
+    return StepChainInputs(
+        def_=_path(def_path),
+        verilog=_path(verilog),
+        db=db,
+        gds=_path(gds),
+        golden_verilog=golden_verilog,
+    )
 
 
 def build_workspace_step_for_info(
@@ -99,6 +107,7 @@ def build_workspace_step_for_info(
         input_def=inputs.def_,
         input_verilog=inputs.verilog,
         input_db=inputs.db,
+        **({"golden_verilog": inputs.golden_verilog} if inputs.golden_verilog is not None else {}),
         step_directory=Path(workspace.directory) / recorded_step_directory(flow_step),
         input_gds=inputs.gds,
     )

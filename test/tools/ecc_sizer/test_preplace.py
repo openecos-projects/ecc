@@ -43,6 +43,12 @@ def test_preplace_publishes_native_pair_without_legalization(
     native_calls = []
     monkeypatch.setattr(runner, "min_corner_libs", lambda _: ["fixture_ff.lib"])
 
+    def render_thumbnail(_bundle, target):
+        target.write_bytes(b"thumbnail")
+        return True
+
+    monkeypatch.setattr("chipcompiler.tools.ecc.snapshot.render_thumbnail", render_thumbnail)
+
     def native_run(*args, **kwargs):
         native_calls.append(args)
         _write_staging(step)
