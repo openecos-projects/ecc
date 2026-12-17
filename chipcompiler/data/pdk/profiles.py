@@ -1,6 +1,7 @@
 """ICS55 v2 installation requirements, separate from the libraries fed to synthesis."""
 
 import hashlib
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,15 +112,38 @@ def rcx_paths(pdk: PDK) -> list[Path]:
     ]
 
 
-def _invalid_files(root: Path, paths: set[Path]) -> set[Path]:
-    """Check extracted release files against the upstream manifest when supplied."""
-    manifest = root / "release-files.sha256"
-    if not manifest.is_file():
-        return set()
+def _load_release_hashes(root: Path) -> dict[Path, str] | None:
+    """Load one release layout, with all paths relative to the PDK root."""
+    legacy = root / "release-files.sha256"
+    base = root / "sha256/release-files.sha256"
+    ccs = root / "sha256/release-ccs-lib-files.sha256"
+    manifests = [path for path in (base, ccs, legacy) if path.exists()]
+    if not manifests:
+        return None
+    if legacy in manifests and len(manifests) > 1:
+        raise ValueError("Ambiguous PDK manifests: found checksums in both the root and sha256/")
+    if ccs in manifests and base not in manifests:
+        raise ValueError(f"{ccs} requires {base}")
+
     hashes = {}
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        digest, name = line.split(maxsplit=1)
-        hashes[Path(name)] = digest
+    for manifest in manifests:
+        for number, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+            match = re.fullmatch(r"([0-9a-f]{64}) [ *](\S.*)", line)
+            if not match:
+                raise ValueError(f"{manifest}:{number}: invalid SHA-256 entry")
+            digest, name = match.groups()
+            path = Path(name)
+            if path in hashes:
+                raise ValueError(f"{manifest}:{number}: duplicate path {path}")
+            hashes[path] = digest
+    return hashes
+
+
+def _invalid_files(root: Path, paths: set[Path]) -> set[Path]:
+    """Check extracted release files against the upstream manifests when supplied."""
+    hashes = _load_release_hashes(root)
+    if hashes is None:
+        return set()
     invalid = set()
     for path in paths:
         with (root / path).open("rb") as stream:
