@@ -53,7 +53,8 @@ def test_root_help_lists_doc_right_after_version(capsys):
         if (match := re.match(r"^│ (\w[\w-]*)  +\S", line))
     ]
     assert order[:5] == ["version", "doc", "defview", "chipview", "gdsview"]
-    assert order[-2:] == ["diagnose", "mcp"]
+    assert order[-1] == "diagnose"
+    assert "mcp" not in order
 
 
 def test_root_version_returns_single_line(capsys):
@@ -513,16 +514,9 @@ def test_signoff_check_help_documents_exit_codes():
     assert "7 = a required gate is unknown" in " ".join(result.output.split())
 
 
-def test_mcp_passthrough_uses_stdio_flags(monkeypatch):
-    args = []
-
-    def capture(argv):
-        args.extend(argv)
-        return 7
-
-    monkeypatch.setattr("ecc_agent.main.run_mcp", capture)
-    assert cli_main.run(["mcp", "--probe-tools", "--policy", "read-only"]) == 7
-    assert args == ["--probe-tools", "--policy", "read-only"]
+def test_mcp_subcommand_is_removed(capsys):
+    assert cli_main.run(["mcp", "--help"]) == 2
+    assert "No such command" in capsys.readouterr().err
 
 
 def test_param_catalog_json_has_typed_metadata(tmp_path, capsys):

@@ -10,10 +10,7 @@ TEST_DIR = Path(__file__).resolve().parent
 
 @pytest.fixture(autouse=True)
 def _step_worker_double(monkeypatch, request):
-    if (
-        request.node.path.is_relative_to(TEST_DIR / "ecc_agent")
-        or request.node.get_closest_marker("real_step_worker") is not None
-    ):
+    if request.node.get_closest_marker("real_step_worker") is not None:
         return
     from chipcompiler.engine.step import execution as step_execution
     from test.engine.step_execution_double import execute_in_process
