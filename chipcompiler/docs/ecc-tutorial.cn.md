@@ -512,7 +512,7 @@ $ ecc report summary
   view: cat default/signoff/gcd_design_summary.txt
 ```
 
-以下是采用旧版 13 场景配置的 gcd 报告节选；当前默认最终 STA 为 TYP 的 1 个场景和 MIN 的 4 个场景。实际报告可 `cat` 上面那个文件：
+以下 gcd 报告节选展示了 `ics55-v2` 最终 STA 默认的 13 个场景。`ics55-v1` 仍默认为 5 个场景（TYP 的 1 个和 MIN 的 4 个）。实际报告可 `cat` 上面那个文件：
 
 ```
 [ 1. PHYSICAL & AREA METRICS ]

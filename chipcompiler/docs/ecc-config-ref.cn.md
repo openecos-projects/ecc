@@ -10,7 +10,7 @@
 ## 0. 配置体系总览
 
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定，例如随 ECC 提供的 ICS55 配置为 5。
+STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
@@ -1137,15 +1137,15 @@ ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读�
 | `liberty[].path` | SVT + LVT + HVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
 | `liberty[].rc_corner` | `Cbest`（可选） | 对该 PVT/RC 组合使用此完整库组，优先于不带该字段的 PVT 默认组；同一 PVT 各组温度必须一致 |
 | `liberty[].min_path` | `[]`（可选） | 子宏 early/min 模型路径；同名 late/max 模型放在 `path` 中，不重复加载普通标准单元库 |
-| `signoff[0]` | TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest] | 默认签核要跑的「liberty corner × RC corner」组合，共 5 个分析 corner |
+| `signoff[0]` | MAX:[Cworst,RCworst]；WCL:[Cworst,RCworst]；TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest]；ML:[Cworst,RCworst,Cbest,RCbest] | 默认签核的 Liberty × RC 组合：`ics55-v2` 使用全部 13 个，`ics55-v1` 只使用 TYP/MIN 的 5 个 |
 
-默认最终 STA 只检查 TYP（TT、1.2 V、25°C）和 MIN（FF、1.32 V、-40°C）的上述组合。
-`liberty` 中保留 MAX（SS、1.08 V、125°C）、WCL（SS、1.08 V、-40°C）和 ML（FF、1.32 V、125°C）库组，
-供显式覆盖 `sta.signoff` 时选择；再加入 MAX:[Cworst,RCworst]、WCL:[Cworst,RCworst] 和
-ML:[Cbest,RCbest] 即得到全部 11 个组合。覆盖 `sta.signoff` 会改变被分析的组合集合，
-但不改变综合、CTS、Sizer 等前序阶段的用库。
-power_analysis 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出，
-其余项发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
+两个版本的最终 STA 默认都包含 TYP（TT、1.2 V、25°C）的 1 个场景和 MIN（FF、1.32 V、-40°C）的 4 个场景。
+`ics55-v1` 默认只检查这 5 个场景。`ics55-v2` 默认还检查 MAX（SS、1.08 V、125°C）和
+WCL（SS、1.08 V、-40°C）各 2 个场景，以及 ML（FF、1.32 V、125°C）的 4 个场景，共 13 个。
+覆盖 `sta.signoff` 会改变被分析的组合集合，但不改变综合、CTS、Sizer 等前序阶段的用库。
+
+`power_analysis` 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出和
+`report/power_analysis.rpt`。每个签核项还会发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
 `feature/<corner>_<temp>/<rc>/power_summary.json`。
 Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入口。
 若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，这两个步骤会失败，
@@ -1247,7 +1247,7 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 
 ## 14. harden（ecc-tools）
 
-无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。当前产物为 `<设计>_harden.gds`、`<设计>_harden.lef` 与 `<设计>_harden.lib`（版图 / 抽象 LEF / 时序 LIB）。Harden 使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF 生成时序 LIB。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
+无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。除 `<设计>_harden.gds` 和 `<设计>_harden.lef` 外，Harden 还在 `output/timing_models/` 下为每个已配置的签核场景导出 max 和 min Liberty 模型。默认的 `<设计>_harden.lib` 仍为 TYP/TYPICAL 的 max 模型（见 §13）。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
 
 ## 15. 各步骤的 ECC CLI 配置命令
 

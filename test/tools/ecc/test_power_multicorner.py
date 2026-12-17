@@ -14,9 +14,7 @@ from chipcompiler.data import (
     EccStep,
     StepEnum,
 )
-from chipcompiler.data.pdk import PDK
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import corner_runner, power_multicorner
 from chipcompiler.tools.ecc import metrics as ecc_metrics
 from chipcompiler.tools.ecc import runner as ecc_runner
@@ -33,8 +31,7 @@ from test.tools.ecc.power_fakes import (
     inline_corner_runner,
     power_workspace,
 )
-
-_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
+from test.tools.ecc.sta_requests import sta_config
 
 # (corner, temperature, rc, (internal mW, switching mW, leakage uW))
 _CORNER_SPECS = [
@@ -110,13 +107,10 @@ class _Case:
         self.workspace, _lib, _sdc, _spef = power_workspace(tmp_path, monkeypatch)
         config_path = tmp_path / "config" / "sta_ecc.json"
         config_path.parent.mkdir(exist_ok=True)
-        # The packaged default checks TYP and MIN only; override sta.signoff with
-        # one RC corner per PVT so every catalog corner runs its own iPW pass.
-        config = tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
         signoff: dict[str, list[str]] = {}
         for corner, _temp, rc, _figures in _CORNER_SPECS:
             signoff.setdefault(corner, []).append(rc)
-        config["signoff"] = [signoff]
+        config = sta_config(signoff=[signoff])
         config_path.write_text(json.dumps(config), encoding="utf-8")
         self.workspace.config["sta"] = config_path
         generate_timing_scripts(self.workspace)

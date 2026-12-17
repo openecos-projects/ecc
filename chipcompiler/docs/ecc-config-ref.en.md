@@ -11,7 +11,7 @@ This document consolidates **the tool configuration files actually used by each 
 
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
-`signoff` list (for example, 5 combinations in the shipped ICS55 profiles).
+`signoff` list (13 combinations by default for `ics55-v2`, 5 for `ics55-v1`).
 The parameter catalog reports `[1, null]`, where `null` means no fixed upper bound. Set it with
 `ecc param set sta.max_parallel_corners 3 --workspace baseline`. Standard config
 refresh writes the value into the STA JSON's `max_parallel_corners`. ECC/Studio's
@@ -1224,17 +1224,17 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 | `liberty[].path` | H7CR + H7CL + H7CH | Liberty files for this corner (PDK-relative paths auto-expanded) |
 | `liberty[].rc_corner` | `Cbest` (optional) | Select this complete library group for the PVT/RC pair ahead of the PVT-only default; groups for one PVT must have the same temperature |
 | `liberty[].min_path` | `[]` (optional) | Early/min macro models paired with late/max models in `path`; do not repeat ordinary standard-cell libraries |
-| `signoff[0]` | TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest] | Default "liberty corner × RC corner" combinations for signoff — 5 analysis corners in total |
+| `signoff[0]` | MAX:[Cworst,RCworst]; WCL:[Cworst,RCworst]; TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest]; ML:[Cworst,RCworst,Cbest,RCbest] | Default Liberty × RC combinations: all 13 for `ics55-v2`, only the 5 TYP/MIN combinations for `ics55-v1` |
 
-Final STA defaults to the combinations above for TYP (TT, 1.2 V, 25°C) and MIN
-(FF, 1.32 V, -40°C). The `liberty` catalog retains MAX (SS, 1.08 V, 125°C), WCL
-(SS, 1.08 V, -40°C) and ML (FF, 1.32 V, 125°C) for explicit `sta.signoff`
-overrides; listing MAX:[Cworst,RCworst], WCL:[Cworst,RCworst] and ML:[Cbest,RCbest]
-as well gives all eleven combinations. Overriding `sta.signoff` changes the analyzed
-set; it does not change the libraries used by synthesis, CTS, Sizer, or other
-earlier stages.
-power_analysis runs iPW once per signoff item. The TYP/TYPICAL item keeps the
-nominal `data/pw` outputs; every other item is published under
+Both profiles include one TYP scenario (TT, 1.2 V, 25°C) and four MIN scenarios
+(FF, 1.32 V, -40°C) by default. These are the 5 final STA scenarios for `ics55-v1`.
+`ics55-v2` defaults to 13: it also includes two MAX (SS, 1.08 V, 125°C), two WCL
+(SS, 1.08 V, -40°C) and four ML (FF, 1.32 V, 125°C) scenarios.
+Overriding `sta.signoff` changes the analyzed set, not the libraries used by
+synthesis, CTS, Sizer, or other earlier stages.
+
+`power_analysis` runs iPW once per signoff item. TYP/TYPICAL keeps the nominal
+`data/pw` outputs and `report/power_analysis.rpt`. Every item also publishes
 `report/<corner>_<temp>/<rc>/power.rpt` and `feature/<corner>_<temp>/<rc>/power_summary.json`.
 Harden exports all selected combinations and retains TYP/TYPICAL as the default
 model entry. Both steps require TYP/TYPICAL; list order does not change that selection.
@@ -1350,7 +1350,7 @@ not by itself stop the remaining flow.
 
 ## 14. harden (ecc-tools)
 
-No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Current artifacts are `<design>_harden.gds`, `<design>_harden.lef`, and `<design>_harden.lib` (layout / abstract LEF / timing LIB). Harden writes the timing LIB from the TYP/TYPICAL signoff item's Liberty and SPEF. Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
+No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Alongside `<design>_harden.gds` and `<design>_harden.lef`, Harden exports max and min Liberty models for every configured signoff scenario under `output/timing_models/`. The TYP/TYPICAL max model remains the default `<design>_harden.lib` (see §13). Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
 
 ## 15. ECC CLI configuration commands by step
 

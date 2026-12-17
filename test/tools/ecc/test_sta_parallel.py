@@ -11,16 +11,9 @@ from typing import Any
 
 import pytest
 
-from chipcompiler.data.pdk import PDK
-from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import corner_runner
 from chipcompiler.tools.ecc import sta_parallel as sta
-
-_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-
-
-def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
+from test.tools.ecc.sta_requests import sta_config
 
 
 def _guarded_worker(connection, stale_parent):
@@ -150,12 +143,10 @@ def _workspace(tmp_path):
     return SimpleNamespace(directory=tmp_path / "workspace", config={"db": "db.json"})
 
 
-def _sta_config(**overrides):
-    return {**_default_sta_config(), **overrides}
-
-
-def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
+def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch, version, limit):
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     workspace = _workspace(tmp_path)
@@ -166,10 +157,9 @@ def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatc
     assert sta.sta_workers(workspace, step) == 1
     monkeypatch.setenv("ECOS_AGENT_STA_WORKERS", "4")
     for value in (1, 2, 3, 4, 13):
-        config = _sta_config(max_parallel_corners=value)
+        config = sta_config(version, max_parallel_corners=value)
         config_path.write_text(json.dumps(config))
-        corner_count = sum(len(rcs) for group in config["signoff"] for rcs in group.values())
-        assert sta.sta_workers(workspace, step) == min(value, corner_count)
+        assert sta.sta_workers(workspace, step) == min(value, limit)
     for value in (0, -1, True, 2.5, "2"):
         config_path.write_text(json.dumps({"max_parallel_corners": value}))
         with pytest.raises(ValueError, match="positive integer"):
@@ -191,7 +181,7 @@ def test_worker_limit_tracks_configured_signoff_jobs(
     tmp_path, monkeypatch, signoff, cpu_count, expected
 ):
     config_path = tmp_path / "sta.json"
-    config_path.write_text(json.dumps(_sta_config(max_parallel_corners=32, signoff=signoff)))
+    config_path.write_text(json.dumps(sta_config(max_parallel_corners=32, signoff=signoff)))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "cpu_count", lambda: cpu_count)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
@@ -204,7 +194,7 @@ def test_non_linux_keeps_serial_default(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     workspace = _workspace(tmp_path)
     config_path = tmp_path / "sta.json"
-    config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
+    config_path.write_text(json.dumps(sta_config(max_parallel_corners=13)))
     workspace.config["sta"] = config_path
     step: Any = SimpleNamespace(tool="ecc", name="sta")
     assert sta.sta_workers(workspace, step) == 1
@@ -213,7 +203,7 @@ def test_non_linux_keeps_serial_default(tmp_path, monkeypatch):
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="CPU affinity unavailable")
 def test_cpu_affinity_limits_corner_concurrency(tmp_path, monkeypatch):
     config_path = tmp_path / "sta.json"
-    config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
+    config_path.write_text(json.dumps(sta_config(max_parallel_corners=13)))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0})
@@ -222,7 +212,7 @@ def test_cpu_affinity_limits_corner_concurrency(tmp_path, monkeypatch):
 
 def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
     config_path = tmp_path / "sta.json"
-    config_path.write_text(json.dumps(_sta_config(max_parallel_corners=13)))
+    config_path.write_text(json.dumps(sta_config(max_parallel_corners=13)))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("ECC_THREADS", "2")
@@ -230,13 +220,15 @@ def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("workers", [1, 2, 3, 4, 13])
-def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers):
+@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
+def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, version, limit):
     config_path = tmp_path / "sta.json"
-    config = _sta_config(max_parallel_corners=workers)
+    config = sta_config(version, max_parallel_corners=workers)
     config_path.write_text(json.dumps(config))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     step: Any = SimpleNamespace(name="sta", tool="ecc")
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
     monkeypatch.setattr(sta.runner, "is_eda_exist", lambda: True)
@@ -244,8 +236,7 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers):
     monkeypatch.setattr(sta.runner, "run_sta", lambda **_: calls.append(1) or True)
     monkeypatch.setattr(sta, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
     assert sta.runner.run_step(workspace, step) is True
-    corner_count = sum(len(rcs) for group in config["signoff"] for rcs in group.values())
-    assert calls == [min(workers, corner_count)]
+    assert calls == [min(workers, limit)]
 
 
 @pytest.mark.parametrize("fail", [False, True])
