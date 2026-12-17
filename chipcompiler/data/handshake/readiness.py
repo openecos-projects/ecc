@@ -14,6 +14,7 @@ from chipcompiler.data.flow.plan import entry_design_states
 from chipcompiler.data.handshake.files import load_response
 from chipcompiler.data.handshake.messages import ResponseStatus, StepRequest
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.step.spef import spef_files
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
 
 
@@ -92,7 +93,7 @@ def parasitics_source(
     if declared_spef is not None:
         return ParasiticsSource(None)
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.RCX.value)
-    if find_spef_files(inherited / "output"):
+    if spef_files(inherited / "output"):
         return ParasiticsSource(inherited / "output")
     return None
 

@@ -299,3 +299,32 @@ def test_resolve_rcx_dirs_keeps_the_legacy_lowercase_prefix(tmp_path):
 
     assert data_dir == tmp_path / "rcx_ecc" / "data"
     assert output_dir == tmp_path / "rcx_ecc" / "output"
+
+
+def test_rcx_switches_compression_and_rejects_ambiguous_corners(tmp_path):
+    import gzip
+
+    from chipcompiler.data.step.spef import read_spef_text
+
+    data = tmp_path / "data"
+    out = tmp_path / "output"
+    writer = data / "spef_writer"
+    writer.mkdir(parents=True)
+    plain = writer / "top_TYPICAL_25C.spef"
+    zipped = plain.with_suffix(".spef.gz")
+    step = EccStep(
+        name="rcx", data=EccData(dir=data), output=EccOutput(dir=out, spef=[out / plain.name])
+    )
+    workspace = Workspace(directory=tmp_path, logger=FakeLogger())
+    for path in [plain, zipped, plain]:
+        rcx_artifacts.wipe_stale_spef_artifacts(data)
+        assert list(writer.iterdir()) == []
+        payload = b"*SPEF\n"
+        path.write_bytes(gzip.compress(payload) if path == zipped else payload)
+        assert rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+        assert list(out.iterdir()) == step.output.spef == [out / path.name]
+        with read_spef_text(out / path.name) as stream:
+            assert stream.read() == payload.decode()
+    zipped.write_bytes(b"bad")
+    assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    assert list(out.iterdir()) == [out / plain.name]

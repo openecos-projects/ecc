@@ -70,13 +70,7 @@ def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
         sdc_path = list(origin_dir.rglob("*.sdc"))
         if sdc_path:
             pdk.sdc = sdc_path[0]
-    from chipcompiler.tools.ecc.spef_io import is_spef_path
-
-    configured_spef = db_json.get("INPUT", {}).get("spef")
-    spef_path = sorted(
-        (p for p in origin_dir.rglob("*.spef*") if is_spef_path(p) and p.is_file()),
-        key=lambda p: (p.name != Path(configured_spef or "").name, p.suffix != ".gz", p),
-    )
+    spef_path = [*origin_dir.rglob("*.spef"), *origin_dir.rglob("*.spef.gz")]
     if spef_path:
         pdk.spef = spef_path[0]
 

@@ -52,7 +52,7 @@ def test_gds_save_requires_layer_map(tmp_path):
         (True, True, True, True),
         (True, True, False, False),
         (True, False, True, False),
-        (False, True, True, False),
+        (False, True, True, True),
     ],
 )
 def test_gds_save_collects_supported_native_reports(

@@ -407,6 +407,8 @@ def validate_workspace_placement_parameters(workspace: Workspace) -> None:
 def _resolve_profile(params: dict, explicit_keys: set[str]) -> dict:
     from dreamplace.flows.config.resolver import resolve_flow_config
 
+    if params.get("place_io_engine") == "ecc":
+        params = {**params, "place_io_engine": "eccdb"}
     return resolve_flow_config(
         params,
         explicit_keys=explicit_keys

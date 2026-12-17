@@ -28,6 +28,7 @@ from chipcompiler.data import (
     inserted_step_kind,
 )
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.step.spef import resolve_spef, spef_files
 from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
 from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
@@ -528,12 +529,10 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         )
     elif step.name == StepEnum.RCX.value:
         spefs = getattr(step.output, "spef", []) or []
-        files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
-        if step.output.dir:
-            from .spef_io import published_spefs, spef_logical_stem
-
-            found = published_spefs(Path(step.output.dir))
-            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
+        files = [resolve_spef(Path(path)) for path in spefs] if isinstance(spefs, list) else []
+        if not files:
+            output_dir = step.output.dir
+            files = spef_files(Path(output_dir)) if output_dir else []
         state = (
             "pass" if files and all(_file_state(path)[0] == "pass" for path in files) else "failed"
         )

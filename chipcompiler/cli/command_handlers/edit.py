@@ -59,7 +59,7 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
             patch = json.loads(
                 sys.stdin.read() if args.path == "-" else Path(args.path).read_text()
             )
-        if args.action in ("apply", "reset"):
+        if args.action in ("apply", "reset", "undo"):
             result = mutate(
                 ctx.run_dir,
                 args.step,

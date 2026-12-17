@@ -48,7 +48,12 @@ def _changed_shapes(left, right, start, end, record):
                 valid = before[:2] == after[:2] and before[4:] == after[4:]
             if not valid:
                 raise ValueError("Expected a segment or VIA translation")
-            yield (offset - start) // record.size
+            axis = 1 if record is _SEGMENT else 2
+            yield (
+                (offset - start) // record.size,
+                after[axis] - before[axis],
+                after[axis + 1] - before[axis + 1],
+            )
 
 
 def _special_net(left, chunk, index):
@@ -72,7 +77,7 @@ def _validate_routes(left, right, chunk, netlist, step):
         raise ValueError("Invalid wire table")
     cursor = base + wires + count * stride
     _equal(left, right, base, cursor)
-    changed = 0
+    changed = []
     for table, record, first in ((2, _SEGMENT, 6), (3, _VIA, 8)):
         offset, size, stride = _TABLE.unpack_from(left, base + table * _TABLE.size)
         start = base + offset
@@ -87,7 +92,7 @@ def _validate_routes(left, right, chunk, netlist, step):
         def first_shape(i, field=first):
             return _WIRE.unpack_from(left, base + wires + i * _WIRE.size)[field]
 
-        for index in _changed_shapes(left, right, start, end, record):
+        for index, dx, dy in _changed_shapes(left, right, start, end, record):
             owner = bisect_right(range(count), index, key=first_shape) - 1
             if owner < 0:
                 raise ValueError("Missing owner for route shape")
@@ -98,10 +103,8 @@ def _validate_routes(left, right, chunk, netlist, step):
                 step == "post_floorplan" and not _special_net(left, netlist, wire[1])
             ):
                 raise ValueError("Protected wire or non-PDN edit")
-            changed += 1
+            changed.append((wire[0], record is _VIA, index - wire[first], dx, dy))
     _equal(left, right, cursor, limit)
-    if not changed:
-        raise ValueError("No route translations to publish")
     return changed
 
 
@@ -138,14 +141,28 @@ def stage_route_snapshot(request, stage, db_type):
     baseline = stage / "baseline.edb"
     # Native stages an uncompressed V3 bundle. Check its raw chunks against
     # a trusted reserialization before allowing the native reader to open it.
-    db_type.open_binary(source).write_binary(baseline, codec="none")
-    count = _validate(baseline, candidate, request["step"])
+    original = db_type.open_binary(source)
+    original.write_binary(baseline, codec="none")
+    restore = request["action"] == "restore_routes"
+    canonical = candidate
+    if restore:
+        # A checkpoint may use a different codec. Compare its logical content,
+        # but restore its exact bytes so the previous history digest stays valid.
+        canonical = stage / "restore.edb"
+        db_type.open_binary(candidate).write_binary(canonical, codec="none")
+    changes = _validate(baseline, canonical, request["step"])
+    if changes:
+        original.validate_route_translations(changes)
+    elif not restore:
+        raise ValueError("No route translations to publish")
+    del original
     baseline.unlink()
-    edited = db_type.open_binary(candidate)
     target = stage / "design.edb"
-    edited.write_binary(target, codec=request["codec"])
-    del edited
+    if restore:
+        candidate.replace(target)
+    else:
+        db_type.open_binary(candidate).write_binary(target, codec=request["codec"])
     reopened = db_type.open_binary(target)
     if request["export_def"]:
         reopened.write_def(stage / "layout.def.gz")
-    return {"applied_count": count}
+    return {"applied_count": len(changes)}

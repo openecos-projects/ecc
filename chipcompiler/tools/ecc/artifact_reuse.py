@@ -240,7 +240,7 @@ def _copy_verified_design_file(
     return True
 
 
-def save_design_files(step: EccStep, module: EccModule, *, reuse_inputs: bool) -> None:
+def save_design_files(step: EccStep, module: EccModule, *, reuse_inputs: bool) -> str | None:
     definition = step.output.def_
     verilog = step.output.verilog
     exports = (
@@ -248,15 +248,21 @@ def save_design_files(step: EccStep, module: EccModule, *, reuse_inputs: bool) -
         if reuse_inputs and can_reuse_input_bundle(step, module)
         else DesignFiles()
     )
-    if not (
+    copied_def = (
         definition is not None
         and exports.def_ is not None
         and _copy_verified_design_file(exports.def_, definition, step, module, "def_")
-    ):
-        module.def_save(def_path=step.output.def_ or "")
-    if not (
+    )
+    if not copied_def and module.def_save(def_path=step.output.def_ or "") is False:
+        return "DEF"
+    copied_verilog = (
         verilog is not None
         and exports.verilog is not None
         and _copy_verified_design_file(exports.verilog, verilog, step, module, "verilog")
+    )
+    if (
+        not copied_verilog
+        and module.verilog_save(output_verilog=step.output.verilog or "") is False
     ):
-        module.verilog_save(output_verilog=step.output.verilog or "")
+        return "Verilog"
+    return None

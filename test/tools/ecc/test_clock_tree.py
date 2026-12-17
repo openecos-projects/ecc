@@ -41,6 +41,7 @@ def test_runner_captures_clock_tree_before_save(tmp_path, monkeypatch, name, ena
     step = EccStep(name=name, directory=tmp_path)
     module = Mock()
     order = Mock()
+    order.save_data.return_value = True
     order.attach_mock(module, "module")
     monkeypatch.setattr(runner, "get_eda_instance", lambda **_: module)
     monkeypatch.setattr(runner, "EccSubFlow", Mock())

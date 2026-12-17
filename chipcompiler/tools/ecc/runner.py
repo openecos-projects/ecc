@@ -187,8 +187,7 @@ def save_data(
     ):
         return False
 
-    persist_layout_parameters(workspace, step, json_read(step.feature.db or ""))
-    return True
+    return persist_layout_parameters(workspace, step, json_read(step.feature.db or ""))
 
 
 def write_data(
@@ -201,14 +200,24 @@ def write_data(
 ) -> bool:
     from chipcompiler.replay.capture import capture_native
 
-    save_design_files(step, module, reuse_inputs=reuse_inputs)
+    if failed := save_design_files(step, module, reuse_inputs=reuse_inputs):
+        workspace.logger.error(f"Failed to write {failed} for %s", step.name)
+        return False
     capture_native(module, final=True)
     if not save_eccdb_snapshot(workspace, step, module, reuse_inputs=reuse_inputs):
         return False
-    module.feature_sammry(json_path=step.feature.db or "")
-    if feature_step:
-        module.feature_step(step=step.name, json_path=step.feature.step or "")
-    module.report_summary(path=step.report.db or "")
+    if module.feature_sammry(json_path=step.feature.db or "") is False:
+        workspace.logger.error("Failed to write database feature summary for %s", step.name)
+        return False
+    if (
+        feature_step
+        and module.feature_step(step=step.name, json_path=step.feature.step or "") is False
+    ):
+        workspace.logger.error("Failed to write step feature for %s", step.name)
+        return False
+    if module.report_summary(path=step.report.db or "") is False:
+        workspace.logger.error("Failed to write database report for %s", step.name)
+        return False
     return True
 
 
@@ -272,66 +281,56 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
 
 
 def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
-    """
-    run CTS
-    """
-    result = False
+    """Run CTS, then merge timing facts into the freshly published step feature."""
+    from chipcompiler.replay.capture import anchor_native_capture
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-
-        ecc_module.update_sta_data_config(
+    module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if module is None:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    cts = EccSubFlowEnum.run_CTS
+    output = (step.data.steps or {}).get(StepEnum.CTS.value, "")
+    with _record_native_failure(sub_flow, cts):
+        configured = module.update_sta_data_config(
             db_config=workspace.config.get("db", ""),
             output_dir=step.data.dir or "",
             lib_paths=[*workspace.pdk.libs],
             sdc_path=step_tcl_path(workspace, step) or "",
         )
-        from chipcompiler.replay.capture import anchor_native_capture
-
+        if configured is False:
+            workspace.logger.error("Failed to configure CTS timing data")
+            sub_flow.update_step(step_name=cts.value, state=StateEnum.Imcomplete)
+            return False
         anchor_native_capture()
-        if not ecc_module.run_cts(
-            config=workspace.config.get(f"{StepEnum.CTS.value}", ""),
-            output=(step.data.steps or {}).get(StepEnum.CTS.value, ""),
+        if not module.run_cts(
+            config=workspace.config.get(StepEnum.CTS.value, ""),
+            output=output,
             step_json=step.feature.step,
-            capture_clock_tree=(clock_tree_stage_for_step(workspace, step.name) == "cts"),
+            capture_clock_tree=clock_tree_stage_for_step(workspace, step.name) == "cts",
         ):
             workspace.logger.error("CTS failed")
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Imcomplete)
+            sub_flow.update_step(step_name=cts.value, state=StateEnum.Imcomplete)
             return False
-
-        ecc_module.report_cts(output=(step.data.steps or {}).get(StepEnum.CTS.value, ""))
-
-        ecc_module.feature_cts_map(json_path=step.feature.map or "")
-
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
-
-        if not save_cts_timing_feature_facts(step, ecc_module.feature_cts_timing()):
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
-            )
+        module.report_cts(output=output)
+        module.feature_cts_map(json_path=step.feature.map or "")
+        timing = module.feature_cts_timing()
+    sub_flow.update_step(step_name=cts.value, state=StateEnum.Success)
+    saved = False
+    try:
+        if not save_data(workspace=workspace, step=step, ecc_module=module):
+            return False
+        if not save_cts_timing_feature_facts(step, timing):
             workspace.logger.error("Failed to persist CTS timing feature facts")
             return False
-
-        result = save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-        )
-
+        saved = True
+    finally:
         sub_flow.update_step(
             step_name=EccSubFlowEnum.save_data.value,
-            state=StateEnum.Success if result else StateEnum.Imcomplete,
+            state=StateEnum.Success if saved else StateEnum.Imcomplete,
         )
-        if not result:
-            return False
-
-        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-
-    return result
+    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+    return True
 
 
 @contextmanager

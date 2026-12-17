@@ -11,6 +11,7 @@ from chipcompiler.data import (
     Workspace,
     workspace_checklist_path,
 )
+from chipcompiler.data.step.spef import spef_files
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
 from chipcompiler.utility import json_read
@@ -563,15 +564,16 @@ class EccRcxChecklist(EccChecklist):
 
         output_dir = self.workspace_step.output.dir or ""
         if output_dir and os.path.isdir(output_dir):
-            found = published_spefs(Path(output_dir))
-            by_corner = {spef_logical_stem(path): path for path in (*spef_paths, *found)}
-            spef_paths[:] = list(by_corner.values())
+            spef_paths.extend(spef_files(Path(output_dir)))
 
-        return sorted(str(path) for path in spef_paths if path)
+        return sorted({str(path) for path in spef_paths if path})
 
     def spef_corner_name(self, spef_path: str) -> str:
         design_name = self.workspace.design.top_module or self.workspace.design.name
-        name = spef_logical_stem(spef_path)
+        name = os.path.basename(spef_path).removesuffix(".gz")
+        if name.endswith(".spef"):
+            name = name[:-5]
+
         prefix = f"{design_name}_" if design_name else ""
         if prefix and name.startswith(prefix):
             name = name[len(prefix) :]

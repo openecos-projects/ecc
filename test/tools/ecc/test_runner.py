@@ -21,6 +21,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.metrics import build_metrics_cts
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
@@ -208,33 +209,6 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
     assert subflow.updates == expected_updates
 
 
-class FakeCtsModule:
-    def __init__(self, timing_quality, *, run_ok=True):
-        self.calls = []
-        self.timing_quality = timing_quality
-        self.run_ok = run_ok
-
-    def run_cts(self, **kwargs):
-        self.calls.append(("run_cts", kwargs))
-        return self.run_ok
-
-    def update_step_paths(self, **kwargs):
-        self.calls.append(("update_step_paths", kwargs))
-
-    def update_sta_data_config(self, **kwargs):
-        self.calls.append(("update_sta_data_config", kwargs))
-
-    def report_cts(self, **kwargs):
-        self.calls.append(("report_cts", kwargs))
-
-    def feature_cts_map(self, **kwargs):
-        self.calls.append(("feature_cts_map", kwargs))
-
-    def feature_cts_timing(self):
-        self.calls.append(("feature_cts_timing", {}))
-        return self.timing_quality
-
-
 class SnapshotSaveEccModule:
     def __init__(self, *, write_snapshot: bool):
         self.write_snapshot = write_snapshot
@@ -249,6 +223,9 @@ class SnapshotSaveEccModule:
         if not self.write_snapshot:
             return False
         path.write_bytes(b"EDB")
+        return True
+
+    def feature_step(self, **_kwargs):
         return True
 
     def feature_sammry(self, **_kwargs):
@@ -428,12 +405,15 @@ def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, 
 
 
 @pytest.fixture
-def cts_workspace(tmp_path):
+def cts_workspace(tmp_path, thumbnail_renderer):
+    thumbnail_renderer()
+    logger = Mock(errors=[])
+    logger.error.side_effect = lambda message, *args: logger.errors.append((message, args))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
         config={StepEnum.CTS.value: tmp_path / "config" / "cts.json"},
-        logger=_fake_logger(),
+        logger=logger,
     )
     step = build_step(
         workspace=workspace,
@@ -490,8 +470,15 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
     assert module.calls[2][1]["step_json"] == step.feature.step
     assert feature["cts"] == {
-        "buffer_num": 3,
+        **native_summary,
         "timing_quality": timing_quality,
+    }
+    metrics = build_metrics_cts(workspace, step)
+    assert metrics is not None
+    expected_metrics = {
+        "cts_worst_optimized_skew_ns": 0.04,
+        "cts_worst_max_insertion_latency_ns": 0.28,
+        "cts_skew_target_unmet_count": 0,
     }
     assert {key: metrics.data[key] for key in expected_metrics} == expected_metrics
     assert [call[0] for call in module.calls] == [
@@ -525,9 +512,9 @@ def test_save_data_checks_feature_step_result(cts_workspace, feature_result):
     "failed_export,message",
     [
         ("def_save", "Failed to write DEF for %s"),
-        ("netlist_save", "Failed to write Verilog for %s"),
-        ("feature_summary", "Failed to write database feature summary for %s"),
-        ("report_db", "Failed to write database report for %s"),
+        ("verilog_save", "Failed to write Verilog for %s"),
+        ("feature_sammry", "Failed to write database feature summary for %s"),
+        ("report_summary", "Failed to write database report for %s"),
     ],
 )
 def test_save_data_stops_before_reading_stale_summary(
@@ -535,15 +522,9 @@ def test_save_data_stops_before_reading_stale_summary(
 ):
     workspace, step = cts_workspace
     parameters = deepcopy(workspace.parameters.data)
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    export = getattr(module.ecc, failed_export)
-    export.return_value = False
-    monkeypatch.setattr(
-        module,
-        "geometry_snapshot_save",
-        SnapshotSaveEccModule(write_snapshot=True).geometry_snapshot_save,
-    )
+    module = SnapshotSaveEccModule(write_snapshot=True)
+    export = Mock(return_value=False)
+    monkeypatch.setattr(module, failed_export, export)
     read_summary = Mock(return_value={"Design Layout": {"core_area": 2400}})
     monkeypatch.setattr(ecc_runner, "json_read", read_summary)
 
@@ -654,7 +635,7 @@ def test_run_cts_stops_when_synthesis_fails(cts_workspace, monkeypatch, raises):
     save, analysis, recover = Mock(), Mock(), Mock()
     monkeypatch.setattr(ecc_runner, "save_data", save)
     monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+    monkeypatch.setattr(ecc_runner, "save_eccdb_snapshot", recover)
 
     if raises:
         error = RuntimeError("CTS synthesis failed")
@@ -679,15 +660,12 @@ def test_run_cts_stops_when_synthesis_fails(cts_workspace, monkeypatch, raises):
 @pytest.mark.parametrize("error", [None, RuntimeError("Native timing configuration failed")])
 def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatch, error):
     workspace, step = cts_workspace
-    module = Mock(spec=ECCToolsModule)
-    binding = ECCToolsModule.__new__(ECCToolsModule)
-    binding.ecc = Mock()
-    binding.ecc.db_init = Mock(return_value=False, side_effect=error)
-    module.update_sta_data_config = binding.update_sta_data_config
+    module: Any = FakeCtsModule({})
+    module.update_sta_data_config = Mock(return_value=False, side_effect=error)
     save, analysis, recover = Mock(), Mock(), Mock()
     monkeypatch.setattr(ecc_runner, "save_data", save)
     monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+    monkeypatch.setattr(ecc_runner, "save_eccdb_snapshot", recover)
 
     if error is None:
         assert ecc_runner.run_cts(workspace, step, module) is False
@@ -695,6 +673,7 @@ def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatc
         with pytest.raises(RuntimeError, match="Native timing configuration failed") as raised:
             ecc_runner.run_cts(workspace, step, module)
         assert raised.value is error
+
 
 @pytest.mark.parametrize(
     "step_name",
@@ -723,7 +702,8 @@ def test_save_data_writes_geometry_snapshot_for_physical_step(
     assert step.output.image is not None and step.output.image.is_file()
 
 
-def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
+def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch, thumbnail_renderer):
+    thumbnail_renderer()
     parameter_path = tmp_path / "home" / "params.toml"
     parameter_path.parent.mkdir()
     workspace = Workspace(

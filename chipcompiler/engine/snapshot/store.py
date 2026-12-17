@@ -2,7 +2,7 @@ import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from uuid import uuid4
 
 from chipcompiler.data.checklist import workspace_checklist_path
@@ -151,7 +151,7 @@ def _read_snapshot_file(path: Path, *, validate_workspace_identity: bool) -> dic
         snapshot = json.loads(content.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise EngineeringSnapshotError(f"invalid Engineering Snapshot: {path}") from exc
-    if not isinstance(snapshot, dict):
+    if not _is_record(snapshot):
         raise EngineeringSnapshotError(f"invalid Engineering Snapshot: {path}")
     if type(snapshot.get("schemaVersion")) is not int:
         raise EngineeringSnapshotError(f"invalid Engineering Snapshot schemaVersion: {path}")
@@ -267,7 +267,11 @@ def invalidate_engineering_snapshot(
 
         flow[STEP_RESULTS_DIGEST_FIELD] = results_digest(steps)
     stale_path = _stale_snapshot_path(workspace)
-    if not stale_path.is_file():
+    predecessor = (
+        read_stale_engineering_snapshot(workspace) if current.get("stalePredecessor") else None
+    )
+    if not predecessor or predecessor["workspaceId"] != workspace_id:
+        predecessor = current
         _write_snapshot(stale_path, current)
     invalidated = [
         str(step["name"])
@@ -282,7 +286,7 @@ def invalidate_engineering_snapshot(
     )
     snapshot["flow"] = flow
     snapshot["stalePredecessor"] = {
-        "workspaceRevision": current["workspaceRevision"],
+        "workspaceRevision": predecessor["workspaceRevision"],
         "invalidatedStepIds": invalidated,
     }
     _write_snapshot(_snapshot_path(workspace), snapshot)
@@ -480,6 +484,14 @@ def _data_mapping(owner: Any) -> dict[str, Any]:
 
 
 def _write_snapshot(path: Path, snapshot: dict[str, Any]) -> None:
+    invalidated = set(snapshot.get("stalePredecessor", {}).get("invalidatedStepIds", []))
+    if invalidated:
+        for artifact in snapshot.get("artifacts", []):
+            if (
+                artifact.get("stepId") in invalidated
+                and artifact.get("availability") == "available"
+            ):
+                artifact["availability"] = "stale"
     size = encoded_json_size(snapshot)
     if size > ENGINEERING_SNAPSHOT_MAX_BYTES:
         raise EngineeringSnapshotError(
@@ -499,10 +511,14 @@ def _read_snapshot(path: Path) -> dict[str, Any]:
     return _validate_snapshot(snapshot, path)
 
 
+def _is_record(value: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(value, dict) and all(isinstance(k, str) for k in value)
+
+
 def _validate_snapshot(
     snapshot: object, path: Path, *, validate_workspace_identity: bool = True
 ) -> dict[str, Any]:
-    if not isinstance(snapshot, dict):
+    if not _is_record(snapshot):
         raise EngineeringSnapshotError(f"invalid Engineering Snapshot: {path}")
     schema_version = snapshot.get("schemaVersion")
     if schema_version != SNAPSHOT_SCHEMA_VERSION:
@@ -619,7 +635,7 @@ def _validate_step_output_artifact(
     workspace_root: Path,
 ) -> None:
     if (
-        not isinstance(artifact, dict)
+        not _is_record(artifact)
         or not isinstance(artifact.get("path"), str)
         or not artifact["path"]
         or type(artifact.get("exists")) is not bool
@@ -669,7 +685,7 @@ def _validate_snapshot_artifact(
     workspace_id: str,
     workspace_root: Path,
 ) -> None:
-    if not isinstance(artifact, dict):
+    if not _is_record(artifact):
         raise EngineeringSnapshotError("invalid Engineering Snapshot artifact")
     artifact_id = artifact.get("artifactId")
     reference = artifact.get("reference")
