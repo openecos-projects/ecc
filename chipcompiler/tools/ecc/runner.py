@@ -23,10 +23,11 @@ from chipcompiler.tools.ecc.clock_tree import (
 )
 from chipcompiler.tools.ecc.drc_artifacts import populate_drc_pack, save_drc_feature
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
-from chipcompiler.tools.ecc.gds_merge import export_step_gds
+from chipcompiler.tools.ecc.gds_merge import GdsSaveError, export_step_gds
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.layout_parameters import persist_layout_parameters
+from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
 )
@@ -55,7 +56,6 @@ from chipcompiler.tools.ecc.signoff import (
 from chipcompiler.tools.ecc.signoff import (
     typical_signoff_item as typical_signoff_item,
 )
-from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
 from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
@@ -310,7 +310,9 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_CTS.value, state=StateEnum.Success)
 
         if not save_cts_timing_feature_facts(step, ecc_module.feature_cts_timing()):
-            sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete)
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
+            )
             workspace.logger.error("Failed to persist CTS timing feature facts")
             return False
 
@@ -320,9 +322,12 @@ def run_cts(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
             ecc_module=ecc_module,
         )
 
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if result else StateEnum.Imcomplete,
+        )
         if not result:
             return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
         run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
@@ -367,9 +372,12 @@ def run_routing(workspace: Workspace, step: EccStep, ecc_module: EccModule | Non
     sub_flow.update_step(step_name=EccSubFlowEnum.run_routing.value, state=StateEnum.Success)
 
     result = save_data(workspace=workspace, step=step, ecc_module=ecc_module)
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
     if not result:
         return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
@@ -511,7 +519,14 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         return False
 
     with _record_native_failure(sub_flow, EccSubFlowEnum.run_filler):
-        export_step_gds(workspace, step, ecc_module)
+        try:
+            export_step_gds(workspace, step, ecc_module)
+        except GdsSaveError as exc:
+            workspace.logger.error("%s", exc)
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Imcomplete
+            )
+            return False
     sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
     if clock_tree_stage_for_step(workspace, step.name) == "filler":
         try:
@@ -524,9 +539,12 @@ def run_filler(workspace: Workspace, step: EccStep, ecc_module: EccModule | None
         step=step,
         ecc_module=ecc_module,
     )
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
     if not result:
         return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
@@ -619,9 +637,12 @@ def run_pre_floorplan(
         ecc_module=ecc_module,
         feature_step=False,
     )
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
     if not result:
         return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
     return result
 
 
@@ -798,9 +819,12 @@ def run_post_floorplan(
         ecc_module=ecc_module,
         feature_step=False,
     )
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
     if not result:
         return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result

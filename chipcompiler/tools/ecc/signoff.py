@@ -555,9 +555,12 @@ def run_prepared_sta(
         )
     else:
         return False
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
     if not result:
         return False
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
 
     runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return True

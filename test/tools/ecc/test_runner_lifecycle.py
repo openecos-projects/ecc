@@ -6,6 +6,7 @@ import pytest
 
 from chipcompiler.data import PDK, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
+from chipcompiler.tools.ecc import gds_merge, rcx, signoff
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
@@ -196,10 +197,10 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: False)
     monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", lambda *_a: True)
-    monkeypatch.setattr(ecc_runner, "merge_pdk_cell_layouts", lambda *_a: True)
+    monkeypatch.setattr(gds_merge, "merge_pdk_cell_layouts", lambda *_a: True)
     monkeypatch.setattr(ecc_runner, "clock_tree_stage_for_step", lambda *_a: None)
     monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(ecc_runner, "generate_timing_scripts", lambda *_a, **_kw: None)
+    monkeypatch.setattr(signoff, "step_tcl_path", lambda *_a, **_kw: sdc)
     monkeypatch.setattr(
         ecc_runner,
         "run_analysis",
@@ -220,9 +221,10 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
 
     # run_prepared_sta also marks save_data incomplete and skips run_analysis on save_data=False.
     sta_subflow = _SubFlow()
+    monkeypatch.setattr(signoff, "EccSubFlow", lambda **_kw: sta_subflow)
     monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_kw: sta_subflow)
     monkeypatch.setattr(
-        ecc_runner,
+        signoff,
         "collect_sta_signoff_items",
         lambda *_a: [
             {
@@ -239,8 +241,7 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
     assert (
-        ecc_runner.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None)
-        is False
+        signoff.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None) is False
     )
     assert sta_subflow.updates[-1] == {"step_name": "save data", "state": StateEnum.Imcomplete}
     assert analyzed == []
@@ -268,7 +269,7 @@ def test_run_filler_fails_closed_when_gds_save_returns_false(tmp_path, monkeypat
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     monkeypatch.setattr(ecc_runner, "clock_tree_stage_for_step", lambda *_a: None)
     monkeypatch.setattr(
-        ecc_runner, "merge_pdk_cell_layouts", lambda *_a: merged.append("merged") or True
+        gds_merge, "merge_pdk_cell_layouts", lambda *_a: merged.append("merged") or True
     )
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: merged.append("saved") or True)
 
@@ -384,11 +385,11 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     )
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: False)
     monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(ecc_runner, "generate_timing_scripts", lambda *_a, **_kw: None)
-    monkeypatch.setattr(ecc_runner, "copy_rcx_spef_outputs", lambda *_a: True)
-    monkeypatch.setattr(ecc_runner, "resolve_rcx_dirs", lambda *_a: (None, None))
+    monkeypatch.setattr(signoff, "step_tcl_path", lambda *_a, **_kw: sdc)
+    monkeypatch.setattr(rcx, "copy_rcx_spef_outputs", lambda *_a: True)
+    monkeypatch.setattr(rcx, "resolve_rcx_dirs", lambda *_a: (None, None))
     monkeypatch.setattr(
-        ecc_runner,
+        signoff,
         "collect_sta_signoff_items",
         lambda *_a: [
             {
@@ -421,8 +422,7 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
     assert (
-        ecc_runner.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None)
-        is False
+        signoff.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None) is False
     )
     sta_states = _subflow_states(sta_subflow)
     assert sta_states[EccSubFlowEnum.run_sta.value] == StateEnum.Success.value
@@ -485,9 +485,7 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
             reset_step.report.dir = tmp_path / "reset_sta_report"
             reset_step.feature.dir = tmp_path / "reset_sta_feature"
             assert (
-                ecc_runner.run_prepared_sta(
-                    workspace, reset_step, _Module(), lambda *_a, **_kw: None
-                )
+                signoff.run_prepared_sta(workspace, reset_step, _Module(), lambda *_a, **_kw: None)
                 is False
             )
         else:
