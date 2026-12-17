@@ -15,6 +15,7 @@ from chipcompiler.data import (
     StepEnum,
     StepInput,
     SubflowState,
+    ToolName,
     Workspace,
     WorkspaceStep,
     build_workspace_config_paths,
@@ -81,7 +82,7 @@ def build_step(
                 else output_dir / f"{design}_{step_name}.v.gz"
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
-            db=output_dir / "design.edb",
+            db="" if tool == ToolName.KLAYOUT else output_dir / "design.edb",
             image=(output_dir / "thumbnail.png" if capture_geometry else None),
             json=output_dir / f"{design}_{step_name}.json",
             lef=output_dir / f"{design}_{step_name}.lef",

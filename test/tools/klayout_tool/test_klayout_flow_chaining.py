@@ -270,6 +270,7 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
         None,
     )
     assert fill_step is not None
+    assert fill_step.output.db == ""
     assert engine.check_step_result(fill_step) is False
 
     fill_step.output.gds.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +293,7 @@ def test_check_step_result_for_gds_only_and_report_only_steps(tmp_path):
         fill_step,
     )
     assert drc_step is not None
+    assert drc_step.output.db == ""
     assert engine.check_step_result(drc_step) is False
     drc_step.feature.step.parent.mkdir(parents=True, exist_ok=True)
     drc_step.feature.step.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
