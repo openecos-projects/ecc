@@ -75,8 +75,18 @@ or `apply_workspace_parameters`. Rebuilding a workspace through
 patch, the per-step values and the baseline journal over; carried values are
 revalidated against the new PDK family.
 
-DreamPlace parameters are recorded per step. The workspace
-`config/dreamplace_ecc.json` is only the baseline; macro_placement, placement,
+The `ecc` tool owns `macro_placement` (`04_macro_placement_ecc/` with
+`lec@synthesis` inserted). The default `macro.engine = "ifp"` runs native C++
+iFP on the CPU for analytical, DRC-aware placement without a GPU or DreamPlace.
+A non-empty `macro.placements` list from `ecc macro`, Chip Viewer or `ecc.toml`
+bypasses both automatic engines. Refresh renders the positions into
+`config/macro_location.tcl`. `post_floorplan` uses the configured halo and
+blockage settings.
+
+DreamPlace parameters are recorded per step. The macro step resolves a local
+DreamPlace config only for automatic placement with `macro.engine = "dreamplace"`.
+The workspace file `config/dreamplace_ecc.json` provides the baseline.
+The steps placement,
 diff_opt, diff_sizing, legalization and timing_optimization's inner
 legalization each resolve `<step dir>/config/dreamplace_ecc.json` from it plus
 that step's values in `[params.step_params.<step>]`. A DreamPlace parameter is
@@ -88,8 +98,8 @@ workspace's flow is rejected with `unknown_flow_step`, an unqualified key with
 `parameter_not_applicable`. Workspace-wide (non-step) parameters invalidate from
 the earliest flow step that reads any of their target configs, not only from
 the step they declare: `route.bottom_layer` also writes the floorplan db config
-(from pre_floorplan) and `route.top_layer` feeds the DreamPlace gpugr layers
-(from macro_placement/placement).
+(from pre_floorplan). In the full flow, iFP reads `route.top_layer` for
+macro protection, so edits invalidate from `macro_placement`.
 
 Each step directory also gets a `params.json` beside `req.json`/`rsp.json`,
 written by the step worker after the tool has finalized its config. It lists

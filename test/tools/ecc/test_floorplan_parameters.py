@@ -48,7 +48,7 @@ def test_floorplan_stages_preserve_requested_geometry(
     assert workspace.parameters.data == expected_parameters
     assert load_parameter(workspace.parameters.path).data == expected_parameters
 
-    macro = build_step(workspace, StepEnum.MACRO_PLACEMENT.value, None, None, tool="dreamplace")
+    macro = build_step(workspace, StepEnum.MACRO_PLACEMENT.value, None, None)
     build_step_space(macro)
     assert ecc_runner.save_data(workspace, macro, module, feature_step=False)
     assert load_parameter(workspace.parameters.path).data == expected_parameters

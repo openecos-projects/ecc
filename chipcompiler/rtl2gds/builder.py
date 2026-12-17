@@ -87,7 +87,7 @@ def resolve_no_clock(
 _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
     (StepEnum.SYNTHESIS, ToolName.YOSYS.value),
     (StepEnum.PRE_FLOORPLAN, ToolName.ECC.value),
-    (StepEnum.MACRO_PLACEMENT, ToolName.DREAMPLACE.value),
+    (StepEnum.MACRO_PLACEMENT, ToolName.ECC.value),
     (StepEnum.POST_FLOORPLAN, ToolName.ECC.value),
     (StepEnum.PREPLACE, ToolName.SIZER.value),
     (StepEnum.PLACEMENT, ToolName.DREAMPLACE.value),

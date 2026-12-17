@@ -15,6 +15,15 @@ from chipcompiler.data import (
     workspace_config_key_path,
 )
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
+from chipcompiler.data.workspace.macro_location import (
+    clear_ifp_macro_placement_provenance,
+    has_valid_ifp_macro_placement_provenance,
+    macro_engine,
+    macro_placements,
+    manual_macro_location_ready,
+    manual_placement_required,
+    record_ifp_macro_placement_provenance,
+)
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
@@ -63,6 +72,7 @@ from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, st
 from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read, json_write
 from chipcompiler.utility.compressed_io import move_file_atomic
+from chipcompiler.utility.path import path_text
 
 from .gds_provenance import provenance_path, record_filler_provenance
 from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
@@ -583,6 +593,8 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     match step.name:
         case StepEnum.PRE_FLOORPLAN.value:
             state = run_pre_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
+        case StepEnum.MACRO_PLACEMENT.value:
+            state = run_macro_placement(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.POST_FLOORPLAN.value:
             state = run_post_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.CTS.value:
@@ -953,6 +965,46 @@ def run_filler(
     return reslut
 
 
+def apply_macro_placer_runtime_fields(
+    workspace: Workspace, floorplan: dict, *, enable_ifp_protection: bool = False
+) -> dict:
+    """Apply iFP protection and supply runtime metadata only when needed."""
+    from chipcompiler.params.evidence import is_untouched_default
+
+    mp = floorplan.setdefault("macro_placer", {})
+    mp.pop("mode", None)
+    protection_fields = ("adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage")
+    if enable_ifp_protection:
+        for key in protection_fields:
+            mp.setdefault(key, True)
+        # Disable the static routing halo for iFP protection.
+        mp["macro_routing_halo"] = 0.0
+    elif not any(mp.get(key) for key in protection_fields):
+        for key in ("route_bottom_layer", "route_top_layer", "macro_placement_halo_explicit"):
+            mp.pop(key, None)
+        return floorplan
+
+    routing_path = workspace.config.get(StepEnum.ROUTING.value)
+    routing = json_read(routing_path).get("RT") if routing_path else None
+    route = workspace.parameters.data.get("route", {})
+    for bound in ("bottom", "top"):
+        layer = routing.get(f"-{bound}_routing_layer") if isinstance(routing, dict) else None
+        if not isinstance(layer, str) or not layer.strip():
+            layer = route.get(f"{bound}_layer")
+        key = f"route_{bound}_layer"
+        if isinstance(layer, str) and layer.strip():
+            mp[key] = layer.strip()
+        else:
+            mp.pop(key, None)
+
+    halo = mp.get("macro_placement_halo")
+    if halo is not None:
+        mp["macro_placement_halo_explicit"] = not is_untouched_default(
+            workspace, "floorplan.macro_placer.macro_placement_halo", None, halo
+        )
+    return floorplan
+
+
 def run_pre_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
 ) -> bool:
@@ -979,7 +1031,7 @@ def run_pre_floorplan(
         )
         simple_floorplan = json_read(floorplan_config)
         io_cell_placement_file(simple_floorplan, floorplan_path.parent)
-        simple_floorplan["macro_placer"].pop("mode", None)
+        apply_macro_placer_runtime_fields(workspace, simple_floorplan)
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
 
@@ -1008,6 +1060,129 @@ def run_pre_floorplan(
     return reslut
 
 
+def _rebase_io_placer_paths(io_placer: dict, config_dir: Path) -> None:
+    """Resolve relative IO paths against the shared floorplan config directory."""
+    io_cell = io_placer.get("io_cell", {})
+    for section, key in (
+        (io_placer, "file_path"),
+        (io_placer.get("io_pin", {}), "file_path"),
+        (io_cell, "file_path"),
+        (io_cell, "definition_file_path"),
+    ):
+        value = section.get(key)
+        if isinstance(value, str) and value and not Path(value).is_absolute():
+            section[key] = path_text(config_dir / value)
+
+
+def _run_ifp_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+) -> bool:
+    """Run native iFP macro placement without loading a Tcl handoff."""
+    floorplan_config = workspace.config.get(StepEnum.FLOORPLAN.value)
+    floorplan = json_read(floorplan_config) if floorplan_config else {}
+    if not floorplan_config or not floorplan:
+        workspace.logger.error("Missing or invalid iFP floorplan config: %s", floorplan_config)
+        return False
+
+    path = Path(floorplan_config)
+    io_cell_placement_file(floorplan, path.parent)
+    macro_config = path.with_stem(f"{path.stem}_macro")
+    workdir = step.data.workdir_for(step.name)
+    if workdir is not None:
+        macro_config = workdir / macro_config.name
+        floorplan.setdefault("ifp", {})["temp_directory_path"] = path_text(workdir)
+    if macro_config.parent != path.parent:
+        _rebase_io_placer_paths(floorplan.get("io_placer", {}), path.parent.resolve())
+    apply_macro_placer_runtime_fields(workspace, floorplan, enable_ifp_protection=True)
+    floorplan["macro_placer"]["file_path"] = ""
+    if not json_write(macro_config, floorplan):
+        workspace.logger.error("Failed to write iFP macro placement config: %s", macro_config)
+        return False
+
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    return run_native_lifecycle(
+        lambda: ecc_module.init_fp(config=os.fspath(macro_config)),
+        lambda: bool(ecc_module.run_macro_placement()),
+        ecc_module.destroy_fp,
+    )
+
+
+def _run_dreamplace_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+) -> bool:
+    from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as dreamplace_available
+
+    if not dreamplace_available():
+        workspace.logger.error("DreamPlace tools not available for step %s", step.name)
+        return False
+
+    from chipcompiler.tools.ecc_dreamplace.builder import step_config_path, write_step_config
+    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
+
+    # Ensure the DreamPlace step config exists before execution.
+    if step.directory is not None and not step_config_path(workspace, step).is_file():
+        write_step_config(workspace, step)
+    return DreamplaceModule(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        input_def=step.input.def_,
+        input_verilog=step.input.verilog,
+        output_def=step.output.def_,
+        output_verilog=step.output.verilog,
+    ).run_macro_placement()
+
+
+def run_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+) -> bool:
+    """Run macro-only placement between the two floorplan phases."""
+    clear_ifp_macro_placement_provenance(workspace)
+    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
+    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if ecc_module is None:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+
+    manual = macro_placements(workspace)
+    if manual_placement_required(workspace) and not manual_macro_location_ready(workspace):
+        workspace.logger.error(
+            "Manual macro placement is required, but macro.placements and %s are not "
+            "configured. Complete macro placement in Chip Viewer or run `ecc macro`, "
+            "then rerun macro_placement.",
+            workspace.config.get("macro_location", "config/macro_location.tcl"),
+        )
+        sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete)
+        return False
+
+    location = workspace.config.get("macro_location", "")
+    if manual:
+        workspace.logger.info(
+            "macro.placements set (%d entries), skipping automatic macro placement, using %s",
+            len(manual),
+            location,
+        )
+    else:
+        engine = macro_engine(workspace)
+        if engine == "dreamplace":
+            placed = _run_dreamplace_macro_placement(workspace, step, ecc_module)
+        else:
+            placed = _run_ifp_macro_placement(workspace, step, ecc_module)
+        if not placed or not ecc_module.tcl_save(location):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
+            )
+            return False
+        if engine == "ifp":
+            record_ifp_macro_placement_provenance(workspace)
+
+    sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success)
+    saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    return finalize_save_stage(sub_flow, saved=saved)
+
+
 def run_post_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
 ) -> bool:
@@ -1029,17 +1204,26 @@ def run_post_floorplan(
         floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
         floorplan = json_read(floorplan_config)
         io_cell_placement_file(floorplan, Path(floorplan_config).parent)
-        floorplan["macro_placer"].pop("mode", None)
+        use_ifp_protection = has_valid_ifp_macro_placement_provenance(workspace)
+        apply_macro_placer_runtime_fields(
+            workspace, floorplan, enable_ifp_protection=use_ifp_protection
+        )
         floorplan["macro_placer"]["file_path"] = os.fspath(
             workspace.config.get("macro_location", "")
         )
-        json_write(floorplan_config, floorplan)
+        post_floorplan_config = floorplan_config
+        if use_ifp_protection:
+            floorplan_path = Path(floorplan_config)
+            post_floorplan_config = os.fspath(
+                floorplan_path.with_stem(f"{floorplan_path.stem}_post")
+            )
+        json_write(post_floorplan_config, floorplan)
 
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         if not run_native_lifecycle(
-            lambda: ecc_module.init_fp(config=floorplan_config),
+            lambda: ecc_module.init_fp(config=post_floorplan_config),
             ecc_module.run_fp,
             ecc_module.destroy_fp,
         ):

@@ -23,7 +23,7 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
 STEP_TOOLS: Final[dict[str, ToolName]] = {
     StepEnum.SYNTHESIS: ToolName.YOSYS,
     StepEnum.PRE_FLOORPLAN: ToolName.ECC,
-    StepEnum.MACRO_PLACEMENT: ToolName.DREAMPLACE,
+    StepEnum.MACRO_PLACEMENT: ToolName.ECC,
     StepEnum.POST_FLOORPLAN: ToolName.ECC,
     StepEnum.PREPLACE: ToolName.SIZER,
     StepEnum.PLACEMENT: ToolName.DREAMPLACE,

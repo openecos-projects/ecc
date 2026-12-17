@@ -69,7 +69,7 @@ def _states(workspace) -> dict[str, str]:
     return {step["name"]: step["state"] for step in workspace.flow.steps()}
 
 
-def test_a_routing_layer_edited_at_routing_invalidates_the_dreamplace_steps_reading_it(
+def test_a_routing_layer_edited_at_routing_invalidates_from_macro_placement(
     tmp_path, minimal_ics55_pdk_factory
 ) -> None:
     workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
@@ -78,7 +78,7 @@ def test_a_routing_layer_edited_at_routing_invalidates_the_dreamplace_steps_read
         workspace.directory, 1, "routing", {"route.top_layer": "MET6"}, "top-layer-1"
     )
 
-    # The layer also feeds DreamPlace's gpugr layers, which macro_placement reads first.
+    # iFP is the first reader of route.top_layer.
     expected = _states_from(workspace, "macro_placement")
     assert _states(updated) == expected
     snapshot_steps = read_engineering_snapshot(updated)["flow"]["steps"]

@@ -22,6 +22,11 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.macro_location import (
+    macro_engine,
+    macro_placements,
+    manual_placement_required,
+)
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 QOR_SUMMARY_FILENAME = "qor_summary.json"
@@ -207,9 +212,23 @@ def build_step_config(workspace: Workspace, step: EccStep):
     # reload parameters
     from chipcompiler.data import reload_parameter
 
-    workspace.parameters = reload_parameter(workspace.parameters.path, workspace.parameters)
+    if workspace.parameters.path is not None:
+        workspace.parameters = reload_parameter(workspace.parameters.path, workspace.parameters)
 
     update_step_config(workspace=workspace, step=step)
+
+    if (
+        step.name == StepEnum.MACRO_PLACEMENT.value
+        and not manual_placement_required(workspace)
+        and not macro_placements(workspace)
+        and macro_engine(workspace) == "dreamplace"
+    ):
+        from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist
+
+        if is_eda_exist():
+            from chipcompiler.tools.ecc_dreamplace.builder import write_step_config
+
+            write_step_config(workspace, step)
 
     if step.name == StepEnum.RCX.value:
         from chipcompiler.utility import json_read

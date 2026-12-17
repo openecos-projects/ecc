@@ -242,9 +242,11 @@ Responsibilities:
 | `ecc chipview` | Open a workspace step's saved geometry snapshot in Chip Viewer |
 
 `ecc run` preflights the tools its preset needs (yosys for synthesis,
-kepler-formal for LEC steps, dreamplace for macro placement/placement/legalization, sizer for timing
+kepler-formal for LEC steps, dreamplace for placement/legalization, sizer for timing
 optimization, ecc-tools for the ecc-driven steps) and fails with
-`env_not_ready` before creating a workspace. `ecc signoff inspect` is
+`env_not_ready` before creating a workspace. ECC owns `macro_placement`. The default
+CPU iFP engine and manual placements need no DreamPlace probe. The runner checks
+DreamPlace only for automatic placement with `macro.engine = "dreamplace"`. `ecc signoff inspect` is
 advisory — a blocked readiness review still exits 0; `ecc signoff export`
 enforces completeness (`signoff_incomplete` on missing required resources).
 

@@ -391,7 +391,7 @@ workspace param 修改输出的 `from_step/invalidated_steps` 及持久化 flow 
 | `cts.max_fanout` | int，当前范围 1–200 | 时钟树结构 | CTS；还可能影响自动 SDC，需要看 invalidation |
 | `cts.routing_layer`、`cts.buffer_type` | JSON 列表 | 工艺允许的时钟层与缓冲单元 | CTS |
 | `timing_opt.hold_margin` | float，当前默认 0.1 ns；工具拒绝负值 | Sizer hold-only 预留裕量 | timing_optimization |
-| `route.bottom_layer`、`route.top_layer` | 工艺层字符串 | 路由容量、RC、via/线长 | workspace 级（不带步骤的键）；从读取其目标配置的最早步骤开始失效（`route.bottom_layer`：pre_floorplan；`route.top_layer`：macro_placement/placement），并可能影响 Sizer；以 invalidation 为准 |
+| `route.bottom_layer`、`route.top_layer` | 工艺层字符串 | 路由容量、RC、via/线长 | 工作区级。完整流程中底层影响 pre_floorplan，顶层影响 macro_placement。缩短流程时请核对实际失效范围 |
 | `macro.placements` / `ecc macro` | 合法宏位置/方向 | 宏通道和关键线长 | macro_placement |
 
 `place.*` 行是按流程步骤保存的 DreamPlace 参数：设置和读取时键中要带步骤（`placement:place.target_density`），不能用裸名。表中写的是参数名。
@@ -855,7 +855,7 @@ synthesis → lec@synthesis（由 [flow] insert_steps 插入时）→ pre_floorp
 | 阶段 | 第一批可用变量 | 阶段结果与筛选重点 | 改变参数后的复用边界 |
 | --- | --- | --- | --- |
 | pre_floorplan / post_floorplan | `floorplan.core_util`、`floorplan.aspect_ratio`；必要时 core_margin / 已支持 die_size | die 外形、面积、有效 core utilization、可用放置空间；宏/通道/PDN 证据 | 可复用固定综合；floorplan 及之后重跑 |
-| macro_placement | 已公开的 `macro.placements` / macro 命令；合法方向与坐标 | 宏合法性、通道、pin 可达性及后续可布性 | 只能复用宏摆放之前未变更的前缀 |
+| macro_placement | 自动摆放用 `macro.engine`，手工位置用 `macro.placements` | 宏合法性、通道、pin 可达性及后续可布性 | 只能复用宏摆放之前未变更的前缀 |
 | placement | `place.target_density`、`place.cell_padding_sites`、`place.routability_opt_flag`（以 `placement:place.*` 设置） | HPWL、GRWL、EGR overflow、RUDY；收敛、产物与相关 checklist | 可复用同一候选有效的 post_floorplan；placement 及之后重跑 |
 | cts / legalization | `cts.skew_bound`；有明确证据再加入 max_fanout、buffer_type、routing_layer | skew、clock wirelength、buffer count/area、时钟树深度、合法化结果 | 可复用有效 placement，但以 param 实际失效范围为准 |
 | timing_optimization | `timing_opt.hold_margin` | 当前 hold pass 的真实输出、插入代价；后续 setup/hold 风险 | 复用未失效的前缀；完整 RCX/STA 最后验证 |
@@ -863,6 +863,12 @@ synthesis → lec@synthesis（由 [flow] insert_steps 插入时）→ pre_floorp
 不要第一轮同时探索以上所有变量。先固定宏和 CTS，用一个 floorplan 变量与一个 placement
 变量找到可行区；含宏设计则先处理宏/通道，再调标准单元密度。GCD 没有对应硬宏搜索收益时
 不用为 macro_placement 人为增加搜索维度。
+
+含硬宏的设计应同时记录引擎与 `04_macro_placement_ecc/` 下的结果（此序号对应插入 `lec@synthesis` 的流程）。
+`macro_placement` 由 `ecc` 执行，默认使用原生 C++ iFP 在 CPU 上进行考虑设计规则（DRC）的解析式宏摆放，
+无需 GPU 或 DreamPlace。如要与 DreamPlace 对比，请设置 `macro.engine = "dreamplace"`，关闭强制手摆并清空
+`macro.placements`。通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置的列表非空时，ECC 跳过自动摆放，
+`post_floorplan` 使用配置的 halo 和阻挡设置。
 
 `core_util` 是 floorplan 容量/尺寸相关变量，`target_density` 是 placement 的目标密度，
 两者不能当作同一个量或假定数值必须相等。变化前需核对工具对可放置面积、宏/blockage、padding

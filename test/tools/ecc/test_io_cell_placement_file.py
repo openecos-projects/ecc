@@ -69,34 +69,41 @@ def _set_params(workspace, values: dict[str, object]) -> None:
     refresh_workspace_config(workspace)
 
 
-def _pre_floorplan_step(workspace):
-    step = build_step(workspace, StepEnum.PRE_FLOORPLAN.value, None, None)
+def _floorplan_step(workspace, name):
+    step = build_step(workspace, name.value, None, None)
     build_step_space(step)
     build_step_config(workspace, step)
     return step
 
 
-def test_file_mode_reaches_the_native_floorplan_config(floorplan_workspace, native_geometry):
+@pytest.mark.parametrize("name", [StepEnum.PRE_FLOORPLAN, StepEnum.MACRO_PLACEMENT])
+def test_file_mode_reaches_the_native_floorplan_config(floorplan_workspace, native_geometry, name):
     module, _layout = native_geometry
     workspace = floorplan_workspace
-    ring = workspace.directory.parent / "io ring.txt"
+    ring = workspace.config[StepEnum.FLOORPLAN.value].parent / "io ring.txt"
     ring.write_text("u_pad bottom 120.0\n")
     _set_params(
         workspace,
         {
             "floorplan.io_placer.mode": "io_cell",
             "floorplan.io_placer.io_cell.mode": "file",
-            "floorplan.io_placer.io_cell.file_path": str(ring),
+            "floorplan.io_placer.io_cell.file_path": (
+                ring.name if name == StepEnum.MACRO_PLACEMENT else str(ring)
+            ),
         },
     )
 
-    assert ecc_runner.run_pre_floorplan(workspace, _pre_floorplan_step(workspace))
+    step = _floorplan_step(workspace, name)
+    assert ecc_runner.run_step(workspace, step)
 
     io_cell = json_read(module.init_fp.call_args.kwargs["config"])["io_placer"]["io_cell"]
     assert (io_cell["mode"], io_cell["file_path"]) == ("file", str(ring))
 
 
-def test_a_missing_placement_file_stops_before_ifp(floorplan_workspace, native_geometry):
+@pytest.mark.parametrize(
+    "name", [StepEnum.PRE_FLOORPLAN, StepEnum.MACRO_PLACEMENT, StepEnum.POST_FLOORPLAN]
+)
+def test_a_missing_placement_file_stops_before_ifp(floorplan_workspace, native_geometry, name):
     module, _layout = native_geometry
     workspace = floorplan_workspace
     _set_params(
@@ -108,6 +115,7 @@ def test_a_missing_placement_file_stops_before_ifp(floorplan_workspace, native_g
         },
     )
 
+    step = _floorplan_step(workspace, name)
     with pytest.raises(ValueError, match="file not found"):
-        ecc_runner.run_pre_floorplan(workspace, _pre_floorplan_step(workspace))
+        ecc_runner.run_step(workspace, step)
     module.init_fp.assert_not_called()

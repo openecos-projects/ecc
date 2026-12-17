@@ -329,7 +329,7 @@ def test_floorplan_candidate_uses_synthesis_checkpoint_across_lec() -> None:
 _CURRENT_FLOW_STEPS = [
     {"name": "synthesis", "tool": "yosys"},
     {"name": "pre_floorplan", "tool": "ecc"},
-    {"name": "macro_placement", "tool": "dreamplace"},
+    {"name": "macro_placement", "tool": "ecc"},
     {"name": "post_floorplan", "tool": "ecc"},
     {"name": "placement", "tool": "dreamplace"},
     {"name": "cts", "tool": "ecc"},

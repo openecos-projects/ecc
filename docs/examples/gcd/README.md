@@ -76,7 +76,7 @@ gcd_workspace/
 │   └── script
 ├── log
 │   └── gcd.xxxx-01-22_16-05-25 # Global log file
-├── 03_macro_placement_dreamplace
+├── 03_macro_placement_ecc
 │   ...
 │   └── script
 ├── origin
@@ -110,7 +110,7 @@ if not engine_flow.has_init():
     # Use `add_step` to add steps to the flow
     engine_flow.add_step(step=StepEnum.SYNTHESIS, tool="yosys", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PRE_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)
@@ -129,7 +129,7 @@ The flow we defined is:
 ```mermaid
 graph LR
     A[synthesis<br/>Yosys] --> B[pre_floorplan<br/>ECC-Tools]
-    B --> C[macro_placement<br/>DreamPlace]
+    B --> C[macro_placement<br/>ECC-Tools]
     C --> D[post_floorplan<br/>ECC-Tools]
     D --> E[placement<br/>DreamPlace]
     E --> F[cts<br/>ECC-Tools]
@@ -137,6 +137,15 @@ graph LR
     G --> H[routing<br/>ECC-Tools]
     H --> I[filler<br/>ECC-Tools]
 ```
+
+This custom flow runs `macro_placement` as step 03 with tool `ecc`. Inserting
+`lec@synthesis` as in the tutorial makes it `04_macro_placement_ecc/`.
+GCD has no hard macros. On designs that do, native C++ iFP performs analytical,
+DRC-aware placement on the CPU by default, without a GPU or DreamPlace. Select
+DreamPlace with `macro.engine = "dreamplace"`. A non-empty `macro.placements`
+list from `ecc macro`, Chip Viewer or `ecc.toml` bypasses automatic placement.
+`post_floorplan` uses the configured halo and blockage settings. Standard-cell
+placement and legalization in this example use DreamPlace.
 
 Then the flow engine will execute the steps sequentially, and you can check the logs and outputs in each step workspace.
 

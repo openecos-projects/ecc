@@ -862,7 +862,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -1638,7 +1638,11 @@ ecc macro show [--project DIR] [--workspace NAME] [--plain]
 已成功的 `macro_placement` 步骤的产物。ECC 核对生成的 Tcl 文件与摆放结果是否一致，
 摆放变化时只把后续步骤标为待运行。
 
-含硬宏（SRAM 等）的设计默认在 `macro_placement` 步骤由 DreamPlace 自动摆放，结果写入 `config/macro_location.tcl`。`ecc macro` 管理手工摆放参数 `macro.placements`：坐标单位微米，实例以 `fixed` 状态提交。参数非空时 `macro_placement` 保留 load/save 流程但跳过 DreamPlace，由 `post_floorplan` 按该文件提交宏。方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
+`macro_placement` 由 `ecc` 执行（插入 `lec@synthesis` 时目录为 `04_macro_placement_ecc/`）。默认的 `macro.engine = "ifp"` 使用原生 C++ iFP，在 CPU 上为 SRAM 等硬宏执行考虑设计规则（DRC）的解析式摆放。此步骤无需 GPU 或 DreamPlace。若要使用 DreamPlace，可执行 `ecc param set macro.engine dreamplace --workspace default`，或在 `ecc.toml` 的 `[params]` 下设置 `macro.engine = "dreamplace"`。后续标准单元布局等步骤使用 DreamPlace。
+
+通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置的 `macro.placements` 列表非空时，ECC 跳过两种自动引擎，照常加载和保存设计，保留生成的 `config/macro_location.tcl`。`post_floorplan` 按文件中的微米坐标将宏固定为 `fixed`，使用配置的 halo 和阻挡设置。
+
+方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
 
 与 `ecc param` 相同的两种 scope：
 
@@ -1680,7 +1684,7 @@ $ ecc macro remove u_ram1
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
 ecc run --workspace default                 # 从 macro_placement 续跑，下游步骤一并重跑
-ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 DreamPlace 自动摆放，再续跑即回到自动结果
+ecc macro remove u_ram0 --workspace default # 未强制手摆时，删空后恢复所选自动引擎
 ```
 
 把一份现成的 `macro_location.tcl`（例如另一工程或 Chip Viewer 手摆导出的文件）导入为手工摆放：
@@ -1688,7 +1692,7 @@ ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 
 ```bash
 ecc macro import /path/to/macro_location.tcl --workspace default
 ecc macro show --workspace default          # file_placements 与 placements 一致、diverged 为 False
-ecc run --workspace default                 # 跳过 DreamPlace，post_floorplan 按文件提交宏
+ecc run --workspace default                 # 跳过自动宏摆放，post_floorplan 按文件提交宏
 ```
 
 实例名必须存在于设计中，且必须列出全部硬宏——`post_floorplan` 会按缺失实例名报错；`macro_location.tcl` 是生成物，不支持手工编辑（未设置该参数时重跑 `macro_placement` 会重新生成）。交接文件格式与三阶段 floorplan 细节见 [floorplan-flow.cn.md](floorplan-flow.cn.md)，参数说明见[配置参考 §1.5](ecc-config-ref.cn.md)。
@@ -2086,7 +2090,7 @@ $ ecc report step --workspace default
   synthesis              yosys        success   0:0:17   1165.89  10      pass     ready
   lec@synthesis          kepler_formal success   0:0:1    0.164    -       -        ready
   pre_floorplan          ecc          success   0:0:1    97.516   -       -        ready
-  macro_placement        dreamplace   success   0:0:5    97.516   -       -        ready
+  macro_placement        ecc          success   0:0:5    97.516   -       -        ready
   post_floorplan         ecc          success   0:0:1    97.516   11      pass     ready
   ...
   drc                    ecc          success   0:0:3    42.0     12      blocked  blocked (1 blocked)
@@ -2605,7 +2609,7 @@ ecc run --workspace pnr --from prefloorplan --to routing
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0 --workspace default
-ecc run --workspace default   # 从 macro_placement 续跑：跳过 DreamPlace，按手工位置提交宏
+ecc run --workspace default   # 从 macro_placement 续跑：跳过自动宏摆放，按手工位置提交宏
 ecc macro show --workspace default
 ```
 

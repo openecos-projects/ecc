@@ -284,8 +284,8 @@ In an interactive terminal the CLI renders live per-step progress and log tails;
 |---|------|------|--------------|
 | 1 | synthesis | yosys | RTL synthesis and technology mapping (slang frontend reads SystemVerilog) |
 | 2 | lec@synthesis | kepler_formal | Inserted equivalence check: RTL vs synthesized netlist (SEC) |
-| 3 | pre_floorplan | ecc | Mark the configured clock net; build the simple floorplan with automatic macro placement |
-| 4 | macro_placement | dreamplace | Run macro-only placement (positions can also be set manually with `ecc macro`, see §6.5); this is the handoff checkpoint before the macro-location file is consumed |
+| 3 | pre_floorplan | ecc | Mark the configured clock net and build the initial die and core |
+| 4 | macro_placement | ecc | Place hard macros with iFP or use manual positions (§6.5). Pass the positions to post_floorplan through Tcl |
 | 5 | post_floorplan | ecc | Read the macro-location file; run floorplanning, create tracks, IO pins, tap cells, and PDN |
 | 6 | preplace | sizer | Sizer pre-placement preparation |
 | 7 | placement | dreamplace | Global placement |
@@ -307,7 +307,7 @@ In an interactive terminal the CLI renders live per-step progress and log tails;
 
 ```mermaid
 graph LR
-    A[Synthesis<br/>yosys] --> Q[lec@synthesis<br/>kepler_formal, inserted] --> B[Pre Floorplan] --> C[Macro Placement<br/>dreamplace] --> P[Post Floorplan] --> PP[Preplace<br/>sizer] --> D[Placement<br/>dreamplace]
+    A[Synthesis<br/>yosys] --> Q[lec@synthesis<br/>kepler_formal, inserted] --> B[Pre Floorplan] --> C[Macro Placement<br/>ecc] --> P[Post Floorplan] --> PP[Preplace<br/>sizer] --> D[Placement<br/>dreamplace]
     D --> DS[Diff Sizing<br/>dreamplace] --> E[CTS] --> F[Legalization<br/>dreamplace] --> T[Timing Opt<br/>sizer] --> G[Routing]
     G --> J[Filler] --> I[LVS] --> H[DRC] --> AN[Antenna Check] --> N[Post-route LEC<br/>kepler_formal] --> K[RCX] --> L[STA] --> W[Power Analysis] --> EM[EMIR] --> M[Harden<br/>GDS/LEF/LIB]
 ```
@@ -338,7 +338,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -367,7 +367,7 @@ $ ecc status
       log: ecc log synthesis --workspace default
     lec@synthesis (kepler_formal) success 0:0:1
     pre_floorplan (ecc) success 0:0:1
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
     post_floorplan (ecc) success 0:0:1
     placement (dreamplace) success 0:0:47
     cts (ecc) success 0:0:19
@@ -410,7 +410,7 @@ default/
 ├── 01_synthesis_yosys/    # each step dir is organized into log/ script/ output/ report/ ...
 ├── 02_lec@synthesis_kepler_formal/   # inserted RTL-vs-netlist SEC check
 ├── 03_pre_floorplan_ecc/
-├── 04_macro_placement_dreamplace/
+├── 04_macro_placement_ecc/
 ├── 05_post_floorplan_ecc/
 ├── ...
 ├── 17_post_route_lec_kepler_formal/   # LEC equivalence check (output/<design>_post_route_lec_result.json)
@@ -754,19 +754,21 @@ ecc config --plain      # project-level config (key=value + resolved absolute pa
 
 ### 6.5 Placing macros manually (designs with hard macros)
 
-gcd is a pure digital design with no macros. For a design with SRAM/analog hard macros, step 4 `macro_placement` places them automatically with DreamPlace and writes the positions to the workspace's `config/macro_location.tcl`. To decide the macro positions yourself (for example, pinning an SRAM array along the datapath), use the `ecc macro` command group instead of editing the Tcl by hand:
+GCD has no hard macros. For designs with SRAMs or analog blocks, step 4 runs the native C++ iFP analytical placer on the CPU by default. It accounts for design rules (DRC) and needs neither a GPU nor DreamPlace. To use DreamPlace, set `macro.engine = "dreamplace"` under `[params]` in `ecc.toml`. Both engines write `config/macro_location.tcl`.
+
+To pin an SRAM array along the datapath, set `macro.placements` in Chip Viewer, `ecc.toml`, or with the commands below. A non-empty list bypasses automatic placement. `post_floorplan` uses the configured halo and blockage settings.
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0    # add/update one macro position (µm, upsert)
 ecc macro set u_ram1 --x 150 --y 20.5 --orient MY   # orientations: R0/R90/R180/R270/MX/MY/MX90/MY90
 ecc macro show                                      # list the placements and the generated Tcl path
-ecc macro remove u_ram0                             # remove one; clearing the list restores DreamPlace auto placement
+ecc macro remove u_ram0                             # remove one entry
 ```
 
 Pick the scope that matches your intent:
 
 - **Fix positions before running** (project scope): run `ecc macro set ...` without a selector — it writes `ecc.toml`'s `[params.macro]`, and every workspace created afterwards (`ecc run` / `--overwrite` / `ecc workspace refresh`) renders `config/macro_location.tcl` from it;
-- **Adjust an existing workspace**: add `--workspace default` — the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending. The following `ecc run --workspace default` resumes from `macro_placement`: DreamPlace placement is skipped, `post_floorplan` commits the macros `fixed` from the file, and everything from place onwards re-runs.
+- **Adjust an existing workspace**: add `--workspace default` — the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending. The following `ecc run --workspace default` resumes from `macro_placement`: automatic macro placement is skipped, `post_floorplan` commits the macros `fixed` from the file, and everything from place onwards re-runs.
 
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
@@ -853,7 +855,7 @@ ecc param diff --workspace exp-area                             # current overri
 ecc param unset placement:place.target_density --workspace exp-area      # restore the original value
 ```
 
-The invalidation scope follows the parameter (`param set` prints `invalidated_steps`): a step-scoped parameter such as `placement:place.target_density` invalidates from the step in its key onward (cheap — only the back half of the physical flow reruns); a workspace-wide parameter invalidates from the earliest flow step that reads any of its target configs (`route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan; `route.top_layer` feeds the DreamPlace gpugr layers, so it invalidates from macro_placement/placement); `design.frequency_mhz` invalidates from Synthesis onward (the whole chain — for frequency changes prefer a fresh workspace).
+The invalidation scope follows the parameter (`param set` prints `invalidated_steps`): a step-scoped parameter such as `placement:place.target_density` invalidates from the step in its key onward (cheap — only the back half of the physical flow reruns); a workspace-wide parameter invalidates from the earliest flow step that reads any of its target configs (`route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan; iFP reads `route.top_layer` for macro protection, so it invalidates from macro_placement in this flow); `design.frequency_mhz` invalidates from Synthesis onward (the whole chain — for frequency changes prefer a fresh workspace).
 
 ### 7.5 Finding the next knob from the QoR report
 

@@ -133,7 +133,7 @@ def test_build_flow_range_exposes_split_floorplan_steps():
 
     assert [(step, tool) for step, tool, _state in flow] == [
         (StepEnum.PRE_FLOORPLAN, "ecc"),
-        (StepEnum.MACRO_PLACEMENT, "dreamplace"),
+        (StepEnum.MACRO_PLACEMENT, "ecc"),
         (StepEnum.POST_FLOORPLAN, "ecc"),
     ]
 

@@ -454,7 +454,7 @@ and the persisted flow determine execution.
 | `cts.max_fanout` | int; current range 1–200 | Clock-tree structure | CTS; may also affect generated SDC, so inspect invalidation |
 | `cts.routing_layer`, `cts.buffer_type` | JSON lists | Supported clock layers/buffer cells | CTS |
 | `timing_opt.hold_margin` | float; current default 0.1 ns; negatives rejected by tool | Sizer hold-only margin | timing_optimization |
-| `route.bottom_layer`, `route.top_layer` | Process-layer strings | Routing capacity, RC, vias/wirelength | Workspace-wide (unqualified keys); invalidates from the earliest step reading their target configs (`route.bottom_layer`: pre_floorplan; `route.top_layer`: macro_placement/placement), and may affect Sizer; inspect invalidation |
+| `route.bottom_layer`, `route.top_layer` | Process-layer strings | Routing capacity, RC, vias/wirelength | Workspace-wide. In the full flow the bottom layer affects pre_floorplan and the top layer affects macro_placement. Check invalidation for shorter flows |
 | `macro.placements` / `ecc macro` | Legal macro positions/orientations | Macro channels and critical wires | macro_placement |
 
 The `place.*` rows are DreamPlace parameters held per flow step: set and read them with the step in the key (`placement:place.target_density`), never as bare names. The names in this table are the parameter names.
@@ -978,7 +978,7 @@ If hold is a real bottleneck, then explore the existing Sizer's
 | Stage | Initial variables | Results to screen | Reuse boundary after changes |
 | --- | --- | --- | --- |
 | pre_floorplan / post_floorplan | `floorplan.core_util`, `floorplan.aspect_ratio`; core_margin/supported die_size when needed | Outline, area, actual core utilization, available capacity, macro/channel/PDN evidence | Reuse fixed synthesis; rerun floorplan and later stages |
-| macro_placement | Public `macro.placements` / macro commands; legal coordinates/orientations | Macro legality, channels, pin access, later routability | Reuse only the unchanged prefix before macro placement |
+| macro_placement | `macro.engine` for automatic placement or `macro.placements` for manual positions | Macro legality, channels, pin access, later routability | Reuse only the unchanged prefix before macro placement |
 | placement | `place.target_density`, `place.cell_padding_sites`, `place.routability_opt_flag` (set as `placement:place.*`) | HPWL, GRWL, EGR overflow, RUDY; convergence, artifacts, applicable checklist | Reuse the candidate's valid post_floorplan; rerun placement and later stages |
 | cts / legalization | `cts.skew_bound`; add max_fanout/buffer_type/routing_layer with evidence | Skew, clock wirelength, buffer count/area, tree depth, legalization | Reuse valid placement subject to actual param invalidation |
 | timing_optimization | `timing_opt.hold_margin` | Real hold-pass output, insertion cost, later setup/hold risks | Reuse the valid prefix; validate full RCX/STA last |
@@ -987,6 +987,15 @@ Do not explore every variable in round one. Hold macros/CTS fixed and find a fea
 region with one floorplan and one placement variable. In macro designs, resolve
 macros/channels before cell density. If GCD has no relevant hard-macro search benefit,
 do not invent a macro_placement dimension.
+
+For designs with hard macros, record the engine alongside the results in
+`04_macro_placement_ecc/` (index with `lec@synthesis` inserted). ECC owns
+`macro_placement`. By default, native C++ iFP performs analytical, DRC-aware
+placement on the CPU without a GPU or DreamPlace. To compare iFP with DreamPlace,
+set `macro.engine = "dreamplace"` and leave `macro.placements` empty with manual
+placement disabled. A non-empty list supplied via `ecc macro`, Chip Viewer or
+`ecc.toml` bypasses automatic placement. `post_floorplan` uses the configured
+halo and blockage settings.
 
 core_util controls floorplan capacity/dimensions; target_density is a placement
 objective. They are not interchangeable and need not be equal. Check the tool's

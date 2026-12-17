@@ -785,6 +785,9 @@ class ECCToolsModule:
     def run_simple_fp(self):
         return self.ecc.run_simple_fp()
 
+    def run_macro_placement(self):
+        return self.ecc.run_macro_placement()
+
     def run_fp(self):
         return self.ecc.run_fp()
 

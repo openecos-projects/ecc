@@ -63,7 +63,7 @@ def test_macro_scope_does_not_delete_standard_cells(tmp_path):
         scope="macros",
         final=True,
     )
-    publish(tmp_path, "a", "macro_placement", "dreamplace", 100)
+    publish(tmp_path, "a", "macro_placement", "ecc", 100)
     end = json.loads((tmp_path / "attempts/a/subflows/000/frames/000001.json").read_text())
     assert end["upsert"]["inst:a"] == instance(0)
     assert end["touched"] == ["inst:m"]

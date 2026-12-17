@@ -283,8 +283,7 @@ def test_worker_message_utilization_overflow_and_manual_macro_gate(tmp_path):
         "macro_placement",
         "",
         message=(
-            "macro_placement(dreamplace) worker reported failure: "
-            "Manual macro placement is required."
+            "macro_placement(ecc) worker reported failure: Manual macro placement is required."
         ),
     )
     assert macro_gate.get("code") == "macro.manual_placement_required"

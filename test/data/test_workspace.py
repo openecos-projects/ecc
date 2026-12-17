@@ -736,6 +736,12 @@ def test_step_config_keys_return_workspace_config_keys():
         "db",
         StepEnum.FLOORPLAN.value,
     )
+    assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "ecc") == (
+        "db",
+        StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
+        "macro_location",
+    )
     assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "dreamplace") == (
         "dreamplace",
         "macro_location",
@@ -743,6 +749,7 @@ def test_step_config_keys_return_workspace_config_keys():
     assert data_api.step_config_keys(StepEnum.POST_FLOORPLAN, "ecc") == (
         "db",
         StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
         "macro_location",
     )
     assert data_api.step_config_keys("placement", "ecc") == ("db",)
@@ -1099,6 +1106,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
     )
     config_path = workspace.config[StepEnum.FLOORPLAN.value]
     floorplan = json_read(config_path)
+    expected_macro_placer = floorplan["macro_placer"].copy()
     expected_io_placer = floorplan["io_placer"].copy()
     floorplan["macro_placer"].pop("file_path")
     floorplan["io_placer"].pop("mode")
@@ -1108,11 +1116,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
     refresh_workspace_config(workspace)
 
     refreshed = json_read(config_path)
-    assert refreshed["macro_placer"] == {
-        "file_path": "",
-        "macro_placement_halo": 3.0,
-        "macro_routing_halo": 3.0,
-    }
+    assert refreshed["macro_placer"] == expected_macro_placer
     assert refreshed["io_placer"] == expected_io_placer
 
 
