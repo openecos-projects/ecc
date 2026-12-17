@@ -39,11 +39,16 @@ TOOLS: dict[ToolName, ToolSpec] = {
     ),
     # The runner records an Invalid result and feature when the executable is missing.
     ToolName.KEPLER_FORMAL: ToolSpec("kepler_formal", skip_dependency_check=True),
-    ToolName.KLAYOUT: ToolSpec("klayout_tool"),
+    ToolName.KLAYOUT: ToolSpec(
+        "klayout_tool",
+        deferred=True,
+        skip_dependency_check=True,
+        closes_db_after_step=True,
+    ),
 }
 
-#: Tools that can own a flow step; ``klayout`` renders images only.
-FLOW_TOOLS = frozenset(TOOLS) - {ToolName.KLAYOUT}
+#: Tools that can own a flow step.
+FLOW_TOOLS = frozenset(TOOLS)
 IMAGE_TOOLS = frozenset({ToolName.KLAYOUT})
 
 

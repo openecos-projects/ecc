@@ -140,10 +140,10 @@ def _workspace_skip_steps(source: dict, index: int) -> tuple[tuple[str, ...] | N
     """
     if "skip_steps" not in source:
         return None, set()
-    from chipcompiler.rtl2gds import resolve_skip_steps
+    from chipcompiler.rtl2gds import normalize_skip_steps
 
     try:
-        canonical = set(resolve_skip_steps({"skip_steps": source["skip_steps"]}))
+        canonical = set(normalize_skip_steps(source["skip_steps"]))
     except ValueError as exc:
         raise ManifestError(f"workspaces[{index}] {exc}") from None
     return tuple(source["skip_steps"]), canonical

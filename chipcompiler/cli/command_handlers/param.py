@@ -17,6 +17,7 @@ from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.cli.project.config import find_config_path
+from chipcompiler.cli.project.flow_selection import project_preset_step_names
 from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
 from chipcompiler.cli.project.params import (
     project_parameter_pdk,
@@ -40,7 +41,6 @@ from chipcompiler.params import (
     validate_value,
 )
 from chipcompiler.project.manifest import CONFIG_FILENAME
-from chipcompiler.rtl2gds import get_flow_builders
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -71,11 +71,10 @@ def _step_key_error(key: str, step: str | None, reason: str) -> CommandResult:
 
 def _parameter_flow_error(schema, ctx: CommandContext) -> CommandResult | None:
     preset = getattr(ctx.config, "flow_preset", "")
-    builder = get_flow_builders().get(preset)
-    if builder is None:
+    step_names = project_preset_step_names(ctx.config)
+    if step_names is None:
         return None
-    flow_steps = {str(step) for step, _tool, _state in builder()}
-    if schema.in_flow(flow_steps):
+    if schema.in_flow(set(step_names)):
         return None
     return CommandResult.err(
         [error_record("parameter_not_in_flow", param=schema.param, preset=preset)],
@@ -109,11 +108,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     )
     selected_step = str(getattr(args, "step", None) or "")
     show_all = bool(getattr(args, "all", False))
-    preset = getattr(ctx.config, "flow_preset", "")
-    builder = get_flow_builders().get(preset)
-    flow_step_names = (
-        [str(step) for step, _tool, _state in builder()] if builder is not None else []
-    )
+    flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
     if selected_step:
         from chipcompiler.rtl2gds.builder import parse_inserted_step

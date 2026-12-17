@@ -2152,6 +2152,8 @@ ecc report checklist --project gcd
 
 ### 12.4 step — per-step feature / analysis / checklist report (read-only preview)
 
+See the [Step metrics reference](ecc-step-metrics.en.md) for IDs, calculations, units and missing data by step.
+
 Previews the **current step artifacts** of one workspace directly in the terminal. It writes no files and refreshes nothing (unlike `report qor/checklist` it does not load a Workspace or append a workspace log). This is the deep-dive counterpart of `ecc status`: `status` answers "where is the run", `report step` answers "what exactly happened in this step":
 
 - Without arguments: an overview table of all steps (state, runtime, peak memory, metric count, quality, checklist status)

@@ -12,11 +12,11 @@ from functools import cache
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandContext
 from chipcompiler.cli.project.config import ProjectConfig
+from chipcompiler.cli.project.flow_selection import project_preset_step_names
 from chipcompiler.cli.project.params import placement_overrides, project_placement_parameters
 from chipcompiler.data.parameter_schema import ResolvedParam
 from chipcompiler.data.step_parameters import is_step_scoped, step_key
 from chipcompiler.data.types import StepEnum
-from chipcompiler.rtl2gds import get_flow_builders
 
 
 def record_at_step(by_key: dict, rp, step: str | None):
@@ -76,10 +76,7 @@ def project_list_records(
     *,
     show_all: bool,
 ) -> list[dict]:
-    builder = get_flow_builders().get(getattr(ctx.config, "flow_preset", ""))
-    flow_step_names = (
-        [str(step) for step, _tool, _state in builder()] if builder is not None else []
-    )
+    flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
     first_flow_step = flow_step_names[0] if flow_step_names else ""
     if selected_step and selected_step != "pdk" and flow_steps and selected_step not in flow_steps:

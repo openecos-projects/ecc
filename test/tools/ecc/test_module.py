@@ -512,6 +512,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                         "kind": "feature",
                         "path": "feature/lvs.step.json",
                         "selector": "/violations",
+                        "aggregation": "length",
                     },
                 }
             ],
@@ -520,6 +521,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                     "kind": "feature",
                     "path": "feature/lvs.step.json",
                     "selector": "/violations",
+                    "aggregation": "length",
                 }
             ],
         }
@@ -821,6 +823,8 @@ def test_ecc_metrics_extract_place_map_qor_metrics(tmp_path):
         input_verilog=tmp_path / "input.v",
     )
     build_step_space(step)
+    assert step.feature.db is not None
+    step.feature.db.write_text(json.dumps({"Design Layout": {"design_dbu": 1000}}))
     egr_union_csv = tmp_path / "place_egr_union_overflow.csv"
     egr_union_csv.write_text("0,1\n2,3\n", encoding="utf-8")
     cell_density_csv = tmp_path / "place_allcell_density.csv"
@@ -1205,7 +1209,12 @@ def test_ecc_metrics_excludes_cts_metrics_without_feature_provenance(tmp_path):
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
 
-    assert metrics.data["buffer_num"] == 3
+    assert "buffer_num" not in metrics.data
+    # Even a caller supplying raw values directly cannot publish an external source.
+    from chipcompiler.tools.ecc.metrics import save_step_metrics
+
+    metrics.data["buffer_num"] = 3
+    assert save_step_metrics(workspace, step, metrics)
     assert step.analysis.qor_metrics is not None
     payload = json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))
     assert payload["metrics"] == []
@@ -1367,7 +1376,7 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
         "source": {
             "kind": "feature",
             "path": "feature/routing.step.json",
-            "selector": "/routing/LA",
+            "selector": "/routing/LA/total_overflow",
         },
         "description": "Route layer assignment overflow is present.",
     }

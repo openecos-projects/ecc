@@ -69,3 +69,11 @@ def test_read_text_plain_content_in_gz_named_file(tmp_path):
     path.write_text("module top(); endmodule", encoding="utf-8")
 
     assert "module top" in read_text_maybe_gzip(path)
+
+
+def test_read_text_maybe_gzip_detects_gzip_without_the_suffix(tmp_path):
+    path = tmp_path / "design.def"
+    with gzip.open(path, "wt", encoding="utf-8") as file:
+        file.write("DESIGN top ;\n")
+
+    assert read_text_maybe_gzip(path) == "DESIGN top ;\n"

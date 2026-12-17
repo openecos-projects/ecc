@@ -191,6 +191,7 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
         "power_analysis_switching_uw",
         "power_analysis_dynamic_uw",
         "power_analysis_leakage_uw",
+        "power_analysis_computed_total_uw",
     }
     assert {record["source"]["path"] for record in power_metrics["metrics"]} == {
         "feature/power_analysis.step.json"
@@ -201,6 +202,7 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(tmp
     power_data_dir = tmp_path / "power_analysis_ecc" / "data" / "pw"
     step: Any = EccStep(
         name=StepEnum.POWER_ANALYSIS.value,
+        directory=tmp_path / "power_analysis_ecc",
         data=EccData(
             dir=tmp_path / "power_analysis_ecc" / "data",
             steps={StepEnum.POWER_ANALYSIS.value: power_data_dir},

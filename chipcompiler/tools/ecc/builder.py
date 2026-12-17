@@ -38,6 +38,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
     tool: str = "ecc",
 ) -> EccStep:
     """
@@ -69,6 +70,7 @@ def build_step(
             def_=Path(input_def) if input_def else None,
             verilog=Path(input_verilog) if input_verilog else None,
             db=Path(input_db) if input_db else None,
+            gds=Path(input_gds) if input_gds else None,
         ),
         output=EccOutput(
             dir=output_dir,

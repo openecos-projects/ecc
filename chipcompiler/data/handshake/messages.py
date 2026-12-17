@@ -38,6 +38,7 @@ class DesignFiles:
     def_: Path | None = None
     verilog: Path | None = None
     db: Path | None = None
+    gds: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

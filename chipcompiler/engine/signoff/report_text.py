@@ -90,7 +90,35 @@ def format_text_report(
     lines.append(_row("Die Area", die_value, "Physical boundary"))
     lines.append(_row("Core Area", _fmt(physical.core_area_um2, "um²"), "Placement boundary"))
     lines.append(
-        _row("Core Utilization", _fmt(physical.core_utilization_pct, "%"), "Placed cell density")
+        _row(
+            "Core Utilization",
+            _fmt(physical.core_utilization_pct, "%"),
+            "Logic + macros / core",
+        )
+    )
+    lines.append(
+        _row("Die Utilization", _fmt(physical.die_utilization_pct, "%"), "Logic + macros / die")
+    )
+    lines.append(
+        _row(
+            "Effective Cell Density",
+            _fmt(physical.effective_std_cell_utilization_pct, "%"),
+            "Logic / usable rows",
+        )
+    )
+    lines.append(
+        _row(
+            "Core Physical Occupancy",
+            _fmt(physical.core_physical_occupancy_pct, "%"),
+            "Placed union / core",
+        )
+    )
+    lines.append(
+        _row(
+            "Die Physical Occupancy",
+            _fmt(physical.die_physical_occupancy_pct, "%"),
+            "Placed union / die",
+        )
     )
     lines.append(
         _row("Standard Cell Area", _fmt(physical.std_cell_area_um2, "um²"), "Total stdcell area")

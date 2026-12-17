@@ -13,6 +13,7 @@ from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_
 from chipcompiler.analysis.qor.summary_contract import summary_gates
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
+    POST_HARDEN_STEPS,
     Checklist,
     ChecklistItem,
     CheckOwner,
@@ -832,14 +833,19 @@ def _lec_artifact_items(
 
 def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Replace one step checklist with its current signoff-relevant evidence."""
+    from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
+
     checklist_path = Path(step.checklist.path or _step_directory(step) / "checklist.json")
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
-    items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
-    if step.name == StepEnum.EMIR.value:
-        items.extend(emir_checklist_items(workspace, _step_directory(step)))
-    if step.name in ADVISORY_FLOW_STEPS:
-        items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
+    if step.name in POST_HARDEN_STEPS:
+        items = post_harden_step_checklist_items(workspace, step)
+    else:
+        items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
+        if step.name == StepEnum.EMIR.value:
+            items.extend(emir_checklist_items(workspace, _step_directory(step)))
+        if step.name in ADVISORY_FLOW_STEPS:
+            items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
     rebuild_home_checklist(workspace)
     return not any(item["blocked"] for item in step.checklist.checklist)
@@ -910,12 +916,9 @@ def _flow_items(workspace: Workspace) -> list[dict]:
 
 def _canonical_flow_names() -> list[str]:
     try:
-        from chipcompiler.rtl2gds import build_rtl2gds_flow
+        from chipcompiler.rtl2gds import rtl2gds_step_names
 
-        return [
-            step.value if hasattr(step, "value") else str(step)
-            for step, _tool, _state in build_rtl2gds_flow()
-        ]
+        return list(rtl2gds_step_names())
     except Exception:
         return []
 
@@ -1071,6 +1074,8 @@ def rebuild_home_checklist(
         qor_step_gate_ids=QOR_STEP_GATE_IDS,
     )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
+        if step_name in POST_HARDEN_STEPS:
+            continue
         step_directory = directories.path(step_name)
         if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
             continue

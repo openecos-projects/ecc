@@ -65,7 +65,10 @@ def build_step_response(
 def _existing_design_files(step: WorkspaceStep) -> DesignFiles:
     output = step.output
     return DesignFiles(
-        def_=_existing(output.def_), verilog=_existing(output.verilog), db=_existing(output.db)
+        def_=_existing(output.def_),
+        verilog=_existing(output.verilog),
+        db=_existing(output.db),
+        gds=_existing(getattr(output, "gds", None)),
     )
 
 

@@ -88,7 +88,14 @@ for name in [*tool_module_members(), *mod.__all__]:
     assert inspect.getattr_static(mod, name, missing) is not missing, name
 
 assert mod.STEP_CONFIG_READS == {{}}
-assert mod.run_step() is False
+from chipcompiler.data import EccStep, Workspace
+try:
+    step = EccStep(name="unregistered_klayout_step", tool="klayout")
+    mod.run_step(Workspace(directory="."), step)
+except ValueError:
+    pass
+else:
+    raise AssertionError("expected ValueError for a step that is no KLayout flow step")
 assert mod.save_snapshot_image("", "") is False
 assert not any("missing interface" in msg for msg in records), records
 assert "klayout" not in sys.modules

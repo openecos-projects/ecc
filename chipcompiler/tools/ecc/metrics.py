@@ -11,6 +11,7 @@ from chipcompiler.analysis.qor.summary_contract import (
 )
 from chipcompiler.data import (
     EccStep,
+    SkippableStepEnum,
     StateEnum,
     StepEnum,
     StepMetrics,
@@ -20,6 +21,18 @@ from chipcompiler.data import (
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.tools.ecc.antenna import antenna_check_metrics
+from chipcompiler.tools.ecc.feature_evidence import (
+    DR_FIELDS,
+    LA_FIELDS,
+    feature_data,
+    local_feature,
+    lvs_count,
+    measured_la,
+    route_values,
+    select_dr,
+    wire_scale,
+)
+from chipcompiler.tools.ecc.phase_metrics import phase_details, phase_records, readable_views
 from chipcompiler.tools.ecc.qor_detail_facts import database_fact_summary, lvs_detail_summary
 from chipcompiler.tools.ecc.qor_gates import (
     STA_DRV_METRIC_IDS,
@@ -37,6 +50,7 @@ from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
     STA_POWER_SUMMARY_FILENAME,
     STA_QOR_SUMMARY_FILENAME,
+    read_power_step_summary_json,
     read_sta_qor_summary,
     read_sta_timing_paths,
     sta_qor_summary_paths,
@@ -166,6 +180,27 @@ QOR_METRIC_MAP = {
         "unit": "ratio",
         "dimension": "area_cost",
         "polarity": "target_range",
+    },
+    "effective_std_cell_utilization": {
+        "name": "effective_std_cell_utilization",
+        "display_name": "Effective Cell Density",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
+    },
+    "core_physical_occupancy": {
+        "name": "core_physical_occupancy",
+        "display_name": "Core Physical Occupancy",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
+    },
+    "die_physical_occupancy": {
+        "name": "die_physical_occupancy",
+        "display_name": "Die Physical Occupancy",
+        "unit": "ratio",
+        "dimension": "area_cost",
+        "polarity": "trend_only",
     },
     "Total io pins": {
         "name": "io_pin_count",
@@ -669,7 +704,7 @@ _POWER_ANALYSIS_METRIC_NAMES = {
     "Power leakage [uW]": "power_analysis_leakage_uw",
 }
 
-QOR_ANALYSIS_REVISION = "quality-gates-v4"
+QOR_ANALYSIS_REVISION = "quality-gates-v4-feature-2"
 
 QOR_HOTSPOT_METRIC_HINTS = {
     "place_congestion_egr_overflow_total": {
@@ -823,28 +858,6 @@ def _add_number_metric(metrics: dict, key: str, value, scale: float = 1.0) -> No
         metrics[key] = number
 
 
-def _latest_route_iteration(items):
-    if not isinstance(items, list):
-        return None
-
-    latest = None
-    latest_iter = None
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        item_iter = _qor_number(item.get("iter"))
-        if latest is None:
-            latest = item
-            latest_iter = item_iter
-        elif item_iter is None:
-            latest = item
-        elif latest_iter is None or item_iter >= latest_iter:
-            latest = item
-            latest_iter = item_iter
-
-    return latest
-
-
 def _route_layer_sort_key(layer: str) -> tuple[int, float | str, str]:
     layer_index = _qor_number(layer)
     if layer_index is None:
@@ -853,10 +866,9 @@ def _route_layer_sort_key(layer: str) -> tuple[int, float | str, str]:
 
 
 def _route_layer_metrics(route: dict, source_file) -> dict:
-    la = route.get("LA", {})
-    la = la if isinstance(la, dict) else {}
-    dr = _latest_route_iteration(route.get("DR", []))
-    dr = dr if isinstance(dr, dict) else {}
+    la = measured_la(route)
+    selected = select_dr(route)
+    dr = selected.row if selected else {}
 
     la_maps = {
         "demand": la.get("routing_demand_map"),
@@ -1547,7 +1559,7 @@ def save_rcx_spef_feature_facts(workspace: Workspace, step: WorkspaceStep) -> bo
             parse_failures=parse_failures,
         ),
     }
-    return _save_step_feature_facts(step, "rcx", facts)
+    return save_step_feature_facts(step, "rcx", facts)
 
 
 def save_cts_timing_feature_facts(step: WorkspaceStep, timing_quality: dict) -> bool:
@@ -1560,14 +1572,14 @@ def save_cts_timing_feature_facts(step: WorkspaceStep, timing_quality: dict) -> 
     feature = json_read(feature_path)
     cts = feature.get(StepEnum.CTS.value) if isinstance(feature, dict) else None
     cts = cts if isinstance(cts, dict) else {}
-    return _save_step_feature_facts(
+    return save_step_feature_facts(
         step,
         StepEnum.CTS.value,
         {**cts, "timing_quality": timing_quality},
     )
 
 
-def _save_step_feature_facts(step: WorkspaceStep, key: str, facts: dict) -> bool:
+def save_step_feature_facts(step: WorkspaceStep, key: str, facts: dict) -> bool:
     feature_path = getattr(step.feature, "step", None)
     if feature_path is None:
         return False
@@ -1831,8 +1843,11 @@ def _relative_step_path(step: WorkspaceStep, path) -> str | None:
         return None
     try:
         candidate = Path(path)
-        return candidate.relative_to(step.directory).as_posix()
-    except (TypeError, ValueError):
+        rel = candidate.relative_to(step.directory)
+        if ".." in rel.parts or not candidate.resolve().is_relative_to(step.directory.resolve()):
+            return None
+        return rel.as_posix()
+    except (OSError, RuntimeError, TypeError, ValueError):
         return None
 
 
@@ -1989,7 +2004,7 @@ def _metric_analysis_group_and_rating(
 def _sta_corner_context(step: WorkspaceStep, corner: str | None) -> dict | None:
     if step.name != StepEnum.STA.value or not corner:
         return None
-    feature = json_read(getattr(step.feature, "step", "") or "")
+    feature = feature_data(step, getattr(step.feature, "step", "") or "")
     sta = feature.get("sta") if isinstance(feature, dict) else None
     signoff_metrics = sta.get("signoff_metrics") if isinstance(sta, dict) else None
     corners = signoff_metrics.get("corners") if isinstance(signoff_metrics, dict) else None
@@ -2018,6 +2033,9 @@ _DB_FEATURE_SELECTORS = {
     "die_height": "/Design Layout/die_bounding_height",
     "die_utilization": "/Design Layout/die_usage",
     "core_utilization": "/Design Layout/core_usage",
+    "die_physical_occupancy": "/Design Layout/die_physical_occupancy",
+    "core_physical_occupancy": "/Design Layout/core_physical_occupancy",
+    "effective_std_cell_utilization": "/Design Layout/std_cell_utilization",
     "io_pin_count": "/Design Statis/num_iopins",
     "instance_count": "/Design Statis/num_instances",
     "instance_area": "/Instances/total/area",
@@ -2068,7 +2086,7 @@ def _run_feature_qor_records(step: WorkspaceStep) -> list[dict]:
 
     if feature_path is None:
         return []
-    feature = json_read(feature_path)
+    feature = feature_data(step, feature_path)
     run = feature.get("run") if isinstance(feature, dict) else None
     if not isinstance(run, dict):
         return []
@@ -2111,7 +2129,7 @@ def _timing_constraint_context(step: WorkspaceStep) -> dict | None:
 
     if feature_path is None:
         return None
-    feature = json_read(feature_path)
+    feature = feature_data(step, feature_path)
     constraints = feature.get("constraints") if isinstance(feature, dict) else None
     sdc = constraints.get("sdc") if isinstance(constraints, dict) else None
     if not isinstance(sdc, dict) or sdc.get("availability") != "available":
@@ -2313,7 +2331,7 @@ def _metric_feature_source(
 def _qor_detail_records(step: WorkspaceStep, step_metrics: StepMetrics) -> list[dict]:
     details = []
     database_path = getattr(step.feature, "db", None)
-    database_summary = database_fact_summary(database_path)
+    database_summary = database_fact_summary(local_feature(step, database_path))
     database_source = _relative_step_path(step, database_path)
     if database_summary is not None and database_source is not None:
         details.append(
@@ -2397,7 +2415,7 @@ def _qor_detail_records(step: WorkspaceStep, step_metrics: StepMetrics) -> list[
     if step.name == StepEnum.LVS.value:
         feature_path = getattr(step.feature, "step", None)
         source_path = _relative_step_path(step, feature_path)
-        summary = lvs_detail_summary(feature_path)
+        summary = lvs_detail_summary(local_feature(step, feature_path))
         if source_path is not None and summary is not None:
             details.append(
                 {
@@ -2407,7 +2425,9 @@ def _qor_detail_records(step: WorkspaceStep, step_metrics: StepMetrics) -> list[
                     "feature_source": {
                         "kind": "feature",
                         "path": source_path,
-                        "selector": "/lvs",
+                        "selector": "/lvs"
+                        if isinstance((feature_data(step, feature_path) or {}).get("lvs"), dict)
+                        else "",
                     },
                 }
             )
@@ -2419,6 +2439,15 @@ def build_qor_metrics_payload(
 ) -> dict:
     records = []
     invalid_metric_source_ids = []
+    evidence = (
+        feature_data(step, step.feature.step)
+        if step.name in {"lvs", "routing"} and step.feature.step
+        else {}
+    )
+    evidence = evidence if isinstance(evidence, dict) else {}
+    route = evidence.get("routing")
+    route = route if isinstance(route, dict) else {}
+    routing = route_values(route)
     for legacy_name, raw_value in step_metrics.data.items():
         mapping = QOR_METRIC_MAP.get(legacy_name)
         if mapping is None:
@@ -2462,6 +2491,40 @@ def build_qor_metrics_payload(
         if corner_context is not None:
             record["corner_context"] = corner_context
         source = _metric_feature_source(step, metric_id, corner=corner)
+        if source and (
+            metric_id in DR_FIELDS or metric_id in LA_FIELDS or metric_id == "lvs_count"
+        ):
+            measured = lvs_count(evidence) if metric_id == "lvs_count" else routing.get(metric_id)
+            if measured is None or measured[0] != value:
+                invalid_metric_source_ids.append(metric_id)
+                continue
+            source["selector"] = measured[1]
+            if metric_id in DR_FIELDS and "committed_dr_iter" not in route:
+                record["confidence"] = "medium"
+                source["selection"] = "legacy_max_iteration"
+            if measured[1].endswith("/violations"):
+                source["aggregation"] = "length"
+        if source and metric_id in {"place_hpwl", "place_grwl", "place_flute_wirelength"}:
+            map_data = feature_data(step, getattr(step.feature, "map", None) or "")
+            wire = map_data.get("Wirelength") if isinstance(map_data, dict) else None
+            wire = wire if isinstance(wire, dict) else {}
+            scale = wire_scale(wire, _design_dbu(step))
+            raw = wire.get(source["selector"].split("/")[-1])
+            if (
+                scale is None
+                or not isinstance(raw, (int, float))
+                or isinstance(raw, bool)
+                or raw < 0
+                or _scaled_qor_number(raw, scale=scale) != value
+            ):
+                invalid_metric_source_ids.append(metric_id)
+                continue
+            source["scale_to_um"] = scale
+            if wire.get("unit") != "um" and "dbu_per_micron" not in wire:
+                source["dbu_source"] = {
+                    "path": _relative_step_path(step, getattr(step.feature, "db", None)),
+                    "selector": "/Design Layout/design_dbu",
+                }
         if not _is_feature_source(source):
             invalid_metric_source_ids.append(metric_id)
             continue
@@ -2480,10 +2543,11 @@ def build_qor_metrics_payload(
             target_record = target_frequency_record(json_read(feature_path), source_path)
             if target_record is not None:
                 records.append(target_record)
+    records.extend(phase_records(step))
     records.sort(key=lambda record: record["id"])
     details = []
     invalid_detail_ids = []
-    for detail in _qor_detail_records(step, step_metrics):
+    for detail in [*_qor_detail_records(step, step_metrics), *phase_details(step)]:
         if _is_feature_source(detail.get("feature_source")):
             details.append(detail)
         else:
@@ -2610,6 +2674,12 @@ def _qor_blocking_issue(record: dict) -> dict | None:
 
 def _qor_missing_metrics(step: WorkspaceStep, records: list[dict]) -> list[str]:
     expected_metrics = QOR_EXPECTED_METRICS_BY_STEP.get(step.name, [])
+    if step.name == StepEnum.ROUTING.value:
+        data = feature_data(step, getattr(step.feature, "step", None) or "")
+        route = data.get("routing") if isinstance(data, dict) else None
+        status = route.get("stage_measured") if isinstance(route, dict) else None
+        if isinstance(status, dict) and status.get("LA") is False:
+            expected_metrics = [key for key in expected_metrics if key not in LA_FIELDS]
     available_metrics = {
         record.get("id") for record in records if isinstance(record.get("id"), str)
     }
@@ -2897,7 +2967,7 @@ def _sta_qor_hard_gates(records: list[dict]) -> list[dict]:
 def _signoff_readiness(step: WorkspaceStep) -> dict | None:
     if step.name not in {StepEnum.RCX.value, StepEnum.STA.value}:
         return None
-    feature = json_read(getattr(step.feature, "step", "") or "")
+    feature = feature_data(step, getattr(step.feature, "step", "") or "")
     feature_key = "rcx" if step.name == StepEnum.RCX.value else "sta"
     facts = feature.get(feature_key) if isinstance(feature, dict) else None
     signoff_metrics = facts.get("signoff_metrics") if isinstance(facts, dict) else None
@@ -3112,7 +3182,7 @@ def _drc_rule_layer_hotspot_records(step: WorkspaceStep) -> list[dict]:
     if feature_path is None:
         return []
 
-    feature = json_read(feature_path)
+    feature = feature_data(step, feature_path)
     if not isinstance(feature, dict):
         return []
     drc = feature.get("drc")
@@ -3315,13 +3385,27 @@ def build_step_metrics(
     # step matrics
     metrics = None
     match step.name:
-        case StepEnum.POST_FLOORPLAN.value:
+        case (
+            StepEnum.PRE_FLOORPLAN.value
+            | StepEnum.MACRO_PLACEMENT.value
+            | StepEnum.POST_FLOORPLAN.value
+        ):
             metrics = build_metrics_floorplan(workspace, step)
         case StepEnum.PLACEMENT.value:
             metrics = build_metrics_placement(workspace, step)
         case StepEnum.CTS.value:
             metrics = build_metrics_cts(workspace, step)
-        case StepEnum.LEGALIZATION.value:
+        case StepEnum.DIFF_SIZING.value | SkippableStepEnum.DIFF_OPT.value:
+            metrics = build_metrics_legalization(workspace, step)
+        case StepEnum.POWER_ANALYSIS.value:
+            metrics = build_metrics_power(workspace, step)
+        case StepEnum.EMIR.value:
+            metrics = build_metrics_emir(workspace, step)
+        case (
+            StepEnum.PREPLACE.value
+            | SkippableStepEnum.TIMING_OPT.value
+            | StepEnum.LEGALIZATION.value
+        ):
             metrics = build_metrics_legalization(workspace, step)
         case StepEnum.ROUTING.value:
             metrics = build_metrics_routing(workspace, step)
@@ -3345,10 +3429,11 @@ def build_step_metrics(
         return metrics
 
     info = {}
-    data = json_read(getattr(step.feature, "db", "") or "")
-    if data is not None:
-        instance_num = data.get("Design Statis", {}).get("num_instances", 0)
-        info["instance"] = instance_num
+    data = feature_data(step, getattr(step.feature, "db", "") or "")
+    if data:
+        instance_num = data.get("Design Statis", {}).get("num_instances")
+        if instance_num is not None:
+            info["instance"] = instance_num
 
         if metrics.data.get("Frequency [MHz]", 0) > 0:
             info["frequency"] = metrics.data.get("Frequency [MHz]", 0)
@@ -3363,13 +3448,45 @@ def build_step_metrics(
     return metrics
 
 
+def build_metrics_emir(workspace: Workspace, step: EccStep) -> StepMetrics | None:
+    data = feature_data(step, step.feature.step or "")
+    fields = data.get("emir") if isinstance(data, dict) else None
+    if not isinstance(fields, dict):
+        return None
+    metrics = {
+        key: fields[key]
+        for key in ("emir_ir_drop_ratio", "emir_em_violation_count")
+        if key in fields
+    }
+    return _finish_step_metrics(workspace, step, StepMetrics(), metrics)
+
+
+def build_metrics_power(workspace: Workspace, step: EccStep) -> StepMetrics | None:
+    if not step.feature.dir:
+        return None
+    path = Path(step.feature.dir) / "power_analysis.step.json"
+    path = local_feature(step, path)
+    if path is None:
+        return None
+    summary = read_power_step_summary_json(path)
+    if summary is None:
+        return None
+    metrics = {
+        "Power internal [uW]": summary.internal_uw,
+        "Power switching [uW]": summary.switching_uw,
+        "Power dynamic [uW]": summary.dynamic_uw,
+        "Power leakage [uW]": summary.leakage_uw,
+    }
+    return _finish_step_metrics(workspace, step, StepMetrics(), metrics)
+
+
 def build_metrics_db(workspace: Workspace, step: EccStep) -> dict:
     # db summary matrics
     metrics = {}
 
     metrics["Tool"] = step.tool
 
-    data = json_read(getattr(step.feature, "db", "") or "")
+    data = feature_data(step, getattr(step.feature, "db", "") or "")
     if isinstance(data, dict):
         layout = data.get("Design Layout", {})
         statistics = data.get("Design Statis", {})
@@ -3381,8 +3498,11 @@ def build_metrics_db(workspace: Workspace, step: EccStep) -> dict:
             ("Core area [μm^2]", "core_area", 3),
             ("Die width [um]", "die_bounding_width", None),
             ("Die height [um]", "die_bounding_height", None),
-            ("Die util", "die_usage", 2),
-            ("Core util", "core_usage", 2),
+            ("Die util", "die_usage", None),
+            ("Core util", "core_usage", None),
+            ("die_physical_occupancy", "die_physical_occupancy", None),
+            ("core_physical_occupancy", "core_physical_occupancy", None),
+            ("effective_std_cell_utilization", "std_cell_utilization", None),
         ):
             value = _qor_number(layout.get(key))
             if value is None:
@@ -3479,7 +3599,7 @@ def build_metrics_drc(workspace: Workspace, step: EccStep) -> StepMetrics | None
 
     # step matrics
     json_path = getattr(step.feature, "step", "") or ""
-    data = json_read(json_path)
+    data = feature_data(step, json_path)
     if isinstance(data, dict):
         drc = data.get("drc", {})
         if isinstance(drc, dict):
@@ -3502,21 +3622,11 @@ def build_metrics_lvs(workspace: Workspace, step: EccStep) -> StepMetrics | None
 
     # step matrics
     json_path = getattr(step.feature, "step", "") or ""
-    data = json_read(json_path)
+    data = feature_data(step, json_path)
     if isinstance(data, dict):
-        violation_count = data.get("violation_count")
-        violations = data.get("violations")
-        # Prefer explicit violation_count (bounded summary); fall back to
-        # len(violations) for legacy full ilvs.json files. No usable count
-        # leaves the metric unavailable instead of reporting a clean 0.
-        if (
-            isinstance(violation_count, int)
-            and not isinstance(violation_count, bool)
-            and violation_count >= 0
-        ):
-            metrics["lvs_count"] = violation_count
-        elif isinstance(violations, list):
-            metrics["lvs_count"] = len(violations)
+        result = lvs_count(data)
+        if result is not None:
+            metrics["lvs_count"] = result[0]
 
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
@@ -3543,14 +3653,14 @@ def build_metrics_routing(workspace: Workspace, step: EccStep) -> StepMetrics | 
 
     # step matrics
     json_path = getattr(step.feature, "db", "") or ""
-    data = json_read(json_path)
+    data = feature_data(step, json_path)
     if isinstance(data, dict):
         nets = data.get("Nets", {})
         if isinstance(nets, dict):
             _add_number_metric(metrics, "wire_len", nets.get("wire_len"))
             _add_number_metric(metrics, "num_via", nets.get("num_via"))
 
-    route_data = json_read(getattr(step.feature, "step", "") or "")
+    route_data = feature_data(step, getattr(step.feature, "step", "") or "")
     if isinstance(route_data, dict):
         route = route_data.get(StepEnum.ROUTING.value, {})
         route = route if isinstance(route, dict) else {}
@@ -3558,41 +3668,7 @@ def build_metrics_routing(workspace: Workspace, step: EccStep) -> StepMetrics | 
             route,
             getattr(step.feature, "step", "") or "",
         )
-        la = route.get("LA", {})
-        la = la if isinstance(la, dict) else {}
-        _add_number_metric(
-            metrics,
-            "route_la_total_overflow",
-            la.get("total_overflow"),
-        )
-        _add_number_metric(
-            metrics,
-            "route_la_total_demand",
-            la.get("total_demand"),
-        )
-
-        dr = _latest_route_iteration(route.get("DR", []))
-        if dr is not None:
-            _add_number_metric(
-                metrics,
-                "route_dr_total_violation_count",
-                dr.get("total_violation_num"),
-            )
-            _add_number_metric(
-                metrics,
-                "route_dr_total_patch_count",
-                dr.get("total_patch_num"),
-            )
-            _add_number_metric(
-                metrics,
-                "route_dr_total_wirelength",
-                dr.get("total_wire_length"),
-            )
-            _add_number_metric(
-                metrics,
-                "route_dr_total_via_count",
-                dr.get("total_via_num"),
-            )
+        metrics.update({key: value for key, (value, _) in route_values(route).items()})
 
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
@@ -3606,7 +3682,7 @@ def build_metrics_rcx(workspace: Workspace, step: EccStep) -> StepMetrics | None
 
     metrics = {}
     metrics.update(build_metrics_db(workspace, step))
-    feature = json_read(getattr(step.feature, "step", "") or "")
+    feature = feature_data(step, getattr(step.feature, "step", "") or "")
     rcx = feature.get("rcx") if isinstance(feature, dict) else None
     rcx = rcx if isinstance(rcx, dict) else {}
     signoff_metrics = rcx.get("signoff_metrics")
@@ -3686,8 +3762,8 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
     hold_tns_corner = ""
     frequency = None
     frequency_corner = ""
-    setup_violation_count = 0
-    hold_violation_count = 0
+    setup_violation_count = None
+    hold_violation_count = None
 
     for summary in summaries:
         if summary.setup_wns is not None and (setup_wns is None or summary.setup_wns < setup_wns):
@@ -3707,8 +3783,11 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
         ):
             frequency = summary.frequency_mhz
             frequency_corner = summary.corner
-        setup_violation_count += summary.setup_nvp or 0
-        hold_violation_count += summary.hold_nvp or 0
+    if summaries and len(summaries) == len(qor_paths):
+        if all(summary.setup_nvp is not None for summary in summaries):
+            setup_violation_count = sum(s.setup_nvp for s in summaries if s.setup_nvp is not None)
+        if all(summary.hold_nvp is not None for summary in summaries):
+            hold_violation_count = sum(s.hold_nvp for s in summaries if s.hold_nvp is not None)
 
     _add_number_metric(metrics, "max_WNS", setup_wns)
     _add_number_metric(metrics, "max_TNS", setup_tns)
@@ -3775,7 +3854,7 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
         for corner in signoff_metrics["corners"]
     }
     metrics["sta_path_group_metrics"] = _sta_path_group_metrics(summaries, corner_contexts)
-    if not _save_step_feature_facts(
+    if not save_step_feature_facts(
         step,
         "sta",
         {
@@ -3826,11 +3905,12 @@ def build_metrics_harden(workspace: Workspace, step: EccStep) -> StepMetrics | N
     metrics["harden_artifact_missing_count"] = sum(
         1 for exists in artifact_checks.values() if exists == 0
     )
-    if not _save_step_feature_facts(
+    if not save_step_feature_facts(
         step,
         "harden",
         {
             "artifacts": artifact_checks,
+            "readable": readable_views(step),
             "artifact_missing_count": metrics["harden_artifact_missing_count"],
         },
     ):
@@ -3851,16 +3931,22 @@ def build_metrics_legalization(workspace: Workspace, step: EccStep) -> StepMetri
     # db summary matrics
     metrics.update(build_metrics_db(workspace, step))
 
-    # Current legalization feature output only carries run facts.  Movement
     return _finish_step_metrics(workspace, step, step_metrics, metrics)
 
 
-def _design_dbu(step: EccStep) -> float | None:
+def _design_dbu(step: WorkspaceStep) -> float | None:
     """Database units per um recorded in the design summary of *step*."""
-    data = json_read(getattr(step.feature, "db", "") or "")
+    data = feature_data(step, getattr(step.feature, "db", "") or "")
     layout = data.get("Design Layout") if isinstance(data, dict) else None
-    dbu = _qor_number(layout.get("design_dbu")) if isinstance(layout, dict) else None
-    return float(dbu) if dbu is not None and dbu > 0 else None
+    dbu = layout.get("design_dbu") if isinstance(layout, dict) else None
+    return (
+        float(dbu)
+        if isinstance(dbu, (int, float))
+        and not isinstance(dbu, bool)
+        and dbu > 0
+        and float(dbu).is_integer()
+        else None
+    )
 
 
 def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None:
@@ -3877,7 +3963,7 @@ def build_metrics_cts(workspace: Workspace, step: EccStep) -> StepMetrics | None
 
     # step matrics
     json_path = getattr(step.feature, "step", "") or ""
-    data = json_read(json_path)
+    data = feature_data(step, json_path)
     if isinstance(data, dict):
         cts = data.get(StepEnum.CTS.value, {})
         cts = cts if isinstance(cts, dict) else {}
@@ -3940,7 +4026,7 @@ def build_metrics_placement(workspace: Workspace, step: EccStep) -> StepMetrics 
     # Placement congestion and wirelength are emitted through placement.map.json.
     # The old placement.step.json overflow/bin fields are not part of the current
     # DreamPlace feature contract.
-    map_data = json_read(getattr(step.feature, "map", None) or "")
+    map_data = feature_data(step, getattr(step.feature, "map", None) or "")
     if isinstance(map_data, dict):
         metrics["place_map_metrics"] = _place_map_metrics(
             map_data,
@@ -3948,9 +4034,10 @@ def build_metrics_placement(workspace: Workspace, step: EccStep) -> StepMetrics 
         )
         wirelength = map_data.get("Wirelength", {})
         wirelength = wirelength if isinstance(wirelength, dict) else {}
-        _add_number_metric(metrics, "HPWL", wirelength.get("HPWL"), scale=0.001)
-        _add_number_metric(metrics, "GRWL", wirelength.get("GRWL"), scale=0.001)
-        _add_number_metric(metrics, "FLUTE", wirelength.get("FLUTE"), scale=0.001)
+        scale = wire_scale(wirelength, _design_dbu(step))
+        if scale is not None:
+            for field in ("HPWL", "GRWL", "FLUTE"):
+                _add_number_metric(metrics, field, wirelength.get(field), scale=scale)
 
         congestion = map_data.get("Congestion", {})
         congestion = congestion if isinstance(congestion, dict) else {}

@@ -25,6 +25,7 @@ def create_step(
     output_verilog: Path | None = None,
     output_gds: Path | None = None,
     *,
+    input_gds: Path | None = None,
     step_directory: Path | None = None,
     initialize_config: bool = False,
     check_dependency: bool = True,
@@ -48,6 +49,7 @@ def create_step(
             output_verilog,
             output_gds,
             step_directory,
+            input_gds=input_gds,
         )
 
     # check eda tool exist
@@ -66,6 +68,7 @@ def create_step(
         output_verilog=output_verilog,
         output_gds=output_gds,
         step_directory=step_directory,
+        input_gds=input_gds,
     )
 
     # build step sub workspace
@@ -88,6 +91,8 @@ def _build_deferred_step(
     output_verilog: Path | None,
     output_gds: Path | None,
     step_directory: Path | None,
+    *,
+    input_gds: Path | None = None,
 ) -> WorkspaceStep:
     """Build an unselected optional step without importing its EDA package.
 
@@ -125,6 +130,7 @@ def _build_deferred_step(
         output_gds=output_gds,
         step_directory=step_directory,
         tool=eda,
+        input_gds=input_gds,
     )
 
 

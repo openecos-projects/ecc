@@ -178,6 +178,21 @@ class FlowInputResolver:
             if anchor is not None and (not require_created or anchor in self._created):
                 return anchor, False
 
+        if policy.input_source is FlowInputSource.LATEST_PNR:
+            for previous in reversed(self._records[:index]):
+                if (
+                    is_lec_record(previous)
+                    or is_advisory_record(previous)
+                    or is_skipped_record(previous)
+                    or ledger_category(previous) is not FlowStepCategory.PNR
+                ):
+                    continue
+                name = step_name(previous)
+                if require_created and name not in self._created:
+                    continue
+                return name or None, False
+            return None, False
+
         anchor = checker_batch_anchor(self._records, index)
         if anchor is not None and (not require_created or anchor in self._created):
             return anchor, False

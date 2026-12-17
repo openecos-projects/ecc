@@ -102,25 +102,29 @@ class FlowPlan:
 
 
 def preset_chain(
-    preset: str, *, lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE
+    preset: str,
+    *,
+    lec_engine: LECEngineEnum | str = DEFAULT_LEC_ENGINE,
+    klayout_signoff: bool = False,
 ) -> tuple[ChainStep, ...]:
     """The full step chain of *preset*, LEC steps bound to *lec_engine*."""
     from chipcompiler import rtl2gds as rtl2gds_api
 
-    builder = rtl2gds_api.get_flow_builders().get(preset)
-    if builder is None:
+    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    if steps is None:
         raise ValueError(f"unknown flow preset: {preset!r}")
     return tuple(
         (str(step), str(tool))
-        for step, tool, _state in rtl2gds_api.substitute_lec_engine(builder(), lec_engine)
+        for step, tool, _state in rtl2gds_api.substitute_lec_engine(steps, lec_engine)
     )
 
 
 def flow_target(chain: Sequence[ChainStep]) -> str:
-    """The step *chain* ends with: its last step that is not an inserted check."""
+    """The step *chain* ends with: its last required step that is not an inserted check."""
     from chipcompiler.rtl2gds import parse_inserted_step
 
-    return next(name for name, _tool in reversed(chain) if parse_inserted_step(name) is None)
+    plain = [name for name, _tool in chain if parse_inserted_step(name) is None]
+    return next((name for name in reversed(plain) if name not in _OPTIONAL_STEPS), plain[-1])
 
 
 def inserted_chain(

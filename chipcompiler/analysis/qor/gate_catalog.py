@@ -22,6 +22,10 @@ QOR_STEP_GATE_IDS = {
         "qor.mpc.minimum_area",
         "qor.mpc.maximum_area",
     ),
+    SkippableStepEnum.GDS_DRC.value: ("qor.gds_drc.clean",),
+    SkippableStepEnum.GDS_ANTENNA.value: ("qor.gds_antenna.clean",),
+    SkippableStepEnum.DENSITY_CHECK.value: ("qor.density.clean",),
+    SkippableStepEnum.GDS_LVS.value: ("qor.gds_lvs.clean",),
 }
 
 

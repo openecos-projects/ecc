@@ -412,7 +412,12 @@ def _preflight_environment(
     None means ready.
     """
     from chipcompiler.cli.inspection import env_probe
-    from chipcompiler.rtl2gds import resolve_insert_steps, resolve_lec_engine, resolve_skip_steps
+    from chipcompiler.rtl2gds import (
+        resolve_insert_steps,
+        resolve_klayout_signoff,
+        resolve_lec_engine,
+        resolve_skip_steps,
+    )
 
     if preset is None:
         return None
@@ -424,15 +429,19 @@ def _preflight_environment(
     )
     lec_engine = resolve_lec_engine(flow_config)
     insert = resolve_insert_steps(flow_config)
+    klayout_signoff = resolve_klayout_signoff(flow_config)
     probes = env_probe.probe_environment(
         env_probe.probe_components_for_preset(
-            preset, skip=skip, lec_engine=lec_engine, insert=insert
+            preset,
+            skip=skip,
+            lec_engine=lec_engine,
+            insert=insert,
+            klayout_signoff=klayout_signoff,
         )
     )
     from chipcompiler import rtl2gds as rtl2gds_api
 
-    builder = rtl2gds_api.get_flow_builders().get(preset)
-    steps = [] if builder is None else builder()
+    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff) or []
     steps = rtl2gds_api.insert_flow_steps(
         rtl2gds_api.filter_flow_steps(rtl2gds_api.substitute_lec_engine(steps, lec_engine), skip),
         insert,
@@ -456,6 +465,7 @@ def _preflight_flow_range(flow_config: dict, project: str | None, cfg=None) -> C
     from chipcompiler.rtl2gds import (
         build_flow_range,
         resolve_insert_steps,
+        resolve_klayout_signoff,
         resolve_lec_engine,
         resolve_skip_steps,
     )
@@ -470,6 +480,7 @@ def _preflight_flow_range(flow_config: dict, project: str | None, cfg=None) -> C
             ),
             lec_engine=resolve_lec_engine(flow_config),
             insert=resolve_insert_steps(flow_config),
+            klayout_signoff=resolve_klayout_signoff(flow_config),
         )
     except ValueError:
         # Range spellings are validated where they are declared (CLI ranges

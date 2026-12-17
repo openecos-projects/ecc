@@ -119,6 +119,11 @@ class CollectorAnalysisMixin:
             from chipcompiler.tools.yosys.metrics import build_step_metrics
 
             checker_class = YosysChecklist
+        elif step.tool == ToolName.SIZER:
+            from chipcompiler.tools.ecc_sizer.checklist import SizerChecklist
+            from chipcompiler.tools.ecc_sizer.metrics import build_step_metrics
+
+            checker_class = SizerChecklist
         elif step.tool == ToolName.DREAMPLACE:
             from chipcompiler.tools.ecc.metrics import build_step_metrics
             from chipcompiler.tools.ecc_dreamplace.checklist import DreamplaceChecklist

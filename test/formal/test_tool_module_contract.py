@@ -25,9 +25,6 @@ from chipcompiler.tools import eda
 from chipcompiler.tools.protocol import ToolModule, tool_module_functions
 
 _EXEMPT_PACKAGES = {
-    # Image-only utility behind save_gds_image; also not importable without
-    # the optional klayout native package.
-    "klayout_tool",
     # Shared helper package; owns no step type.
     "utility",
 }
@@ -89,6 +86,7 @@ def test_discovery_finds_flow_step_tools():
         "ecc_sizer",
         "yosys",
         "kepler_formal",
+        "klayout_tool",
     } <= set(discovered), (
         f"discovery regressed; packages exempt only via {_EXEMPT_PACKAGES}: {discovered}"
     )
@@ -106,6 +104,7 @@ def _conforming_fake_module() -> ModuleType:
         output_gds=None,
         *,
         step_directory=None,
+        input_gds=None,
     ):
         return None
 

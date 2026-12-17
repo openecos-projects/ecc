@@ -2063,6 +2063,8 @@ ecc report checklist --project gcd
 
 ### 12.4 step — 单步骤 feature / analysis / checklist 报告（只读预览）
 
+按步骤查指标 ID、计算方法、单位及缺失条件，见 [逐步骤指标参考](ecc-step-metrics.cn.md)。
+
 直接在终端预览**单个 step** 的三类产物，不写任何文件、不刷新任何快照（与 `report qor/checklist` 不同，本命令不加载 Workspace，因此不会触发配置迁移或追加 workspace 日志）。它是 `ecc status` 的深挖对应物：`status` 回答"run 跑到哪了"，`report step` 回答"这一步到底发生了什么"：
 
 - 不带参数：全部 step 概览表（状态、runtime、峰值内存、指标数、quality、checklist 状态）

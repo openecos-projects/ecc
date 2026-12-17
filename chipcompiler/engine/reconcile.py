@@ -114,7 +114,9 @@ def _relation_with_skipped_steps(
     from chipcompiler.rtl2gds import parse_inserted_step
 
     # A corrupted (right name, foreign tool) entry is never silently ignored.
-    canonical_tools = {name: tool for name, tool, _state in _canonical_rtl2gds_flow_entries()}
+    canonical_tools = {
+        name: tool for name, tool, _state in _canonical_rtl2gds_flow_entries(klayout_signoff=True)
+    }
     excluded = set(skip)
     kept = [
         entry
@@ -225,6 +227,7 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
         filter_flow_steps,
         insert_flow_steps,
         resolve_insert_steps,
+        resolve_klayout_signoff,
         resolve_lec_engine,
     )
 
@@ -234,9 +237,12 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
     start, end = flow_range
     preset = flow_section.get("preset") if isinstance(flow_section, dict) else None
     chain = (
-        _flow_entries_for_config({"preset": preset})
+        # The preset's chain grows the KLayout steps when klayout_signoff is on.
+        _flow_entries_for_config(
+            {key: flow_section[key] for key in ("preset", "klayout_signoff") if key in flow_section}
+        )
         if isinstance(preset, str)
-        else _canonical_rtl2gds_flow_entries()
+        else _canonical_rtl2gds_flow_entries(klayout_signoff=resolve_klayout_signoff(flow_section))
     )
     names = [name for name, _tool, _state in chain]
     entries = [
