@@ -473,6 +473,8 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 | `mode` | `auto` | `auto` 自动摆放 IO 引脚；`file` 从 `file_path` 读取 IO 引脚位置；`io_cell` 自动摆放 IO pad 单元 |
 | `file_path` | `""` | `mode=file` 时使用的 IO 引脚位置文件 |
 | `io_layer_list` | `["MET3","MET4"]` | IO 引脚允许的金属层 |
+| `io_cell.mode` | `auto` | `auto` 由 iFP 自动摆放 IO ring；`file` 按 `io_cell.file_path` 摆放每个 ring 单元 |
+| `io_cell.file_path` | `""` | `io_cell.mode=file` 时必填：IO cell 摆放文件（绝对路径） |
 | `io_cell.definition_file_path` | `""` | `io_cell` 模式必填：定义 corner、信号、电源及 filler 单元的 JSON |
 | `io_cell.power.target_group_spacing` | 1000.0 | IO 电源组的目标间距（µm），必须大于 0 |
 | `io_cell.auto_resize.enable` | `true` | IO ring 放不下时，允许 iFP 扩大 die |
@@ -494,6 +496,42 @@ iFP 按生成的 floorplan 配置所在目录解析相对路径，不是项目�
 `floorplan.pdn_generator.global_connect` 配置定义中电源网络与引脚的连接，
 并为 IO ring 留出足够的 core margin。定义文件由用户或 PDK 提供；ECC 不推测
 IO 单元类型，也不会自动往 RTL 插入信号 IO cell。
+
+`auto` 模式下，iFP 按网表顺序把信号 pad 轮流分到各边（下、右、上、左），
+再在其间补上电源组和 filler。若要指定每个 pad 的位置，请用文件摆放 ring：
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set floorplan.io_placer.io_cell.mode=file \
+  --set "floorplan.io_placer.io_cell.file_path=/absolute/path/io_ring.txt" \
+  --set floorplan.die_builder.mode=die_size \
+  --set floorplan.die_builder.die_size.width_micron=1200 \
+  --set floorplan.die_builder.die_size.height_micron=1200
+```
+
+文件每行一个 ring 单元，`#` 之后为注释：
+
+```text
+# instance   edge    offset_um  [master]  [orient]
+u_pad_clk    bottom  120.0
+IO_VDD_B0    bottom  150.0      PVDD1
+FILL_B0      bottom  180.0      PFILL10
+```
+
+- `edge` 取 `bottom`、`right`、`top` 或 `left`。`offset_um` 从该边起点的
+  角逆时针计量：下边从左、右边从下、上边从右、左边从上。每边第一个单元从
+  corner 单元的尺寸处开始。
+- 网表中的 pad 只需写实例名；网表中没有的单元（电源 pad、ring 单元、filler）
+  还需写 master。`orient` 默认取该边的方向。
+- 四个 corner 由 iFP 自动摆放。每边的单元须从角到角完整覆盖、无空隙或重叠，
+  电源 pad 须符合定义文件中的组顺序和目标间距，网表中的每个信号 pad 都必须出现。
+- 文件模式会关闭 `io_cell.auto_resize`，因此请固定 die 尺寸
+  （`die_builder.mode=die_size`）。简便做法：先用 `auto` 跑一次，再从其
+  floorplan DEF 中复制摆放结果和 die 尺寸。
+
+ECC 在 `pre_floorplan` 和 `post_floorplan` 之前检查：文件模式要求
+`floorplan.io_placer.mode=io_cell` 且文件存在；文件内容由 iFP 检查。
 
 核心与 IO 使用不同电源（如 VDD/VSS、VDDIO/VSSIO）时，还须明确哪组已声明的
 网络供给核心 rail 和 stripe：

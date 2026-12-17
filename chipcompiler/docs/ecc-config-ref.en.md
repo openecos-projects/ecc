@@ -484,6 +484,8 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path`; `io_cell` automatically places IO pad cells |
 | `file_path` | `""` | IO-pin location file used when `mode=file` |
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
+| `io_cell.mode` | `auto` | `auto` lets iFP place the IO ring; `file` places every ring cell from `io_cell.file_path` |
+| `io_cell.file_path` | `""` | Required when `io_cell.mode=file`: the IO cell placement file (absolute path) |
 | `io_cell.definition_file_path` | `""` | Required in `io_cell` mode: JSON defining corner, signal, power and filler cells |
 | `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
 | `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
@@ -506,6 +508,48 @@ copy this file. Load the matching IO LEFs/Liberty files (§3), configure
 `floorplan.pdn_generator.global_connect` for the definition's power nets/pins,
 and reserve sufficient core margins for the IO ring. The definition is supplied
 by the user/PDK; ECC does not infer IO cell types or add signal pads to the RTL.
+
+In `auto` mode iFP deals the signal pads onto the sides in netlist order
+(bottom, right, top, left) and fills in power groups and fillers around them.
+To choose which pad goes where, place the ring from a file:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set floorplan.io_placer.io_cell.mode=file \
+  --set "floorplan.io_placer.io_cell.file_path=/absolute/path/io_ring.txt" \
+  --set floorplan.die_builder.mode=die_size \
+  --set floorplan.die_builder.die_size.width_micron=1200 \
+  --set floorplan.die_builder.die_size.height_micron=1200
+```
+
+The file has one line per ring cell; `#` starts a comment:
+
+```text
+# instance   edge    offset_um  [master]  [orient]
+u_pad_clk    bottom  120.0
+IO_VDD_B0    bottom  150.0      PVDD1
+FILL_B0      bottom  180.0      PFILL10
+```
+
+- `edge` is `bottom`, `right`, `top` or `left`. `offset_um` runs
+  counterclockwise from the corner where the side starts: bottom from the
+  left, right from the bottom, top from the right, left from the top. The
+  first cell on a side starts at the corner cell's size.
+- A netlist pad needs only its instance name. A cell the netlist lacks
+  (power pad, ring cell, filler) also needs its master. `orient` defaults to
+  the side's orientation.
+- iFP places the four corners itself. The cells on each side must cover it
+  from corner to corner with no gap or overlap, power pads must follow the
+  definition's group order and target spacing, and every signal pad in the
+  netlist must appear.
+- File mode turns off `io_cell.auto_resize`, so fix the die size
+  (`die_builder.mode=die_size`). A simple start: run `auto` once and copy the
+  placement and die size from its floorplan DEF.
+
+ECC checks before `pre_floorplan` and `post_floorplan` that file mode has
+`floorplan.io_placer.mode=io_cell` and an existing file; iFP checks the
+contents.
 
 With separate core and IO supplies (e.g. VDD/VSS and VDDIO/VSSIO), also identify
 which declared nets feed the core rails and stripes:
