@@ -11,7 +11,11 @@ from types import SimpleNamespace
 
 from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.eccdb_module import EccModule
-from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
+from chipcompiler.tools.ecc.timing_constraints import (
+    prepare_timing_context,
+    reads_clock_tree,
+    step_tcl_path,
+)
 from chipcompiler.utility.path import optional_path
 
 from .native import database_api
@@ -56,7 +60,7 @@ class DreamplaceModule:
         if config.get("cell_model_schema") is None:
             config.pop("cell_model_schema", None)
 
-        if mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.TIMING_DRIVEN_DP):
+        if mode is DreamplaceRunMode.DIFF_OPT:
             from .diff_opt import apply_diff_opt_defaults
 
             config = apply_diff_opt_defaults(config)
@@ -67,6 +71,20 @@ class DreamplaceModule:
         elif mode is not DreamplaceRunMode.PLACEMENT:
             config.update(GEOMETRY_ONLY_CONFIG)
 
+        # Resolve the backend before selecting the flow defaults. The ECCDB
+        # binding has no FastEgrSession, even for legacy "ecc" configurations.
+        database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
+        if (
+            mode is not DreamplaceRunMode.PLACEMENT
+            or database_api(database) is not None
+            or config.get("place_io_engine", "ecc") == "ecc"
+        ):
+            if config.get("place_io_engine", "ecc") == "ecc":
+                # Previously resolved step files may contain legacy defaults.
+                config.pop("fast_egr_l_shape_flag", None)
+                config.pop("fast_egr_area_adjust_flag", None)
+            config["place_io_engine"] = "eccdb"
+
         params = params_cls()
         params.fromJson(config)
         for name in config:
@@ -74,7 +92,7 @@ class DreamplaceModule:
                 continue
             setattr(params, f"_{name}_explicit", True)
 
-        from dreamplace.flows.flow_config import apply_flow_defaults
+        from dreamplace.flows.config.resolver import apply_flow_defaults
 
         apply_flow_defaults(params)
         # Params normalizes path-like values to str on assignment (they are also
@@ -91,28 +109,24 @@ class DreamplaceModule:
         for name, value in MODE_FLAGS.get(mode, {}).items():
             setattr(params, name, value)
 
-        discrete = mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.DIFF_SIZING, DreamplaceRunMode.TIMING_DRIVEN_DP)
-        if discrete:
-            params.place_io_engine = "eccdb"
-        elif mode is not DreamplaceRunMode.PLACEMENT:
-            params.place_io_engine = "eccdb"
+        discrete = mode in (
+            DreamplaceRunMode.DIFF_OPT,
+            DreamplaceRunMode.DIFF_SIZING,
+            DreamplaceRunMode.TIMING_DRIVEN_DP,
+        )
+        if not discrete and mode is not DreamplaceRunMode.PLACEMENT:
             params.diff_timing_driven_placement = 0
             params.with_sta = 0
             params.timing_opt_flag = 0
             params.timing_eval_flag = 0
             params.differentiable_timing_obj = 0
 
-        database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
-        if database_api(database) is not None:
-            params.place_io_engine = "eccdb"
-        backend = getattr(params, "place_io_engine", "eccdb")
-        if backend == "ecc":
-            params.place_io_engine = backend = "eccdb"
+        backend = params.place_io_engine
         if backend == "openroad":
             params.design_inputs = self._openroad_design_inputs(params)
         elif backend in ("ecc", "eccdb") and (discrete or self._timing_active(params)):
             params.design_inputs = self._ecc_design_inputs(params)
-            if mode is DreamplaceRunMode.DIFF_OPT:
+            if mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.TIMING_DRIVEN_DP):
                 params.design_inputs.update(spef="", spef_path="", rcx_config="")
 
         return params
@@ -159,17 +173,40 @@ class DreamplaceModule:
 
     def _ecc_design_inputs(self, params) -> dict:
         existing = dict(getattr(params, "design_inputs", {}) or {})
-        gr_timing = getattr(params, "timing_rc_mode", "placement") == "gr"
+        rc_mode = getattr(params, "timing_rc_mode", "placement")
+        spef_rc = rc_mode == "spef"
+        if spef_rc:
+            spef_input = str(getattr(params, "spef_input", "") or "").strip()
+            if not spef_input:
+                fallback = (
+                    existing.get("spef_input")
+                    or existing.get("spef")
+                    or getattr(self.workspace.pdk, "spef", None)
+                    or ""
+                )
+                spef_input = str(fallback).strip()
+            if spef_input:
+                candidate = Path(spef_input)
+                if not candidate.is_absolute() and getattr(self.workspace, "directory", None):
+                    ws_candidate = Path(self.workspace.directory) / candidate
+                    if ws_candidate.is_file():
+                        candidate = ws_candidate
+                    else:
+                        candidate = Path(self._resolve_pdk_path(spef_input))
+                params.spef_input = str(candidate)
         sta_config = existing.get("sta_config")
         if not sta_config:
             sta_config = self.workspace.config.get("sta", "")
         rcx_config = existing.get("rcx_config", "")
-        if gr_timing:
-            # Native STA supplies cell/SDC metadata. GRParasiticsOp owns wire
-            # RC, so neither initial nor terminal export needs native RCX/SPEF.
+        if rc_mode in {"placement", "gr", "spef"}:
+            # Placement, GR, and SPEF timing modes supply wire RC without
+            # running native RCX extraction. Only SPEF mode forwards a SPEF
+            # snapshot to native STA; placement and GR modes must not inherit a
+            # stale PDK SPEF.
             rcx_config = ""
             existing.pop("spef_path", None)
-        return {
+        spef = str(getattr(params, "spef_input", "") or "") if spef_rc else ""
+        design_inputs = {
             **existing,
             "tech_lef": getattr(self.workspace.pdk, "tech", None) or "",
             "lef": list(getattr(self.workspace.pdk, "lefs", None) or []),
@@ -177,13 +214,16 @@ class DreamplaceModule:
             "def": self.input_def or "",
             "verilog": self.input_verilog or "",
             "sdc": step_tcl_path(self.workspace, self.step) or "",
-            "spef": ("" if gr_timing else (getattr(self.workspace.pdk, "spef", None) or "")),
+            "spef": spef,
             "sta_config": sta_config or "",
             "rcx_config": rcx_config or "",
             "work_dir": Path(self.result_dir) / "native_sta",
             "thread_number": int(getattr(params, "num_threads", 2) or 2),
             "max_paths": 20,
         }
+        if spef_rc or reads_clock_tree(self.step):
+            design_inputs.setdefault("timing_mode", "complete")
+        return design_inputs
 
     def _log_path(self, *, mode: DreamplaceRunMode) -> str:
         log_name = {
@@ -197,7 +237,7 @@ class DreamplaceModule:
         return os.path.join(self.result_dir, log_name)
 
     def _file_handler_path(self, *, mode: DreamplaceRunMode) -> str:
-        if mode is DreamplaceRunMode.MACRO_PLACEMENT:
+        if mode in (DreamplaceRunMode.MACRO_PLACEMENT, DreamplaceRunMode.TIMING_DRIVEN_DP):
             return self._log_path(mode=mode)
         if mode is DreamplaceRunMode.LEGALIZATION and self.step.name != StepEnum.LEGALIZATION.value:
             return self._log_path(mode=mode)
@@ -321,5 +361,6 @@ class DreamplaceModule:
         if self.step.name != SkippableStepEnum.TIMING_OPT.value:
             return False
         return self._run(mode=DreamplaceRunMode.TIMING_DRIVEN_DP)
+
 
 __all__ = ["DreamplaceModule", "DreamplaceRunMode"]

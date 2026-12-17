@@ -49,7 +49,10 @@ def test_record_reports_value_default_and_source_per_layer(
     workspace = _workspace(
         tmp_path,
         minimal_ics55_pdk_factory,
-        {**default_ics55_parameters, PARAM_SOURCES_KEY: {"placement:place.cell_padding_x": "cli"}},
+        {
+            **default_ics55_parameters,
+            PARAM_SOURCES_KEY: {"placement:place.cell_padding_sites": "cli"},
+        },
     )
     schema = lookup_schema("place.target_density")
     assert schema is not None
@@ -69,7 +72,7 @@ def test_record_reports_value_default_and_source_per_layer(
         "default": 0.4,
         "source": "workspace",
     }
-    assert _record(record, "place.cell_padding_x")["source"] == "cli"
+    assert _record(record, "place.cell_padding_sites")["source"] == "cli"
     assert _record(record, "place.stop_overflow")["source"] == "default"
     assert record["config"]["dreamplace"]["target_density"] == 0.5
 

@@ -262,6 +262,7 @@ def execute_step_subprocess(
         start_time,
         peak_memory_mb - start_memory_mb,
         failure=failure,
+        response=response if cancel_error is None else None,
         resource_observation=resource_observation,
     )
 
@@ -293,10 +294,10 @@ def _restore_rcx_outputs(step: WorkspaceStep, spef: tuple[Path, ...]) -> str | N
         or output.dir is None
         or not spef
         or any(
-            path.parent != Path(output.dir) or not is_spef_path(path) or not spef_logical_stem(path)
+            path.parent != Path(output.dir) or not path.name.endswith((".spef", ".spef.gz"))
             for path in spef
         )
-        or len({spef_logical_stem(p) for p in spef}) != len(spef)
+        or len({p.name.removesuffix(".gz") for p in spef}) != len(spef)
     ):
         return "RCX worker did not return a valid published SPEF set"
     output.spef[:] = list(spef)
@@ -352,6 +353,8 @@ def _result(
     return StepExecutionResult(
         publication_degraded=publication_degraded,
         error=failure.message if failure is not None else None,
+        substage=response.substage if response else None,
+        structured_error=response.structured_error if response else None,
         error_kind=failure.kind if failure is not None else None,
         elapsed_seconds=elapsed,
         peak_memory_mb=peak_memory_mb,

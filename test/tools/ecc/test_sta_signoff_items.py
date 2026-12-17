@@ -39,6 +39,11 @@ def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
 
     assert items[0]["spef_file"] == str(tmp_path / "rcx_ecc" / "output" / "gcd_Cworst_125C.spef")
 
+    compressed = Path(items[0]["spef_file"] + ".gz")
+    compressed.parent.mkdir(parents=True, exist_ok=True)
+    compressed.write_bytes(b"compressed")
+    assert ecc_runner.collect_sta_signoff_items(workspace, step)[0]["spef_file"] == str(compressed)
+
 
 def test_sta_entry_workspace_uses_declared_spef(tmp_path):
     config_dir = tmp_path / "config"

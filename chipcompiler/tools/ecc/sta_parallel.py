@@ -390,8 +390,9 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
                         reuse_inputs=input_bundle is not None,
                         feature_step=False,
                     )
-                    persist_layout_parameters(workspace, step, json_read(step.feature.db or ""))
-                    return True
+                    return persist_layout_parameters(
+                        workspace, step, json_read(step.feature.db or "")
+                    )
 
                 timing = _ParallelTiming(
                     prepare_snapshot, workspace, step, workers, len(items), root

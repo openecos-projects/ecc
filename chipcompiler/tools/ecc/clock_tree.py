@@ -7,6 +7,7 @@ from typing import Final
 
 from chipcompiler.data import EccStep, StepEnum, Workspace, workspace_config_key_path
 from chipcompiler.data.flow.options import clock_tree_requested
+from chipcompiler.data.step.spef import read_spef_text, spef_files
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
@@ -95,13 +96,15 @@ def _typical_spef(rcx_dir: Path) -> Path:
     writer = rcx_dir / "spef_writer"
     temperature = re.escape(f"{FILLER_TEMPERATURE_C:g}")
     suffix = re.compile(rf"_{FILLER_RC_CORNER}_{temperature}(?:[.p]0+)?C[.]spef$", re.IGNORECASE)
-    matches = sorted(path for path in writer.glob("*.spef") if suffix.search(path.name))
+    matches = sorted(
+        path for path in spef_files(writer) if suffix.search(path.name.removesuffix(".gz"))
+    )
     if len(matches) != 1:
         raise ClockTreeCaptureError(
             f"{writer} requires exactly one TYPICAL SPEF at 25°C, found {matches}"
         )
     spef = matches[0]
-    with spef.open(encoding="utf-8", errors="replace") as stream:
+    with read_spef_text(spef, errors="replace") as stream:
         header = stream.read(8192)
     if "*SPEF" not in header or "*T_UNIT" not in header:
         raise ClockTreeCaptureError(f"Invalid SPEF header or missing time unit in {spef}")

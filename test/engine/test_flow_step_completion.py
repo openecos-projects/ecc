@@ -507,13 +507,15 @@ def test_engine_flow_refreshes_home_checklist_after_harden_success(monkeypatch, 
     workspace.pdk.spef = tmp_path / "gcd.spef"
     lef = tmp_path / "gcd.lef"
     lib = tmp_path / "gcd.lib"
-    lef.write_text("")
-    lib.write_text("")
+    gds = tmp_path / "gcd.gds"
+    gds.write_bytes(b"GDS")
+    lef.write_text("LEF")
+    lib.write_text("LIB")
     workspace_step = EccStep(
         name=StepEnum.HARDEN.value,
         directory=tmp_path / "harden_ecc",
         tool="ecc",
-        output=EccOutput(lef=lef, lib=lib),
+        output=EccOutput(lef=lef, lib=lib, gds=gds),
         checklist=ChecklistState(path=tmp_path / "harden_ecc" / "checklist.json"),
     )
     engine_flow: Any = EngineFlow(workspace)

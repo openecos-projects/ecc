@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -121,7 +122,7 @@ class WorkspaceFileTransaction:
                 absent.append(relative.as_posix())
                 continue
             destination = staging / relative
-            if _geometry_directory(relative) and target.is_dir():
+            if _managed_directory(relative) and target.is_dir():
                 shutil.copytree(target, destination, symlinks=True)
                 continue
             if target.is_symlink() or not target.is_file():
@@ -178,18 +179,20 @@ def _restore_backup(workspace: Path, backup: Path) -> None:
     if not backup.is_dir():
         return
     absent = _read_absent_marker(backup)
-    # Geometry is published as a complete directory. Restore that generation,
-    # including empty directories, and discard files introduced by a failed edit.
-    for source in backup.glob("*/output/geometry"):
+    # Restore complete generations, including files retired by route publication.
+    directories = [*backup.glob("*/output/geometry")]
+    for name in _ANALYSIS_DIRS:
+        directories.extend(backup.glob(f"*/{name}"))
+    for source in directories:
         relative = source.relative_to(backup)
-        if _geometry_directory(relative) and source.is_dir():
+        if _managed_directory(relative) and source.is_dir():
             target = _recovery_target(workspace, relative)
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(source, target, symlinks=True)
     for source in backup.rglob("*"):
         relative = source.relative_to(backup)
-        if _geometry_directory(Path(*relative.parts[:3])):
+        if any(_managed_directory(parent) for parent in (relative, *relative.parents)):
             continue
         if not source.is_file() or source == backup / _ABSENT_MARKER:
             continue
@@ -201,7 +204,7 @@ def _restore_backup(workspace: Path, backup: Path) -> None:
         if target.is_file():
             target.unlink()
         elif target.exists():
-            if not _geometry_directory(relative):
+            if not _managed_directory(relative):
                 raise OSError(f"Workspace transaction cannot remove non-file target: {target}")
             shutil.rmtree(target)
 
@@ -237,7 +240,25 @@ def _read_absent_marker(backup: Path) -> tuple[Path, ...]:
     return tuple(result)
 
 
-def _geometry_directory(path: Path) -> bool:
+_ANALYSIS_DIRS = {
+    "report",
+    "feature",
+    "analysis",
+    "route-stale-report",
+    "route-stale-feature",
+    "route-stale-analysis",
+}
+
+
+def _managed_directory(path: Path) -> bool:
+    if (
+        len(path.parts) == 2
+        and path.parts[0] not in {"home", "config"}
+        and not path.parts[0].startswith(".")
+    ):
+        return path.name in _ANALYSIS_DIRS or bool(
+            re.fullmatch(r"route-stale-(report|feature|analysis)-[1-9][0-9]*", path.name)
+        )
     return (
         len(path.parts) == 3
         and path.parts[1:] == ("output", "geometry")
@@ -251,11 +272,19 @@ def _step_artifact(path: Path) -> bool:
     if not parts or parts[0].startswith("."):
         return False
     if len(parts) == 2:
-        return parts[1] == "state.json"
-    return _geometry_directory(path) or (
+        return parts[1] == "state.json" or _managed_directory(path)
+    return _managed_directory(path) or (
         len(parts) == 3
         and parts[1] == "output"
-        and (path.name == "design.edb" or path.name.endswith((".def.gz", ".png")))
+        and (
+            path.name in {"design.edb", "route-history.json"}
+            or (
+                path.name.startswith("route-before-")
+                and path.name.endswith(".edb")
+                and path.name[13:-4].isdigit()
+            )
+            or path.name.endswith((".def.gz", ".png"))
+        )
     )
 
 

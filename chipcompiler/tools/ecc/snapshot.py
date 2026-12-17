@@ -5,6 +5,7 @@ import shutil
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
+from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import StepEnum
@@ -172,7 +173,13 @@ def save_eccdb_snapshot(
                 if module is None:
                     return False
                 thumbnail.unlink(missing_ok=True)
-                if not render_thumbnail(bundle, thumbnail):
+                try:
+                    if not render_thumbnail(bundle, thumbnail):
+                        thumbnail = None
+                except (OSError, RuntimeError, SubprocessError) as error:
+                    if step.name != StepEnum.HARDEN.value:
+                        raise
+                    workspace.logger.warning("Harden thumbnail unavailable: %s", error)
                     thumbnail = None
         return _publish_outputs(
             [

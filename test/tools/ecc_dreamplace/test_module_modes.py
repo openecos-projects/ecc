@@ -424,7 +424,7 @@ def test_timing_driven_dp_params_and_log_isolation(tmp_path):
         "detailed_place_lock_clock_tree_flag": 1,
         "zero_clock_net_weight_flag": 1,
         "with_sta": 1,
-        "place_io_engine": "ecc",
+        "place_io_engine": "eccdb",
         "spef": "",
         "rcx_config": "",
     }
@@ -468,3 +468,22 @@ def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monke
     )
     assert out_def.read_text(encoding="utf-8") == "tdp def\n"
     assert closed == [True]
+
+
+@pytest.mark.parametrize("mode", list(DreamplaceRunMode))
+def test_real_params_resolve_eccdb_modes(tmp_path, mode, dreamplace_default_config):
+    params = pytest.importorskip("dreamplace.Params").Params
+    module = _module_for_owner(tmp_path, mode.value)
+    config = dict(dreamplace_default_config)
+    if mode is DreamplaceRunMode.PLACEMENT:
+        from chipcompiler.tools.ecc_dreamplace.builder import resolve_placement_parameters
+
+        config = resolve_placement_parameters(config, {}, None)
+    if mode is DreamplaceRunMode.DIFF_OPT:
+        config["buffering_candidate_drive_strength_table"] = str(tmp_path / "drive.json")
+    json_write(module.param_path, config)
+    actual = module._build_params(params, mode=mode)
+    assert actual.place_io_engine == "eccdb"
+    if mode is DreamplaceRunMode.PLACEMENT:
+        assert not actual.fast_egr_l_shape_flag
+        assert not actual.fast_egr_area_adjust_flag

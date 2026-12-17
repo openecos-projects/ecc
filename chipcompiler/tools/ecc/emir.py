@@ -1,5 +1,6 @@
 """Run iEMIR on the routed database using iPW's per-instance power output."""
 
+import shlex
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
@@ -44,18 +45,23 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
             "omitted currents; successful execution is not full-chip EMIR signoff."
         )
     technology_file = config["technology_file_path"]
+    guidance = (
+        "Edit -> Config -> EMIR, or run ecc param set emir.technology_file_path <path> "
+        f"--workspace {shlex.quote(str(workspace.directory.resolve()))}"
+    )
     if not technology_file:
         workspace.logger.error(
-            "EMIR technology_file_path is a placeholder; configure it in %s before running",
+            "EMIR technology_file_path is a placeholder; configure it in %s before running. %s",
             workspace.config[StepEnum.EMIR.value],
+            guidance,
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         return False
     if technology_is_synthetic(technology_file):
         workspace.logger.warning(
-            "EMIR runs on the packaged placeholder technology file %s; its IR/EM numbers "
-            "verify execution and data handoff only and are not signoff data",
-            technology_file,
+            "EMIR uses synthetic test data (%s) and cannot support foundry signoff. %s",
+            Path(technology_file).name,
+            guidance,
         )
 
     ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)

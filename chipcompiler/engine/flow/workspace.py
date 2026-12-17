@@ -34,6 +34,7 @@ from chipcompiler.data.step.failure import (
     step_failure,
 )
 from chipcompiler.data.step.notices import StepNotice
+from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.signoff import (
@@ -278,10 +279,9 @@ class FlowWorkspace:
                 if os.path.exists(output.verilog or ""):
                     success = True
             case StepEnum.HARDEN.value:
-                if (
-                    ecc_output
-                    and os.path.exists(ecc_output.lef or "")
-                    and os.path.exists(ecc_output.lib or "")
+                if ecc_output and all(
+                    path and Path(path).is_file() and Path(path).stat().st_size
+                    for path in (ecc_output.lef, ecc_output.lib, ecc_output.gds)
                 ):
                     success = True
             case StepEnum.LVS.value:
@@ -296,7 +296,8 @@ class FlowWorkspace:
             case StepEnum.RCX.value:
                 spef_list = ecc_output.spef if ecc_output else []
                 success = bool(spef_list) and all(
-                    os.path.isfile(spef) and os.path.getsize(spef) > 0 for spef in spef_list
+                    path.is_file() and path.stat().st_size > 0
+                    for path in map(resolve_spef, spef_list)
                 )
             case (
                 SkippableStepEnum.TIMING_OPT.value

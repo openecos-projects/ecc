@@ -11,7 +11,11 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 
 def execute(request, stage):
-    if request["action"] == "publish_routes":
+    if request["action"] == "inspect_routes":
+        from chipcompiler.tools.ecc.eccdb_module import database_type
+
+        return database_type().open_binary(request["source"]).info()
+    if request["action"] in {"publish_routes", "restore_routes"}:
         from chipcompiler.tools.ecc.eccdb_module import database_type
         from chipcompiler.tools.ecc.route_snapshot import stage_route_snapshot
 

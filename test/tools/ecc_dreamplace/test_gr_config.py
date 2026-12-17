@@ -55,7 +55,7 @@ def test_gr_public_handoff_and_geometry_isolation(tmp_path, dreamplace_default_c
     assert {key: getattr(actual, key) for key in values} == {
         **values,
         "place_io_engine": "eccdb",
-        "timing_surrogate_mode": "surrogate_only",
+        "timing_surrogate_mode": "lut_only",
     }
     assert (actual.design_inputs["spef"], actual.design_inputs["rcx_config"]) == ("", "")
     geometry = module._build_params(FakeParams, mode=DreamplaceRunMode.LEGALIZATION)

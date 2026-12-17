@@ -156,6 +156,9 @@ def export_cmd(
 @edit_app.command("reset")
 def reset_cmd(
     *,
+    previous: Annotated[
+        bool, typer.Option("--previous", help="Undo only the last ECCDB route save.")
+    ] = False,
     step: StepOption,
     expected_revision: ExpectedRevisionOption = None,
     command_id: CommandIdOption = "",
@@ -167,7 +170,7 @@ def reset_cmd(
     json_output: JsonOption = False,
 ) -> None:
     _run(
-        "reset",
+        "undo" if previous else "reset",
         step,
         project,
         workspace,

@@ -15,6 +15,7 @@ from chipcompiler.data import (
     workspace_config_key_path,
 )
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
+from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
@@ -105,7 +106,7 @@ def collect_sta_signoff_items(workspace: Workspace, step: EccStep) -> list[dict]
                 spef_file = (
                     str(declared_spef)
                     if source.rcx_output_dir is None
-                    else str(source.rcx_output_dir / spef_name)
+                    else str(resolve_spef(source.rcx_output_dir / spef_name))
                 )
                 items.append(
                     {

@@ -162,12 +162,29 @@ def _warn_abstract_masters(logger: Logger | logging.Logger, missing: list[str]) 
         )
 
 
+def _require_declared_libraries(workspace: Workspace) -> None:
+    from chipcompiler.diagnostics.origin import tool_error
+
+    missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
+    if missing:
+        raise tool_error(
+            "harden.export_failed",
+            "gds_merge",
+            "harden",
+            "Declared PDK GDS libraries are missing",
+            {"paths": missing, "reason": "missing_pdk_gds"},
+        )
+
+
 class GdsSaveError(RuntimeError):
     """The native exporter returned an explicit failure."""
 
 
 def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> None:
     """Export GDS through EccDB with the configured or derived PDK libraries."""
+    harden = step.name == StepEnum.HARDEN.value
+    if harden:
+        _require_declared_libraries(workspace)
     output_path = step.output.gds or ""
     libraries = pdk_gds_files(workspace.pdk)
     if output_path and not libraries:
@@ -179,11 +196,42 @@ def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
         lib_gds_paths=libraries,
     )
     if abstract_masters is False:
-        raise GdsSaveError(f"Failed to save GDS to {output_path}")
+        raise GdsSaveError(
+            f"Harden failed to export GDS to {output_path}"
+            if harden
+            else f"Failed to save GDS to {output_path}"
+        )
+    if isinstance(abstract_masters, dict):
+        result = GdsMergeResult(
+            merged=abstract_masters["merged_masters"], missing=abstract_masters["abstract_masters"]
+        )
+        _warn_abstract_masters(workspace.logger, result.missing)
+        if harden:
+            gds = Path(output_path)
+            outcome = _merge_outcome(libraries, result, _file_sha256(gds))
+            if outcome.advisory:
+                workspace.logger.warning("%s: %s", gds, outcome.advisory)
+            evidence = {
+                **outcome.to_dict(),
+                "merged_masters": result.merged,
+                "abstract_masters": result.missing,
+                "libraries": [str(lib) for lib in libraries],
+            }
+            if not json_write(gds_merge_metadata_path(gds), evidence):
+                raise GdsSaveError(f"Failed to record GDS merge metadata for {gds}")
+        return
     if native_merge and isinstance(abstract_masters, list):
         _warn_abstract_masters(workspace.logger, abstract_masters)
-    if not native_merge and not merge_pdk_cell_layouts(workspace, step):
-        raise RuntimeError(f"Failed to merge PDK GDS into {output_path}")
+        if harden and libraries:
+            # Earlier exporters cannot prove which cells were merged.
+            gds = Path(output_path)
+            if not json_write(
+                gds_merge_metadata_path(gds), _merge_outcome([], None, _file_sha256(gds)).to_dict()
+            ):
+                raise GdsSaveError(f"Failed to record GDS merge metadata for {gds}")
+            return
+    if (not native_merge or harden) and not merge_pdk_cell_layouts(workspace, step):
+        raise GdsSaveError(f"Failed to merge PDK GDS into {output_path}")
 
 
 def merge_pdk_gds(
@@ -283,7 +331,9 @@ def _merge_outcome(
     libraries: list[Path], result: GdsMergeResult | None, gds_sha256: str
 ) -> GdsMergeOutcome:
     if not libraries or result is None:
-        return GdsMergeOutcome("abstract", 0, 0, gds_sha256, _ABSTRACT_GDS_ADVISORY)
+        return GdsMergeOutcome(
+            "abstract", 0, len(result.missing) if result else 0, gds_sha256, _ABSTRACT_GDS_ADVISORY
+        )
     if result.missing:
         if result.merged:
             advisory = (
@@ -424,18 +474,8 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         metadata.unlink(missing_ok=True)
     if not gds_path.is_file():
         return True
-    if harden:
-        from chipcompiler.diagnostics.origin import tool_error
-
-        missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
-        if missing:
-            raise tool_error(
-                "harden.export_failed",
-                "gds_merge",
-                "harden",
-                "Declared PDK GDS libraries are missing",
-                {"paths": missing, "reason": "missing_pdk_gds"},
-            )
+    if metadata is not None:
+        _require_declared_libraries(workspace)
     libraries = pdk_gds_files(workspace.pdk)
     if not libraries and metadata is None:
         workspace.logger.warning(

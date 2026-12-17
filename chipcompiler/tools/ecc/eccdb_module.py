@@ -202,20 +202,20 @@ class EccDbModule:
         layer_map_path: PathArg,
         *,
         lib_gds_paths: Sequence[PathArg] = (),
-    ) -> list[str]:
-        """Write GDS and return any abstract masters reported by the native exporter."""
+    ) -> list[str] | dict[str, list[str]]:
+        """Return verified master sets, or only missing names on older writers."""
         if not layer_map_path:
             raise ValueError(
                 "PDK layer mapping file is required for GDS export; set pdk.mapping_file"
             )
-        if (
-            lib_gds_paths
-            and eccdb_capability("GDS_TRANSITIVE_LIBRARY_MERGE")
-            and eccdb_capability("GDS_EXPORT_REPORT")
+        if eccdb_capability("GDS_TRANSITIVE_LIBRARY_MERGE") and eccdb_capability(
+            "GDS_EXPORT_REPORT"
         ):
             report = self.eccdb_database.write_gds(
                 output_path, layer_map_path, lib_gds_paths, return_report=True
             )
+            if "merged_masters" in report:
+                return {key: list(report[key]) for key in ("merged_masters", "abstract_masters")}
             return list(report["abstract_masters"])
         self.eccdb_database.write_gds(output_path, layer_map_path, lib_gds_paths)
         return []
@@ -249,7 +249,7 @@ class EccDbModule:
 
     def feature_step(self, step, json_path):
         if step == "filler":
-            json_write(json_path, {step: self.eccdb_database.placement_eval()})
+            return json_write(json_path, {step: self.eccdb_database.placement_eval()})
 
     def set_net(self, net_name, net_type):
         if net_type != "CLOCK":

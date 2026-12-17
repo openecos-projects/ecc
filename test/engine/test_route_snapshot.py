@@ -47,11 +47,11 @@ END LIBRARY
 """)
     design = tmp_path / "route.def"
 
-    def write(path, dx=0, name="gcd", protected=0, pdn=0, resize=0):
+    def write(path, dx=0, name="gcd", protected=0, pdn=0, resize=0, die="( 0 0 ) ( 20000 20000 )"):
         design.write_text(f"""VERSION 5.8 ;
 DESIGN {name} ;
 UNITS DISTANCE MICRONS 1000 ;
-DIEAREA ( 0 0 ) ( 20000 20000 ) ;
+DIEAREA {die} ;
 COMPONENTS 0 ;
 END COMPONENTS
 NETS 2 ;
@@ -70,7 +70,7 @@ END DESIGN
         source = layout.parent / "design.edb"
         staged = layout.parents[1] / ".chip-viewer/layout-edit/commands/bridge-1/routes-7.edb"
         staged.parent.mkdir(parents=True, exist_ok=True)
-        write(source)
+        write(source, **{k: v for k, v in kwargs.items() if k == "die"})
         write(staged, **kwargs)
         request = dict(
             bridge_id="bridge-1",
@@ -218,3 +218,135 @@ def test_route_cli_rejects_bad_request_and_busy_workspace(edit_workspace, monkey
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert run(request) == 20
         assert json.loads(capsys.readouterr().out)[0]["error"] == "workspace_busy"
+
+
+@pytest.mark.parametrize("dx", [-951, 5000, 22000])
+def test_reject_invalid_metal_without_committing(edit_workspace, route_case, dx):
+    publish, source, _, layout, request = route_case("routing", dx=dx)
+    before = (digest(source), digest(layout), digest(edit_workspace / "home/flow.json"))
+    with pytest.raises(RuntimeError, match="DIEAREA|short another net"):
+        publish()
+    assert (digest(source), digest(layout), digest(edit_workspace / "home/flow.json")) == before
+    assert (
+        read_engineering_snapshot(read_committed_workspace(edit_workspace))["workspaceRevision"]
+        == 1
+    )
+
+
+def test_metal_touching_die_boundary_is_allowed(route_case):
+    publish, *_ = route_case("routing", dx=-950)
+    assert publish()["workspace_revision"] == 2
+
+
+def test_history_repeated_publish_undo_and_reset(route_case, edit_workspace):
+    from chipcompiler.engine.workspace.edit import history_text, mutate, query
+
+    publish, source, staged, _, request = route_case(dx=300)
+    original = source.read_bytes()
+    folder = source.parents[1]
+    report = folder / "report/routing.rpt"
+    heatmap = folder / "feature/congestion_map/layout.csv"
+    for path in [report, heatmap]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old")
+    first = publish()
+    assert not report.exists() and not heatmap.exists()
+    assert (folder / "route-stale-report-1/routing.rpt").read_text() == "old"
+    report.write_text("new")
+    second = staged.with_name("routes-8.edb")
+    second.write_bytes(original)
+    req = {
+        **request,
+        "command_id": 8,
+        "source_sha256": digest(source),
+        "staged_sha256": digest(second),
+    }
+    routes.publish_routes(
+        edit_workspace, "routing", req, command_id="bridge-1:8", expected_revision=2
+    )
+    snapshot = read_engineering_snapshot(read_committed_workspace(edit_workspace))
+    assert (folder / "route-stale-report-1/routing.rpt").read_text() == "old"
+    assert (folder / "route-stale-report-2/routing.rpt").read_text() == "new"
+    assert snapshot["workspaceRevision"] == 3
+    assert snapshot["stalePredecessor"]["workspaceRevision"] == 1
+    assert (
+        json.loads((edit_workspace / "home/engineering-snapshot.stale.json").read_text())[
+            "workspaceRevision"
+        ]
+        == 1
+    )
+    history = json.loads(history_text(edit_workspace, "routing", "json"))
+    assert [op["revision"] for op in history["ops"]] == [1, 2]
+    assert query(edit_workspace, "routing")["sha256"] == digest(source)
+    with pytest.raises(WorkspaceLifecycleError, match="Expected revision"):
+        mutate(edit_workspace, "routing", action="undo", expected_revision=2)
+    undo = partial(
+        mutate, edit_workspace, "routing", action="undo", command_id="undo-1", expected_revision=3
+    )
+    assert undo()["workspace_revision"] == 4
+    assert undo()["workspace_revision"] == 4
+    assert digest(source) == first["sha256"]
+    assert (
+        mutate(edit_workspace, "routing", action="reset", expected_revision=4)["workspace_revision"]
+        == 5
+    )
+    assert source.read_bytes() == original
+    assert not json.loads(history_text(edit_workspace, "routing", "json"))["ops"]
+    assert not list(source.parent.glob("route-before-*"))
+
+
+def test_restore_requires_intact_checkpoint(route_case, edit_workspace):
+    from chipcompiler.engine.workspace.edit import mutate
+
+    publish, source, *_ = route_case(dx=100)
+    receipt = publish()
+    source.with_name("route-before-1.edb").write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="digest"):
+        mutate(edit_workspace, "routing", action="reset", expected_revision=2)
+    assert digest(source) == receipt["sha256"]
+
+
+def test_reject_zero_revision(route_case):
+    _, _, _, _, request = route_case(dx=100)
+    with pytest.raises(ValueError, match="revision"):
+        routes._check_request(request, "bridge-1:7", 0)
+
+
+def test_restore_revalidates_checkpoint_content(route_case, edit_workspace):
+    from chipcompiler.engine.workspace.edit import mutate
+
+    publish, source, staged, _, request = route_case(dx=100)
+    original = source.read_bytes()
+    receipt = publish()
+    checkpoint = source.with_name("route-before-1.edb")
+    # A valid EDB with a different design and a matching ledger hash must fail.
+    checkpoint.write_bytes(original.replace(b"gcd", b"bad"))
+    ledger = source.with_name("route-history.json")
+    history = json.loads(ledger.read_text())
+    history["ops"][0]["before"] = digest(checkpoint)
+    ledger.write_text(json.dumps(history))
+    with pytest.raises(RuntimeError):
+        mutate(edit_workspace, "routing", action="reset", expected_revision=2)
+    assert digest(source) == receipt["sha256"]
+
+
+def test_batch_compares_final_positions(route_case):
+    publish, *_ = route_case(dx=5000, pdn=5000)
+    assert publish()["applied_count"] == 2
+
+
+def test_batch_rejects_new_overlap_between_two_moves(route_case):
+    publish, source, _, _, request = route_case(dx=3000, pdn=-1000)
+    with pytest.raises(RuntimeError, match="short another net"):
+        publish()
+    assert digest(source) == request["source_sha256"]
+
+
+def test_route_cannot_cross_concave_die_notch(route_case):
+    die = (
+        "( -2000 -2000 ) ( 9000 -2000 ) ( 9000 20000 ) ( 8500 20000 ) "
+        "( 8500 0 ) ( 8200 0 ) ( 8200 20000 ) ( -2000 20000 )"
+    )
+    publish, *_ = route_case(pdn=700, die=die)
+    with pytest.raises(RuntimeError, match="DIEAREA"):
+        publish()

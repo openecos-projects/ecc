@@ -1,11 +1,15 @@
 """Persist realized layout dimensions after a physical step."""
 
+from copy import deepcopy
+from dataclasses import replace
+
 from chipcompiler.data import EccStep, StepEnum, Workspace
-from chipcompiler.data.parameter import save_parameter, update_parameters
 from chipcompiler.utility import json_read
 
 
-def persist_layout_parameters(workspace: Workspace, step: EccStep, db_json: dict) -> None:
+def persist_layout_parameters(workspace: Workspace, step: EccStep, db_json: dict) -> bool:
+    from chipcompiler.data.parameter import save_parameter, update_parameters
+
     if db_json:
         die_bounding_width = db_json.get("Design Layout", {}).get("die_bounding_width", 0)
         die_bounding_height = db_json.get("Design Layout", {}).get("die_bounding_height", 0)
@@ -46,6 +50,10 @@ def persist_layout_parameters(workspace: Workspace, step: EccStep, db_json: dict
                 **update_param,
             }
 
-        update_parameters(parameters_src=update_param, parameters_target=workspace.parameters.data)
-        if not save_parameter(workspace.parameters):
+        parameters = replace(workspace.parameters, data=deepcopy(workspace.parameters.data))
+        update_parameters(parameters_src=update_param, parameters_target=parameters.data)
+        if parameters.path is not None and not save_parameter(parameters):
             workspace.logger.error("Failed to persist updated parameters after %s", step.name)
+            return False
+        workspace.parameters.data = parameters.data
+    return True

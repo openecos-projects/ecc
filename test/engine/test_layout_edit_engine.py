@@ -191,7 +191,7 @@ END DESIGN
         bundle = output.with_name("design.edb")
         ecc_py.eccdb.Database.create_empty().write_binary(bundle)
         before = files(edit_workspace)
-        with pytest.raises(WorkspaceLifecycleError, match="cannot update an ECCDB snapshot"):
+        with pytest.raises(WorkspaceLifecycleError, match="Use Chip Viewer to edit ECCDB routes"):
             mutate(edit_workspace, "routing", action="apply", patch=PATCH)
         assert files(edit_workspace) == before
         return

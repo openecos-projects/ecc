@@ -7,9 +7,10 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import PDK, OriginDesign, StateEnum, StepEnum, Workspace
-from chipcompiler.tools.ecc import harden, runner
+from chipcompiler.tools.ecc import gds_merge, harden, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
@@ -116,8 +117,8 @@ def test_harden_exports_gds_with_pdk_libraries(model_export):
     workspace.pdk.gds = [library]
 
     def export_gds(output_path, **_kwargs):
-        output_path.touch()
-        return True
+        output_path.write_bytes(b"merged")
+        return {"merged_masters": ["BUF"], "abstract_masters": []}
 
     native.gds_save.side_effect = export_gds
 
@@ -163,8 +164,10 @@ def test_abstract_gds_is_advisory_and_successful_merge_clears_it(
     model_export, tmp_path, monkeypatch, missing
 ):
     workspace, step, _items, native = model_export
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"abstract layout"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"abstract layout"
+        )
     )
     library = tmp_path / "cells.gds"
     library.touch()
@@ -217,8 +220,10 @@ def test_failed_gds_merge_metadata_write_after_complete_export_warns_on_new_gds(
     library = tmp_path / "cells.gds"
     library.touch()
     workspace.pdk.gds = [library]
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"merged layout v1"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"merged layout v1"
+        )
     )
     monkeypatch.setattr(
         gds_merge,
@@ -233,12 +238,15 @@ def test_failed_gds_merge_metadata_write_after_complete_export_warns_on_new_gds(
     # Rerun writes new abstract GDS bytes, then fails to update sidecar: old complete record
     # must not certify the replacement bytes.
     workspace.pdk.gds = []
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"abstract layout v2"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"abstract layout v2"
+        )
     )
     monkeypatch.setattr(gds_merge, "json_write", lambda *_args, **_kwargs: False)
 
-    assert runner.run_harden(workspace, step) is False
+    with pytest.raises(gds_merge.GdsSaveError):
+        runner.run_harden(workspace, step)
     assert metadata.read_bytes() == prior_bytes
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.harden.gds_merge"]["state"] == "warning"
@@ -250,8 +258,10 @@ def test_non_integer_schema_version_cannot_suppress_harden_warning(
     model_export, tmp_path, monkeypatch, bad_schema_version
 ):
     workspace, step, _items, native = model_export
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"abstract layout"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"abstract layout"
+        )
     )
     assert runner.run_harden(workspace, step)
     metadata = gds_merge.gds_merge_metadata_path(step.output.gds)
@@ -293,8 +303,10 @@ def test_damaged_harden_gds_blocks_public_checklist_report_and_rebuild(
     from test.flow_fixture import current_flow_document, step_fields
 
     workspace, step, _items, native = model_export
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"abstract layout"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"abstract layout"
+        )
     )
     (workspace.directory / "home").mkdir(exist_ok=True)
     flow_doc = current_flow_document(
@@ -389,8 +401,10 @@ def test_missing_or_corrupt_gds_merge_metadata_warns_through_public_checklist_re
     library = tmp_path / "cells.gds"
     library.touch()
     workspace.pdk.gds = [library]
-    native.gds_save.side_effect = lambda *, output_path, layer_map_path: output_path.write_bytes(
-        b"merged layout"
+    native.gds_save.side_effect = (
+        lambda *, output_path, layer_map_path, lib_gds_paths: output_path.write_bytes(
+            b"merged layout"
+        )
     )
     monkeypatch.setattr(
         gds_merge,
