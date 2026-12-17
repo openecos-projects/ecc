@@ -175,3 +175,47 @@ def test_macro_preflight_matches_cells_not_filenames(tmp_path):
     more = tmp_path / "more.gds"
     _write_library(more, ["pll", "Mem"])
     assert missing_macro_layouts([lef], [lib, more]) == []
+
+
+def test_merge_strips_abstract_lef_obs_and_pin_shapes_preserving_chipblk(tmp_path):
+    lib = tmp_path / "lib.gds"
+    design = tmp_path / "design.gds"
+    _write_library(lib, ["PADX1"])
+
+    layout = db.Layout()
+    layout.dbu = 0.001
+    boundary = layout.layer(*BOUNDARY)
+    metal1 = layout.layer(*METAL1)
+    metal4 = layout.layer(84, 1)
+    top = layout.create_cell("top")
+
+    matched = layout.create_cell("Master_PADX1")
+    matched.shapes(boundary).insert(db.Box(0, 0, 30000, 119500))
+    matched.shapes(metal1).insert(db.Box(0, 0, 30000, 119500))
+    matched.shapes(metal4).insert(db.Box(0, 0, 30000, 119500))
+    top.insert(db.CellInstArray(matched.cell_index(), db.Trans(0, 0)))
+
+    unmatched = layout.create_cell("Master_UNMATCHED")
+    unmatched.shapes(boundary).insert(db.Box(0, 0, 1000, 1000))
+    unmatched.shapes(metal1).insert(db.Box(100, 100, 900, 900))
+    top.insert(db.CellInstArray(unmatched.cell_index(), db.Trans(40000, 0)))
+    layout.write(str(design))
+
+    result = merge_pdk_gds(design, [lib])
+
+    assert result.merged == ["PADX1"]
+    assert result.missing == ["UNMATCHED"]
+
+    merged = db.Layout()
+    merged.read(str(design))
+    pad_cell = merged.cell("Master_PADX1")
+    assert pad_cell.shapes(merged.find_layer(*BOUNDARY)).size() == 1
+    assert pad_cell.shapes(merged.find_layer(*ACTIVE)).size() == 1
+    m1_layer = merged.find_layer(*METAL1)
+    assert m1_layer is None or pad_cell.shapes(m1_layer).size() == 0
+    m4_layer = merged.find_layer(84, 1)
+    assert m4_layer is None or pad_cell.shapes(m4_layer).size() == 0
+
+    unmatched_cell = merged.cell("Master_UNMATCHED")
+    assert unmatched_cell.shapes(merged.find_layer(*BOUNDARY)).size() == 1
+    assert unmatched_cell.shapes(merged.find_layer(*METAL1)).size() == 1

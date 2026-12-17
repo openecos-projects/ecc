@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
 from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
+from chipcompiler.data.config_params.klayout import SCHEMAS as KLAYOUT_SCHEMAS
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
@@ -284,6 +285,7 @@ PARAM_REGISTRY = (
     _SEMANTIC_PARAM_REGISTRY
     + CONFIG_PARAM_SCHEMAS
     + MACRO_SCHEMAS
+    + KLAYOUT_SCHEMAS
     + (_REPLAY_SCHEMA, *_QOR_SCHEMAS)
 )
 _REGISTRY_INDEX = {schema.param: schema for schema in PARAM_REGISTRY}

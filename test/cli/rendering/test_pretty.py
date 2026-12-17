@@ -351,7 +351,7 @@ class TestPrettyDefaultOutput:
         monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+            lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
         )
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",

@@ -11,6 +11,7 @@ from chipcompiler.data import (
     LEC_STEP_TOOLS,
     FlowStepCategory,
     StateEnum,
+    ToolName,
     WorkspaceStep,
     is_finished_step_state,
     log_flow,
@@ -657,9 +658,8 @@ class EngineFlow(FlowWorkspace):
         elif self.engine_db.has_init():
             return True
 
-        if workspace_step.tool in LEC_STEP_TOOLS:
-            # LEC is a netlist comparison step with no ECC DB input; the
-            # batch path (init_db_engine) skips it the same way.
+        if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
+            # LEC and KLayout GDS steps do not use the native ECC iDB.
             return True
         if self._uses_openroad_placement_db(workspace_step):
             return True

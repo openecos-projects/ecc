@@ -32,21 +32,20 @@ def open_text_maybe_gzip(
     encoding: str = "utf-8",
     errors: str = "ignore",
 ):
-    """Stream text from *path*, decompressing only when it starts with gzip magic bytes."""
+    """Stream text from *path*, decompressing only when it starts with gzip magic bytes.
+
+    The content decides, not the suffix: some tools write plain text into a
+    .gz-named file (e.g. yosys built without zlib, or flows that fall back to
+    plain output for netlists larger than 2 GiB), and a gzipped DEF or CDL may
+    carry no .gz suffix at all.
+    """
     path_obj = Path(path)
-    if path_obj.suffix == ".gz":
-        # Some tools write plain text into a .gz-named file
-        # (e.g. yosys built without zlib, or flows that fall back
-        # to plain output for netlists larger than 2 GiB).
-        # Check the gzip magic bytes instead of trusting the suffix,
-        # otherwise gzip.open raises BadGzipFile (an OSError) that
-        # callers silently swallow.
-        with path_obj.open("rb") as file:
-            is_gzip = file.read(2) == b"\x1f\x8b"
-        if is_gzip:
-            with gzip.open(path_obj, "rt", encoding=encoding, errors=errors) as file:
-                yield file
-            return
+    with path_obj.open("rb") as file:
+        is_gzip = file.read(2) == b"\x1f\x8b"
+    if is_gzip:
+        with gzip.open(path_obj, "rt", encoding=encoding, errors=errors) as file:
+            yield file
+        return
 
     with path_obj.open("r", encoding=encoding, errors=errors) as file:
         yield file

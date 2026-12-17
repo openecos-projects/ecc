@@ -23,7 +23,7 @@ def _declared_selection(flow_config) -> dict:
         return {}
     return {
         key: flow_config[key]
-        for key in ("skip_steps", "insert_steps", "no_clock")
+        for key in ("skip_steps", "insert_steps", "no_clock", "klayout_signoff")
         if key in flow_config
     }
 
@@ -261,6 +261,7 @@ def _resume_existing_workspace(
                 ("skip_steps", cfg.flow_skip_steps),
                 ("insert_steps", cfg.flow_insert_steps),
                 ("no_clock", cfg.flow_no_clock),
+                ("klayout_signoff", cfg.flow_klayout_signoff),
             ):
                 if key not in target_section and f"flow.{key}" in cfg._explicit_keys:
                     target_section[key] = value

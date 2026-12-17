@@ -35,7 +35,7 @@ from chipcompiler.params import (
     workspace_param_step,
     workspace_param_value,
 )
-from chipcompiler.rtl2gds import get_flow_builders
+from chipcompiler.rtl2gds import get_flow_builders, preset_flow, resolve_klayout_signoff
 from chipcompiler.utility import JsonReadError
 
 from ..macro_location_handoff import (
@@ -456,7 +456,10 @@ def build_workspace_configuration_projection(
             except (OSError, ValueError, JsonReadError):
                 if strict:
                     raise
-    flow: dict[str, Any] = {"flowId": _flow_id(flow_names)}
+    klayout_signoff = resolve_klayout_signoff(workspace.parameters.data.get("_flow"))
+    flow: dict[str, Any] = {"flowId": _flow_id(flow_names, klayout_signoff=klayout_signoff)}
+    if klayout_signoff:
+        flow["klayoutSignoff"] = True
     from chipcompiler.data.workspace.execution import declared_step_subprocess
 
     step_subprocess = declared_step_subprocess(workspace.flow.data)
@@ -750,9 +753,12 @@ def _read_snapshot_metadata(workspace: Any) -> dict[str, Any]:
     }
 
 
-def _flow_id(names: list[str]) -> str:
-    for flow_id, builder in get_flow_builders().items():
-        candidate = [str(getattr(step, "value", step)) for step, _tool, _state in builder()]
+def _flow_id(names: list[str], *, klayout_signoff: bool) -> str:
+    for flow_id in get_flow_builders():
+        built = preset_flow(flow_id, klayout_signoff=klayout_signoff)
+        if built is None:
+            continue
+        candidate = [str(getattr(step, "value", step)) for step, _tool, _state in built]
         if candidate == names:
             return flow_id
         if flow_id == "rtl2gds" and names:

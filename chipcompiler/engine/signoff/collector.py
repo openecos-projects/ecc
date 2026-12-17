@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 
 from chipcompiler.data import (
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
@@ -139,6 +141,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         flow_steps = self.workspace.flow.steps()
         local_steps = {str(step.get("name", "")) for step in flow_steps if step.get("name")}
+        succeeded_steps = {
+            str(step.get("name", ""))
+            for step in flow_steps
+            if step.get("state") == StateEnum.Success.value
+        }
         directories = self._directories()
 
         def step_source(step_name: str) -> tuple[Path, str | None, bool]:
@@ -567,13 +574,24 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
+        # The tapeout GDS: the last post-harden GDS step that ran, here or in
+        # an ancestor workspace, else filler's.
+        gds_source_step = next(
+            (
+                name
+                for name in reversed(POST_HARDEN_GDS_STEPS)
+                if name in lineage.resolved_steps or name in succeeded_steps
+            ),
+            StepEnum.FILLER.value,
+        )
+        gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
         add_file(
             role="final.design.gds",
-            source=filler_output / f"{design}_filler.gds",
+            source=gds_dir / "output" / f"{design}_{gds_source_step}.gds",
             destination=f"final/design/{design}.gds",
             required=True,
-            source_workspace_id=filler_ws_id,
-            inherited=filler_inherited,
+            source_workspace_id=gds_ws_id,
+            inherited=gds_inherited,
         )
         add_file(
             role="final.design.image",
@@ -704,7 +722,12 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
                 continue
             step_path, step_ws_id, step_inherited = step_source(step_name)
-            for kind in ("analysis", "report"):
+            kinds = (
+                ("analysis", "report", "feature")
+                if step_name in POST_HARDEN_STEPS
+                else ("analysis", "report")
+            )
+            for kind in kinds:
                 self._copy_tree_files(
                     workspace_dir=workspace_dir,
                     package_dir=package_dir,
@@ -827,6 +850,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "top_module": top_module,
             "pdk": pdk_name,
             "provenance": provenance_summary,
+            "gds_source_step": gds_source_step,
             "flow": {
                 "source": "home/flow.json",
                 "all_required_steps_success": flow_success,

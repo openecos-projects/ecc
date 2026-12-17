@@ -83,6 +83,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
 ) -> EccStep:
     step_directory, output_def, output_verilog = step_shape(
         workspace, step_name, output_def, output_verilog, step_directory=step_directory
@@ -99,6 +100,7 @@ def build_step(
         output_gds=output_gds,
         tool="sizer",
         step_directory=step_directory,
+        input_gds=input_gds,
     )
     script_dir = step.script.dir or step_directory / "script"
     step.script.sizer_env = script_dir / f"{workspace.design.name}.env_file"

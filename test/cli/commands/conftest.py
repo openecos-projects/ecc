@@ -83,7 +83,7 @@ def flow_mocks(monkeypatch):
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+        lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
     )
     monkeypatch.setattr(
         "chipcompiler.cli.project.config._validate_pdk_contents",
@@ -217,7 +217,7 @@ def fresh_project(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _LedgerOnlyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [
+        lambda *, skip=(), lec_engine=None, **_: [
             ("synthesis", "yosys", "Unstart"),
             ("pre_floorplan", "ecc", "Unstart"),
             ("placement", "dreamplace", "Unstart"),

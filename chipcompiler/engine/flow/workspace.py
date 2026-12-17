@@ -309,6 +309,29 @@ class FlowWorkspace:
             case StepEnum.DEFVIEW.value:
                 if ecc_output and os.path.exists(output.def_ or ""):
                     success = True
+            case SkippableStepEnum.CHIP_FINISH.value | SkippableStepEnum.DUMMY_FILL.value:
+                gds_path = ecc_output.gds if ecc_output else None
+                feature_step = getattr(workspace_step.feature, "step", None)
+                success = bool(
+                    gds_path
+                    and os.path.isfile(gds_path)
+                    and os.path.getsize(gds_path) > 0
+                    and feature_step
+                    and os.path.isfile(feature_step)
+                    and os.path.getsize(feature_step) > 0
+                )
+            case (
+                SkippableStepEnum.GDS_DRC.value
+                | SkippableStepEnum.DENSITY_CHECK.value
+                | SkippableStepEnum.GDS_ANTENNA.value
+                | SkippableStepEnum.GDS_LVS.value
+            ):
+                feature_step = getattr(workspace_step.feature, "step", None)
+                success = bool(
+                    feature_step
+                    and os.path.isfile(feature_step)
+                    and os.path.getsize(feature_step) > 0
+                )
             case _:
                 if os.path.exists(output.def_ or "") and os.path.exists(output.verilog or ""):
                     success = True
@@ -350,7 +373,7 @@ class FlowWorkspace:
             from chipcompiler.engine.step.chain import chain_inputs
             from chipcompiler.tools import create_step
 
-            input_def, input_verilog, input_db = chain_inputs(
+            inputs = chain_inputs(
                 self.workspace, step, input_source, resolver.created_step(StepEnum.SYNTHESIS.value)
             )
 
@@ -359,9 +382,10 @@ class FlowWorkspace:
                 workspace=self.workspace,
                 step=step["name"],
                 eda=step["tool"],
-                input_def=input_def,
-                input_verilog=input_verilog,
-                input_db=input_db,
+                input_def=inputs.def_,
+                input_verilog=inputs.verilog,
+                input_db=inputs.db,
+                input_gds=inputs.gds,
                 step_directory=Path(self.workspace.directory) / recorded_step_directory(step),
                 initialize_config=initialize_config,
                 check_dependency=executable_steps is None or step["name"] in executable_steps,

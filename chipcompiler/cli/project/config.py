@@ -57,6 +57,9 @@ class ProjectConfig:
     # distinguishes explicit false from an absent flag; the canonical resolver
     # rejects non-Boolean declarations instead of coercing them.
     flow_no_clock: object = False
+    # Raw declared [flow] klayout_signoff value; presence in _explicit_keys
+    # distinguishes an explicit false from the absent (off) flag.
+    flow_klayout_signoff: object = False
     # Declared [flow] lec_engine spelling; None when the key is absent (the
     # code default engine then applies).
     flow_lec_engine: str | None = None
@@ -230,6 +233,7 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
     # instead of silently dropping them.
     skip_steps = flow.get("skip_steps")
     no_clock = flow.get("no_clock", False)
+    klayout_signoff = flow.get("klayout_signoff", False)
     lec_engine = flow.get("lec_engine")
     insert_steps = flow.get("insert_steps")
     max_parallel_steps = flow.get("max_parallel_steps")
@@ -251,6 +255,7 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
         flow_preset=_str(flow.get("preset", "")),
         flow_skip_steps=skip_steps,
         flow_no_clock=no_clock,
+        flow_klayout_signoff=klayout_signoff,
         flow_lec_engine=lec_engine,
         flow_insert_steps=insert_steps,
         flow_max_parallel_steps=max_parallel_steps,
@@ -429,7 +434,10 @@ def validate_project_config(
         errors.append(f"unsupported flow.preset: {cfg.flow_preset}")
 
     no_clock_enabled = no_clock is not None and no_clock.enabled
-    if cfg._explicit_keys & {"flow.skip_steps", "flow.no_clock"} or no_clock_enabled:
+    if (
+        cfg._explicit_keys & {"flow.skip_steps", "flow.no_clock", "flow.klayout_signoff"}
+        or no_clock_enabled
+    ):
         from chipcompiler.cli.project.flow_selection import effective_skip_steps
 
         try:
@@ -447,7 +455,8 @@ def validate_project_config(
             errors.append(str(exc))
 
     if (
-        cfg._explicit_keys & {"flow.skip_steps", "flow.insert_steps", "flow.no_clock"}
+        cfg._explicit_keys
+        & {"flow.skip_steps", "flow.insert_steps", "flow.no_clock", "flow.klayout_signoff"}
         or no_clock_enabled
     ):
         from chipcompiler.cli.project.flow_selection import selection_errors

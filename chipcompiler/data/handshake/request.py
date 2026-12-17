@@ -94,12 +94,19 @@ def step_inputs(workspace_step: WorkspaceStep) -> StepInputs:
     step_input = workspace_step.input
     if workspace_step.tool in LEC_STEP_TOOLS and isinstance(step_input, LecInput):
         return StepInputs(
-            design=DesignFiles(def_=step_input.def_, verilog=step_input.gate_verilog),
+            design=DesignFiles(
+                def_=step_input.def_,
+                verilog=step_input.gate_verilog,
+                gds=_path(step_input.gds),
+            ),
             golden_verilog=_path(step_input.db),
         )
     return StepInputs(
         design=DesignFiles(
-            def_=step_input.def_, verilog=step_input.verilog, db=_path(step_input.db)
+            def_=step_input.def_,
+            verilog=step_input.verilog,
+            db=_path(step_input.db),
+            gds=_path(step_input.gds),
         )
     )
 

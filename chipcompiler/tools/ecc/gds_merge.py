@@ -50,6 +50,12 @@ _MISMATCHED_METADATA_ADVISORY = (
     " standard-cell and IO GDS layouts were merged"
 )
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
+# On a matched Master_<cell>, every abstract shape but the boundary marker is
+# cleared before the PDK layout is copied in, so LEF pin/obstruction rectangles
+# on mask layers do not short real geometry in post-harden DRC, density,
+# antenna and LVS. (351, 12) is ICS55's CHIPBLK layer; on a PDK whose boundary
+# marker sits elsewhere the marker is cleared too, which loses no mask geometry.
+_PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
 
 
 @dataclass
@@ -147,8 +153,9 @@ def merge_pdk_gds(
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
     The file is rewritten in place (atomically) only when at least one cell is merged.
-    The abstract cell's own shapes are kept, so the LEF boundary marker survives; the
-    PDK content is added on top.
+    Matched abstract cells have non-boundary shapes cleared before copying the PDK
+    layout so LEF pin/obstruction rectangles do not pollute mask layers; unmatched
+    cells remain untouched.
     """
     import klayout.db as db
 
@@ -174,7 +181,12 @@ def merge_pdk_gds(
         library.read(str(library_path))
         for name in [name for name in pending if library.has_cell(name)]:
             pending.pop(name)
-            masters[name].copy_tree(library.cell(name))
+            master = masters[name]
+            for layer_idx in layout.layer_indexes():
+                info = layout.get_info(layer_idx)
+                if (info.layer, info.datatype) not in _PRESERVED_MASTER_LAYERS:
+                    master.shapes(layer_idx).clear()
+            master.copy_tree(library.cell(name))
             result.merged.append(name)
 
     result.missing = sorted(pending)

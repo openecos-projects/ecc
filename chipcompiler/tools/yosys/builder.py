@@ -417,6 +417,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
 ) -> YosysStep:
     """
     Build the synthesis step in the specified workspace.
@@ -434,7 +435,10 @@ def build_step(
         tool="yosys",
         version="0.1",
         directory=directory,
-        input=StepInput(verilog=Path(input_verilog) if input_verilog else None),
+        input=StepInput(
+            verilog=Path(input_verilog) if input_verilog else None,
+            gds=Path(input_gds) if input_gds else None,
+        ),
         output=YosysOutput(
             dir=output_dir,
             def_=Path(output_def) if output_def else output_dir / f"{design}_{step_name}.def.gz",

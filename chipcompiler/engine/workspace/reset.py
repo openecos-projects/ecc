@@ -32,6 +32,7 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
             skip=rtl2gds_api.resolve_skip_steps(policy),
             lec_engine=rtl2gds_api.resolve_lec_engine(policy),
             insert=rtl2gds_api.resolve_insert_steps(policy),
+            klayout_signoff=rtl2gds_api.resolve_klayout_signoff(policy),
         ):
             engine_flow.add_step(step=step, tool=tool, state=state)
     if create_step_workspaces:

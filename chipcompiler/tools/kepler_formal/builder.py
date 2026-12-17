@@ -81,6 +81,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
 ) -> KeplerFormalStep:
     directory = step_directory or Path(workspace.directory) / new_step_directory(
         step_name, "kepler_formal"
@@ -102,6 +103,7 @@ def build_step(
             gate_verilog=gate_verilog,
             golden_verilog=golden_verilog,
             db=optional_path(input_db),
+            gds=optional_path(input_gds),
         ),
         output=OutputPaths(
             dir=output_dir,

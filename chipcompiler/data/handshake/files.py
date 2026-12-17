@@ -99,6 +99,7 @@ def _design_json(design: DesignFiles) -> dict[str, object]:
         "def": _path_json(design.def_),
         "verilog": _path_json(design.verilog),
         "db": _path_json(design.db),
+        "gds": _path_json(design.gds),
     }
 
 
@@ -241,6 +242,7 @@ def _design_files(value: object) -> DesignFiles:
         def_=_optional_path(data, "def"),
         verilog=_optional_path(data, "verilog"),
         db=_optional_path(data, "db"),
+        gds=_optional_path(data, "gds") if "gds" in data else None,
     )
 
 

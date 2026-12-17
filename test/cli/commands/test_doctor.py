@@ -431,7 +431,7 @@ class TestRunPreflight:
         )
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [
+            lambda *, skip=(), lec_engine=None, **_: [
                 ("synthesis", "yosys", "Unstart"),
                 ("floorplan", "ecc", "Unstart"),
                 ("placement", "dreamplace", "Unstart"),
@@ -457,7 +457,7 @@ class TestRunPreflight:
 
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [
+            lambda *, skip=(), lec_engine=None, **_: [
                 (step, tool, "Unstart")
                 for step, tool, _state in [
                     ("synthesis", "yosys", "Unstart"),
@@ -580,7 +580,7 @@ class TestRunPreflight:
 
 
 def _capture_preset(seen):
-    def fake(preset, *, skip=(), lec_engine=None, insert=()):
+    def fake(preset, *, skip=(), lec_engine=None, insert=(), klayout_signoff=False):
         seen["preset"] = preset
         return ("ecc-tools",)
 

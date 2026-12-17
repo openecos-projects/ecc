@@ -319,6 +319,7 @@ def _run_project(
             _attach_skip_steps,
             attach_project_no_clock,
         )
+        from chipcompiler.cli.project.flow_selection import attach_klayout_signoff
         from chipcompiler.cli.project.manifest_flow import (
             attach_insert_steps,
             declared_insert_steps,
@@ -341,6 +342,7 @@ def _run_project(
         )
         flow_config = _attach_lec_engine(flow_config, lec_engine)
         flow_config = attach_project_no_clock(flow_config, cfg)
+        flow_config = attach_klayout_signoff(flow_config, cfg)
         flow_config = attach_insert_steps(flow_config, declared_insert_steps(cfg))
 
     if cfg is None:
@@ -388,7 +390,11 @@ def _run_project(
     if command_input.from_step is not None and command_input.to_step is not None:
         try:
             from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
-            from chipcompiler.rtl2gds import build_flow_range, resolve_skip_steps
+            from chipcompiler.rtl2gds import (
+                build_flow_range,
+                resolve_klayout_signoff,
+                resolve_skip_steps,
+            )
 
             build_flow_range(
                 command_input.from_step,
@@ -397,6 +403,7 @@ def _run_project(
                     policies or None,
                     materials=ProjectNoClockDecisionResolver(cfg).materials(),
                 ),
+                klayout_signoff=resolve_klayout_signoff(policies or None),
             )
         except ValueError as exc:
             return error("flow_range_invalid", reason=str(exc))

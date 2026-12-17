@@ -146,12 +146,9 @@ class SignoffLineageContext:
 
 def _canonical_step_names() -> list[str]:
     try:
-        from chipcompiler.rtl2gds import build_rtl2gds_flow
+        from chipcompiler.rtl2gds import rtl2gds_step_names
 
-        return [
-            step.value if hasattr(step, "value") else str(step)
-            for step, _tool, _state in build_rtl2gds_flow()
-        ]
+        return list(rtl2gds_step_names())
     except Exception:
         return []
 
