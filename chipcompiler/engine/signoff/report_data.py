@@ -40,6 +40,10 @@ class PhysicalMetrics:
     core_area_um2: float | None = None
     core_area_mm2: float | None = None
     core_utilization_pct: float | None = None
+    die_utilization_pct: float | None = None
+    effective_std_cell_utilization_pct: float | None = None
+    core_physical_occupancy_pct: float | None = None
+    die_physical_occupancy_pct: float | None = None
     std_cell_area_um2: float | None = None
     macro_area_um2: float | None = None
     macro_count: float | None = None

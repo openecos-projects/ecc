@@ -500,4 +500,10 @@ class FlowWorkspace:
                 "peak_memory_mb": round(peak_memory_mb, 3),
             }
         payload["constraints"] = {"sdc": timing_constraints}
+        from chipcompiler.tools.ecc.phase_actions import ACTION_STEPS, phase_actions
+
+        if workspace_step.name in ACTION_STEPS:
+            payload.pop("actions", None)
+            if state == StateEnum.Success:
+                payload["actions"] = phase_actions(workspace_step, Path(self.workspace.directory))
         return json_write(file_path=feature_path, data=payload, indent=2)

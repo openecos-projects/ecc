@@ -60,13 +60,6 @@ _EXPLICIT_COMBINATIONAL_COUNT_ALIASES = [
 _CORE_LOGIC_COUNT_ALIASES = ["Instances.logic.num", "logic_cells"]
 
 
-def _normalize_area(value):
-    """GUI rule: a die/core area below 100 was reported in mm²."""
-    if value is not None and value < 100:
-        return value * 1e6
-    return value
-
-
 def _extract_cell_counts(
     q,
     store: StepMetricStore | None,
@@ -133,45 +126,47 @@ def _extract_physical(
     store: StepMetricStore | None = None,
     provenance: list[EvidenceProvenanceRecord] | None = None,
 ) -> PhysicalMetrics:
-    die_area_um2 = _normalize_area(
-        q(
+    def area(name):
+        return q(
             "Physical",
-            "Die Area",
+            f"{name.title()} Area",
             _AREA_STAGES,
             [
-                "Design Layout.die_area",
-                "die_area_um2",
-                "die_area",
-                "dieArea",
-                "die_area_um",
-                "die_area_mm2",
+                f"Design Layout.{name}_area",
+                f"{name}_area_um2",
+                f"{name}_area",
+                f"{name}Area",
+                f"{name}_area_um",
+                f"{name}_area_mm2",
             ],
+            "um2",
         )[0]
-    )
-    core_area_um2 = _normalize_area(
-        q(
+
+    def layout_percent(label, key, metric_id):
+        return q(
             "Physical",
-            "Core Area",
+            label,
             _AREA_STAGES,
-            ["Design Layout.core_area", "core_area_um2", "core_area", "coreArea", "core_area_um"],
+            [f"Design Layout.{key}", metric_id, f"{metric_id}_pct"],
+            "%",
         )[0]
-    )
+
+    die_area_um2 = area("die")
+    core_area_um2 = area("core")
     core_utilization_pct = q(
         "Physical",
         "Core Utilization",
         _AREA_STAGES,
         [
             "Design Layout.core_usage",
-            "Design Layout.die_usage",
             "core_utilization",
             "utilization",
             "core_utilization_pct",
             "utilization_pct",
             "coreUtilization",
         ],
+        "%",
     )[0]
-    if core_utilization_pct is not None and 0 < core_utilization_pct <= 1.0:
-        core_utilization_pct = round(core_utilization_pct * 100, 2)
     if core_utilization_pct is not None and not (0 <= core_utilization_pct <= 100):
         warnings.append(
             DesignReportWarning(
@@ -186,13 +181,23 @@ def _extract_physical(
         core_area_um2=core_area_um2,
         core_area_mm2=round(core_area_um2 / 1e6, 4) if core_area_um2 is not None else None,
         core_utilization_pct=core_utilization_pct,
+        die_utilization_pct=layout_percent("Die Utilization", "die_usage", "die_utilization"),
+        effective_std_cell_utilization_pct=layout_percent(
+            "Effective Cell Density", "std_cell_utilization", "effective_std_cell_utilization"
+        ),
+        core_physical_occupancy_pct=layout_percent(
+            "Core Physical Occupancy", "core_physical_occupancy", "core_physical_occupancy"
+        ),
+        die_physical_occupancy_pct=layout_percent(
+            "Die Physical Occupancy", "die_physical_occupancy", "die_physical_occupancy"
+        ),
         std_cell_area_um2=q(
             "Physical",
             "Standard Cell Area",
             _AREA_STAGES + [StepEnum.SYNTHESIS],
             [
-                "Instances.total.area",
                 "Instances.logic.area",
+                "Instances.total.area",
                 "design.area",
                 "stdcell_area",
                 "std_cell_area",

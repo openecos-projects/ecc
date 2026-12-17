@@ -513,7 +513,16 @@ def test_completed_emir_saves_measured_qor(emir_case):
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
+        "emir_em_applicable": 2,
+        "emir_em_evaluated": 2,
+        "emir_em_coverage_percent": 100,
+        "emir_exploratory": 0,
+        "emir_technology_is_synthetic": 0,
     }
+    from chipcompiler.tools.ecc.metrics import build_metrics_emir
+
+    assert build_metrics_emir(workspace, step)
+    assert json_read(step.analysis.qor_metrics)["metrics"] == payload["metrics"]
 
 
 def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case, monkeypatch):
@@ -540,13 +549,18 @@ def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case,
         "unmapped_power_current_a 2e-05\nunmapped_ground_current_a 3e-05\n"
         "supplies_without_both_contacts 2\n"
     )
-    save = Mock(wraps=runner.save_step_metrics)
-    monkeypatch.setattr(runner, "save_step_metrics", save)
+    from chipcompiler.tools.ecc import metrics as metrics_module
+
+    save = Mock(wraps=metrics_module.save_step_metrics)
+    monkeypatch.setattr(metrics_module, "save_step_metrics", save)
     assert runner.run_step(workspace, step, module)
     measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
     assert save.call_args.args[2].data == measurements
-    assert json_read(step.feature.step)["emir"] == {
+    feature = json_read(step.feature.step)["emir"]
+    assert feature == {
         **measurements,
+        "ir_worst_nets": feature["top_ir_hotspots"],
+        "ground_reference_v": 1.0,
         "technology_is_synthetic": False,
         "exploratory": True,
         "supply_coverage": {
