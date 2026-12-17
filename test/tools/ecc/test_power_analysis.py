@@ -283,7 +283,7 @@ def test_power_analysis_native_module_methods_forward_to_ecc(tmp_path):
         call.spef_init(Path("/ws/design.spef")),
         call.init_pw(config_dict={"-temp_directory_path": str(tmp_path)}),
     ]
-    native.run_pw.assert_called_once_with()
+    native.run_pw.assert_called_once_with("average", window_ns=None)
     native.destroy_pw.assert_called_once_with()
 
 

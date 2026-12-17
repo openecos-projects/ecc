@@ -171,7 +171,7 @@ def test_replay_index_reuses_geometry_without_opening_large_text_report(tmp_path
     step.name = "power_analysis"
     asset(tmp_path / "data/power.gdisplay")
     publish(step, 0)
-    text_report = tmp_path / "data/pw/power_reporter/instance_power.tsv"
+    text_report = tmp_path / "data/pw/power_reporter/power.tsv"
     text_report.parent.mkdir(parents=True)
     text_report.write_text("invalid legacy report: must not be decoded")
     attempt = tmp_path / "attempt"

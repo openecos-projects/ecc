@@ -19,8 +19,8 @@ from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats,
 from chipcompiler.tools.ecc.artifact_resolvers import (
     ANTENNA_VIOLATIONS,
     resolve_drc_violations,
-    resolve_instance_power,
     resolve_lvs_detail,
+    resolve_power_dataset,
 )
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
@@ -156,21 +156,42 @@ def timing(path):
 def power(path, *, digest=None):
     with open_text_maybe_gzip(path, digest=digest) as stream:
         reader = csv.DictReader(
-            (line for line in stream if not line.startswith("#")), delimiter="\t"
+            (line for line in stream if line.strip() and not line.lstrip().startswith("#")),
+            delimiter="\t",
         )
         columns = reader.fieldnames or []
+        derive_total = "total_power_w" not in columns and {
+            "internal_power_w",
+            "switching_power_w",
+            "leakage_power_w",
+        } <= set(columns)
         components = {
             key: []
             for key in ("total", "internal", "switching", "leakage")
-            if f"{key}_power_w" in columns
+            if f"{key}_power_w" in columns or (key == "total" and derive_total)
         }
+        has_window = "window_index" in columns
         for row in reader:
+            if has_window and row["window_index"] != "0":
+                break
             if "lx" in columns:
                 _box([int(row[key]) for key in ("lx", "ly", "hx", "hy")])
-            for component, items in components.items():
-                items.append(
-                    {"label": row["instance_name"], "value": _number(row[f"{component}_power_w"])}
-                )
+            if derive_total:
+                values = {
+                    key: _number(row[f"{key}_power_w"])
+                    for key in ("internal", "switching", "leakage")
+                }
+                values["total"] = values["internal"] + values["switching"] + values["leakage"]
+                for component, items in components.items():
+                    items.append({"label": row["instance_name"], "value": values[component]})
+            else:
+                for component, items in components.items():
+                    items.append(
+                        {
+                            "label": row["instance_name"],
+                            "value": _number(row[f"{component}_power_w"]),
+                        }
+                    )
     metadata_path = path.with_name("metadata.json")
     metadata = (
         read_json(metadata_path, optional_floats=True)
@@ -276,7 +297,7 @@ def collect_analysis(
         StepEnum.STA: [("feature/**/timing_paths.json", timing)],
         StepEnum.POWER_ANALYSIS: [
             ("output/geometry/power/instance_power_geometry.tsv", power),
-            (candidate(resolve_instance_power), power),
+            (candidate(resolve_power_dataset), power),
         ],
         StepEnum.RCX: [("output/*.spef*", rcx)],
         StepEnum.LEC: [("output/*_result.json", formal)],

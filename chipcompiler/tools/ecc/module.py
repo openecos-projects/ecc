@@ -902,8 +902,8 @@ class ECCToolsModule:
             config["-replay_geometry_directory"] = os.fspath(replay_geometry_dir)
         return self.ecc.init_pw(config_dict=config)
 
-    def run_pw(self):
-        return self.ecc.run_pw()
+    def run_pw(self, mode: str = "average", *, window_ns: float | None = None):
+        return self.ecc.run_pw(mode, window_ns=window_ns)
 
     def destroy_pw(self):
         return self.ecc.destroy_pw()
@@ -914,7 +914,7 @@ class ECCToolsModule:
     def init_emir(
         self,
         output_dir: PathArg,
-        instance_power_file_path: PathArg,
+        power: PathArg,
         technology_file_path: PathArg,
         ploc_file_path: PathArg,
         spef_path: PathArg = "",
@@ -926,8 +926,8 @@ class ECCToolsModule:
         if normalized_spef and not init_spef(self.ecc, normalized_spef):
             raise RuntimeError("ECC EMIR SPEF initialization failed")
         return self.ecc.init_emir(
+            power,
             temp_directory_path=output_dir,
-            instance_power_file_path=instance_power_file_path,
             technology_file_path=technology_file_path,
             ploc_file_path=ploc_file_path,
             supply_ground_pins={} if supply_ground_pins is None else supply_ground_pins,

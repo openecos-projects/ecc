@@ -20,7 +20,6 @@ from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read, json_write
-from chipcompiler.utility.gzip import uncompressed_path
 
 from .artifact_resolvers import resolve_power_ploc
 
@@ -82,16 +81,9 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     try:
         with ExitStack() as resources:
             pdn_directory, power_file = _upstream_directories(workspace, step)
-            supports = getattr(
-                getattr(ecc_module, "ecc", None), "supports_gzip_instance_power", None
-            )
-            if power_file.suffix == ".gz" and not (callable(supports) and supports() is True):
-                power_file = Path(
-                    resources.enter_context(uncompressed_path(power_file, step.data.dir))
-                )
             initialized = ecc_module.init_emir(
                 output_dir=step.data.steps[StepEnum.EMIR.value],
-                instance_power_file_path=power_file,
+                power=power_file,
                 technology_file_path=technology_file,
                 ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
                 spef_path=spef_path,

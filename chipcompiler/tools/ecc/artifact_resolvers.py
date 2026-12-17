@@ -13,12 +13,12 @@ def resolve_power_ploc(pdn_dir: Path, configured_path: str | Path | None = None)
     return _resolve(pdn_dir, "output/power.ploc", "data/fp/pdn_generator/power.ploc")
 
 
-def resolve_instance_power(power_dir: Path, *, accepted_path: Path | None = None) -> Path:
+def resolve_power_dataset(power_dir: Path, *, accepted_path: Path | None = None) -> Path:
     return accepted_path or _resolve(
         power_dir,
-        "output/instance_power.tsv.gz",
-        "output/instance_power.tsv",
-        "data/pw/power_reporter/instance_power.tsv",
+        "output/power.tsv.gz",
+        "output/power.tsv",
+        "data/pw/power_reporter/power.tsv",
     )
 
 

@@ -98,19 +98,19 @@ def parasitics_source(
 
 
 def power_source(request: StepRequest) -> Path | None:
-    """Resolve the exact accepted instance report, or an inherited workspace product."""
-    from chipcompiler.tools.ecc.artifact_resolvers import resolve_instance_power
+    """Resolve the exact accepted power dataset, or an inherited workspace product."""
+    from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_dataset
 
     link = request.upstream.get(AnalysisData.POWER)
     if link is not None:
         paths = _accepted_outputs(request, AnalysisData.POWER)
         if len(paths) != 1:
             return None
-        return resolve_instance_power(
+        return resolve_power_dataset(
             request.workspace_directory / link.step_directory, accepted_path=paths[0]
         )
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.POWER_ANALYSIS.value)
-    path = resolve_instance_power(inherited)
+    path = resolve_power_dataset(inherited)
     return path if path.is_file() else None
 
 

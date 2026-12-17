@@ -10,13 +10,17 @@ from chipcompiler.tools.ecc.artifact_resolvers import (
     resolve_antenna_repair_step,
     resolve_antenna_violations,
     resolve_drc_violations,
-    resolve_instance_power,
     resolve_lvs_detail,
+    resolve_power_dataset,
     resolve_power_ploc,
 )
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.lvs_artifacts import copy_lvs_outputs, wipe_stale_lvs_outputs
-from chipcompiler.tools.ecc.power_artifacts import discard_power_artifacts, publish_instance_power
+from chipcompiler.tools.ecc.power_artifacts import (
+    POWER_DATASET_COLUMNS,
+    discard_power_artifacts,
+    publish_power_dataset,
+)
 from chipcompiler.tools.ecc.rcx_artifacts import copy_rcx_spef_outputs
 from chipcompiler.tools.ecc.spef_io import (
     find_spef_files,
@@ -32,9 +36,9 @@ from chipcompiler.utility import json_read_strict
     [
         (resolve_power_ploc, "output/power.ploc", "data/fp/pdn_generator/power.ploc"),
         (
-            resolve_instance_power,
-            "output/instance_power.tsv.gz",
-            "data/pw/power_reporter/instance_power.tsv",
+            resolve_power_dataset,
+            "output/power.tsv.gz",
+            "data/pw/power_reporter/power.tsv",
         ),
         (
             resolve_antenna_repair_step,
@@ -63,22 +67,31 @@ def test_resolvers(tmp_path, resolve, canonical, legacy):
 
 
 @pytest.mark.parametrize("compress", [True, False])
-def test_instance_power_publication_and_rerun(tmp_path, compress):
-    source = tmp_path / "data/pw/power_reporter/instance_power.tsv"
+def test_power_dataset_publication_and_rerun(tmp_path, compress):
+    source = tmp_path / "data/pw/power_reporter/power.tsv"
     source.parent.mkdir(parents=True)
     data = tmp_path / "data/pw"
     source.write_text("bad\nheader")
     with pytest.raises(ValueError):
-        publish_instance_power(data, tmp_path / "output", compress=compress)
-    source.write_text("# units\ninstance_name\ttotal_power_w\na\t0.5\nb\t0.2\n")
+        publish_power_dataset(source, tmp_path / "output", compress=compress)
+    header = "\t".join(POWER_DATASET_COLUMNS)
+    source.write_text(
+        f"# mode=average\n{header}\n"
+        "0\t\t\ta\tVDD\tVSS\t1.2\t0.2\t0.2\t0.1\n"
+        "0\t\t\tb\tVDD\tVSS\t1.2\t0.1\t0.05\t0.05\n"
+    )
     expected = power(source)
-    target = publish_instance_power(data, tmp_path / "output", compress=compress)
+    target = publish_power_dataset(source, tmp_path / "output", compress=compress)
     assert not source.exists()
-    assert resolve_instance_power(tmp_path) == target
-    assert resolve_instance_power(tmp_path, accepted_path=target) == target
+    assert resolve_power_dataset(tmp_path) == target
+    assert resolve_power_dataset(tmp_path, accepted_path=target) == target
     assert power(target) == expected
+    (tmp_path / "data/pw/power_reporter/power_1.tsv").write_text("stale")
+    (tmp_path / "data/pw/power_reporter/power_peaks.tsv").write_text("stale")
     discard_power_artifacts(data, tmp_path / "feature")
     assert not target.exists() and not source.exists()
+    assert not (tmp_path / "data/pw/power_reporter/power_1.tsv").exists()
+    assert not (tmp_path / "data/pw/power_reporter/power_peaks.tsv").exists()
 
 
 def test_lvs_detail_is_lossless_and_invalidated(tmp_path):
