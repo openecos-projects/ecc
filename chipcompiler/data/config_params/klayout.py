@@ -96,4 +96,24 @@ SCHEMAS: tuple[ParamSchema, ...] = (
     ),
     timeout_option("gds_drc"),
     timeout_option("gds_antenna"),
+    timeout_option("dummy_fill"),
+    threads_option("dummy_fill"),
+    timeout_option("density_check"),
+    threads_option("density_check"),
+    ParamSchema(
+        param="density_check.window_step",
+        group="density_check",
+        name="window_step",
+        type="float",
+        default=50.0,
+        applies="density_check",
+        maps_to={"density_check": "window_step"},
+        range=(1e-6, None),
+        unit="um",
+        description=(
+            "Step between density windows of the density deck; the default 50 um"
+            " matches the foundry Calibre deck (WINDOW 100 STEP 50)."
+        ),
+        example="25.0",
+    ),
 )
