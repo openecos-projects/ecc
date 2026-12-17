@@ -30,6 +30,23 @@ from chipcompiler.cli.core.options import (
 from chipcompiler.cli.inspection.event_view import LEVELS
 from chipcompiler.cli.inspection.log_view import DEFAULT_ERROR_LINES
 
+_ROUTABILITY_ONLY_SKIP_STEPS = (
+    "preplace",
+    "diff_opt",
+    "diff_sizing",
+    "timing_optimization",
+)
+_ROUTABILITY_ONLY_PARAM_SETS = (
+    "placement:place.timing_opt_enabled=0",
+    "placement:place.diff_timing_driven_placement=0",
+    "placement:place.differentiable_timing_obj=0",
+    "placement:place.with_sta=0",
+    "placement:place.timing_eval_flag=0",
+    "placement:place.enable_net_weighting=0",
+    "placement:place.pin2pin_net_weighting=0",
+    "placement:place.detailed_place_flag=0",
+)
+
 
 def register_project_commands(app: typer.Typer) -> None:
     app.command("init", help="Create a new ECC project")(init_cmd)
@@ -167,6 +184,14 @@ def run_cmd(
             help="Flow preset for this run only, e.g. --preset syn_sta (does not edit ecc.toml)",
         ),
     ] = None,
+    routability_only: Annotated[
+        bool,
+        typer.Option(
+            "--routability-only",
+            help="Skip timing-driven backend steps and run DreamPlace in FastEGR "
+            "routability-only mode (no detailed placement)",
+        ),
+    ] = False,
     param_set: Annotated[
         list[str] | None,
         typer.Option(
@@ -217,7 +242,12 @@ def run_cmd(
         output=output_options(plain=plain, json_output=json_output, verbose=verbose),
         project=project_options(project),
         overwrite=overwrite,
-        param_set=tuple(param_set or ()),
+        skip=_ROUTABILITY_ONLY_SKIP_STEPS if routability_only else (),
+        param_set=(
+            (*_ROUTABILITY_ONLY_PARAM_SETS, *(param_set or ()))
+            if routability_only
+            else tuple(param_set or ())
+        ),
         workspace=workspace,
         resume=resume,
         from_step=from_step,

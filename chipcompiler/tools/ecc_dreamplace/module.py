@@ -74,6 +74,8 @@ class DreamplaceModule:
         params = params_cls()
         params.fromJson(config)
         for name in config:
+            if name == "timing_placement_carrier" and not self._timing_active(params):
+                continue
             setattr(params, f"_{name}_explicit", True)
 
         from dreamplace.flows.config.resolver import apply_flow_defaults

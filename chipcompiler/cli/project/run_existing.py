@@ -28,12 +28,8 @@ def _declared_selection(flow_config) -> dict:
     }
 
 
-def _workspace_range_target(run_dir: str, flow_config) -> dict | None:
-    """Preserve an explicit workspace range while applying the declared selection.
-
-    Project presets seed fresh workspaces. An explicit persisted range (for
-    example a bounded derive) remains the target of subsequent resumes.
-    """
+def _workspace_flow_target(run_dir: str, flow_config, *, resume: bool) -> dict | None:
+    """Resume the saved flow, or apply the declared selection to a saved range."""
     from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
@@ -44,6 +40,8 @@ def _workspace_range_target(run_dir: str, flow_config) -> dict | None:
         workspace_flow = load_workspace_config(run_dir)["_flow"]
     except (FileNotFoundError, OSError, WorkspaceConfigError, WorkspaceFlowTargetError):
         return None
+    if resume and workspace_flow:
+        return workspace_flow
     if "start" not in workspace_flow or "end" not in workspace_flow:
         return None
     return {**workspace_flow, **_declared_selection(flow_config)}
@@ -246,7 +244,9 @@ def _resume_existing_workspace(
         warning_records = [*warning_records, spec_drift]
 
     target_section = (
-        _workspace_range_target(run_dir, flow_config) if command_input.preset is None else None
+        _workspace_flow_target(run_dir, flow_config, resume=command_input.resume)
+        if command_input.preset is None
+        else None
     )
     if target_section is None and not cfg.manifest_driven:
         # The target carries the preset plus the effective declared skipped
