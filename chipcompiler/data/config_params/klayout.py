@@ -58,4 +58,4 @@ def flag_option(step: str, name: str, *, default: bool, description: str) -> Par
     )
 
 
-SCHEMAS: tuple[ParamSchema, ...] = ()
+SCHEMAS: tuple[ParamSchema, ...] = (timeout_option("gds_lvs"),)
