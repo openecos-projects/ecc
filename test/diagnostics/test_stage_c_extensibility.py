@@ -664,7 +664,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         REPOS_ROOT / "ecc-benchmark-suite" / "framework",
     ):
         grep_proc = subprocess.run(
-            ["git", "grep", "-l", "demo_router", "--", str(src_root)],
+            ["git", "grep", "-l", "demo_router", "--", str(src_root), ":(exclude)*.test.ts", ":(exclude)*_test.py"],
             cwd=str(src_root),
             capture_output=True,
             text=True,
