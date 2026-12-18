@@ -116,6 +116,8 @@ def test_filler_edit_invalidates_gds_and_metadata(edit_workspace):
             "customer.gds",
             "customer_filler.gds",
             "customer.merge.json",
+            "customer_filler.merge.json",
+            "customer_filler.gds.provenance.json",
             "customer.gds.provenance.json",
         )
     ]

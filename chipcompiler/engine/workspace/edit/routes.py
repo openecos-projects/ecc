@@ -33,7 +33,8 @@ from chipcompiler.engine.workspace.lifecycle import (
     write_workspace_command,
 )
 from chipcompiler.tools.chip_viewer import render_thumbnail
-from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
+from chipcompiler.tools.ecc.gds_merge import gds_merge_metadata_path, pdk_gds_files
+from chipcompiler.tools.ecc.gds_provenance import provenance_path
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 from . import worker
@@ -157,6 +158,14 @@ def route_history(source, step, digest=None):
 def _pdk_file_version(path):
     info = path.stat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def filler_metadata(gds: Path) -> list[Path]:
+    return [
+        path
+        for path in (gds_merge_metadata_path(gds), provenance_path(gds))
+        if path.exists() or path.is_symlink()
+    ]
 
 
 def _filler_gds_options(pdk, gds, history):
@@ -350,6 +359,9 @@ def _publish_locked(
             replacements[ledger] = stage / "history.json"
         else:
             removals.append(ledger)
+        if step == StepEnum.FILLER:
+            # The old merge report and provenance describe the pre-edit geometry.
+            removals.extend(filler_metadata(gds))
         retired = _retire_analysis(folder, root, revision)
         for path in [output / f"{workspace.design.name}_{step}.png"]:
             if path.is_file() and path.parent == output and path != image:
