@@ -165,4 +165,58 @@ def stage_route_snapshot(request, stage, db_type):
     reopened = db_type.open_binary(target)
     if request["export_def"]:
         reopened.write_def(stage / "layout.def.gz")
+    if gds := request.get("gds"):
+        _export_filler_gds(reopened, stage / "layout.gds", gds)
     return {"applied_count": len(changes)}
+
+
+def _export_filler_gds(database, output, options):
+    from .eccdb_module import eccdb_capability
+
+    libraries = options["lib_gds_paths"]
+    if not options["layer_map_path"]:
+        raise ValueError("PDK layer mapping file is required for GDS export")
+    if not eccdb_capability("GDS_TRANSITIVE_LIBRARY_MERGE") or not eccdb_capability(
+        "GDS_EXPORT_REPORT"
+    ):
+        raise ValueError("Native GDS merge reporting is required for Filler edits")
+    if any(not Path(path).is_file() for path in libraries):
+        raise ValueError("Missing PDK GDS library for Filler edit")
+    report = database.write_gds(output, options["layer_map_path"], libraries, return_report=True)
+    if not report["abstract_masters"]:
+        return
+
+    # Filler permits abstract cells. A route edit must not turn a previously
+    # merged cell into one. Legacy merged layouts can also use Master_ names.
+    import klayout.db as db
+
+    from .gds_merge import MASTER_PREFIX
+
+    current = db.Layout()
+    current.read(str(output))
+    tops = current.top_cells()
+    if len(tops) != 1:
+        raise ValueError("Edited Filler GDS must have one top cell")
+    previous = db.Layout()
+    previous.read(options["previous"])
+    # Old Filler files may have other unreferenced library cells at top level.
+    old_top = previous.cell(tops[0].name)
+    if old_top is None or not old_top.is_top():
+        raise ValueError(f"Previous Filler GDS is missing top cell {tops[0].name}")
+    old_refs = _gds_references(old_top)
+    new_refs = _gds_references(tops[0])
+    for name in report["abstract_masters"]:
+        abstract = MASTER_PREFIX + name
+        if abstract not in new_refs:
+            raise ValueError(f"Edited Filler GDS is missing reported abstract {abstract}")
+        if (
+            name in old_refs
+            or abstract not in old_refs
+            or not db.LayoutDiff().compare(old_refs[abstract], new_refs[abstract], 0)
+        ):
+            raise ValueError(f"Filler edit would replace GDS cell {name} with an abstract")
+
+
+def _gds_references(top):
+    cells = (top.layout().cell(index) for index in top.each_child_cell())
+    return {cell.name: cell for cell in cells if not cell.is_ghost_cell()}

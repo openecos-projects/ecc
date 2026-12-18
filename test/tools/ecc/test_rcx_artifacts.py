@@ -1,4 +1,5 @@
 import errno
+import gzip
 import shutil
 from pathlib import Path
 
@@ -302,8 +303,6 @@ def test_resolve_rcx_dirs_keeps_the_legacy_lowercase_prefix(tmp_path):
 
 
 def test_rcx_switches_compression_and_rejects_ambiguous_corners(tmp_path):
-    import gzip
-
     from chipcompiler.data.step.spef import read_spef_text
 
     data = tmp_path / "data"
@@ -328,3 +327,35 @@ def test_rcx_switches_compression_and_rejects_ambiguous_corners(tmp_path):
     zipped.write_bytes(b"bad")
     assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
     assert list(out.iterdir()) == [out / plain.name]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        gzip.compress(b""),
+        gzip.compress(b"*SPEF\n" + b"x" * 20000)[:-4],
+        gzip.compress(b"*SPEF\n")[:-8] + b"\0" * 8,
+        b"\x1f\x8b\x08" + b"\x00" * 7 + b"\x07",
+        gzip.compress(b"*SPEF\n" + b"x" * 20000 + b"\xff"),
+    ],
+    ids=["empty", "truncated-footer", "bad-crc", "bad-deflate", "bad-utf8"],
+)
+def test_invalid_compressed_rcx_corner_keeps_previous_outputs(tmp_path, payload):
+    data = tmp_path / "data"
+    writer = data / "spef_writer"
+    writer.mkdir(parents=True)
+    out = tmp_path / "output"
+    out.mkdir()
+    published = [out / "a.spef", out / "b.spef"]
+    for path in published:
+        path.write_bytes(b"*SPEF\nprevious")
+    (writer / "a.spef.gz").write_bytes(gzip.compress(b"*SPEF\nfresh"))
+    (writer / "b.spef.gz").write_bytes(payload)
+    step = EccStep(
+        name="rcx", data=EccData(dir=data), output=EccOutput(dir=out, spef=published.copy())
+    )
+    workspace = Workspace(directory=tmp_path, logger=FakeLogger())
+
+    assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    assert step.output.spef == published
+    assert {p: p.read_bytes() for p in out.iterdir()} == {p: b"*SPEF\nprevious" for p in published}

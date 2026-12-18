@@ -8,12 +8,13 @@ of destroying them, and a successful pass leaves no backups behind.
 """
 
 import os
+import shutil
 import zlib
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace
 from chipcompiler.data.step import STEP_DIRECTORIES
-from chipcompiler.data.step.spef import resolve_spef, spef_files
+from chipcompiler.data.step.spef import read_spef_text, resolve_spef, spef_files
 
 
 def _workspace_rcx_dir(path_text: str, workspace_dir: Path, step_directory: str) -> Path:
@@ -50,6 +51,25 @@ def wipe_stale_spef_artifacts(data_dir: Path) -> None:
         stale_path.unlink(missing_ok=True)
 
 
+def read_checked_spef_header(path: Path) -> str:
+    """Verify compressed extraction output through its trailer using bounded memory."""
+    # Compressed results must also decode with the RCX metrics reader.
+    # Plain clock-tree headers historically tolerate non-UTF-8 comments.
+    compressed = path.name.endswith(".gz")
+    try:
+        with read_spef_text(path, errors="strict" if compressed else "replace") as stream:
+            header = stream.read(8192)
+            if compressed:
+                # A readable prefix does not validate the gzip CRC or original length.
+                while stream.read(1024 * 1024):
+                    pass
+    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+        raise ValueError(f"Unreadable SPEF artifact {path}: {exc}") from exc
+    if not header:
+        raise ValueError(f"Empty SPEF artifact {path}")
+    return header
+
+
 def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     data_dir, output_dir = resolve_rcx_dirs(workspace, step)
     if data_dir is None or output_dir is None:
@@ -67,7 +87,13 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
             resolve_spef(spef_writer_dir / path.name)
             for path in (declared_paths or spef_files(spef_writer_dir))
         ]
-    except ValueError as error:
+        # Validate every corner before retiring any previously published file.
+        for source in sources:
+            if not source.is_file() or source.stat().st_size == 0:
+                raise ValueError(f"RCX extraction artifact is missing or empty: {source}")
+            if source.name.endswith(".gz"):
+                read_checked_spef_header(source)
+    except (ValueError, OSError) as error:
         workspace.logger.error("%s", error)
         return False
     output_paths = [output_dir / path.name for path in sources]
@@ -78,15 +104,6 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     if not output_paths:
         workspace.logger.error("RCX extraction produced no SPEF artifacts to publish")
         return False
-
-    # Validate the whole source set before touching any destination, so a
-    # partially copied set or a stale destination left by an earlier run can
-    # never pass for fresh extraction output.
-    for output_path in output_paths:
-        source_path = spef_writer_dir / output_path.name
-        if not (source_path.is_file() and os.path.getsize(source_path) > 0):
-            workspace.logger.error("RCX extraction artifact is missing or empty: %s", source_path)
-            return False
 
     processed: list[tuple[Path, Path | None]] = []
 
