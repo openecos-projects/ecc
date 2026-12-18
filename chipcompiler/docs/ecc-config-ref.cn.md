@@ -10,7 +10,7 @@
 ## 0. 配置体系总览
 
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定，例如随 ECC 提供的 ICS55 配置为 5。
+STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
@@ -995,20 +995,20 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 ## 6. timing optimization（Sizer）
 
-Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
+Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。Sizer 配置控制 setup/DRV 和 hold 修复，ECC 为两个阶段生成命令行。
 
 双 corner hold 修复之后的最后一次内部 DreamPlace 合法化保持 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
 
 
-`config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。hold 阶段配置统一放在 `hold_stage` 对象中，便于后续扩展其他 hold-stage 控制项：
+`config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。setup/DRV 和 hold 修复分别使用独立的 RC 映射。
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
+| `setup_stage.global_routing_rc` | `{}` | 通过 `timing_opt.setup_global_routing_rc` 设置 setup/DRV 的布线层和过孔 RC，单位与 hold 阶段一致。ICS55 v2 使用 `MAX_125/Cworst`（125 °C 下的电阻和最小线宽、最小间距下的对衬底电容）。空映射沿用 techLEF RC，ICS55 v1 默认如此。preplace 忽略此字段。 |
 | `hold_stage.hold_margin` | `0.1` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
 | `hold_stage.rc_mode` | `global_routing` | Hold 寄生模型：`global_routing` 生成完整的分层/via `setRCFile`；`placement` 是显式的 scalar-RC 对照模式。 |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | 分层 RC 映射的来源 corner 标签。 |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 CX55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 CX55 LEF 中，因此不写入默认 RC 文件。 |
-
 | `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 映射 | 当前 MET1–MET5 叠层的各 via/cut 电阻（ohm）。CT_NP/CT_PP 使用保守的 30 ohm。 |
 | `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar 值 | 显式 placement-RC 对照模式，电阻单位为 ohm/um，电容单位为 pF/um。默认电容同样为 Cbest 原表值的 0.5 倍。 |
 
@@ -1016,9 +1016,10 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 |---|---|---|
 | `NN_timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
 | `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
+| `NN_timing_optimization_sizer/script/setup.rc_file` | `setup_stage.global_routing_rc` | 映射非空时，setup 环境通过 `-setRCFile` 加载布线层和过孔的 `set_layer_rc` 命令，命令不带 `-corner`。 |
 | `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
 | `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
-| `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 管理的 Sizer 控制项，统一放在 `hold_stage` 下；所选 RC 模式及其来源会写入 hold 脚本 |
+| `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 将 Sizer 控制项分组放在 `setup_stage` 和 `hold_stage` 下 |
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续最终合法化 |
 | `-min_route_layer` / `-max_route_layer` | 设置后取 `route.bottom_layer` / `route.top_layer` | 直接传给 Sizer 的布线层限制 |
 | `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 消费的暂存产物；最终合法化成功后保存为 Timing optimization 步骤输出 |
@@ -1137,15 +1138,15 @@ ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读�
 | `liberty[].path` | SVT + LVT + HVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
 | `liberty[].rc_corner` | `Cbest`（可选） | 对该 PVT/RC 组合使用此完整库组，优先于不带该字段的 PVT 默认组；同一 PVT 各组温度必须一致 |
 | `liberty[].min_path` | `[]`（可选） | 子宏 early/min 模型路径；同名 late/max 模型放在 `path` 中，不重复加载普通标准单元库 |
-| `signoff[0]` | TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest] | 默认签核要跑的「liberty corner × RC corner」组合，共 5 个分析 corner |
+| `signoff[0]` | MAX:[Cworst,RCworst]；WCL:[Cworst,RCworst]；TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest]；ML:[Cworst,RCworst,Cbest,RCbest] | 默认签核的 Liberty × RC 组合：`ics55-v2` 使用全部 13 个，`ics55-v1` 只使用 TYP/MIN 的 5 个 |
 
-默认最终 STA 只检查 TYP（TT、1.2 V、25°C）和 MIN（FF、1.32 V、-40°C）的上述组合。
-`liberty` 中保留 MAX（SS、1.08 V、125°C）、WCL（SS、1.08 V、-40°C）和 ML（FF、1.32 V、125°C）库组，
-供显式覆盖 `sta.signoff` 时选择；再加入 MAX:[Cworst,RCworst]、WCL:[Cworst,RCworst] 和
-ML:[Cbest,RCbest] 即得到全部 11 个组合。覆盖 `sta.signoff` 会改变被分析的组合集合，
-但不改变综合、CTS、Sizer 等前序阶段的用库。
-power_analysis 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出，
-其余项发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
+两个版本的最终 STA 默认都包含 TYP（TT、1.2 V、25°C）的 1 个场景和 MIN（FF、1.32 V、-40°C）的 4 个场景。
+`ics55-v1` 默认只检查这 5 个场景。`ics55-v2` 默认还检查 MAX（SS、1.08 V、125°C）和
+WCL（SS、1.08 V、-40°C）各 2 个场景，以及 ML（FF、1.32 V、125°C）的 4 个场景，共 13 个。
+覆盖 `sta.signoff` 会改变被分析的组合集合，但不改变综合、CTS、Sizer 等前序阶段的用库。
+
+`power_analysis` 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出和
+`report/power_analysis.rpt`。每个签核项还会发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
 `feature/<corner>_<temp>/<rc>/power_summary.json`。
 Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入口。
 若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，这两个步骤会失败，
@@ -1247,7 +1248,7 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 
 ## 14. harden（ecc-tools）
 
-无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。当前产物为 `<设计>_harden.gds`、`<设计>_harden.lef` 与 `<设计>_harden.lib`（版图 / 抽象 LEF / 时序 LIB）。Harden 使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF 生成时序 LIB。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
+无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。除 `<设计>_harden.gds` 和 `<设计>_harden.lef` 外，Harden 还在 `output/timing_models/` 下为每个已配置的签核场景导出 max 和 min Liberty 模型。默认的 `<设计>_harden.lib` 仍为 TYP/TYPICAL 的 max 模型（见 §13）。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
 
 ## 15. 各步骤的 ECC CLI 配置命令
 

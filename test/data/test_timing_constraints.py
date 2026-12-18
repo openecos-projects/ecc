@@ -38,11 +38,14 @@ def test_workspace_initialization_generates_both_sets_and_refreshes_parameters(
         flow_config={"preset": "rtl2gds", "skip_steps": []},
     )
     assert workspace is not None
+    scenarios = timing_scenarios(workspace)
+    assert len(scenarios) == 13
     expected = {
         scenario_tcl_path(workspace.directory, scenario, post_cts=post_cts)
-        for scenario in timing_scenarios(workspace)
+        for scenario in scenarios
         for post_cts in (False, True)
     }
+    assert len(expected) == 26
     assert set((workspace.directory / "origin").rglob("*.tcl")) == expected
     assert {
         path for path in (workspace.directory / "origin").rglob("*") if path.is_file()
@@ -50,7 +53,7 @@ def test_workspace_initialization_generates_both_sets_and_refreshes_parameters(
     default_tcl = workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl"
     assert workspace.pdk.sdc == default_tcl
     assert json.loads(workspace.config["db"].read_text())["INPUT"]["sdc_path"] == str(default_tcl)
-    for scenario in timing_scenarios(workspace):
+    for scenario in scenarios:
         pre = scenario_tcl_path(workspace.directory, scenario, post_cts=False).read_text()
         post = scenario_tcl_path(workspace.directory, scenario, post_cts=True).read_text()
         assert post.startswith(pre)
