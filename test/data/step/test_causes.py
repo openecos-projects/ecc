@@ -159,16 +159,17 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             ),
         ),
         (
-            # Killed after the tool said what was wrong: that is the cause.
+            # P1-13: std::bad_alloc text is an in-process allocation error, NOT a confirmed kernel OOM kill.
             ["placing", "terminate called after throwing an instance of 'std::bad_alloc'"],
-            "placement(dreamplace) worker exited with code -9.",
+            "placement(dreamplace) worker reported failure",
             Cause(
-                "resource.out_of_memory",
-                FailureKind.TOOL_CRASH,
-                "The step ran out of memory: free memory, or run fewer steps at once "
+                "tool.unclassified_failure",
+                FailureKind.TOOL_ERROR,
+                "The step reported a memory allocation failure: free memory, or run fewer steps at once "
                 "([flow] max_parallel_steps in ecc.toml).",
-                facts={"memory_error": "std::bad_alloc"},
+                facts={"memory_error": "std::bad_alloc", "allocation_failure": True},
                 actions=MEMORY_ACTIONS,
+                confidence="likely",
             ),
         ),
         (
@@ -197,18 +198,19 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             ),
         ),
         (
+            # P0-14: Confirmed SIGABRT (-6) takes precedence over log text such as std::bad_alloc!
             [
                 "building the routing graph",
                 "terminate called after throwing an instance of 'std::bad_alloc'",
             ],
             "routing(ecc) worker exited with code -6.",
             Cause(
-                "resource.out_of_memory",
+                "tool.abort",
                 FailureKind.TOOL_CRASH,
-                "The step ran out of memory: free memory, or run fewer steps at once "
-                "([flow] max_parallel_steps in ecc.toml).",
-                facts={"memory_error": "std::bad_alloc"},
-                actions=MEMORY_ACTIONS,
+                "Underlying EDA tool crashed with SIGABRT (not a user operation error).",
+                facts={"signal_number": 6, "signal_name": "SIGABRT", "secondary_memory_hint": "std::bad_alloc"},
+                actions=[],
+                confidence="confirmed",
             ),
         ),
         (
@@ -271,9 +273,9 @@ PORT_WARNING = "[WARNING STA-0366] port 'scan_en' not found."
         (
             [PORT_WARNING, "terminate called after throwing an instance of 'std::bad_alloc'"],
             "x worker exited with code -6.",
-            "resource.out_of_memory",
+            "tool.abort",
         ),
-        ([PORT_WARNING, "ERROR: bad lef", "SIGABRT"], "x worker exited with code -6.", None),
+        ([PORT_WARNING, "ERROR: bad lef", "SIGABRT"], "x worker exited with code -6.", "tool.abort"),
     ],
 )
 def test_a_port_warning_does_not_explain_another_failure(lines, message, code):

@@ -1,13 +1,17 @@
 schema_version = 1
 tool_id = "sizer"
-package = "ecc_sizer"
-kind = "first_party"
-capabilities = ["timing.repair@1"]
-adapter_entrypoint = "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter"
-extractor_entrypoint = "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor"
-rules_path = "diagnostic-rules.v1.json"
-expects_tool_result_json = true
-supported_versions = ["*"]
+distribution = "ecc_sizer"
+ownership = "first_party"
+adapter_api = 1
+entry = "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter"
 deferred = true
 skip_dependency_check = true
-closes_db_after_step = true
+db_lifetime = "per_step"
+local_rules_path = "diagnostics/diagnostic-rules.v1.json"
+
+[[provides]]
+capability = "timing.repair"
+major = 1
+transport = "exec"
+result_protocol = "tool-result.v1"
+extractor = "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor"

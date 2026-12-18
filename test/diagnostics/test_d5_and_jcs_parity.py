@@ -61,7 +61,16 @@ def test_cross_language_python_vs_ts_d5_and_jcs_parity() -> None:
     jcs_samples = [
         {"b": 2, "a": -0.0, "nested": {"y": True, "x": "ECOS 中文 🚀"}},
         [1, 0, -0.0, 3.14159, True, False, None, "quote\"slash\\nl\n"],
-        {"\u20ac": 1, "a": 2, "\ud83d": 3} if False else {"€": 1, "a": 2, "Z": 3, "a_1": 4},
+        {"€": 1, "a": 2, "Z": 3, "a_1": 4},
+        # P1-N01 RFC 8785 ES2015 boundary floats
+        1e-6,
+        1e-5,
+        1e-7,
+        1e20,
+        1e21,
+        1.0000000000000001e18,
+        -1e-6,
+        {"v1": 1e-6, "v2": 1e-5, "v3": 1.0000000000000001e18, "v4": 9007199254740991},
     ]
     fp_inputs = [
         {
@@ -137,6 +146,70 @@ process.stdout.write(JSON.stringify(out));
         assert py_fp == ts_out["fingerprints"][idx]
 
 
+def test_jcs_unsafe_integer_and_d5_invalid_input_parity() -> None:
+    """P1-N01 & P1-N02: Both Python and TS reject unsafe integers in JCS and invalid D5 counters."""
+    assert jcs_canonicalize(1e-6) == "0.000001"
+    assert jcs_canonicalize(1e-5) == "0.00001"
+    assert jcs_canonicalize(1.0000000000000001e18) == "1000000000000000100"
+    with pytest.raises(ValueError):
+        jcs_canonicalize(9007199254740993)
+    with pytest.raises(ValueError):
+        jcs_canonicalize(-9007199254740993)
+
+    bad_d5 = {
+        "execution_facts": {
+            "attempt_id": "att_bad",
+            "alive": False,
+            "exit_kind": "posix_child",
+            "raw_returncode": 1,
+            "signal_number": None,
+            "step_bound": True,
+        },
+        "stop_decisions": [],
+        "committed_results": {"all_required_committed": False, "current_step_committed": False},
+        "resource_evidence": {
+            "oom_kill_delta": 0.5,
+            "docker_oom_killed": False,
+            "process_tree_isolated": True,
+            "resource_domain_exclusive": True,
+            "victim_identity_verified": False,
+            "evidence_complete": True,
+        },
+    }
+    with pytest.raises((ValueError, TypeError)):
+        resolve_attempt_outcome(
+            bad_d5["execution_facts"],
+            bad_d5["stop_decisions"],
+            bad_d5["committed_results"],
+            bad_d5["resource_evidence"],
+        )
+
+    assert ERROR_CORE_DIST.is_file()
+    check_script = f"""
+import * as core from {json.dumps(str(ERROR_CORE_DIST))};
+let d5Threw = false;
+try {{
+  core.resolveAttemptOutcome({json.dumps(bad_d5)});
+}} catch (err) {{
+  d5Threw = err instanceof RangeError || err instanceof TypeError;
+}}
+let bigintThrew = false;
+try {{
+  core.jcsCanonicalize(9007199254740993n);
+}} catch (err) {{
+  bigintThrew = err instanceof RangeError;
+}}
+process.stdout.write(JSON.stringify({{ d5Threw, bigintThrew }}));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", check_script],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == {"d5Threw": True, "bigintThrew": True}
+
+
 def test_ranking_and_privacy_projection() -> None:
     domain_rec = {
         "occurrence_id": "diag_domain_0001",
@@ -150,7 +223,7 @@ def test_ranking_and_privacy_projection() -> None:
         "producer": {"rule_maturity": "canonical"},
         "correlation": {"attempt_id": "att_1", "step_id": "placement"},
         "relations": [],
-        "summary": "Failed at /nfs/home/secret/top.v with token=sk_live_secret_12345678",
+        "summary": "Failed at /nfs/home/secret/top.v with token=sk_live_secret_12345678 and ecc_pat_deadbeef12345678",
         "facts": {"observed_util_bp": 10344, "api_token": "secret12345"},
         "evidence": [
             {"type": "log", "artifact_ref": "step://p/log", "line": 1, "text": "raw stderr"},
@@ -159,11 +232,12 @@ def test_ranking_and_privacy_projection() -> None:
         "actions": [{"id": "auto_fix", "tier": "auto", "label_key": "k", "label_fallback": "f"}],
         "repro_ref": ".quarantine/att_1/repro/repro-manifest.v1.json",
         "privacy_tags": {
-            "sensitivity": "project",
+            "sensitivity": "public",
             "data_types": ["runtime", "metric"],
             "allowed_purposes": ["local_diagnostics", "support_export"],
             "handling": ["display"],
         },
+        "extra_untrusted_secret": "ecc_pat_must_be_dropped_9999",
     }
     crash_rec = {
         **domain_rec,
@@ -185,10 +259,27 @@ def test_ranking_and_privacy_projection() -> None:
     assert exported["fingerprint"] == domain_rec["fingerprint"]
     assert "/nfs/home/secret" not in exported["summary"]
     assert "sk_live_secret" not in exported["summary"]
+    assert "ecc_pat_deadbeef" not in exported["summary"]
+    assert "extra_untrusted_secret" not in exported
     assert "api_token" not in exported["facts"]
     assert exported["repro_ref"] is None
     assert exported["actions"] == []
     assert [e["type"] for e in exported["evidence"]] == ["metric"]
+
+    # P0-N01: confidential diagnostic must never leak summary/facts/evidence to support_export
+    confidential_rec = {
+        **domain_rec,
+        "privacy_tags": {
+            "sensitivity": "confidential",
+            "data_types": ["runtime"],
+            "allowed_purposes": ["support_export"],
+            "handling": ["display"],
+        },
+    }
+    conf_exported = project_diagnostic_for_audience(confidential_rec, "support_export")
+    assert conf_exported["summary"] == "[Redacted summary for placement.area_or_density_infeasible]"
+    assert conf_exported["facts"] == {}
+    assert conf_exported["evidence"] == []
 
     # Fail closed on redactor exception
     def boom(_text: str) -> str:

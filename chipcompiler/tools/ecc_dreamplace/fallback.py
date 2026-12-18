@@ -99,13 +99,28 @@ class PersistentFallbackSlotStore:
             "original_failure_attempt_id": original_failure_attempt_id,
             "reason": proposal.reason,
         }
+        raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             return False
         try:
-            os.write(fd, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            # P1-N08: Full write loop handling short writes + file fsync + parent dir fsync.
+            written = 0
+            while written < len(raw):
+                n = os.write(fd, raw[written:])
+                if n <= 0:
+                    raise OSError("short write while persisting DreamPlace CAS fallback slot")
+                written += n
             os.fsync(fd)
-        finally:
+        except Exception:
             os.close(fd)
+            path.unlink(missing_ok=True)
+            raise
+        os.close(fd)
+        dir_fd = os.open(self._dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
         return True

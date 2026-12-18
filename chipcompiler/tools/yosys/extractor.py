@@ -42,7 +42,7 @@ class YosysDiagnosticExtractor:
                     rule_id="yosys.rtl_syntax_error",
                     rule_version=1,
                     summary=match.group(1).strip(),
-                    canonical_code="synthesis.rtl_syntax_error",
+                    canonical_code="synthesis.rtl_error",
                     substage="read_verilog",
                     severity="blocker",
                 )
@@ -53,7 +53,7 @@ class YosysDiagnosticExtractor:
                     rule_id="yosys.nonzero_exit",
                     rule_version=1,
                     summary=f"Yosys exited with non-zero code {source.raw_returncode}.",
-                    canonical_code="synthesis.failed",
+                    canonical_code="tool.unclassified_failure",
                     substage="synthesis",
                     severity="blocker",
                     facts={"returncode": source.raw_returncode},

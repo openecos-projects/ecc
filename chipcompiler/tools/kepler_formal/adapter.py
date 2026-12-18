@@ -68,6 +68,17 @@ class KeplerFormalToolAdapter:
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        # P1-N07: Empty invocation list MUST fail closed (never silently succeed!).
+        if not step.invocation_specs:
+            return StepReport(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                status="failed",
+                invocations=(),
+                diagnostics=(),
+            )
+
         invocations = []
         diagnostics = []
         status = "ok"
@@ -107,8 +118,17 @@ class KeplerFormalToolAdapter:
                 argv=spec.argv,
                 signal_number=report.signal_number,
             )
-            if cls.verdict not in {"Equivalent", "Exported"}:
-                status = "violated" if cls.verdict in {"Different", "PartiallyProved", "Inconclusive"} else "failed"
+            # P1-N07: Only proven Equivalent (or explicit --dump-only Exported with non-proven gate) succeeds;
+            # Different / PartiallyProved / Inconclusive map to violated, never conflated with proven!
+            if cls.verdict == "Equivalent":
+                status = "ok"
+            elif cls.verdict == "Exported":
+                status = "ok"
+            elif cls.verdict in {"Different", "PartiallyProved", "Inconclusive"}:
+                status = "violated"
+                break
+            else:
+                status = "failed"
                 break
 
         return StepReport(

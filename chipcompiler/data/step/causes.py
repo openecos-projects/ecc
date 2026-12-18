@@ -108,7 +108,7 @@ def recognize_cause(
             "confirmed",
         )
     if was_killed(message):
-        return _out_of_memory(evidence) or _killed(resource_observation)
+        return _killed(resource_observation)
     if step_name:
         if infrastructure := _tool_not_found(evidence) or _out_of_memory(evidence):
             return infrastructure
@@ -344,6 +344,12 @@ _FREE_MEMORY = "free memory, or run fewer steps at once ([flow] max_parallel_ste
 
 
 def _out_of_memory(evidence: _Evidence) -> Cause | None:
+    """Detect in-process memory allocation failure messages without misclassifying them as kernel OOM kills (P1-13).
+
+    `resource.oom_killed` is reserved strictly for authoritative kernel/cgroup/Docker OOM evidence
+    (handled by `_killed`). Plain log text like `std::bad_alloc` or `MemoryError` maps to
+    `tool.unclassified_failure` with FailureKind.TOOL_ERROR.
+    """
     last_line = next((line for line in reversed(evidence.lines) if line.strip()), "")
     match = next(
         filter(None, map(_OUT_OF_MEMORY.search, [evidence.message, *evidence.errors(), last_line])),
@@ -352,10 +358,10 @@ def _out_of_memory(evidence: _Evidence) -> Cause | None:
     if match is None:
         return None
     return Cause(
-        "resource.oom_killed",
-        FailureKind.TOOL_CRASH,
+        "tool.unclassified_failure",
+        FailureKind.TOOL_ERROR,
         f"The step reported a memory allocation failure: {_FREE_MEMORY}.",
-        {"memory_error": match.group()},
+        {"memory_error": match.group(), "allocation_failure": True},
         _memory_actions(),
         "likely",
     )

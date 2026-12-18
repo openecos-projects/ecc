@@ -1,13 +1,18 @@
 schema_version = 1
 tool_id = "dreamplace"
-package = "ecc_dreamplace"
-kind = "first_party"
-capabilities = ["placement.global@1"]
-adapter_entrypoint = "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter"
-extractor_entrypoint = "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor"
-fallback_entrypoint = "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy"
-expects_tool_result_json = false
-supported_versions = ["*"]
+distribution = "ecc_dreamplace"
+ownership = "first_party"
+adapter_api = 1
+entry = "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter"
 deferred = true
 skip_dependency_check = false
-closes_db_after_step = false
+db_lifetime = "shared"
+
+[[provides]]
+capability = "placement.global"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+backends = ["gpu", "cpu"]
+extractor = "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor"
+fallback = "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy"

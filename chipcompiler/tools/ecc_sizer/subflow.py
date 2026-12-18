@@ -58,23 +58,23 @@ class SizerSubFlow(SubFlow):
                 )
             previous_stages = list(self.workspace_step.subflow.steps or [])
             self.workspace_step.subflow.steps = [stage_template(name) for name in self.stages()]
-            if not self._invalidate_owner_and_suffix():
+            if not self._invalidate_owner_and_suffix(on_locked_commit=self.save):
                 self.workspace_step.subflow.steps = previous_stages
                 raise RuntimeError(
-                    f"Failed to persist the flow reset for {self.workspace_step.name}"
+                    f"Failed to persist atomic flow+subflow reset for {self.workspace_step.name}"
                 )
-            # Stage reset deliberately touches only subflow.json; the step's own
-        # ledger state is reset through the flow API by the caller.
+            return self.workspace_step.subflow.steps
         self.save()
         return self.workspace_step.subflow.steps
 
-    def _invalidate_owner_and_suffix(self) -> bool:
-        """Delegate step + downstream invalidation to the authoritative flow ledger owner."""
+    def _invalidate_owner_and_suffix(self, *, on_locked_commit=None) -> bool:
+        """Delegate step + downstream invalidation and subflow persistence to the authoritative ledger lock."""
         return invalidate_step_and_suffix(
             self.workspace.flow,
             self.workspace_step.name,
             self.workspace_step.tool,
             log=getattr(self.workspace, "logger", None),
+            on_locked_commit=on_locked_commit,
         )
 
     def reset_stages(self) -> list[dict]:

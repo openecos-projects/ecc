@@ -1,126 +1,194 @@
 {
+  "manifest_digests": {
+    "dreamplace": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
+    "ecc": "e1f44851584b5d550ef1722e2e628892379db0f88a838fbf547071a9dfc92567",
+    "kepler_formal": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
+    "klayout": "87a7b8f334f92d93204ddab74391294ffcbdaaa506770bd0989b17afabcf8a18",
+    "sizer": "95a4519a44f0b931746a5c641a564cc649666301236c2378064620f64d20bd1e",
+    "yosys": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426"
+  },
   "schema_version": 1,
   "tools": [
     {
-      "adapter_entrypoint": "chipcompiler.tools.ecc.adapter:EccToolAdapter",
-      "capabilities": [
-        "floorplan.init@1",
-        "placement.macro@1",
-        "clock.tree@1",
-        "routing.detailed@1",
-        "physical.filler@1",
-        "extraction.parasitics@1",
-        "timing.signoff@1",
-        "verification.drc@1",
-        "verification.lvs@1"
-      ],
-      "closes_db_after_step": false,
+      "adapter_api": 1,
+      "db_lifetime": "shared",
       "deferred": false,
-      "expects_tool_result_json": true,
-      "extractor_entrypoint": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
-      "fallback_entrypoint": null,
-      "kind": "first_party",
-      "package": "ecc",
-      "rules_path": null,
-      "skip_dependency_check": false,
-      "supported_versions": [
-        "*"
+      "distribution": "ecc",
+      "entry": "chipcompiler.tools.ecc.adapter:EccToolAdapter",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "capability": "floorplan.init",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "placement.macro",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "clock.tree",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "routing.detailed",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "physical.filler",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "extraction.parasitics",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "timing.signoff",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "parallel_exec"
+        },
+        {
+          "capability": "verification.drc",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "verification.lvs",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
       "tool_id": "ecc"
     },
     {
-      "adapter_entrypoint": "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
-      "capabilities": [
-        "placement.global@1"
-      ],
-      "closes_db_after_step": false,
+      "adapter_api": 1,
+      "db_lifetime": "shared",
       "deferred": true,
-      "expects_tool_result_json": false,
-      "extractor_entrypoint": "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor",
-      "fallback_entrypoint": "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy",
-      "kind": "first_party",
-      "package": "ecc_dreamplace",
-      "rules_path": null,
-      "skip_dependency_check": false,
-      "supported_versions": [
-        "*"
+      "distribution": "ecc_dreamplace",
+      "entry": "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "backends": [
+            "gpu",
+            "cpu"
+          ],
+          "capability": "placement.global",
+          "extractor": "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor",
+          "fallback": "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
       "tool_id": "dreamplace"
     },
     {
-      "adapter_entrypoint": "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter",
-      "capabilities": [
-        "timing.repair@1"
-      ],
-      "closes_db_after_step": true,
+      "adapter_api": 1,
+      "db_lifetime": "per_step",
       "deferred": true,
-      "expects_tool_result_json": true,
-      "extractor_entrypoint": "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor",
-      "fallback_entrypoint": null,
-      "kind": "first_party",
-      "package": "ecc_sizer",
-      "rules_path": "diagnostic-rules.v1.json",
-      "skip_dependency_check": true,
-      "supported_versions": [
-        "*"
+      "distribution": "ecc_sizer",
+      "entry": "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter",
+      "local_rules_path": "diagnostics/diagnostic-rules.v1.json",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "capability": "timing.repair",
+          "extractor": "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "exec"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
       "tool_id": "sizer"
     },
     {
-      "adapter_entrypoint": "chipcompiler.tools.kepler_formal.adapter:KeplerFormalToolAdapter",
-      "capabilities": [
-        "verification.lec@1"
-      ],
-      "closes_db_after_step": false,
+      "adapter_api": 1,
+      "db_lifetime": "none",
       "deferred": false,
-      "expects_tool_result_json": false,
-      "extractor_entrypoint": "chipcompiler.tools.kepler_formal.extractor:KeplerFormalDiagnosticExtractor",
-      "fallback_entrypoint": null,
-      "kind": "third_party",
-      "package": "kepler_formal",
-      "rules_path": null,
-      "skip_dependency_check": true,
-      "supported_versions": [
-        "*"
+      "distribution": "kepler_formal",
+      "entry": "chipcompiler.tools.kepler_formal.adapter:KeplerFormalToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "verification.lec",
+          "extractor": "chipcompiler.tools.kepler_formal.extractor:KeplerFormalDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
       "tool_id": "kepler_formal"
     },
     {
-      "adapter_entrypoint": "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter",
-      "capabilities": [
-        "layout.render@1"
-      ],
-      "closes_db_after_step": true,
+      "adapter_api": 1,
+      "db_lifetime": "per_step",
       "deferred": true,
-      "expects_tool_result_json": false,
-      "extractor_entrypoint": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
-      "fallback_entrypoint": null,
-      "kind": "third_party",
-      "package": "klayout_tool",
-      "rules_path": null,
-      "skip_dependency_check": true,
-      "supported_versions": [
-        "*"
+      "distribution": "klayout_tool",
+      "entry": "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "layout.render",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
       "tool_id": "klayout"
     },
     {
-      "adapter_entrypoint": "chipcompiler.tools.yosys.adapter:YosysToolAdapter",
-      "capabilities": [
-        "synthesis.rtl@1"
-      ],
-      "closes_db_after_step": false,
+      "adapter_api": 1,
+      "db_lifetime": "none",
       "deferred": false,
-      "expects_tool_result_json": false,
-      "extractor_entrypoint": "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor",
-      "fallback_entrypoint": null,
-      "kind": "third_party",
-      "package": "yosys",
-      "rules_path": null,
-      "skip_dependency_check": false,
-      "supported_versions": [
-        "*"
+      "distribution": "yosys",
+      "entry": "chipcompiler.tools.yosys.adapter:YosysToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "synthesis.rtl",
+          "extractor": "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
       ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
       "tool_id": "yosys"
     }
   ]

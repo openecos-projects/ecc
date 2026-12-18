@@ -12,28 +12,68 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+MAX_SAFE_INTEGER = (1 << 53) - 1  # 9007199254740991
+
+
 def _format_jcs_number(value: int | float) -> str:
+    """Format JSON number strictly per RFC 8785 §3.2.2.3 (ES2015 Number::toString).
+
+    Rejects non-finite floats (NaN/Infinity) and integers outside IEEE-754 safe integer
+    range [-(2^53 - 1), 2^53 - 1] to guarantee bit-for-bit Python <-> TypeScript parity.
+    """
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
+        if abs(value) > MAX_SAFE_INTEGER:
+            raise ValueError(
+                f"JCS integer {value} exceeds IEEE-754 safe integer range (+/-{MAX_SAFE_INTEGER})"
+            )
         return str(value)
     if not math.isfinite(value):
         raise ValueError("JCS does not permit NaN or Infinity numbers")
     if value == 0.0:
         return "0"
-    if value.is_integer() and abs(value) < 1e21:
-        return str(int(value))
-    # Python repr(float) uses David Gay's shortest-roundtrip representation matching ES6
-    # for standard floats; normalize exponent format to match JS (e.g. e+21 / e-7).
-    raw = repr(value)
-    if "e" in raw or "E" in raw:
-        mantissa, exp_str = raw.lower().split("e", 1)
+
+    negative = value < 0.0
+    abs_val = -value if negative else value
+    # Python repr(float) uses David Gay's shortest-roundtrip representation matching ES2015.
+    raw = repr(abs_val).lower()
+    if "e" in raw:
+        mant_str, exp_str = raw.split("e", 1)
         exp = int(exp_str)
-        if mantissa.endswith(".0"):
-            mantissa = mantissa[:-2]
-        sign = "+" if exp >= 0 else "-"
-        return f"{mantissa}e{sign}{abs(exp)}"
-    return raw
+    else:
+        mant_str = raw
+        exp = 0
+
+    if "." in mant_str:
+        int_part, frac_part = mant_str.split(".", 1)
+        digits = int_part + frac_part
+        # n = number of digits before decimal point in 0.<digits> * 10^n
+        n = len(int_part) + exp
+    else:
+        digits = mant_str
+        n = len(mant_str) + exp
+
+    # Strip leading zeros (e.g. 0.005 -> digits="0005", n=1 -> digits="5", n=-2)
+    stripped_leading = digits.lstrip("0")
+    n -= len(digits) - len(stripped_leading)
+    # Strip trailing zeros to get minimal significant digits k
+    digits = stripped_leading.rstrip("0")
+    k = len(digits)
+
+    if k <= n <= 21:
+        formatted = digits + ("0" * (n - k))
+    elif 0 < n <= 21:
+        formatted = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        formatted = "0." + ("0" * (-n)) + digits
+    else:
+        mant = digits if k == 1 else f"{digits[0]}.{digits[1:]}"
+        e = n - 1
+        sign = "+" if e >= 0 else "-"
+        formatted = f"{mant}e{sign}{abs(e)}"
+
+    return f"-{formatted}" if negative else formatted
 
 
 def _jcs_escape_string(value: str) -> str:

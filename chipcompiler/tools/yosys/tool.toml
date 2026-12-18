@@ -1,12 +1,16 @@
 schema_version = 1
 tool_id = "yosys"
-package = "yosys"
-kind = "third_party"
-capabilities = ["synthesis.rtl@1"]
-adapter_entrypoint = "chipcompiler.tools.yosys.adapter:YosysToolAdapter"
-extractor_entrypoint = "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor"
-expects_tool_result_json = false
-supported_versions = ["*"]
+distribution = "yosys"
+ownership = "third_party"
+adapter_api = 1
+entry = "chipcompiler.tools.yosys.adapter:YosysToolAdapter"
 deferred = false
 skip_dependency_check = false
-closes_db_after_step = false
+db_lifetime = "none"
+
+[[provides]]
+capability = "synthesis.rtl"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor"

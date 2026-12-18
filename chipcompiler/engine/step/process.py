@@ -259,6 +259,13 @@ def execute_step_subprocess(
                 FailureKind.ENGINE_ERROR,
                 f"{step_tag} worker parameters could not be reloaded: {exc}",
             )
+    resource_observation = _attach_d5_arbitration(
+        resource_observation,
+        attempt_id=attempt_id,
+        returncode=returncode,
+        step_committed=(failure is None and cancel_error is None),
+        cancelled=(cancel_error is not None),
+    )
     return _result(
         start_time,
         peak_memory_mb - start_memory_mb,
@@ -314,14 +321,21 @@ class _Failure(NamedTuple):
 def _worker_failure(
     step_tag: str, result: dict | None, returncode: int | None, attempt_id: str
 ) -> _Failure | None:
-    """How the worker's own result and exit code say the step failed, if it did."""
-    # A negative exit code is the signal that killed the worker.
+    """How the worker's own wait-status and result say the step failed (P0-14, P0-15, P0-N05).
+
+    Independent POSIX negative wait-status (signal termination) ALWAYS takes precedence over
+    an in-process JSON error message so a fatal native crash or SIGKILL can never be masked
+    as a generic tool error.
+    """
     exit_kind = (
         FailureKind.TOOL_CRASH
         if returncode is not None and returncode < 0
         else FailureKind.TOOL_ERROR
     )
     exited = _Failure(exit_kind, f"{step_tag} worker exited with code {returncode}.")
+    # P0-14 / P0-15: Authoritative kernel signal termination outranks any child-written JSON result.
+    if returncode is not None and returncode < 0:
+        return exited
     if not isinstance(result, dict):
         return exited
     if result.get("attempt_id") != attempt_id:
@@ -339,6 +353,55 @@ def _worker_failure(
     if returncode != 0:
         return exited
     return None
+
+
+def _attach_d5_arbitration(
+    resource_observation: dict | None,
+    *,
+    attempt_id: str,
+    returncode: int | None,
+    step_committed: bool,
+    cancelled: bool = False,
+) -> dict:
+    """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05)."""
+    from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
+
+    obs = dict(resource_observation or {})
+    sig_num = -returncode if isinstance(returncode, int) and returncode < 0 else None
+    cgroup_delta = obs.get("cgroup_oom_kill_delta")
+    oom_delta = cgroup_delta if isinstance(cgroup_delta, int) and not isinstance(cgroup_delta, bool) and cgroup_delta >= 0 else 0
+    stop_decisions = (
+        [{"event_id": f"stop_cancel_{attempt_id}", "reason": "user_cancel", "accepted_seq": 1, "dispatch_state": "sent"}]
+        if cancelled
+        else []
+    )
+    arb = resolve_attempt_outcome(
+        {
+            "attempt_id": attempt_id,
+            "alive": False,
+            "exit_kind": "posix_child",
+            "raw_returncode": returncode,
+            "signal_number": sig_num,
+            "step_bound": True,
+        },
+        stop_decisions,
+        {
+            "all_required_committed": step_committed,
+            "current_step_committed": step_committed,
+        },
+        {
+            "oom_kill_delta": oom_delta,
+            "docker_oom_killed": False,
+            "process_tree_isolated": True,
+            "resource_domain_exclusive": bool(obs.get("cgroup_isolated", False)),
+            "victim_identity_verified": bool(obs.get("victim_identity_verified", False)),
+            "evidence_complete": bool(obs.get("evidence_complete", True)),
+        },
+    )
+    obs["arbitration"] = arb.to_dict()
+    obs["raw_returncode"] = returncode
+    obs["signal_number"] = sig_num
+    return obs
 
 
 def _result(

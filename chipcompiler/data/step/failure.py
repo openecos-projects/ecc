@@ -27,6 +27,7 @@ kind ECC observed, and its hint says that it is likely.
 import enum
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
@@ -134,12 +135,50 @@ def step_failure(
 
     if structured_error:
         origin = StructuredStepError.from_dict(structured_error)
-        failure.update(
-            kind=origin.kind, summary=origin.message, code=origin.code, confidence=origin.confidence
+        # P0-15: Independent fatal native crash / OOM termination ALWAYS outranks structured tool error
+        # unless the structured error itself represents a confirmed native crash or OOM.
+        crash_or_killed = (
+            failure.get("kind") == FailureKind.TOOL_CRASH.value
+            or was_killed(message)
+            or confirmed_fatal_signal(message) is not None
         )
-        if origin.substage:
-            failure["substage"] = origin.substage
-        facts, actions, hint = origin.facts, origin.actions, origin.hint
+        if crash_or_killed and origin.kind != FailureKind.TOOL_CRASH.value:
+            fatal_sig = confirmed_fatal_signal(message)
+            if fatal_sig is not None:
+                sig_num, sig_name, sig_code = fatal_sig
+                failure.update(
+                    kind=FailureKind.TOOL_CRASH.value,
+                    code=sig_code,
+                    confidence="confirmed",
+                )
+                facts = {"signal_number": sig_num, "signal_name": sig_name, "suppressed_structured_code": origin.code}
+                actions, hint = [], None
+            else:
+                cause = recognize_cause(
+                    message,
+                    lines or [],
+                    leveled,
+                    step_name=step_name,
+                    workspace_dir=Path(workspace_dir),
+                    step_dir=step_dir,
+                    started_at=started_at,
+                    no_clock=no_clock,
+                    resource_observation=resource_observation,
+                )
+                if cause is not None:
+                    failure.update(code=cause.code, confidence=cause.confidence)
+                    if cause.kind is not None:
+                        failure["kind"] = cause.kind.value
+                    facts, actions, hint = cause.facts, cause.actions, cause.hint
+                else:
+                    facts, actions, hint = {}, [], None
+        else:
+            failure.update(
+                kind=origin.kind, summary=origin.message, code=origin.code, confidence=origin.confidence
+            )
+            if origin.substage:
+                failure["substage"] = origin.substage
+            facts, actions, hint = origin.facts, origin.actions, origin.hint
     else:
         cause = recognize_cause(
             message,
@@ -314,26 +353,49 @@ def _add_log_evidence(
     ]
 
 
-_FATAL_SIGNAL_PATTERNS: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
-    (11, "SIGSEGV", "tool.segfault", ("signal=SIGSEGV", "exited with code -11")),
-    (6, "SIGABRT", "tool.abort", ("signal=SIGABRT", "exited with code -6")),
-    (7, "SIGBUS", "tool.bus_error", ("signal=SIGBUS", "exited with code -7")),
-    (8, "SIGFPE", "tool.floating_point_exception", ("signal=SIGFPE", "exited with code -8")),
-    (4, "SIGILL", "tool.illegal_instruction", ("signal=SIGILL", "exited with code -4")),
+_FATAL_SIGNAL_PATTERNS: tuple[tuple[int, str, str, re.Pattern[str]], ...] = (
+    (11, "SIGSEGV", "tool.segfault", re.compile(r"(?:\bsignal=SIGSEGV\b|\bexited with code -11(?!\d))")),
+    (6, "SIGABRT", "tool.abort", re.compile(r"(?:\bsignal=SIGABRT\b|\bexited with code -6(?!\d))")),
+    (7, "SIGBUS", "tool.bus_error", re.compile(r"(?:\bsignal=SIGBUS\b|\bexited with code -7(?!\d))")),
+    (8, "SIGFPE", "tool.floating_point_exception", re.compile(r"(?:\bsignal=SIGFPE\b|\bexited with code -8(?!\d))")),
+    (4, "SIGILL", "tool.illegal_instruction", re.compile(r"(?:\bsignal=SIGILL\b|\bexited with code -4(?!\d))")),
 )
 
+_FATAL_SIGNAL_BY_CODE: dict[int, tuple[int, str, str]] = {
+    -11: (11, "SIGSEGV", "tool.segfault"),
+    -6: (6, "SIGABRT", "tool.abort"),
+    -7: (7, "SIGBUS", "tool.bus_error"),
+    -8: (8, "SIGFPE", "tool.floating_point_exception"),
+    -4: (4, "SIGILL", "tool.illegal_instruction"),
+}
 
-def confirmed_fatal_signal(message: str) -> tuple[int, str, str] | None:
-    """Return (signal_number, signal_name, canonical_code) for a confirmed POSIX native fatal signal."""
-    for sig_num, sig_name, code, tokens in _FATAL_SIGNAL_PATTERNS:
-        if any(tok in message for tok in tokens):
+_KILLED_RE = re.compile(r"(?:\bsignal=SIGKILL\b|\bexited with code -9(?!\d))")
+
+
+def confirmed_fatal_signal(
+    message: str,
+    *,
+    raw_returncode: int | None = None,
+) -> tuple[int, str, str] | None:
+    """Return (signal_number, signal_name, canonical_code) for a confirmed POSIX native fatal signal (P0-14).
+
+    When *raw_returncode* is supplied from authoritative waitpid(), uses wait-status exclusively
+    and never parses message text. Falls back to strict numeric-boundary regex matching only for
+    legacy formatted worker exit messages (never matching `-40` as `-4`!).
+    """
+    if raw_returncode is not None:
+        return _FATAL_SIGNAL_BY_CODE.get(raw_returncode)
+    for sig_num, sig_name, code, pattern in _FATAL_SIGNAL_PATTERNS:
+        if pattern.search(message):
             return sig_num, sig_name, code
     return None
 
 
-def was_killed(message: str) -> bool:
+def was_killed(message: str, *, raw_returncode: int | None = None) -> bool:
     """Whether ECC observed that the step's worker or direct tool was killed by SIGKILL (-9)."""
-    return message.endswith("worker exited with code -9.") or "signal=SIGKILL" in message or "exited with code -9" in message
+    if raw_returncode is not None:
+        return raw_returncode == -9
+    return bool(_KILLED_RE.search(message))
 
 
 def _tail(lines: list[str]) -> list[tuple[int, str]]:
