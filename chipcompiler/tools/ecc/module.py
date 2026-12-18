@@ -929,7 +929,7 @@ class ECCToolsModule:
             power,
             temp_directory_path=output_dir,
             technology_file_path=technology_file_path,
-            ploc_file_path=ploc_file_path,
+            ploc_files=[ploc_file_path],
             supply_ground_pins={} if supply_ground_pins is None else supply_ground_pins,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )

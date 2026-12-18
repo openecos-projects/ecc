@@ -349,7 +349,7 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
             tmp_path / "power.tsv",
             temp_directory_path=tmp_path / "emir",
             technology_file_path=tmp_path / "process.tech",
-            ploc_file_path=tmp_path / "power.ploc",
+            ploc_files=[tmp_path / "power.ploc"],
             supply_ground_pins=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         ),
@@ -648,3 +648,24 @@ def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_pa
     )
     assert all(row["drop_percent"] is None for row in data["top_ir_hotspots"])
     assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))
+
+
+def test_publish_emir_reports_removes_stale_legacy_and_window_artifacts(tmp_path):
+    from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
+
+    data_dir = tmp_path / "data"
+    reporter_dir = data_dir / "emir_reporter"
+    reporter_dir.mkdir(parents=True)
+    (reporter_dir / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
+    (reporter_dir / "ir-0-0.gdisplay").write_bytes(b"ECOSDSP1")
+
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+    (report_dir / "gcd.ir.worst").write_text("0.50 1.0 VDD (0,0) MET1\n")
+    (report_dir / "ir_windows.tsv").write_text("stale window\n")
+
+    publish_emir_reports(data_dir, report_dir)
+
+    assert (report_dir / "ir.rpt").is_file()
+    assert not (report_dir / "gcd.ir.worst").exists()
+    assert not (report_dir / "ir_windows.tsv").exists()
