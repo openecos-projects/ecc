@@ -83,7 +83,7 @@
   "repro_ref": "repro://timing_optimization/att_01/inv_02",
   "privacy_tags": {
     "sensitivity": "project",
-    "data_types": ["runtime", "metric"],
+    "data_types": ["runtime", "metric", "log_excerpt", "layout", "repro"],
     "allowed_purposes": ["local_diagnostics", "platform_ops", "support_export"],
     "handling": ["display", "summarize"]
   }

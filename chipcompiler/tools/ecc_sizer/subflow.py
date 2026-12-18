@@ -1,8 +1,7 @@
-from copy import deepcopy
 from enum import Enum
 
 from chipcompiler.data import StateEnum, StepEnum
-from chipcompiler.data.flow.ledger import ledger_lock, save_ledger
+from chipcompiler.data.flow.ledger import invalidate_step_and_suffix
 from chipcompiler.tools.subflow import SubFlow, stage_template
 
 
@@ -70,41 +69,13 @@ class SizerSubFlow(SubFlow):
         return self.workspace_step.subflow.steps
 
     def _invalidate_owner_and_suffix(self) -> bool:
-        """Mark this step and every later one unstarted in the ledger.
-
-        Returns False (restoring the ledger in memory) when the write fails, so
-        memory and disk keep describing the same flow.
-        """
-        steps = self.workspace.flow.data.get("steps", [])
-        start = next(
-            (
-                index
-                for index, step in enumerate(steps)
-                if isinstance(step, dict)
-                and step.get("name") == self.workspace_step.name
-                and step.get("tool") == self.workspace_step.tool
-            ),
-            None,
+        """Delegate step + downstream invalidation to the authoritative flow ledger owner."""
+        return invalidate_step_and_suffix(
+            self.workspace.flow,
+            self.workspace_step.name,
+            self.workspace_step.tool,
+            log=getattr(self.workspace, "logger", None),
         )
-        if start is None:
-            return True
-        with ledger_lock(self.workspace.flow):
-            previous_data = deepcopy(self.workspace.flow.data)
-            for step in steps[start:]:
-                if not isinstance(step, dict):
-                    continue
-                step["state"] = StateEnum.Unstart.value
-                step["runtime"] = ""
-                step["peak memory (mb)"] = 0
-            if not save_ledger(self.workspace.flow):
-                self.workspace.flow.data = previous_data
-                logger = getattr(self.workspace, "logger", None)
-                if logger is not None:
-                    logger.error(
-                        "Failed to persist the flow reset for %s", self.workspace_step.name
-                    )
-                return False
-            return True
 
     def reset_stages(self) -> list[dict]:
         if self._current_stage_names() != list(self.stages()):

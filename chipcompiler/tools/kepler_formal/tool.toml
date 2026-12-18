@@ -1,0 +1,12 @@
+schema_version = 1
+tool_id = "kepler_formal"
+package = "kepler_formal"
+kind = "third_party"
+capabilities = ["verification.lec@1"]
+adapter_entrypoint = "chipcompiler.tools.kepler_formal.adapter:KeplerFormalToolAdapter"
+extractor_entrypoint = "chipcompiler.tools.kepler_formal.extractor:KeplerFormalDiagnosticExtractor"
+expects_tool_result_json = false
+supported_versions = ["*"]
+deferred = false
+skip_dependency_check = true
+closes_db_after_step = false

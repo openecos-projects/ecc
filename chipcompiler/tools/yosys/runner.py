@@ -50,15 +50,18 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
         else re.compile(r"^\s*module\s+\S+")
     )
     saw_content = False
+    matched_top = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
             for line in stream:
                 if line.strip():
                     saw_content = True
-                if pattern.match(line):
-                    return None
+                if not matched_top and pattern.match(line):
+                    matched_top = True
     except (OSError, EOFError, zlib.error) as exc:
         return f"output netlist {netlist} could not be read: {exc}"
+    if matched_top:
+        return None
     if not saw_content:
         return f"output netlist {netlist} is empty"
     if top:
@@ -161,6 +164,13 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
             else:
                 yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
+            # Remove any stale output artifacts before invoking Yosys so a clean exit
+            # can never silently accept outputs left behind by an earlier attempt (P1-14).
+            for stale_target in (step.output.verilog, step.output.sim_verilog, step.output.golden_verilog):
+                if stale_target:
+                    for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
+                        if p.is_file():
+                            p.unlink()
             result = subprocess.run(
                 cmd,
                 cwd=cwd_dir,

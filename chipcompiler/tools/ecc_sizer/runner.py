@@ -39,7 +39,14 @@ logger = logging.getLogger(__name__)
 
 
 def _has_staging_outputs(step: EccStep) -> bool:
-    return os.path.exists(sizer_staging_def(step)) and os.path.exists(sizer_staging_verilog(step))
+    def_p = Path(sizer_staging_def(step))
+    v_p = Path(sizer_staging_verilog(step))
+    return (
+        def_p.is_file()
+        and def_p.stat().st_size > 0
+        and v_p.is_file()
+        and v_p.stat().st_size > 0
+    )
 
 
 # Native crash banners glibc/libstdc++ write to the inherited stderr before
@@ -97,6 +104,41 @@ def _run_sizer_pass(
         stderr=subprocess.STDOUT,
         check=False,
     )
+    if result.returncode < 0:
+        from chipcompiler.data.step.failure import FailureKind
+        from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+
+        signum = -result.returncode
+        sig_code_map = {
+            11: "tool.segfault",
+            6: "tool.abort",
+            7: "tool.bus_error",
+            8: "tool.floating_point_exception",
+            4: "tool.illegal_instruction",
+        }
+        code = sig_code_map.get(signum, "step.killed")
+        reason = _termination_reason(result.returncode)
+        logger.error(
+            "%s crashed for step %s: %s, fatal_log_line=%r",
+            label,
+            step.name,
+            reason,
+            _first_fatal_log_line(log_path),
+        )
+        raise StepDiagnosticError(
+            StructuredStepError(
+                code=code,
+                message=f"{label} terminated with {reason}",
+                kind=FailureKind.TOOL_CRASH.value,
+                substage=label,
+                confidence="confirmed" if signum in sig_code_map else "unknown",
+                facts={
+                    "raw_returncode": result.returncode,
+                    "signal_number": signum,
+                    "pass": label,
+                },
+            )
+        )
     if result.returncode != 0 or not _has_staging_outputs(step):
         logger.error(
             "%s failed for step %s: %s, staging present=%s, fatal_log_line=%r",

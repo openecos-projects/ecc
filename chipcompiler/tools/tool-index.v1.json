@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {
+      "adapter_entrypoint": "chipcompiler.tools.ecc.adapter:EccToolAdapter",
+      "capabilities": [
+        "floorplan.init@1",
+        "placement.macro@1",
+        "clock.tree@1",
+        "routing.detailed@1",
+        "physical.filler@1",
+        "extraction.parasitics@1",
+        "timing.signoff@1",
+        "verification.drc@1",
+        "verification.lvs@1"
+      ],
+      "closes_db_after_step": false,
+      "deferred": false,
+      "expects_tool_result_json": true,
+      "extractor_entrypoint": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+      "fallback_entrypoint": null,
+      "kind": "first_party",
+      "package": "ecc",
+      "rules_path": null,
+      "skip_dependency_check": false,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "ecc"
+    },
+    {
+      "adapter_entrypoint": "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+      "capabilities": [
+        "placement.global@1"
+      ],
+      "closes_db_after_step": false,
+      "deferred": true,
+      "expects_tool_result_json": false,
+      "extractor_entrypoint": "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor",
+      "fallback_entrypoint": "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy",
+      "kind": "first_party",
+      "package": "ecc_dreamplace",
+      "rules_path": null,
+      "skip_dependency_check": false,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "dreamplace"
+    },
+    {
+      "adapter_entrypoint": "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter",
+      "capabilities": [
+        "timing.repair@1"
+      ],
+      "closes_db_after_step": true,
+      "deferred": true,
+      "expects_tool_result_json": true,
+      "extractor_entrypoint": "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor",
+      "fallback_entrypoint": null,
+      "kind": "first_party",
+      "package": "ecc_sizer",
+      "rules_path": "diagnostic-rules.v1.json",
+      "skip_dependency_check": true,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "sizer"
+    },
+    {
+      "adapter_entrypoint": "chipcompiler.tools.kepler_formal.adapter:KeplerFormalToolAdapter",
+      "capabilities": [
+        "verification.lec@1"
+      ],
+      "closes_db_after_step": false,
+      "deferred": false,
+      "expects_tool_result_json": false,
+      "extractor_entrypoint": "chipcompiler.tools.kepler_formal.extractor:KeplerFormalDiagnosticExtractor",
+      "fallback_entrypoint": null,
+      "kind": "third_party",
+      "package": "kepler_formal",
+      "rules_path": null,
+      "skip_dependency_check": true,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "kepler_formal"
+    },
+    {
+      "adapter_entrypoint": "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter",
+      "capabilities": [
+        "layout.render@1"
+      ],
+      "closes_db_after_step": true,
+      "deferred": true,
+      "expects_tool_result_json": false,
+      "extractor_entrypoint": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+      "fallback_entrypoint": null,
+      "kind": "third_party",
+      "package": "klayout_tool",
+      "rules_path": null,
+      "skip_dependency_check": true,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "klayout"
+    },
+    {
+      "adapter_entrypoint": "chipcompiler.tools.yosys.adapter:YosysToolAdapter",
+      "capabilities": [
+        "synthesis.rtl@1"
+      ],
+      "closes_db_after_step": false,
+      "deferred": false,
+      "expects_tool_result_json": false,
+      "extractor_entrypoint": "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor",
+      "fallback_entrypoint": null,
+      "kind": "third_party",
+      "package": "yosys",
+      "rules_path": null,
+      "skip_dependency_check": false,
+      "supported_versions": [
+        "*"
+      ],
+      "tool_id": "yosys"
+    }
+  ]
+}

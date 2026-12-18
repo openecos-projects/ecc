@@ -43,16 +43,18 @@ def classify_kill_oom(
         if isinstance(observed.get(flag), bool):
             facts[flag] = observed[flag]
 
-    evidence_complete = observed.get("evidence_complete") is not False
+    evidence_complete = observed.get("evidence_complete") is True
     resource_domain_exclusive = observed.get("resource_domain_exclusive") is True
     victim_identity_verified = observed.get("victim_identity_verified") is True
     docker_oom_killed = observed.get("docker_oom_killed") is True
 
-    oom_kill_delta = facts.get("oom_kill_delta", 0)
-    has_oom_signal = (
-        (isinstance(oom_kill_delta, (int, float)) and oom_kill_delta > 0)
-        or (docker_oom_killed and resource_domain_exclusive)
+    raw_oom_delta = observed.get("oom_kill_delta")
+    oom_kill_delta = (
+        raw_oom_delta
+        if isinstance(raw_oom_delta, int) and not isinstance(raw_oom_delta, bool) and raw_oom_delta >= 0
+        else 0
     )
+    has_oom_signal = (oom_kill_delta > 0) or (docker_oom_killed and resource_domain_exclusive)
 
     if has_oom_signal and evidence_complete and (resource_domain_exclusive or victim_identity_verified):
         return "resource.oom_killed", "confirmed", dict(facts)

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data.flow import ledger as flow_ledger
 from chipcompiler.data.flow.build import FLOW_JSON_SCHEMA_VERSION
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
 from chipcompiler.engine.rerun import _reset_output_dir
@@ -70,7 +71,7 @@ def test_failed_ledger_write_keeps_memory_and_disk_consistent(tmp_path, monkeypa
     step = _sizer_step(workspace)
     before = deepcopy(workspace.flow.data)
 
-    monkeypatch.setattr(sizer_subflow, "save_ledger", lambda _flow: False)
+    monkeypatch.setattr(flow_ledger, "save_ledger", lambda _flow: False)
 
     with pytest.raises(RuntimeError, match="Failed to persist the flow reset"):
         sizer_builder.build_sub_flow(workspace, step)
@@ -93,7 +94,7 @@ def test_failed_ledger_write_keeps_existing_files_and_stages(tmp_path, monkeypat
     before_ledger = json.loads(workspace.flow.path.read_text())
     before_subflow = json.loads(step.subflow.path.read_text())
 
-    monkeypatch.setattr(sizer_subflow, "save_ledger", lambda _flow: False)
+    monkeypatch.setattr(flow_ledger, "save_ledger", lambda _flow: False)
 
     with pytest.raises(RuntimeError, match="Failed to persist the flow reset"):
         sizer_builder.build_sub_flow(workspace, step)

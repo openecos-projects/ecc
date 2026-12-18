@@ -1,0 +1,123 @@
+"""First-party ecc-sizer ToolAdapter with strict multi-pass isolation (SPI-13)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.engine.step.managed import InvocationSpec
+from chipcompiler.tools.ecc_sizer.extractor import (
+    SizerDiagnosticExtractor,
+    load_sizer_local_rules,
+)
+from chipcompiler.tools.protocol import (
+    ExtractionContext,
+    ManagedToolRunner,
+    PreparedStep,
+    ProbeContext,
+    ProbeReport,
+    StepReport,
+    ToolManifest,
+    safe_run_extractor,
+)
+
+
+class SizerToolAdapter:
+    def __init__(self, manifest: ToolManifest) -> None:
+        self.manifest = manifest
+        self._extractor = SizerDiagnosticExtractor()
+
+    def probe(self, runtime: ProbeContext) -> ProbeReport:
+        _ = runtime
+        from chipcompiler.tools.ecc_sizer import is_eda_exist
+
+        ok = bool(is_eda_exist())
+        return ProbeReport(ok, self.manifest.tool_id, tool_version="0.1.0-alpha")
+
+    def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
+        staging_dir = Path(str(request["staging_dir"]))
+        attempt_id = str(request["attempt_id"])
+        step_id = str(request.get("step_id", "timing_optimization"))
+        passes = request.get("passes") or []
+        specs: list[InvocationSpec] = []
+        for idx, p in enumerate(passes, start=1):
+            pass_id = str(p.get("pass_id", f"pass_{idx}"))
+            inv_id = str(p.get("invocation_id", f"inv_{idx:02d}"))
+            specs.append(
+                InvocationSpec(
+                    argv=tuple(str(x) for x in p["argv"]),
+                    cwd=staging_dir,
+                    step_id=step_id,
+                    step_kind="timing_optimization",
+                    capability="timing.repair@1",
+                    tool_id=self.manifest.tool_id,
+                    tool_version=str(request.get("tool_version", "0.1.0-alpha")),
+                    attempt_id=attempt_id,
+                    invocation_id=inv_id,
+                    pass_id=pass_id,
+                    expects_tool_result_json=True,
+                    tool_result_path=staging_dir / "tools" / pass_id / inv_id / "tool-result.v1.json",
+                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
+                )
+            )
+        return PreparedStep(
+            step_id=step_id,
+            step_kind="timing_optimization",
+            capability="timing.repair@1",
+            tool_id=self.manifest.tool_id,
+            staging_dir=staging_dir,
+            invocation_specs=tuple(specs),
+            metadata={"attempt_id": attempt_id},
+        )
+
+    def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
+        """Execute each sizer pass with isolated per-pass tool-result.v1.json.
+
+        SPI-13: If pass 2 crashes or fails, pass 1 artifacts MUST NEVER cause the step
+        to be marked successful.
+        """
+        local_rules = load_sizer_local_rules()
+        attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        invocations = []
+        diagnostics = []
+        status = "ok"
+
+        for spec in step.invocation_specs:
+            report = runner.invoke(spec)
+            invocations.append(report)
+            ctx = ExtractionContext(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                tool_version=spec.tool_version,
+                adapter="ecc_sizer",
+                local_rules=local_rules,
+            )
+            diagnostics.extend(
+                safe_run_extractor(
+                    self._extractor,
+                    report,
+                    ctx,
+                    termination_refs=(report.termination_record["termination_id"],),
+                )
+            )
+            if report.signal_number is not None:
+                status = "crashed"
+                break
+            if report.timed_out:
+                status = "timed_out"
+                break
+            if report.raw_returncode != 0 or report.tool_result_status != "ok":
+                status = "failed"
+                break
+
+        return StepReport(
+            step_id=step.step_id,
+            attempt_id=attempt_id,
+            tool_id=self.manifest.tool_id,
+            status=status,  # type: ignore[arg-type]
+            invocations=tuple(invocations),
+            diagnostics=tuple(diagnostics),
+        )

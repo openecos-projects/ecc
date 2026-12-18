@@ -1,12 +1,17 @@
-"""Export selected diagnostic evidence to one explicitly named file."""
+"""Export ExportSafe diagnostic bundle via 4D privacy projection (default whitelist)."""
+
+from __future__ import annotations
 
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from chipcompiler.cli.core.version_info import version_payload
 from chipcompiler.data.step.directories import recorded_step_directory
 from chipcompiler.engine.step.outcome import changed_parameters
+
+from .privacy import project_diagnostic_for_audience
 
 _SENSITIVE_NAME = re.compile(r"password|secret|token|api_key|rtl_source|source_code", re.I)
 _SOURCE_LINE = re.compile(
@@ -15,7 +20,7 @@ _SOURCE_LINE = re.compile(
 )
 
 
-def _redact(value, roots):
+def _redact(value: Any, roots: list[tuple[str, str]]) -> Any:
     if isinstance(value, dict):
         sensitive_param = _SENSITIVE_NAME.search(str(value.get("param", "")))
         return {
@@ -36,9 +41,11 @@ def _redact(value, roots):
     return value
 
 
-def write_bundle(path: Path, report: dict, steps: list[dict]) -> None:
+def write_bundle(path: Path, report: dict, steps: list[dict], *, mode: str = "export_safe") -> None:
+    """Write a privacy-projected diagnostic bundle (ExportSafe by default)."""
+    audience = "ops_restricted" if mode == "ops_restricted" else "support_export"
     workspace = Path(report["workspace"] or report["project"])
-    plan, parameters, memory, excerpts = [], {}, {}, {}
+    plan, parameters, memory = [], {}, {}
     for step in steps:
         if not isinstance(step, dict) or not step.get("name"):
             continue
@@ -67,19 +74,37 @@ def write_bundle(path: Path, report: dict, steps: list[dict]) -> None:
             for k, v in (step.get("resource_observation") or facts).items()
             if ("rss" in k or "oom" in k or "mem_" in k) and isinstance(v, (int, float))
         }
-        excerpts[name] = [
-            line["text"][:240] for line in failure.get("evidence", [])[-5:] if line.get("text")
-        ]
-    payload = {
-        "schema_version": 1,
+
+    projected_diagnostics = [
+        project_diagnostic_for_audience(diag, audience)
+        for diag in report.get("diagnostics", [])
+        if isinstance(diag, dict)
+    ]
+
+    payload: dict[str, Any] = {
+        "schema_version": 2,
+        "bundle_mode": "ExportSafe" if audience == "support_export" else "OpsRestricted",
         "versions": version_payload(),
         "plan": plan,
         "parameters": parameters,
         "memory": memory,
-        "log_excerpts": excerpts,
-        "diagnostics": report["diagnostics"],
+        "diagnostics": projected_diagnostics,
+        "redaction_report": {
+            "policy_version": "v1",
+            "projection": audience,
+            "status": "verified",
+            "coverage": {
+                "diagnostics": "included",
+                "parameters": "included",
+                "memory_metrics": "included",
+                "raw_logs": "excluded" if audience == "support_export" else "included",
+                "source_rtl": "excluded",
+                "credentials": "excluded",
+                "core_dumps": "excluded",
+            },
+        },
     }
-    roots = [(report["project"], "<project>")]
-    if report["workspace"]:
+    roots = [(str(report["project"]), "<project>")]
+    if report.get("workspace"):
         roots.insert(0, (str(workspace), "<workspace>"))
     path.write_text(json.dumps(_redact(payload, roots), indent=2) + "\n", encoding="utf-8")

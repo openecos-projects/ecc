@@ -87,39 +87,30 @@ def test_version_command_returns_stable_text_lines(monkeypatch, capsys):
     assert lines[6] == "klayout 0.30.2"
 
 
-def test_version_command_returns_json_payload(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
-
+def test_version_command_returns_json_payload(capsys):
     rc = cli_main.run(["version", "--json"])
 
     data = json.loads(capsys.readouterr().out)
     assert rc == 0
+    # ADR-D7 strict 7-field version probe contract (no legacy aliases, no tools map).
     assert set(data) == {
         "schema_version",
-        "runtime",
-        "ecc",
-        "dreamplace",
-        "ecc_tools",
-        "cli_contract",
-        "workspace_execution_config",
-        "build_commit",
-        "build_date",
-        "tools",
+        "version",
+        "commit",
+        "cli_protocol_version",
+        "workspace_schema_version",
+        "pdk_schema",
+        "supported_pdk_profiles",
     }
     assert data["schema_version"] == 2
-    assert data["cli_contract"] == 1
-    assert data["runtime"] == "ECC CLI"
-    assert data["tools"] == {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"}
+    assert data["cli_protocol_version"] == 2
+    assert data["workspace_schema_version"] == 3
+    assert data["pdk_schema"] == "ics55-v2"
+    assert isinstance(data["supported_pdk_profiles"], list)
+    assert len(data["supported_pdk_profiles"]) >= 1
 
 
 def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
     import types
 
     stamp = types.ModuleType("chipcompiler._build_info")
@@ -133,8 +124,7 @@ def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
 
     data = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert data["build_commit"] == "27084f4779d7e8ddb69ea9c25f9c116aaaab29c7"
-    assert data["build_date"] == "20261012"
+    assert data["commit"] == "27084f4779d7e8ddb69ea9c25f9c116aaaab29c7"
 
 
 def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
@@ -147,10 +137,6 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
         lambda: (None, None),
     )
     monkeypatch.setattr("chipcompiler.__version__", "source-fallback")
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
 
     rc = cli_main.run(["version", "--json"])
 
@@ -158,15 +144,12 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
     assert rc == 0
     assert data == {
         "schema_version": 2,
-        "runtime": "ECC CLI",
-        "ecc": "source-fallback",
-        "dreamplace": "unknown",
-        "ecc_tools": "unknown",
-        "cli_contract": 1,
-        "workspace_execution_config": 1,
-        "build_commit": None,
-        "build_date": None,
-        "tools": {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
+        "version": "source-fallback",
+        "commit": "unknown",
+        "cli_protocol_version": 2,
+        "workspace_schema_version": 3,
+        "pdk_schema": "ics55-v2",
+        "supported_pdk_profiles": ["ics55-9t-lite", "ics55-9t-standard", "ics55-9t-full"],
     }
 
 

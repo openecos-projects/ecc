@@ -1,57 +1,73 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ecos.openecos.org/contracts/ecc/flow-catalog.v1.schema.json",
-  "title": "FlowCatalogAndResolvedPlanV1",
-  "description": "Runtime-discoverable step catalog and frozen workspace execution plan.",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "catalog_digest", "steps"],
-  "properties": {
-    "schema_version": { "const": 1 },
-    "catalog_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "runtime_artifact_digest": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
-    "steps": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "step_id",
-          "step_kind",
-          "display_name",
-          "group",
-          "ordinal",
-          "capability",
-          "default_tool",
-          "available_tools",
-          "requires",
-          "uses",
-          "provides",
-          "skippable",
-          "advisory",
-          "gate_role"
-        ],
-        "properties": {
-          "step_id": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "step_kind": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "group": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "ordinal": { "type": "integer", "minimum": 0 },
-          "capability": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+@[0-9]+$" },
-          "default_tool": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "available_tools": { "type": "array", "minItems": 1, "items": { "type": "string", "maxLength": 64 } },
-          "requires": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
-          "uses": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
-          "provides": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
-          "skippable": { "type": "boolean" },
-          "advisory": { "type": "boolean" },
-          "gate_role": { "type": "string", "enum": ["required", "advisory", "none"] },
-          "metric_scopes": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
-          "artifact_roles": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
-          "viewer_capabilities": { "type": "array", "items": { "type": "string", "maxLength": 64 } }
+  "title": "FlowCatalogAndPlan",
+  "description": "Runtime FlowCatalog and ResolvedFlowPlan emitted by `ecc flow show/status --json` and `ecc capabilities --json` (S7).",
+  "oneOf": [
+    {
+      "title": "FlowCatalog",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "flow_name", "steps"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "flow_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["step_id", "step_kind", "capability", "tool_id"],
+            "properties": {
+              "step_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" },
+              "step_kind": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "capability": { "type": "string", "pattern": "^[a-z][a-z0-9_.]*@[0-9]+$" },
+              "tool_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "optional": { "type": "boolean" },
+              "depends_on": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "title": "ResolvedFlowPlan",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "flow_name",
+        "required_steps",
+        "optional_steps",
+        "step_order",
+        "step_providers"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "flow_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "required_steps": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" }
+        },
+        "optional_steps": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" }
+        },
+        "step_order": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" }
+        },
+        "step_providers": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 64 }
         }
       }
     }
-  }
+  ]
 }

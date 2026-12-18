@@ -92,6 +92,21 @@ def recognize_cause(
     """The first recognized cause of a failure, from its message and step log."""
     closing = log_errors(leveled, len(lines)).closing
     evidence = _Evidence(message, lines, leveled, closing)
+    from chipcompiler.data.step.failure import confirmed_fatal_signal
+
+    if fatal := confirmed_fatal_signal(message):
+        sig_num, sig_name, code = fatal
+        facts: dict[str, object] = {"signal_number": sig_num, "signal_name": sig_name}
+        if oom_hint := _out_of_memory(evidence):
+            facts["secondary_memory_hint"] = oom_hint.facts.get("memory_error", "memory_error")
+        return Cause(
+            code,
+            FailureKind.TOOL_CRASH,
+            f"Underlying EDA tool crashed with {sig_name} (not a user operation error).",
+            facts,
+            [],
+            "confirmed",
+        )
     if was_killed(message):
         return _out_of_memory(evidence) or _killed(resource_observation)
     if step_name:
@@ -337,11 +352,12 @@ def _out_of_memory(evidence: _Evidence) -> Cause | None:
     if match is None:
         return None
     return Cause(
-        "resource.out_of_memory",
+        "resource.oom_killed",
         FailureKind.TOOL_CRASH,
-        f"The step ran out of memory: {_FREE_MEMORY}.",
+        f"The step reported a memory allocation failure: {_FREE_MEMORY}.",
         {"memory_error": match.group()},
         _memory_actions(),
+        "likely",
     )
 
 

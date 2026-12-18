@@ -38,7 +38,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\[[0-9;?]*$")
 _GLOG = r"^\[[A-Za-z]+ \d{8} [\d:.]+ \S+ \S+ "
 
 _CRASH_RE = re.compile(
-    r"\bSIG(?:SEGV|ABRT|BUS|FPE|ILL|KILL)\b|Segmentation fault|core dumped|^terminate called|^\*\*\* "
+    r"\bSIG(?:SEGV|ABRT|BUS|FPE|ILL|KILL)\b|Segmentation fault|core dumped|^terminate called"
 )
 _ERROR_RE = re.compile(
     r"(?:^|:\s)ERROR:\s"

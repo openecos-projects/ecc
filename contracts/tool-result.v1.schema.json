@@ -71,7 +71,7 @@
         "required": ["role", "rel_path"],
         "properties": {
           "role": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "rel_path": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "rel_path": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^(?!/)(?!.*\\.\\.(?:/|$)).+$" },
           "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
         }
       }
