@@ -130,6 +130,7 @@ def _spef_writer(inputs, names):
         payload = json.loads(config.read_text())
         output = Path(payload["output"])
         assert output == inputs.clock_dir / "rcx"
+        assert payload["compress_spef"] is True
         assert payload["corners"] == [{"name": "TYPICAL", "temperature": [25]}]
         writer = output / "spef_writer"
         writer.mkdir()
