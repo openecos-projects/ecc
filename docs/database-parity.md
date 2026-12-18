@@ -16,6 +16,8 @@ python -m pytest -q test/regression/test_database.py
 
 The checker hashes local inputs, compares flow and required subgates and checks the pre-floorplan backend evidence. It verifies post-route LEC netlist hashes. It records coverage, timing, violations, stage runtimes, memory and metric deltas. A lost pass, growing violation count, missing candidate metric or worsening failed margin is a regression signal. Run differences alone do not establish the cause. Both failures, incomplete coverage, synthetic EMIR technology and candidate-only improvements remain unresolved. Missing files, unexpected flow definitions, running jobs and CLI errors block acceptance. Exit zero requires every named case to pass the sampled checks. A sample pass does not certify the database.
 
+Power-grid coverage uses the raw EMIR percentage. For the two floating-point values immediately adjacent to 100%, the checker reads the same step's `feature/emir.step.json`. It accepts rounding only when analyzed and total supply watts are identical and positive, incomplete watts are zero and `100 * analyzed / total` matches both the feature and metric percentages. Missing evidence blocks this exception. Unmapped currents and missing contacts must independently be zero.
+
 ## Determine the responsible layer
 
 - First compare the same saved inputs. Normalize names and DBU, then compare die and row geometry, units, layers, vias, macros, orientations, IO, connectivity, PG, masks, obstructions, constraints and route topology after import, binary reload and LEF/DEF/Verilog export. Check missing or duplicated objects, malformed inputs, hierarchy, buses, escaped names, feedthroughs and genuine multiple drivers.
