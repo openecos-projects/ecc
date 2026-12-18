@@ -190,13 +190,24 @@ def arm_parent_death_signal(
 
 
 def _parent_death_watchdog(worker_pid: int, channel) -> None:
+    """Dedicated parent-death watchdog isolated from graceful worker SIGTERM (P0-N05).
+
+    Runs in its own session (`os.setsid()`) and arms PR_SET_PDEATHSIG with SIGUSR1 so that
+    normal graceful `terminate_process_group()` SIGTERM sent to the worker's process group
+    NEVER hits this watchdog or converts graceful stop into immediate SIGKILL!
+    """
+    with suppress(OSError):
+        os.setsid()
+
     def kill_worker_group(_signum=None, _frame=None):
         with suppress(ProcessLookupError):
             os.killpg(worker_pid, signal.SIGKILL)
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, kill_worker_group)
-    arm_parent_death_signal(worker_pid, death_signal=signal.SIGTERM)
+    # Ignore SIGTERM; only parent-death SIGUSR1 or broken control channel triggers SIGKILL cleanup.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGUSR1, kill_worker_group)
+    arm_parent_death_signal(worker_pid, death_signal=signal.SIGUSR1)
     with suppress(BrokenPipeError, EOFError):
         channel.send(None)
     try:

@@ -64,16 +64,22 @@ def _write_status_report(step: KeplerFormalStep, *, proven: bool, reason: str) -
     return True
 
 
-def _classify(log_text: str, returncode: int, *, argv: tuple[str, ...] = ()) -> tuple[StateEnum, str]:
-    """Classify a finished kepler-formal run via the unified ECC-side extractor."""
+def _classify(
+    log_text: str, returncode: int, *, argv: tuple[str, ...] = ()
+) -> tuple[StateEnum, bool, str]:
+    """Classify a finished kepler-formal run via the unified ECC-side extractor (P1-N07).
+
+    Returns `(step_state, proven, reason)` — keeping `Exported` (--dump-only) strictly
+    separate from `proven=True` (`Equivalent`) so exported collateral is never reported as proven.
+    """
     from chipcompiler.tools.kepler_formal.extractor import classify_kepler_formal_output
 
     cls = classify_kepler_formal_output(log_text, returncode, argv=argv)
     if cls.verdict == "Equivalent":
-        return StateEnum.Success, ""
+        return StateEnum.Success, True, ""
     if cls.verdict == "Exported":
-        return StateEnum.Success, cls.reason
-    return StateEnum.Imcomplete, cls.reason
+        return StateEnum.Success, False, cls.reason
+    return StateEnum.Imcomplete, False, cls.reason
 
 
 def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> tuple[Path, Path]:
@@ -145,6 +151,7 @@ def _child_peak_mb() -> float | None:
 @dataclass(frozen=True)
 class _Run:
     state: StateEnum
+    proven: bool
     reason: str
     runtime_seconds: float = 0.0
     peak_memory_mb: float | None = None
@@ -161,17 +168,18 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
     if reason:
         with open_step_log(log_path, encoding="utf-8") as log_file:
             log_file.write(f"Error: {reason}\n")
-        return _Run(StateEnum.Invalid, reason)
+        return _Run(StateEnum.Invalid, False, reason)
 
     env = {k: v for k, v in env.items() if not k.startswith("ECC_REPLAY_")}
     anchor_native_capture()
     if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
         env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
+    run_argv = list(cmd) + ["--config", str(require_path(step.data.config, "LEC config"))]
     started = perf_counter()
     try:
         with open_step_log(log_path, encoding="utf-8") as log_file:
             process = subprocess.run(
-                cmd + ["--config", str(require_path(step.data.config, "LEC config"))],
+                run_argv,
                 cwd=str(require_path(step.directory, "step directory")),
                 env=env,
                 stdout=log_file,
@@ -181,13 +189,13 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
         elapsed = perf_counter() - started
         with suppress(OSError), log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(f"Error running kepler-formal LEC: {exc}\n")
-        return _Run(StateEnum.Imcomplete, f"execution error: {exc}", elapsed)
+        return _Run(StateEnum.Imcomplete, False, f"execution error: {exc}", elapsed)
 
     elapsed = perf_counter() - started
-    state, reason = _classify(read_log(log_path), process.returncode)
+    state, proven, reason = _classify(read_log(log_path), process.returncode, argv=tuple(run_argv))
     # An appended log can contain complete verdicts from earlier attempts.
     miter = read_log(step.report.miter_log).rpartition("MiterStrategy::run starting")[2]
-    return _Run(state, reason, elapsed, _child_peak_mb(), miter)
+    return _Run(state, proven, reason, elapsed, _child_peak_mb(), miter)
 
 
 def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> bool:
@@ -195,13 +203,13 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
 
     sub_flow = KeplerFormalSubFlow(workspace=workspace, workspace_step=step)
     run = _execute(workspace, step)
-    state, reason = run.state, run.reason
+    state, proven, reason = run.state, run.proven, run.reason
     if not _write_equiv_status(step, run.miter):
-        state, reason = StateEnum.Imcomplete, "missing equivalence status path"
-    if not _write_status_report(step, proven=state == StateEnum.Success, reason=reason):
-        state = StateEnum.Imcomplete
+        state, proven, reason = StateEnum.Imcomplete, False, "missing equivalence status path"
+    if not _write_status_report(step, proven=proven, reason=reason):
+        state, proven = StateEnum.Imcomplete, False
     result = write_step_result(
-        step, proven=state == StateEnum.Success, golden_kind=golden_kind(workspace, step)
+        step, proven=proven, golden_kind=golden_kind(workspace, step)
     )
     if not write_feature_summary(
         step, result, run.miter, state, run.runtime_seconds, run.peak_memory_mb

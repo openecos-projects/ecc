@@ -661,5 +661,38 @@ def _execute_existing_run(
         notices = run_notice_records(engine_flow, (*ran_steps, failed_step))
         records = warnings + [record] + notices
         if not flow_ok:
-            return CommandResult.err(records)
+            from chipcompiler.cli.core.exit_codes import (
+                EXIT_OOM_KILLED,
+                EXIT_TIMEOUT,
+                EXIT_TOOL_CRASH,
+                exit_code_for_arbitration,
+            )
+
+            exit_code = 1
+            # Project authoritative ECC CLI exit code from D5 arbitration / failure facts (P0-N05).
+            step_records = (engine_flow.workspace.flow.data or {}).get("steps", [])
+            failed_entry = next(
+                (s for s in step_records if isinstance(s, dict) and s.get("name") == failed_step),
+                None,
+            )
+            failure_info = failed_entry.get("failure") if isinstance(failed_entry, dict) else None
+            obs_info = failed_entry.get("resource_observation") if isinstance(failed_entry, dict) else None
+            if isinstance(obs_info, dict) and isinstance(obs_info.get("arbitration"), dict):
+                exit_code = exit_code_for_arbitration(obs_info["arbitration"])
+            elif isinstance(failure_info, dict):
+                f_code = str(failure_info.get("code") or "")
+                f_kind = str(failure_info.get("kind") or "")
+                if f_code == "resource.oom_killed":
+                    exit_code = EXIT_OOM_KILLED
+                elif f_code in {"resource.step_timeout", "runtime.timeout"}:
+                    exit_code = EXIT_TIMEOUT
+                elif f_kind == "tool_crash" or f_code in {
+                    "tool.segfault",
+                    "tool.abort",
+                    "tool.bus_error",
+                    "tool.floating_point_exception",
+                    "tool.illegal_instruction",
+                }:
+                    exit_code = EXIT_TOOL_CRASH
+            return CommandResult.err(records, exit_code=exit_code)
         return CommandResult.ok(records)

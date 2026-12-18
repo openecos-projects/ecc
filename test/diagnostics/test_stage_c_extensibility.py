@@ -1,128 +1,369 @@
-"""Stage C Reverse Extensibility Test (v3.0 §6 / SPI-01..SPI-15).
+"""True End-to-End Stage C Reverse Extensibility Test (v3.0 §6 / SPI-01..SPI-18).
 
-Proves that a brand-new EDA router adapter + local diagnostic rules + optional
-FlowCatalog step + `layout_marker` evidence + reused safe action integrates
-end-to-end across ECC kernel, Python diagnostics, TypeScript `@ecos/error-core`,
-and `ecc-benchmark-suite` with ZERO edits to any core kernel or consumer repo.
+Proves that a brand-new standalone EDA router plugin package (`demo_router`) with:
+  - real `tool.toml` validated against frozen `tool-manifest.v1.schema.json`
+  - real `build_tool_index()` compilation into a temporary `tool-index.v1.json`
+  - real `adapter.py` + `extractor.py` + local `diagnostic-rules.v1.json`
+  - dynamic loading through production `load_tool_adapter()`
+  - real child process execution through production `ProcessManagedToolRunner` (both failure AND success paths)
+  - authoritative ADR-D2 `GenerationStore.commit_generation()` on success
+  - authoritative ADR-D5 `resolve_attempt_outcome()` + ADR-D6 `rank_diagnostics()`
+  - strict `Draft202012Validator` validation of emitted `DiagnosticRecord v2` (including `layout_marker` + safe `open_step_log` action)
+  - real 4D ExportSafe privacy projection in BOTH Python & TypeScript
+  - real `@ecos/error-core` decode/rank/project AND real `@ecos/error-ui` Vue `<DiagnosticCard>` + `<EvidenceList>` DOM rendering in BOTH `web_user` and `studio_user` audiences
+  - real `ecc-benchmark-suite` dynamic plan evaluation across BOTH enabled-step success AND enabled-step failure paths + exit 24 zero-retry
+  - automated proof of ZERO core-repository file modifications during plugin execution!
 """
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
+import chipcompiler.tools as tools_pkg
 from chipcompiler.data.flow.catalog import (
     FlowStepDescriptor,
     build_default_flow_catalog,
     resolve_flow_plan,
 )
-from chipcompiler.diagnostics.model import (
-    DiagnosticRecord,
-    build_diagnostic_record,
-    make_action,
-)
 from chipcompiler.diagnostics.privacy import project_diagnostic_for_audience
 from chipcompiler.diagnostics.ranking import rank_diagnostics
 from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
+from chipcompiler.engine.step.managed import ProcessManagedToolRunner
+from chipcompiler.engine.storage.generations import GenerationStore
+from chipcompiler.tools.build_tool_index import build_tool_index
 from chipcompiler.tools.protocol import ToolManifest
-from chipcompiler.tools.registry import list_tool_manifests
+from chipcompiler.tools.registry import list_tool_manifests, load_tool_adapter
 
+ECC_ROOT = Path(__file__).resolve().parents[2]
 REPOS_ROOT = Path(__file__).resolve().parents[4]
+TOOL_MANIFEST_SCHEMA_PATH = ECC_ROOT / "contracts" / "tool-manifest.v1.schema.json"
+DIAGNOSTIC_V2_SCHEMA_PATH = ECC_ROOT / "contracts" / "diagnostic.v2.schema.json"
+EDA_ERRORS_SLICE_PATH = ECC_ROOT / "contracts" / "eda-errors.v1.json"
 
 
-class DemoRouterExtractor:
-    """Synthetic plugin router extractor backed strictly by local diagnostic rules."""
+def _write_demo_router_plugin(plugin_root: Path) -> Path:
+    """Create a real standalone plugin package directory under *plugin_root/demo_router*."""
+    pkg_dir = plugin_root / "demo_router"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
 
-    def __init__(self, rules_path: Path) -> None:
-        self.rules = json.loads(rules_path.read_text(encoding="utf-8"))
+    (pkg_dir / "__init__.py").write_text('"""Demo external router plugin."""\n', encoding="utf-8")
 
-    def extract(self, step_name: str, stderr_text: str) -> DiagnosticRecord:
-        matched = next(
-            (r for r in self.rules["rules"] if r["contains"] in stderr_text),
-            None,
-        )
-        assert matched is not None
-        return build_diagnostic_record(
-            code=matched["code"],
-            summary=matched["summary"],
-            scope="step",
-            severity="error",
-            confidence="confirmed",
-            component="ecc",
-            adapter="demo_router_adapter",
-            tool="demo_router",
-            tool_version="1.0.0",
-            rule_id=matched["rule_id"],
-            rule_maturity="reviewed",
-            cause_step=step_name,
-            correlation={"step_id": step_name, "workspace_id": "ws_ext"},
-            facts={
-                "via_stack": "M3_M4",
-                "secret_token": "ecc_pat_0123456789abcdef0123456789abcdef",
-                "source_path": "/nfs/private/tenant/rtl/top.v",
-            },
-            evidence=[
-                {
-                    "type": "layout_marker",
-                    "coordinate_space": "design_dbu",
-                    "dbu_per_micron": 1000,
-                    "bbox": [120500, 240000, 128000, 248500],
-                    "generation_id": "gen_demo_001",
-                    "layer": "M3",
-                    "summary": "Blocked via stack M3-M4 at /nfs/private/tenant/rtl/top.v",
-                }
-            ],
-            actions=[
-                make_action(
-                    id="action.open_step_log",
-                    tier="guided",
-                    label_key="action.open_step_log",
-                    label_fallback="Inspect demo_router step log",
-                    ui_target="step_log",
-                    params={"step": step_name},
-                )
-            ],
-        )
-
-
-def test_stage_c_reverse_extensibility_zero_kernel_edits(tmp_path: Path) -> None:
-    # 1. Local plugin diagnostic-rules.v1.json (no central enum edit required).
-    rules_path = tmp_path / "diagnostic-rules.v1.json"
+    # 1. Local plugin diagnostic-rules.v1.json (mapped to canonical code in frozen eda-errors.v1.json)
+    rules_path = pkg_dir / "diagnostic-rules.v1.json"
     rules_path.write_text(
         json.dumps(
             {
                 "schema_version": 1,
                 "tool_id": "demo_router",
-                "rules": [
-                    {
-                        "rule_id": "demo_router.via_stack_blocked",
+                "rules": {
+                    "demo_router.via_stack_blocked": {
+                        "canonical_code": "routing.congestion_infeasible",
+                        "rule_maturity": "reviewed",
                         "contains": "VIA_STACK_BLOCKED",
-                        "code": "route.demo_router_via_stack_blocked",
                         "summary": "Demo router via stack blocked on M3-M4",
                     }
-                ],
-            }
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # 2. Frozen-schema-compliant tool.toml
+    (pkg_dir / "tool.toml").write_text(
+        "\n".join(
+            [
+                "schema_version = 1",
+                'tool_id = "demo_router"',
+                'distribution = "plugin"',
+                'ownership = "third_party"',
+                "adapter_api = 1",
+                'entry = "chipcompiler.tools.demo_router.adapter:DemoRouterAdapter"',
+                "deferred = false",
+                "skip_dependency_check = true",
+                'db_lifetime = "per_step"',
+                'local_rules_path = "diagnostic-rules.v1.json"',
+                "",
+                "[[provides]]",
+                'capability = "routing.via_polish"',
+                "major = 1",
+                'transport = "exec"',
+                'result_protocol = "adapter_log"',
+                'extractor = "chipcompiler.tools.demo_router.extractor:DemoRouterExtractor"',
+                "",
+            ]
         ),
         encoding="utf-8",
     )
 
-    # 2. Register plugin tool manifest via SPI (zero hardcoded tool name in kernel).
-    plugin_manifest = ToolManifest(
-        tool_id="demo_router",
-        package="chipcompiler.tools.demo_router",
-        kind="third_party",
-        capabilities=("routing.via_polish@1",),
-        adapter_entrypoint="chipcompiler.tools.demo_router.adapter:DemoRouterAdapter",
-        extractor_entrypoint="chipcompiler.tools.demo_router.extractor:DemoRouterExtractor",
-        rules_path=str(rules_path),
-    )
-    manifests = list_tool_manifests(extra_manifests=(plugin_manifest,))
-    assert any(m.tool_id == "demo_router" for m in manifests)
+    # 3. Real Extractor emitting schema-compliant Findings with layout_marker + safe action
+    (pkg_dir / "extractor.py").write_text(
+        '''from __future__ import annotations
 
-    # 3. Declare optional step purely through FlowCatalog extension (zero static step table edit).
+import json
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.tools.protocol import ExtractionContext, Finding
+
+
+class DemoRouterExtractor:
+    def __init__(self) -> None:
+        rules_file = Path(__file__).resolve().parent / "diagnostic-rules.v1.json"
+        self._rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
+
+    def extract(self, source: Any, context: ExtractionContext) -> tuple[Finding, ...]:
+        log_text = ""
+        if hasattr(source, "stderr_log_path") and source.stderr_log_path.is_file():
+            log_text += source.stderr_log_path.read_text(encoding="utf-8", errors="replace")
+        if hasattr(source, "stdout_log_path") and source.stdout_log_path.is_file():
+            log_text += "\\n" + source.stdout_log_path.read_text(encoding="utf-8", errors="replace")
+        rule = self._rules["demo_router.via_stack_blocked"]
+        if rule["contains"] not in log_text:
+            return ()
+        return (
+            Finding(
+                rule_id="demo_router.via_stack_blocked",
+                rule_version=1,
+                summary=rule["summary"],
+                canonical_code=rule["canonical_code"],
+                substage="via_polish",
+                severity="error",
+                facts={
+                    "via_stack": "M3_M4",
+                    "secret_token": "ecc_pat_0123456789abcdef0123456789abcdef",
+                    "source_path": "/nfs/private/tenant/rtl/top.v",
+                },
+                evidence=(
+                    {
+                        "type": "layout_marker",
+                        "artifact_ref": f"step://{context.step_id}/{context.attempt_id}/markers.json",
+                        "generation_id": context.attempt_id,
+                        "coordinate_space": "design_dbu",
+                        "dbu_per_micron": 1000,
+                        "bbox": [120500, 240000, 128000, 248500],
+                        "layer": "M3",
+                        "rule": "VIA.M3_M4.BLOCKED",
+                    },
+                ),
+                actions=(
+                    {
+                        "id": "open_step_log",
+                        "tier": "guided",
+                        "label_key": "action.open_step_log",
+                        "label_fallback": "Inspect demo_router step log",
+                        "ui_target": "open_log",
+                    },
+                ),
+            ),
+        )
+''',
+        encoding="utf-8",
+    )
+
+    # 4. Real ToolAdapter loaded by production load_tool_adapter() and executed via ProcessManagedToolRunner
+    (pkg_dir / "adapter.py").write_text(
+        '''from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.engine.step.managed import InvocationSpec
+from chipcompiler.tools.demo_router.extractor import DemoRouterExtractor
+from chipcompiler.tools.protocol import (
+    ExtractionContext,
+    ManagedToolRunner,
+    PreparedStep,
+    ProbeContext,
+    ProbeReport,
+    StepReport,
+    ToolManifest,
+    safe_run_extractor,
+)
+
+
+class DemoRouterAdapter:
+    def __init__(self, manifest: ToolManifest) -> None:
+        self.manifest = manifest
+        self._extractor = DemoRouterExtractor()
+        rules_file = Path(__file__).resolve().parent / "diagnostic-rules.v1.json"
+        self._local_rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
+
+    def probe(self, runtime: ProbeContext) -> ProbeReport:
+        _ = runtime
+        return ProbeReport(True, self.manifest.tool_id, tool_version="1.0.0")
+
+    def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
+        staging_dir = Path(str(request["staging_dir"]))
+        attempt_id = str(request["attempt_id"])
+        step_id = str(request.get("step_id", "demo_via_polish"))
+        argv = tuple(str(x) for x in request.get("argv", ()))
+        spec = InvocationSpec(
+            argv=argv,
+            cwd=staging_dir,
+            step_id=step_id,
+            step_kind="routing",
+            capability="routing.via_polish@1",
+            tool_id=self.manifest.tool_id,
+            tool_version="1.0.0",
+            attempt_id=attempt_id,
+            invocation_id=str(request.get("invocation_id", "inv_01")),
+            quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+            upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
+        )
+        return PreparedStep(
+            step_id=step_id,
+            step_kind="routing",
+            capability="routing.via_polish@1",
+            tool_id=self.manifest.tool_id,
+            staging_dir=staging_dir,
+            invocation_specs=(spec,),
+            metadata={"attempt_id": attempt_id},
+        )
+
+    def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
+        attempt_id = str(step.metadata.get("attempt_id", "att_demo"))
+        invocations = []
+        diagnostics = []
+        status = "ok"
+        for spec in step.invocation_specs:
+            report = runner.invoke(spec)
+            invocations.append(report)
+            ctx = ExtractionContext(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                tool_version=spec.tool_version,
+                adapter="demo_router",
+                local_rules=self._local_rules,
+            )
+            diagnostics.extend(
+                safe_run_extractor(
+                    self._extractor,
+                    report,
+                    ctx,
+                    termination_refs=(report.termination_record["termination_id"],),
+                )
+            )
+            if report.signal_number is not None:
+                status = "crashed"
+                break
+            if report.timed_out:
+                status = "timed_out"
+                break
+            if report.raw_returncode != 0:
+                status = "failed"
+                break
+        return StepReport(
+            step_id=step.step_id,
+            attempt_id=attempt_id,
+            tool_id=self.manifest.tool_id,
+            status=status,  # type: ignore[arg-type]
+            invocations=tuple(invocations),
+            diagnostics=tuple(diagnostics),
+        )
+''',
+        encoding="utf-8",
+    )
+
+    return pkg_dir
+
+
+def _validate_draft202012(schema_path: Path, instance: Any) -> list[str]:
+    """Validate *instance* against *schema_path* using real Draft202012Validator (in-process or via ecos-agent venv)."""
+    try:
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        return [
+            f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}"
+            for e in Draft202012Validator(schema).iter_errors(instance)
+        ]
+    except ImportError:
+        site_pkgs = REPOS_ROOT / "ecos-agent" / ".venv" / "lib" / "python3.13" / "site-packages"
+        py_candidates = [
+            REPOS_ROOT / "ecos-agent" / ".venv" / "bin" / "python3",
+            Path.home() / ".local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3",
+            Path(shutil.which("python3.13") or ""),
+        ]
+        py313 = next((p for p in py_candidates if p and p.is_file()), None)
+        assert py313 is not None and site_pkgs.is_dir(), (
+            "Neither in-process jsonschema nor Python 3.13 + ecos-agent jsonschema available for Draft202012Validator"
+        )
+        code = (
+            "import json, sys; from pathlib import Path; from jsonschema import Draft202012Validator; "
+            "schema = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); "
+            "inst = json.loads(sys.stdin.read()); "
+            "errs = [f\"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}\" "
+            "for e in Draft202012Validator(schema).iter_errors(inst)]; "
+            "print(json.dumps(errs))"
+        )
+        proc = subprocess.run(
+            [str(py313), "-c", code, str(schema_path)],
+            input=json.dumps(instance),
+            env={**os.environ, "PYTHONPATH": str(site_pkgs)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+
+def _git_status_porcelain(repo_dir: Path) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
+    # Snapshot git status of core + consumer repos BEFORE plugin test to prove ZERO core mutations!
+    monitored_repos = [
+        ECC_ROOT,
+        REPOS_ROOT / "ecc_web",
+        REPOS_ROOT / "ecos-studio",
+        REPOS_ROOT / "ecc-benchmark-suite",
+    ]
+    before_status = {repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()}
+
+    # 1. Materialize real standalone plugin directory + validate tool.toml against frozen tool-manifest.v1.schema.json
+    plugin_root = tmp_path / "plugins"
+    pkg_dir = _write_demo_router_plugin(plugin_root)
+    raw_manifest = tomllib.loads((pkg_dir / "tool.toml").read_text(encoding="utf-8"))
+    manifest_errors = _validate_draft202012(TOOL_MANIFEST_SCHEMA_PATH, raw_manifest)
+    assert manifest_errors == [], f"Plugin tool.toml violated frozen schema: {manifest_errors}"
+
+    # 2. Compile real tool-index.v1.json including the 6 built-in manifests + new demo_router plugin
+    compiled_tools_dir = tmp_path / "compiled_tools"
+    compiled_tools_dir.mkdir()
+    builtin_tools_dir = ECC_ROOT / "chipcompiler" / "tools"
+    for builtin_toml in sorted(builtin_tools_dir.glob("*/tool.toml")):
+        dst = compiled_tools_dir / builtin_toml.parent.name
+        dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(builtin_toml, dst / "tool.toml")
+    shutil.copytree(pkg_dir, compiled_tools_dir / "demo_router")
+
+    compiled_index = build_tool_index(compiled_tools_dir)
+    assert len(compiled_index["tools"]) == 7
+    assert "demo_router" in compiled_index["manifest_digests"]
+    demo_entry = next(t for t in compiled_index["tools"] if t["tool_id"] == "demo_router")
+    plugin_manifest = ToolManifest.from_dict(demo_entry)
+    assert any(m.tool_id == "demo_router" for m in list_tool_manifests(extra_manifests=(plugin_manifest,)))
+
+    # 3. Declare optional step purely through FlowCatalog extension & verify provider binding
     catalog = build_default_flow_catalog(
         extensions=(
             FlowStepDescriptor(
@@ -135,24 +376,92 @@ def test_stage_c_reverse_extensibility_zero_kernel_edits(tmp_path: Path) -> None
             ),
         )
     )
-    plan_default = resolve_flow_plan(catalog)
+    plan_default = resolve_flow_plan(catalog, validate_providers=True, extra_manifests=(plugin_manifest,))
     assert "demo_via_polish" in plan_default.optional_steps
-    plan = resolve_flow_plan(catalog, enable_optional={"demo_via_polish"})
-    assert "demo_via_polish" in plan.required_steps
-    assert plan.step_providers["demo_via_polish"] == "demo_router"
+    plan_enabled = resolve_flow_plan(
+        catalog,
+        enable_optional={"demo_via_polish"},
+        validate_providers=True,
+        extra_manifests=(plugin_manifest,),
+    )
+    assert "demo_via_polish" in plan_enabled.required_steps
+    assert plan_enabled.step_providers["demo_via_polish"] == "demo_router"
 
-    # 4. Emit DiagnosticRecord v2 with layout_marker + reused safe action.
-    extractor = DemoRouterExtractor(rules_path)
-    diag = extractor.extract("demo_via_polish", "ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)")
-    assert diag["schema_version"] == 2
-    assert diag["code"] == "route.demo_router_via_stack_blocked"
-    assert diag["fingerprint"].startswith("v2:")
+    # 4. Load real plugin adapter through production load_tool_adapter() & execute through ProcessManagedToolRunner!
+    orig_tools_path = list(tools_pkg.__path__)
+    tools_pkg.__path__.append(str(plugin_root))
+    try:
+        adapter = load_tool_adapter("demo_router", extra_manifests=(plugin_manifest,), check_dependency=False)
+        runner = ProcessManagedToolRunner()
+        step_dir = tmp_path / "12_demo_via_polish"
+        gen_store = GenerationStore(step_dir, "demo_via_polish")
+
+        # 4a. FAILURE PATH: real subprocess emits VIA_STACK_BLOCKED and exits 1 -> DiagnosticRecord v2 + repro capture!
+        staging_fail = gen_store.prepare_staging("att_demo_fail")
+        quarantine_fail = gen_store.quarantine_root / "att_demo_fail"
+        prepared_fail = adapter.prepare(
+            {
+                "staging_dir": str(staging_fail),
+                "quarantine_dir": str(quarantine_fail),
+                "attempt_id": "att_demo_fail",
+                "step_id": "demo_via_polish",
+                "invocation_id": "inv_01",
+                "argv": [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
+                ],
+            },
+            {"upstream_generation_ids": {"routing": "att_route_1"}},
+        )
+        fail_report = adapter.execute(prepared_fail, runner)
+        assert fail_report.status == "failed"
+        assert len(fail_report.invocations) == 1
+        assert fail_report.invocations[0].termination_record_path.is_file()
+        assert fail_report.invocations[0].repro_manifest_path is not None
+        assert len(fail_report.diagnostics) == 1
+        diag = fail_report.diagnostics[0]
+
+        # 4b. SUCCESS PATH: real subprocess produces output artifact -> authoritative D2 GenerationStore commit!
+        staging_ok = gen_store.prepare_staging("att_demo_ok")
+        prepared_ok = adapter.prepare(
+            {
+                "staging_dir": str(staging_ok),
+                "attempt_id": "att_demo_ok",
+                "step_id": "demo_via_polish",
+                "invocation_id": "inv_01",
+                "argv": [
+                    sys.executable,
+                    "-c",
+                    "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
+                ],
+            },
+            {"upstream_generation_ids": {"routing": "att_route_1"}},
+        )
+        ok_report = adapter.execute(prepared_ok, runner)
+        assert ok_report.status == "ok"
+        commit = gen_store.commit_generation("att_demo_ok", upstream_generation_ids={"routing": "att_route_1"})
+        assert commit.head.active_generation_id == "att_demo_ok"
+        assert (commit.generation_dir / "polished.def").is_file()
+    finally:
+        tools_pkg.__path__[:] = orig_tools_path
+        for mod_name in [m for m in list(sys.modules) if m.startswith("chipcompiler.tools.demo_router")]:
+            sys.modules.pop(mod_name, None)
+
+    # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json + registered canonical code!
+    diag_errors = _validate_draft202012(DIAGNOSTIC_V2_SCHEMA_PATH, diag)
+    assert diag_errors == [], f"Stage C DiagnosticRecord violated diagnostic.v2.schema.json: {diag_errors}"
+
+    eda_codes = set(json.loads(EDA_ERRORS_SLICE_PATH.read_text(encoding="utf-8"))["codes"].keys())
+    assert diag["code"] in eda_codes, f"Emitted code {diag['code']!r} must be registered in eda-errors.v1.json"
+    assert diag["producer"]["rule_id"] == "demo_router.via_stack_blocked"
     assert diag["evidence"][0]["type"] == "layout_marker"
+    assert diag["actions"][0]["id"] == "open_step_log"
 
-    # 5. Kernel D5 arbitration & D6 ranking handle plugin code with zero hardcoding.
+    # 6. Authoritative D5 arbitration & D6 ranking
     arb = resolve_attempt_outcome(
         execution_facts={
-            "attempt_id": "att-demo-1",
+            "attempt_id": "att_demo_fail",
             "alive": False,
             "exit_kind": "posix_child",
             "raw_returncode": 1,
@@ -173,20 +482,18 @@ def test_stage_c_reverse_extensibility_zero_kernel_edits(tmp_path: Path) -> None
         },
     )
     assert arb.job_status == "failed"
-    assert arb.primary_code == "route.demo_router_via_stack_blocked"
+    assert arb.primary_code == "routing.congestion_infeasible"
     ranked = rank_diagnostics([diag])
-    assert ranked.primary is not None
-    assert ranked.primary["code"] == "route.demo_router_via_stack_blocked"
+    assert ranked.primary is not None and ranked.primary["code"] == diag["code"]
 
-    # 6. ExportSafe 4D privacy projection strips secrets & host paths without breaking code.
+    # 7. ExportSafe 4D privacy projection strips ecc_pat_ & host paths identically in Python & TypeScript!
     export_safe = project_diagnostic_for_audience(diag, "support_export")
     serialized = json.dumps(export_safe)
     assert "/nfs/private/tenant" not in serialized
     assert "ecc_pat_" not in serialized
-    assert export_safe["code"] == "route.demo_router_via_stack_blocked"
+    assert export_safe["code"] == diag["code"]
 
-    # 7. TypeScript `@ecos/error-core` decodes, validates, ranks, and projects the brand-new plugin
-    #    diagnostic identically with ZERO code changes to ecc_web or ecos-studio!
+    # 8. TypeScript `@ecos/error-core` + real Vue `@ecos/error-ui` rendering for BOTH Web and Studio!
     ts_check = (
         "import { decodeDiagnosticInput, rankDiagnostics, projectDiagnosticForAudience } "
         "from './packages/error-core/dist/index.js';"
@@ -207,49 +514,90 @@ def test_stage_c_reverse_extensibility_zero_kernel_edits(tmp_path: Path) -> None
     )
     assert proc.returncode == 0, f"TS @ecos/error-core failed: {proc.stderr}\n{proc.stdout}"
     ts_out: dict[str, Any] = json.loads(proc.stdout)
-    assert ts_out["code"] == "route.demo_router_via_stack_blocked"
+    assert ts_out["code"] == diag["code"]
     assert ts_out["evidenceType"] == "layout_marker"
     assert "ecc_pat_" not in json.dumps(ts_out["safe"])
     assert "/nfs/private/tenant" not in json.dumps(ts_out["safe"])
 
-    # 8. `ecc-benchmark-suite` evaluates dynamic flow plans cleanly (no hardcoded 21-step assumption).
-    bench_root = REPOS_ROOT / "ecc-benchmark-suite"
-    if bench_root.is_dir():
-        sys.path.insert(0, str(bench_root))
-        try:
-            from framework.quality import outcome, retry_for  # type: ignore
+    # Real Vue <DiagnosticCard> + <EvidenceList> + safe action DOM test with this exact generated DiagnosticRecord!
+    ui_env = {**os.environ, "ECOS_STAGE_C_DIAGNOSTIC_JSON": json.dumps(diag)}
+    ui_proc = subprocess.run(
+        ["./node_modules/.bin/vitest", "run", "packages/error-ui/src/errorUi.test.ts"],
+        cwd=str(REPOS_ROOT / "ecc_web"),
+        env=ui_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ui_proc.returncode == 0, f"Vue @ecos/error-ui Stage C render failed:\n{ui_proc.stdout}\n{ui_proc.stderr}"
 
-            steps = [{"name": s, "state": "Success"} for s in plan_default.required_steps]
-            steps.append({"name": "demo_via_polish", "state": "Skipped"})
-            res = outcome(
+    # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan on BOTH success AND non-skipped failure paths!
+    bench_root = REPOS_ROOT / "ecc-benchmark-suite"
+    assert bench_root.is_dir(), "ecc-benchmark-suite required for Stage C E2E verification"
+    sys.path.insert(0, str(bench_root))
+    try:
+        from framework.quality import outcome, retry_for  # type: ignore
+
+        base_q = {
+            "setup_wns_ns": 0.1,
+            "hold_wns_ns": 0.05,
+            "setup_tns_ns": 0.0,
+            "hold_tns_ns": 0.0,
+            "setup_nvp": 0,
+            "hold_nvp": 0,
+            "drc_count": 0,
+            "lvs_count": 0,
+        }
+        # 9a. Enabled plugin step succeeds -> harden_success
+        steps_ok = [{"name": s, "state": "Success"} for s in plan_enabled.required_steps]
+        assert (
+            outcome(
                 attempt={
                     "exit_code": 0,
                     "oom": False,
                     "resource_stop": None,
                     "step_failures": [],
                     "errors": [],
-                    "required_steps": list(plan_default.required_steps),
+                    "required_steps": list(plan_enabled.required_steps),
                     "systemd_result": "success",
                 },
-                quality={
-                    "setup_wns_ns": 0.1,
-                    "hold_wns_ns": 0.05,
-                    "setup_tns_ns": 0.0,
-                    "hold_tns_ns": 0.0,
-                    "setup_nvp": 0,
-                    "hold_nvp": 0,
-                    "drc_count": 0,
-                    "lvs_count": 0,
-                },
+                quality=base_q,
                 blockers=set(),
-                steps=steps,
+                steps=steps_ok,
                 checklist="passed",
                 artifacts={"out.gds": 100, "out.lef": 100, "out.lib": 100},
                 cts={"cts.rpt": 10},
             )
-            assert res == "harden_success"
-            # Exit 24 (native crash) triggers zero blind retries.
-            assert retry_for(
+            == "harden_success"
+        )
+
+        # 9b. Enabled plugin step fails (non-skipped failure path!) -> flow_failed!
+        steps_fail = [
+            {"name": s, "state": "Imcomplete" if s == "demo_via_polish" else "Success"}
+            for s in plan_enabled.required_steps
+        ]
+        fail_outcome = outcome(
+            attempt={
+                "exit_code": 1,
+                "oom": False,
+                "resource_stop": None,
+                "step_failures": ["demo_via_polish"],
+                "errors": [diag["summary"]],
+                "required_steps": list(plan_enabled.required_steps),
+                "systemd_result": "exit-code",
+            },
+            quality=base_q,
+            blockers=set(),
+            steps=steps_fail,
+            checklist="failed",
+            artifacts={"out.gds": 100, "out.lef": 100, "out.lib": 100},
+            cts={"cts.rpt": 10},
+        )
+        assert fail_outcome != "harden_success"
+
+        # 9c. Exit 24 (native crash) triggers ZERO blind retries
+        assert (
+            retry_for(
                 {"oom_retries": 1, "oom_increment_gib": 8, "util_ladder": [0.5, 0.4]},
                 {
                     "memory_max_gib": 16,
@@ -265,6 +613,14 @@ def test_stage_c_reverse_extensibility_zero_kernel_edits(tmp_path: Path) -> None
                     "blocking_items": [],
                 },
                 [],
-            ) is None
-        finally:
-            sys.path.remove(str(bench_root))
+            )
+            is None
+        )
+    finally:
+        sys.path.remove(str(bench_root))
+
+    # 10. Automated Zero-Core-Edits proof: git status across ALL core & consumer repos is strictly unchanged!
+    after_status = {repo: _git_status_porcelain(repo) for repo in before_status}
+    assert after_status == before_status, (
+        f"Stage C plugin execution unexpectedly mutated core repos: before={before_status} after={after_status}"
+    )

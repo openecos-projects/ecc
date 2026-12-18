@@ -1,12 +1,16 @@
 schema_version = 1
 tool_id = "klayout"
-package = "klayout_tool"
-kind = "third_party"
-capabilities = ["layout.render@1"]
-adapter_entrypoint = "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter"
-extractor_entrypoint = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
-expects_tool_result_json = false
-supported_versions = ["*"]
+distribution = "klayout_tool"
+ownership = "third_party"
+adapter_api = 1
+entry = "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter"
 deferred = true
 skip_dependency_check = true
-closes_db_after_step = true
+db_lifetime = "per_step"
+
+[[provides]]
+capability = "layout.render"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"

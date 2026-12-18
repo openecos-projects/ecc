@@ -1,22 +1,72 @@
 schema_version = 1
 tool_id = "ecc"
-package = "ecc"
-kind = "first_party"
-capabilities = [
-  "floorplan.init@1",
-  "placement.macro@1",
-  "clock.tree@1",
-  "routing.detailed@1",
-  "physical.filler@1",
-  "extraction.parasitics@1",
-  "timing.signoff@1",
-  "verification.drc@1",
-  "verification.lvs@1",
-]
-adapter_entrypoint = "chipcompiler.tools.ecc.adapter:EccToolAdapter"
-extractor_entrypoint = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
-expects_tool_result_json = true
-supported_versions = ["*"]
+distribution = "ecc"
+ownership = "first_party"
+adapter_api = 1
+entry = "chipcompiler.tools.ecc.adapter:EccToolAdapter"
 deferred = false
 skip_dependency_check = false
-closes_db_after_step = false
+db_lifetime = "shared"
+
+[[provides]]
+capability = "floorplan.init"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "placement.macro"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "clock.tree"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "routing.detailed"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "physical.filler"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "extraction.parasitics"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "timing.signoff"
+major = 1
+transport = "parallel_exec"
+result_protocol = "tool-result.v1"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.drc"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.lvs"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"

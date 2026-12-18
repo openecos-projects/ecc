@@ -38,10 +38,10 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
 
 
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
-    """Return an error if *netlist* is empty, unreadable, or lacks the top module.
+    """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14).
 
     Streams line-by-line so multi-gigabyte netlists do not need to be loaded
-    into memory just to verify that Yosys emitted a usable top module.
+    into memory just to verify that Yosys emitted a complete, usable top module.
     """
     top = workspace.design.top_module or workspace.design.name
     pattern = (
@@ -49,8 +49,10 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
         if top
         else re.compile(r"^\s*module\s+\S+")
     )
+    endmodule_re = re.compile(r"^\s*endmodule\b")
     saw_content = False
     matched_top = False
+    saw_endmodule = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
             for line in stream:
@@ -58,15 +60,19 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
                     saw_content = True
                 if not matched_top and pattern.match(line):
                     matched_top = True
+                if endmodule_re.match(line):
+                    saw_endmodule = True
     except (OSError, EOFError, zlib.error) as exc:
         return f"output netlist {netlist} could not be read: {exc}"
-    if matched_top:
-        return None
     if not saw_content:
         return f"output netlist {netlist} is empty"
-    if top:
-        return f"output netlist {netlist} does not define top module {top!r}"
-    return f"output netlist {netlist} does not define any module"
+    if not matched_top:
+        if top:
+            return f"output netlist {netlist} does not define top module {top!r}"
+        return f"output netlist {netlist} does not define any module"
+    if not saw_endmodule:
+        return f"output netlist {netlist} is truncated (missing endmodule)"
+    return None
 
 
 def _run_ecc_synthesis_sta(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
@@ -192,15 +198,24 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         _finalize_gzip_netlist(step.output.golden_verilog)
 
         golden_path = step.output.golden_verilog or ""
+        sim_path = step.output.sim_verilog or ""
         golden_exists = not golden_path or os.path.exists(golden_path)
         if os.path.exists(step.output.verilog or "") and golden_exists:
-            netlist_error = _output_netlist_error(workspace, step.output.verilog or "")
-            if netlist_error:
-                with open(log_path, "a") as log_file:
-                    log_file.write(f"ERROR: {netlist_error}\n")
-                sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
-                logger.error("%s", netlist_error)
-                return False
+            # P1-14: Verify structural integrity (top module + endmodule + full gzip stream) across ALL outputs!
+            for label, target_netlist in (
+                ("main netlist", step.output.verilog or ""),
+                ("golden netlist", golden_path),
+                ("simulation netlist", sim_path if (sim_path and os.path.exists(sim_path)) else ""),
+            ):
+                if not target_netlist:
+                    continue
+                netlist_error = _output_netlist_error(workspace, target_netlist)
+                if netlist_error:
+                    with open(log_path, "a") as log_file:
+                        log_file.write(f"ERROR ({label}): {netlist_error}\n")
+                    sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+                    logger.error("%s (%s)", netlist_error, label)
+                    return False
 
             clock_problems = missing_clock_ports(workspace, step.output.verilog or "")
             if clock_problems:

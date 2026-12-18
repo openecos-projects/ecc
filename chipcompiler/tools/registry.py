@@ -24,6 +24,7 @@ from chipcompiler.diagnostics.model import ToolLoadError
 from chipcompiler.tools.protocol import (
     ProbeContext,
     ToolAdapter,
+    ToolCapabilityProvision,
     ToolDiagnosticExtractor,
     ToolManifest,
 )
@@ -55,21 +56,32 @@ def _load_index_raw(index_path: Path = TOOL_INDEX_PATH) -> list[ToolManifest]:
         )
     manifests: list[ToolManifest] = []
     for item in raw.get("tools", []):
+        provisions = tuple(
+            ToolCapabilityProvision(
+                capability=str(p["capability"]),
+                major=int(p["major"]),
+                transport=p["transport"],
+                result_protocol=p["result_protocol"],
+                mode=p.get("mode"),
+                backends=tuple(p.get("backends", ())),
+                extractor=p.get("extractor"),
+                fallback=p.get("fallback"),
+            )
+            for p in item.get("provides", ())
+        )
         manifests.append(
             ToolManifest(
+                schema_version=int(item.get("schema_version", 1)),
                 tool_id=str(item["tool_id"]),
-                package=str(item["package"]),
-                kind=item["kind"],
-                capabilities=tuple(item.get("capabilities", ())),
-                adapter_entrypoint=str(item["adapter_entrypoint"]),
-                extractor_entrypoint=item.get("extractor_entrypoint"),
-                fallback_entrypoint=item.get("fallback_entrypoint"),
-                rules_path=item.get("rules_path"),
-                expects_tool_result_json=bool(item.get("expects_tool_result_json", False)),
-                supported_versions=tuple(item.get("supported_versions", ("*",))),
+                distribution=str(item["distribution"]),
+                ownership=item["ownership"],
+                adapter_api=int(item.get("adapter_api", 1)),
+                entry=str(item["entry"]),
+                provides=provisions,
                 deferred=bool(item.get("deferred", False)),
                 skip_dependency_check=bool(item.get("skip_dependency_check", False)),
-                closes_db_after_step=bool(item.get("closes_db_after_step", False)),
+                db_lifetime=item.get("db_lifetime", "shared"),
+                local_rules_path=item.get("local_rules_path"),
             )
         )
     return manifests
@@ -102,12 +114,12 @@ def resolve_capability_providers(
     index_path: Path = TOOL_INDEX_PATH,
     extra_manifests: tuple[ToolManifest, ...] = (),
 ) -> tuple[ToolManifest, ...]:
-    """Discover all tool manifests providing *capability* (SPI-01 / SPI-02)."""
-    return tuple(
-        m
-        for m in list_tool_manifests(index_path=index_path, extra_manifests=extra_manifests)
-        if capability in m.capabilities
-    )
+    """Discover all tool manifests providing *capability* (accepts 'cap@1' or bare 'cap')."""
+    matched: list[ToolManifest] = []
+    for m in list_tool_manifests(index_path=index_path, extra_manifests=extra_manifests):
+        if capability in m.capabilities or any(p.capability == capability for p in m.provides):
+            matched.append(m)
+    return tuple(matched)
 
 
 def _assert_trusted_entrypoint(tool_id: str, entrypoint: str) -> tuple[str, str]:

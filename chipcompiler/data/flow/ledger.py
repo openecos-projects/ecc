@@ -283,8 +283,20 @@ def clear_flow_states(flow, *, persist=None) -> bool:
         return False
 
 
-def invalidate_step_and_suffix(flow, step_name: str, tool: str, *, log=None) -> bool:
-    """Mark *step_name*/*tool* and every later step unstarted in the authoritative ledger."""
+def invalidate_step_and_suffix(
+    flow,
+    step_name: str,
+    tool: str,
+    *,
+    log=None,
+    on_locked_commit=None,
+) -> bool:
+    """Mark *step_name*/*tool* and every later step unstarted in the authoritative ledger (P1-N09).
+
+    Returns False if the target step is missing (never silently succeeds on unknown steps!)
+    and executes optional *on_locked_commit* (e.g., subflow.json persistence) atomically
+    inside the same `ledger_lock(flow)` critical section.
+    """
     steps = flow.data.get("steps", [])
     start = next(
         (
@@ -297,7 +309,9 @@ def invalidate_step_and_suffix(flow, step_name: str, tool: str, *, log=None) -> 
         None,
     )
     if start is None:
-        return True
+        if log is not None:
+            log.error("Cannot invalidate unknown step '%s' (tool='%s') in flow ledger", step_name, tool)
+        return False
     with ledger_lock(flow):
         previous_data = deepcopy(flow.data)
         for step in steps[start:]:
@@ -306,9 +320,44 @@ def invalidate_step_and_suffix(flow, step_name: str, tool: str, *, log=None) -> 
             step["state"] = StateEnum.Unstart.value
             step["runtime"] = ""
             step["peak memory (mb)"] = 0
+            step.pop("active_generation_id", None)
+            step.pop("manifest_sha256", None)
         if not save_ledger(flow):
             flow.data = previous_data
             if log is not None:
                 log.error("Failed to persist the flow reset for %s", step_name)
+            return False
+        if on_locked_commit is not None:
+            try:
+                on_locked_commit()
+            except Exception:
+                flow.data = previous_data
+                save_ledger(flow)
+                if log is not None:
+                    log.error("Failed to commit subflow state for %s; rolled back ledger", step_name)
+                return False
+        return True
+
+
+def commit_step_generation_pointer(
+    flow,
+    step_name: str,
+    generation_id: str,
+    manifest_sha256: str,
+) -> bool:
+    """Record the authoritative D2 immutable generation pointer on the step's ledger entry (P0-N04)."""
+    steps = flow.data.get("steps", [])
+    target = next(
+        (step for step in steps if isinstance(step, dict) and step.get("name") == step_name),
+        None,
+    )
+    if target is None:
+        return False
+    with ledger_lock(flow):
+        previous_data = deepcopy(flow.data)
+        target["active_generation_id"] = generation_id
+        target["manifest_sha256"] = manifest_sha256
+        if not save_ledger(flow):
+            flow.data = previous_data
             return False
         return True

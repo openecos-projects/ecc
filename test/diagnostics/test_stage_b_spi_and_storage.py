@@ -46,9 +46,16 @@ from chipcompiler.tools.protocol import (
     Finding,
     ResolvedFailure,
     StepReport,
+    ToolCapabilityProvision,
     ToolManifest,
     normalize_finding_to_diagnostic,
     safe_run_extractor,
+)
+from chipcompiler.data.flow.catalog import (
+    FlowCatalog,
+    FlowStepDescriptor,
+    build_default_flow_catalog,
+    resolve_flow_plan,
 )
 from chipcompiler.tools.registry import (
     list_tool_manifests,
@@ -107,10 +114,20 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
     # SPI-01 / SPI-02: capability discovery with second provider added dynamically without touching core
     extra = ToolManifest(
         tool_id="placer_v3",
-        package="placer_v3",
-        kind="first_party",
-        capabilities=("placement.global@1",),
-        adapter_entrypoint="chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+        distribution="in_tree",
+        ownership="first_party",
+        adapter_api="1.0",
+        entry="chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+        db_lifetime="process",
+        provides=(
+            ToolCapabilityProvision(
+                capability="placement.global",
+                major=1,
+                transport="python_inproc",
+                result_protocol="tool-result.v1",
+                extractor="default",
+            ),
+        ),
     )
     providers = resolve_capability_providers("placement.global@1", extra_manifests=(extra,))
     assert {p.tool_id for p in providers} == {"dreamplace", "placer_v3"}
@@ -123,15 +140,54 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
     # SPI-17: untrusted entrypoint outside chipcompiler.tools.* refused with zero execution
     evil = ToolManifest(
         tool_id="evil_plugin",
-        package="evil",
-        kind="third_party",
-        capabilities=("routing.detailed@1",),
-        adapter_entrypoint="os:system",
+        distribution="in_tree",
+        ownership="third_party",
+        adapter_api="1.0",
+        entry="os:system",
+        db_lifetime="process",
+        provides=(
+            ToolCapabilityProvision(
+                capability="routing.detailed",
+                major=1,
+                transport="subprocess",
+                result_protocol="third_party_exit_and_artifacts",
+                extractor="default",
+            ),
+        ),
     )
     with pytest.raises(ToolLoadError) as evil_err:
         load_tool_adapter("evil_plugin", extra_manifests=(evil,))
     assert evil_err.value.code == "tool.untrusted_entrypoint"
     assert evil_err.value.exit_code == EXIT_CONTRACT_INCOMPATIBLE
+
+    # P1-N04: FlowCatalog dependency closure, cycle rejection, duplicate rejection, and provider check
+    catalog = build_default_flow_catalog()
+    plan_skip_routing = resolve_flow_plan(catalog, skip_steps={"routing"}, validate_providers=True)
+    for excluded in ("routing", "filler", "rcx", "sta", "drc", "lvs", "post_route_lec", "gds_preview"):
+        assert excluded not in plan_skip_routing.required_steps
+        assert excluded not in plan_skip_routing.step_order
+    assert "timing_optimization" in plan_skip_routing.required_steps
+
+    with pytest.raises(ValueError, match="cycle"):
+        resolve_flow_plan(
+            FlowCatalog(
+                flow_name="cyclic",
+                steps=(
+                    FlowStepDescriptor("a", "a", "cap.a@1", "ecc", depends_on=("b",)),
+                    FlowStepDescriptor("b", "b", "cap.b@1", "ecc", depends_on=("a",)),
+                ),
+            )
+        )
+    with pytest.raises(ValueError, match="Duplicate"):
+        resolve_flow_plan(
+            FlowCatalog(
+                flow_name="dup",
+                steps=(
+                    FlowStepDescriptor("a", "a", "cap.a@1", "ecc"),
+                    FlowStepDescriptor("a", "a", "cap.a@1", "ecc"),
+                ),
+            )
+        )
 
     # SPI-03 / SPI-16: version-bound extractors do not cross-contaminate
     class ExtV1:
@@ -263,27 +319,57 @@ def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
     assert res.primary_code == "tool.abort"
     assert exit_code_for_arbitration(res) == EXIT_TOOL_CRASH
 
-    # `ecc repro` reproduces in isolated sandbox without mutating original workspace
-    repro_out = tmp_path / "sandbox_repro"
-    repro_res = run_repro(tmp_path, "att_crash", out_dir=repro_out, dry_run=True)
-    assert repro_res["status"] == "dry_run"
-    assert repro_res["workspace_mutated"] is False
+    # `ecc repro` dry-run writes ZERO files anywhere (P1-N06); real run reproduces SIGABRT in isolated sandbox!
+    repro_out = tmp_path.parent / f"sandbox_repro_{tmp_path.name}"
+    repro_dry = run_repro(tmp_path, "att_crash", out_dir=repro_out, dry_run=True)
+    assert repro_dry["status"] == "dry_run"
+    assert repro_dry["workspace_mutated"] is False
+    assert repro_dry["tool_digest_matched"] is True
+    assert not repro_out.exists()
+
+    before_ws = _snapshot_tree(tmp_path)
+    repro_real = run_repro(tmp_path, "att_crash", out_dir=repro_out, dry_run=False)
+    assert repro_real["status"] == "reproduced"
+    assert repro_real["signal_number"] == 6
+    assert repro_real["workspace_mutated"] is False
     assert (repro_out / "repro-manifest.v1.json").is_file()
+    assert _snapshot_tree(tmp_path) == before_ws
 
-    # Core dump pipe policy check
-    pipe_policy = inspect_core_dump_policy(core_pattern_text="|/usr/lib/systemd/systemd-coredump %P")
+    # Core dump pipe policy check (reads real rlimit, fails closed when unreadable)
+    pipe_policy = inspect_core_dump_policy(
+        core_pattern_text="|/usr/lib/systemd/systemd-coredump %P",
+        rlimit_core=(0, 0),
+    )
     assert pipe_policy.pipe_collector_detected is True
+    assert pipe_policy.rlimit_core_zero is True
     assert pipe_policy.safe is False
-    safe_policy = inspect_core_dump_policy(core_pattern_text="core")
+    safe_policy = inspect_core_dump_policy(core_pattern_text="core", rlimit_core=(0, 0))
     assert safe_policy.safe is True
+    assert safe_policy.rlimit_core_zero is True
 
-    # SPI-13: Sizer multi-pass: pass 1 ok + pass 2 crash -> overall StepReport is crashed!
+    # P0-14: numeric boundary check — "-40" must NEVER match SIGILL (-4)!
+    from chipcompiler.data.step.failure import confirmed_fatal_signal
+
+    assert confirmed_fatal_signal("worker exited with code -40.") is None
+    assert confirmed_fatal_signal("worker exited with code -4.") == (4, "SIGILL", "tool.illegal_instruction")
+    assert confirmed_fatal_signal("ignored text", raw_returncode=-11) == (11, "SIGSEGV", "tool.segfault")
+
+    # SPI-13: Sizer multi-pass: pass 1 ok (full schema-compliant tool-result.v1.json) + pass 2 crash -> crashed!
     adapter = load_tool_adapter("sizer", check_dependency=False)
     p1_tr = staging / "tools" / "setup_fix" / "inv_01" / "tool-result.v1.json"
+    p1_payload = {
+        "schema_version": 1,
+        "attempt_id": "att_mp",
+        "invocation_id": "inv_01",
+        "tool_id": "sizer",
+        "status": "ok",
+        "observations": [],
+        "artifacts": [],
+    }
     p1_code = (
         f"import json, pathlib; p = pathlib.Path({str(p1_tr)!r}); "
         "p.parent.mkdir(parents=True, exist_ok=True); "
-        "p.write_text(json.dumps({'schema_version':1,'status':'ok','observations':[],'artifacts':[]}))"
+        f"p.write_text(json.dumps({p1_payload!r}))"
     )
     prepared = adapter.prepare(
         {
@@ -312,7 +398,7 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
     step_dir = tmp_path / "11_routing_ecc"
     store = GenerationStore(step_dir, "routing")
 
-    # NFS nolock / local_lock=all MUST fail-closed without external distributed mutex
+    # NFS nolock / local_lock=all AND unmatched mount MUST fail-closed without external distributed mutex
     fake_mounts = f"10.0.0.1:/export {step_dir.resolve().parent} nfs4 rw,nolock,local_lock=all 0 0\n"
     probe = probe_nfs_lock_capability(step_dir, proc_mounts_text=fake_mounts, has_distributed_mutex=False)
     assert probe.is_nfs is True
@@ -320,15 +406,26 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
     with pytest.raises(GenerationCommitError):
         store.prepare_staging("att_nfs_blocked", proc_mounts_text=fake_mounts)
 
+    # Unmatched mount table MUST also fail closed (P0-N04)
+    unmatched_probe = probe_nfs_lock_capability(step_dir, proc_mounts_text="/dev/sda1 /unrelated ext4 rw 0 0\n")
+    assert unmatched_probe.has_cross_host_flock is False
+
     # With external distributed mutex, NFS mount is allowed
     probe_ok = probe_nfs_lock_capability(step_dir, proc_mounts_text=fake_mounts, has_distributed_mutex=True)
     assert probe_ok.has_cross_host_flock is True
 
-    # Commit generation A, acquire ReaderPin on A, then commit generation B (retiring A)
+    # Commit generation A, verify persistent head.json & cross-process ReaderPin on A, then commit B (retiring A)
     stg_a = store.prepare_staging("att_A")
     (stg_a / "design.def").write_text("VERSION 5.8 ; END DESIGN\n", encoding="utf-8")
     commit_a = store.commit_generation("att_A", upstream_generation_ids={"cts": "cts_1"})
+    assert store.head_path.is_file()
+    assert store.read_head() is not None and store.read_head().active_generation_id == "att_A"
     pin_a = store.pin_registry.acquire_pin("att_A", reader_instance_id="viewer_1")
+
+    # Separate GenerationStore instance (simulating another process!) sees persistent Head & ReaderPin!
+    peer_store = GenerationStore(step_dir, "routing")
+    assert peer_store.read_head() is not None and peer_store.read_head().active_generation_id == "att_A"
+    assert "att_A" in peer_store.pin_registry.protected_generations()
 
     stg_b = store.prepare_staging("att_B")
     (stg_b / "design.def").write_text("VERSION 5.8 ; UPDATED ; END DESIGN\n", encoding="utf-8")
@@ -337,6 +434,7 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
         upstream_generation_ids={"cts": "cts_1"},
         previous_active_generation_id="att_A",
     )
+    assert store.read_head() is not None and store.read_head().active_generation_id == "att_B"
 
     # Retiring generation A refuses any NEW ReaderPin (snapshot_expired)
     with pytest.raises(Exception, match="not active"):

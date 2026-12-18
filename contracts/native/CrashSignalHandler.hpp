@@ -2,12 +2,13 @@
 // ECOS First-Party Async-Signal-Safe Crash Fact Capture (Header-Only, Linux/POSIX)
 // Hardened per ECOS v3.0 §1.4, SPI §6.6, P0-20, P1-10, P1-11:
 //   - Compile-time lock-free guarantees (static_assert is_always_lock_free)
-//   - Pre-opened non-blocking local FD API (InstallWithFd) + path open with O_NOFOLLOW
-//     and fstatfs() check rejecting NFS (NFS_SUPER_MAGIC = 0x6969)
+//   - Supervisor-provided pre-opened non-blocking pipe/FIFO FD API (InstallWithPipeFd / InstallWithFd):
+//     rejects regular files, fails closed if fstat/fstatfs/fcntl fails, rejects NFS (0x6969)
+//   - Path-based API never creates or truncates regular files (opens existing FIFO with O_NOFOLLOW|O_NONBLOCK only)
 //   - Process-level one-shot atomic installation (no FD race on reinstall)
 //   - Per-thread alternate signal stack (sigaltstack + SA_ONSTACK | SA_SIGINFO)
-//   - Per-thread stage ID (no cross-thread stage contamination)
-//   - Validated si_addr only for faulting memory/instruction signals (SIGSEGV/SIGBUS/SIGFPE/SIGILL)
+//   - Per-thread numeric stage ID (zero strings/heap inside signal handler)
+//   - Strict si_code-gated si_addr reads (only kernel-generated hardware faults with si_code > 0)
 //   - pthread_sigmask(SIG_UNBLOCK) for portable multi-thread re-raise -> authentic WIFSIGNALED
 //   - Verified RLIMIT_CORE=0 via setrlimit + getrlimit
 
@@ -61,7 +62,7 @@ inline std::atomic<int>& ReentryGuard() noexcept {
   return guard;
 }
 
-// Per-thread lock-free stage identifier (initial-exec TLS avoids dynamic allocation in handler).
+// Per-thread lock-free stage identifier (zero dynamic allocation in handler).
 inline uint32_t& ThreadStageIdStorage() noexcept {
   thread_local uint32_t stage = 0;
   return stage;
@@ -81,8 +82,33 @@ inline uint64_t ExtractPc(const void* uctx_void) noexcept {
 #endif
 }
 
-inline bool HasValidFaultAddr(int sig) noexcept {
-  return sig == SIGSEGV || sig == SIGBUS || sig == SIGFPE || sig == SIGILL;
+// Strict si_code gate (P1-10): only read info->si_addr for genuine kernel-delivered hardware faults.
+// User-raised signals (SI_USER/SI_TKILL, si_code <= 0) share the siginfo union with si_pid/si_uid!
+inline bool HasValidFaultAddr(int sig, int si_code) noexcept {
+  if (si_code <= 0) return false;
+  switch (sig) {
+    case SIGSEGV:
+      return si_code == SEGV_MAPERR || si_code == SEGV_ACCERR
+#ifdef SEGV_BNDERR
+             || si_code == SEGV_BNDERR
+#endif
+#ifdef SEGV_PKUERR
+             || si_code == SEGV_PKUERR
+#endif
+          ;
+    case SIGBUS:
+      return si_code == BUS_ADRALN || si_code == BUS_ADRERR || si_code == BUS_OBJERR;
+    case SIGILL:
+      return si_code == ILL_ILLOPC || si_code == ILL_ILLOPN || si_code == ILL_ILLADR ||
+             si_code == ILL_ILLTRP || si_code == ILL_PRVOPC || si_code == ILL_PRVREG ||
+             si_code == ILL_COPROC || si_code == ILL_BADSTK;
+    case SIGFPE:
+      return si_code == FPE_INTDIV || si_code == FPE_INTOVF || si_code == FPE_FLTDIV ||
+             si_code == FPE_FLTOVF || si_code == FPE_FLTUND || si_code == FPE_FLTRES ||
+             si_code == FPE_FLTINV || si_code == FPE_FLTSUB;
+    default:
+      return false;
+  }
 }
 
 inline void AsyncSignalSafeHandler(int sig, siginfo_t* info, void* uctx) noexcept {
@@ -97,12 +123,12 @@ inline void AsyncSignalSafeHandler(int sig, siginfo_t* info, void* uctx) noexcep
       rec.si_code = info ? info->si_code : 0;
       rec.stage_id = ThreadStageIdStorage();
       rec.reserved = 0u;
-      rec.fault_addr = (info && HasValidFaultAddr(sig))
+      rec.fault_addr = (info && HasValidFaultAddr(sig, info->si_code))
                            ? reinterpret_cast<uint64_t>(info->si_addr)
                            : 0u;
       rec.pc = ExtractPc(uctx);
       rec.pid = static_cast<int64_t>(::getpid());
-      // Single bounded non-blocking write; drop silently if unavailable/EPIPE/EAGAIN.
+      // Single bounded non-blocking write to supervisor pipe; drop silently if full/EPIPE/EAGAIN.
       const ssize_t ignored = ::write(fd, &rec, sizeof(rec));
       (void)ignored;
     }
@@ -121,20 +147,51 @@ inline void AsyncSignalSafeHandler(int sig, siginfo_t* info, void* uctx) noexcep
   ::_exit(128 + (sig & 0x7f));
 }
 
-inline bool VerifyLocalWritableFd(int fd) noexcept {
+// Fail-closed verification (P0-20): ONLY local non-blocking pipe/FIFO FDs are permitted.
+// Regular files are refused; fstat/fstatfs/fcntl failures fail closed!
+inline bool VerifyLocalNonBlockingPipeFd(int fd) noexcept {
   if (fd < 0) return false;
   struct stat st {};
   if (::fstat(fd, &st) != 0) return false;
-  if (!S_ISREG(st.st_mode) && !S_ISFIFO(st.st_mode)) return false;
+  if (!S_ISFIFO(st.st_mode)) return false;
 #if defined(__linux__)
   struct statfs sfs {};
-  if (::fstatfs(fd, &sfs) == 0) {
-    if (static_cast<long>(sfs.f_type) == kNfsSuperMagic) {
-      return false;  // Refuse NFS crash FD to prevent blocking inside signal handler (P0-20)
-    }
+  if (::fstatfs(fd, &sfs) != 0) {
+    return false;  // Fail closed when filesystem type cannot be verified
+  }
+  if (static_cast<long>(sfs.f_type) == kNfsSuperMagic) {
+    return false;  // Refuse NFS FIFO to prevent blocking inside signal handler
   }
 #endif
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags < 0) return false;
+  if ((flags & O_ACCMODE) != O_WRONLY && (flags & O_ACCMODE) != O_RDWR) return false;
+  if ((flags & O_NONBLOCK) == 0) {
+    if (::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+      return false;  // Fail closed if non-blocking mode cannot be guaranteed
+    }
+    const int verified_flags = ::fcntl(fd, F_GETFL, 0);
+    if (verified_flags < 0 || (verified_flags & O_NONBLOCK) == 0) {
+      return false;
+    }
+  }
   return true;
+}
+
+inline bool PathContainsTraversal(const char* path) noexcept {
+  if (!path || path[0] == '\0') return true;
+  const char* p = path;
+  while (*p != '\0') {
+    while (*p == '/') ++p;
+    if (*p == '\0') break;
+    const char* seg_start = p;
+    while (*p != '\0' && *p != '/') ++p;
+    const size_t seg_len = static_cast<size_t>(p - seg_start);
+    if (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.') {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace detail
@@ -161,7 +218,7 @@ class CrashSignalGuard {
     detail::ThreadStageIdStorage() = stage_id;
   }
 
-  // Call once on each managed worker thread to install its alternate signal stack.
+  // Call once on each managed worker thread to install its alternate signal stack (P1-10).
   static bool InstallThreadAltStack() noexcept {
     alignas(16) thread_local unsigned char alt_stack_mem[kAltStackBytes];
     stack_t current{};
@@ -176,12 +233,16 @@ class CrashSignalGuard {
     return ::sigaltstack(&ss, nullptr) == 0;
   }
 
-  // Install with a supervisor-provided pre-opened local non-blocking FD (P0-20).
-  static bool InstallWithFd(int pre_opened_fd, bool disable_core = true) noexcept {
+  // Install with a supervisor-provided pre-opened local non-blocking pipe/FIFO FD (P0-20).
+  // Passing pipe_fd == -1 installs signal handlers + altstack + RLIMIT_CORE=0 with no crash pipe.
+  static bool InstallWithPipeFd(int pipe_fd, bool disable_core = true) noexcept {
     if (disable_core && !DisableCoreDumps()) {
       return false;
     }
     if (!InstallThreadAltStack()) {
+      return false;
+    }
+    if (pipe_fd >= 0 && !detail::VerifyLocalNonBlockingPipeFd(pipe_fd)) {
       return false;
     }
     // Process-level one-shot installation avoids racing FD swaps against active signals.
@@ -189,19 +250,11 @@ class CrashSignalGuard {
       return true;
     }
 
-    // Ignore SIGPIPE so a vanished FIFO reader never replaces the fatal crash signal.
+    // Ignore SIGPIPE so a vanished pipe reader never replaces the fatal crash signal.
     (void)::signal(SIGPIPE, SIG_IGN);
 
-    if (pre_opened_fd >= 0) {
-      if (!detail::VerifyLocalWritableFd(pre_opened_fd)) {
-        detail::ProcessInstalled().store(false, std::memory_order_release);
-        return false;
-      }
-      const int flags = ::fcntl(pre_opened_fd, F_GETFL, 0);
-      if (flags >= 0) {
-        (void)::fcntl(pre_opened_fd, F_SETFL, flags | O_NONBLOCK);
-      }
-      detail::CrashFd().store(pre_opened_fd, std::memory_order_release);
+    if (pipe_fd >= 0) {
+      detail::CrashFd().store(pipe_fd, std::memory_order_release);
     }
 
     struct sigaction sa {};
@@ -217,27 +270,41 @@ class CrashSignalGuard {
       }
     }
     if (!ok) {
+      detail::CrashFd().store(-1, std::memory_order_release);
       detail::ProcessInstalled().store(false, std::memory_order_release);
     }
     return ok;
   }
 
-  // Convenience path-based installer with O_NOFOLLOW + local FS verification.
-  static bool InstallProcessHandlers(const char* crash_record_path = nullptr,
+  // Alias preserved for callers using InstallWithFd.
+  static bool InstallWithFd(int pre_opened_pipe_fd, bool disable_core = true) noexcept {
+    return InstallWithPipeFd(pre_opened_pipe_fd, disable_core);
+  }
+
+  // Path-based installer: NEVER creates or truncates regular files (P0-20).
+  // When crash_fifo_path is non-empty, validates path before opening an EXISTING local FIFO
+  // with O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC.
+  static bool InstallProcessHandlers(const char* crash_fifo_path = nullptr,
                                      bool disable_core = true) noexcept {
     int fd = -1;
-    if (crash_record_path && crash_record_path[0] != '\0') {
-      fd = ::open(crash_record_path,
-                  O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (crash_fifo_path && crash_fifo_path[0] != '\0') {
+      if (detail::PathContainsTraversal(crash_fifo_path)) {
+        return false;
+      }
+      struct stat pre_st {};
+      if (::lstat(crash_fifo_path, &pre_st) != 0 || !S_ISFIFO(pre_st.st_mode)) {
+        return false;  // Refuse non-existent paths, symlinks, and regular files before open!
+      }
+      fd = ::open(crash_fifo_path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
       if (fd < 0) {
         return false;
       }
-      if (!detail::VerifyLocalWritableFd(fd)) {
+      if (!detail::VerifyLocalNonBlockingPipeFd(fd)) {
         ::close(fd);
         return false;
       }
     }
-    const bool ok = InstallWithFd(fd, disable_core);
+    const bool ok = InstallWithPipeFd(fd, disable_core);
     if (!ok && fd >= 0) {
       ::close(fd);
     }

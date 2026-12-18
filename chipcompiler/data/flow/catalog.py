@@ -92,28 +92,105 @@ def resolve_flow_plan(
     *,
     skip_steps: set[str] | None = None,
     enable_optional: set[str] | None = None,
+    validate_providers: bool = False,
+    extra_manifests: tuple[Any, ...] = (),
 ) -> ResolvedFlowPlan:
-    skip = skip_steps or set()
-    enable = enable_optional or set()
-    required: list[str] = []
-    optional: list[str] = []
-    order: list[str] = []
-    providers: dict[str, str] = {}
+    """Resolve an executable flow plan with full dependency validation & transitive skip closure (P1-N04).
+
+    - Rejects duplicate step_ids, unknown depends_on targets, and dependency cycles.
+    - Propagates skip/disabled-optional exclusion transitively so downstream steps whose
+      dependencies are absent are NEVER left in `required_steps`.
+    - Produces `step_order` in deterministic topological order preserving declaration tie-breaks.
+    """
+    skip = set(skip_steps or ())
+    enable = set(enable_optional or ())
+
+    by_id: dict[str, FlowStepDescriptor] = {}
+    decl_index: dict[str, int] = {}
+    for idx, step in enumerate(catalog.steps):
+        if step.step_id in by_id:
+            raise ValueError(f"Duplicate step_id '{step.step_id}' in flow catalog '{catalog.flow_name}'")
+        by_id[step.step_id] = step
+        decl_index[step.step_id] = idx
 
     for step in catalog.steps:
-        if step.step_id in skip:
+        for dep in step.depends_on:
+            if dep not in by_id:
+                raise ValueError(
+                    f"Step '{step.step_id}' declares unknown dependency '{dep}' in flow '{catalog.flow_name}'"
+                )
+
+    # Topological sort & cycle detection (Kahn's algorithm with declaration-order priority)
+    in_degree: dict[str, int] = {s.step_id: len(s.depends_on) for s in catalog.steps}
+    dependents: dict[str, list[str]] = {s.step_id: [] for s in catalog.steps}
+    for s in catalog.steps:
+        for dep in s.depends_on:
+            dependents[dep].append(s.step_id)
+
+    ready = sorted((sid for sid, deg in in_degree.items() if deg == 0), key=decl_index.__getitem__)
+    topo_order: list[str] = []
+    while ready:
+        cur = ready.pop(0)
+        topo_order.append(cur)
+        for nxt in dependents[cur]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                ready.append(nxt)
+                ready.sort(key=decl_index.__getitem__)
+
+    if len(topo_order) != len(catalog.steps):
+        cyclic = sorted(set(by_id) - set(topo_order))
+        raise ValueError(f"Flow catalog '{catalog.flow_name}' contains a dependency cycle involving {cyclic}")
+
+    # Compute initial inactive set (explicitly skipped + non-enabled optional steps)
+    # and propagate transitively to downstream dependents.
+    excluded: set[str] = set()
+    optional_inactive: list[str] = []
+    for sid in topo_order:
+        step = by_id[sid]
+        if sid in skip:
+            excluded.add(sid)
             continue
-        if step.optional and step.step_id not in enable:
-            optional.append(step.step_id)
+        if any(dep in excluded for dep in step.depends_on):
+            excluded.add(sid)
+            if step.optional:
+                optional_inactive.append(sid)
             continue
-        required.append(step.step_id)
-        order.append(step.step_id)
-        providers[step.step_id] = step.tool_id
+        if step.optional and sid not in enable:
+            excluded.add(sid)
+            optional_inactive.append(sid)
+
+    manifests_by_id = (
+        {m.tool_id: m for m in list_tool_manifests(extra_manifests=extra_manifests)}
+        if validate_providers
+        else {}
+    )
+
+    required: list[str] = []
+    order: list[str] = []
+    providers: dict[str, str] = {}
+    for sid in topo_order:
+        if sid in excluded:
+            continue
+        step = by_id[sid]
+        if validate_providers:
+            manifest = manifests_by_id.get(step.tool_id)
+            if manifest is None:
+                raise ValueError(f"Step '{sid}' references unknown tool_id '{step.tool_id}'")
+            if step.capability not in manifest.capabilities and not any(
+                p.capability == step.capability for p in manifest.provides
+            ):
+                raise ValueError(
+                    f"Tool '{step.tool_id}' does not provide required capability '{step.capability}' for step '{sid}'"
+                )
+        required.append(sid)
+        order.append(sid)
+        providers[sid] = step.tool_id
 
     return ResolvedFlowPlan(
         flow_name=catalog.flow_name,
         required_steps=tuple(required),
-        optional_steps=tuple(optional),
+        optional_steps=tuple(optional_inactive),
         step_order=tuple(order),
         step_providers=providers,
     )
@@ -123,7 +200,7 @@ def build_capabilities_payload() -> dict[str, Any]:
     """Structured payload for `ecc capabilities --json` (S7)."""
     manifests = list_tool_manifests()
     catalog = build_default_flow_catalog()
-    plan = resolve_flow_plan(catalog)
+    plan = resolve_flow_plan(catalog, validate_providers=True)
     return {
         "schema_version": 1,
         "tools": [m.to_dict() for m in manifests],

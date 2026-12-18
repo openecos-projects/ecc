@@ -23,7 +23,7 @@ class DreamPlaceDiagnosticExtractor:
                     rule_id="dreamplace.gpu_init_failure",
                     rule_version=1,
                     summary=message,
-                    canonical_code="resource.gpu_init_failed",
+                    canonical_code="tool.gpu_runtime_failed",
                     substage=phase,
                     severity="error",
                     facts={"phase": phase, "solver_started": bool(payload.get("solver_started", False))},

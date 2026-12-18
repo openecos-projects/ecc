@@ -2,11 +2,15 @@
 // ECOS First-Party Native Tool Result Writer (Header-Only, Zero External ABI Dependencies)
 // Hardened per P0-21, P1-07, P1-08, P1-09:
 //   - Strict RFC 3629 UTF-8 scalar validation (rejects overlongs E0/F0, UTF-16 surrogates ED, >U+10FFFF F4)
-//   - Strict Schema alignment (enum validation, rule_version >= 1, duplicate facts rejection,
-//     max 64 artifacts, incremental kMaxPayloadBytes cap, max_digits10 float formatting)
-//   - Safe directory-FD atomic publishing: rejects embedded NUL & '..' traversal,
-//     unique O_CREAT | O_EXCL | O_NOFOLLOW temp filename (pid + atomic counter),
-//     EINTR retry on write(), strict file + parent directory fsync, renameat().
+//   - Full Schema alignment with tool-result.v1.schema.json (regex/length checks on tool_id, rule_id,
+//     attempt_id, invocation_id, summary, role, output_id, text; enum validation; duplicate facts check;
+//     max 64 observations/artifacts; incremental 256 KiB payload bound)
+//   - Trusted Directory-FD + CAS atomic publishing:
+//     * Rejects embedded NUL and '..' traversal anywhere in path
+//     * Walks path components with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC (or accepts trusted dir_fd directly)
+//     * Unique O_CREAT | O_EXCL | O_NOFOLLOW temp file (pid + atomic counter), EINTR-safe write loop
+//     * Atomic CAS publish via linkat() + unlinkat() by default (EEXIST fails closed; no silent terminal overwrite!)
+//     * Strict file fsync() + parent directory fsync()
 
 #include <atomic>
 #include <cerrno>
@@ -32,37 +36,37 @@ using FactValue = std::variant<std::nullptr_t, bool, int64_t, double, std::strin
 
 struct EvidenceItem {
   std::string type;       // "log" | "source" | "layout_marker" | "report" | "metric"
-  std::string output_id;  // Assigned by ManagedToolRunner (never arbitrary path)
+  std::string output_id;  // Assigned by ManagedToolRunner (max 64 chars)
   int64_t line = 0;       // >= 1 when present
-  std::string text;
+  std::string text;       // max 1024 chars
 };
 
 struct Observation {
-  std::string rule_id;
-  int32_t rule_version = 1;
-  std::string substage;
-  int32_t iteration = -1;  // >= 0 when present
+  std::string rule_id;             // ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$
+  int32_t rule_version = 1;        // >= 1
+  std::string substage;            // max 128 chars
+  int32_t iteration = -1;          // >= 0 when present
   std::string severity = "error";  // "info" | "warning" | "error" | "blocker"
-  std::string summary;
+  std::string summary;             // 1..512 chars
   std::vector<std::pair<std::string, FactValue>> facts;
   std::vector<EvidenceItem> evidence;
 };
 
 struct ArtifactItem {
-  std::string role;
-  std::string rel_path;
-  std::string sha256;  // Optional 64-hex
+  std::string role;      // 1..64 chars
+  std::string rel_path;  // 1..512 chars, relative, no '..'
+  std::string sha256;    // Optional 64 lowercase hex
 };
 
 struct ToolResultPayload {
-  std::string attempt_id;
-  std::string invocation_id;
-  std::string tool_id;
-  std::string tool_version;
-  std::string pass_id;
-  std::string backend;
-  std::string phase;
-  int solver_started = -1;  // -1 = null, 0 = false, 1 = true
+  std::string attempt_id;      // 1..128 chars
+  std::string invocation_id;   // 1..128 chars
+  std::string tool_id;         // ^[a-z][a-z0-9_-]{1,63}$
+  std::string tool_version;    // max 128 chars
+  std::string pass_id;         // max 128 chars
+  std::string backend;         // max 64 chars
+  std::string phase;           // max 64 chars
+  int solver_started = -1;     // -1 = null, 0 = false, 1 = true
   std::string status = "failed";  // "ok" | "failed" | "infeasible" | "violated" | "unsupported"
   std::vector<Observation> observations;
   std::vector<ArtifactItem> artifacts;
@@ -76,7 +80,11 @@ class ToolResultWriter {
   static constexpr size_t kMaxFactsPerObs = 32;
   static constexpr size_t kMaxEvidencePerObs = 16;
 
-  explicit ToolResultWriter(std::string output_path) : output_path_(std::move(output_path)) {}
+  explicit ToolResultWriter(std::string output_path)
+      : output_path_(std::move(output_path)), trusted_dir_fd_(-1) {}
+
+  ToolResultWriter(int trusted_dir_fd, std::string filename)
+      : output_path_(std::move(filename)), trusted_dir_fd_(trusted_dir_fd) {}
 
   // Strict RFC 3629 UTF-8 scalar validation (rejects overlong encodings, UTF-16 surrogates, >U+10FFFF).
   static bool IsValidUtf8(const std::string& s) noexcept {
@@ -103,7 +111,6 @@ class ToolResultWriter {
         if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return false;
         i += 3;
       } else if (c0 == 0xED) {
-        // Reject UTF-16 surrogates (U+D800..U+DFFF -> ED A0..BF)
         if (i + 2 >= n) return false;
         const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
         const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
@@ -124,7 +131,6 @@ class ToolResultWriter {
         if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return false;
         i += 4;
       } else if (c0 == 0xF4) {
-        // Reject codepoints > U+10FFFF (F4 90..BF)
         if (i + 3 >= n) return false;
         const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
         const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
@@ -136,6 +142,41 @@ class ToolResultWriter {
       }
     }
     return true;
+  }
+
+  // Matches tool-result.v1.schema.json: "^[a-z][a-z0-9_-]{1,63}$" (P1-08)
+  static bool IsValidToolId(const std::string& s) noexcept {
+    if (s.size() < 2 || s.size() > 64) return false;
+    if (s[0] < 'a' || s[0] > 'z') return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+      const char c = s[i];
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  // Matches tool-result.v1.schema.json: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" (P1-08)
+  static bool IsValidRuleId(const std::string& s) noexcept {
+    if (s.size() < 3 || s.size() > 128) return false;
+    size_t seg_count = 0;
+    size_t pos = 0;
+    while (pos < s.size()) {
+      const size_t dot = s.find('.', pos);
+      const size_t end = (dot == std::string::npos) ? s.size() : dot;
+      if (end == pos) return false;  // Empty segment or leading/trailing/consecutive dot
+      if (s[pos] < 'a' || s[pos] > 'z') return false;
+      for (size_t i = pos + 1; i < end; ++i) {
+        const char c = s[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+      }
+      ++seg_count;
+      if (dot == std::string::npos) break;
+      if (dot + 1 == s.size()) return false;  // Trailing dot
+      pos = dot + 1;
+    }
+    return seg_count >= 2;
   }
 
   static bool IsSafeRelPath(const std::string& p) noexcept {
@@ -172,13 +213,25 @@ class ToolResultWriter {
 
   // Serialize payload to strict Schema-compliant JSON. Returns false with error_out on validation failure.
   static bool Serialize(const ToolResultPayload& payload, std::string& json_out, std::string& error_out) {
-    if (payload.attempt_id.empty() || payload.invocation_id.empty() || payload.tool_id.empty()) {
-      error_out = "attempt_id, invocation_id, and tool_id are required";
+    if (payload.attempt_id.empty() || payload.attempt_id.size() > 128) {
+      error_out = "attempt_id must be 1..128 bytes";
       return false;
     }
-    if (!IsValidUtf8(payload.attempt_id) || !IsValidUtf8(payload.invocation_id) ||
-        !IsValidUtf8(payload.tool_id)) {
+    if (payload.invocation_id.empty() || payload.invocation_id.size() > 128) {
+      error_out = "invocation_id must be 1..128 bytes";
+      return false;
+    }
+    if (!IsValidToolId(payload.tool_id)) {
+      error_out = "tool_id must match ^[a-z][a-z0-9_-]{1,63}$";
+      return false;
+    }
+    if (!IsValidUtf8(payload.attempt_id) || !IsValidUtf8(payload.invocation_id)) {
       error_out = "invalid UTF-8 in identity fields";
+      return false;
+    }
+    if (payload.tool_version.size() > 128 || payload.pass_id.size() > 128 ||
+        payload.backend.size() > 64 || payload.phase.size() > 64) {
+      error_out = "metadata field exceeds schema maxLength";
       return false;
     }
     if (!IsValidStatus(payload.status)) {
@@ -237,20 +290,24 @@ class ToolResultWriter {
     for (size_t i = 0; i < payload.observations.size(); ++i) {
       if (i > 0) out.push_back(',');
       const auto& obs = payload.observations[i];
-      if (obs.rule_id.empty() || !IsValidUtf8(obs.rule_id)) {
-        error_out = "observation rule_id must be non-empty valid UTF-8";
+      if (!IsValidRuleId(obs.rule_id)) {
+        error_out = "observation rule_id must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$";
         return false;
       }
       if (obs.rule_version < 1) {
         error_out = "observation rule_version must be >= 1";
         return false;
       }
+      if (obs.substage.size() > 128) {
+        error_out = "observation substage exceeds 128 bytes";
+        return false;
+      }
       if (!IsValidSeverity(obs.severity)) {
         error_out = "invalid observation severity enum";
         return false;
       }
-      if (obs.summary.empty()) {
-        error_out = "observation summary must be non-empty";
+      if (obs.summary.empty() || obs.summary.size() > 512) {
+        error_out = "observation summary must be 1..512 bytes";
         return false;
       }
       if (obs.facts.size() > kMaxFactsPerObs || obs.evidence.size() > kMaxEvidencePerObs) {
@@ -280,8 +337,8 @@ class ToolResultWriter {
         for (size_t j = 0; j < obs.facts.size(); ++j) {
           if (j > 0) out.push_back(',');
           const auto& key = obs.facts[j].first;
-          if (key.empty() || !IsValidUtf8(key)) {
-            error_out = "invalid UTF-8 or empty fact key";
+          if (key.empty() || key.size() > 128 || !IsValidUtf8(key)) {
+            error_out = "invalid UTF-8 or invalid length fact key";
             return false;
           }
           if (!seen_keys.insert(key).second) {
@@ -305,6 +362,10 @@ class ToolResultWriter {
           const auto& ev = obs.evidence[j];
           if (!IsValidEvidenceType(ev.type)) {
             error_out = "invalid evidence type enum";
+            return false;
+          }
+          if (ev.output_id.size() > 64 || ev.text.size() > 1024) {
+            error_out = "evidence field exceeds schema maxLength";
             return false;
           }
           out.append("{\"type\":");
@@ -335,8 +396,8 @@ class ToolResultWriter {
     for (size_t i = 0; i < payload.artifacts.size(); ++i) {
       if (i > 0) out.push_back(',');
       const auto& art = payload.artifacts[i];
-      if (art.role.empty() || !IsValidUtf8(art.role)) {
-        error_out = "artifact role must be non-empty valid UTF-8";
+      if (art.role.empty() || art.role.size() > 64 || !IsValidUtf8(art.role)) {
+        error_out = "artifact role must be 1..64 valid UTF-8 bytes";
         return false;
       }
       if (!IsSafeRelPath(art.rel_path) || !IsValidUtf8(art.rel_path)) {
@@ -365,28 +426,31 @@ class ToolResultWriter {
     return true;
   }
 
-  // Atomically publish via directory FD + openat(O_EXCL|O_NOFOLLOW) + fsync + renameat + dir fsync.
-  bool Publish(const ToolResultPayload& payload, std::string& error_out) const {
-    if (output_path_.empty() || output_path_.find('\0') != std::string::npos) {
-      error_out = "output_path is empty or contains embedded NUL";
+  // Publish directly inside an already-validated trusted directory FD with CAS semantics (P0-21).
+  // When allow_overwrite == false (default), uses atomic linkat() so an already-published terminal
+  // tool-result.v1.json can NEVER be silently overwritten by a racing publisher!
+  static bool PublishToDirFd(int dir_fd,
+                             const std::string& base,
+                             const ToolResultPayload& payload,
+                             std::string& error_out,
+                             bool allow_overwrite = false) {
+    if (dir_fd < 0) {
+      error_out = "invalid trusted directory FD";
       return false;
     }
-    std::string serialized;
-    if (!Serialize(payload, serialized, error_out)) {
-      return false;
-    }
-
-    const auto slash = output_path_.find_last_of('/');
-    const std::string parent = (slash == std::string::npos) ? "." : output_path_.substr(0, slash == 0 ? 1 : slash);
-    const std::string base = (slash == std::string::npos) ? output_path_ : output_path_.substr(slash + 1);
-    if (base.empty() || base == "." || base == ".." || base.find('/') != std::string::npos) {
+    if (base.empty() || base == "." || base == ".." || base.find('/') != std::string::npos ||
+        base.find('\0') != std::string::npos) {
       error_out = "invalid output filename";
       return false;
     }
+    struct stat dir_st {};
+    if (::fstat(dir_fd, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode)) {
+      error_out = "dir_fd is not an open directory";
+      return false;
+    }
 
-    const int dir_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (dir_fd < 0) {
-      error_out = "failed to open parent staging directory";
+    std::string serialized;
+    if (!Serialize(payload, serialized, error_out)) {
       return false;
     }
 
@@ -398,7 +462,6 @@ class ToolResultWriter {
     const int fd = ::openat(dir_fd, tmp_name.c_str(),
                             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
-      ::close(dir_fd);
       error_out = "failed to create unique temporary result file";
       return false;
     }
@@ -413,14 +476,12 @@ class ToolResultWriter {
         }
         ::close(fd);
         ::unlinkat(dir_fd, tmp_name.c_str(), 0);
-        ::close(dir_fd);
         error_out = "failed while writing tool-result.v1.json";
         return false;
       }
       if (n == 0) {
         ::close(fd);
         ::unlinkat(dir_fd, tmp_name.c_str(), 0);
-        ::close(dir_fd);
         error_out = "zero-byte write on tool-result.v1.json";
         return false;
       }
@@ -430,32 +491,114 @@ class ToolResultWriter {
     if (::fsync(fd) != 0) {
       ::close(fd);
       ::unlinkat(dir_fd, tmp_name.c_str(), 0);
-      ::close(dir_fd);
       error_out = "fsync failed for tool-result.v1.json";
       return false;
     }
     if (::close(fd) != 0) {
       ::unlinkat(dir_fd, tmp_name.c_str(), 0);
-      ::close(dir_fd);
       error_out = "close failed for tool-result.v1.json";
       return false;
     }
-    if (::renameat(dir_fd, tmp_name.c_str(), dir_fd, base.c_str()) != 0) {
-      ::unlinkat(dir_fd, tmp_name.c_str(), 0);
-      ::close(dir_fd);
-      error_out = "atomic renameat failed for tool-result.v1.json";
-      return false;
+
+    if (!allow_overwrite) {
+      // Atomic CAS publish: linkat fails with EEXIST if terminal result already exists!
+      if (::linkat(dir_fd, tmp_name.c_str(), dir_fd, base.c_str(), 0) != 0) {
+        const int saved_errno = errno;
+        ::unlinkat(dir_fd, tmp_name.c_str(), 0);
+        if (saved_errno == EEXIST) {
+          error_out = "terminal tool-result.v1.json already published (CAS conflict)";
+        } else {
+          error_out = "atomic linkat CAS publish failed for tool-result.v1.json";
+        }
+        return false;
+      }
+      (void)::unlinkat(dir_fd, tmp_name.c_str(), 0);
+    } else {
+      if (::renameat(dir_fd, tmp_name.c_str(), dir_fd, base.c_str()) != 0) {
+        ::unlinkat(dir_fd, tmp_name.c_str(), 0);
+        error_out = "atomic renameat failed for tool-result.v1.json";
+        return false;
+      }
     }
+
     if (::fsync(dir_fd) != 0) {
-      ::close(dir_fd);
       error_out = "parent directory fsync failed (commit durability uncertain)";
       return false;
     }
-    ::close(dir_fd);
     return true;
   }
 
+  // Publish using trusted_dir_fd_ (if provided) or component-by-component O_NOFOLLOW traversal (P0-21).
+  bool Publish(const ToolResultPayload& payload,
+               std::string& error_out,
+               bool allow_overwrite = false) const {
+    if (trusted_dir_fd_ >= 0) {
+      return PublishToDirFd(trusted_dir_fd_, output_path_, payload, error_out, allow_overwrite);
+    }
+    if (output_path_.empty() || output_path_.find('\0') != std::string::npos) {
+      error_out = "output_path is empty or contains embedded NUL";
+      return false;
+    }
+
+    const auto slash = output_path_.find_last_of('/');
+    const std::string parent =
+        (slash == std::string::npos) ? "." : output_path_.substr(0, slash == 0 ? 1 : slash);
+    const std::string base =
+        (slash == std::string::npos) ? output_path_ : output_path_.substr(slash + 1);
+    if (base.empty() || base == "." || base == ".." || base.find('/') != std::string::npos) {
+      error_out = "invalid output filename";
+      return false;
+    }
+
+    const int dir_fd = OpenParentNoFollow(parent, error_out);
+    if (dir_fd < 0) {
+      return false;
+    }
+    const bool ok = PublishToDirFd(dir_fd, base, payload, error_out, allow_overwrite);
+    ::close(dir_fd);
+    return ok;
+  }
+
  private:
+  // Component-by-component O_DIRECTORY | O_NOFOLLOW traversal rejecting '..' anywhere in path (P0-21).
+  static int OpenParentNoFollow(const std::string& parent, std::string& error_out) {
+    if (parent.empty() || parent.find('\0') != std::string::npos) {
+      error_out = "invalid parent directory path";
+      return -1;
+    }
+    const bool is_abs = (parent[0] == '/');
+    int cur_fd = ::open(is_abs ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (cur_fd < 0) {
+      error_out = "failed to open root/cwd directory";
+      return -1;
+    }
+
+    size_t pos = is_abs ? 1 : 0;
+    while (pos < parent.size()) {
+      while (pos < parent.size() && parent[pos] == '/') ++pos;
+      if (pos >= parent.size()) break;
+      const size_t next_slash = parent.find('/', pos);
+      const size_t len = (next_slash == std::string::npos) ? (parent.size() - pos) : (next_slash - pos);
+      const std::string seg = parent.substr(pos, len);
+      pos = (next_slash == std::string::npos) ? parent.size() : (next_slash + 1);
+
+      if (seg == ".") continue;
+      if (seg == "..") {
+        ::close(cur_fd);
+        error_out = "parent directory path contains forbidden '..' traversal";
+        return -1;
+      }
+      const int next_fd = ::openat(cur_fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      ::close(cur_fd);
+      if (next_fd < 0) {
+        error_out = "failed to traverse parent staging directory without following symlinks";
+        return -1;
+      }
+      cur_fd = next_fd;
+    }
+    return cur_fd;
+  }
+
   static bool AppendFactValue(std::string& out, const FactValue& val, std::string& error_out) {
     if (std::holds_alternative<std::nullptr_t>(val)) {
       out.append("null");
@@ -561,6 +704,7 @@ class ToolResultWriter {
   }
 
   std::string output_path_;
+  int trusted_dir_fd_;
 };
 
 }  // namespace ecos::diag

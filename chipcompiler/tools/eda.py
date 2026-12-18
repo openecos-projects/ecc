@@ -205,12 +205,50 @@ def run_step_with_capture(
         return outcome["ok"]
 
 
+def _install_native_crash_guard(ecc_module) -> None:
+    """Install ecc-tools C++ async-signal-safe crash handler if exposed (P1-N10)."""
+    if ecc_module is None:
+        return
+    install_fd_fn = getattr(ecc_module, "install_crash_handler_fd", None)
+    install_fn = getattr(ecc_module, "install_crash_handler", None)
+    pipe_fd_env = os.environ.get("ECOS_CRASH_PIPE_FD", "").strip()
+    try:
+        if pipe_fd_env and callable(install_fd_fn):
+            ok = bool(install_fd_fn(int(pipe_fd_env), True))
+            if not ok:
+                logger.warning("ecc-tools install_crash_handler_fd(%s) returned False", pipe_fd_env)
+        elif callable(install_fn):
+            ok = bool(install_fn("", True))
+            if not ok:
+                logger.warning("ecc-tools install_crash_handler() returned False")
+    except Exception:
+        logger.warning("Failed to install native ecc-tools crash handler", exc_info=True)
+
+
 def _run_step(workspace: Workspace, step: WorkspaceStep, ecc_module=None) -> bool:
     """
-    Run the given step using the provided EDA engine.
+    Run the given step using the authoritative SPI tool registry + EDA engine (P0-N05, P1-N10).
     """
-    # check eda tool exist
-    eda_module = load_tool(step.tool, check_dependency=checks_dependency(step.tool))
+    from chipcompiler.engine.storage.generations import GenerationStore
+    from chipcompiler.tools.registry import load_tool_adapter
+
+    # Validate tool through authoritative SPI manifest/entrypoint registry before execution (P0-N05).
+    check_dep = checks_dependency(step.tool)
+    try:
+        load_tool_adapter(step.tool, check_dependency=check_dep)
+    except Exception as exc:
+        logger.error("SPI tool adapter validation failed for %s: %s", step.tool, exc)
+        return False
+
+    # Enforce ADR-D2 pre-write NFS lock capability gate on the step directory (P0-N04).
+    if step.directory:
+        GenerationStore(Path(step.directory), str(step.name or "step")).ensure_write_safe()
+
+    # Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-N10).
+    _install_native_crash_guard(ecc_module)
+
+    # Load verified execution module
+    eda_module = load_tool(step.tool, check_dependency=check_dep)
     if eda_module is None:
         return False
 

@@ -45,12 +45,24 @@ _INCONCLUSIVE_MARKERS = (
 )
 
 
+_SIGNAL_CODES: dict[int, str] = {
+    4: "tool.illegal_instruction",
+    6: "tool.abort",
+    7: "tool.bus_error",
+    8: "tool.floating_point_exception",
+    11: "tool.segfault",
+}
+
+
 @dataclass(frozen=True)
 class KeplerClassification:
     verdict: KeplerVerdict
     proven: bool
     canonical_code: str | None
     reason: str
+    execution_status: Literal["completed", "failed", "crashed"] = "completed"
+    domain_status: Literal["passed", "different", "inconclusive", "unverified", "unknown"] = "passed"
+    gate_status: Literal["pass", "fail", "unknown", "not_evaluated"] = "pass"
 
 
 def classify_kepler_formal_output(
@@ -60,13 +72,20 @@ def classify_kepler_formal_output(
     argv: Sequence[str] = (),
     signal_number: int | None = None,
 ) -> KeplerClassification:
-    """Authoritative ECC-side classification of kepler-formal complete log + argv + exit code."""
+    """Authoritative ECC-side classification of kepler-formal complete log + argv + exit code (P0-18 / P1-N07).
+
+    Strictly separates execution outcome, formal proof verdict, and signoff gate status,
+    and emits ONLY registered canonical codes from `eda-errors.v1.json`.
+    """
     if signal_number is not None:
         return KeplerClassification(
             verdict="Error",
             proven=False,
-            canonical_code="tool.segfault" if signal_number == 11 else "step.killed",
+            canonical_code=_SIGNAL_CODES.get(signal_number, "step.killed"),
             reason=f"kepler-formal terminated by signal {signal_number}",
+            execution_status="crashed",
+            domain_status="unknown",
+            gate_status="fail",
         )
 
     is_dump_only = "--dump-only" in argv
@@ -76,8 +95,11 @@ def classify_kepler_formal_output(
         return KeplerClassification(
             verdict="Different",
             proven=False,
-            canonical_code="formal.equivalence_different",
+            canonical_code="formal.not_equivalent",
             reason="kepler-formal found a functional difference between golden and gate designs.",
+            execution_status="completed",
+            domain_status="different",
+            gate_status="fail",
         )
 
     # Upstream SEC convention: exit code 1 with partial proof marker -> PartiallyProved.
@@ -87,32 +109,44 @@ def classify_kepler_formal_output(
         return KeplerClassification(
             verdict="PartiallyProved",
             proven=False,
-            canonical_code="formal.equivalence_inconclusive",
+            canonical_code="formal.partially_proved",
             reason="kepler-formal only partially proved equivalence (not full signoff equivalence).",
+            execution_status="completed",
+            domain_status="inconclusive",
+            gate_status="unknown",
         )
 
     if any(m in log_text for m in _INCONCLUSIVE_MARKERS):
         return KeplerClassification(
             verdict="Inconclusive",
             proven=False,
-            canonical_code="formal.equivalence_inconclusive",
+            canonical_code="formal.inconclusive",
             reason="kepler-formal returned an inconclusive verdict.",
+            execution_status="completed",
+            domain_status="inconclusive",
+            gate_status="unknown",
         )
 
     if is_dump_only and returncode == 0:
         return KeplerClassification(
             verdict="Exported",
             proven=False,
-            canonical_code=None,
+            canonical_code="formal.exported_only",
             reason="kepler-formal completed --dump-only export without running formal proof.",
+            execution_status="completed",
+            domain_status="unverified",
+            gate_status="not_evaluated",
         )
 
     if returncode not in (None, 0):
         return KeplerClassification(
             verdict="Error",
             proven=False,
-            canonical_code="formal.tool_error",
+            canonical_code="tool.unclassified_failure",
             reason=f"kepler-formal exited with code {returncode}.",
+            execution_status="failed",
+            domain_status="unknown",
+            gate_status="fail",
         )
 
     if any(m in log_text for m in _PROVEN_MARKERS):
@@ -121,14 +155,20 @@ def classify_kepler_formal_output(
             proven=True,
             canonical_code=None,
             reason="",
+            execution_status="completed",
+            domain_status="passed",
+            gate_status="pass",
         )
 
     # Strict rule: exit=0 without positive proof marker NEVER passes as Equivalent!
     return KeplerClassification(
         verdict="Inconclusive",
         proven=False,
-        canonical_code="formal.equivalence_inconclusive",
+        canonical_code="formal.inconclusive",
         reason="kepler-formal exited 0 without positive equivalence verdict marker.",
+        execution_status="completed",
+        domain_status="inconclusive",
+        gate_status="unknown",
     )
 
 
@@ -147,6 +187,7 @@ class KeplerFormalDiagnosticExtractor:
                     log_chunks.append(p.read_text(encoding="utf-8", errors="replace"))
             returncode = source.raw_returncode
             signal_number = source.signal_number
+            argv = tuple(getattr(source, "argv", ()))
         elif isinstance(source, dict):
             log_chunks.append(str(source.get("log_text") or ""))
             argv = tuple(source.get("argv", ()))
@@ -159,17 +200,31 @@ class KeplerFormalDiagnosticExtractor:
             argv=argv,
             signal_number=signal_number,
         )
-        if cls.verdict in {"Equivalent", "Exported"}:
+        if cls.verdict == "Equivalent":
             return ()
 
+        severity: Literal["info", "warning", "error", "blocker"] = (
+            "info"
+            if cls.verdict == "Exported"
+            else "warning"
+            if cls.verdict in {"PartiallyProved", "Inconclusive"}
+            else "blocker"
+        )
         return (
             Finding(
                 rule_id=f"kepler_formal.{cls.verdict.lower()}",
                 rule_version=1,
                 summary=cls.reason,
-                canonical_code=cls.canonical_code or "formal.tool_error",
+                canonical_code=cls.canonical_code or "tool.unclassified_failure",
                 substage="formal_equivalence",
-                severity="blocker",
-                facts={"verdict": cls.verdict, "returncode": returncode},
+                severity=severity,
+                facts={
+                    "verdict": cls.verdict,
+                    "proven": cls.proven,
+                    "execution_status": cls.execution_status,
+                    "domain_status": cls.domain_status,
+                    "gate_status": cls.gate_status,
+                    "returncode": returncode,
+                },
             ),
         )

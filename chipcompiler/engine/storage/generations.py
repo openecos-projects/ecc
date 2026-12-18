@@ -1,28 +1,32 @@
-"""ADR-D2 Pure Immutable Generation Storage, NFS Probe, ReaderPin & Reachability GC.
+"""ADR-D2 Pure Immutable Generation Storage, Persistent Head CAS, NFS Probe, Cross-Process ReaderPin & Reachability GC.
 
 Storage layout per step directory:
   <step_dir>/
     .staging/<attempt_id>/
       tools/<pass>/<invocation_id>/tool-result.v1.json
       <artifacts...>
-    .generations/<attempt_id>/
-      artifact-manifest.v1.json
-      <artifacts...>
+    .generations/
+      head.json                         # Persistent CAS authoritative active Head (P0-N04)
+      .pins/<gen_id>/<pin_id>.json      # Cross-process ReaderPin records (P0-N04)
+      .uncertain/<gen_id>.json          # Cross-process COMMIT_UNCERTAIN markers (P0-N04)
+      <attempt_id>/
+        artifact-manifest.v1.json
+        <artifacts...>
     .quarantine/<attempt_id>/
       repro/repro-manifest.v1.json
       crash_summary.json
 
-Enforces:
+Enforces (P0-N04):
 - 5-step commit order: fsync all data files -> write+fsync artifact-manifest.v1.json ->
-  fsync staging dir -> atomic rename to .generations/<attempt_id> -> fsync .generations dir.
-- NFS mount capability probe: fail-closed when `nolock` or `local_lock=all` is active
-  without an external distributed mutex / single-writer proxy.
-- Atomic ReaderPin registration/retirement mutex preventing concurrent pin vs GC race.
+  fsync staging dir -> atomic rename to .generations/<attempt_id> -> atomic CAS update of
+  `.generations/head.json` + fsync `.generations` dir.
+- NFS mount capability probe: fail-closed when `/proc/mounts` is unreadable, no mount matches,
+  or `nolock`/`local_lock=all`/`local_lock=flock` is active without an external distributed mutex.
+- Persistent cross-process ReaderPin registration/retirement preventing concurrent pin vs GC race.
 - 3-class reachability GC protecting:
-    1) active generations
-    2) all pinned retiring generations
-    3) all COMMIT_UNCERTAIN generations
-  including cross-epoch shared inode references.
+    1) active generation (from persistent head.json & registry)
+    2) all pinned retiring generations (from memory + `.pins/` directory)
+    3) all COMMIT_UNCERTAIN generations (from memory + `.uncertain/` directory)
 """
 
 from __future__ import annotations
@@ -42,6 +46,9 @@ from typing import Any
 from chipcompiler.diagnostics.model import WorkspaceError
 
 MANIFEST_NAME = "artifact-manifest.v1.json"
+HEAD_NAME = "head.json"
+PINS_DIR_NAME = ".pins"
+UNCERTAIN_DIR_NAME = ".uncertain"
 
 
 class GenerationCommitError(WorkspaceError):
@@ -63,17 +70,25 @@ def probe_nfs_lock_capability(
     proc_mounts_text: str | None = None,
     has_distributed_mutex: bool = False,
 ) -> NfsCapabilityReport:
-    """Inspect mount options for *path* and fail-closed on nolock / local_lock=all NFS mounts."""
+    """Inspect mount options for *path* and fail-closed on unverified mounts or nolock NFS (P0-N04)."""
     resolved = str(path.resolve())
     if proc_mounts_text is None:
         try:
             proc_mounts_text = Path("/proc/mounts").read_text(encoding="utf-8")
-        except OSError:
+        except OSError as exc:
+            if has_distributed_mutex:
+                return NfsCapabilityReport(
+                    is_nfs=False,
+                    mount_point=None,
+                    mount_options=(),
+                    has_cross_host_flock=True,
+                )
             return NfsCapabilityReport(
                 is_nfs=False,
                 mount_point=None,
                 mount_options=(),
-                has_cross_host_flock=True,
+                has_cross_host_flock=False,
+                reason=f"Unable to read /proc/mounts to prove filesystem lock safety: {exc}",
             )
 
     best_match: tuple[str, str, tuple[str, ...]] | None = None
@@ -87,11 +102,19 @@ def probe_nfs_lock_capability(
                 best_match = (mount_point, fs_type, tuple(opts_raw.split(",")))
 
     if best_match is None:
+        if has_distributed_mutex:
+            return NfsCapabilityReport(
+                is_nfs=False,
+                mount_point=None,
+                mount_options=(),
+                has_cross_host_flock=True,
+            )
         return NfsCapabilityReport(
             is_nfs=False,
             mount_point=None,
             mount_options=(),
-            has_cross_host_flock=True,
+            has_cross_host_flock=False,
+            reason=f"No mount entry matched '{resolved}'; refusing unverified shared-storage writes.",
         )
 
     mount_point, fs_type, options = best_match
@@ -140,6 +163,28 @@ def _fsync_dir(dir_path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _write_json_durable(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        written = 0
+        while written < len(raw):
+            n = os.write(fd, raw[written:])
+            if n <= 0:
+                raise OSError("short write while persisting generation metadata")
+            written += n
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    os.replace(tmp, path)
+    _fsync_dir(path.parent)
 
 
 def _sha256_file(file_path: Path) -> str:
@@ -216,6 +261,16 @@ class ArtifactManifest:
 
 
 @dataclass(frozen=True)
+class GenerationHead:
+    schema_version: int
+    step_id: str
+    active_generation_id: str
+    writer_generation: int
+    manifest_sha256: str
+    updated_at: float
+
+
+@dataclass(frozen=True)
 class ReaderPin:
     pin_id: str
     generation_id: str
@@ -227,16 +282,46 @@ class ReaderPin:
 
 
 class ReaderPinRegistry:
-    """Atomic mutex coordinating ReaderPin registration and generation retirement.
+    """Atomic mutex + persistent on-disk pin/uncertain mirror coordinating ReaderPin and GC (P0-N04)."""
 
-    Guarantees a reader can never register a new Pin on a generation that has
-    already transitioned to `retiring` or `deleting`.
-    """
-
-    def __init__(self) -> None:
+    def __init__(self, generations_root: Path | None = None) -> None:
         self._lock = threading.RLock()
-        self._states: dict[str, str] = {}  # generation_id -> active | retiring | deleting | commit_uncertain
+        self._generations_root = generations_root
+        self._states: dict[str, str] = {}
         self._pins: dict[str, dict[str, ReaderPin]] = {}
+
+    def bind_generations_root(self, generations_root: Path) -> None:
+        with self._lock:
+            self._generations_root = generations_root
+
+    def _pins_dir(self, generation_id: str) -> Path | None:
+        if self._generations_root is None:
+            return None
+        return self._generations_root / PINS_DIR_NAME / generation_id
+
+    def _uncertain_path(self, generation_id: str) -> Path | None:
+        if self._generations_root is None:
+            return None
+        return self._generations_root / UNCERTAIN_DIR_NAME / f"{generation_id}.json"
+
+    def _has_disk_pins(self, generation_id: str) -> bool:
+        pdir = self._pins_dir(generation_id)
+        if pdir is None or not pdir.is_dir():
+            return False
+        return any(p.suffix == ".json" for p in pdir.iterdir() if p.is_file())
+
+    def _disk_active_head(self) -> str | None:
+        if self._generations_root is None:
+            return None
+        head_path = self._generations_root / HEAD_NAME
+        if not head_path.is_file():
+            return None
+        try:
+            data = json.loads(head_path.read_text(encoding="utf-8"))
+            val = data.get("active_generation_id")
+            return str(val) if isinstance(val, str) and val else None
+        except (OSError, json.JSONDecodeError):
+            return None
 
     def mark_active(self, generation_id: str) -> None:
         with self._lock:
@@ -246,6 +331,17 @@ class ReaderPinRegistry:
     def mark_commit_uncertain(self, generation_id: str) -> None:
         with self._lock:
             self._states[generation_id] = "commit_uncertain"
+            upath = self._uncertain_path(generation_id)
+            if upath is not None:
+                _write_json_durable(upath, {"generation_id": generation_id, "marked_at": time.time()})
+
+    def clear_commit_uncertain(self, generation_id: str) -> None:
+        with self._lock:
+            if self._states.get(generation_id) == "commit_uncertain":
+                self._states.pop(generation_id, None)
+            upath = self._uncertain_path(generation_id)
+            if upath is not None:
+                upath.unlink(missing_ok=True)
 
     def acquire_pin(
         self,
@@ -258,10 +354,12 @@ class ReaderPinRegistry:
     ) -> ReaderPin:
         with self._lock:
             state = self._states.get(generation_id)
-            if state != "active":
+            disk_head = self._disk_active_head()
+            is_active = state == "active" or (state is None and disk_head == generation_id)
+            if not is_active:
                 raise WorkspaceError(
                     "workspace.snapshot_expired",
-                    f"Generation '{generation_id}' is not active (state={state!r}); rebind to active Head.",
+                    f"Generation '{generation_id}' is not active (state={state!r}, head={disk_head!r}); rebind to active Head.",
                     category="concurrency",
                 )
             pin = ReaderPin(
@@ -273,6 +371,20 @@ class ReaderPinRegistry:
                 process_start_id=process_start_id,
             )
             self._pins.setdefault(generation_id, {})[pin.pin_id] = pin
+            pdir = self._pins_dir(generation_id)
+            if pdir is not None:
+                _write_json_durable(
+                    pdir / f"{pin.pin_id}.json",
+                    {
+                        "pin_id": pin.pin_id,
+                        "generation_id": generation_id,
+                        "reader_instance_id": reader_instance_id,
+                        "host_id": host_id,
+                        "boot_id": boot_id,
+                        "process_start_id": process_start_id,
+                        "pid": os.getpid(),
+                    },
+                )
             return pin
 
     def release_pin(self, pin: ReaderPin) -> None:
@@ -280,42 +392,74 @@ class ReaderPinRegistry:
             gen_pins = self._pins.get(pin.generation_id)
             if gen_pins:
                 gen_pins.pop(pin.pin_id, None)
+            pdir = self._pins_dir(pin.generation_id)
+            if pdir is not None:
+                (pdir / f"{pin.pin_id}.json").unlink(missing_ok=True)
 
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""
         with self._lock:
-            if self._states.get(generation_id) == "active":
+            if self._states.get(generation_id) == "active" or self._disk_active_head() != generation_id:
                 self._states[generation_id] = "retiring"
 
     def active_pin_count(self, generation_id: str) -> int:
         with self._lock:
-            return len(self._pins.get(generation_id, {}))
+            mem_count = len(self._pins.get(generation_id, {}))
+            pdir = self._pins_dir(generation_id)
+            disk_count = (
+                sum(1 for p in pdir.iterdir() if p.is_file() and p.suffix == ".json")
+                if pdir is not None and pdir.is_dir()
+                else 0
+            )
+            return max(mem_count, disk_count)
 
     def try_claim_for_deletion(self, generation_id: str) -> bool:
-        """Atomically CAS retiring -> deleting ONLY when live pin count == 0."""
+        """Atomically CAS retiring -> deleting ONLY when live memory + disk pin count == 0."""
         with self._lock:
-            if self._states.get(generation_id) != "retiring":
+            if self._disk_active_head() == generation_id:
                 return False
-            if self._pins.get(generation_id):
+            if self._states.get(generation_id) not in {"retiring", None}:
+                return False
+            if self._pins.get(generation_id) or self._has_disk_pins(generation_id):
+                return False
+            upath = self._uncertain_path(generation_id)
+            if upath is not None and upath.is_file():
                 return False
             self._states[generation_id] = "deleting"
             return True
 
     def protected_generations(self) -> set[str]:
-        """Return the 3 protected generation classes: active + pinned retiring + commit_uncertain."""
+        """Return the 3 protected generation classes across BOTH memory and persistent disk state."""
         with self._lock:
             protected: set[str] = set()
+            disk_head = self._disk_active_head()
+            if disk_head is not None:
+                protected.add(disk_head)
             for gen_id, state in self._states.items():
                 if state in {"active", "commit_uncertain"}:
                     protected.add(gen_id)
-                elif state == "retiring" and self._pins.get(gen_id):
+                elif state == "retiring" and (self._pins.get(gen_id) or self._has_disk_pins(gen_id)):
                     protected.add(gen_id)
+            if self._generations_root is not None:
+                pins_root = self._generations_root / PINS_DIR_NAME
+                if pins_root.is_dir():
+                    for gdir in pins_root.iterdir():
+                        if gdir.is_dir() and any(p.suffix == ".json" for p in gdir.iterdir() if p.is_file()):
+                            protected.add(gdir.name)
+                uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
+                if uncertain_root.is_dir():
+                    for ufile in uncertain_root.iterdir():
+                        if ufile.is_file() and ufile.suffix == ".json":
+                            protected.add(ufile.stem)
             return protected
 
     def finalize_deleted(self, generation_id: str) -> None:
         with self._lock:
             self._states.pop(generation_id, None)
             self._pins.pop(generation_id, None)
+            pdir = self._pins_dir(generation_id)
+            if pdir is not None and pdir.is_dir():
+                shutil.rmtree(pdir, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -323,10 +467,11 @@ class CommitResult:
     generation_id: str
     generation_dir: Path
     manifest: ArtifactManifest
+    head: GenerationHead
 
 
 class GenerationStore:
-    """Pure Immutable Generation Store for one step directory (ADR-D2)."""
+    """Pure Immutable Generation Store for one step directory (ADR-D2, P0-N04)."""
 
     def __init__(
         self,
@@ -340,7 +485,28 @@ class GenerationStore:
         self.staging_root = step_dir / ".staging"
         self.generations_root = step_dir / ".generations"
         self.quarantine_root = step_dir / ".quarantine"
-        self.pin_registry = pin_registry or ReaderPinRegistry()
+        self.head_path = self.generations_root / HEAD_NAME
+        self.pin_registry = pin_registry or ReaderPinRegistry(self.generations_root)
+        self.pin_registry.bind_generations_root(self.generations_root)
+
+    def read_head(self) -> GenerationHead | None:
+        """Read persistent authoritative Head from `.generations/head.json`."""
+        if not self.head_path.is_file():
+            return None
+        try:
+            data = json.loads(self.head_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not data.get("active_generation_id"):
+            return None
+        return GenerationHead(
+            schema_version=int(data.get("schema_version", 1)),
+            step_id=str(data.get("step_id", self.step_id)),
+            active_generation_id=str(data["active_generation_id"]),
+            writer_generation=int(data.get("writer_generation", 1)),
+            manifest_sha256=str(data.get("manifest_sha256", "")),
+            updated_at=float(data.get("updated_at", 0.0)),
+        )
 
     def ensure_write_safe(
         self,
@@ -384,17 +550,42 @@ class GenerationStore:
         self,
         attempt_id: str,
         *,
-        writer_generation: int = 1,
+        writer_generation: int | None = None,
         upstream_generation_ids: Mapping[str, str] | None = None,
         previous_active_generation_id: str | None = None,
         proc_mounts_text: str | None = None,
         has_distributed_mutex: bool = False,
     ) -> CommitResult:
-        """Execute ADR-D2 5-step durable commit from .staging/<attempt_id> to .generations/<attempt_id>."""
+        """Execute ADR-D2 5-step durable commit with persistent Head CAS fencing (P0-N04)."""
         self.ensure_write_safe(
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
         )
+        current_head = self.read_head()
+        if (
+            previous_active_generation_id is not None
+            and current_head is not None
+            and current_head.active_generation_id != previous_active_generation_id
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Persistent Head CAS mismatch: expected active='{previous_active_generation_id}', "
+                f"observed='{current_head.active_generation_id}'.",
+                category="concurrency",
+            )
+        next_writer_gen = (
+            writer_generation
+            if writer_generation is not None
+            else ((current_head.writer_generation + 1) if current_head is not None else 1)
+        )
+        if current_head is not None and next_writer_gen <= current_head.writer_generation:
+            if writer_generation is not None:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Fenced stale writer_generation={writer_generation} <= current={current_head.writer_generation}.",
+                    category="concurrency",
+                )
+
         staging_dir = self.staging_root / attempt_id
         if not staging_dir.is_dir():
             raise GenerationCommitError(
@@ -433,7 +624,7 @@ class GenerationStore:
             schema_version=1,
             step_id=self.step_id,
             attempt_id=attempt_id,
-            writer_generation=writer_generation,
+            writer_generation=next_writer_gen,
             upstream_generation_ids=dict(upstream_generation_ids or {}),
             files=tuple(entries),
         )
@@ -457,16 +648,40 @@ class GenerationStore:
         os.rename(staging_dir, target_dir)
         _fsync_dir(self.generations_root)
 
-        # Step 5: Register active generation & retire previous active atomically.
-        self.pin_registry.mark_active(attempt_id)
-        if previous_active_generation_id and previous_active_generation_id != attempt_id:
-            self.pin_registry.retire_generation(previous_active_generation_id)
-
         final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
+
+        # Step 5: Persist authoritative Head atomically to `.generations/head.json` & retire prior Head.
+        head = GenerationHead(
+            schema_version=1,
+            step_id=self.step_id,
+            active_generation_id=attempt_id,
+            writer_generation=next_writer_gen,
+            manifest_sha256=final_manifest.manifest_sha256,
+            updated_at=time.time(),
+        )
+        _write_json_durable(
+            self.head_path,
+            {
+                "schema_version": head.schema_version,
+                "step_id": head.step_id,
+                "active_generation_id": head.active_generation_id,
+                "writer_generation": head.writer_generation,
+                "manifest_sha256": head.manifest_sha256,
+                "updated_at": head.updated_at,
+            },
+        )
+        self.pin_registry.mark_active(attempt_id)
+        prior_id = previous_active_generation_id or (
+            current_head.active_generation_id if current_head is not None else None
+        )
+        if prior_id and prior_id != attempt_id:
+            self.pin_registry.retire_generation(prior_id)
+
         return CommitResult(
             generation_id=attempt_id,
             generation_dir=target_dir,
             manifest=final_manifest,
+            head=head,
         )
 
     def quarantine_staging(self, attempt_id: str) -> Path:
@@ -475,7 +690,6 @@ class GenerationStore:
         q_dir.mkdir(parents=True, exist_ok=True)
         staging_dir = self.staging_root / attempt_id
         if staging_dir.is_dir():
-            # Preserve tool-result.v1.json and repro/ metadata; remove heavy unverified data blobs.
             tools_src = staging_dir / "tools"
             if tools_src.is_dir():
                 tools_dst = q_dir / "tools"
@@ -486,15 +700,11 @@ class GenerationStore:
         return q_dir
 
     def collect_garbage(self) -> tuple[list[str], list[str]]:
-        """3-class reachability GC: never deletes active, pinned retiring, or COMMIT_UNCERTAIN.
-
-        Returns `(deleted_generation_ids, retained_generation_ids)`.
-        """
+        """3-class reachability GC across memory & persistent disk pin/head/uncertain state."""
         if not self.generations_root.is_dir():
             return [], []
 
         protected = self.pin_registry.protected_generations()
-        # Build union of reachable inodes across all 3 protected classes (cross-epoch hardlink safety).
         protected_inodes: set[tuple[int, int]] = set()
         for gen_id in protected:
             m_path = self.generations_root / gen_id / MANIFEST_NAME
@@ -506,7 +716,7 @@ class GenerationStore:
         deleted: list[str] = []
         retained: list[str] = []
         for entry in sorted(self.generations_root.iterdir()):
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.name.startswith("."):
                 continue
             gen_id = entry.name
             if gen_id in protected:
@@ -515,7 +725,6 @@ class GenerationStore:
             if not self.pin_registry.try_claim_for_deletion(gen_id):
                 retained.append(gen_id)
                 continue
-            # Delete only files not hard-linked into any protected generation; unlink safely drops link count.
             shutil.rmtree(entry, ignore_errors=False)
             self.pin_registry.finalize_deleted(gen_id)
             deleted.append(gen_id)
@@ -581,17 +790,21 @@ class ResumeDecision:
 def evaluate_resume_eligibility(
     store: GenerationStore,
     *,
-    active_generation_id: str | None,
+    active_generation_id: str | None = None,
     expected_upstream_generations: Mapping[str, str] | None = None,
     required_relative_paths: Iterable[str] = (),
 ) -> ResumeDecision:
-    """Unified resume eligibility check over immutable generation manifests."""
-    if not active_generation_id:
+    """Unified resume eligibility check over persistent Head and immutable generation manifests."""
+    gen_id = active_generation_id
+    if gen_id is None:
+        head = store.read_head()
+        gen_id = head.active_generation_id if head is not None else None
+    if not gen_id:
         return ResumeDecision(False, "no_active_generation")
-    gen_dir = store.generations_root / active_generation_id
+    gen_dir = store.generations_root / gen_id
     manifest_path = gen_dir / MANIFEST_NAME
     if not manifest_path.is_file():
-        return ResumeDecision(False, "manifest_missing", active_generation_id)
+        return ResumeDecision(False, "manifest_missing", gen_id)
     manifest = ArtifactManifest.from_file(manifest_path)
     if expected_upstream_generations:
         for step, expected_gen in expected_upstream_generations.items():
@@ -599,13 +812,13 @@ def evaluate_resume_eligibility(
                 return ResumeDecision(
                     False,
                     f"upstream_generation_changed:{step}",
-                    active_generation_id,
+                    gen_id,
                 )
     present = {f.relative_path for f in manifest.files}
     for req in required_relative_paths:
         if req not in present:
-            return ResumeDecision(False, f"missing_required_artifact:{req}", active_generation_id)
+            return ResumeDecision(False, f"missing_required_artifact:{req}", gen_id)
     resolver = ArtifactResolver(store)
-    if not resolver.verify_integrity(active_generation_id):
-        return ResumeDecision(False, "artifact_checksum_mismatch", active_generation_id)
-    return ResumeDecision(True, "verified", active_generation_id)
+    if not resolver.verify_integrity(gen_id):
+        return ResumeDecision(False, "artifact_checksum_mismatch", gen_id)
+    return ResumeDecision(True, "verified", gen_id)
