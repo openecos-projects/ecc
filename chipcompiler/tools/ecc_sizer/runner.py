@@ -3,6 +3,7 @@ import os
 import shutil
 import signal
 import subprocess
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -300,6 +301,18 @@ def _can_rename_output_nets(workspace: Workspace) -> bool:
     return not SdcInputs.from_parameters(workspace.parameters.data).has_custom_tcl
 
 
+@contextmanager
+def _sizer_database(workspace: Workspace, step: EccStep, error: str):
+    """Keep each Sizer handoff database local to its worker and close it on failure."""
+    module = ecc_runner.create_db_engine(workspace, step)
+    if module is None:
+        raise RuntimeError(error)
+    try:
+        yield module
+    finally:
+        module.close()
+
+
 def _prepare_sizer_inputs(
     workspace: Workspace, step: EccStep, output_dir: Path, cmd_path: Path
 ) -> None:
@@ -316,10 +329,7 @@ def _prepare_sizer_inputs(
         prepare_timing_context(workspace, step)
         return
 
-    module = ecc_runner.create_db_engine(workspace, step)
-    if module is None:
-        raise RuntimeError("Cannot materialize ECC Sizer inputs")
-    try:
+    with _sizer_database(workspace, step, "Cannot materialize ECC Sizer inputs") as module:
         prepare_timing_context(workspace, step, module)
         # Sizer may split a net shared by several outputs, then emit an
         # assignment to the port while a cell still drives its namesake wire.
@@ -335,8 +345,6 @@ def _prepare_sizer_inputs(
             logger.info("Separated %d shared output nets for Sizer", len(renamed))
         inputs = replace(step.input, def_=definition, verilog=verilog)
         cmd_path.write_text(_cmd_text(workspace, replace(step, input=inputs)), encoding="utf-8")
-    finally:
-        module.close()
 
 
 def run_step(
@@ -428,14 +436,11 @@ def run_step(
                 result_step = replace(
                     step, input=replace(step.input, def_=step.output.def_, db=None)
                 )
-                module = ecc_runner.create_db_engine(workspace, result_step)
-                if module is None:
-                    raise RuntimeError("Could not open preplace output")
-                try:
+                with _sizer_database(
+                    workspace, result_step, "Could not open preplace output"
+                ) as module:
                     if not save_eccdb_snapshot(workspace, step, module):
                         raise RuntimeError("Could not publish preplace snapshot")
-                finally:
-                    module.close()
         except Exception:
             logger.exception("Failed to publish preplace outputs for %s", step.name)
             sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)

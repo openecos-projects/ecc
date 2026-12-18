@@ -70,3 +70,25 @@ def test_sizer_materializes_only_shared_outputs_for_generated_sdc(
     assert command.read_text() == original.replace(
         str(definition), str(private / "input.def")
     ).replace(str(verilog), str(private / "input.v.gz"))
+
+
+def test_failed_sizer_input_export_closes_database_before_retry(tmp_path, monkeypatch):
+    workspace = _workspace(tmp_path)
+    bundle = tmp_path / "design.edb"
+    bundle.touch()
+    step = builder.build_step(
+        workspace, SkippableStepEnum.TIMING_OPT.value, None, tmp_path / "design.v", bundle
+    )
+    command = tmp_path / "sizer.tcl"
+    command.write_text("original")
+    module = Mock()
+    module.eccdb_database.netlist.rename_shared_output_nets.return_value = {"OUT": "OUT_internal"}
+    module.verilog_save.side_effect = OSError("failed to export paired netlist")
+    monkeypatch.setattr(runner.ecc_runner, "create_db_engine", lambda *_: module)
+    monkeypatch.setattr(runner, "prepare_timing_context", Mock())
+
+    with pytest.raises(OSError, match="failed to export paired netlist"):
+        runner._prepare_sizer_inputs(workspace, step, tmp_path, command)
+
+    module.close.assert_called_once_with()
+    assert command.read_text() == "original"

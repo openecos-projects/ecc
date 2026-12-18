@@ -94,6 +94,14 @@ def build_step(
     gate_verilog = optional_path(input_verilog)
     checked_layout = step_name == SkippableStepEnum.POST_ROUTE_LEC and bool(input_def)
     physical_db = optional_path(input_db)
+    # Before ECCDB, callers passed a reference netlist in the fifth slot.
+    # Keep this unambiguous for Verilog without ever comparing a binary snapshot.
+    if (
+        not golden_verilog
+        and physical_db
+        and physical_db.name.lower().endswith((".v", ".sv", ".v.gz", ".sv.gz"))
+    ):
+        golden_verilog = physical_db
     if not checked_layout or physical_db is None or physical_db.suffix != ".edb":
         physical_db = None
 
