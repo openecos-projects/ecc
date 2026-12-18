@@ -1,0 +1,111 @@
+"""First-party ecc-tools ToolAdapter (S1 / S4)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.engine.step.managed import InvocationSpec
+from chipcompiler.tools.ecc.extractor import EccDiagnosticExtractor
+from chipcompiler.tools.protocol import (
+    ExtractionContext,
+    ManagedToolRunner,
+    PreparedStep,
+    ProbeContext,
+    ProbeReport,
+    StepReport,
+    ToolManifest,
+    safe_run_extractor,
+)
+
+
+class EccToolAdapter:
+    def __init__(self, manifest: ToolManifest) -> None:
+        self.manifest = manifest
+        self._extractor = EccDiagnosticExtractor()
+
+    def probe(self, runtime: ProbeContext) -> ProbeReport:
+        _ = runtime
+        try:
+            import chipcompiler.tools.ecc as ecc_pkg
+
+            available = bool(ecc_pkg.is_eda_exist())
+        except Exception as exc:
+            return ProbeReport(False, self.manifest.tool_id, reason=str(exc))
+        return ProbeReport(available, self.manifest.tool_id, tool_version="0.1.0-alpha")
+
+    def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
+        staging_dir = Path(str(request["staging_dir"]))
+        attempt_id = str(request["attempt_id"])
+        step_id = str(request["step_id"])
+        argv = tuple(str(x) for x in request.get("argv", ()))
+        specs: tuple[InvocationSpec, ...] = ()
+        if argv:
+            specs = (
+                InvocationSpec(
+                    argv=argv,
+                    cwd=staging_dir,
+                    step_id=step_id,
+                    step_kind=str(request.get("step_kind", step_id)),
+                    capability=str(request.get("capability", "routing.detailed@1")),
+                    tool_id=self.manifest.tool_id,
+                    tool_version=str(request.get("tool_version", "0.1.0-alpha")),
+                    attempt_id=attempt_id,
+                    invocation_id=str(request.get("invocation_id", "inv_01")),
+                    expects_tool_result_json=True,
+                    tool_result_path=staging_dir / "tools" / "main" / "inv_01" / "tool-result.v1.json",
+                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
+                ),
+            )
+        return PreparedStep(
+            step_id=step_id,
+            step_kind=str(request.get("step_kind", step_id)),
+            capability=str(request.get("capability", "routing.detailed@1")),
+            tool_id=self.manifest.tool_id,
+            staging_dir=staging_dir,
+            invocation_specs=specs,
+            metadata={"attempt_id": attempt_id},
+        )
+
+    def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
+        invocations = []
+        diagnostics = []
+        status = "ok"
+        attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        for spec in step.invocation_specs:
+            report = runner.invoke(spec)
+            invocations.append(report)
+            ctx = ExtractionContext(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                tool_version=spec.tool_version,
+                adapter="ecc",
+            )
+            diagnostics.extend(
+                safe_run_extractor(
+                    self._extractor,
+                    report,
+                    ctx,
+                    termination_refs=(report.termination_record["termination_id"],),
+                )
+            )
+            if report.signal_number is not None:
+                status = "crashed"
+                break
+            if report.timed_out:
+                status = "timed_out"
+                break
+            if report.raw_returncode != 0 or report.tool_result_status != "ok":
+                status = "failed"
+                break
+        return StepReport(
+            step_id=step.step_id,
+            attempt_id=attempt_id,
+            tool_id=self.manifest.tool_id,
+            status=status,  # type: ignore[arg-type]
+            invocations=tuple(invocations),
+            diagnostics=tuple(diagnostics),
+        )

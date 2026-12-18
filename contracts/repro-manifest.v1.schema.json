@@ -51,9 +51,11 @@
           "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
         },
         "input_manifest_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
-        "effective_config_ref": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "effective_config_ref": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.(?:/|$)).+$" },
         "env_whitelist": {
           "type": "object",
+          "maxProperties": 32,
+          "propertyNames": { "enum": ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "MKL_NUM_THREADS"] },
           "additionalProperties": { "type": "string", "maxLength": 256 }
         }
       }
@@ -71,7 +73,7 @@
         "cwd_role": { "type": "string", "minLength": 1, "maxLength": 64 }
       }
     },
-    "diagnostics_ref": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "termination_ref": { "type": "string", "minLength": 1, "maxLength": 256 }
+    "diagnostics_ref": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.(?:/|$)).+$" },
+    "termination_ref": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.(?:/|$)).+$" }
   }
 }

@@ -64,24 +64,16 @@ def _write_status_report(step: KeplerFormalStep, *, proven: bool, reason: str) -
     return True
 
 
-def _classify(log_text: str, returncode: int) -> tuple[StateEnum, str]:
-    """Classify a finished kepler-formal run from its captured stdout.
+def _classify(log_text: str, returncode: int, *, argv: tuple[str, ...] = ()) -> tuple[StateEnum, str]:
+    """Classify a finished kepler-formal run via the unified ECC-side extractor."""
+    from chipcompiler.tools.kepler_formal.extractor import classify_kepler_formal_output
 
-    A difference outranks any proof marker, so conflicting verdicts fail.
-    """
-    if _DIFFERENCE_MARKER in log_text:
-        return (
-            StateEnum.Imcomplete,
-            "kepler-formal found a difference; see the miter log for details",
-        )
-    if returncode:
-        return StateEnum.Imcomplete, f"kepler-formal exited with code {returncode}"
-    if any(marker in log_text for marker in _PROVEN_MARKERS):
+    cls = classify_kepler_formal_output(log_text, returncode, argv=argv)
+    if cls.verdict == "Equivalent":
         return StateEnum.Success, ""
-    return (
-        StateEnum.Imcomplete,
-        "kepler-formal produced no equivalence verdict; inspect the step log",
-    )
+    if cls.verdict == "Exported":
+        return StateEnum.Success, cls.reason
+    return StateEnum.Imcomplete, cls.reason
 
 
 def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> tuple[Path, Path]:

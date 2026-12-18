@@ -1,0 +1,22 @@
+schema_version = 1
+tool_id = "ecc"
+package = "ecc"
+kind = "first_party"
+capabilities = [
+  "floorplan.init@1",
+  "placement.macro@1",
+  "clock.tree@1",
+  "routing.detailed@1",
+  "physical.filler@1",
+  "extraction.parasitics@1",
+  "timing.signoff@1",
+  "verification.drc@1",
+  "verification.lvs@1",
+]
+adapter_entrypoint = "chipcompiler.tools.ecc.adapter:EccToolAdapter"
+extractor_entrypoint = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+expects_tool_result_json = true
+supported_versions = ["*"]
+deferred = false
+skip_dependency_check = false
+closes_db_after_step = false

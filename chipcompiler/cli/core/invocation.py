@@ -372,12 +372,30 @@ def _should_colorize():
 
 
 def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
-    """Fail run/check/status before touching a removed runs/ project."""
+    """Fail run/check/status before touching an incompatible/legacy workspace (FI-15, exit 23)."""
+    from pathlib import Path
+
+    from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
+    from chipcompiler.engine.storage.schema_probe import probe_workspace_schema_readonly
+
+    if command in ("run", "check", "status", "edit", "param", "macro", "flow"):
+        probe = probe_workspace_schema_readonly(
+            Path(ctx.project_dir),
+            Path(ctx.run_dir) if ctx.run_dir else None,
+        )
+        if not probe.compatible:
+            from chipcompiler.cli.core.records import legacy_workspace_error_record
+
+            rec = legacy_workspace_error_record()
+            if probe.reason:
+                rec["message"] = probe.reason
+            rec["code"] = "contract.workspace_schema_incompatible"
+            return CommandResult.err([rec], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
     if command not in ("run", "check", "status") or ctx.project_state != "legacy":
         return None
     from chipcompiler.cli.core.records import legacy_workspace_error_record
 
-    return CommandResult.err([legacy_workspace_error_record()])
+    return CommandResult.err([legacy_workspace_error_record()], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
 
 
 def _busy_error_code(command: str, render_key: str | None, command_input: CommandInput) -> str:

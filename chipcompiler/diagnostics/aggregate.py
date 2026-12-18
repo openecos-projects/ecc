@@ -19,6 +19,7 @@ from .findings import finding
 from .model import DiagnosticEvidence, DiagnosticRecord, make_action
 from .parallel import checker_roots
 from .preflight import workspace_check
+from .ranking import rank_diagnostics
 
 
 def _prerequisite(step: dict) -> str | None:
@@ -126,8 +127,6 @@ def _persisted(
                 "recovery_start_step",
                 "blocked_steps",
                 "affected_steps",
-                "hint",
-                "kind",
                 "substage",
             ):
                 if key in failure:
@@ -135,10 +134,11 @@ def _persisted(
             record["evidence"] = [
                 DiagnosticEvidence(
                     type="log",
-                    path=failure.get("log", ""),
+                    artifact_ref=str(failure.get("log") or f"step://{name}/log"),
                     text=line["text"],
                     line=line["line"],
                     level=line["level"],
+                    trust="tool_output",
                 )
                 for line in failure.get("evidence", [])
                 if isinstance(line, dict) and {"line", "level", "text"} <= line.keys()
@@ -302,11 +302,7 @@ def project_diagnosis(ctx: CommandContext, bundle: Path | None) -> dict:
 def _summarize(result: dict, records: list[DiagnosticRecord]) -> None:
     unique: dict[tuple, DiagnosticRecord] = {}
     for record in records:
-        key = (
-            (record["code"], record.get("cause_step"))
-            if record.get("kind") == "gate_blocked"
-            else (record["fingerprint"],)
-        )
+        key = (record["fingerprint"],)
         if key in unique:
             for field in ("blocked_steps", "affected_steps"):
                 merged = dict.fromkeys(unique[key].get(field, []) + record.get(field, []))
@@ -314,23 +310,23 @@ def _summarize(result: dict, records: list[DiagnosticRecord]) -> None:
                     unique[key][field] = list(merged)
         else:
             unique[key] = record
-    order = {"blocker": 0, "warning": 1, "notice": 2}
-    diagnostics = sorted(unique.values(), key=lambda record: order[record["severity"]])
-    root = next((d for d in diagnostics if d["severity"] == "blocker"), None)
+    ranked_result = rank_diagnostics(list(unique.values()))
+    diagnostics = list(ranked_result.ranked)
+    root = next((d for d in diagnostics if d["severity"] in {"blocker", "error"}), None)
     actions = []
     for record in diagnostics:
         for action in record.get("actions", []):
             if action not in actions:
                 actions.append(action)
     result.update(
-        schema_version=1,
+        schema_version=2,
         diagnostics=diagnostics,
         root_cause=root,
         recovery_start_step=root.get("recovery_start_step") if root else None,
         actions=actions,
-        notices=[d for d in diagnostics if d["severity"] == "notice"],
+        notices=[d for d in diagnostics if d["severity"] == "info"],
     )
     if not result["next_actions"]:
         result["next_actions"] = list(
-            dict.fromkeys(a.get("cli_command") or a["label_fallback"] for a in actions)
+            dict.fromkeys(a["label_fallback"] for a in actions)
         )

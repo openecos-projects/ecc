@@ -156,7 +156,9 @@ def step_failure(
             return failure
         # Never allow a log-pattern INPUT_ERROR rule to overwrite a confirmed native crash or OOM
         crash_or_killed = (
-            failure.get("kind") == FailureKind.TOOL_CRASH.value or was_killed(message)
+            failure.get("kind") == FailureKind.TOOL_CRASH.value
+            or was_killed(message)
+            or confirmed_fatal_signal(message) is not None
         )
         if crash_or_killed and cause.kind == FailureKind.INPUT_ERROR:
             return failure
@@ -312,26 +314,26 @@ def _add_log_evidence(
     ]
 
 
+_FATAL_SIGNAL_PATTERNS: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
+    (11, "SIGSEGV", "tool.segfault", ("signal=SIGSEGV", "exited with code -11")),
+    (6, "SIGABRT", "tool.abort", ("signal=SIGABRT", "exited with code -6")),
+    (7, "SIGBUS", "tool.bus_error", ("signal=SIGBUS", "exited with code -7")),
+    (8, "SIGFPE", "tool.floating_point_exception", ("signal=SIGFPE", "exited with code -8")),
+    (4, "SIGILL", "tool.illegal_instruction", ("signal=SIGILL", "exited with code -4")),
+)
+
+
+def confirmed_fatal_signal(message: str) -> tuple[int, str, str] | None:
+    """Return (signal_number, signal_name, canonical_code) for a confirmed POSIX native fatal signal."""
+    for sig_num, sig_name, code, tokens in _FATAL_SIGNAL_PATTERNS:
+        if any(tok in message for tok in tokens):
+            return sig_num, sig_name, code
+    return None
+
+
 def was_killed(message: str) -> bool:
-    """Whether ECC observed that the step's worker or direct tool was killed by a fatal signal."""
-    if message.endswith("worker exited with code -9."):
-        return True
-    return any(
-        token in message
-        for token in (
-            "signal=SIGKILL",
-            "signal=SIGSEGV",
-            "signal=SIGABRT",
-            "signal=SIGBUS",
-            "signal=SIGFPE",
-            "signal=SIGILL",
-            "exited with code -11",
-            "exited with code -6",
-            "exited with code -7",
-            "exited with code -8",
-            "exited with code -4",
-        )
-    )
+    """Whether ECC observed that the step's worker or direct tool was killed by SIGKILL (-9)."""
+    return message.endswith("worker exited with code -9.") or "signal=SIGKILL" in message or "exited with code -9" in message
 
 
 def _tail(lines: list[str]) -> list[tuple[int, str]]:

@@ -30,7 +30,7 @@
     "schema_version": { "const": 2 },
     "occurrence_id": { "type": "string", "pattern": "^diag_[A-Za-z0-9_-]{8,64}$" },
     "fingerprint": { "type": "string", "pattern": "^v2:[0-9a-f]{32}$" },
-    "scope": { "type": "string", "enum": ["project", "workspace", "flow", "step", "invocation", "tool", "artifact", "environment"] },
+    "scope": { "type": "string", "enum": ["project", "workspace", "job", "flow", "step", "invocation", "tool", "artifact", "environment"] },
     "category": {
       "type": "string",
       "enum": [

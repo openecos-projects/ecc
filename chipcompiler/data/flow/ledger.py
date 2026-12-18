@@ -281,3 +281,34 @@ def clear_flow_states(flow, *, persist=None) -> bool:
             return True
         flow.data = previous_data
         return False
+
+
+def invalidate_step_and_suffix(flow, step_name: str, tool: str, *, log=None) -> bool:
+    """Mark *step_name*/*tool* and every later step unstarted in the authoritative ledger."""
+    steps = flow.data.get("steps", [])
+    start = next(
+        (
+            index
+            for index, step in enumerate(steps)
+            if isinstance(step, dict)
+            and step.get("name") == step_name
+            and step.get("tool") == tool
+        ),
+        None,
+    )
+    if start is None:
+        return True
+    with ledger_lock(flow):
+        previous_data = deepcopy(flow.data)
+        for step in steps[start:]:
+            if not isinstance(step, dict):
+                continue
+            step["state"] = StateEnum.Unstart.value
+            step["runtime"] = ""
+            step["peak memory (mb)"] = 0
+        if not save_ledger(flow):
+            flow.data = previous_data
+            if log is not None:
+                log.error("Failed to persist the flow reset for %s", step_name)
+            return False
+        return True

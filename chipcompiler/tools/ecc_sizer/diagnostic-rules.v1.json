@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "tool_id": "sizer",
+  "rules": {
+    "physical.utilization_overflow": {
+      "canonical_code": "placement.area_or_density_infeasible",
+      "rule_maturity": "canonical"
+    },
+    "sizer.missing_input": {
+      "canonical_code": "input.missing_file",
+      "rule_maturity": "canonical"
+    },
+    "sizer.def_write_failed": {
+      "canonical_code": "artifact.write_failed",
+      "rule_maturity": "canonical"
+    },
+    "sizer.verilog_write_failed": {
+      "canonical_code": "artifact.write_failed",
+      "rule_maturity": "canonical"
+    },
+    "hold.no_legal_buffer": {
+      "canonical_code": "sta.hold_repair_infeasible",
+      "rule_maturity": "experimental"
+    },
+    "sizer.unhandled_cpp_exception": {
+      "canonical_code": "tool.unclassified_failure",
+      "rule_maturity": "observed"
+    }
+  }
+}

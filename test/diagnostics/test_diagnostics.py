@@ -62,14 +62,20 @@ def test_structured_origin_overrides_log_and_telemetry(tmp_path):
     ("facts", "code", "confidence"),
     [
         (
-            {"oom_kill_delta": 2, "resource_domain_exclusive": True},
+            {"oom_kill_delta": 2, "resource_domain_exclusive": True, "evidence_complete": True},
             "resource.oom_killed",
             "confirmed",
         ),
         (
-            {"oom_kill_delta": 1, "victim_identity_verified": True},
+            {"oom_kill_delta": 1, "victim_identity_verified": True, "evidence_complete": True},
             "resource.oom_killed",
             "confirmed",
+        ),
+        # Missing evidence_complete must NOT be treated as complete (P1-12)!
+        (
+            {"oom_kill_delta": 1, "resource_domain_exclusive": True},
+            "step.killed",
+            "unknown",
         ),
         # Shared cgroup (resource_domain_exclusive=False, victim unverified) must NOT false-confirm OOM!
         (
@@ -169,8 +175,8 @@ def test_explicit_terminal_memory_error_precedes_kill_telemetry(tmp_path):
         resource_observation={"oom_kill_delta": 1},
     )
     assert (failure.get("code"), failure.get("confidence"), failure.get("facts")) == (
-        "resource.out_of_memory",
-        "confirmed",
+        "resource.oom_killed",
+        "likely",
         {"memory_error": "MemoryError"},
     )
 

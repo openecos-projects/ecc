@@ -1,0 +1,121 @@
+"""Third-party Kepler-Formal ToolAdapter (ECC-side only; zero upstream edits)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.engine.step.managed import InvocationSpec
+from chipcompiler.tools.kepler_formal.extractor import (
+    KeplerFormalDiagnosticExtractor,
+    classify_kepler_formal_output,
+)
+from chipcompiler.tools.protocol import (
+    ExtractionContext,
+    ManagedToolRunner,
+    PreparedStep,
+    ProbeContext,
+    ProbeReport,
+    StepReport,
+    ToolManifest,
+    safe_run_extractor,
+)
+
+
+class KeplerFormalToolAdapter:
+    def __init__(self, manifest: ToolManifest) -> None:
+        self.manifest = manifest
+        self._extractor = KeplerFormalDiagnosticExtractor()
+
+    def probe(self, runtime: ProbeContext) -> ProbeReport:
+        _ = runtime
+        from chipcompiler.tools.kepler_formal import is_eda_exist
+
+        return ProbeReport(bool(is_eda_exist()), self.manifest.tool_id)
+
+    def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
+        staging_dir = Path(str(request["staging_dir"]))
+        attempt_id = str(request["attempt_id"])
+        step_id = str(request.get("step_id", "post_route_lec"))
+        argv = tuple(str(x) for x in request.get("argv", ()))
+        specs: tuple[InvocationSpec, ...] = ()
+        if argv:
+            specs = (
+                InvocationSpec(
+                    argv=argv,
+                    cwd=staging_dir,
+                    step_id=step_id,
+                    step_kind="lec",
+                    capability="verification.lec@1",
+                    tool_id=self.manifest.tool_id,
+                    tool_version=str(request.get("tool_version", "unknown")),
+                    attempt_id=attempt_id,
+                    invocation_id=str(request.get("invocation_id", "inv_01")),
+                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
+                ),
+            )
+        return PreparedStep(
+            step_id=step_id,
+            step_kind="lec",
+            capability="verification.lec@1",
+            tool_id=self.manifest.tool_id,
+            staging_dir=staging_dir,
+            invocation_specs=specs,
+            metadata={"attempt_id": attempt_id},
+        )
+
+    def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
+        attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        invocations = []
+        diagnostics = []
+        status = "ok"
+
+        for spec in step.invocation_specs:
+            report = runner.invoke(spec)
+            invocations.append(report)
+            ctx = ExtractionContext(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                tool_version=spec.tool_version,
+                adapter="kepler_formal",
+            )
+            diagnostics.extend(
+                safe_run_extractor(
+                    self._extractor,
+                    report,
+                    ctx,
+                    termination_refs=(report.termination_record["termination_id"],),
+                )
+            )
+            if report.signal_number is not None:
+                status = "crashed"
+                break
+            if report.timed_out:
+                status = "timed_out"
+                break
+            full_log = ""
+            if report.stdout_log_path.is_file():
+                full_log += report.stdout_log_path.read_text(encoding="utf-8", errors="replace")
+            if report.stderr_log_path.is_file():
+                full_log += "\n" + report.stderr_log_path.read_text(encoding="utf-8", errors="replace")
+            cls = classify_kepler_formal_output(
+                full_log,
+                report.raw_returncode,
+                argv=spec.argv,
+                signal_number=report.signal_number,
+            )
+            if cls.verdict not in {"Equivalent", "Exported"}:
+                status = "violated" if cls.verdict in {"Different", "PartiallyProved", "Inconclusive"} else "failed"
+                break
+
+        return StepReport(
+            step_id=step.step_id,
+            attempt_id=attempt_id,
+            tool_id=self.manifest.tool_id,
+            status=status,  # type: ignore[arg-type]
+            invocations=tuple(invocations),
+            diagnostics=tuple(diagnostics),
+        )
