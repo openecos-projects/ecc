@@ -120,3 +120,30 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native, mon
     )
     native.run_macro_placement.assert_called_once_with()
     assert_static_post()
+
+
+@pytest.mark.parametrize("reason", ["manual_tcl_only", "save_failed"])
+def test_failed_macro_placement_preserves_previous_handoff(tmp_path, native, monkeypatch, reason):
+    from chipcompiler.data.workspace.macro_location import (
+        ifp_macro_placement_provenance_path,
+        record_ifp_macro_placement_provenance,
+    )
+
+    workspace = _workspace(tmp_path)
+    step = eda.create_step(workspace, "macro_placement", "ecc", None, None)
+    assert isinstance(step, EccStep)
+    tcl = workspace.config["macro_location"]
+    tcl.write_text("placeInstance ram 9 8 R90\n")
+    record_ifp_macro_placement_provenance(workspace)
+    sidecar = ifp_macro_placement_provenance_path(workspace)
+    assert sidecar is not None
+    before = tcl.read_bytes(), sidecar.read_bytes()
+    if reason == "manual_tcl_only":
+        workspace.parameters.data["macro"] = {"manual_placement": True}
+    else:
+        monkeypatch.setattr(runner, "save_data", Mock(return_value=False))
+
+    assert not runner.run_macro_placement(workspace, step, native)
+    if reason == "manual_tcl_only":
+        native.run_macro_placement.assert_not_called()
+    assert (tcl.read_bytes(), sidecar.read_bytes()) == before

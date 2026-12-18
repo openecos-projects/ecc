@@ -23,6 +23,18 @@ def discard_ir_snapshot(data_dir: str | Path) -> None:
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     """Move native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
+    report_root = Path(report_dir)
+    if report_root.resolve() == reporter_dir.resolve():
+        raise ValueError("EMIR publication requires distinct data and report directories")
+    # A missing source or an interrupted move must not expose a prior measurement.
+    for name in (
+        "ir.rpt",
+        "em.rpt",
+        "em_summary.csv",
+        "supply_coverage.rpt",
+        "ir_windows.tsv",
+    ):
+        (report_root / name).unlink(missing_ok=True)
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
 
@@ -30,12 +42,6 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     if not report_paths:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
-    published_names = {
-        path.name for path in report_paths if path.suffix not in {".gdisplay", ".tmp"}
-    }
-    report_root = Path(report_dir)
-    if report_root.is_dir() and "ir_windows.tsv" not in published_names:
-        (report_root / "ir_windows.tsv").unlink(missing_ok=True)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue

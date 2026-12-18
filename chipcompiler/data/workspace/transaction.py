@@ -283,7 +283,15 @@ def _step_artifact(path: Path) -> bool:
                 and path.name.endswith(".edb")
                 and path.name[13:-4].isdigit()
             )
-            or path.name.endswith((".def.gz", ".png", ".gds", ".merge.json", ".provenance.json"))
+            or path.name.endswith(
+                (
+                    ".def.gz",
+                    ".png",
+                    "_filler.gds",
+                    "_filler.merge.json",
+                    "_filler.gds.provenance.json",
+                )
+            )
         )
     )
 

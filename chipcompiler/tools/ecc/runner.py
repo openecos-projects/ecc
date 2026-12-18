@@ -18,6 +18,7 @@ from chipcompiler.data.workspace.macro_location import (
     manual_macro_location_ready,
     manual_placement_required,
     record_ifp_macro_placement_provenance,
+    refresh_generated_macro_location,
 )
 from chipcompiler.tools.ecc.antenna import repair_antennas
 from chipcompiler.tools.ecc.artifact_reuse import (
@@ -735,7 +736,6 @@ def run_macro_placement(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
-    clear_ifp_macro_placement_provenance(workspace)
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
@@ -754,31 +754,41 @@ def run_macro_placement(
         return False
 
     location = workspace.config.get("macro_location", "")
+    engine = None if manual else macro_engine(workspace)
     if manual:
         from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
 
-        apply_manual_placements(ecc_module.eccdb_database, manual)
+        with _record_native_failure(sub_flow, EccSubFlowEnum.macro_place):
+            apply_manual_placements(ecc_module.eccdb_database, manual)
         workspace.logger.info(
             "macro.placements set (%d entries), skipping automatic macro placement, using %s",
             len(manual),
             location,
         )
     else:
-        engine = macro_engine(workspace)
         if engine == "dreamplace":
             placed = _run_dreamplace_macro_placement(workspace, step, ecc_module)
         else:
             placed = _run_ifp_macro_placement(workspace, step, ecc_module)
-        if not placed or not ecc_module.tcl_save(location):
+        if not placed:
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
             )
             return False
-        if engine == "ifp":
-            record_ifp_macro_placement_provenance(workspace)
 
     sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success)
-    saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    with _record_native_failure(sub_flow, EccSubFlowEnum.save_data):
+        saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+        # Publish the post-floorplan handoff only after saving this placement.
+        if saved:
+            if manual:
+                refresh_generated_macro_location(workspace)
+            elif not ecc_module.tcl_save(location):
+                saved = False
+            elif engine == "ifp":
+                record_ifp_macro_placement_provenance(workspace)
+            else:
+                clear_ifp_macro_placement_provenance(workspace)
     return finalize_save_stage(sub_flow, saved=saved)
 
 

@@ -211,8 +211,11 @@ def mutate(
                 _stage_history(root, step, stage, result.pop("canonical_patch"))
                 replacements[history] = stage / "history.json"
                 replacements[tcl] = stage / "history.tcl"
-            for pattern in ("*.gds", "*.merge.json", "*.provenance.json"):
-                removals.extend(output.parent.glob(pattern))
+            if step == "filler":
+                for suffix in (".gds", ".merge.json", ".gds.provenance.json"):
+                    artifact = output.with_suffix("").with_suffix(suffix)
+                    if artifact.exists() or artifact.is_symlink():
+                        removals.append(artifact)
             if selected.output.image:
                 replacements[selected.output.image] = stage / "thumbnail.png"
             record.update(result)

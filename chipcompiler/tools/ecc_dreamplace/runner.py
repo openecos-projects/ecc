@@ -8,6 +8,7 @@ from chipcompiler.data.workspace.macro_location import (
     macro_placements,
     manual_macro_location_ready,
     manual_placement_required,
+    refresh_generated_macro_location,
 )
 from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc import runner as ecc_runner
@@ -147,6 +148,8 @@ def run_macro_placement(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success
             )
         reslut = _save_placement(workspace, step, ecc_module)
+        if reslut and manual_placements:
+            refresh_generated_macro_location(workspace)
         sub_flow.update_step(
             step_name=EccSubFlowEnum.save_data.value,
             state=StateEnum.Success if reslut else StateEnum.Imcomplete,

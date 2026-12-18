@@ -13,10 +13,10 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace
 from chipcompiler.data.step import STEP_DIRECTORIES
-from chipcompiler.data.step.spef import read_spef_text
+from chipcompiler.data.step.spef import read_spef_text, resolve_spef
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 
-from .spef_io import find_spef_files, is_spef_path, spef_logical_stem
+from .spef_io import find_spef_files, is_spef_path, ordered_spefs, published_spefs
 
 
 def _workspace_rcx_dir(path_text: str, workspace_dir: Path, step_directory: str) -> Path:
@@ -73,6 +73,36 @@ def read_checked_spef_header(path: Path) -> str:
     return header
 
 
+def checked_rcx_outputs(directory: Path | None, declared: list[Path]) -> list[Path]:
+    """Check published files against the step declaration or its successful response."""
+    if directory:
+        from chipcompiler.data.handshake import ResponseStatus, load_response
+        from chipcompiler.data.types import AnalysisData
+
+        response = load_response(directory.parent)
+        files = published_spefs(directory)
+        if response:
+            accepted = response.outputs.get(AnalysisData.PARASITICS, ())
+            if response.status != ResponseStatus.SUCCESS or set(files) != set(accepted):
+                raise ValueError("RCX output differs from the successful worker response")
+            declared = declared or list(accepted)
+        if not declared:
+            raise ValueError("No published RCX corner list")
+        files = ordered_spefs(files, declared)
+        # Config paths under data/ declare logical corners. Paths already under
+        # output/ identify the exact representation the worker published.
+        if any(
+            plan.parent == directory and plan != file
+            for plan, file in zip(declared, files, strict=True)
+        ):
+            raise ValueError("RCX publication format differs from the recorded output")
+    else:
+        files = ordered_spefs([resolve_spef(path) for path in declared], declared)
+    for path in files:
+        read_checked_spef_header(path)
+    return files
+
+
 def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     data_dir, output_dir = resolve_rcx_dirs(workspace, step)
     if data_dir is None or output_dir is None:
@@ -86,16 +116,9 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
 
     declared_paths = [spef_path for spef_path in step.output.spef if spef_path]
     try:
-        sources = find_spef_files(spef_writer_dir)
-        expected = {spef_logical_stem(p) for p in declared_paths}
-        if declared_paths and (
-            len(expected) != len(declared_paths)
-            or expected != {spef_logical_stem(p) for p in sources}
-        ):
-            raise ValueError("RCX extraction artifact is missing or unexpected")
+        sources = ordered_spefs(find_spef_files(spef_writer_dir), declared_paths)
         for source in sources:
-            if source.suffix == ".gz":
-                read_checked_spef_header(source)
+            read_checked_spef_header(source)
     except (ValueError, OSError, EOFError, zlib.error) as error:
         workspace.logger.error("Invalid RCX SPEF set: %s", error)
         return False
@@ -186,8 +209,11 @@ def relocated_rcx_config(config: Path) -> dict:
     from chipcompiler.utility import json_read_strict
 
     payload = json_read_strict(config)
+    # iRCX uses std::filesystem::absolute(config).parent_path(), including
+    # when the workspace config itself is a symlink to a shared template.
+    base = config.absolute().parent
     for entry in (payload, *payload.get("corners", [])):
         for key in ("process_file", "captab_file", "mapping_file", "output"):
             if entry.get(key):
-                entry[key] = str(config.resolve().parent / entry[key])
+                entry[key] = str(base / entry[key])
     return payload
