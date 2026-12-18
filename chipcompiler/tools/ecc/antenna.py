@@ -54,6 +54,13 @@ def antenna_coverage(block: dict | None) -> tuple[bool, str]:
     nets = _nonnegative_int(block.get("signal_net_count"))
     pins = _nonnegative_int(block.get("pins_with_gate_area"))
     reasons = []
+    # Legacy iDB artifacts have only counters. ECCDB publishes both flags,
+    # including when only part of a routed design could be checked.
+    if "checked" in block or "coverage_complete" in block:
+        if block.get("checked") is not True:
+            reasons.append("ECCDB did not confirm antenna rule evaluation")
+        if block.get("coverage_complete") is not True:
+            reasons.append("ECCDB antenna coverage is incomplete")
     if nets is None or nets <= 0:
         reasons.append("0 nets were analysed (no antenna rules in the loaded tech LEF?)")
     if pins is None or pins <= 0:
@@ -65,6 +72,16 @@ def antenna_coverage(block: dict | None) -> tuple[bool, str]:
     if diags:
         return True, f"{base} Diagnostics: {', '.join(diags)}."
     return True, base
+
+
+def unverified_antenna_zero(block: dict | None) -> str | None:
+    """Explain why an ECCDB zero is inconclusive. Keep legacy count-only metrics intact."""
+    if block is None or not ("checked" in block or "coverage_complete" in block):
+        return None
+    if _nonnegative_int(block.get("violation_count")) != 0:
+        return None
+    verified, message = antenna_coverage(block)
+    return None if verified else message
 
 
 def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
@@ -81,6 +98,10 @@ def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
         count = _nonnegative_int(block.get(key))
         if count is not None:
             metrics[metric_id] = count
+    # A partial scan can prove a violation but cannot certify zero. Retain
+    # the raw feature and measured coverage counts for diagnostics.
+    if unverified_antenna_zero(block):
+        del metrics["antenna_violation_count"]
     return metrics
 
 

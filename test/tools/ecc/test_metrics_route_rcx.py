@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.tools.ecc import metrics as ecc_metrics
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
@@ -332,7 +334,8 @@ def test_ecc_metrics_extract_rcx_output_completeness(tmp_path):
     }
 
 
-def test_ecc_metrics_blocks_invalid_rcx_spef_electrical_data(tmp_path):
+@pytest.mark.parametrize("corrupt_deflate", [False, True])
+def test_ecc_metrics_blocks_invalid_rcx_spef_electrical_data(tmp_path, corrupt_deflate):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -346,8 +349,12 @@ def test_ecc_metrics_blocks_invalid_rcx_spef_electrical_data(tmp_path):
     build_step_space(step)
     assert step.output.dir is not None
     spef_path = step.output.dir / "gcd_Cbest_125C.spef"
-    spef_path.write_text(
-        """*SPEF \"IEEE 1481-1998\"
+    if corrupt_deflate:
+        spef_path = spef_path.with_suffix(".spef.gz")
+        spef_path.write_bytes(b"\x1f\x8b\x08" + b"\x00" * 7 + b"\x07")
+    else:
+        spef_path.write_text(
+            """*SPEF \"IEEE 1481-1998\"
 *C_UNIT 1.0 FF
 *R_UNIT 1.0 OHM
 *D_NET net_a 1.0
@@ -355,8 +362,8 @@ def test_ecc_metrics_blocks_invalid_rcx_spef_electrical_data(tmp_path):
 invalid cap record
 *END
 """,
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
     step.output.spef = [spef_path]
 
     assert ecc_metrics.save_rcx_spef_feature_facts(workspace, step)

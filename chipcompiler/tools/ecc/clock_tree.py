@@ -7,11 +7,12 @@ from typing import Final
 
 from chipcompiler.data import EccStep, StepEnum, Workspace, workspace_config_key_path
 from chipcompiler.data.flow.options import clock_tree_requested
-from chipcompiler.data.step.spef import read_spef_text, spef_files
+from chipcompiler.data.step.spef import spef_files
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
 from .eccdb_module import EccModule
+from .rcx_artifacts import read_checked_spef_header
 from .timing_constraints import step_tcl_path
 
 CLOCK_TREE_STEPS: Final = frozenset(
@@ -104,8 +105,7 @@ def _typical_spef(rcx_dir: Path) -> Path:
             f"{writer} requires exactly one TYPICAL SPEF at 25°C, found {matches}"
         )
     spef = matches[0]
-    with read_spef_text(spef, errors="replace") as stream:
-        header = stream.read(8192)
+    header = read_checked_spef_header(spef)
     if "*SPEF" not in header or "*T_UNIT" not in header:
         raise ClockTreeCaptureError(f"Invalid SPEF header or missing time unit in {spef}")
     return spef

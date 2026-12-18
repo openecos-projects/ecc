@@ -96,6 +96,7 @@ class QorInputs:
     layout_route: artifacts.LayoutRouteFacts | None = None
     emir: artifacts.EmirFacts | None = None
     clock_skew: artifacts.ClockSkewFacts | None = None
+    unverified_metrics: set[str] = dataclasses.field(default_factory=set)
 
     def value(self, metric_id: str) -> float | None:
         record = self.metrics.get(metric_id)
@@ -554,6 +555,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
 
     step_payloads: list = []
     analyzed_steps: list = []
+    unverified_metrics: set[str] = set()
     parse_failures = 0
     invalid_selector_count = 0
     placement_payload: dict | None = None
@@ -575,6 +577,16 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         if isinstance(integrity, dict):
             invalid_selector_count += len(integrity.get("invalid_metric_source_ids") or [])
             invalid_selector_count += len(integrity.get("invalid_detail_ids") or [])
+            if (
+                step_value == StepEnum.ANTENNA_CHECK.value
+                and integrity.get("unverified_metric_ids") == ["antenna_violation_count"]
+                and not any(
+                    r.get("id") == "antenna_violation_count"
+                    for r in payload["metrics"]
+                    if isinstance(r, dict)
+                )
+            ):
+                unverified_metrics.add("antenna_violation_count")
         step_payloads.append((step_value, records))
 
     metrics, metric_integrity_failures = _select_metrics(step_payloads, warnings)
@@ -597,6 +609,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         flow_states=flow_states,
         metrics=metrics,
         analyzed_steps=analyzed_steps,
+        unverified_metrics=unverified_metrics,
         parse_failures=parse_failures,
         invalid_selector_count=invalid_selector_count,
         metric_integrity_failures=metric_integrity_failures,

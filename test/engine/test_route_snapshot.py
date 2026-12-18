@@ -24,10 +24,15 @@ def digest(path):
 
 
 @pytest.fixture
-def route_case(edit_workspace, tmp_path, monkeypatch):
+def route_database():
     native = pytest.importorskip("ecc_tools_bin.ecc_py")
     if not hasattr(native, "eccdb"):
         pytest.skip("requires ECCDB")
+    return native.eccdb.Database
+
+
+@pytest.fixture
+def route_case(edit_workspace, tmp_path, monkeypatch, route_database):
     monkeypatch.setattr(worker, "run_worker", run_worker)
     workspace = read_committed_workspace(edit_workspace)
     current = read_engineering_snapshot(workspace)
@@ -43,16 +48,33 @@ LAYER M1
  PITCH 0.2 ;
  WIDTH 0.1 ;
 END M1
+MACRO BUF
+ CLASS CORE ;
+ ORIGIN 0 0 ;
+ SIZE 1 BY 1 ;
+END BUF
 END LIBRARY
 """)
     design = tmp_path / "route.def"
 
-    def write(path, dx=0, name="gcd", protected=0, pdn=0, resize=0, die="( 0 0 ) ( 20000 20000 )"):
+    def write(
+        path,
+        dx=0,
+        name="gcd",
+        protected=0,
+        pdn=0,
+        resize=0,
+        die="( 0 0 ) ( 20000 20000 )",
+        *,
+        placed=False,
+    ):
+        component = "- u BUF + PLACED ( 12000 12000 ) N ;" if placed else ""
         design.write_text(f"""VERSION 5.8 ;
 DESIGN {name} ;
 UNITS DISTANCE MICRONS 1000 ;
 DIEAREA {die} ;
-COMPONENTS 0 ;
+COMPONENTS {int(placed)} ;
+{component}
 END COMPONENTS
 NETS 2 ;
 - signal + ROUTED M1 ( {1000 + dx} 1000 ) ( {4000 + dx + resize} 1000 ) ;
@@ -63,14 +85,14 @@ SPECIALNETS 1 ;
 END SPECIALNETS
 END DESIGN
 """)
-        native.eccdb.Database.open_lef_def([lef], design).write_binary(path, codec="none")
+        route_database.open_lef_def([lef], design).write_binary(path, codec="none")
 
     def prepare(step="routing", **kwargs):
         layout = next(edit_workspace.glob(f"*/output/gcd_{step}.def.gz"))
         source = layout.parent / "design.edb"
         staged = layout.parents[1] / ".chip-viewer/layout-edit/commands/bridge-1/routes-7.edb"
         staged.parent.mkdir(parents=True, exist_ok=True)
-        write(source, **{k: v for k, v in kwargs.items() if k == "die"})
+        write(source, **{k: v for k, v in kwargs.items() if k in {"die", "placed"}})
         write(staged, **kwargs)
         request = dict(
             bridge_id="bridge-1",
@@ -350,3 +372,245 @@ def test_route_cannot_cross_concave_die_notch(route_case):
     publish, *_ = route_case(pdn=700, die=die)
     with pytest.raises(RuntimeError, match="DIEAREA"):
         publish()
+
+
+def test_route_edit_retires_workspace_qor(route_case, edit_workspace):
+    from chipcompiler.engine.workspace.edit import mutate
+
+    publish, *_ = route_case(dx=300)
+    report = edit_workspace / "home/qor_report.json"
+    report.write_text('{"qor_score": 95}')
+    publish()
+    assert not report.exists()
+    assert (report.parent / "route-stale-qor-1.json").read_text() == '{"qor_score": 95}'
+    report.write_text('{"qor_score": 87}')
+    mutate(edit_workspace, "routing", action="undo", expected_revision=2)
+    assert not report.exists()
+    assert (report.parent / "route-stale-qor-2.json").read_text() == '{"qor_score": 87}'
+
+
+@pytest.fixture
+def filler_gds(route_case, edit_workspace, tmp_path, monkeypatch, route_database):
+    import klayout.db as db
+
+    from chipcompiler.engine.workspace.edit import engine
+
+    publish, source, _, _, _ = route_case("filler", dx=300, placed=True)
+    workspace = read_committed_workspace(edit_workspace)
+    workspace.pdk.mapping_file = tmp_path / "layer.map"
+    workspace.pdk.mapping_file.write_text("M1 drawing 31 1\n")
+    library = db.Layout()
+    library.create_cell("BUF").shapes(library.layer(32, 1)).insert(db.Box(10, 10, 300, 300))
+    workspace.pdk.gds = [tmp_path / "cells.gds"]
+    library.write(str(workspace.pdk.gds[0]))
+
+    def read_with_gds(path):
+        loaded = read_committed_workspace(path)
+        loaded.pdk = workspace.pdk
+        return loaded
+
+    monkeypatch.setattr(routes, "read_committed_workspace", read_with_gds)
+    monkeypatch.setattr(engine, "read_committed_workspace", read_with_gds)
+    gds = source.with_name("gcd_filler.gds")
+    route_database.open_binary(source).write_gds(gds, workspace.pdk.mapping_file, workspace.pdk.gds)
+    return publish, source, gds, workspace
+
+
+def test_filler_gds_follows_route_edit_and_undo(filler_gds, edit_workspace):
+    import klayout.db as db
+
+    from chipcompiler.engine.workspace.edit import mutate
+    from chipcompiler.tools.ecc.lec_gates import latest_pnr_output
+
+    publish, _, gds, workspace = filler_gds
+
+    def metal_start():
+        assert latest_pnr_output(workspace, ".gds") == gds
+        layout = db.Layout()
+        layout.read(str(gds))
+        assert layout.cell("BUF") is not None
+        shapes = layout.top_cell().shapes(layout.layer(31, 1))
+        return min(shape.bbox().left for shape in shapes.each() if shape.bbox().center().y == 1000)
+
+    before = metal_start()
+    publish()
+    assert metal_start() == before + 300
+    mutate(edit_workspace, "filler", action="undo", expected_revision=2)
+    assert metal_start() == before
+
+
+@pytest.mark.parametrize("failure", ["missing_library", "receipt"])
+def test_failed_filler_edit_preserves_gds_and_qor(filler_gds, edit_workspace, monkeypatch, failure):
+    publish, source, gds, workspace = filler_gds
+    report = edit_workspace / "home/qor_report.json"
+    report.write_text('{"qor_score": 92}')
+    before = {path: digest(path) for path in (source, gds, report)}
+    if failure == "missing_library":
+        workspace.pdk.gds[0].unlink()
+        with pytest.raises(RuntimeError, match="Missing PDK GDS library"):
+            publish()
+    else:
+
+        def fail(*_):
+            assert digest(gds) != before[gds]
+            assert not report.exists()
+            raise OSError("injected receipt failure")
+
+        monkeypatch.setattr(routes, "write_workspace_command", fail)
+        with pytest.raises(OSError, match="injected"):
+            publish()
+    assert {path: digest(path) for path in before} == before
+    assert not (report.parent / "route-stale-qor-1.json").exists()
+    assert not source.with_name("route-history.json").exists()
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_filler_edit_cannot_downgrade_merged_master(filler_gds, available):
+    import klayout.db as db
+
+    publish, source, gds, workspace = filler_gds
+    if available:
+        library = db.Layout()
+        library.create_cell("OTHER")
+        library.write(str(workspace.pdk.gds[0]))
+    else:
+        workspace.pdk.gds = []
+        workspace.pdk.lefs = []
+    before = digest(source), digest(gds)
+    with pytest.raises(RuntimeError, match="abstract"):
+        publish()
+    assert (digest(source), digest(gds)) == before
+
+
+@pytest.mark.parametrize("legacy_merge", [False, True])
+def test_filler_edit_checks_previous_master_geometry(filler_gds, legacy_merge, route_database):
+    import klayout.db as db
+
+    from chipcompiler.tools.ecc.gds_merge import merge_pdk_gds
+
+    publish, source, gds, workspace = filler_gds
+    route_database.open_binary(source).write_gds(gds, workspace.pdk.mapping_file, [])
+    if legacy_merge:
+        assert merge_pdk_gds(gds, workspace.pdk.gds).merged == ["BUF"]
+    # Legacy exports can include unrelated top-level library cells.
+    old = db.Layout()
+    old.read(str(gds))
+    old.create_cell("UNUSED")
+    old.write(str(gds))
+    workspace.pdk.gds = []
+    workspace.pdk.lefs = []
+    if legacy_merge:
+        before = digest(source), digest(gds)
+        with pytest.raises(RuntimeError, match="abstract"):
+            publish()
+        assert (digest(source), digest(gds)) == before
+        return
+
+    publish()
+    layout = db.Layout()
+    layout.read(str(gds))
+    assert layout.cell("Master_BUF") is not None
+
+
+def test_filler_rejects_missing_reported_abstract(filler_gds, tmp_path, route_database):
+    import klayout.db as db
+
+    from chipcompiler.tools.ecc.route_snapshot import _export_filler_gds
+
+    _, source, gds, workspace = filler_gds
+    route_database.open_binary(source).write_gds(gds, workspace.pdk.mapping_file, [])
+
+    class MissingCell:
+        def write_gds(self, output, *_, **__):
+            layout = db.Layout()
+            layout.create_cell("gcd")
+            layout.write(str(output))
+            return {"abstract_masters": ["BUF"]}
+
+    options = {
+        "layer_map_path": str(workspace.pdk.mapping_file),
+        "lib_gds_paths": [],
+        "previous": str(gds),
+    }
+    with pytest.raises(ValueError, match="missing.*Master_BUF"):
+        _export_filler_gds(MissingCell(), tmp_path / "missing.gds", options)
+
+
+@pytest.mark.parametrize("action", ["append", "undo", "reset"])
+def test_filler_edit_rejects_pdk_drift(filler_gds, edit_workspace, action):
+    import klayout.db as db
+
+    from chipcompiler.engine.workspace.edit import mutate
+
+    publish, source, gds, workspace = filler_gds
+    publish()
+    ledger = source.with_name("route-history.json")
+    checkpoint = source.with_name("route-before-1.edb")
+    before = {path: digest(path) for path in (source, gds, ledger, checkpoint)}
+    if action == "append":
+        staged = source.parents[1] / ".chip-viewer/layout-edit/commands/bridge-1/routes-8.edb"
+        staged.write_bytes(checkpoint.read_bytes())
+        request = {
+            "bridge_id": "bridge-1",
+            "command_id": 8,
+            "source_sha256": digest(source),
+            "staged_sha256": digest(staged),
+        }
+        command = partial(
+            routes.publish_routes,
+            edit_workspace,
+            "filler",
+            request,
+            command_id="bridge-1:8",
+            expected_revision=2,
+        )
+    else:
+        command = partial(mutate, edit_workspace, "filler", action=action, expected_revision=2)
+
+    if action == "reset":
+        workspace.pdk.mapping_file.write_text("M1 drawing 33 1\n")
+    else:
+        replacement = db.Layout()
+        replacement.create_cell("BUF").shapes(replacement.layer(32, 1)).insert(
+            db.Box(10, 10, 450, 450)
+        )
+        replacement.write(str(workspace.pdk.gds[0]))
+    with pytest.raises(WorkspaceLifecycleError, match="Restore the original PDK"):
+        command()
+    assert {path: digest(path) for path in before} == before
+
+
+def test_filler_pdk_digest_is_validated_and_optional_for_old_history(filler_gds, edit_workspace):
+    from chipcompiler.engine.workspace.edit import mutate
+
+    publish, source, gds, _ = filler_gds
+    original = digest(gds)
+    publish()
+    ledger = source.with_name("route-history.json")
+    history = json.loads(ledger.read_text())
+    assert len(history["gds_pdk_sha256"]) == 64
+    history["gds_pdk_sha256"] = "../foreign-file"
+    ledger.write_text(json.dumps(history))
+    with pytest.raises(ValueError, match="PDK fingerprint"):
+        mutate(edit_workspace, "filler", action="undo", expected_revision=2)
+
+    del history["gds_pdk_sha256"]
+    ledger.write_text(json.dumps(history))
+    mutate(edit_workspace, "filler", action="undo", expected_revision=2)
+    assert digest(gds) == original
+
+
+def test_filler_rejects_pdk_change_during_publication(filler_gds, monkeypatch):
+    publish, source, gds, workspace = filler_gds
+    before = digest(source), digest(gds)
+
+    def run_and_replace_mapping(*args):
+        result = run_worker(*args)
+        workspace.pdk.mapping_file.write_text("M1 drawing 33 1\n")
+        return result
+
+    monkeypatch.setattr(worker, "run_worker", run_and_replace_mapping)
+    with pytest.raises(WorkspaceLifecycleError, match="PDK changed during GDS export"):
+        publish()
+    assert (digest(source), digest(gds)) == before
+    assert not source.with_name("route-history.json").exists()

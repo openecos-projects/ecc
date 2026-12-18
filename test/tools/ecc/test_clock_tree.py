@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -221,3 +222,43 @@ def test_native_sta_capture_options(tmp_path):
             "clock_tree_diagnostics": [],
         },
     )
+
+
+@pytest.mark.parametrize("size", [0, 20000])
+def test_filler_truncated_compressed_spef_reports_capture_failure(filler_inputs, size):
+    inputs = filler_inputs
+    name = "gcd_TYPICAL_25C.spef.gz"
+
+    def write_truncated_spef():
+        _spef_writer(inputs, [name])()
+        path = inputs.clock_dir / "rcx" / "spef_writer" / name
+        path.write_bytes(gzip.compress(path.read_bytes() + b"x" * size)[:-4])
+        return True
+
+    inputs.module.run_rcx.side_effect = write_truncated_spef
+    with pytest.raises(clock_tree.ClockTreeCaptureError, match="SPEF"):
+        clock_tree.capture_filler_clock_tree(inputs.workspace, inputs.step, inputs.module)
+    inputs.module.destroy_rcx.assert_called_once_with()
+    inputs.module.capture_sta_clock_tree.assert_not_called()
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_filler_spef_encoding_keeps_legacy_plain_header_support(filler_inputs, compressed):
+    inputs = filler_inputs
+    name = "gcd_TYPICAL_25C.spef" + (".gz" if compressed else "")
+
+    def write_invalid_text():
+        _spef_writer(inputs, [name])()
+        path = inputs.clock_dir / "rcx" / "spef_writer" / name
+        payload = path.read_bytes() + b"// \xff\n"
+        path.write_bytes(gzip.compress(payload) if compressed else payload)
+        return True
+
+    inputs.module.run_rcx.side_effect = write_invalid_text
+    if compressed:
+        with pytest.raises(clock_tree.ClockTreeCaptureError, match="Unreadable SPEF"):
+            clock_tree.capture_filler_clock_tree(inputs.workspace, inputs.step, inputs.module)
+        inputs.module.capture_sta_clock_tree.assert_not_called()
+    else:
+        assert clock_tree.capture_filler_clock_tree(inputs.workspace, inputs.step, inputs.module)
+        inputs.module.capture_sta_clock_tree.assert_called_once()

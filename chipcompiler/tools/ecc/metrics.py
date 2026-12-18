@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import re
+import zlib
 from csv import reader as csv_reader
 from math import ceil, isfinite
 from pathlib import Path
@@ -21,19 +22,11 @@ from chipcompiler.data import (
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.step.spef import read_spef_text, resolve_spef, spef_files
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.tools.ecc.antenna import antenna_check_metrics
-from chipcompiler.tools.ecc.feature_evidence import (
-    DR_FIELDS,
-    LA_FIELDS,
-    feature_data,
-    local_feature,
-    lvs_count,
-    measured_la,
-    route_values,
-    select_dr,
-    wire_scale,
+from chipcompiler.tools.ecc.antenna import (
+    antenna_check_metrics,
+    read_antenna_check,
+    unverified_antenna_zero,
 )
-from chipcompiler.tools.ecc.phase_metrics import phase_details, phase_records, readable_views
 from chipcompiler.tools.ecc.qor_detail_facts import database_fact_summary, lvs_detail_summary
 from chipcompiler.tools.ecc.qor_gates import (
     STA_DRV_METRIC_IDS,
@@ -1312,7 +1305,7 @@ def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
     """Read bounded RC totals without retaining the SPEF's net-level content."""
     try:
         lines = read_spef_text(spef_path)
-    except (OSError, UnicodeError, EOFError):
+    except (OSError, UnicodeError, EOFError, zlib.error):
         return None
 
     has_header = False
@@ -1383,7 +1376,7 @@ def _read_spef_electrical_summary(spef_path: Path) -> dict | None:
                         return None
                     resistance_ohm += value * resistance_scale
                     resistance_count += 1
-    except (OSError, UnicodeError, EOFError):
+    except (OSError, UnicodeError, EOFError, zlib.error):
         return None
 
     if not has_header or capacitance_scale is None or resistance_scale is None:
@@ -2572,7 +2565,7 @@ def build_qor_metrics_payload(
         seen_sources.add(key)
         sources.append({"kind": key[0], "path": key[1]})
 
-    payload = {
+    payload: dict = {
         "schema_version": 3,
         "analysis_revision": QOR_ANALYSIS_REVISION,
         "tool": step.tool,
@@ -2590,6 +2583,11 @@ def build_qor_metrics_payload(
             "invalid_detail_ids": sorted(set(invalid_detail_ids)),
         },
     }
+    if step.name == StepEnum.ANTENNA_CHECK.value and unverified_antenna_zero(
+        read_antenna_check(getattr(step.feature, "step", None))
+    ):
+        # Preserve the distinction between a deliberately withheld zero and missing evidence.
+        payload["integrity"]["unverified_metric_ids"] = ["antenna_violation_count"]
     if timing_constraints is not None and _is_feature_source(timing_constraints["source"]):
         payload["context"] = {"timing_constraints": timing_constraints}
     return payload
@@ -2711,6 +2709,11 @@ def _qor_missing_metric_record(step: WorkspaceStep, metric_name: str) -> dict:
                 f"{source['path']}; metric {metric_name} was not produced."
             )
             availability = "source_field_missing"
+            if metric_name == "antenna_violation_count" and (
+                message := unverified_antenna_zero(read_antenna_check(feature_file))
+            ):
+                diagnosis = message
+                availability = "not_verified"
     return {
         "metric_id": metric_name,
         "reason": diagnosis,

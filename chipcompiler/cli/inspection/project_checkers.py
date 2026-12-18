@@ -125,7 +125,10 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
         covered = bool(
             counts.get("antenna_gate_pin_count") and counts.get("antenna_signal_net_count")
         )
-        if not covered and not violations:
+        if (not covered and not violations) or (
+            violations is None
+            and integrity.get("unverified_metric_ids") == ["antenna_violation_count"]
+        ):
             record["availability"] = "not_verified"
             return record
         record["violation_count"] = violations

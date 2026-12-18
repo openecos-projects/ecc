@@ -8,7 +8,8 @@ from pathlib import Path
 from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import StateEnum
+from chipcompiler.analysis.qor import REPORT_FILENAME
+from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.flow.options import geometry_snapshot_codec
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.workspace.transaction import (
@@ -32,6 +33,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     write_workspace_command,
 )
 from chipcompiler.tools.chip_viewer import render_thumbnail
+from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 from . import worker
@@ -102,7 +104,7 @@ def route_source(workspace, step):
 def route_history(source, step, digest=None):
     history = source.with_name("route-history.json")
     current = digest or _digest(source)
-    ops = []
+    result = {"schema_version": 2, "backend": "eccdb", "step": step, "sha256": current, "ops": []}
     if history.exists():
         record = json.loads(_file(source.parent, history).read_bytes())
         if (
@@ -139,7 +141,55 @@ def route_history(source, step, digest=None):
             raise WorkspaceLifecycleError(
                 "revision_conflict", "Route history does not match the current snapshot"
             )
-    return {"schema_version": 2, "backend": "eccdb", "step": step, "sha256": current, "ops": ops}
+        result["ops"] = ops
+        if "gds_pdk_sha256" in record:
+            value = record["gds_pdk_sha256"]
+            if (
+                step != StepEnum.FILLER
+                or not isinstance(value, str)
+                or not re.fullmatch("[0-9a-f]{64}", value)
+            ):
+                raise ValueError("Invalid Filler GDS PDK fingerprint")
+            result["gds_pdk_sha256"] = value
+    return result
+
+
+def _pdk_file_version(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _filler_gds_options(pdk, gds, history):
+    mapping = pdk.mapping_file
+    libraries = [Path(path) for path in pdk.gds or pdk_gds_files(pdk)]
+    if not mapping or not Path(mapping).is_file():
+        raise WorkspaceLifecycleError(
+            "revision_conflict", "Missing PDK layer mapping file. Restore the original PDK."
+        )
+    if any(not path.is_file() for path in libraries):
+        raise WorkspaceLifecycleError(
+            "revision_conflict", "Missing PDK GDS library. Restore the original PDK."
+        )
+
+    # A chain of EDB checkpoints shares one export environment. Hash fixed-size
+    # content digests in merge order, never read paths from the history file.
+    fingerprint = hashlib.sha256()
+    versions = {}
+    for path in [Path(mapping), *libraries]:
+        versions[path] = _pdk_file_version(path)
+        fingerprint.update(bytes.fromhex(_digest(path)))
+    digest = fingerprint.hexdigest()
+    if history.setdefault("gds_pdk_sha256", digest) != digest:
+        raise WorkspaceLifecycleError(
+            "revision_conflict",
+            "Filler GDS mapping or libraries changed. Restore the original PDK.",
+        )
+    options = {
+        "previous": str(gds),
+        "layer_map_path": str(mapping),
+        "lib_gds_paths": [str(path) for path in libraries],
+    }
+    return options, versions
 
 
 def _checkpoint(source, revision):
@@ -159,6 +209,11 @@ def _retire_analysis(folder, root, revision):
     checklist = root / "home/checklist.json"
     if checklist.is_file():
         targets[checklist] = root / f"home/route-stale-checklist-{revision}.json"
+    # A flow can keep the same states after an edit. The old score then
+    # appears current to consumers that compare only the flow ledger.
+    qor = root / "home" / REPORT_FILENAME
+    if qor.is_file():
+        targets[qor] = root / f"home/route-stale-qor-{revision}.json"
     return targets
 
 
@@ -229,6 +284,16 @@ def _publish_locked(
     image = output / "thumbnail.png"
     if layout.parent != output or layout.resolve() != layout or image.resolve() != image:
         raise ValueError("Invalid step output path")
+    gds = output / f"{workspace.design.name}_{step}.gds"
+    gds_options = None
+    pdk_versions = {}
+    if step == StepEnum.FILLER and (gds.exists() or gds.is_symlink()):
+        _file(output, gds)
+        gds_options, pdk_versions = _filler_gds_options(workspace.pdk, gds, history)
+    elif "gds_pdk_sha256" in history:
+        raise WorkspaceLifecycleError(
+            "revision_conflict", "Filler GDS is missing. Restore it before editing routes."
+        )
     with TemporaryDirectory(dir=output, prefix=".route-publish-") as directory_name:
         stage = Path(directory_name)
         (stage / ".ecc-route-stage").touch(exist_ok=False)
@@ -243,11 +308,14 @@ def _publish_locked(
                 "step": step,
                 "codec": geometry_snapshot_codec(workspace),
                 "export_def": layout.is_file(),
+                "gds": gds_options,
             },
             stage,
         )
         bundle = stage / "design.edb"
         replacements = {source: bundle}
+        if gds_options:
+            replacements[gds] = stage / "layout.gds"
         if layout.is_file():
             replacements[layout] = stage / "layout.def.gz"
         try:
@@ -301,6 +369,14 @@ def _publish_locked(
             paths.append(image)
         if _digest(source) != current:
             raise WorkspaceLifecycleError("revision_conflict", "Source changed during publication")
+        # Check for concurrent replacement without hashing large libraries twice.
+        if any(
+            not path.is_file() or _pdk_file_version(path) != version
+            for path, version in pdk_versions.items()
+        ):
+            raise WorkspaceLifecycleError(
+                "revision_conflict", "PDK changed during GDS export. Restore the original PDK."
+            )
         cause = "workspace.edit." + (restore or "publish_routes")
         with WorkspaceFileTransaction.begin(root, paths):
             for path, archive in retired.items():
