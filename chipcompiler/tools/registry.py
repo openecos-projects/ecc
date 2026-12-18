@@ -297,7 +297,7 @@ def _module_identity(
         if manifest is not None:
             mod_name, _attr = _assert_trusted_entrypoint(manifest.tool_id, manifest.adapter_entrypoint)
             parts = mod_name.split(".")
-            # e.g. chipcompiler.tools.demo_router.adapter -> demo_router
+            # e.g. chipcompiler.tools.<pkg>.adapter -> <pkg>
             if len(parts) >= 3 and parts[0] == "chipcompiler" and parts[1] == "tools":
                 pkg = parts[2]
                 return pkg, ToolSpec(

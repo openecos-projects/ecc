@@ -62,7 +62,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.step.model import WorkspaceStepBase
+from chipcompiler.data.workspace.layout import WorkspaceStepBase
+
+STEP_CONFIG_READS: dict[str, tuple[str, ...]] = {}
 
 
 @dataclass(frozen=True)
@@ -459,7 +461,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     try:
         from dataclasses import replace
         from types import SimpleNamespace
-        from chipcompiler.data.step.model import WorkspaceStepBase
+        from chipcompiler.data.workspace.layout import WorkspaceStepBase
 
         step_dir = tmp_path / "12_demo_via_polish"
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -543,26 +545,28 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert diag["actions"][0]["id"] == "open_step_log"
 
     # 6. Authoritative D5 arbitration driven by REAL TerminationRecord fields (NOT fabricated constants!) + D6 ranking
+    obs = term_record["observed_exit"]
+    oom_delta = sum(int(ev.get("oom_kill_delta", 0)) for ev in (term_record.get("resource_events") or []))
     arb = resolve_attempt_outcome(
         execution_facts={
             "attempt_id": term_record["attempt_id"],
             "alive": False,
-            "exit_kind": "posix_child",
-            "raw_returncode": term_record["raw_returncode"],
-            "signal_number": term_record["signal_number"],
+            "exit_kind": obs["kind"],
+            "raw_returncode": obs["raw_returncode"],
+            "signal_number": obs["signal_number"],
             "step_bound": True,
             "domain_failure_code": diag["code"],
             "domain_failure_confidence": diag["confidence"],
         },
-        stop_decisions=[],
+        stop_decisions=list(term_record.get("stop_events") or []),
         committed_results={"all_required_committed": False, "current_step_committed": False},
         resource_evidence={
-            "oom_kill_delta": int((term_record.get("resource_events") or {}).get("oom_kill", 0)),
+            "oom_kill_delta": oom_delta,
             "docker_oom_killed": False,
             "process_tree_isolated": True,
             "resource_domain_exclusive": True,
             "victim_identity_verified": False,
-            "evidence_complete": True,
+            "evidence_complete": bool(term_record["evidence_complete"]),
         },
     )
     assert arb.job_status == "failed"
