@@ -169,6 +169,14 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 stderr=subprocess.STDOUT,
             )
 
+        if result.returncode != 0:
+            sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+            logger.error(
+                "yosys exited with non-zero status (%s); refusing to accept output netlists",
+                result.returncode,
+            )
+            return False
+
         _finalize_gzip_netlist(step.output.verilog)
         _finalize_gzip_netlist(step.output.sim_verilog)
         _finalize_gzip_netlist(step.output.golden_verilog)

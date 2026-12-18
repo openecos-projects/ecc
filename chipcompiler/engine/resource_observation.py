@@ -77,9 +77,21 @@ def new_attempt_id() -> str:
 
 
 class ResourceObservation:
-    def __init__(self, pid: int, *, attempt_id: str, isolated: bool, step: str, tool: str):
+    def __init__(
+        self,
+        pid: int,
+        *,
+        attempt_id: str,
+        isolated: bool,
+        step: str,
+        tool: str,
+        resource_domain_exclusive: bool = False,
+        victim_identity_verified: bool = False,
+    ):
         self.pid = pid
         self.isolated = isolated
+        self.resource_domain_exclusive = resource_domain_exclusive
+        self.victim_identity_verified = victim_identity_verified
         self.step = step
         self.tool = tool
         self.attempt_id = attempt_id
@@ -195,6 +207,10 @@ class ResourceObservation:
             "missed_processes": self.missed_processes,
             "method": "linux_proc_stat_rss_sum",
             "scope": "isolated_worker_process_tree" if self.isolated else "shared_process_tree",
+            "process_tree_isolated": bool(self.isolated),
+            "resource_domain_exclusive": bool(self.resource_domain_exclusive),
+            "victim_identity_verified": bool(self.victim_identity_verified),
+            "evidence_complete": status == "available" and self.error is None,
             "frozen": bool(getattr(sys, "frozen", False)),
             "status": status,
             "reason": reason,
@@ -208,10 +224,23 @@ class ResourceObservation:
 
 
 def start_observation(
-    pid: int, *, attempt_id: str, isolated: bool, step: str, tool: str
+    pid: int,
+    *,
+    attempt_id: str,
+    isolated: bool,
+    step: str,
+    tool: str,
+    resource_domain_exclusive: bool = False,
+    victim_identity_verified: bool = False,
 ) -> ResourceObservation:
     observation = ResourceObservation(
-        pid, attempt_id=attempt_id, isolated=isolated, step=step, tool=tool
+        pid,
+        attempt_id=attempt_id,
+        isolated=isolated,
+        step=step,
+        tool=tool,
+        resource_domain_exclusive=resource_domain_exclusive,
+        victim_identity_verified=victim_identity_verified,
     )
     observation.start()
     return observation

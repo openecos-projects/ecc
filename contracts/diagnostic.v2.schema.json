@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/ecc/diagnostic.v2.schema.json",
+  "title": "DiagnosticRecord",
+  "description": "Single authoritative ECOS domain diagnostic record (schema_version=2, Alpha Direct Cut).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "occurrence_id",
+    "fingerprint",
+    "scope",
+    "category",
+    "code",
+    "severity",
+    "confidence",
+    "origin",
+    "producer",
+    "correlation",
+    "outcome",
+    "termination_refs",
+    "summary",
+    "facts",
+    "evidence",
+    "actions",
+    "relations",
+    "privacy_tags"
+  ],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "occurrence_id": { "type": "string", "pattern": "^diag_[A-Za-z0-9_-]{8,64}$" },
+    "fingerprint": { "type": "string", "pattern": "^v2:[0-9a-f]{32}$" },
+    "scope": { "type": "string", "enum": ["project", "workspace", "flow", "step", "invocation", "tool", "artifact", "environment"] },
+    "category": {
+      "type": "string",
+      "enum": [
+        "validation",
+        "domain_gate",
+        "tool_crash",
+        "resource",
+        "concurrency",
+        "contract",
+        "auth_security",
+        "quota",
+        "external_dependency",
+        "engine_internal"
+      ]
+    },
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "severity": { "type": "string", "enum": ["info", "warning", "error", "blocker"] },
+    "confidence": { "type": "string", "enum": ["confirmed", "likely", "unknown"] },
+    "origin": { "type": "string", "enum": ["native", "runtime_fact", "unknown"] },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component", "adapter", "tool", "tool_version", "rule_id", "rule_version", "rule_maturity"],
+      "properties": {
+        "component": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "adapter": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tool": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tool_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rule_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rule_version": { "type": "integer", "minimum": 1 },
+        "rule_maturity": { "type": "string", "enum": ["experimental", "observed", "reviewed", "canonical"] }
+      }
+    },
+    "correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trace_id": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
+        "project_id": { "type": ["string", "null"], "maxLength": 128 },
+        "workspace_id": { "type": ["string", "null"], "maxLength": 128 },
+        "workspace_revision": { "type": ["integer", "null"], "minimum": 0 },
+        "job_id": { "type": ["string", "null"], "maxLength": 128 },
+        "job_attempt": { "type": ["integer", "null"], "minimum": 1 },
+        "run_id": { "type": ["string", "null"], "maxLength": 128 },
+        "step_id": { "type": ["string", "null"], "maxLength": 128 },
+        "attempt_id": { "type": ["string", "null"], "maxLength": 128 },
+        "invocation_id": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "domain", "gate", "integrity"],
+      "properties": {
+        "execution": { "type": "string", "enum": ["completed", "failed", "crashed", "timed_out", "cancelled", "interrupted"] },
+        "domain": {
+          "type": "string",
+          "enum": ["passed", "invalid_input", "infeasible", "violated", "different", "inconclusive", "unsupported", "unverified", "unknown", "not_applicable"]
+        },
+        "gate": { "type": "string", "enum": ["pass", "fail", "unknown", "not_evaluated"] },
+        "integrity": { "type": "string", "enum": ["verified", "partial", "stale", "corrupt", "unverified"] }
+      }
+    },
+    "termination_refs": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+    },
+    "cause_step": { "type": ["string", "null"], "maxLength": 128 },
+    "substage": { "type": ["string", "null"], "maxLength": 128 },
+    "recovery_start_step": { "type": ["string", "null"], "maxLength": 128 },
+    "blocked_steps": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+    "affected_steps": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+    "relations": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "target_occurrence_id"],
+        "properties": {
+          "type": { "type": "string", "enum": ["caused_by", "blocked_by", "derived_from", "supersedes", "related_to"] },
+          "target_occurrence_id": { "type": "string", "pattern": "^diag_[A-Za-z0-9_-]{8,64}$" }
+        }
+      }
+    },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "message_key": { "type": ["string", "null"], "maxLength": 160 },
+    "facts": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "artifact_ref", "line"],
+            "properties": {
+              "type": { "const": "log" },
+              "artifact_ref": { "type": "string", "maxLength": 256 },
+              "invocation_id": { "type": ["string", "null"], "maxLength": 128 },
+              "line": { "type": "integer", "minimum": 1 },
+              "end_line": { "type": "integer", "minimum": 1 },
+              "level": { "type": "string", "maxLength": 32 },
+              "trust": { "type": "string", "enum": ["tool_output", "supervisor", "adapter", "untrusted"] },
+              "text": { "type": "string", "maxLength": 2048 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "artifact_ref", "start_line"],
+            "properties": {
+              "type": { "const": "source" },
+              "artifact_ref": { "type": "string", "maxLength": 256 },
+              "revision": { "type": ["integer", "null"], "minimum": 0 },
+              "start_line": { "type": "integer", "minimum": 1 },
+              "start_column": { "type": "integer", "minimum": 1 },
+              "end_line": { "type": "integer", "minimum": 1 },
+              "end_column": { "type": "integer", "minimum": 1 },
+              "excerpt": { "type": "string", "maxLength": 1024 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "artifact_ref", "generation_id", "coordinate_space", "dbu_per_micron", "bbox", "layer", "rule"],
+            "properties": {
+              "type": { "const": "layout_marker" },
+              "artifact_ref": { "type": "string", "maxLength": 256 },
+              "generation_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "coordinate_space": { "const": "design_dbu" },
+              "dbu_per_micron": { "type": "integer", "minimum": 1 },
+              "bbox": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": { "type": "integer" }
+              },
+              "layer": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "rule": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "artifact_ref"],
+            "properties": {
+              "type": { "enum": ["report", "metric", "checklist", "config", "telemetry", "artifact"] },
+              "artifact_ref": { "type": "string", "maxLength": 256 },
+              "section": { "type": ["string", "null"], "maxLength": 128 },
+              "metric_key": { "type": ["string", "null"], "maxLength": 128 },
+              "observed": { "type": ["string", "number", "boolean", "null"] },
+              "limit": { "type": ["string", "number", "boolean", "null"] },
+              "unit": { "type": ["string", "null"], "maxLength": 32 },
+              "text": { "type": "string", "maxLength": 1024 }
+            }
+          }
+        ]
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "tier", "label_key", "label_fallback"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$" },
+          "tier": { "type": "string", "enum": ["guided", "decision", "auto"] },
+          "label_key": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "label_fallback": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "ui_target": {
+            "type": ["string", "null"],
+            "enum": ["open_params", "open_rtl", "open_layout", "open_log", "open_macro_editor", "export_bundle", "recreate_workspace", null]
+          },
+          "evidence_ref": { "type": ["string", "null"], "maxLength": 256 },
+          "allowed_knobs": { "type": "array", "maxItems": 16, "items": { "type": "string", "maxLength": 128 } },
+          "rerun_from_step": { "type": ["string", "null"], "maxLength": 128 },
+          "prefer_fork": { "type": "boolean" },
+          "params": {
+            "type": "object",
+            "maxProperties": 16,
+            "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+          }
+        }
+      }
+    },
+    "repro_ref": { "type": ["string", "null"], "maxLength": 256 },
+    "privacy_tags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sensitivity", "data_types", "allowed_purposes", "handling"],
+      "properties": {
+        "sensitivity": { "type": "string", "enum": ["public", "project", "confidential", "secret"] },
+        "data_types": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["runtime", "metric", "log_excerpt", "source_rtl", "constraints", "layout", "environment", "crash_raw", "repro", "credential"]
+          }
+        },
+        "allowed_purposes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["local_diagnostics", "platform_ops", "support_export", "ops_restricted", "ai_context"] }
+        },
+        "handling": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["display", "summarize", "redact", "omit", "encrypt_isolated"] }
+        }
+      }
+    }
+  }
+}

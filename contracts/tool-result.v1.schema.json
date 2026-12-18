@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/ecc/tool-result.v1.schema.json",
+  "title": "ToolResultV1",
+  "description": "Per-invocation structured observation output written atomically by first-party native/Python EDA engines.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "attempt_id",
+    "invocation_id",
+    "tool_id",
+    "status",
+    "observations",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "attempt_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "invocation_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "tool_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$" },
+    "tool_version": { "type": "string", "maxLength": 128 },
+    "pass_id": { "type": ["string", "null"], "maxLength": 128 },
+    "backend": { "type": ["string", "null"], "maxLength": 64 },
+    "phase": { "type": ["string", "null"], "maxLength": 64 },
+    "solver_started": { "type": ["boolean", "null"] },
+    "status": { "type": "string", "enum": ["ok", "failed", "infeasible", "violated", "unsupported"] },
+    "observations": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "rule_version", "severity", "summary"],
+        "properties": {
+          "rule_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+          "rule_version": { "type": "integer", "minimum": 1 },
+          "substage": { "type": ["string", "null"], "maxLength": 128 },
+          "iteration": { "type": ["integer", "null"], "minimum": 0 },
+          "severity": { "type": "string", "enum": ["info", "warning", "error", "blocker"] },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "facts": {
+            "type": "object",
+            "maxProperties": 32,
+            "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+          },
+          "evidence": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type"],
+              "properties": {
+                "type": { "type": "string", "enum": ["log", "source", "layout_marker", "report", "metric"] },
+                "output_id": { "type": "string", "maxLength": 64 },
+                "line": { "type": "integer", "minimum": 1 },
+                "text": { "type": "string", "maxLength": 1024 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "rel_path"],
+        "properties": {
+          "role": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "rel_path": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    }
+  }
+}

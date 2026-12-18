@@ -154,6 +154,12 @@ def step_failure(
         )
         if cause is None:
             return failure
+        # Never allow a log-pattern INPUT_ERROR rule to overwrite a confirmed native crash or OOM
+        crash_or_killed = (
+            failure.get("kind") == FailureKind.TOOL_CRASH.value or was_killed(message)
+        )
+        if crash_or_killed and cause.kind == FailureKind.INPUT_ERROR:
+            return failure
         failure.update(code=cause.code, confidence=cause.confidence)
         if cause.kind is not None:
             failure["kind"] = cause.kind.value
@@ -307,8 +313,25 @@ def _add_log_evidence(
 
 
 def was_killed(message: str) -> bool:
-    """Whether ECC observed that the step's worker was killed with SIGKILL."""
-    return message.endswith("worker exited with code -9.")
+    """Whether ECC observed that the step's worker or direct tool was killed by a fatal signal."""
+    if message.endswith("worker exited with code -9."):
+        return True
+    return any(
+        token in message
+        for token in (
+            "signal=SIGKILL",
+            "signal=SIGSEGV",
+            "signal=SIGABRT",
+            "signal=SIGBUS",
+            "signal=SIGFPE",
+            "signal=SIGILL",
+            "exited with code -11",
+            "exited with code -6",
+            "exited with code -7",
+            "exited with code -8",
+            "exited with code -4",
+        )
+    )
 
 
 def _tail(lines: list[str]) -> list[tuple[int, str]]:

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/ecc/repro-manifest.v1.schema.json",
+  "title": "ReproManifestV1",
+  "description": "Deterministic single-invocation failure/crash reproduction manifest stored under .quarantine/<attempt_id>/repro/ (isolated from ECC layout playback replay/).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "attempt_id",
+    "invocation_id",
+    "occurrence_id",
+    "fingerprint",
+    "runtime_identity",
+    "inputs",
+    "invocation_template",
+    "diagnostics_ref",
+    "termination_ref"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "attempt_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "invocation_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "occurrence_id": { "type": "string", "pattern": "^diag_[A-Za-z0-9_-]{8,64}$" },
+    "fingerprint": { "type": "string", "pattern": "^v2:[0-9a-f]{32}$" },
+    "runtime_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_id", "step_kind", "capability", "tool_id", "tool_version"],
+      "properties": {
+        "step_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "step_kind": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "capability": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tool_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tool_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tool_artifact_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "backend": { "type": ["string", "null"], "maxLength": 64 },
+        "io_backend": { "type": ["string", "null"], "maxLength": 64 },
+        "pass_id": { "type": ["string", "null"], "maxLength": 128 },
+        "seed": { "type": ["integer", "null"] },
+        "threads": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["upstream_generation_ids", "input_manifest_sha256", "effective_config_ref", "env_whitelist"],
+      "properties": {
+        "upstream_generation_ids": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "input_manifest_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "effective_config_ref": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "env_whitelist": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 256 }
+        }
+      }
+    },
+    "invocation_template": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv_redacted", "cwd_role"],
+      "properties": {
+        "argv_redacted": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "maxLength": 512 }
+        },
+        "cwd_role": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "diagnostics_ref": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "termination_ref": { "type": "string", "minLength": 1, "maxLength": 256 }
+  }
+}

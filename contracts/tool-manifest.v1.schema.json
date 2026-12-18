@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/ecc/tool-manifest.v1.schema.json",
+  "title": "ToolManifestV1",
+  "description": "Declarative tool manifest (tools/*/tool.toml) compiled at build time into read-only tool-index.v1.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_id",
+    "distribution",
+    "ownership",
+    "adapter_api",
+    "entry",
+    "provides"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "tool_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$" },
+    "distribution": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "ownership": { "type": "string", "enum": ["first_party", "third_party"] },
+    "adapter_api": { "const": 1 },
+    "entry": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_.]*:[a-zA-Z_][a-zA-Z0-9_]*$" },
+    "deferred": { "type": "boolean", "default": false },
+    "skip_dependency_check": { "type": "boolean", "default": false },
+    "db_lifetime": { "type": "string", "enum": ["shared", "per_step", "none"], "default": "shared" },
+    "local_rules_path": { "type": ["string", "null"], "maxLength": 256 },
+    "provides": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability", "major", "transport"],
+        "properties": {
+          "capability": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+          "major": { "type": "integer", "minimum": 1 },
+          "mode": { "type": ["string", "null"], "maxLength": 64 },
+          "transport": { "type": "string", "enum": ["exec", "native", "parallel_exec"] },
+          "result_protocol": { "type": "string", "enum": ["tool-result.v1", "native_exception", "adapter_log"] },
+          "backends": { "type": "array", "items": { "type": "string", "maxLength": 32 } },
+          "extractor": { "type": ["string", "null"], "pattern": "^[a-zA-Z_][a-zA-Z0-9_.]*:[a-zA-Z_][a-zA-Z0-9_]*$" },
+          "fallback": { "type": ["string", "null"], "pattern": "^[a-zA-Z_][a-zA-Z0-9_.]*:[a-zA-Z_][a-zA-Z0-9_]*$" }
+        }
+      }
+    }
+  }
+}

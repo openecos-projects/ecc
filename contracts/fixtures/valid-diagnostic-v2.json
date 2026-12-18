@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "occurrence_id": "diag_01JH8M1QABCDEF12",
+  "fingerprint": "v2:a81c4f920e317b4d91c04ef283b71a62",
+  "scope": "step",
+  "category": "domain_gate",
+  "code": "placement.area_or_density_infeasible",
+  "severity": "blocker",
+  "confidence": "confirmed",
+  "origin": "native",
+  "producer": {
+    "component": "ecc",
+    "adapter": "ecc_sizer",
+    "tool": "sizer",
+    "tool_version": "0.1.0-alpha",
+    "rule_id": "physical.utilization_overflow",
+    "rule_version": 1,
+    "rule_maturity": "canonical"
+  },
+  "correlation": {
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "project_id": "proj_01",
+    "workspace_id": "ws_01",
+    "workspace_revision": 17,
+    "job_id": "job_01",
+    "job_attempt": 1,
+    "run_id": "run_01",
+    "step_id": "timing_optimization",
+    "attempt_id": "att_01",
+    "invocation_id": "inv_02"
+  },
+  "outcome": {
+    "execution": "failed",
+    "domain": "infeasible",
+    "gate": "not_evaluated",
+    "integrity": "partial"
+  },
+  "termination_refs": ["term_att_01_inv_2"],
+  "cause_step": "timing_optimization",
+  "substage": "legalization",
+  "recovery_start_step": "pre_floorplan",
+  "blocked_steps": ["routing", "filler", "rcx", "sta"],
+  "affected_steps": ["routing", "filler", "lvs", "drc", "rcx", "sta", "harden"],
+  "relations": [],
+  "summary": "布局合法化面积不足：实测利用率 103.44%，超过工具上限 99.00%。",
+  "facts": {
+    "observed_util_bp": 10344,
+    "limit_bp": 9900
+  },
+  "evidence": [
+    {
+      "type": "log",
+      "artifact_ref": "step://timing_optimization/att_01/log",
+      "invocation_id": "inv_02",
+      "line": 482,
+      "level": "error",
+      "trust": "tool_output",
+      "text": "[ERROR DPL-0038] Utilization greater than 100%, impossible to legalize"
+    },
+    {
+      "type": "layout_marker",
+      "artifact_ref": "artifact:marker_0042",
+      "generation_id": "att_01",
+      "coordinate_space": "design_dbu",
+      "dbu_per_micron": 1000,
+      "bbox": [10200, 34000, 12000, 35500],
+      "layer": "M3",
+      "rule": "density_overflow"
+    }
+  ],
+  "actions": [
+    {
+      "id": "fork_adjust_core_util",
+      "tier": "guided",
+      "label_key": "diagnostic.action.fork_adjust_core_util",
+      "label_fallback": "新建候选并降低 core_util",
+      "ui_target": "open_params",
+      "allowed_knobs": ["floorplan.core_util"],
+      "rerun_from_step": "pre_floorplan",
+      "prefer_fork": true
+    }
+  ],
+  "repro_ref": "repro://timing_optimization/att_01/inv_02",
+  "privacy_tags": {
+    "sensitivity": "project",
+    "data_types": ["runtime", "metric"],
+    "allowed_purposes": ["local_diagnostics", "platform_ops", "support_export"],
+    "handling": ["display", "summarize"]
+  }
+}
