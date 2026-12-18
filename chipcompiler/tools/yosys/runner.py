@@ -49,19 +49,29 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
         if top
         else re.compile(r"^\s*module\s+\S+")
     )
-    endmodule_re = re.compile(r"^\s*endmodule\b")
+    endmodule_re = re.compile(r"\bendmodule\b")
+    any_module_re = re.compile(r"^\s*module\s+\S+")
     saw_content = False
     matched_top = False
-    saw_endmodule = False
+    in_top_module = False
+    top_closed = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
             for line in stream:
                 if line.strip():
                     saw_content = True
-                if not matched_top and pattern.match(line):
+                if pattern.match(line):
                     matched_top = True
-                if endmodule_re.match(line):
-                    saw_endmodule = True
+                    in_top_module = True
+                    if endmodule_re.search(line):
+                        top_closed = True
+                        in_top_module = False
+                elif in_top_module and endmodule_re.search(line):
+                    top_closed = True
+                    in_top_module = False
+                elif in_top_module and any_module_re.match(line):
+                    # A new module began before closing top module -> top module is truncated/unclosed!
+                    return f"output netlist {netlist} has unclosed top module {top!r}"
     except (OSError, EOFError, zlib.error) as exc:
         return f"output netlist {netlist} could not be read: {exc}"
     if not saw_content:
@@ -70,8 +80,8 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
         if top:
             return f"output netlist {netlist} does not define top module {top!r}"
         return f"output netlist {netlist} does not define any module"
-    if not saw_endmodule:
-        return f"output netlist {netlist} is truncated (missing endmodule)"
+    if not top_closed:
+        return f"output netlist {netlist} is truncated (top module {top!r} missing endmodule)"
     return None
 
 
@@ -200,12 +210,13 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         golden_path = step.output.golden_verilog or ""
         sim_path = step.output.sim_verilog or ""
         golden_exists = not golden_path or os.path.exists(golden_path)
-        if os.path.exists(step.output.verilog or "") and golden_exists:
-            # P1-14: Verify structural integrity (top module + endmodule + full gzip stream) across ALL outputs!
+        sim_exists = not sim_path or os.path.exists(sim_path)
+        if os.path.exists(step.output.verilog or "") and golden_exists and sim_exists:
+            # P1-14: Verify structural integrity (top module + matching endmodule + full gzip stream) across ALL declared outputs!
             for label, target_netlist in (
                 ("main netlist", step.output.verilog or ""),
                 ("golden netlist", golden_path),
-                ("simulation netlist", sim_path if (sim_path and os.path.exists(sim_path)) else ""),
+                ("simulation netlist", sim_path),
             ):
                 if not target_netlist:
                     continue

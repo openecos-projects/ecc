@@ -84,6 +84,21 @@ class DreamPlaceToolAdapter:
             },
         )
 
+    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+        """Production SPI entrypoint executing a DreamPlace workspace step via this adapter (P0-N05)."""
+        from chipcompiler.tools.ecc_dreamplace import build_step_config, run_step
+        from chipcompiler.tools.eda import log_workspace_step
+
+        build_step_config(workspace, step)
+        log_workspace_step(step, workspace.logger)
+        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        return StepReport(
+            step_id=str(getattr(step, "name", "place")),
+            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            tool_id=self.manifest.tool_id,
+            status="ok" if ok else "failed",
+        )
+
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
         if not step.invocation_specs:
@@ -131,6 +146,14 @@ class DreamPlaceToolAdapter:
             if report.raw_returncode != 0:
                 # Evaluate strict 9-predicate persistent CAS GPU->CPU fallback (P1-N08)
                 tr = report.tool_result if isinstance(report.tool_result, Mapping) else {}
+                term = report.termination_record if isinstance(report.termination_record, Mapping) else {}
+                res_events = term.get("resource_events") if isinstance(term.get("resource_events"), list) else []
+                kernel_oom_killed = any(
+                    isinstance(ev, Mapping) and (ev.get("oom_killed") is True or ev.get("kind") == "oom_kill")
+                    for ev in res_events
+                ) or bool(term.get("kernel_oom_killed", False))
+                available_backends_raw = step.metadata.get("available_backends") or getattr(self.manifest, "backends", ("cpu",))
+                available_backends = tuple(str(b) for b in available_backends_raw)
                 gpu_init_diag = any(d.get("code") == "tool.gpu_runtime_failed" for d in extracted)
                 typed_gpu_failure = gpu_init_diag or (
                     tr.get("exception_type") == "GpuInitFailure"
@@ -152,13 +175,13 @@ class DreamPlaceToolAdapter:
                     solver_started=solver_started,
                     trusted_typed_gpu_failure=typed_gpu_failure and spec.backend == "gpu",
                     independent_native_crash=report.signal_number is not None,
-                    kernel_oom_killed=False,
-                    effective_stop=report.timed_out,
+                    kernel_oom_killed=kernel_oom_killed,
+                    effective_stop=report.timed_out or bool(term.get("effective_stop_event_id")),
                 )
                 caps = BoundCapabilities(
                     fallback_already_used=cas_store.is_consumed(slot_key),
                     budget_and_deadline_available=budget_ok,
-                    available_backends=("gpu", "cpu"),
+                    available_backends=available_backends,
                 )
                 proposal = self._fallback_policy.propose(failure, caps)
                 fallback_argv = cpu_fallback_argv or spec.argv
@@ -168,11 +191,22 @@ class DreamPlaceToolAdapter:
                     new_attempt_id=new_attempt_id,
                     original_failure_attempt_id=attempt_id,
                 ):
+                    # P1-N08: CPU fallback MUST run in a brand-new isolated Attempt staging directory,
+                    # NEVER reusing the failed GPU attempt's staging directory!
+                    cpu_staging = step.staging_dir.parent / new_attempt_id
+                    cpu_staging.mkdir(parents=True, exist_ok=True)
+                    cpu_tool_result = (
+                        cpu_staging / "tools" / (spec.pass_id or "main") / f"{spec.invocation_id}_cpu" / "tool-result.v1.json"
+                        if spec.tool_result_path is not None
+                        else None
+                    )
                     cpu_spec = replace(
                         spec,
                         argv=fallback_argv,
+                        cwd=cpu_staging,
                         attempt_id=new_attempt_id,
                         invocation_id=f"{spec.invocation_id}_cpu",
+                        tool_result_path=cpu_tool_result,
                         backend="cpu",
                         env={**dict(spec.env), "ECOS_BACKEND": "cpu", "CUDA_VISIBLE_DEVICES": ""},
                     )

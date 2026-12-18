@@ -38,6 +38,7 @@ from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
 from chipcompiler.engine.step.managed import ProcessManagedToolRunner
 from chipcompiler.engine.storage.generations import GenerationStore
 from chipcompiler.tools.build_tool_index import build_tool_index
+from chipcompiler.tools.eda import _run_step
 from chipcompiler.tools.protocol import ToolManifest
 from chipcompiler.tools.registry import list_tool_manifests, load_tool_adapter
 
@@ -387,34 +388,33 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "demo_via_polish" in plan_enabled.required_steps
     assert plan_enabled.step_providers["demo_via_polish"] == "demo_router"
 
-    # 4. Load real plugin adapter through production load_tool_adapter() & execute through ProcessManagedToolRunner!
+    # 4. Dispatch brand-new plugin through PRODUCTION Flow entrypoint `chipcompiler.tools.eda._run_step`!
     orig_tools_path = list(tools_pkg.__path__)
     tools_pkg.__path__.append(str(plugin_root))
     try:
-        adapter = load_tool_adapter("demo_router", extra_manifests=(plugin_manifest,), check_dependency=False)
-        runner = ProcessManagedToolRunner()
-        step_dir = tmp_path / "12_demo_via_polish"
-        gen_store = GenerationStore(step_dir, "demo_via_polish")
+        from types import SimpleNamespace
 
-        # 4a. FAILURE PATH: real subprocess emits VIA_STACK_BLOCKED and exits 1 -> DiagnosticRecord v2 + repro capture!
-        staging_fail = gen_store.prepare_staging("att_demo_fail")
-        quarantine_fail = gen_store.quarantine_root / "att_demo_fail"
-        prepared_fail = adapter.prepare(
-            {
-                "staging_dir": str(staging_fail),
-                "quarantine_dir": str(quarantine_fail),
-                "attempt_id": "att_demo_fail",
-                "step_id": "demo_via_polish",
-                "invocation_id": "inv_01",
-                "argv": [
-                    sys.executable,
-                    "-c",
-                    "import sys; sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
-                ],
-            },
-            {"upstream_generation_ids": {"routing": "att_route_1"}},
+        step_dir = tmp_path / "12_demo_via_polish"
+        step_dir.mkdir(parents=True, exist_ok=True)
+        ws_stub = SimpleNamespace(directory=str(tmp_path))
+
+        # 4a. FAILURE PATH via production `_run_step` -> load_tool_adapter -> prepare -> ProcessManagedToolRunner -> execute!
+        fail_step = SimpleNamespace(
+            tool="demo_router",
+            name="demo_via_polish",
+            directory=str(step_dir),
+            attempt_id="att_demo_fail",
+            invocation_id="inv_01",
+            upstream_generation_ids={"routing": "att_route_1"},
+            argv=[
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
+            ],
         )
-        fail_report = adapter.execute(prepared_fail, runner)
+        ok_fail = _run_step(ws_stub, fail_step, extra_manifests=(plugin_manifest,))
+        assert ok_fail is False
+        fail_report = fail_step._last_step_report
         assert fail_report.status == "failed"
         assert len(fail_report.invocations) == 1
         assert fail_report.invocations[0].termination_record_path.is_file()
@@ -422,25 +422,24 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         assert len(fail_report.diagnostics) == 1
         diag = fail_report.diagnostics[0]
 
-        # 4b. SUCCESS PATH: real subprocess produces output artifact -> authoritative D2 GenerationStore commit!
-        staging_ok = gen_store.prepare_staging("att_demo_ok")
-        prepared_ok = adapter.prepare(
-            {
-                "staging_dir": str(staging_ok),
-                "attempt_id": "att_demo_ok",
-                "step_id": "demo_via_polish",
-                "invocation_id": "inv_01",
-                "argv": [
-                    sys.executable,
-                    "-c",
-                    "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
-                ],
-            },
-            {"upstream_generation_ids": {"routing": "att_route_1"}},
+        # 4b. SUCCESS PATH via production `_run_step` -> automatic authoritative D2 GenerationStore commit!
+        ok_step = SimpleNamespace(
+            tool="demo_router",
+            name="demo_via_polish",
+            directory=str(step_dir),
+            attempt_id="att_demo_ok",
+            invocation_id="inv_01",
+            upstream_generation_ids={"routing": "att_route_1"},
+            argv=[
+                sys.executable,
+                "-c",
+                "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
+            ],
         )
-        ok_report = adapter.execute(prepared_ok, runner)
-        assert ok_report.status == "ok"
-        commit = gen_store.commit_generation("att_demo_ok", upstream_generation_ids={"routing": "att_route_1"})
+        ok_pass = _run_step(ws_stub, ok_step, extra_manifests=(plugin_manifest,))
+        assert ok_pass is True
+        assert ok_step._last_step_report.status == "ok"
+        commit = ok_step._committed_generation
         assert commit.head.active_generation_id == "att_demo_ok"
         assert (commit.generation_dir / "polished.def").is_file()
     finally:
@@ -519,17 +518,47 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "ecc_pat_" not in json.dumps(ts_out["safe"])
     assert "/nfs/private/tenant" not in json.dumps(ts_out["safe"])
 
-    # Real Vue <DiagnosticCard> + <EvidenceList> + safe action DOM test with this exact generated DiagnosticRecord!
+    # Real Vue <DiagnosticCard> + <EvidenceList> + safe action DOM test + Web HTTP + Studio Desktop + ecos-agent consumers!
     ui_env = {**os.environ, "ECOS_STAGE_C_DIAGNOSTIC_JSON": json.dumps(diag)}
     ui_proc = subprocess.run(
-        ["./node_modules/.bin/vitest", "run", "packages/error-ui/src/errorUi.test.ts"],
+        [
+            "./node_modules/.bin/vitest",
+            "run",
+            "packages/error-ui/src/errorUi.test.ts",
+            "apps/api/src/errors.test.ts",
+        ],
         cwd=str(REPOS_ROOT / "ecc_web"),
         env=ui_env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert ui_proc.returncode == 0, f"Vue @ecos/error-ui Stage C render failed:\n{ui_proc.stdout}\n{ui_proc.stderr}"
+    assert ui_proc.returncode == 0, f"Web HTTP + Vue @ecos/error-ui Stage C failed:\n{ui_proc.stdout}\n{ui_proc.stderr}"
+
+    studio_proc = subprocess.run(
+        ["../../node_modules/.bin/vitest", "run", "electron/services/stageBDesktop.test.ts"],
+        cwd=str(REPOS_ROOT / "ecos-studio" / "ecos" / "gui" / "apps" / "desktop-electron"),
+        env=ui_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert studio_proc.returncode == 0, (
+        f"Studio Desktop Stage C consumer failed:\n{studio_proc.stdout}\n{studio_proc.stderr}"
+    )
+
+    # Real ecos-agent playbook routing consumer for the emitted plugin DiagnosticRecord v2:
+    agent_src = REPOS_ROOT / "ecos-agent" / "src"
+    assert agent_src.is_dir()
+    sys.path.insert(0, str(agent_src))
+    try:
+        from ecos_agent.adapters.ecc_backend.diagnostics import failure_record as agent_failure_record  # type: ignore
+
+        agent_rec = agent_failure_record({"failure": diag})
+        assert agent_rec["code"] == "routing.congestion_infeasible"
+        assert agent_rec["routing"]["playbook"] == "placement_and_congestion"
+    finally:
+        sys.path.remove(str(agent_src))
 
     # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan on BOTH success AND non-skipped failure paths!
     bench_root = REPOS_ROOT / "ecc-benchmark-suite"
@@ -619,8 +648,28 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     finally:
         sys.path.remove(str(bench_root))
 
-    # 10. Automated Zero-Core-Edits proof: git status across ALL core & consumer repos is strictly unchanged!
+    # 10. Automated Zero-Core-Edits & Zero-Plugin-Reference proof:
+    # (a) git status across ALL core & consumer repos is strictly unchanged, AND
+    # (b) ZERO production source files anywhere in core/consumer repos reference `demo_router`!
     after_status = {repo: _git_status_porcelain(repo) for repo in before_status}
     assert after_status == before_status, (
         f"Stage C plugin execution unexpectedly mutated core repos: before={before_status} after={after_status}"
     )
+    for src_root in (
+        ECC_ROOT / "chipcompiler",
+        REPOS_ROOT / "ecc_web" / "apps",
+        REPOS_ROOT / "ecc_web" / "packages",
+        REPOS_ROOT / "ecos-studio" / "ecos" / "gui" / "apps",
+        REPOS_ROOT / "ecos-agent" / "src",
+        REPOS_ROOT / "ecc-benchmark-suite" / "framework",
+    ):
+        grep_proc = subprocess.run(
+            ["git", "grep", "-l", "demo_router", "--", str(src_root)],
+            cwd=str(src_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert grep_proc.stdout.strip() == "", (
+            f"Core/consumer source {src_root} must NOT hardcode Stage C plugin demo_router: {grep_proc.stdout}"
+        )

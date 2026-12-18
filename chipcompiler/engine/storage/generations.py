@@ -31,6 +31,7 @@ Enforces (P0-N04):
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -38,7 +39,8 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +51,45 @@ MANIFEST_NAME = "artifact-manifest.v1.json"
 HEAD_NAME = "head.json"
 PINS_DIR_NAME = ".pins"
 UNCERTAIN_DIR_NAME = ".uncertain"
+STORE_LOCK_NAME = ".store.lock"
+
+
+_THREAD_FLOCK_DEPTH = threading.local()
+
+
+@contextmanager
+def _cross_process_store_lock(generations_root: Path | None) -> Iterator[None]:
+    """Reentrant-safe cross-process POSIX flock around Head CAS, ReaderPin, and GC (P0-N04)."""
+    if generations_root is None:
+        yield
+        return
+    generations_root.mkdir(parents=True, exist_ok=True)
+    lock_path = (generations_root / STORE_LOCK_NAME).resolve()
+    depths: dict[Path, int] = getattr(_THREAD_FLOCK_DEPTH, "depths", None)
+    if depths is None:
+        depths = {}
+        _THREAD_FLOCK_DEPTH.depths = depths
+    depth = depths.get(lock_path, 0)
+    if depth > 0:
+        depths[lock_path] = depth + 1
+        try:
+            yield
+        finally:
+            depths[lock_path] = depth
+        return
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depths[lock_path] = 1
+        try:
+            yield
+        finally:
+            depths.pop(lock_path, None)
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 class GenerationCommitError(WorkspaceError):
@@ -329,14 +370,14 @@ class ReaderPinRegistry:
             self._pins.setdefault(generation_id, {})
 
     def mark_commit_uncertain(self, generation_id: str) -> None:
-        with self._lock:
+        with self._lock, _cross_process_store_lock(self._generations_root):
             self._states[generation_id] = "commit_uncertain"
             upath = self._uncertain_path(generation_id)
             if upath is not None:
                 _write_json_durable(upath, {"generation_id": generation_id, "marked_at": time.time()})
 
     def clear_commit_uncertain(self, generation_id: str) -> None:
-        with self._lock:
+        with self._lock, _cross_process_store_lock(self._generations_root):
             if self._states.get(generation_id) == "commit_uncertain":
                 self._states.pop(generation_id, None)
             upath = self._uncertain_path(generation_id)
@@ -352,7 +393,7 @@ class ReaderPinRegistry:
         boot_id: str = "boot_0",
         process_start_id: str = "proc_0",
     ) -> ReaderPin:
-        with self._lock:
+        with self._lock, _cross_process_store_lock(self._generations_root):
             state = self._states.get(generation_id)
             disk_head = self._disk_active_head()
             is_active = state == "active" or (state is None and disk_head == generation_id)
@@ -388,7 +429,7 @@ class ReaderPinRegistry:
             return pin
 
     def release_pin(self, pin: ReaderPin) -> None:
-        with self._lock:
+        with self._lock, _cross_process_store_lock(self._generations_root):
             gen_pins = self._pins.get(pin.generation_id)
             if gen_pins:
                 gen_pins.pop(pin.pin_id, None)
@@ -398,7 +439,7 @@ class ReaderPinRegistry:
 
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""
-        with self._lock:
+        with self._lock, _cross_process_store_lock(self._generations_root):
             if self._states.get(generation_id) == "active" or self._disk_active_head() != generation_id:
                 self._states[generation_id] = "retiring"
 
@@ -556,11 +597,27 @@ class GenerationStore:
         proc_mounts_text: str | None = None,
         has_distributed_mutex: bool = False,
     ) -> CommitResult:
-        """Execute ADR-D2 5-step durable commit with persistent Head CAS fencing (P0-N04)."""
+        """Execute ADR-D2 5-step durable commit with cross-process flock Head CAS fencing (P0-N04)."""
         self.ensure_write_safe(
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
         )
+        with _cross_process_store_lock(self.generations_root):
+            return self._commit_generation_locked(
+                attempt_id,
+                writer_generation=writer_generation,
+                upstream_generation_ids=upstream_generation_ids,
+                previous_active_generation_id=previous_active_generation_id,
+            )
+
+    def _commit_generation_locked(
+        self,
+        attempt_id: str,
+        *,
+        writer_generation: int | None = None,
+        upstream_generation_ids: Mapping[str, str] | None = None,
+        previous_active_generation_id: str | None = None,
+    ) -> CommitResult:
         current_head = self.read_head()
         if (
             previous_active_generation_id is not None
@@ -700,36 +757,50 @@ class GenerationStore:
         return q_dir
 
     def collect_garbage(self) -> tuple[list[str], list[str]]:
-        """3-class reachability GC across memory & persistent disk pin/head/uncertain state."""
+        """3-class reachability GC across memory & persistent disk pin/head/uncertain state under cross-process lock."""
         if not self.generations_root.is_dir():
             return [], []
 
-        protected = self.pin_registry.protected_generations()
-        protected_inodes: set[tuple[int, int]] = set()
-        for gen_id in protected:
-            m_path = self.generations_root / gen_id / MANIFEST_NAME
-            if m_path.is_file():
-                manifest = ArtifactManifest.from_file(m_path)
-                for entry in manifest.files:
-                    protected_inodes.add((entry.dev, entry.ino))
+        with _cross_process_store_lock(self.generations_root):
+            protected = self.pin_registry.protected_generations()
+            protected_inodes: set[tuple[int, int]] = set()
+            for gen_id in protected:
+                m_path = self.generations_root / gen_id / MANIFEST_NAME
+                if m_path.is_file():
+                    manifest = ArtifactManifest.from_file(m_path)
+                    for entry in manifest.files:
+                        protected_inodes.add((entry.dev, entry.ino))
 
-        deleted: list[str] = []
-        retained: list[str] = []
-        for entry in sorted(self.generations_root.iterdir()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            gen_id = entry.name
-            if gen_id in protected:
-                retained.append(gen_id)
-                continue
-            if not self.pin_registry.try_claim_for_deletion(gen_id):
-                retained.append(gen_id)
-                continue
-            shutil.rmtree(entry, ignore_errors=False)
-            self.pin_registry.finalize_deleted(gen_id)
-            deleted.append(gen_id)
+            deleted: list[str] = []
+            retained: list[str] = []
+            for entry in sorted(self.generations_root.iterdir()):
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                gen_id = entry.name
+                if gen_id in protected:
+                    retained.append(gen_id)
+                    continue
+                if not self.pin_registry.try_claim_for_deletion(gen_id):
+                    retained.append(gen_id)
+                    continue
+                shutil.rmtree(entry, ignore_errors=False)
+                self.pin_registry.finalize_deleted(gen_id)
+                deleted.append(gen_id)
 
-        return deleted, retained
+            return deleted, retained
+
+
+def resolve_step_artifact(step_dir: Path, relative_path: str, step_id: str = "step") -> Path:
+    """Resolve a step artifact through active Generation Head first, falling back to legacy step_dir path (P0-N04)."""
+    store = GenerationStore(step_dir, step_id)
+    head = store.read_head()
+    if head is not None:
+        resolver = ArtifactResolver(store)
+        try:
+            return resolver.resolve(head.active_generation_id, relative_path)
+        except WorkspaceError:
+            pass
+    return step_dir / relative_path
 
 
 class ArtifactResolver:

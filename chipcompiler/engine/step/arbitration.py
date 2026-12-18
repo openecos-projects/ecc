@@ -90,25 +90,24 @@ def _confirmed_posix_signal_death(facts: Mapping[str, Any]) -> bool:
     return isinstance(raw_rc, int) and not isinstance(raw_rc, bool) and raw_rc < 0
 
 
-def _require_bool(mapping: Mapping[str, Any], key: str, context: str, *, default: bool | None = None) -> bool:
+_MAX_SAFE_INT = 9007199254740991  # 2**53 - 1, matching TS Number.MAX_SAFE_INTEGER (P1-N02)
+
+
+def _require_bool(mapping: Mapping[str, Any], key: str, context: str) -> bool:
     if key not in mapping:
-        if default is not None:
-            return default
-        raise ValueError(f"{context}.{key} is required and must be a boolean")
+        raise ValueError(f"{context}.{key} is required and must be a strict boolean")
     val = mapping[key]
     if type(val) is not bool:
         raise ValueError(f"{context}.{key} must be a strict boolean, got {type(val).__name__}")
     return val
 
 
-def _require_non_negative_int(mapping: Mapping[str, Any], key: str, context: str, *, default: int | None = None) -> int:
+def _require_non_negative_int(mapping: Mapping[str, Any], key: str, context: str) -> int:
     if key not in mapping:
-        if default is not None:
-            return default
-        raise ValueError(f"{context}.{key} is required and must be a non-negative integer")
+        raise ValueError(f"{context}.{key} is required and must be a non-negative safe integer")
     val = mapping[key]
-    if type(val) is not int or val < 0:
-        raise ValueError(f"{context}.{key} must be a non-negative integer, got {val!r}")
+    if type(val) is not int or val < 0 or val > _MAX_SAFE_INT:
+        raise ValueError(f"{context}.{key} must be a non-negative safe integer (0..{_MAX_SAFE_INT}), got {val!r}")
     return val
 
 
@@ -119,7 +118,7 @@ def _validate_arbitration_inputs(
     resource_evidence: Mapping[str, Any],
 ) -> None:
     """Strict input validation shared identically with `@ecos/error-core/src/arbitration.ts` (P1-N02)."""
-    _require_non_negative_int(resource_evidence, "oom_kill_delta", "resource_evidence", default=0)
+    _require_non_negative_int(resource_evidence, "oom_kill_delta", "resource_evidence")
     for bkey in (
         "docker_oom_killed",
         "process_tree_isolated",
@@ -127,33 +126,33 @@ def _validate_arbitration_inputs(
         "victim_identity_verified",
         "evidence_complete",
     ):
-        _require_bool(resource_evidence, bkey, "resource_evidence", default=False)
+        _require_bool(resource_evidence, bkey, "resource_evidence")
 
     for bkey in ("all_required_committed", "current_step_committed"):
-        _require_bool(committed_results, bkey, "committed_results", default=False)
+        _require_bool(committed_results, bkey, "committed_results")
 
     raw_rc = execution_facts.get("raw_returncode")
-    if raw_rc is not None and type(raw_rc) is not int:
-        raise ValueError(f"execution_facts.raw_returncode must be int or None, got {raw_rc!r}")
+    if raw_rc is not None and (type(raw_rc) is not int or abs(raw_rc) > _MAX_SAFE_INT):
+        raise ValueError(f"execution_facts.raw_returncode must be safe int or None, got {raw_rc!r}")
     sig = execution_facts.get("signal_number")
-    if sig is not None and (type(sig) is not int or sig <= 0):
-        raise ValueError(f"execution_facts.signal_number must be positive int or None, got {sig!r}")
+    if sig is not None and (type(sig) is not int or sig <= 0 or sig > _MAX_SAFE_INT):
+        raise ValueError(f"execution_facts.signal_number must be positive safe int or None, got {sig!r}")
     alive = execution_facts.get("alive")
-    if alive is not None and alive != "unknown" and type(alive) is not bool:
+    if alive != "unknown" and type(alive) is not bool:
         raise ValueError(f"execution_facts.alive must be bool or 'unknown', got {alive!r}")
     for idx, stop in enumerate(stop_decisions):
-        _require_non_negative_int(stop, "accepted_seq", f"stop_decisions[{idx}]", default=0)
+        _require_non_negative_int(stop, "accepted_seq", f"stop_decisions[{idx}]")
 
 
 def _confirmed_oom(resource: Mapping[str, Any]) -> bool:
-    oom_delta = _require_non_negative_int(resource, "oom_kill_delta", "resource_evidence", default=0)
-    docker_oom = _require_bool(resource, "docker_oom_killed", "resource_evidence", default=False)
+    oom_delta = _require_non_negative_int(resource, "oom_kill_delta", "resource_evidence")
+    docker_oom = _require_bool(resource, "docker_oom_killed", "resource_evidence")
     if not (oom_delta > 0 or docker_oom):
         return False
-    if not _require_bool(resource, "evidence_complete", "resource_evidence", default=False):
+    if not _require_bool(resource, "evidence_complete", "resource_evidence"):
         return False
-    return _require_bool(resource, "resource_domain_exclusive", "resource_evidence", default=False) or _require_bool(
-        resource, "victim_identity_verified", "resource_evidence", default=False
+    return _require_bool(resource, "resource_domain_exclusive", "resource_evidence") or _require_bool(
+        resource, "victim_identity_verified", "resource_evidence"
     )
 
 

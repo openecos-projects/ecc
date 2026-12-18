@@ -72,14 +72,38 @@ class SizerToolAdapter:
             metadata={"attempt_id": attempt_id},
         )
 
+    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+        """Production SPI entrypoint executing an ecc-sizer workspace step via this adapter (P0-N05)."""
+        from chipcompiler.tools.ecc_sizer import build_step_config, run_step
+        from chipcompiler.tools.eda import log_workspace_step
+
+        build_step_config(workspace, step)
+        log_workspace_step(step, workspace.logger)
+        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        return StepReport(
+            step_id=str(getattr(step, "name", "timing_optimization")),
+            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            tool_id=self.manifest.tool_id,
+            status="ok" if ok else "failed",
+        )
+
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         """Execute each sizer pass with isolated per-pass tool-result.v1.json.
 
-        SPI-13: If pass 2 crashes or fails, pass 1 artifacts MUST NEVER cause the step
-        to be marked successful.
+        SPI-13 / P0-N05: Empty invocation_specs MUST fail; if pass 2 crashes or fails,
+        pass 1 artifacts MUST NEVER cause the step to be marked successful.
         """
         local_rules = load_sizer_local_rules()
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        if not step.invocation_specs:
+            return StepReport(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                status="failed",
+                invocations=(),
+                diagnostics=(),
+            )
         invocations = []
         diagnostics = []
         status = "ok"

@@ -130,7 +130,7 @@ def repro_cmd(
         typer.echo(json.dumps(result))
     else:
         typer.echo(f"Repro {result['status']}: attempt={attempt_id} sandbox={result.get('sandbox_dir')}")
-    if result["status"] not in {"ok", "dry_run"}:
+    if result["status"] not in {"ok", "dry_run", "passed", "reproduced"} or result.get("workspace_mutated") is True:
         raise typer.Exit(code=int(result.get("exit_code", EXIT_ERROR)))
 
 

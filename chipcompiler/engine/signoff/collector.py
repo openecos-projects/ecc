@@ -496,6 +496,8 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
+        from chipcompiler.engine.storage.generations import resolve_step_artifact
+
         add_file(
             role="final.design.verilog",
             source=filler_verilog,
@@ -504,10 +506,9 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
-        filler_output = filler_dir / "output"
         add_file(
             role="final.design.def",
-            source=filler_output / f"{design}_filler.def.gz",
+            source=resolve_step_artifact(filler_dir, f"output/{design}_filler.def.gz", StepEnum.FILLER.value),
             destination=f"final/design/{design}.def.gz",
             required=True,
             source_workspace_id=filler_ws_id,
@@ -526,7 +527,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
         add_file(
             role="final.design.gds",
-            source=gds_dir / "output" / f"{design}_{gds_source_step}.gds",
+            source=resolve_step_artifact(gds_dir, f"output/{design}_{gds_source_step}.gds", gds_source_step),
             destination=f"final/design/{design}.gds",
             required=True,
             source_workspace_id=gds_ws_id,
@@ -534,7 +535,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         )
         add_file(
             role="final.design.image",
-            source=filler_output / f"{design}_filler.png",
+            source=resolve_step_artifact(filler_dir, f"output/{design}_filler.png", StepEnum.FILLER.value),
             destination=f"final/design/{design}.png",
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,

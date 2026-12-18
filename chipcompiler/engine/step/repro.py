@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,28 @@ from chipcompiler.engine.step.managed import (
 )
 
 _REPRO_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "contracts" / "repro-manifest.v1.schema.json"
+_REQUIRED_REPRO_KEYS = frozenset(
+    {"schema_version", "attempt_id", "invocation_id", "fingerprint", "runtime_identity", "inputs", "invocation_template"}
+)
+_REQUIRED_RUNTIME_KEYS = frozenset(
+    {"step_id", "step_kind", "capability", "tool_id", "tool_version", "tool_artifact_sha256"}
+)
+
+
+def _snapshot_workspace_state(workspace_dir: Path) -> str:
+    """Compute a deterministic digest of workspace files (rel_path, size, mtime_ns) to prove zero mutation (P1-N06)."""
+    if not workspace_dir.is_dir():
+        return ""
+    h = hashlib.sha256()
+    root = workspace_dir.resolve()
+    for p in sorted(root.rglob("*")):
+        try:
+            rel = p.relative_to(root).as_posix()
+            st = p.lstat()
+            h.update(f"{rel}:{st.st_mode}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+        except OSError:
+            continue
+    return h.hexdigest()
 
 
 def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
@@ -34,6 +57,31 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
         raise WorkspaceError(
             "contract.incompatible_schema",
             f"Unsupported repro manifest schema_version={manifest.get('schema_version')!r}.",
+            category="contract",
+            exit_code=23,
+        )
+    # P1-05 / P1-N06: Enforce zero-dependency structural validation even when jsonschema is absent!
+    missing = _REQUIRED_REPRO_KEYS - set(manifest.keys())
+    if missing:
+        raise WorkspaceError(
+            "contract.incompatible_schema",
+            f"repro-manifest.v1.json missing required keys: {sorted(missing)}",
+            category="contract",
+            exit_code=23,
+        )
+    rt = manifest.get("runtime_identity")
+    if not isinstance(rt, dict) or not _REQUIRED_RUNTIME_KEYS.issubset(rt.keys()):
+        raise WorkspaceError(
+            "contract.incompatible_schema",
+            "repro-manifest.v1.json runtime_identity missing required fields.",
+            category="contract",
+            exit_code=23,
+        )
+    tpl = manifest.get("invocation_template")
+    if not isinstance(tpl, dict) or not isinstance(tpl.get("argv_redacted"), list) or not tpl["argv_redacted"]:
+        raise WorkspaceError(
+            "contract.incompatible_schema",
+            "repro-manifest.v1.json invocation_template.argv_redacted must be a non-empty list.",
             category="contract",
             exit_code=23,
         )
@@ -53,19 +101,25 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
         except ImportError:
             pass
 
-    # Verify input_manifest_sha256 matches upstream_generation_ids
+    # Verify input_manifest_sha256 matches upstream_generation_ids AND any referenced input files!
     inputs = manifest.get("inputs") or {}
     upstream = inputs.get("upstream_generation_ids")
     expected_input_sha = inputs.get("input_manifest_sha256")
-    if isinstance(upstream, dict) and isinstance(expected_input_sha, str):
-        computed = hashlib.sha256(json.dumps(upstream, sort_keys=True).encode("utf-8")).hexdigest()
-        if computed != expected_input_sha:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                "repro-manifest input_manifest_sha256 digest mismatch.",
-                category="contract",
-                exit_code=23,
-            )
+    if not isinstance(upstream, dict) or not isinstance(expected_input_sha, str) or len(expected_input_sha) != 64:
+        raise WorkspaceError(
+            "artifact.corrupt_or_stale",
+            "repro-manifest inputs must carry upstream_generation_ids and 64-hex input_manifest_sha256.",
+            category="contract",
+            exit_code=23,
+        )
+    computed = hashlib.sha256(json.dumps(upstream, sort_keys=True).encode("utf-8")).hexdigest()
+    if computed != expected_input_sha:
+        raise WorkspaceError(
+            "artifact.corrupt_or_stale",
+            "repro-manifest input_manifest_sha256 digest mismatch.",
+            category="contract",
+            exit_code=23,
+        )
 
 
 def find_repro_manifest(
@@ -171,12 +225,35 @@ def run_repro(
         encoding="utf-8",
     )
 
-    # Materialize sandbox-scoped argv and execute via authoritative ProcessManagedToolRunner
-    resolved_argv = tuple(
-        str(sandbox_dir) + tok[len("<cwd>") :] if tok.startswith("<cwd>") else tok
-        for tok in argv_template
-    )
-    env_whitelist = dict((manifest.get("inputs") or {}).get("env_whitelist") or {})
+    # Materialize sandbox-scoped argv and verify NO argument points back into the live workspace (P1-N06).
+    ws_str = str(workspace_dir.resolve())
+    resolved_argv_list: list[str] = []
+    for idx, tok in enumerate(argv_template):
+        if tok.startswith("<cwd>"):
+            resolved_argv_list.append(str(sandbox_dir) + tok[len("<cwd>") :])
+        else:
+            if idx > 0 and ws_str and ws_str in tok:
+                raise WorkspaceError(
+                    "repro.sandbox_not_isolated",
+                    f"Repro argv argument references original workspace path: {tok}",
+                    category="validation",
+                )
+            resolved_argv_list.append(tok)
+    resolved_argv = tuple(resolved_argv_list)
+
+    # P1-N06: Build sanitized minimal environment from whitelist + minimal PATH (never inherit ambient secrets!).
+    env_whitelist = {
+        str(k): str(v)
+        for k, v in dict((manifest.get("inputs") or {}).get("env_whitelist") or {}).items()
+    }
+    sanitized_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(sandbox_dir),
+        "TMPDIR": str(sandbox_dir),
+        **env_whitelist,
+    }
+
+    before_ws_digest = _snapshot_workspace_state(workspace_dir)
     runner = ProcessManagedToolRunner()
     report = runner.invoke(
         InvocationSpec(
@@ -190,7 +267,8 @@ def run_repro(
             attempt_id=f"repro_{manifest['attempt_id']}",
             invocation_id=str(manifest["invocation_id"]),
             pass_id=str(runtime_id.get("pass_id") or "main"),
-            env=env_whitelist,
+            env=sanitized_env,
+            inherit_env=False,
             log_dir=sandbox_dir / "logs",
             quarantine_dir=sandbox_dir / ".quarantine",
             upstream_generation_ids=dict((manifest.get("inputs") or {}).get("upstream_generation_ids") or {}),
@@ -199,6 +277,8 @@ def run_repro(
             threads=int(runtime_id.get("threads", 1)),
         )
     )
+    after_ws_digest = _snapshot_workspace_state(workspace_dir)
+    workspace_mutated = before_ws_digest != after_ws_digest
 
     return {
         "status": "reproduced" if (report.raw_returncode != 0 or report.timed_out) else "passed",
@@ -214,5 +294,5 @@ def run_repro(
         "signal_name": report.signal_name,
         "timed_out": report.timed_out,
         "termination_record_path": str(report.termination_record_path),
-        "workspace_mutated": False,
+        "workspace_mutated": workspace_mutated,
     }

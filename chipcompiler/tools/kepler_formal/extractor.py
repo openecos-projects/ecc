@@ -42,6 +42,9 @@ _INCONCLUSIVE_MARKERS = (
     "Verification: Inconclusive",
     "SAT solver finished: UNKNOWN",
     "resource limit reached",
+    "SEC was inconclusive before completing max_k",
+    "SEC was inconclusive up to max_k",
+    "SEC verification did not produce a proof or counterexample.",
 )
 
 
@@ -116,12 +119,14 @@ def classify_kepler_formal_output(
             gate_status="unknown",
         )
 
-    if any(m in log_text for m in _INCONCLUSIVE_MARKERS):
+    if any(m in log_text for m in _INCONCLUSIVE_MARKERS) or (
+        returncode == 2 and ("SEC" in log_text or "inconclusive" in log_text.lower())
+    ):
         return KeplerClassification(
             verdict="Inconclusive",
             proven=False,
             canonical_code="formal.inconclusive",
-            reason="kepler-formal returned an inconclusive verdict.",
+            reason="kepler-formal returned an inconclusive verdict (did not produce a proof or counterexample).",
             execution_status="completed",
             domain_status="inconclusive",
             gate_status="unknown",

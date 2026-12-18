@@ -259,12 +259,20 @@ def execute_step_subprocess(
                 FailureKind.ENGINE_ERROR,
                 f"{step_tag} worker parameters could not be reloaded: {exc}",
             )
+    child_terms = result.get("child_terminations") if isinstance(result, dict) else None
+    step_committed = (
+        failure is None
+        and cancel_error is None
+        and isinstance(result, dict)
+        and result.get("committed") is True
+    )
     resource_observation = _attach_d5_arbitration(
         resource_observation,
         attempt_id=attempt_id,
         returncode=returncode,
-        step_committed=(failure is None and cancel_error is None),
+        step_committed=step_committed,
         cancelled=(cancel_error is not None),
+        child_terminations=child_terms if isinstance(child_terms, list) else None,
     )
     return _result(
         start_time,
@@ -362,14 +370,48 @@ def _attach_d5_arbitration(
     returncode: int | None,
     step_committed: bool,
     cancelled: bool = False,
+    child_terminations: list[dict] | None = None,
 ) -> dict:
-    """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05)."""
+    """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05, P1-12, P0-15).
+
+    Reads the exact canonical observation keys emitted by `resource_observation.py`
+    (`oom_kill_delta`, `process_tree_isolated`, `resource_domain_exclusive`,
+    `victim_identity_verified`, `evidence_complete`) and incorporates any persisted
+    per-invocation child wait-status when an inner tool crashed or was signalled.
+    """
     from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
 
     obs = dict(resource_observation or {})
-    sig_num = -returncode if isinstance(returncode, int) and returncode < 0 else None
-    cgroup_delta = obs.get("cgroup_oom_kill_delta")
-    oom_delta = cgroup_delta if isinstance(cgroup_delta, int) and not isinstance(cgroup_delta, bool) and cgroup_delta >= 0 else 0
+    effective_rc = returncode
+    # P0-15: Prefer an independent negative signal wait-status recorded for a child invocation
+    # when the outer Python worker caught it and exited with a non-negative status.
+    if (effective_rc is None or effective_rc >= 0) and child_terminations:
+        for term in reversed(child_terminations):
+            if not isinstance(term, dict):
+                continue
+            child_rc = term.get("raw_returncode")
+            if isinstance(child_rc, int) and not isinstance(child_rc, bool) and child_rc < 0:
+                effective_rc = child_rc
+                break
+
+    sig_num = -effective_rc if isinstance(effective_rc, int) and effective_rc < 0 else None
+    raw_delta = obs.get("oom_kill_delta")
+    if raw_delta is None and "cgroup_oom_kill_delta" in obs:
+        raw_delta = obs.get("cgroup_oom_kill_delta")
+    oom_delta = (
+        raw_delta
+        if isinstance(raw_delta, int) and not isinstance(raw_delta, bool) and 0 <= raw_delta <= 9007199254740991
+        else 0
+    )
+    exclusive = bool(
+        obs.get("resource_domain_exclusive")
+        if "resource_domain_exclusive" in obs
+        else obs.get("cgroup_isolated", False)
+    )
+    tree_isolated = bool(obs.get("process_tree_isolated", False))
+    victim_verified = bool(obs.get("victim_identity_verified", False))
+    evidence_complete = bool(obs.get("evidence_complete", False))
+
     stop_decisions = (
         [{"event_id": f"stop_cancel_{attempt_id}", "reason": "user_cancel", "accepted_seq": 1, "dispatch_state": "sent"}]
         if cancelled
@@ -380,7 +422,7 @@ def _attach_d5_arbitration(
             "attempt_id": attempt_id,
             "alive": False,
             "exit_kind": "posix_child",
-            "raw_returncode": returncode,
+            "raw_returncode": effective_rc,
             "signal_number": sig_num,
             "step_bound": True,
         },
@@ -392,15 +434,17 @@ def _attach_d5_arbitration(
         {
             "oom_kill_delta": oom_delta,
             "docker_oom_killed": False,
-            "process_tree_isolated": True,
-            "resource_domain_exclusive": bool(obs.get("cgroup_isolated", False)),
-            "victim_identity_verified": bool(obs.get("victim_identity_verified", False)),
-            "evidence_complete": bool(obs.get("evidence_complete", True)),
+            "process_tree_isolated": tree_isolated,
+            "resource_domain_exclusive": exclusive,
+            "victim_identity_verified": victim_verified,
+            "evidence_complete": evidence_complete,
         },
     )
     obs["arbitration"] = arb.to_dict()
-    obs["raw_returncode"] = returncode
+    obs["raw_returncode"] = effective_rc
     obs["signal_number"] = sig_num
+    if child_terminations:
+        obs["child_terminations"] = list(child_terminations)
     return obs
 
 
@@ -517,18 +561,46 @@ def run_step_worker(
                 if "replay_attempt" in payload
                 else {}
             )
-            ok = (
-                tool_runner(
-                    workspace=workspace,
-                    step=step,
-                    ecc_module=engine,
-                    **replay,
-                )
-                is True
+            from chipcompiler.tools.protocol import StepReport
+
+            raw_outcome = tool_runner(
+                workspace=workspace,
+                step=step,
+                ecc_module=engine,
+                **replay,
             )
+            step_report = raw_outcome if isinstance(raw_outcome, StepReport) else getattr(step, "_last_step_report", None)
+            if isinstance(step_report, StepReport):
+                ok = step_report.status == "ok"
+                child_terms = [
+                    {
+                        "invocation_id": inv.invocation_id,
+                        "tool_id": inv.tool_id,
+                        "raw_returncode": inv.raw_returncode,
+                        "signal_number": inv.signal_number,
+                        "timed_out": inv.timed_out,
+                    }
+                    for inv in step_report.invocations
+                ]
+                if child_terms:
+                    result["child_terminations"] = child_terms
+                result["step_report_status"] = step_report.status
+            else:
+                ok = raw_outcome is True
+            # Also collect per-invocation child terminations recorded by runners (P0-15).
+            recorded_terms = getattr(step, "_child_terminations", None)
+            if isinstance(recorded_terms, list) and recorded_terms:
+                existing_terms = list(result.get("child_terminations") or [])
+                existing_terms.extend(recorded_terms)
+                result["child_terminations"] = existing_terms
         result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
     except (Exception, SystemExit) as exc:
+        # Persist any child termination wait-status captured before raising (P0-15).
+        recorded_terms = getattr(step, "_child_terminations", None)
+        if isinstance(recorded_terms, list) and recorded_terms:
+            result["child_terminations"] = list(recorded_terms)
+        result["committed"] = False
         # Downstream steps must see this attempt failed, not a missing answer.
         write_step_parameter_evidence(workspace, step, request.directory)
         response = build_step_response(request, step, succeeded=False, declared_spef=declared_spef)
@@ -546,6 +618,33 @@ def run_step_worker(
         request.directory,
         build_step_response(request, step, succeeded=outputs_complete, declared_spef=declared_spef),
     )
+    if outputs_complete and step.directory:
+        try:
+            from chipcompiler.engine.storage.generations import GenerationStore
+
+            gen_store = GenerationStore(Path(step.directory), str(step.name or "step"))
+            staging_dir = gen_store.prepare_staging(payload["attempt_id"])
+            (staging_dir / "commit-pointer.json").write_text(
+                json.dumps(
+                    {
+                        "attempt_id": payload["attempt_id"],
+                        "step": str(step.name or "step"),
+                        "tool": str(step.tool or ""),
+                    },
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            commit_res = gen_store.commit_generation(payload["attempt_id"])
+            result["active_generation_id"] = commit_res.generation_id
+            result["committed"] = True
+        except Exception:
+            # Fail closed on generation commit error (P0-N04): do not mark committed!
+            result["committed"] = False
+            outputs_complete = False
+    else:
+        result["committed"] = bool(outputs_complete)
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
 
