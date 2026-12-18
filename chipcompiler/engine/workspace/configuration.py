@@ -225,11 +225,11 @@ def _apply_workspace_parameters(
                 {"step": first_step, "state": selected.get("state") if selected else None},
             )
 
-    publish_macros = commit_step_output and "macro.placements" in (set_keys | unset_keys)
-    if publish_macros:
-        from chipcompiler.data.workspace.macro_location import macro_placements
+    from .macro_snapshot import publish_macro_snapshot
 
-        from .macro_snapshot import publish_macro_snapshot
+    previous_names = None
+    if commit_step_output and "macro.placements" in (set_keys | unset_keys):
+        from chipcompiler.data.workspace.macro_location import macro_placements
 
         previous_names = {entry["instance"] for entry in macro_placements(workspace)}
     changed = False
@@ -243,7 +243,7 @@ def _apply_workspace_parameters(
             changed = True
 
     repair = False
-    if not changed and publish_macros:
+    if not changed and previous_names is not None:
         _verify_published_macro_location(workspace)
         repair = publish_macro_snapshot(workspace, previous_names)
     if not changed and not repair:
@@ -272,7 +272,7 @@ def _apply_workspace_parameters(
     refresh_workspace_config(workspace)
     sync_flow_options_projection(workspace, persist=True)
     _prune_macro_location_after_write(workspace, set_keys)
-    if publish_macros:
+    if previous_names is not None:
         _verify_published_macro_location(workspace)
         if not repair:
             publish_macro_snapshot(workspace, previous_names)

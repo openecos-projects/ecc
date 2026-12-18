@@ -21,7 +21,7 @@ def _output(target, steps):
 
 def macro_snapshot_paths(target):
     # This iterator must be consumed under the lock, after crash recovery.
-    output = _output(target, load_flow_document(target / "home/flow.json")["steps"])
+    output = _output(target, load_flow_document(target / "home/flow.json").get("steps", []))
     if output is not None and (output / "design.edb").exists():
         yield output / "design.edb"
         yield output / "thumbnail.png"

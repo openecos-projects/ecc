@@ -1,6 +1,7 @@
 import gzip
 import json
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -181,7 +182,7 @@ END SPECIALNETS
 END DESIGN
 """)
     output.write_bytes(original)
-    from ecc_tools_bin import ecc_py
+    ecc_py = import_module("ecc_tools_bin.ecc_py")
 
     if hasattr(ecc_py, "eccdb"):
         before = files(edit_workspace)
