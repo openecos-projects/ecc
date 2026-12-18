@@ -149,7 +149,7 @@ def save_eccdb_snapshot(
                 clear = getattr(module, "clear_clock_tree", None)
                 if callable(clear):
                     clear()
-            if module.save_data(bundle, codec=codec) is False:
+            if module.save_data(bundle, codec=codec) is False or not bundle.is_file():
                 return False
         thumbnail = None
         if image is not None:

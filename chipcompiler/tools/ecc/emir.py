@@ -3,21 +3,26 @@
 import shlex
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.analysis.qor.emir import read_emir_report
+from chipcompiler.data import EccStep, StateEnum, StepEnum, StepMetrics, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
 from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.emir_artifacts import (
+    EMIR_REPORTER_DIRECTORY,
     discard_ir_snapshot,
+    emir_feature_summary,
     publish_emir_reports,
     publish_ir_snapshot,
 )
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
+from chipcompiler.tools.ecc.metrics import save_step_metrics
 from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.geometry_display import display_manifest
-from chipcompiler.utility import json_read
+from chipcompiler.utility import json_read, json_write
 
 #: The packaged placeholder technology file the workspace injects when none is
 #: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
@@ -39,7 +44,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
     manifest = display_manifest(step)
     discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], manifest)
     config = json_read(workspace.config[StepEnum.EMIR.value])
-    if config.get("allow_unmapped_pg_pins", False):
+    allow_unmapped = config.get("allow_unmapped_pg_pins", False)
+    if allow_unmapped:
         workspace.logger.warning(
             "Exploratory EMIR: unmapped PG pins are allowed. See supply_coverage.rpt for "
             "omitted currents; successful execution is not full-chip EMIR signoff."
@@ -57,7 +63,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         return False
-    if technology_is_synthetic(technology_file):
+    synthetic = technology_is_synthetic(technology_file)
+    if synthetic:
         workspace.logger.warning(
             "EMIR uses synthetic test data (%s) and cannot support foundry signoff. %s",
             Path(technology_file).name,
@@ -84,7 +91,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
             or pdn_directory / "data" / "fp" / "pdn_generator" / "power.ploc",
             spef_path=spef_path,
             supply_ground_pins=config.get("supply_ground_pins", {}),
-            allow_unmapped_pg_pins=config.get("allow_unmapped_pg_pins", False),
+            allow_unmapped_pg_pins=allow_unmapped,
         )
         if not initialized:
             workspace.logger.error("Failed to initialize EMIR")
@@ -129,8 +136,26 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
             )
         except Exception as error:
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Success)
-    return True
+    # Use the current native output even if copying reports failed partway.
+    native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
+    facts = read_emir_report(workspace.directory, native)
+    measurements = {
+        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
+        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
+    }
+    details = emir_feature_summary(
+        native, technology_is_synthetic=synthetic, allow_unmapped_pg_pins=allow_unmapped
+    )
+    saved = (
+        step.feature.step is not None
+        and json_write(step.feature.step, {"emir": {**measurements, **details}})
+        and save_step_metrics(workspace, step, StepMetrics(data=measurements))
+    )
+    return finalize_save_stage(
+        sub_flow,
+        saved=saved,
+        on_saved=lambda: runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+    )
 
 
 def _typical_spef_path(workspace: Workspace, step: EccStep, runner) -> str:
