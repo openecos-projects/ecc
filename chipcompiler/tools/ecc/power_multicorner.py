@@ -8,15 +8,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.tools.ecc.artifact_reuse import existing_input_bundle
 from chipcompiler.tools.ecc.corner_runner import (
     check_cancelled,
     corner_workers,
     isolated_corner_module,
     run_corner_processes,
 )
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.metrics import build_metrics_power
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_artifacts import (
     aggregate_worst_case_power,
     discard_power_artifacts,
@@ -36,6 +37,7 @@ from chipcompiler.tools.ecc.sta_qor import (
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
+from chipcompiler.utility.threads import thread_budget
 
 CornerRunner = Callable[[list[tuple], int, Callable[[], None]], None]
 
@@ -75,13 +77,14 @@ def _validate_signoff_item(workspace: Workspace, item: dict) -> bool:
 
 def _run_ipw_once(
     log_error: Callable[[str], None],
-    ecc_module: ECCToolsModule,
+    ecc_module: EccDbModule,
     *,
     output_dir: str | Path,
     lib_paths: list[str],
     sdc_path: str | Path,
     spef_path: str,
     replay_geometry_dir: str = "",
+    thread_number: int | None = None,
 ) -> Path | None:
     if not ecc_module.init_pw(
         output_dir=output_dir,
@@ -89,6 +92,7 @@ def _run_ipw_once(
         sdc_path=sdc_path,
         spef_path=spef_path,
         replay_geometry_dir=replay_geometry_dir,
+        thread_number=thread_number,
     ):
         log_error("Failed to initialize power analysis")
         return None
@@ -116,6 +120,7 @@ def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Pa
                 lib_paths=job["lib_paths"],
                 sdc_path=job["sdc_path"],
                 spef_path=job["spef_file"],
+                thread_number=job.get("thread_number"),
             )
             is None
         ):
@@ -178,7 +183,7 @@ def _corner_job(
 def _run_corner_analyses(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule,
+    ecc_module: EccDbModule,
     *,
     nominal_item: dict,
     nominal_data_dir: str | Path,
@@ -200,20 +205,27 @@ def _run_corner_analyses(
         or ""
     )
     with ExitStack() as stack:
+        workers = min(corner_workers(workspace), max(1, len(corner_plan)))
         tasks: list[tuple] = []
         if corner_plan:
             staging_root.mkdir(parents=True, exist_ok=True)
             snapshot = (
-                Path(stack.enter_context(TemporaryDirectory(prefix="agent-pw-", dir=staging_root)))
-                / "snapshot"
+                Path(stack.enter_context(TemporaryDirectory(prefix="ecc-pw-", dir=staging_root)))
+                / "design.edb"
             )
-            ecc_module.save_data(snapshot)
+            source = existing_input_bundle(step)
+            if source is not None and ecc_module.loaded_from_bundle(source):
+                link_or_copy_atomic(source, snapshot)
+            else:
+                ecc_module.save_data(snapshot)
             if not ecc_module.is_db_data_exists(snapshot):
                 workspace.logger.error("Power analysis database snapshot is incomplete")
                 return None
             db_config = os.fspath(workspace.config.get("db", ""))
+            threads_per_worker = max(1, thread_budget(default=128) // workers)
             for item, data_dir in corner_plan:
                 job, log_path = _corner_job(workspace, step, item, data_dir)
+                job["thread_number"] = threads_per_worker
                 tasks.append((db_config, snapshot, job, log_path))
 
         check()
@@ -228,14 +240,14 @@ def _run_corner_analyses(
         )
         if nominal_dataset is None:
             return None
-        run_corners_fn(tasks, corner_workers(workspace), check)
+        run_corners_fn(tasks, workers, check)
     return nominal_dataset
 
 
 def run_multicorner_power_analysis(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule,
+    ecc_module: EccDbModule,
     *,
     sub_flow,
     signoff_items: list[dict],

@@ -351,7 +351,9 @@ def test_repair_antennas_records_its_result_and_clears_stale_ones(
     module.repair_antenna.side_effect = repair_antenna
 
     assert repair_antennas(workspace, step, module) is True
-    assert stale.read_text(encoding="utf-8") == receipt
+    assert not stale.exists()
+    published = tmp_path / "filler_ecc" / "feature" / "antenna_repair.step.json"
+    assert published.read_text(encoding="utf-8") == receipt
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.antenna.repair"]["state"] == state
     assert text in items["quality.antenna.repair"]["summary"]

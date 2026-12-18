@@ -53,6 +53,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                         "kind": "feature",
                         "path": "feature/lvs.step.json",
                         "selector": "/violations",
+                        "aggregation": "length",
                     },
                 }
             ],
@@ -61,6 +62,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                     "kind": "feature",
                     "path": "feature/lvs.step.json",
                     "selector": "/violations",
+                    "aggregation": "length",
                 }
             ],
         }

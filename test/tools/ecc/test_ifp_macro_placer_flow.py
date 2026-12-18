@@ -13,6 +13,7 @@ from chipcompiler.data.workspace import init_workspace_config, refresh_workspace
 from chipcompiler.rtl2gds.builder import build_flow_range
 from chipcompiler.tools import ecc, eda
 from chipcompiler.tools.ecc import runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_read
 
 PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
@@ -20,7 +21,8 @@ PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
 
 @pytest.fixture
 def native(monkeypatch):
-    module = Mock(spec=ecc.ECCToolsModule)
+    module = Mock(spec=EccDbModule)
+    module.eccdb_database = Mock()
     module.run_macro_placement.return_value = True
     module.tcl_save.side_effect = lambda path: path.write_text("placeInstance ram 1 2 R0\n")
     monkeypatch.setattr(runner, "save_data", Mock(return_value=True))
@@ -81,7 +83,7 @@ def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
         assert placer["file_path"] == location
 
 
-def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
+def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native, monkeypatch):
     workspace = _workspace(tmp_path)
     shared = workspace.config["floorplan"]
     tcl = workspace.config["macro_location"]
@@ -110,6 +112,11 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
         "placements": [{"instance": "ram", "x": 5, "y": 6, "orientation": "R0"}]
     }
     refresh_workspace_config(workspace)
+    apply = Mock()
+    monkeypatch.setattr("chipcompiler.tools.ecc.macro_placement.apply_manual_placements", apply)
     assert eda._run_step(workspace, macro, native)
+    apply.assert_called_once_with(
+        native.eccdb_database, workspace.parameters.data["macro"]["placements"]
+    )
     native.run_macro_placement.assert_called_once_with()
     assert_static_post()

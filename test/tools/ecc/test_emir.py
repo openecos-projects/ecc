@@ -319,6 +319,38 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
     ]
 
 
+@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
+@pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
+def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
+    tmp_path, supply_returns, allow_unmapped_pg_pins
+):
+    from chipcompiler.tools.ecc.eccdb_module import thread_budget
+
+    database = Mock()
+    module = EccDbModule(database)
+    assert module.init_emir(
+        tmp_path / "emir",
+        tmp_path / "power.tsv",
+        tmp_path / "process.tech",
+        tmp_path / "power.ploc",
+        supply_ground_pins=supply_returns,
+        allow_unmapped_pg_pins=allow_unmapped_pg_pins,
+    )
+    assert module.run_emir()
+    assert module.destroy_emir()
+    database.run_emir.assert_called_once_with(
+        options={
+            "power": str(tmp_path / "power.tsv"),
+            "temp_directory_path": str(tmp_path / "emir"),
+            "technology_file_path": str(tmp_path / "process.tech"),
+            "ploc_files": [str(tmp_path / "power.ploc")],
+            "supply_ground_pins": supply_returns,
+            "allow_unmapped_pg_pins": allow_unmapped_pg_pins,
+            "thread_number": thread_budget(default=128),
+        }
+    )
+
+
 def test_emir_without_an_upstream_power_analysis_fails_before_native_init(emir_case, tmp_path):
     workspace, step, module, _save_data = emir_case
     write_request(_emir_request(tmp_path, power=False))
@@ -445,10 +477,19 @@ def test_completed_emir_saves_measured_qor(emir_case):
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
+        "emir_em_applicable": 2,
+        "emir_em_evaluated": 2,
+        "emir_em_coverage_percent": 100,
+        "emir_exploratory": 0,
+        "emir_technology_is_synthetic": 0,
     }
+    from chipcompiler.tools.ecc.metrics import build_metrics_emir
+
+    assert build_metrics_emir(workspace, step)
+    assert json_read(step.analysis.qor_metrics)["metrics"] == payload["metrics"]
 
 
-def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case):
+def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case, monkeypatch):
     workspace, step, module, _ = emir_case
     native = step.data.steps["emir"] / "emir_reporter"
     native.mkdir(parents=True, exist_ok=True)
@@ -472,12 +513,18 @@ def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case)
         "unmapped_power_current_a 2e-05\nunmapped_ground_current_a 3e-05\n"
         "supplies_without_both_contacts 2\n"
     )
+    from chipcompiler.tools.ecc import metrics as metrics_module
+
+    save = Mock(wraps=metrics_module.save_step_metrics)
+    monkeypatch.setattr(metrics_module, "save_step_metrics", save)
     assert runner.run_step(workspace, step, module)
     measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
-    payload = json_read(step.analysis.qor_metrics)
-    assert {m["id"]: m["value"] for m in payload["metrics"]} == measurements
-    assert json_read(step.feature.step)["emir"] == {
+    assert save.call_args.args[2].data == measurements
+    feature = json_read(step.feature.step)["emir"]
+    assert feature == {
         **measurements,
+        "ir_worst_nets": feature["top_ir_hotspots"],
+        "ground_reference_v": 1.0,
         "technology_is_synthetic": False,
         "exploratory": True,
         "supply_coverage": {
@@ -584,10 +631,31 @@ def test_emir_unevaluated_violations_are_not_reported_as_clean(emir_case):
 
 def test_emir_metrics_write_failure_marks_save_incomplete(emir_case, monkeypatch):
     workspace, step, module, _ = emir_case
-    monkeypatch.setattr("chipcompiler.tools.ecc.emir.save_step_metrics", Mock(return_value=False))
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.metrics.save_step_metrics", Mock(return_value=False)
+    )
     analyze = Mock()
     monkeypatch.setattr(runner, "run_analysis", analyze)
 
     assert not runner.run_step(workspace, step, module)
     assert step.subflow.steps[-1]["state"] == "Incomplete"
     analyze.assert_not_called()
+
+
+def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
+    from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
+
+    data_dir = tmp_path / "data"
+    reporter_dir = data_dir / "emir_reporter"
+    reporter_dir.mkdir(parents=True)
+    (reporter_dir / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
+    (reporter_dir / "ir-0-0.gdisplay").write_bytes(b"ECOSDSP1")
+
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+    (report_dir / "ir_windows.tsv").write_text("stale window\n")
+
+    publish_emir_reports(data_dir, report_dir)
+
+    assert (report_dir / "ir.rpt").is_file()
+    assert not (report_dir / "ir_windows.tsv").exists()

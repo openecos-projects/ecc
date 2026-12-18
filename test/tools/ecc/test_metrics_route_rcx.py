@@ -145,7 +145,7 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
         "source": {
             "kind": "feature",
             "path": "feature/routing.step.json",
-            "selector": "/routing/LA",
+            "selector": "/routing/LA/total_overflow",
         },
         "description": "Route layer assignment overflow is present.",
     }

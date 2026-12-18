@@ -19,6 +19,5 @@ def save_harden_layout(
             raise RuntimeError("EccDB snapshot was not published")
         return True
     except Exception as error:
-        workspace._runtime_publication_degraded = True
         workspace.logger.warning("Harden layout view unavailable: %s", error)
         return False

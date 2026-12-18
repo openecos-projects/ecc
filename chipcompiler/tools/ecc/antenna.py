@@ -1,6 +1,5 @@
 """iMJ antenna verification runner and report/coverage helpers."""
 
-import shutil
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
@@ -177,6 +176,9 @@ def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: EccModule) 
             "Antenna repair did not record a valid result. Check remaining antenna violations."
         )
         return False
+    for source, target in publications:
+        if source.is_file():
+            move_file_atomic(source, target)
     return True
 
 
@@ -196,6 +198,10 @@ def run_antenna_check(
         raise ValueError("Antenna check step JSON path is not configured")
     # A failed rerun must not expose an old report as the current result.
     native_report.unlink(missing_ok=True)
+    detail = native_report.with_name("antenna_violations.json")
+    archive = step_json_path.with_name("antenna_violations.json.gz")
+    for stale in (detail, archive, archive.with_suffix("")):
+        stale.unlink(missing_ok=True)
     report_path.unlink(missing_ok=True)
     step_json_path.unlink(missing_ok=True)
 
@@ -227,8 +233,14 @@ def run_antenna_check(
         if not step_json_path.is_file():
             workspace.logger.error("Antenna check step JSON is missing: %s", step_json_path)
             return False
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(native_report, report_path)
+        move_file_atomic(native_report, report_path)
+        if detail.is_file():
+            compress_file_atomic(detail, archive)
+            payload = json_read_strict(step_json_path)
+            payload["detail_artifact"] = "feature/antenna_violations.json.gz"
+            if not json_write(step_json_path, payload):
+                return False
+            detail.unlink(missing_ok=True)
         # Success means execution/reporting completed, not zero violations
         # or complete antenna-rule coverage in the technology/cell LEFs.
         # Coverage is judged by the signoff checklist (quality.antenna.coverage);

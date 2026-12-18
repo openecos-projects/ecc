@@ -26,7 +26,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.step.spef import resolve_spef, spef_files
+from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.engine.signoff.analysis import CollectorAnalysisMixin
 from chipcompiler.engine.signoff.discovery import CollectorDiscoveryMixin
 from chipcompiler.engine.signoff.models import (
@@ -704,7 +704,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
         rcx_output_dir = rcx_dir / "output"
-        spef_paths = spef_files(rcx_output_dir) if rcx_output_dir.is_dir() else []
+        from chipcompiler.tools.ecc.spef_io import published_spefs
+
+        spef_paths = published_spefs(rcx_output_dir)
+        published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}
+        expected_spefs = {published_names.get(name, name) for name in expected_spefs}
         if expected_spefs:
             expected_spefs = {resolve_spef(rcx_output_dir / name).name for name in expected_spefs}
             for spef_name in sorted(expected_spefs):

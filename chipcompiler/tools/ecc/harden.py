@@ -11,8 +11,6 @@ from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 
-from .gds_provenance import reuse_filler_gds
-
 
 def export_harden_views(
     workspace: Workspace,
@@ -20,7 +18,7 @@ def export_harden_views(
     ecc_module: EccModule,
     items: list[dict],
     sta_config: str,
-) -> bool:
+) -> None:
     from chipcompiler.replay.events import export_phase
 
     if step.output.lib is None:
@@ -88,6 +86,6 @@ def export_harden_views(
     with export_phase("gds", str(step.output.gds or "")):
         export_step_gds(workspace, step, ecc_module)
     assert typical_model is not None
-    shutil.copyfile(typical_model, default_lib)
+    link_or_copy_atomic(typical_model, default_lib)
     if not json_write(model_root / "manifest.json", {"schema_version": 2, "models": models}):
         raise RuntimeError("Failed to publish Harden timing-model manifest")

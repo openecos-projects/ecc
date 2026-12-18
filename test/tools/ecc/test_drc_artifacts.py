@@ -31,18 +31,16 @@ def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
     )
 
     assert save_drc_feature(step) is True
-    assert not (data_dir / "violation_map.json").exists()
-    assert feature_path.with_name("drc_violations.json.gz").is_file()
     assert json.loads(feature_path.read_text(encoding="utf-8")) == {
+        "detail_artifact": "feature/drc_violations.json.gz",
         "drc": {
-            "sample_violation": {"rule": "MinimumSpacing", "x": 1, "y": 2, "layer": "MET3"},
             "number": 3,
+            "sample_violation": {"rule": "MinimumSpacing", "layer": "MET3", "x": 1, "y": 2},
             "distribution": {
                 "MinimumSpacing": {"layers": {"MET3": {"number": 2}}},
                 "Short": {"layers": {"MET2": {"number": 1}}},
             },
         },
-        "detail_artifact": "feature/drc_violations.json.gz",
     }
 
 

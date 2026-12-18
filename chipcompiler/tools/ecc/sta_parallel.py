@@ -4,6 +4,9 @@ Parallel STA applies to every workspace's `sta` step. The generated STA
 configuration supplies the upper bound; memory headroom limits dispatch.
 """
 
+import json
+import multiprocessing
+import os
 import shutil
 import sys
 import time
@@ -14,8 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import Workspace, is_sta_step
-from chipcompiler.engine.memory import read_memory_status
-from chipcompiler.engine.step.execution import get_process_rss_mb
+from chipcompiler.engine.memory import get_process_rss_mb, read_memory_status
 from chipcompiler.engine.worker import arm_parent_death_signal as _arm_parent_death_signal
 from chipcompiler.tools.ecc import runner, signoff
 from chipcompiler.tools.ecc.artifact_reuse import (
@@ -35,6 +37,7 @@ from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.utility import json_read
 from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.path import MissingPathError, require_path
+from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
 # SymbolTable, LibMastersPod, DesignGlobalPod, DesignInstancesPod,
 # DesignNetlistCsrPod and TechRulesOpaque. ChunkBuilder writes schema major 1 for all.
@@ -44,7 +47,29 @@ _STA_CHUNKS = (0x1, 0x5, 0x6, 0x8, 0x9, 0x1001)
 def sta_workers(workspace, step) -> int:
     if not is_sta_step(step):
         return 1
-    return corner_workers(workspace)
+    path = workspace.config.get("sta")
+    if not path:
+        return 1
+    with open(path, encoding="utf-8") as stream:
+        config = json.load(stream)
+    value = config.get("max_parallel_corners", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("STA max_parallel_corners must be a positive integer")
+    corner_count = sum(
+        len(corners) for group in config.get("signoff", []) for corners in group.values()
+    )
+    if sys.platform != "linux":
+        return 1
+    env_budget = env_thread_budget()
+    if env_budget is not None:
+        return min(value, max(1, corner_count), env_budget)
+    cpu_count = min(max(1, os.cpu_count() or 1), thread_budget())
+    return min(value, max(1, corner_count), cpu_count)
+
+
+def _memory_headroom_mb():
+    status = read_memory_status()
+    return max(0, status.available_mb - max(1024, status.total_mb * 0.1))
 
 
 def run_timing_corner(module, context, **job):

@@ -59,9 +59,25 @@ class MultiCornerFakePowerModule(FakePowerModule):
         self.report_by_spef = report_by_spef
         self.current_spef = ""
 
-    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+    def init_pw(
+        self,
+        output_dir,
+        lib_paths,
+        sdc_path,
+        spef_path,
+        replay_geometry_dir="",
+        *,
+        thread_number=None,
+    ):
         self.current_spef = str(spef_path)
-        return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
+        return super().init_pw(
+            output_dir,
+            lib_paths,
+            sdc_path,
+            spef_path,
+            replay_geometry_dir,
+            thread_number=thread_number,
+        )
 
     def run_pw(self, mode="average", *, window_ns=None):
         from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
@@ -143,7 +159,7 @@ class _Case:
         monkeypatch.setattr(ecc_runner, "save_data", lambda **_kwargs: True)
         monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
         monkeypatch.setattr(
-            ecc_runner, "run_power_corner_processes", inline_corner_runner(self.module)
+            power_multicorner, "run_power_corner_processes", inline_corner_runner(self.module)
         )
 
     def run(self) -> bool:
@@ -257,7 +273,7 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, 
             dispatched.append(
                 {
                     "db_config": db_config,
-                    "snapshot_exists": Path(snapshot).is_dir(),
+                    "snapshot_exists": Path(snapshot).is_file(),
                     "output_dir": job["output_dir"],
                     "work_dir": job["work_dir"].is_dir(),
                     "log_path": log_path,
@@ -265,7 +281,7 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, 
             )
         inline(tasks, workers, check)
 
-    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", run_corners)
+    monkeypatch.setattr(power_multicorner, "run_power_corner_processes", run_corners)
 
     assert case.run() is True
     assert [entry["output_dir"].parts[-2:] for entry in dispatched] == [
@@ -280,12 +296,37 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, 
     assert not list(case.step.data.dir.glob("agent-pw-*"))
 
 
+def test_parallel_power_workers_reuse_only_the_current_eccdb_and_share_threads(
+    tmp_path, monkeypatch
+):
+    case = _Case(tmp_path, monkeypatch)
+    source = tmp_path / "input.edb"
+    source.write_bytes(b"current ECCDB")
+    case.step.input.db = source
+    case.module.loaded_from_bundle = lambda path: path == source
+    case.module.save_data = lambda *_: pytest.fail("unnecessary database export")
+    monkeypatch.setenv("ECC_THREADS", "6")
+    monkeypatch.setattr(power_multicorner, "corner_workers", lambda _: 3)
+    inline = inline_corner_runner(case.module)
+
+    def run_corners(tasks, workers, check):
+        assert workers == 3 and len(tasks) == 4
+        for _, snapshot, job, _ in tasks:
+            assert snapshot.read_bytes() == source.read_bytes()
+            assert job["thread_number"] == 2
+        inline(tasks, workers, check)
+
+    monkeypatch.setattr(power_multicorner, "run_power_corner_processes", run_corners)
+    assert case.run()
+    assert source.read_bytes() == b"current ECCDB"
+
+
 def test_power_analysis_without_extra_corners_skips_snapshot(tmp_path, monkeypatch):
     case = _Case(tmp_path, monkeypatch)
     case.items[:] = [item for item in case.items if item["corner"] == "TYP"]
     calls: list[list] = []
     monkeypatch.setattr(
-        ecc_runner, "run_power_corner_processes", lambda tasks, *_: calls.append(tasks)
+        power_multicorner, "run_power_corner_processes", lambda tasks, *_: calls.append(tasks)
     )
 
     assert case.run() is True
@@ -310,7 +351,7 @@ def test_corner_failure_publishes_nothing_and_removes_stale_outputs(tmp_path, mo
         inline(tasks[:-1], workers, check)
         raise RuntimeError("Corner worker exited with -6")
 
-    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", fail_on_last_corner)
+    monkeypatch.setattr(power_multicorner, "run_power_corner_processes", fail_on_last_corner)
 
     with pytest.raises(RuntimeError, match="exited with -6"):
         case.run()
@@ -413,7 +454,7 @@ def _worker_module(monkeypatch, *, run_ok: bool) -> list[str]:
     )
     monkeypatch.setattr(corner_runner, "arm_parent_death_signal", lambda: None)
     monkeypatch.setattr(corner_runner, "redirect_stdio_to_file", lambda *_: None)
-    monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
+    monkeypatch.setattr(corner_runner, "EccDbModule", lambda: module)
     return events
 
 

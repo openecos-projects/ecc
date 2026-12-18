@@ -57,7 +57,7 @@ def test_timing_publishes_reports_and_structured_data_separately(tmp_path, modes
         output_modes=modes,
     )
     assert {p.name for p in reports.glob("*")} == (
-        {"paths.rpt", "design.sdf"} if "report" in modes else set()
+        {"paths.rpt", "design.sdf.gz"} if "report" in modes else set()
     )
     assert {p.name for p in features.glob("*")} == (
         {"qor_summary.json"} if "structured" in modes else set()
