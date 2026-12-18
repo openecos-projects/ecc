@@ -117,6 +117,26 @@ def test_candidate_crash_fails_the_batch(tmp_path, monkeypatch, capsys):
     }
 
 
+@pytest.mark.parametrize("missing", ["step", "directory"])
+def test_incomplete_emir_step_is_incomparable(tmp_path, monkeypatch, missing):
+    stages = [*database.ZERO, "pre_floorplan", "synthesis", "post_route_lec", "harden"]
+    steps = {k: {"name": k, "directory": k, "state": "Unstart"} for k in stages}
+    if missing == "step":
+        del steps["emir"]
+        reason = "expected all required rtl2gds steps exactly once"
+    else:
+        del steps["emir"]["directory"]
+        reason = "invalid step path"
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/flow.json").write_text(json.dumps({"steps": list(steps.values())}))
+    monkeypatch.setattr(database, "inputs", lambda work: "same")
+    assert database.pair(tmp_path, tmp_path / "next", Path("a"), Path("b")) == {
+        "status": "incomparable",
+        "side": "idb",
+        "reason": reason,
+    }
+
+
 def test_missing_or_nonfinite_evidence_is_not_clean(tmp_path, monkeypatch):
     stages = [*database.ZERO, "pre_floorplan", "synthesis", "post_route_lec", "harden"]
     rows = [
@@ -217,43 +237,91 @@ def test_missed_antenna_rules_and_tns_change_with_shared_failures():
     assert report["increased_violations"] == ["unmodeled_max_cut_car_count"]
 
 
+# Same analyzed and explicit watts can round in either direction in 100 * watts / watts.
+BM64_WATTS = 0.0025020037390432446
+YSYX_WATTS = 0.00047361222632525974
+
+
+def write_pg_feature(directory, watts, percent, **override):
+    supply = {
+        "total_explicit_supply_power_w": watts,
+        "power_side_analyzed_w": watts,
+        "incomplete_supply_power_w": 0.0,
+        "coverage_percent": percent,
+        **override,
+    }
+    feature = directory / "feature/emir.step.json"
+    feature.parent.mkdir()
+    feature.write_text(json.dumps({"emir": {"supply_coverage": supply}}))
+
+
 @pytest.mark.parametrize(
-    "percent, expected",
+    "percent, watts, expected",
     [
-        (99.99999999999999, True),
-        (99.99999, False),
-        (99.99999999999997, False),
-        (100.00000000000001, False),
-        (None, False),
+        (100.0, None, True),
+        (99.99999999999999, YSYX_WATTS, True),
+        (100.00000000000001, BM64_WATTS, True),
+        (100.00000000000001, YSYX_WATTS, False),
+        (99.99999999999999, None, False),
+        (100.00000000000001, None, False),
+        (99.99999, YSYX_WATTS, False),
+        (99.99999999999997, YSYX_WATTS, False),
+        (100.00000000000003, BM64_WATTS, False),
+        (None, BM64_WATTS, False),
     ],
 )
 def test_pg_coverage_rounding_cannot_hide_unmapped_current(
-    tmp_path, monkeypatch, percent, expected
+    tmp_path, monkeypatch, percent, watts, expected
 ):
     stages = [*database.ZERO, "pre_floorplan", "synthesis", "post_route_lec", "harden"]
     rows = [
-        {"name": k, "directory": k, "state": "Success" if k == "emir" else "Unstart"}
-        for k in stages
+        {"name": k, "directory": f"{i}_{k}", "state": "Success" if k == "emir" else "Unstart"}
+        for i, k in enumerate(stages)
     ]
+    directory = tmp_path / rows[stages.index("emir")]["directory"]
     (tmp_path / "home").mkdir()
     (tmp_path / "home/flow.json").write_text(json.dumps({"steps": rows}))
-    analysis = tmp_path / "emir/analysis"
+    analysis = directory / "analysis"
     analysis.mkdir(parents=True)
-    (tmp_path / "emir/output/geometry").mkdir(parents=True)
+    (directory / "output/geometry").mkdir(parents=True)
+    if watts is not None:
+        write_pg_feature(directory, watts, percent)
     (analysis / "qor_metrics.json").write_text(
         json.dumps(
             {
                 "metrics": [
                     {"id": "emir_pg_coverage_percent", "value": percent},
+                    {"id": "emir_em_coverage_percent", "value": percent},
                     {"id": "emir_pg_unmapped_ground_current_a", "value": 1e-12},
                 ]
             }
         )
     )
     monkeypatch.setattr(database, "signoff", lambda *args: ("unknown", {}))
-    gates = database.measure(tmp_path, Path("ecc"), native=False)["gates"]
+    sample = database.measure(tmp_path, Path("ecc"), native=False)
+    assert sample["metrics"].get("emir_pg_coverage_percent") == percent
+    gates = sample["gates"]
     assert gates["emir_pg_coverage_percent"] is expected
+    assert gates["emir_em_coverage_percent"] is (percent in (100.0, 99.99999999999999))
     assert not gates["emir_pg_unmapped_ground_current_a"]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"power_side_analyzed_w": 0.002502003739043244},
+        {"total_explicit_supply_power_w": 0.0, "power_side_analyzed_w": 0.0},
+        {"total_explicit_supply_power_w": -BM64_WATTS, "power_side_analyzed_w": -BM64_WATTS},
+        {"incomplete_supply_power_w": float("nan")},
+        {"incomplete_supply_power_w": 1e-30},
+        {"incomplete_supply_power_w": False},
+        {"coverage_percent": 100.0},
+    ],
+)
+def test_pg_rounding_requires_matching_feature_evidence(tmp_path, override):
+    percent = 100.00000000000001
+    write_pg_feature(tmp_path, BM64_WATTS, percent, **override)
+    assert not database.full_pg_coverage(tmp_path, percent)
 
 
 def test_missing_corners_cannot_be_hidden_by_positive_coverage(tmp_path, monkeypatch):

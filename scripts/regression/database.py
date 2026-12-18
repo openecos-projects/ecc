@@ -206,14 +206,39 @@ def physical_outputs(work: Path, steps: dict, metrics: dict, *, native: bool) ->
     return gates
 
 
+def full_pg_coverage(directory: Path, percent: float | None) -> bool:
+    if percent == 100:
+        return True
+    if percent not in (100 - math.ulp(100.0), 100 + math.ulp(100.0)):
+        return False
+    # Reproduce the producer's multiply-before-divide rounding only for equal watts.
+    try:
+        supply = read(directory / "feature/emir.step.json")["emir"]["supply_coverage"]
+        total = supply["total_explicit_supply_power_w"]
+        analyzed = supply["power_side_analyzed_w"]
+        incomplete = supply["incomplete_supply_power_w"]
+        return (
+            all(type(x) in (float, int) and math.isfinite(x) for x in (total, analyzed, incomplete))
+            and total == analyzed > 0
+            and incomplete == 0
+            and supply["coverage_percent"] == percent == 100.0 * analyzed / total
+        )
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
 def measure(work: Path, cli: Path, *, native: bool) -> dict:
     rows = read(work / "home/flow.json")["steps"]
     steps = {s["name"]: s for s in rows}
-    if len(rows) != len(steps) or "harden" not in steps:
-        raise ValueError("expected unique rtl2gds steps")
+    required = {*ZERO, "synthesis", "pre_floorplan", "post_route_lec", "harden"}
+    if len(rows) != len(steps) or not required <= steps.keys():
+        raise ValueError("expected all required rtl2gds steps exactly once")
     if any(s["state"] == "Ongoing" for s in rows):
         raise ValueError("flow still running")
-    if any((work / s["directory"]).resolve().parent != work for s in rows):
+    if any(
+        not isinstance(s.get("directory"), str) or (work / s["directory"]).resolve().parent != work
+        for s in rows
+    ):
         raise ValueError("invalid step path")
     gates = {"step." + name: step["state"] == "Success" for name, step in steps.items()}
     metrics = {}
@@ -278,9 +303,11 @@ def measure(work: Path, cli: Path, *, native: bool) -> dict:
         "emir_em_evaluated",
     ):
         gates[key] = metrics.get(key, 0) > 0
-    for key in ("emir_em_coverage_percent", "emir_pg_coverage_percent"):
-        # A fully mapped supply can round to the adjacent float after conversion to percent.
-        gates[key] = 100 - math.ulp(100.0) <= metrics.get(key, -1) <= 100
+    em = metrics.get("emir_em_coverage_percent", -1)
+    gates["emir_em_coverage_percent"] = 100 - math.ulp(100.0) <= em <= 100
+    gates["emir_pg_coverage_percent"] = full_pg_coverage(
+        work / steps["emir"]["directory"], metrics.get("emir_pg_coverage_percent")
+    )
     gates["ir_reported"] = metrics.get("emir_ir_drop_ratio", -1) >= 0
     gates["real_technology"] = metrics.get("emir_technology_is_synthetic") == 0
     gates["lec"] = gates["step.post_route_lec"] and lec(work, steps) == "proven"
