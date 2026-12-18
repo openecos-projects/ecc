@@ -337,6 +337,14 @@ class DreamplaceModule:
                     engine.write_back(str(self.output_def))
                 if self.output_verilog:
                     engine.write_verilog(self.output_verilog)
+            elif (
+                mode is DreamplaceRunMode.TIMING_DRIVEN_DP
+                and place_io_engine in {"ecc", "eccdb"}
+                and self.output_def
+            ):
+                # The next Sizer pass consumes this intermediate DEF before the
+                # owning step publishes its final ECCDB snapshot.
+                engine.write_back(str(self.output_def))
 
             return True
 

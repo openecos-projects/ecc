@@ -434,27 +434,40 @@ def test_timing_driven_dp_params_and_log_isolation(tmp_path):
 
 
 def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monkeypatch):
+    import dreamplace.Params as params_module
+    import dreamplace.Placer as placer_module
+
     from chipcompiler.tools.ecc_dreamplace import runner as dreamplace_runner
-    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
 
     module: Any = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
     closed = []
     engine = SimpleNamespace(close=lambda: closed.append(True))
     out_def = tmp_path / "sizer_setup.def.gz"
+    out_def.write_text("stale")
 
-    def fake_run_tdp(self) -> bool:
-        assert self.output_def == out_def
-        assert self.output_verilog is None
-        Path(self.output_def).write_text("tdp def\n", encoding="utf-8")
-        return True
+    class FakeEngine:
+        def __init__(self, params):
+            assert params.place_io_engine == "eccdb"
 
+        def setup_rawdb(self, *, data_manager):
+            assert data_manager is engine
+
+        def run(self):
+            return {"status": "ok"}
+
+        def write_back(self, path):
+            assert Path(path) == out_def
+            assert not out_def.exists()
+            out_def.write_text("tdp def\n", encoding="utf-8")
+
+    monkeypatch.setattr(params_module, "Params", FakeParams)
+    monkeypatch.setattr(placer_module, "PlacementEngine", FakeEngine)
     monkeypatch.setattr(dreamplace_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(
         dreamplace_runner.ecc_runner,
         "create_db_engine",
         lambda *args, **kwargs: engine,
     )
-    monkeypatch.setattr(DreamplaceModule, "run_timing_driven_dp", fake_run_tdp)
 
     assert (
         dreamplace_runner.refine_layout_timing_dp(

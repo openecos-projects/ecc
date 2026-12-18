@@ -7,6 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.data.workspace.sdc import is_generated_sdc
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
@@ -290,6 +292,53 @@ def _run_hold_with_drv_recovery(
     return True
 
 
+def _can_rename_output_nets(workspace: Workspace) -> bool:
+    # Primary clocks and built-in constraints target ports/pins. Arbitrary
+    # Tcl in a legacy SDC or custom snippets can address physical net names.
+    if workspace.pdk.sdc is not None and not is_generated_sdc(workspace.pdk.sdc):
+        return False
+    return not SdcInputs.from_parameters(workspace.parameters.data).has_custom_tcl
+
+
+def _prepare_sizer_inputs(
+    workspace: Workspace, step: EccStep, output_dir: Path, cmd_path: Path
+) -> None:
+    """Materialize paired inputs from a private copy of the upstream snapshot."""
+    bundle = step.input.db
+    has_def = bool(step.input.def_ and Path(step.input.def_).is_file())
+    can_rename = step.name != StepEnum.PREPLACE.value and _can_rename_output_nets(workspace)
+    if (
+        not bundle
+        or Path(bundle).suffix != ".edb"
+        or not Path(bundle).is_file()
+        or (has_def and not can_rename)
+    ):
+        prepare_timing_context(workspace, step)
+        return
+
+    module = ecc_runner.create_db_engine(workspace, step)
+    if module is None:
+        raise RuntimeError("Cannot materialize ECC Sizer inputs")
+    try:
+        prepare_timing_context(workspace, step, module)
+        # Sizer may split a net shared by several outputs, then emit an
+        # assignment to the port while a cell still drives its namesake wire.
+        renamed = can_rename and module.eccdb_database.netlist.rename_shared_output_nets()
+        if has_def and not renamed:
+            return
+        definition = output_dir / "input.def"
+        module.def_save(definition)
+        verilog = step.input.verilog
+        if renamed:
+            verilog = output_dir / "input.v.gz"
+            module.verilog_save(verilog)
+            logger.info("Separated %d shared output nets for Sizer", len(renamed))
+        inputs = replace(step.input, def_=definition, verilog=verilog)
+        cmd_path.write_text(_cmd_text(workspace, replace(step, input=inputs)), encoding="utf-8")
+    finally:
+        module.close()
+
+
 def run_step(
     workspace: Workspace,
     step: EccStep,
@@ -346,21 +395,7 @@ def run_step(
     _delete_staging_outputs(step)
     sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Ongoing)
 
-    if not (step.input.def_ and Path(step.input.def_).is_file()):
-        bundle = step.input.db
-        if bundle and Path(bundle).suffix == ".edb" and Path(bundle).is_file():
-            module = ecc_runner.create_db_engine(workspace, step)
-            if module is None:
-                raise RuntimeError("Cannot materialize ECC Sizer's input DEF")
-            input_def = Path(output_dir) / "input.def"
-            try:
-                module.def_save(input_def)
-            finally:
-                module.close()
-            materialized = replace(step, input=replace(step.input, def_=input_def))
-            Path(cmd_path).write_text(_cmd_text(workspace, materialized), encoding="utf-8")
-
-    prepare_timing_context(workspace, step)
+    _prepare_sizer_inputs(workspace, step, Path(output_dir), Path(cmd_path))
     from chipcompiler.replay.capture import capture_step_database
 
     capture_step_database(workspace, step)

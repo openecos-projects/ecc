@@ -96,6 +96,19 @@ class SdcInputs:
         return cls(**values)
 
     @property
+    def has_custom_tcl(self) -> bool:
+        """Whether user snippets can reference design objects beyond the primary clocks."""
+        return any(
+            _has_commands(text)
+            for text in (
+                self.generated_clock_txt,
+                self.clk_group_txt,
+                self.io_constraint_txt,
+                self.timing_exception_txt,
+            )
+        )
+
+    @property
     def has_primary_clocks(self) -> bool:
         return _has_commands(self.primary_clocks)
 
