@@ -121,6 +121,17 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
         sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Imcomplete)
         return False
     native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
+    # Publication moves files one by one, so collect all observations first.
+    facts = read_emir_report(workspace.directory, native)
+    measurements = {
+        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
+        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
+    }
+    details = emir_feature_summary(
+        native,
+        technology_is_synthetic=synthetic,
+        allow_unmapped_pg_pins=allow_unmapped,
+    )
     report_dir = step.report.dir
     try:
         if manifest is not None and manifest.is_file():
@@ -139,18 +150,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
             )
         except Exception as error:
             workspace._runtime_publication_degraded = True
-            report_dir = None
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    facts = read_emir_report(workspace.directory, report_dir or native)
-    measurements = {
-        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
-        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
-    }
-    details = emir_feature_summary(
-        report_dir or native,
-        technology_is_synthetic=synthetic,
-        allow_unmapped_pg_pins=allow_unmapped,
-    )
     from chipcompiler.tools.ecc.metrics import build_metrics_emir
 
     saved = (

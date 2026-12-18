@@ -22,7 +22,7 @@ def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path | No
         for name in ("ir_drop.json", ".ir_drop.json.tmp"):
             (root / name).unlink(missing_ok=True)
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    for pattern in ("ir_drop.json", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
+    for pattern in ("ir_drop.json", "*.ir.worst", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
         for path in reporter.glob(pattern):
             path.unlink(missing_ok=True)
 
@@ -74,6 +74,21 @@ def refresh_ir_snapshot(step) -> None:
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     """Move native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
+    report_root = Path(report_dir)
+    if report_root.resolve() == reporter_dir.resolve():
+        raise ValueError("EMIR publication requires distinct data and report directories")
+    # A missing source or an interrupted move must not expose a prior measurement.
+    for pattern in (
+        "ir.rpt",
+        "em.rpt",
+        "em_summary.csv",
+        "supply_coverage.rpt",
+        "ir_windows.tsv",
+        "ir_drop.json",
+        "*.ir.worst",
+    ):
+        for stale in report_root.glob(pattern):
+            stale.unlink(missing_ok=True)
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
 
@@ -82,19 +97,6 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
     has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
-    published_names = {
-        path.name
-        for path in report_paths
-        if path.suffix not in {".gdisplay", ".tmp"}
-        and not (has_binary_display and path.name == "ir_drop.json")
-    }
-    report_root = Path(report_dir)
-    if report_root.is_dir():
-        for stale in report_root.glob("*.ir.worst"):
-            if stale.name not in published_names:
-                stale.unlink(missing_ok=True)
-        if "ir_windows.tsv" not in published_names:
-            (report_root / "ir_windows.tsv").unlink(missing_ok=True)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue

@@ -151,3 +151,15 @@ def test_emir_reading_the_declared_spef_is_published_without_a_parasitics_warnin
     )
 
     assert response.warnings == frozenset()
+
+
+def test_rcx_response_preserves_worker_corner_order(tmp_path):
+    out = tmp_path / "rcx_ecc/output"
+    out.mkdir(parents=True)
+    files = (out / "gcd_worst_125C.spef", out / "gcd_best_25C.spef")
+    for path in files:
+        path.write_text("*SPEF\n", encoding="utf-8")
+    step = EccStep(name="rcx", output=EccOutput(dir=out, spef=list(files)))
+    request = _request(tmp_path, StepEnum.RCX.value, {})
+    response = build_step_response(request, step, succeeded=True, declared_spef=None)
+    assert response.outputs == {AnalysisData.PARASITICS: files}

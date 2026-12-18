@@ -33,6 +33,17 @@ def find_spef_files(directory: Path, *, accepted: tuple[Path, ...] = ()) -> list
     return list(paths)
 
 
+def ordered_spefs(paths: list[Path], declared: list[Path]) -> list[Path]:
+    """Match one file per declared corner, preserving the extraction plan's order."""
+    if not declared:
+        return paths
+    by_stem = {spef_logical_stem(path): path for path in paths}
+    expected = [spef_logical_stem(path) for path in declared]
+    if len(paths) != len(expected) or len(by_stem) != len(paths) or by_stem.keys() != set(expected):
+        raise ValueError("RCX extraction artifact is missing, duplicated or unexpected")
+    return [by_stem[stem] for stem in expected]
+
+
 def published_spefs(directory: Path) -> list[Path]:
     """Use the successful response to disambiguate mixed-format workspaces."""
     from chipcompiler.data.handshake import ResponseStatus, load_response

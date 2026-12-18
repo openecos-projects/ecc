@@ -359,3 +359,94 @@ def test_invalid_compressed_rcx_corner_keeps_previous_outputs(tmp_path, payload)
     assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
     assert step.output.spef == published
     assert {p: p.read_bytes() for p in out.iterdir()} == {p: b"*SPEF\nprevious" for p in published}
+
+
+def test_publication_keeps_declared_corner_order_across_compression(tmp_path):
+    data = tmp_path / "data"
+    writer = data / "spef_writer"
+    writer.mkdir(parents=True)
+    out = tmp_path / "output"
+    names = ["chip_worst_125C.spef", "chip_best_25C.spef"]
+    for name in names:
+        (writer / f"{name}.gz").write_bytes(gzip.compress(b"*SPEF\n"))
+    step = EccStep(
+        name="rcx",
+        data=EccData(dir=data),
+        output=EccOutput(dir=out, spef=[data / name for name in names]),
+    )
+    assert rcx_artifacts.copy_rcx_spef_outputs(Workspace(directory=tmp_path), step)
+    assert step.output.spef == [out / f"{name}.gz" for name in names]
+
+
+@pytest.mark.parametrize("fault", ["stale", "duplicate", "extra", "truncated", "undeclared"])
+def test_rcx_signoff_rejects_inconsistent_publications(tmp_path, fault):
+    from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
+
+    out = tmp_path / "output"
+    out.mkdir()
+    published = out / "chip_best_25C.spef.gz"
+    data = gzip.compress(b"*SPEF\n")
+    if fault != "stale":
+        published.write_bytes(data[:-1] if fault == "truncated" else data)
+    if fault in ("duplicate", "stale"):
+        published.with_suffix("").write_bytes(b"*SPEF\n")
+    if fault == "extra":
+        (out / "chip_worst_125C.spef").write_bytes(b"*SPEF\n")
+    paths = [] if fault == "undeclared" else [published]
+    step = EccStep(name="rcx", output=EccOutput(dir=out, spef=paths))
+    (item,) = _step_artifact_items(Workspace(directory=tmp_path), step)
+    assert item["state"] == "failed"
+
+
+def test_rcx_signoff_resolves_legacy_compressed_output_without_directory(tmp_path):
+    from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
+
+    published = tmp_path / "chip_best_25C.spef.gz"
+    published.write_bytes(gzip.compress(b"*SPEF\n"))
+    step = EccStep(name="rcx", output=EccOutput(spef=[published.with_suffix("")]))
+    (item,) = _step_artifact_items(Workspace(directory=tmp_path), step)
+    assert (item["state"], item["evidence"]) == (
+        "pass",
+        [{"kind": "output", "path": published.name}],
+    )
+
+
+def test_execution_config_keeps_symlink_relative_inputs_and_output(tmp_path):
+    from chipcompiler.utility import json_read_strict, json_write
+
+    template = tmp_path / "shared.json"
+    assert json_write(template, {"output": "data", "corners": [{"process_file": "tech.rc"}]})
+    config = tmp_path / "run/config.json"
+    config.parent.mkdir()
+    config.symlink_to(template)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    copied = rcx_artifacts.execution_rcx_config(config, scratch, compress=True)
+    assert json_read_strict(copied) == {
+        "compress_spef": True,
+        "output": str(config.parent / "data"),
+        "corners": [{"process_file": str(config.parent / "tech.rc")}],
+    }
+
+
+@pytest.mark.parametrize("has_plan", [False, True])
+def test_rcx_signoff_recovers_exact_outputs_from_successful_response(tmp_path, has_plan):
+    from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
+    from test.flow_fixture import publish_response
+
+    out = tmp_path / "rcx_ecc/output"
+    out.mkdir(parents=True)
+    published = out / "chip_best_25C.spef.gz"
+    published.write_bytes(gzip.compress(b"*SPEF\n"))
+    publish_response(tmp_path, "rcx_ecc", spefs=[published.name])
+    plan = [out.parent / "data" / published.stem] if has_plan else []
+    step = EccStep(name="rcx", output=EccOutput(dir=out, spef=plan))
+    published.with_suffix("").write_bytes(b"obsolete")
+    (item,) = _step_artifact_items(Workspace(directory=tmp_path), step)
+    assert (item["state"], item["evidence"]) == (
+        "pass",
+        [{"kind": "output", "path": "rcx_ecc/output/chip_best_25C.spef.gz"}],
+    )
+    published.unlink()
+    (item,) = _step_artifact_items(Workspace(directory=tmp_path), step)
+    assert item["state"] == "failed"

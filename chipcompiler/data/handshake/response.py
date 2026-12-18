@@ -83,10 +83,10 @@ def _analysis_outputs(
     for item in flow_step_policy(request.step).provides:
         match item:
             case AnalysisData.PARASITICS if isinstance(step.output, EccOutput):
-                from chipcompiler.tools.ecc.spef_io import find_spef_files
+                from chipcompiler.tools.ecc.spef_io import find_spef_files, ordered_spefs
 
                 outputs[item] = (
-                    tuple(find_spef_files(step.output.dir))
+                    tuple(ordered_spefs(find_spef_files(step.output.dir), step.output.spef))
                     if step.output.dir
                     else tuple(Path(path) for path in step.output.spef)
                 )

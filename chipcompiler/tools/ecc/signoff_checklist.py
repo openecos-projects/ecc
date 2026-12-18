@@ -476,7 +476,7 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     data_dir = step.data.workdir_for(step.name)
     root = step.directory or (data_dir.parents[1] if data_dir else None)
     repair_json = resolve_antenna_repair_step(root) if root else None
-    if data_dir and not step.directory:
+    if data_dir and repair_json and not repair_json.is_file():
         repair_json = data_dir / "antenna_repairer" / "antenna_repair.step.json"
     result = read_antenna_repair(repair_json)
     if result is None:
@@ -544,16 +544,15 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             ("json", "LVS JSON", getattr(step.feature, "step", None)),
         )
     elif step.name == StepEnum.RCX.value:
-        spefs = getattr(step.output, "spef", []) or []
-        files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
-        if step.output.dir:
-            from .spef_io import published_spefs, spef_logical_stem
+        from .rcx_artifacts import checked_rcx_outputs
 
-            found = published_spefs(Path(step.output.dir))
-            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
-        state = (
-            "pass" if files and all(_file_state(path)[0] == "pass" for path in files) else "failed"
-        )
+        declared = [Path(path) for path in (getattr(step.output, "spef", None) or []) if path]
+        try:
+            files = checked_rcx_outputs(step.output.dir, declared)
+            state = "pass" if files else "failed"
+        except (ValueError, OSError):
+            files = declared
+            state = "failed"
         return [
             _item(
                 item_id="artifact.rcx.spef_outputs",
@@ -566,7 +565,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
                 summary=(
                     f"{len(files)} current SPEF output files are present."
                     if state == "pass"
-                    else "Current RCX SPEF output files are missing or empty."
+                    else "Current RCX SPEF outputs are missing, inconsistent or unreadable."
                 ),
                 source={"kind": "output", "path": _path_text(workspace, step.output.dir)},
                 evidence=[

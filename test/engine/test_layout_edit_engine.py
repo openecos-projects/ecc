@@ -110,10 +110,22 @@ def test_filler_edit_invalidates_gds_and_metadata(edit_workspace):
         output / name
         for name in ("gcd_filler.gds", "gcd_filler.merge.json", "gcd_filler.gds.provenance.json")
     ]
+    customer_files = [
+        output / name
+        for name in (
+            "customer.gds",
+            "customer_filler.gds",
+            "customer.merge.json",
+            "customer.gds.provenance.json",
+        )
+    ]
+    for path in customer_files:
+        path.write_bytes(b"keep")
     for path in files:
         path.write_bytes(b"stale")
     mutate(edit_workspace, "filler", action="apply", patch=PATCH)
     assert not any(path.exists() for path in files)
+    assert all(path.read_bytes() == b"keep" for path in customer_files)
 
 
 def test_failure_after_publication_rolls_back(edit_workspace, monkeypatch):

@@ -694,3 +694,54 @@ def test_publish_emir_reports_removes_stale_legacy_and_window_artifacts(tmp_path
     assert (report_dir / "ir.rpt").is_file()
     assert not (report_dir / "gcd.ir.worst").exists()
     assert not (report_dir / "ir_windows.tsv").exists()
+
+
+def test_emir_rerun_missing_reports_does_not_reuse_previous_measurements(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
+    (native / "em.rpt").write_text("MET1 (0,0 0,1) 10% 1e-6 VDD 0.1 0\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    assert runner.run_step(workspace, step, module)
+    assert json_read(step.feature.step)["emir"]["emir_em_violation_count"] == 1
+    (step.report.dir / "other.rpt").write_text("unrelated")
+    (native / "ir.rpt").write_text("0.95 1.0 VDD (0,0) MET1\n")
+
+    assert runner.run_step(workspace, step, module)
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_ir_drop_ratio"] == 0.05
+    assert feature["emir_em_violation_count"] is None
+    assert feature["top_em_hotspots"] == []
+    assert not (step.report.dir / "em_summary.csv").exists()
+    assert not (step.report.dir / "em.rpt").exists()
+    assert (step.report.dir / "other.rpt").read_text() == "unrelated"
+
+
+def test_emir_partial_report_move_keeps_current_native_measurements(emir_case, monkeypatch):
+    from chipcompiler.tools.ecc import emir_artifacts
+
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.9 1.0 VDD (0,0) MET1\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    move = emir_artifacts.move_file_atomic
+
+    def fail_after_first_file(source, target):
+        if source.name == "ir.rpt":
+            raise OSError("disk full")
+        move(source, target)
+
+    monkeypatch.setattr(emir_artifacts, "move_file_atomic", fail_after_first_file)
+    assert runner.run_step(workspace, step, module)
+    assert workspace._runtime_publication_degraded
+    assert (step.report.dir / "em_summary.csv").is_file()
+    assert (native / "ir.rpt").is_file()
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_ir_drop_ratio"] == 0.1
+    assert feature["emir_em_violation_count"] == 1

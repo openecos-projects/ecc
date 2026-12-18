@@ -259,7 +259,12 @@ def test_all_orientations_and_live_manual_placement(published, monkeypatch, tool
     step = build_step(committed, "macro_placement", None, None, tool=tool)
     build_step_space(step)
     monkeypatch.setattr("chipcompiler.tools.ecc.snapshot.render_thumbnail", lambda *_: False)
+    # Valid Tcl from a previous run must not override the user's placements.
+    committed.parameters.data["macro"]["manual_placement"] = True
+    handoff = committed.config["macro_location"]
+    handoff.write_text("placeInstance U0 3 4 R0\nplaceInstance U1 11 8 R0\n")
     assert runner.run_macro_placement(committed, step, module)
+    assert parse_macro_location_tcl(handoff.read_text()) == PLACEMENTS
     apply_manual_placements(db_type.open_binary(step.output.db), PLACEMENTS, verify_only=True)
 
 
