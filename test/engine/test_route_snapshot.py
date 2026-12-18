@@ -434,9 +434,20 @@ def test_filler_gds_follows_route_edit_and_undo(filler_gds, edit_workspace):
         return min(shape.bbox().left for shape in shapes.each() if shape.bbox().center().y == 1000)
 
     before = metal_start()
+    metadata = (gds.with_suffix(".merge.json"), gds.with_suffix(".gds.provenance.json"))
+    other = gds.with_name("customer_filler.gds.provenance.json")
+    other.write_bytes(b"keep")
+    for path in metadata:
+        path.write_bytes(b"old")
     publish()
+    assert all(not path.exists() for path in metadata)
+    assert other.read_bytes() == b"keep"
     assert metal_start() == before + 300
+    for path in metadata:
+        path.write_bytes(b"new")
     mutate(edit_workspace, "filler", action="undo", expected_revision=2)
+    assert all(not path.exists() for path in metadata)
+    assert other.read_bytes() == b"keep"
     assert metal_start() == before
 
 
@@ -445,7 +456,11 @@ def test_failed_filler_edit_preserves_gds_and_qor(filler_gds, edit_workspace, mo
     publish, source, gds, workspace = filler_gds
     report = edit_workspace / "home/qor_report.json"
     report.write_text('{"qor_score": 92}')
-    before = {path: digest(path) for path in (source, gds, report)}
+    provenance = gds.with_suffix(".gds.provenance.json")
+    provenance.write_bytes(b"old")
+    merge = gds.with_suffix(".merge.json")
+    merge.write_bytes(b"merge")
+    before = {path: digest(path) for path in (source, gds, report, provenance, merge)}
     if failure == "missing_library":
         workspace.pdk.gds[0].unlink()
         with pytest.raises(RuntimeError, match="Missing PDK GDS library"):
@@ -454,6 +469,7 @@ def test_failed_filler_edit_preserves_gds_and_qor(filler_gds, edit_workspace, mo
 
         def fail(*_):
             assert digest(gds) != before[gds]
+            assert not provenance.exists() and not merge.exists()
             assert not report.exists()
             raise OSError("injected receipt failure")
 

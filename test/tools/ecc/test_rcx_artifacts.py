@@ -365,17 +365,18 @@ def test_publication_keeps_declared_corner_order_across_compression(tmp_path):
     data = tmp_path / "data"
     writer = data / "spef_writer"
     writer.mkdir(parents=True)
-    out = tmp_path / "output"
+    out = tmp_path / "rcx_ecc/output"
     names = ["chip_worst_125C.spef", "chip_best_25C.spef"]
     for name in names:
         (writer / f"{name}.gz").write_bytes(gzip.compress(b"*SPEF\n"))
     step = EccStep(
         name="rcx",
         data=EccData(dir=data),
-        output=EccOutput(dir=out, spef=[data / name for name in names]),
+        output=EccOutput(dir=Path("/rcx_ecc/output"), spef=[data / name for name in names]),
     )
     assert rcx_artifacts.copy_rcx_spef_outputs(Workspace(directory=tmp_path), step)
     assert step.output.spef == [out / f"{name}.gz" for name in names]
+    assert step.output.dir == out
 
 
 @pytest.mark.parametrize("fault", ["stale", "duplicate", "extra", "truncated", "undeclared"])
@@ -409,9 +410,17 @@ def test_rcx_signoff_resolves_legacy_compressed_output_without_directory(tmp_pat
         "pass",
         [{"kind": "output", "path": published.name}],
     )
+    step.output.spef[:] = [published]
+    published.unlink()
+    published.with_suffix("").write_bytes(b"obsolete")
+    (item,) = _step_artifact_items(Workspace(directory=tmp_path), step)
+    assert item["state"] == "failed"
 
 
 def test_execution_config_keeps_symlink_relative_inputs_and_output(tmp_path):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools.ecc.module import ECCToolsModule
     from chipcompiler.utility import json_read_strict, json_write
 
     template = tmp_path / "shared.json"
@@ -427,6 +436,13 @@ def test_execution_config_keeps_symlink_relative_inputs_and_output(tmp_path):
         "output": str(config.parent / "data"),
         "corners": [{"process_file": str(config.parent / "tech.rc")}],
     }
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.init_rcx.return_value = module.ecc.run_rcx.return_value = True
+    spef = config.parent / "data/spef_writer/example.spef"
+    spef.parent.mkdir(parents=True)
+    spef.write_bytes(b"*SPEF\n")
+    assert module._extract_place_parasitics(config)[0] == str(spef)
 
 
 @pytest.mark.parametrize("has_plan", [False, True])

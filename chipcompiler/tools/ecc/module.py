@@ -271,7 +271,7 @@ class ECCToolsModule:
             configured_output = config_payload.get("output")
             if not configured_output:
                 raise ValueError("ECC placement timing RCX config has no output")
-            output_path = Path(config).resolve().parent / configured_output
+            output_path = Path(config).absolute().parent / configured_output
         config = execution_rcx_config(
             Path(config), output_path, compress=supports_gzip_spef(self.ecc)
         )

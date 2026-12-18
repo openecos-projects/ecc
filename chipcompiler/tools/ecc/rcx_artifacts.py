@@ -88,17 +88,15 @@ def checked_rcx_outputs(directory: Path | None, declared: list[Path]) -> list[Pa
             declared = declared or list(accepted)
         if not declared:
             raise ValueError("No published RCX corner list")
-        files = ordered_spefs(files, declared)
-        # Config paths under data/ declare logical corners. Paths already under
-        # output/ identify the exact representation the worker published.
-        if any(
-            plan.parent == directory and plan != file
-            for plan, file in zip(declared, files, strict=True)
-        ):
-            raise ValueError("RCX publication format differs from the recorded output")
     else:
-        files = ordered_spefs([resolve_spef(path) for path in declared], declared)
-    for path in files:
+        files = [resolve_spef(path) for path in declared]
+    files = ordered_spefs(files, declared)
+    for plan, path in zip(declared, files, strict=True):
+        # Config paths under data/ declare logical corners. Worker output
+        # paths are exact. Only old plain declarations can upgrade to gzip.
+        exact = plan.parent == directory if directory else plan.suffix == ".gz"
+        if exact and plan != path:
+            raise ValueError("RCX publication format differs from the recorded output")
         read_checked_spef_header(path)
     return files
 
@@ -181,6 +179,7 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
         except OSError as exc:
             workspace.logger.warning("Failed to remove staged RCX SPEF %s: %s", source, exc)
 
+    step.output.dir = output_dir
     if isinstance(step.output.spef, list):
         step.output.spef[:] = output_paths
     return True

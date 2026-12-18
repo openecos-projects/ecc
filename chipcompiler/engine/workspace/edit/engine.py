@@ -212,10 +212,10 @@ def mutate(
                 replacements[history] = stage / "history.json"
                 replacements[tcl] = stage / "history.tcl"
             if step == "filler":
-                for suffix in (".gds", ".merge.json", ".gds.provenance.json"):
-                    artifact = output.with_suffix("").with_suffix(suffix)
-                    if artifact.exists() or artifact.is_symlink():
-                        removals.append(artifact)
+                gds = output.with_name(f"{workspace.design.name}_filler.gds")
+                if gds.exists() or gds.is_symlink():
+                    removals.append(gds)
+                removals.extend(routes.filler_metadata(gds))
             if selected.output.image:
                 replacements[selected.output.image] = stage / "thumbnail.png"
             record.update(result)
