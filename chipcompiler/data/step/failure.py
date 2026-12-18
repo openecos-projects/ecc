@@ -133,17 +133,23 @@ def step_failure(
 
     from chipcompiler.data.step.causes import recognize_cause
 
+    raw_rc: int | None = None
+    if isinstance(resource_observation, Mapping):
+        cand_rc = resource_observation.get("raw_returncode")
+        if isinstance(cand_rc, int) and not isinstance(cand_rc, bool):
+            raw_rc = cand_rc
+
     if structured_error:
         origin = StructuredStepError.from_dict(structured_error)
-        # P0-15: Independent fatal native crash / OOM termination ALWAYS outranks structured tool error
+        # P0-14 / P0-15: Independent fatal native crash / OOM termination ALWAYS outranks structured tool error
         # unless the structured error itself represents a confirmed native crash or OOM.
+        fatal_sig = confirmed_fatal_signal(message, raw_returncode=raw_rc)
         crash_or_killed = (
             failure.get("kind") == FailureKind.TOOL_CRASH.value
-            or was_killed(message)
-            or confirmed_fatal_signal(message) is not None
+            or was_killed(message, raw_returncode=raw_rc)
+            or fatal_sig is not None
         )
         if crash_or_killed and origin.kind != FailureKind.TOOL_CRASH.value:
-            fatal_sig = confirmed_fatal_signal(message)
             if fatal_sig is not None:
                 sig_num, sig_name, sig_code = fatal_sig
                 failure.update(
@@ -196,8 +202,8 @@ def step_failure(
         # Never allow a log-pattern INPUT_ERROR rule to overwrite a confirmed native crash or OOM
         crash_or_killed = (
             failure.get("kind") == FailureKind.TOOL_CRASH.value
-            or was_killed(message)
-            or confirmed_fatal_signal(message) is not None
+            or was_killed(message, raw_returncode=raw_rc)
+            or confirmed_fatal_signal(message, raw_returncode=raw_rc) is not None
         )
         if crash_or_killed and cause.kind == FailureKind.INPUT_ERROR:
             return failure
@@ -353,12 +359,13 @@ def _add_log_evidence(
     ]
 
 
+_NON_NEGATIVE_EXIT_RE = re.compile(r"\bexited with code [0-9]+\b")
 _FATAL_SIGNAL_PATTERNS: tuple[tuple[int, str, str, re.Pattern[str]], ...] = (
-    (11, "SIGSEGV", "tool.segfault", re.compile(r"(?:\bsignal=SIGSEGV\b|\bexited with code -11(?!\d))")),
-    (6, "SIGABRT", "tool.abort", re.compile(r"(?:\bsignal=SIGABRT\b|\bexited with code -6(?!\d))")),
-    (7, "SIGBUS", "tool.bus_error", re.compile(r"(?:\bsignal=SIGBUS\b|\bexited with code -7(?!\d))")),
-    (8, "SIGFPE", "tool.floating_point_exception", re.compile(r"(?:\bsignal=SIGFPE\b|\bexited with code -8(?!\d))")),
-    (4, "SIGILL", "tool.illegal_instruction", re.compile(r"(?:\bsignal=SIGILL\b|\bexited with code -4(?!\d))")),
+    (11, "SIGSEGV", "tool.segfault", re.compile(r"\bexited with code -11(?!\d)")),
+    (6, "SIGABRT", "tool.abort", re.compile(r"\bexited with code -6(?!\d)")),
+    (7, "SIGBUS", "tool.bus_error", re.compile(r"\bexited with code -7(?!\d)")),
+    (8, "SIGFPE", "tool.floating_point_exception", re.compile(r"\bexited with code -8(?!\d)")),
+    (4, "SIGILL", "tool.illegal_instruction", re.compile(r"\bexited with code -4(?!\d)")),
 )
 
 _FATAL_SIGNAL_BY_CODE: dict[int, tuple[int, str, str]] = {
@@ -369,7 +376,7 @@ _FATAL_SIGNAL_BY_CODE: dict[int, tuple[int, str, str]] = {
     -4: (4, "SIGILL", "tool.illegal_instruction"),
 }
 
-_KILLED_RE = re.compile(r"(?:\bsignal=SIGKILL\b|\bexited with code -9(?!\d))")
+_KILLED_RE = re.compile(r"\bexited with code -9(?!\d)")
 
 
 def confirmed_fatal_signal(
@@ -379,12 +386,14 @@ def confirmed_fatal_signal(
 ) -> tuple[int, str, str] | None:
     """Return (signal_number, signal_name, canonical_code) for a confirmed POSIX native fatal signal (P0-14).
 
-    When *raw_returncode* is supplied from authoritative waitpid(), uses wait-status exclusively
-    and never parses message text. Falls back to strict numeric-boundary regex matching only for
-    legacy formatted worker exit messages (never matching `-40` as `-4`!).
+    ONLY independent wait-status (`raw_returncode < 0`) or strict supervisor negative-exit strings
+    (`exited with code -<sig>`) can confirm a fatal signal. Arbitrary log/message text such as
+    `signal=SIGILL` paired with exit code 1 can NEVER fabricate a confirmed native crash!
     """
     if raw_returncode is not None:
         return _FATAL_SIGNAL_BY_CODE.get(raw_returncode)
+    if _NON_NEGATIVE_EXIT_RE.search(message):
+        return None
     for sig_num, sig_name, code, pattern in _FATAL_SIGNAL_PATTERNS:
         if pattern.search(message):
             return sig_num, sig_name, code
@@ -395,6 +404,8 @@ def was_killed(message: str, *, raw_returncode: int | None = None) -> bool:
     """Whether ECC observed that the step's worker or direct tool was killed by SIGKILL (-9)."""
     if raw_returncode is not None:
         return raw_returncode == -9
+    if _NON_NEGATIVE_EXIT_RE.search(message):
+        return False
     return bool(_KILLED_RE.search(message))
 
 

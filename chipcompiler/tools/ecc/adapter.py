@@ -69,11 +69,36 @@ class EccToolAdapter:
             metadata={"attempt_id": attempt_id},
         )
 
+    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+        """Production SPI entrypoint executing an ECC workspace step via this adapter (P0-N05)."""
+        from chipcompiler.tools.ecc import build_step_config, run_step
+        from chipcompiler.tools.eda import log_workspace_step
+
+        build_step_config(workspace, step)
+        log_workspace_step(step, workspace.logger)
+        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        return StepReport(
+            step_id=str(getattr(step, "name", "ecc")),
+            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            tool_id=self.manifest.tool_id,
+            status="ok" if ok else "failed",
+        )
+
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         invocations = []
         diagnostics = []
-        status = "ok"
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
+        # P0-N05: Required execution tools MUST reject empty invocation_specs rather than succeeding vacuously!
+        if not step.invocation_specs:
+            return StepReport(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                status="failed",
+                invocations=(),
+                diagnostics=(),
+            )
+        status = "ok"
         for spec in step.invocation_specs:
             report = runner.invoke(spec)
             invocations.append(report)

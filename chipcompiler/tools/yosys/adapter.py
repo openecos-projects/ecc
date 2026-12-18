@@ -65,9 +65,33 @@ class YosysToolAdapter:
             },
         )
 
+    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+        """Production SPI entrypoint executing a Yosys workspace step via this adapter (P0-N05)."""
+        from chipcompiler.tools.eda import log_workspace_step
+        from chipcompiler.tools.yosys import build_step_config, run_step
+
+        build_step_config(workspace, step)
+        log_workspace_step(step, workspace.logger)
+        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        return StepReport(
+            step_id=str(getattr(step, "name", "synthesis")),
+            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            tool_id=self.manifest.tool_id,
+            status="ok" if ok else "failed",
+        )
+
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
         expected_outputs = tuple(Path(p) for p in step.metadata.get("expected_outputs", ()))
+        if not step.invocation_specs:
+            return StepReport(
+                step_id=step.step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                status="failed",
+                invocations=(),
+                diagnostics=(),
+            )
         invocations = []
         diagnostics = []
         status = "ok"

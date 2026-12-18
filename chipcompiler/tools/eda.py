@@ -206,58 +206,105 @@ def run_step_with_capture(
 
 
 def _install_native_crash_guard(ecc_module) -> None:
-    """Install ecc-tools C++ async-signal-safe crash handler if exposed (P1-N10)."""
+    """Install ecc-tools C++ async-signal-safe crash handler if exposed (P1-10, P1-N10).
+
+    When the supervisor explicitly supplies `ECOS_CRASH_PIPE_FD`, installation failure MUST
+    fail closed rather than silently downgrading to a warning.
+    """
     if ecc_module is None:
         return
     install_fd_fn = getattr(ecc_module, "install_crash_handler_fd", None)
     install_fn = getattr(ecc_module, "install_crash_handler", None)
     pipe_fd_env = os.environ.get("ECOS_CRASH_PIPE_FD", "").strip()
-    try:
-        if pipe_fd_env and callable(install_fd_fn):
-            ok = bool(install_fd_fn(int(pipe_fd_env), True))
-            if not ok:
-                logger.warning("ecc-tools install_crash_handler_fd(%s) returned False", pipe_fd_env)
-        elif callable(install_fn):
-            ok = bool(install_fn("", True))
-            if not ok:
-                logger.warning("ecc-tools install_crash_handler() returned False")
-    except Exception:
-        logger.warning("Failed to install native ecc-tools crash handler", exc_info=True)
+    if pipe_fd_env:
+        if not callable(install_fd_fn):
+            raise RuntimeError(
+                "Supervisor set ECOS_CRASH_PIPE_FD but ecc_module does not expose install_crash_handler_fd"
+            )
+        ok = bool(install_fd_fn(int(pipe_fd_env), True))
+        if not ok:
+            raise RuntimeError(f"ecc-tools install_crash_handler_fd({pipe_fd_env}) returned False")
+        return
+    if callable(install_fn):
+        ok = bool(install_fn("", True))
+        if not ok:
+            raise RuntimeError("ecc-tools install_crash_handler() returned False")
 
 
-def _run_step(workspace: Workspace, step: WorkspaceStep, ecc_module=None) -> bool:
+def _run_step(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module=None,
+    *,
+    extra_manifests: tuple = (),
+) -> bool:
     """
-    Run the given step using the authoritative SPI tool registry + EDA engine (P0-N05, P1-N10).
+    Run the given step through the authoritative SPI ToolAdapter + ManagedToolRunner chain (P0-N05, P1-N10).
     """
+    from chipcompiler.engine.step.managed import ProcessManagedToolRunner
     from chipcompiler.engine.storage.generations import GenerationStore
+    from chipcompiler.tools.protocol import ProbeContext, StepReport
     from chipcompiler.tools.registry import load_tool_adapter
 
-    # Validate tool through authoritative SPI manifest/entrypoint registry before execution (P0-N05).
+    # 1. Load & probe authoritative SPI ToolAdapter (P0-N05).
     check_dep = checks_dependency(step.tool)
     try:
-        load_tool_adapter(step.tool, check_dependency=check_dep)
+        adapter = load_tool_adapter(
+            step.tool,
+            extra_manifests=extra_manifests,
+            check_dependency=check_dep,
+        )
     except Exception as exc:
         logger.error("SPI tool adapter validation failed for %s: %s", step.tool, exc)
         return False
 
-    # Enforce ADR-D2 pre-write NFS lock capability gate on the step directory (P0-N04).
+    # 2. Enforce ADR-D2 pre-write NFS lock capability gate on the step directory (P0-N04).
     if step.directory:
         GenerationStore(Path(step.directory), str(step.name or "step")).ensure_write_safe()
 
-    # Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-N10).
+    # 3. Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-10, P1-N10).
     _install_native_crash_guard(ecc_module)
 
-    # Load verified execution module
-    eda_module = load_tool(step.tool, check_dependency=check_dep)
-    if eda_module is None:
-        return False
+    # 4. Execute through the loaded ToolAdapter instance!
+    # Built-in adapters expose `run_workspace_step`; third-party / Stage C plugins implement `prepare` + `execute`.
+    run_ws_fn = getattr(adapter, "run_workspace_step", None)
+    if callable(run_ws_fn):
+        report = run_ws_fn(workspace=workspace, step=step, ecc_module=ecc_module)
+        if isinstance(report, StepReport):
+            step._last_step_report = report
+            return report.status == "ok"
+        return bool(report is True)
 
-    # update config
-    eda_module.build_step_config(workspace, step)
-
-    log_workspace_step(step, workspace.logger)
-
-    return eda_module.run_step(workspace=workspace, step=step, ecc_module=ecc_module)
+    # Generic SPI plugin path (Stage C external ToolAdapter plugins without legacy module wrapper):
+    if check_dep:
+        probe_res = adapter.probe(ProbeContext(workspace_dir=Path(workspace.directory)))
+        if not probe_res.available:
+            logger.error("SPI tool adapter probe unavailable for %s: %s", step.tool, probe_res.reason)
+            return False
+    step_dir = Path(step.directory) if step.directory else Path(workspace.directory) / str(step.name or "step")
+    attempt_id = str(getattr(step, "attempt_id", None) or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
+    gen_store = GenerationStore(step_dir, str(step.name or "step"))
+    staging_dir = gen_store.prepare_staging(attempt_id)
+    quarantine_dir = gen_store.quarantine_root / attempt_id
+    upstream_ids = dict(getattr(step, "upstream_generation_ids", {}))
+    request = {
+        "attempt_id": attempt_id,
+        "step_id": str(step.name or "step"),
+        "step_kind": str(step.name or "step"),
+        "staging_dir": str(staging_dir),
+        "quarantine_dir": str(quarantine_dir),
+        "invocation_id": str(getattr(step, "invocation_id", "inv_01")),
+        "argv": list(getattr(step, "argv", ())),
+    }
+    prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
+    runner = ProcessManagedToolRunner()
+    report = adapter.execute(prepared, runner)
+    step._last_step_report = report
+    if report.status == "ok":
+        commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=upstream_ids)
+        step._committed_generation = commit
+        return True
+    return False
 
 
 def save_layout_image(workspace: Workspace, step: WorkspaceStep) -> bool:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -178,6 +179,8 @@ class InvocationSpec:
     backend: str = "cpu"
     seed: int = 0
     threads: int = 1
+    strict_core_policy: bool = False
+    inherit_env: bool = True
 
 
 @dataclass(frozen=True)
@@ -271,40 +274,163 @@ def _get_tool_result_validator() -> Any:
     return _CACHED_TOOL_RESULT_VALIDATOR if _CACHED_TOOL_RESULT_VALIDATOR else None
 
 
+_TOOL_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
+_RULE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ALLOWED_TOOL_RESULT_KEYS = frozenset(
+    {
+        "schema_version",
+        "attempt_id",
+        "invocation_id",
+        "tool_id",
+        "tool_version",
+        "pass_id",
+        "backend",
+        "phase",
+        "solver_started",
+        "status",
+        "observations",
+        "artifacts",
+    }
+)
+_REQUIRED_TOOL_RESULT_KEYS = frozenset(
+    {"schema_version", "attempt_id", "invocation_id", "tool_id", "status", "observations", "artifacts"}
+)
+_ALLOWED_OBS_KEYS = frozenset(
+    {"rule_id", "rule_version", "substage", "iteration", "severity", "summary", "facts", "evidence"}
+)
+_ALLOWED_EV_KEYS = frozenset({"type", "output_id", "line", "text"})
+_ALLOWED_ART_KEYS = frozenset({"role", "rel_path", "sha256"})
+
+
+def _validate_tool_result_structure(data: dict[str, Any]) -> bool:
+    """Zero-dependency pure-Python structural validator mirroring tool-result.v1.schema.json (P1-N05).
+
+    Ensures strict Schema enforcement even in environments without `jsonschema` installed!
+    """
+    if not _REQUIRED_TOOL_RESULT_KEYS.issubset(data.keys()):
+        return False
+    if not set(data.keys()).issubset(_ALLOWED_TOOL_RESULT_KEYS):
+        return False
+    if data.get("schema_version") != 1:
+        return False
+    for req_str in ("attempt_id", "invocation_id"):
+        v = data.get(req_str)
+        if not isinstance(v, str) or not (1 <= len(v) <= 128):
+            return False
+    tool_id = data.get("tool_id")
+    if not isinstance(tool_id, str) or not _TOOL_ID_RE.match(tool_id):
+        return False
+    if data.get("status") not in {"ok", "failed", "infeasible", "violated", "unsupported"}:
+        return False
+    if "tool_version" in data and (not isinstance(data["tool_version"], str) or len(data["tool_version"]) > 128):
+        return False
+    if "pass_id" in data and data["pass_id"] is not None:
+        if not isinstance(data["pass_id"], str) or len(data["pass_id"]) > 128:
+            return False
+    if "backend" in data and data["backend"] is not None:
+        if not isinstance(data["backend"], str) or len(data["backend"]) > 64:
+            return False
+    if "phase" in data and data["phase"] is not None:
+        if not isinstance(data["phase"], str) or len(data["phase"]) > 64:
+            return False
+    if "solver_started" in data and data["solver_started"] is not None:
+        if not isinstance(data["solver_started"], bool):
+            return False
+
+    obs_list = data.get("observations")
+    if not isinstance(obs_list, list) or len(obs_list) > 64:
+        return False
+    for obs in obs_list:
+        if not isinstance(obs, dict) or not set(obs.keys()).issubset(_ALLOWED_OBS_KEYS):
+            return False
+        rule_id = obs.get("rule_id")
+        rule_ver = obs.get("rule_version")
+        sev = obs.get("severity")
+        summary = obs.get("summary")
+        if not isinstance(rule_id, str) or not _RULE_ID_RE.match(rule_id):
+            return False
+        if not isinstance(rule_ver, int) or isinstance(rule_ver, bool) or rule_ver < 1:
+            return False
+        if sev not in {"info", "warning", "error", "blocker"}:
+            return False
+        if not isinstance(summary, str) or not (1 <= len(summary) <= 512):
+            return False
+        if "facts" in obs:
+            facts = obs["facts"]
+            if not isinstance(facts, dict) or len(facts) > 32:
+                return False
+            for fv in facts.values():
+                if fv is not None and not isinstance(fv, (str, int, float, bool)):
+                    return False
+        if "evidence" in obs:
+            evs = obs["evidence"]
+            if not isinstance(evs, list) or len(evs) > 16:
+                return False
+            for ev in evs:
+                if not isinstance(ev, dict) or not set(ev.keys()).issubset(_ALLOWED_EV_KEYS):
+                    return False
+                if ev.get("type") not in {"log", "source", "layout_marker", "report", "metric"}:
+                    return False
+
+    arts = data.get("artifacts")
+    if not isinstance(arts, list) or len(arts) > 64:
+        return False
+    for art in arts:
+        if not isinstance(art, dict) or not set(art.keys()).issubset(_ALLOWED_ART_KEYS):
+            return False
+        role = art.get("role")
+        rel_path = art.get("rel_path")
+        sha = art.get("sha256")
+        if not isinstance(role, str) or not (1 <= len(role) <= 64):
+            return False
+        if (
+            not isinstance(rel_path, str)
+            or not (1 <= len(rel_path) <= 512)
+            or rel_path.startswith("/")
+            or ".." in Path(rel_path).parts
+        ):
+            return False
+        if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.match(sha)):
+            return False
+    return True
+
+
 def _validate_tool_result_file(
     path: Path,
     *,
     expected_attempt_id: str | None = None,
     expected_invocation_id: str | None = None,
     expected_tool_id: str | None = None,
+    expected_pass_id: str | None = None,
     artifact_root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Validate tool-result.v1.json against frozen Schema + 3-layer identity + artifact digests (P1-N05)."""
+    """Validate tool-result.v1.json against frozen Schema + 3-layer identity + pass binding + artifact digests (P1-N05)."""
     if not path.is_file():
         return None, "missing"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None, "invalid"
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
+    if not isinstance(data, dict) or not _validate_tool_result_structure(data):
         return None, "invalid"
 
     # 1. Status must strictly match tool-result.v1.schema.json enum (includes 'unsupported', excludes 'inconclusive')
     status = str(data.get("status") or "")
-    if status not in {"ok", "failed", "infeasible", "violated", "unsupported"}:
-        return None, "invalid"
 
-    # 2. Validate against frozen Draft202012 JSON Schema when jsonschema is available
+    # 2. Validate against frozen Draft202012 JSON Schema when jsonschema is also available
     validator = _get_tool_result_validator()
     if validator is not None and any(validator.iter_errors(data)):
         return None, "invalid"
 
-    # 3. Verify 3-layer invocation identity binding (prevents accepting stale files from earlier runs!)
+    # 3. Verify 3-layer invocation identity + pass_id binding (prevents accepting stale files from earlier runs!)
     if expected_attempt_id is not None and data.get("attempt_id") != expected_attempt_id:
         return None, "invalid"
     if expected_invocation_id is not None and data.get("invocation_id") != expected_invocation_id:
         return None, "invalid"
     if expected_tool_id is not None and data.get("tool_id") != expected_tool_id:
+        return None, "invalid"
+    if expected_pass_id is not None and data.get("pass_id") not in (None, expected_pass_id):
         return None, "invalid"
 
     # 4. Verify declared artifacts exist inside artifact_root and match SHA-256 when provided
@@ -354,19 +480,43 @@ class ProcessManagedToolRunner:
         crash_raw_path = log_dir / "crash.raw"
         termination_path = log_dir / f"term_{spec.attempt_id}_{spec.invocation_id}.json"
 
+        # P1-11: Inspect host core dump collector policy before launching child; fail closed when strict!
+        core_policy = inspect_core_dump_policy()
+        strict_core = spec.strict_core_policy or os.environ.get("ECOS_STRICT_CORE_POLICY") == "1"
+        if strict_core and not core_policy.safe:
+            raise ToolInvocationError(
+                "runtime.unsafe_core_dump_policy",
+                core_policy.warning or "Host core dump collector policy is unsafe for managed tool execution",
+            )
+
         # Pre-open non-blocking supervisor crash pipe FD (P0-20)
         crash_r_fd, crash_w_fd = os.pipe()
         os.set_blocking(crash_r_fd, False)
         os.set_blocking(crash_w_fd, False)
 
-        env = dict(os.environ)
+        # P0-21: Pre-open trusted staging directory FD for tool-result.v1.json when configured.
+        result_dir_fd = -1
+        env = dict(os.environ) if spec.inherit_env else {}
         env.update(spec.env)
         env["ECOS_CRASH_PIPE_FD"] = str(crash_w_fd)
         env["ECOS_ATTEMPT_ID"] = spec.attempt_id
         env["ECOS_INVOCATION_ID"] = spec.invocation_id
+        if spec.pass_id is not None:
+            env["ECOS_PASS_ID"] = spec.pass_id
+        pass_fds: list[int] = [crash_w_fd]
         if spec.tool_result_path is not None:
             spec.tool_result_path.parent.mkdir(parents=True, exist_ok=True)
             env["ECOS_TOOL_RESULT_PATH"] = str(spec.tool_result_path)
+            env["ECOS_TOOL_RESULT_FILENAME"] = spec.tool_result_path.name
+            try:
+                result_dir_fd = os.open(
+                    str(spec.tool_result_path.parent),
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+                )
+                env["ECOS_TOOL_RESULT_DIR_FD"] = str(result_dir_fd)
+                pass_fds.append(result_dir_fd)
+            except OSError:
+                result_dir_fd = -1
 
         started = time.monotonic()
         timed_out = False
@@ -381,12 +531,15 @@ class ProcessManagedToolRunner:
                     env=env,
                     stdout=out_fh,
                     stderr=err_fh,
-                    pass_fds=(crash_w_fd,),
+                    pass_fds=tuple(pass_fds),
                     preexec_fn=_child_preexec_setup,
                 )
-                # Parent closes its copy of write end immediately so EOF is observed on child exit
+                # Parent closes its copy of write end and trusted dir fd immediately after spawn
                 os.close(crash_w_fd)
                 crash_w_fd = -1
+                if result_dir_fd >= 0:
+                    os.close(result_dir_fd)
+                    result_dir_fd = -1
                 pgid = proc.pid
                 try:
                     raw_rc = proc.wait(timeout=spec.timeout_sec)
@@ -425,6 +578,8 @@ class ProcessManagedToolRunner:
         finally:
             if crash_w_fd >= 0:
                 os.close(crash_w_fd)
+            if result_dir_fd >= 0:
+                os.close(result_dir_fd)
             os.close(crash_r_fd)
 
         duration = time.monotonic() - started
@@ -461,12 +616,18 @@ class ProcessManagedToolRunner:
                 else None
             ),
             "evidence_complete": True,
+            "core_dump_policy": {
+                "safe": core_policy.safe,
+                "pipe_collector_detected": core_policy.pipe_collector_detected,
+                "rlimit_core_zero": core_policy.rlimit_core_zero,
+                "warning": core_policy.warning,
+            },
         }
         if raw_crash is not None:
             term_record["raw_crash_fact"] = raw_crash
         _write_json_atomic(termination_path, term_record)
 
-        # Validate structured tool-result.v1.json with full schema + 3-layer identity + artifact digests (P1-N05)
+        # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass binding + artifact digests (P1-N05)
         tool_result: dict[str, Any] | None = None
         if spec.expects_tool_result_json and spec.tool_result_path is not None:
             tool_result, tool_result_status = _validate_tool_result_file(
@@ -474,6 +635,7 @@ class ProcessManagedToolRunner:
                 expected_attempt_id=spec.attempt_id,
                 expected_invocation_id=spec.invocation_id,
                 expected_tool_id=spec.tool_id,
+                expected_pass_id=spec.pass_id,
                 artifact_root=spec.cwd,
             )
         else:

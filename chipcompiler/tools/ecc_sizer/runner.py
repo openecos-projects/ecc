@@ -104,6 +104,19 @@ def _run_sizer_pass(
         stderr=subprocess.STDOUT,
         check=False,
     )
+    # P0-15: Persist per-invocation child wait-status onto step for outer D5 arbitration.
+    terms = getattr(step, "_child_terminations", None)
+    if not isinstance(terms, list):
+        terms = []
+        setattr(step, "_child_terminations", terms)
+    terms.append(
+        {
+            "invocation_id": label,
+            "tool_id": "sizer",
+            "raw_returncode": result.returncode,
+            "signal_number": (-result.returncode if result.returncode < 0 else None),
+        }
+    )
     if result.returncode < 0:
         from chipcompiler.data.step.failure import FailureKind
         from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError

@@ -94,7 +94,13 @@ def recognize_cause(
     evidence = _Evidence(message, lines, leveled, closing)
     from chipcompiler.data.step.failure import confirmed_fatal_signal
 
-    if fatal := confirmed_fatal_signal(message):
+    raw_rc: int | None = None
+    if isinstance(resource_observation, Mapping):
+        cand_rc = resource_observation.get("raw_returncode")
+        if isinstance(cand_rc, int) and not isinstance(cand_rc, bool):
+            raw_rc = cand_rc
+
+    if fatal := confirmed_fatal_signal(message, raw_returncode=raw_rc):
         sig_num, sig_name, code = fatal
         facts: dict[str, object] = {"signal_number": sig_num, "signal_name": sig_name}
         if oom_hint := _out_of_memory(evidence):
@@ -107,7 +113,7 @@ def recognize_cause(
             [],
             "confirmed",
         )
-    if was_killed(message):
+    if was_killed(message, raw_returncode=raw_rc):
         return _killed(resource_observation)
     if step_name:
         if infrastructure := _tool_not_found(evidence) or _out_of_memory(evidence):

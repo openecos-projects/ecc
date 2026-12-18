@@ -66,6 +66,21 @@ class KeplerFormalToolAdapter:
             metadata={"attempt_id": attempt_id},
         )
 
+    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+        """Production SPI entrypoint executing a Kepler Formal workspace step via this adapter (P0-N05)."""
+        from chipcompiler.tools.eda import log_workspace_step
+        from chipcompiler.tools.kepler_formal import build_step_config, run_step
+
+        build_step_config(workspace, step)
+        log_workspace_step(step, workspace.logger)
+        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        return StepReport(
+            step_id=str(getattr(step, "name", "post_route_lec")),
+            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            tool_id=self.manifest.tool_id,
+            status="ok" if ok else "failed",
+        )
+
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
         # P1-N07: Empty invocation list MUST fail closed (never silently succeed!).

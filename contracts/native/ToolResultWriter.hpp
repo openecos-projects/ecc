@@ -12,11 +12,13 @@
 //     * Atomic CAS publish via linkat() + unlinkat() by default (EEXIST fails closed; no silent terminal overwrite!)
 //     * Strict file fsync() + parent directory fsync()
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <iomanip>
@@ -526,6 +528,134 @@ class ToolResultWriter {
       return false;
     }
     return true;
+  }
+
+  // Compute lowercase hex SHA-256 of a regular file without external library dependencies (P0-16).
+  static bool ComputeFileSha256Hex(const std::string& path, std::string& sha256_out) {
+    static constexpr uint32_t kRound[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+    auto rotr = [](uint32_t x, unsigned n) -> uint32_t { return (x >> n) | (x << (32u - n)); };
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    auto transform = [&](const uint8_t block[64]) {
+      uint32_t w[64];
+      for (int i = 0; i < 16; ++i) {
+        w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
+               (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
+               (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
+               static_cast<uint32_t>(block[i * 4 + 3]);
+      }
+      for (int i = 16; i < 64; ++i) {
+        const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+      }
+      uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+      uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+      for (int i = 0; i < 64; ++i) {
+        const uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const uint32_t ch = (e & f) ^ ((~e) & g);
+        const uint32_t t1 = h + s1 + ch + kRound[i] + w[i];
+        const uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const uint32_t t2 = s0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+      }
+      state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+      state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    };
+
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+      ::close(fd);
+      return false;
+    }
+    uint8_t buf[16384];
+    uint8_t block[64];
+    size_t block_len = 0;
+    uint64_t total_bits = 0;
+    for (;;) {
+      const ssize_t n = ::read(fd, buf, sizeof(buf));
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        ::close(fd);
+        return false;
+      }
+      if (n == 0) break;
+      total_bits += static_cast<uint64_t>(n) * 8u;
+      size_t off = 0;
+      const size_t count = static_cast<size_t>(n);
+      while (off < count) {
+        const size_t take = std::min<size_t>(64 - block_len, count - off);
+        std::memcpy(block + block_len, buf + off, take);
+        block_len += take;
+        off += take;
+        if (block_len == 64) {
+          transform(block);
+          block_len = 0;
+        }
+      }
+    }
+    ::close(fd);
+    block[block_len++] = 0x80u;
+    if (block_len > 56) {
+      std::memset(block + block_len, 0, 64 - block_len);
+      transform(block);
+      block_len = 0;
+    }
+    std::memset(block + block_len, 0, 56 - block_len);
+    for (int i = 0; i < 8; ++i) {
+      block[56 + i] = static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xffu);
+    }
+    transform(block);
+    static constexpr char kHex[] = "0123456789abcdef";
+    sha256_out.clear();
+    sha256_out.reserve(64);
+    for (int i = 0; i < 8; ++i) {
+      for (int shift = 28; shift >= 0; shift -= 4) {
+        sha256_out.push_back(kHex[(state[i] >> shift) & 0xfu]);
+      }
+    }
+    return true;
+  }
+
+  // Publish using supervisor-provided trusted directory FD (`ECOS_TOOL_RESULT_DIR_FD` + fixed filename)
+  // whenever present (P0-21), rejecting arbitrary absolute paths when dir FD mode is active.
+  static bool PublishFromEnv(const ToolResultPayload& payload,
+                             std::string& error_out,
+                             bool allow_overwrite = false) {
+    const char* dir_fd_env = std::getenv("ECOS_TOOL_RESULT_DIR_FD");
+    if (dir_fd_env != nullptr && dir_fd_env[0] != '\0') {
+      char* endptr = nullptr;
+      const long parsed_fd = std::strtol(dir_fd_env, &endptr, 10);
+      if (endptr == dir_fd_env || *endptr != '\0' || parsed_fd < 0 || parsed_fd > 65535) {
+        error_out = "invalid ECOS_TOOL_RESULT_DIR_FD";
+        return false;
+      }
+      const char* fname_env = std::getenv("ECOS_TOOL_RESULT_FILENAME");
+      const std::string filename =
+          (fname_env != nullptr && fname_env[0] != '\0') ? std::string(fname_env) : "tool-result.v1.json";
+      return PublishToDirFd(static_cast<int>(parsed_fd), filename, payload, error_out, allow_overwrite);
+    }
+    const char* path_env = std::getenv("ECOS_TOOL_RESULT_PATH");
+    if (path_env == nullptr || path_env[0] == '\0') {
+      return true;
+    }
+    ToolResultWriter writer(path_env);
+    return writer.Publish(payload, error_out, allow_overwrite);
   }
 
   // Publish using trusted_dir_fd_ (if provided) or component-by-component O_NOFOLLOW traversal (P0-21).
