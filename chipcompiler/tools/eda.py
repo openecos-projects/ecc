@@ -36,6 +36,7 @@ def create_step(
     step_directory: Path | None = None,
     initialize_config: bool = False,
     check_dependency: bool = True,
+    extra_manifests: tuple = (),
 ) -> WorkspaceStep | None:
     """
     Create and return an EDA tool instance based on the given step and eda tool name.
@@ -59,8 +60,12 @@ def create_step(
             input_gds=input_gds,
         )
 
-    # check eda tool exist
-    eda_module = load_tool(eda, check_dependency=checks_dependency(eda, requested=check_dependency))
+    # check eda tool exist (supports both built-in tools and dynamic plugin manifests!)
+    eda_module = load_tool(
+        eda,
+        check_dependency=checks_dependency(eda, requested=check_dependency),
+        extra_manifests=extra_manifests,
+    )
     if eda_module is None or not hasattr(eda_module, "build_step"):
         return None
 
@@ -159,17 +164,56 @@ def run_step(
     )
 
 
+def run_step_report(
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module=None,
+    *,
+    replay_attempt: str | None = None,
+    replay_managed: bool = False,
+    extra_manifests: tuple = (),
+):
+    """Run a step with replay/display capture and return the authoritative typed StepReport (P0-N05 / P0-15)."""
+    from chipcompiler.tools.protocol import StepReport
+
+    captured: list[StepReport] = []
+
+    def _invoke(ws: Workspace, st: WorkspaceStep, mod: object):
+        rep = _run_step(ws, st, mod, extra_manifests=extra_manifests)
+        if isinstance(rep, StepReport):
+            captured.append(rep)
+        return rep
+
+    ok = run_step_with_capture(
+        workspace,
+        step,
+        ecc_module,
+        _invoke,
+        replay_attempt=replay_attempt,
+        replay_managed=replay_managed,
+    )
+    if captured:
+        return captured[-1]
+    return StepReport(
+        step_id=str(step.name or "step"),
+        attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"),
+        tool_id=str(step.tool or "unknown"),
+        status="ok" if ok else "failed",
+    )
+
+
 def run_step_with_capture(
     workspace: Workspace,
     step: WorkspaceStep,
     ecc_module,
-    run_tool: Callable[[Workspace, WorkspaceStep, object], bool],
+    run_tool: Callable[[Workspace, WorkspaceStep, object], object],
     *,
     replay_attempt: str | None = None,
     replay_managed: bool = False,
 ) -> bool:
     from chipcompiler.replay.capture import capture_step
     from chipcompiler.replay.diagnostics import CHECKS
+    from chipcompiler.tools.protocol import StepReport
 
     from . import geometry_display
 
@@ -182,7 +226,8 @@ def run_step_with_capture(
     with capture_step(
         workspace, step, attempt_id=replay_attempt, managed_by_parent=replay_managed
     ) as outcome:
-        outcome["ok"] = run_tool(workspace, step, ecc_module)
+        raw_res = run_tool(workspace, step, ecc_module)
+        outcome["ok"] = (raw_res.status == "ok") if isinstance(raw_res, StepReport) else (raw_res is True)
         if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
             from chipcompiler.data.flow.options import geometry_snapshot_requested
 
@@ -205,17 +250,22 @@ def run_step_with_capture(
         return outcome["ok"]
 
 
-def _install_native_crash_guard(ecc_module) -> None:
-    """Install ecc-tools C++ async-signal-safe crash handler if exposed (P1-10, P1-N10).
+def _install_native_crash_guard(ecc_module, *, tool_id: str = "") -> None:
+    """Install ecc-tools C++ async-signal-safe crash handler fail-closed (P1-10, P1-N10).
 
-    When the supervisor explicitly supplies `ECOS_CRASH_PIPE_FD`, installation failure MUST
-    fail closed rather than silently downgrading to a warning.
+    - When the supervisor supplies `ECOS_CRASH_PIPE_FD` for an in-process native tool (`ecc`),
+      a missing `ecc_module` or missing/failing `install_crash_handler_fd` MUST fail closed.
+    - Whenever `ecc_module` is provided, it MUST expose a working crash handler installer.
     """
+    pipe_fd_env = os.environ.get("ECOS_CRASH_PIPE_FD", "").strip()
     if ecc_module is None:
+        if pipe_fd_env and tool_id == "ecc":
+            raise RuntimeError(
+                "Supervisor set ECOS_CRASH_PIPE_FD for native in-process tool 'ecc' but ecc_module is None"
+            )
         return
     install_fd_fn = getattr(ecc_module, "install_crash_handler_fd", None)
     install_fn = getattr(ecc_module, "install_crash_handler", None)
-    pipe_fd_env = os.environ.get("ECOS_CRASH_PIPE_FD", "").strip()
     if pipe_fd_env:
         if not callable(install_fd_fn):
             raise RuntimeError(
@@ -225,10 +275,11 @@ def _install_native_crash_guard(ecc_module) -> None:
         if not ok:
             raise RuntimeError(f"ecc-tools install_crash_handler_fd({pipe_fd_env}) returned False")
         return
-    if callable(install_fn):
-        ok = bool(install_fn("", True))
-        if not ok:
-            raise RuntimeError("ecc-tools install_crash_handler() returned False")
+    if not callable(install_fn):
+        raise RuntimeError("ecc_module does not expose install_crash_handler (fail-closed P1-10)")
+    ok = bool(install_fn("", True))
+    if not ok:
+        raise RuntimeError("ecc-tools install_crash_handler() returned False")
 
 
 def _run_step(
@@ -237,14 +288,26 @@ def _run_step(
     ecc_module=None,
     *,
     extra_manifests: tuple = (),
-) -> bool:
+    runner=None,
+):
+    """Run the given step through the authoritative SPI ToolAdapter + ManagedToolRunner chain (P0-N05, P0-15).
+
+    ALWAYS returns a typed `StepReport` and NEVER mutates frozen `WorkspaceStep` objects.
     """
-    Run the given step through the authoritative SPI ToolAdapter + ManagedToolRunner chain (P0-N05, P1-N10).
-    """
+    from dataclasses import replace
+
     from chipcompiler.engine.step.managed import ProcessManagedToolRunner
     from chipcompiler.engine.storage.generations import GenerationStore
-    from chipcompiler.tools.protocol import ProbeContext, StepReport
+    from chipcompiler.tools.protocol import (
+        ProbeContext,
+        StepReport,
+        child_termination_collector,
+    )
     from chipcompiler.tools.registry import load_tool_adapter
+
+    step_id = str(step.name or "step")
+    tool_id = str(step.tool or "unknown")
+    attempt_id = str(getattr(step, "attempt_id", None) or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
 
     # 1. Load & probe authoritative SPI ToolAdapter (P0-N05).
     check_dep = checks_dependency(step.tool)
@@ -256,55 +319,73 @@ def _run_step(
         )
     except Exception as exc:
         logger.error("SPI tool adapter validation failed for %s: %s", step.tool, exc)
-        return False
+        return StepReport(step_id=step_id, attempt_id=attempt_id, tool_id=tool_id, status="failed")
 
     # 2. Enforce ADR-D2 pre-write NFS lock capability gate on the step directory (P0-N04).
     if step.directory:
-        GenerationStore(Path(step.directory), str(step.name or "step")).ensure_write_safe()
+        GenerationStore(Path(step.directory), step_id).ensure_write_safe()
 
     # 3. Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-10, P1-N10).
-    _install_native_crash_guard(ecc_module)
+    _install_native_crash_guard(ecc_module, tool_id=tool_id)
 
-    # 4. Execute through the loaded ToolAdapter instance!
-    # Built-in adapters expose `run_workspace_step`; third-party / Stage C plugins implement `prepare` + `execute`.
+    managed_runner = runner if runner is not None else ProcessManagedToolRunner()
+
+    # 4. Execute through the loaded ToolAdapter instance WITHOUT mutating frozen `step`!
     run_ws_fn = getattr(adapter, "run_workspace_step", None)
     if callable(run_ws_fn):
-        report = run_ws_fn(workspace=workspace, step=step, ecc_module=ecc_module)
+        with child_termination_collector() as collected_terms:
+            report = run_ws_fn(
+                workspace=workspace,
+                step=step,
+                ecc_module=ecc_module,
+                runner=managed_runner,
+            )
         if isinstance(report, StepReport):
-            step._last_step_report = report
-            return report.status == "ok"
-        return bool(report is True)
+            if collected_terms:
+                merged = tuple(report.child_terminations) + tuple(collected_terms)
+                return replace(report, child_terminations=merged)
+            return report
+        return StepReport(
+            step_id=step_id,
+            attempt_id=attempt_id,
+            tool_id=tool_id,
+            status="ok" if report is True else "failed",
+            child_terminations=tuple(collected_terms),
+        )
 
     # Generic SPI plugin path (Stage C external ToolAdapter plugins without legacy module wrapper):
     if check_dep:
         probe_res = adapter.probe(ProbeContext(workspace_dir=Path(workspace.directory)))
         if not probe_res.available:
             logger.error("SPI tool adapter probe unavailable for %s: %s", step.tool, probe_res.reason)
-            return False
-    step_dir = Path(step.directory) if step.directory else Path(workspace.directory) / str(step.name or "step")
-    attempt_id = str(getattr(step, "attempt_id", None) or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
-    gen_store = GenerationStore(step_dir, str(step.name or "step"))
+            return StepReport(step_id=step_id, attempt_id=attempt_id, tool_id=tool_id, status="failed")
+    step_dir = Path(step.directory) if step.directory else Path(workspace.directory) / step_id
+    gen_store = GenerationStore(step_dir, step_id)
     staging_dir = gen_store.prepare_staging(attempt_id)
     quarantine_dir = gen_store.quarantine_root / attempt_id
     upstream_ids = dict(getattr(step, "upstream_generation_ids", {}))
+    step_argv = getattr(step, "argv", None)
+    if not step_argv and hasattr(step, "data"):
+        step_argv = getattr(step.data, "argv", None)
     request = {
         "attempt_id": attempt_id,
-        "step_id": str(step.name or "step"),
-        "step_kind": str(step.name or "step"),
+        "step_id": step_id,
+        "step_kind": step_id,
         "staging_dir": str(staging_dir),
         "quarantine_dir": str(quarantine_dir),
         "invocation_id": str(getattr(step, "invocation_id", "inv_01")),
-        "argv": list(getattr(step, "argv", ())),
+        "argv": list(step_argv or ()),
     }
     prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
-    runner = ProcessManagedToolRunner()
-    report = adapter.execute(prepared, runner)
-    step._last_step_report = report
+    report = adapter.execute(prepared, managed_runner)
     if report.status == "ok":
         commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=upstream_ids)
-        step._committed_generation = commit
-        return True
-    return False
+        return replace(
+            report,
+            committed_generation_id=commit.generation_id,
+            committed_generation_dir=commit.generation_dir,
+        )
+    return report
 
 
 def save_layout_image(workspace: Workspace, step: WorkspaceStep) -> bool:

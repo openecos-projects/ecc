@@ -131,13 +131,20 @@ def _validate_arbitration_inputs(
     for bkey in ("all_required_committed", "current_step_committed"):
         _require_bool(committed_results, bkey, "committed_results")
 
-    raw_rc = execution_facts.get("raw_returncode")
+    # P1-N02: Explicitly require raw_returncode, signal_number, and alive keys (matching TS arbitration.ts 100%).
+    if "raw_returncode" not in execution_facts:
+        raise ValueError("Missing required execution_facts.raw_returncode")
+    raw_rc = execution_facts["raw_returncode"]
     if raw_rc is not None and (type(raw_rc) is not int or abs(raw_rc) > _MAX_SAFE_INT):
         raise ValueError(f"execution_facts.raw_returncode must be safe int or None, got {raw_rc!r}")
-    sig = execution_facts.get("signal_number")
+    if "signal_number" not in execution_facts:
+        raise ValueError("Missing required execution_facts.signal_number")
+    sig = execution_facts["signal_number"]
     if sig is not None and (type(sig) is not int or sig <= 0 or sig > _MAX_SAFE_INT):
         raise ValueError(f"execution_facts.signal_number must be positive safe int or None, got {sig!r}")
-    alive = execution_facts.get("alive")
+    if "alive" not in execution_facts:
+        raise ValueError("Missing required execution_facts.alive")
+    alive = execution_facts["alive"]
     if alive != "unknown" and type(alive) is not bool:
         raise ValueError(f"execution_facts.alive must be bool or 'unknown', got {alive!r}")
     for idx, stop in enumerate(stop_decisions):

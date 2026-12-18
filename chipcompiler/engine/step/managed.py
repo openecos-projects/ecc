@@ -15,6 +15,7 @@ Guarantees (P0-15, P0-20, P1-11, P1-N05, P1-N06):
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -210,9 +212,26 @@ class InvocationReport:
         )
 
 
+_PR_GET_DUMPABLE = 3
+_PR_SET_DUMPABLE = 4
+
+
+def _enforce_pr_set_dumpable_zero() -> bool:
+    """Enforce Linux PR_SET_DUMPABLE=0 so even host pipe core collectors (systemd-coredump) cannot dump core (P1-11)."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(None)
+        if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            return False
+        return libc.prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
+    except Exception:
+        return False
+
+
 def _child_preexec_setup() -> None:
     os.setsid()
-    # P1-11: Enforce RLIMIT_CORE=0 fail-closed (never silently swallow inability to lower soft limit).
+    # P1-11: Enforce BOTH RLIMIT_CORE=0 AND Linux PR_SET_DUMPABLE=0 fail-closed!
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
         if soft != 0 or hard != 0:
@@ -220,8 +239,10 @@ def _child_preexec_setup() -> None:
             v_soft, v_hard = resource.getrlimit(resource.RLIMIT_CORE)
             if v_soft != 0 or v_hard != 0:
                 raise RuntimeError(f"RLIMIT_CORE verification failed: {(v_soft, v_hard)}")
+        if sys.platform.startswith("linux") and not _enforce_pr_set_dumpable_zero():
+            raise RuntimeError("PR_SET_DUMPABLE=0 verification failed")
     except Exception as exc:
-        raise RuntimeError(f"Failed to enforce RLIMIT_CORE=0 in child preexec: {exc}") from exc
+        raise RuntimeError(f"Failed to enforce RLIMIT_CORE=0 / PR_SET_DUMPABLE=0 in child preexec: {exc}") from exc
 
 
 def _redact_argv(argv: Sequence[str], cwd: Path) -> list[str]:
@@ -312,7 +333,7 @@ def _validate_tool_result_structure(data: dict[str, Any]) -> bool:
         return False
     if not set(data.keys()).issubset(_ALLOWED_TOOL_RESULT_KEYS):
         return False
-    if data.get("schema_version") != 1:
+    if type(data.get("schema_version")) is not int or data.get("schema_version") != 1:
         return False
     for req_str in ("attempt_id", "invocation_id"):
         v = data.get(req_str)
@@ -430,7 +451,7 @@ def _validate_tool_result_file(
         return None, "invalid"
     if expected_tool_id is not None and data.get("tool_id") != expected_tool_id:
         return None, "invalid"
-    if expected_pass_id is not None and data.get("pass_id") not in (None, expected_pass_id):
+    if expected_pass_id is not None and data.get("pass_id") != expected_pass_id:
         return None, "invalid"
 
     # 4. Verify declared artifacts exist inside artifact_root and match SHA-256 when provided
@@ -480,7 +501,8 @@ class ProcessManagedToolRunner:
         crash_raw_path = log_dir / "crash.raw"
         termination_path = log_dir / f"term_{spec.attempt_id}_{spec.invocation_id}.json"
 
-        # P1-11: Inspect host core dump collector policy before launching child; fail closed when strict!
+        # P1-11: Inspect host core dump collector policy before launching child.
+        # On Linux, child preexec enforces PR_SET_DUMPABLE=0 (suppressing pipe collectors too).
         core_policy = inspect_core_dump_policy()
         strict_core = spec.strict_core_policy or os.environ.get("ECOS_STRICT_CORE_POLICY") == "1"
         if strict_core and not core_policy.safe:
@@ -494,7 +516,7 @@ class ProcessManagedToolRunner:
         os.set_blocking(crash_r_fd, False)
         os.set_blocking(crash_w_fd, False)
 
-        # P0-21: Pre-open trusted staging directory FD for tool-result.v1.json when configured.
+        # P0-21: Pre-open trusted staging directory FD for fixed `tool-result.v1.json` (fail-closed; no env filename override!).
         result_dir_fd = -1
         env = dict(os.environ) if spec.inherit_env else {}
         env.update(spec.env)
@@ -505,18 +527,55 @@ class ProcessManagedToolRunner:
             env["ECOS_PASS_ID"] = spec.pass_id
         pass_fds: list[int] = [crash_w_fd]
         if spec.tool_result_path is not None:
+            if spec.tool_result_path.name != "tool-result.v1.json":
+                os.close(crash_r_fd)
+                os.close(crash_w_fd)
+                raise ToolInvocationError(
+                    "tool.invalid_result_filename",
+                    f"tool_result_path filename must be fixed 'tool-result.v1.json', got {spec.tool_result_path.name!r}",
+                )
             spec.tool_result_path.parent.mkdir(parents=True, exist_ok=True)
-            env["ECOS_TOOL_RESULT_PATH"] = str(spec.tool_result_path)
-            env["ECOS_TOOL_RESULT_FILENAME"] = spec.tool_result_path.name
+            env.pop("ECOS_TOOL_RESULT_FILENAME", None)
             try:
                 result_dir_fd = os.open(
                     str(spec.tool_result_path.parent),
-                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
                 )
-                env["ECOS_TOOL_RESULT_DIR_FD"] = str(result_dir_fd)
-                pass_fds.append(result_dir_fd)
+            except OSError as exc:
+                os.close(crash_r_fd)
+                os.close(crash_w_fd)
+                raise ToolInvocationError(
+                    "tool.result_dir_untrusted",
+                    f"Failed to open trusted dirfd for {spec.tool_result_path.parent}: {exc}",
+                ) from exc
+            env["ECOS_TOOL_RESULT_DIR_FD"] = str(result_dir_fd)
+            env["ECOS_TOOL_RESULT_PATH"] = str(spec.tool_result_path)
+            pass_fds.append(result_dir_fd)
+
+        # P1-N08: Snapshot real cgroup memory.events before spawn so resource_events is evidence-backed (not hardcoded []).
+        def _read_self_cgroup_oom_kills() -> tuple[str | None, int | None]:
+            try:
+                cg_raw = Path("/proc/self/cgroup").read_text(encoding="utf-8")
+                cg_rel = None
+                for line in cg_raw.splitlines():
+                    parts = line.split(":", 2)
+                    if len(parts) == 3 and parts[0] == "0":
+                        cg_rel = parts[2].strip("/")
+                        break
+                if cg_rel is None:
+                    return None, None
+                ev_path = Path("/sys/fs/cgroup") / cg_rel / "memory.events"
+                if not ev_path.is_file():
+                    return cg_rel, None
+                for line in ev_path.read_text(encoding="utf-8").splitlines():
+                    k, _, v = line.partition(" ")
+                    if k == "oom_kill" and v.strip().isdigit():
+                        return cg_rel, int(v.strip())
+                return cg_rel, None
             except OSError:
-                result_dir_fd = -1
+                return None, None
+
+        cg_before_path, oom_before = _read_self_cgroup_oom_kills()
 
         started = time.monotonic()
         timed_out = False
@@ -587,6 +646,26 @@ class ProcessManagedToolRunner:
         signal_name = _SIGNAL_NAMES.get(signal_number) if signal_number is not None else None
         raw_crash = decode_raw_crash_bytes(crash_pipe_bytes) or decode_raw_crash_record(crash_raw_path)
 
+        cg_after_path, oom_after = _read_self_cgroup_oom_kills()
+        resource_events: list[dict[str, Any]] = []
+        if (
+            cg_before_path is not None
+            and cg_after_path == cg_before_path
+            and oom_before is not None
+            and oom_after is not None
+            and oom_after >= oom_before
+        ):
+            delta = oom_after - oom_before
+            if delta > 0:
+                resource_events.append(
+                    {
+                        "kind": "oom_kill",
+                        "oom_killed": True,
+                        "oom_kill_delta": delta,
+                        "control_group": cg_after_path,
+                    }
+                )
+
         # Control-channel-first persistence of TerminationRecord
         term_record: dict[str, Any] = {
             "schema_version": 1,
@@ -609,7 +688,7 @@ class ProcessManagedToolRunner:
                 "source": "waitpid",
             },
             "stop_events": stop_events,
-            "resource_events": [],
+            "resource_events": resource_events,
             "effective_stop_event_id": (
                 stop_events[0]["event_id"]
                 if timed_out and signal_number not in {4, 6, 7, 8, 11}
@@ -620,6 +699,7 @@ class ProcessManagedToolRunner:
                 "safe": core_policy.safe,
                 "pipe_collector_detected": core_policy.pipe_collector_detected,
                 "rlimit_core_zero": core_policy.rlimit_core_zero,
+                "child_pr_set_dumpable_zero": sys.platform.startswith("linux"),
                 "warning": core_policy.warning,
             },
         }

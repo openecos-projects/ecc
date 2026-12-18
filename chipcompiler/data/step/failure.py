@@ -332,14 +332,15 @@ def _add_log_evidence(
     crash = next((line for line in errors.closing if line.level is LineLevel.CRASH), None)
     if crash is not None and kind in (FailureKind.TOOL_ERROR, FailureKind.OUTPUTS_MISSING):
         failure["kind"] = FailureKind.TOOL_CRASH.value
-    if crash is not None and not was_killed(failure["message"]):
+    raw_rc = failure.get("raw_returncode")
+    if crash is not None and not was_killed(failure["message"], raw_returncode=raw_rc):
         certain = True
     else:
         # A step that was killed, that finished without its outputs, or that ECC
         # itself stopped did not fail because its tool stopped on an error.
         certain = (
             kind in (FailureKind.TOOL_ERROR, FailureKind.TOOL_CRASH)
-            and not was_killed(failure["message"])
+            and not was_killed(failure["message"], raw_returncode=raw_rc)
             and not errors.repeated
         )
     failure["summary"] = (
@@ -384,29 +385,23 @@ def confirmed_fatal_signal(
     *,
     raw_returncode: int | None = None,
 ) -> tuple[int, str, str] | None:
-    """Return (signal_number, signal_name, canonical_code) for a confirmed POSIX native fatal signal (P0-14).
+    """Return (signal_number, signal_name, canonical_code) ONLY from independent wait-status (P0-14).
 
-    ONLY independent wait-status (`raw_returncode < 0`) or strict supervisor negative-exit strings
-    (`exited with code -<sig>`) can confirm a fatal signal. Arbitrary log/message text such as
-    `signal=SIGILL` paired with exit code 1 can NEVER fabricate a confirmed native crash!
+    Arbitrary log/message text (such as `hello exited with code -4` or `signal=SIGILL`)
+    WITHOUT an authoritative negative wait-status `raw_returncode` can NEVER confirm a native crash!
     """
-    if raw_returncode is not None:
+    _ = message
+    if isinstance(raw_returncode, int) and not isinstance(raw_returncode, bool):
         return _FATAL_SIGNAL_BY_CODE.get(raw_returncode)
-    if _NON_NEGATIVE_EXIT_RE.search(message):
-        return None
-    for sig_num, sig_name, code, pattern in _FATAL_SIGNAL_PATTERNS:
-        if pattern.search(message):
-            return sig_num, sig_name, code
     return None
 
 
 def was_killed(message: str, *, raw_returncode: int | None = None) -> bool:
-    """Whether ECC observed that the step's worker or direct tool was killed by SIGKILL (-9)."""
-    if raw_returncode is not None:
+    """Whether independent wait-status confirmed that the process was killed by SIGKILL (-9) (P0-14)."""
+    _ = message
+    if isinstance(raw_returncode, int) and not isinstance(raw_returncode, bool):
         return raw_returncode == -9
-    if _NON_NEGATIVE_EXIT_RE.search(message):
-        return False
-    return bool(_KILLED_RE.search(message))
+    return False
 
 
 def _tail(lines: list[str]) -> list[tuple[int, str]]:

@@ -14,6 +14,8 @@ import fnmatch
 import importlib
 import json
 import logging
+import os
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,13 +89,35 @@ def _load_index_raw(index_path: Path = TOOL_INDEX_PATH) -> list[ToolManifest]:
     return manifests
 
 
+def _load_env_plugin_manifests() -> list[ToolManifest]:
+    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS (SPI-04)."""
+    raw = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS", "").strip()
+    if not raw:
+        return []
+    out: list[ToolManifest] = []
+    for entry in raw.split(os.pathsep):
+        p = Path(entry.strip())
+        if not entry.strip() or not p.is_file():
+            continue
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+        out.append(ToolManifest.from_dict(data))
+    return out
+
+
 def list_tool_manifests(
     *,
     index_path: Path = TOOL_INDEX_PATH,
     extra_manifests: tuple[ToolManifest, ...] = (),
 ) -> tuple[ToolManifest, ...]:
-    """Return all registered tool manifests from build-time index (+ optional test manifests)."""
-    return tuple(_load_index_raw(index_path)) + tuple(extra_manifests)
+    """Return all registered tool manifests from build-time index + env/explicit plugin manifests."""
+    merged: dict[str, ToolManifest] = {}
+    for m in _load_index_raw(index_path):
+        merged[m.tool_id] = m
+    for m in _load_env_plugin_manifests():
+        merged[m.tool_id] = m
+    for m in extra_manifests:
+        merged[m.tool_id] = m
+    return tuple(merged.values())
 
 
 def get_tool_manifest(
@@ -260,21 +284,44 @@ def checks_dependency(name: object, *, requested: bool = True) -> bool:
     return requested and not (spec is not None and spec.skip_dependency_check)
 
 
-def _module_identity(name: object) -> tuple[str, ToolSpec] | None:
+def _module_identity(
+    name: object,
+    *,
+    extra_manifests: tuple[ToolManifest, ...] = (),
+) -> tuple[str, ToolSpec] | None:
     spec = tool_spec(name)
-    if spec is None:
-        return None
-    return spec.module, spec
+    if spec is not None:
+        return spec.module, spec
+    if isinstance(name, str) and name.strip():
+        manifest = get_tool_manifest(name.strip(), extra_manifests=extra_manifests)
+        if manifest is not None:
+            mod_name, _attr = _assert_trusted_entrypoint(manifest.tool_id, manifest.adapter_entrypoint)
+            parts = mod_name.split(".")
+            # e.g. chipcompiler.tools.demo_router.adapter -> demo_router
+            if len(parts) >= 3 and parts[0] == "chipcompiler" and parts[1] == "tools":
+                pkg = parts[2]
+                return pkg, ToolSpec(
+                    pkg,
+                    deferred=manifest.deferred,
+                    skip_dependency_check=manifest.skip_dependency_check,
+                )
+    return None
 
 
-def load_tool(name: object, *, check_dependency: bool = True, strict: bool = False):
+def load_tool(
+    name: object,
+    *,
+    check_dependency: bool = True,
+    strict: bool = False,
+    extra_manifests: tuple[ToolManifest, ...] = (),
+):
     """Import and validate the flow-step tool module for *name*.
 
     When `strict=True`, raises typed `ToolLoadError` instead of returning None (SPI-04).
     """
     from chipcompiler.tools.protocol import ToolModule, tool_module_members
 
-    identity = _module_identity(name)
+    identity = _module_identity(name, extra_manifests=extra_manifests)
     if identity is None:
         logging.error("EDA tool '%s': unknown tool name", name)
         if strict:

@@ -37,11 +37,54 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
         compress_file_atomic(staged, target, remove_source=True)
 
 
+def _strip_verilog_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Lexical single-line stripper for Verilog // and /* ... */ comments respecting string literals (P1-14)."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    in_string = False
+    while i < n:
+        if in_block_comment:
+            end = line.find("*/", i)
+            if end == -1:
+                return "".join(out), True
+            in_block_comment = False
+            i = end + 2
+            continue
+        ch = line[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                break
+            if nxt == "*":
+                in_block_comment = True
+                out.append(" ")
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), in_block_comment
+
+
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
     """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14).
 
-    Streams line-by-line so multi-gigabyte netlists do not need to be loaded
-    into memory just to verify that Yosys emitted a complete, usable top module.
+    Streams line-by-line with Verilog comment lexing so `module top; // endmodule` cannot spoof closure.
     """
     top = workspace.design.top_module or workspace.design.name
     pattern = (
@@ -55,9 +98,11 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
     matched_top = False
     in_top_module = False
     top_closed = False
+    in_block_comment = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
-            for line in stream:
+            for raw_line in stream:
+                line, in_block_comment = _strip_verilog_comments(raw_line, in_block_comment)
                 if line.strip():
                     saw_content = True
                 if pattern.match(line):
@@ -193,6 +238,16 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 env=yosys_env,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
+            )
+            from chipcompiler.tools.protocol import record_child_termination
+
+            record_child_termination(
+                {
+                    "invocation_id": "yosys_main",
+                    "tool_id": "yosys",
+                    "raw_returncode": result.returncode,
+                    "signal_number": (-result.returncode if result.returncode < 0 else None),
+                }
             )
 
         if result.returncode != 0:

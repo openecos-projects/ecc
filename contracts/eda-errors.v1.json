@@ -253,6 +253,14 @@
       "summary_en": "Underlying native EDA tool crashed with SIGILL.",
       "summary_zh": "底层原生 EDA 工具发生非法指令（SIGILL）崩溃。"
     },
+    "tool.native_crash": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool terminated due to a fatal crash signal.",
+      "summary_zh": "底层原生 EDA 工具因致命崩溃信号异常终止，非用户操作错误。"
+    },
     "tool.gpu_runtime_failed": {
       "category": "resource",
       "default_severity": "blocker",

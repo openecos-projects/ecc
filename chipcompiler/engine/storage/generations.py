@@ -790,16 +790,48 @@ class GenerationStore:
             return deleted, retained
 
 
-def resolve_step_artifact(step_dir: Path, relative_path: str, step_id: str = "step") -> Path:
-    """Resolve a step artifact through active Generation Head first, falling back to legacy step_dir path (P0-N04)."""
+    @contextmanager
+    def pin_active_generation(self, reader_instance_id: str) -> Iterator[tuple[GenerationHead, Path] | None]:
+        """Hold a real cross-process ReaderPin on active Generation Head for the duration of artifact reads (P0-N04)."""
+        head = self.read_head()
+        if head is None:
+            yield None
+            return
+        pin = self.pin_registry.acquire_pin(
+            head.active_generation_id,
+            reader_instance_id=reader_instance_id,
+        )
+        try:
+            yield head, (self.generations_root / head.active_generation_id).resolve()
+        finally:
+            self.pin_registry.release_pin(pin)
+
+
+def resolve_step_artifact(
+    step_dir: Path,
+    relative_path: str,
+    step_id: str = "step",
+    *,
+    reader_instance_id: str | None = None,
+) -> Path:
+    """Resolve a step artifact through active Generation Head (fail-closed when Head exists — P0-N04).
+
+    When an authoritative Generation Head exists for `step_dir`, missing/corrupt generation manifests
+    or undeclared artifacts MUST fail closed (raise `WorkspaceError`) rather than silently falling back
+    to mutable legacy directories! Legacy fallback applies ONLY when no Generation Head exists at all.
+    """
     store = GenerationStore(step_dir, step_id)
     head = store.read_head()
     if head is not None:
-        resolver = ArtifactResolver(store)
+        pin = store.pin_registry.acquire_pin(
+            head.active_generation_id,
+            reader_instance_id=reader_instance_id or f"resolve:{os.getpid()}",
+        )
         try:
+            resolver = ArtifactResolver(store)
             return resolver.resolve(head.active_generation_id, relative_path)
-        except WorkspaceError:
-            pass
+        finally:
+            store.pin_registry.release_pin(pin)
     return step_dir / relative_path
 
 
