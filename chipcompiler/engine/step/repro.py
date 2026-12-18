@@ -36,8 +36,13 @@ _REQUIRED_RUNTIME_KEYS = frozenset(
 )
 
 
+_LOCKED_ENV_KEYS = frozenset(
+    {"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "PWD", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"}
+)
+
+
 def _snapshot_workspace_state(workspace_dir: Path) -> str:
-    """Compute a deterministic digest of workspace files (rel_path, size, mtime_ns) to prove zero mutation (P1-N06)."""
+    """Compute a deterministic content+structure SHA-256 digest of workspace files (P1-N06)."""
     if not workspace_dir.is_dir():
         return ""
     h = hashlib.sha256()
@@ -46,21 +51,34 @@ def _snapshot_workspace_state(workspace_dir: Path) -> str:
         try:
             rel = p.relative_to(root).as_posix()
             st = p.lstat()
-            h.update(f"{rel}:{st.st_mode}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+            if p.is_symlink():
+                target = os.readlink(p)
+                h.update(f"L:{rel}:{st.st_mode}:{target}\n".encode("utf-8"))
+            elif p.is_file():
+                fh = hashlib.sha256()
+                with p.open("rb") as fp:
+                    while True:
+                        chunk = fp.read(65536)
+                        if not chunk:
+                            break
+                        fh.update(chunk)
+                h.update(f"F:{rel}:{st.st_mode}:{st.st_size}:{fh.hexdigest()}\n".encode("utf-8"))
+            else:
+                h.update(f"D:{rel}:{st.st_mode}\n".encode("utf-8"))
         except OSError:
             continue
     return h.hexdigest()
 
 
 def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest.get("schema_version") != 1:
         raise WorkspaceError(
             "contract.incompatible_schema",
             f"Unsupported repro manifest schema_version={manifest.get('schema_version')!r}.",
             category="contract",
             exit_code=23,
         )
-    # P1-05 / P1-N06: Enforce zero-dependency structural validation even when jsonschema is absent!
+    # P1-05 / P1-N06: Enforce full zero-dependency structural validation even when jsonschema is absent!
     missing = _REQUIRED_REPRO_KEYS - set(manifest.keys())
     if missing:
         raise WorkspaceError(
@@ -69,6 +87,14 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
             category="contract",
             exit_code=23,
         )
+    for skey in ("attempt_id", "invocation_id", "fingerprint"):
+        if not isinstance(manifest.get(skey), str) or not str(manifest.get(skey)).strip():
+            raise WorkspaceError(
+                "contract.incompatible_schema",
+                f"repro-manifest.v1.json '{skey}' must be a non-empty string.",
+                category="contract",
+                exit_code=23,
+            )
     rt = manifest.get("runtime_identity")
     if not isinstance(rt, dict) or not _REQUIRED_RUNTIME_KEYS.issubset(rt.keys()):
         raise WorkspaceError(
@@ -77,11 +103,24 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
             category="contract",
             exit_code=23,
         )
+    for rkey in _REQUIRED_RUNTIME_KEYS:
+        if not isinstance(rt.get(rkey), str):
+            raise WorkspaceError(
+                "contract.incompatible_schema",
+                f"repro-manifest.v1.json runtime_identity.{rkey} must be a string.",
+                category="contract",
+                exit_code=23,
+            )
     tpl = manifest.get("invocation_template")
-    if not isinstance(tpl, dict) or not isinstance(tpl.get("argv_redacted"), list) or not tpl["argv_redacted"]:
+    if (
+        not isinstance(tpl, dict)
+        or not isinstance(tpl.get("argv_redacted"), list)
+        or not tpl["argv_redacted"]
+        or not all(isinstance(tok, str) for tok in tpl["argv_redacted"])
+    ):
         raise WorkspaceError(
             "contract.incompatible_schema",
-            "repro-manifest.v1.json invocation_template.argv_redacted must be a non-empty list.",
+            "repro-manifest.v1.json invocation_template.argv_redacted must be a non-empty list of strings.",
             category="contract",
             exit_code=23,
         )
@@ -101,11 +140,23 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
         except ImportError:
             pass
 
-    # Verify input_manifest_sha256 matches upstream_generation_ids AND any referenced input files!
-    inputs = manifest.get("inputs") or {}
+    # Verify input_manifest_sha256 matches upstream_generation_ids AND validate any declared input file digests!
+    inputs = manifest.get("inputs")
+    if not isinstance(inputs, dict):
+        raise WorkspaceError(
+            "contract.incompatible_schema",
+            "repro-manifest.v1.json inputs must be an object.",
+            category="contract",
+            exit_code=23,
+        )
     upstream = inputs.get("upstream_generation_ids")
     expected_input_sha = inputs.get("input_manifest_sha256")
-    if not isinstance(upstream, dict) or not isinstance(expected_input_sha, str) or len(expected_input_sha) != 64:
+    if (
+        not isinstance(upstream, dict)
+        or not isinstance(expected_input_sha, str)
+        or len(expected_input_sha) != 64
+        or not all(c in "0123456789abcdefABCDEF" for c in expected_input_sha)
+    ):
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
             "repro-manifest inputs must carry upstream_generation_ids and 64-hex input_manifest_sha256.",
@@ -113,13 +164,109 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
             exit_code=23,
         )
     computed = hashlib.sha256(json.dumps(upstream, sort_keys=True).encode("utf-8")).hexdigest()
-    if computed != expected_input_sha:
+    if computed != expected_input_sha.lower():
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
             "repro-manifest input_manifest_sha256 digest mismatch.",
             category="contract",
             exit_code=23,
         )
+
+
+def _verify_declared_input_files(workspace_dir: Path, inputs: dict[str, Any]) -> None:
+    """Verify actual content SHA-256 of any declared input files in `inputs.files` / `inputs.input_files` (P1-05)."""
+    ws_resolved = workspace_dir.resolve()
+    declared = inputs.get("files") if isinstance(inputs.get("files"), dict) else inputs.get("input_files")
+    if not isinstance(declared, dict):
+        return
+    for rel_str, expected_sha in declared.items():
+        if not isinstance(rel_str, str) or not isinstance(expected_sha, str) or len(expected_sha) != 64:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Invalid input file digest entry in repro manifest: {rel_str!r}",
+                category="contract",
+                exit_code=23,
+            )
+        candidate = (ws_resolved / rel_str).resolve()
+        if candidate != ws_resolved and ws_resolved not in candidate.parents:
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Declared input file escapes workspace boundary: {rel_str}",
+                category="validation",
+            )
+        if not candidate.is_file():
+            raise WorkspaceError(
+                "artifact.missing",
+                f"Declared repro input file is missing: {rel_str}",
+                category="contract",
+                exit_code=23,
+            )
+        actual_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        if actual_sha != expected_sha.lower():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Declared repro input file digest mismatch for '{rel_str}': expected={expected_sha}, actual={actual_sha}",
+                category="contract",
+                exit_code=23,
+            )
+
+
+def _is_path_inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _validate_and_expand_token(
+    tok: str,
+    *,
+    is_executable: bool,
+    ws_resolved: Path,
+    sb_resolved: Path,
+) -> str:
+    """Expand `<cwd>` and reject any normalized path targeting original workspace or escaping sandbox (P1-N06)."""
+    def _check_part(raw_part: str, expanded_part: str) -> None:
+        if is_executable:
+            return
+        ws_str = str(ws_resolved)
+        if ws_str and ws_str in expanded_part:
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Repro argv argument references original workspace path: {raw_part}",
+                category="validation",
+            )
+        had_cwd = "<cwd>" in raw_part
+        looks_like_path = (
+            had_cwd
+            or "/" in expanded_part
+            or "\\" in expanded_part
+            or expanded_part in {".", ".."}
+            or expanded_part.startswith("./")
+            or expanded_part.startswith("../")
+        )
+        if not looks_like_path:
+            return
+        p = Path(expanded_part)
+        normalized = p.resolve() if p.is_absolute() else (sb_resolved / p).resolve()
+        if _is_path_inside(normalized, ws_resolved):
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Normalized repro argv path '{normalized}' targets original workspace '{ws_resolved}'",
+                category="validation",
+            )
+        if (had_cwd or ".." in raw_part.split("/") or not p.is_absolute()) and not _is_path_inside(normalized, sb_resolved):
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Normalized repro argv path '{normalized}' escapes isolated sandbox '{sb_resolved}'",
+                category="validation",
+            )
+
+    expanded = tok.replace("<cwd>", str(sb_resolved))
+    if not is_executable and tok.startswith("-") and "=" in tok:
+        flag, raw_val = tok.split("=", 1)
+        exp_val = raw_val.replace("<cwd>", str(sb_resolved))
+        _check_part(raw_val, exp_val)
+        return f"{flag}={exp_val}"
+    _check_part(tok, expanded)
+    return expanded
 
 
 def find_repro_manifest(
@@ -175,6 +322,23 @@ def run_repro(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     _validate_repro_manifest(manifest)
 
+    # P1-05 / P1-N06: Strictly bind requested attempt_id (and invocation_id) to manifest identity!
+    if str(manifest["attempt_id"]) != str(attempt_id):
+        raise WorkspaceError(
+            "repro.identity_mismatch",
+            f"Requested attempt_id='{attempt_id}' does not match manifest attempt_id='{manifest['attempt_id']}'.",
+            category="contract",
+            exit_code=23,
+        )
+    if invocation_id is not None and str(manifest["invocation_id"]) != str(invocation_id):
+        raise WorkspaceError(
+            "repro.identity_mismatch",
+            f"Requested invocation_id='{invocation_id}' does not match manifest invocation_id='{manifest['invocation_id']}'.",
+            category="contract",
+            exit_code=23,
+        )
+    _verify_declared_input_files(workspace_dir, manifest["inputs"])
+
     runtime_id = manifest["runtime_identity"]
     template = manifest["invocation_template"]
     argv_template: list[str] = list(template.get("argv_redacted") or [])
@@ -225,32 +389,47 @@ def run_repro(
         encoding="utf-8",
     )
 
-    # Materialize sandbox-scoped argv and verify NO argument points back into the live workspace (P1-N06).
-    ws_str = str(workspace_dir.resolve())
-    resolved_argv_list: list[str] = []
-    for idx, tok in enumerate(argv_template):
-        if tok.startswith("<cwd>"):
-            resolved_argv_list.append(str(sandbox_dir) + tok[len("<cwd>") :])
-        else:
-            if idx > 0 and ws_str and ws_str in tok:
-                raise WorkspaceError(
-                    "repro.sandbox_not_isolated",
-                    f"Repro argv argument references original workspace path: {tok}",
-                    category="validation",
-                )
-            resolved_argv_list.append(tok)
-    resolved_argv = tuple(resolved_argv_list)
+    # Materialize sandbox-scoped argv and verify EVERY normalized path stays isolated from live workspace (P1-N06).
+    ws_resolved = workspace_dir.resolve()
+    sb_resolved = sandbox_dir.resolve()
+    resolved_argv = tuple(
+        _validate_and_expand_token(
+            tok,
+            is_executable=(idx == 0),
+            ws_resolved=ws_resolved,
+            sb_resolved=sb_resolved,
+        )
+        for idx, tok in enumerate(argv_template)
+    )
 
-    # P1-N06: Build sanitized minimal environment from whitelist + minimal PATH (never inherit ambient secrets!).
-    env_whitelist = {
-        str(k): str(v)
-        for k, v in dict((manifest.get("inputs") or {}).get("env_whitelist") or {}).items()
-    }
+    # P1-N06: Build sanitized minimal environment where controlled sandbox vars ALWAYS take precedence
+    # over manifest env_whitelist (env_whitelist can NEVER overwrite HOME/TMPDIR/PATH or reference workspace!).
+    ws_str = str(ws_resolved)
+    filtered_whitelist: dict[str, str] = {}
+    for k, v in dict((manifest.get("inputs") or {}).get("env_whitelist") or {}).items():
+        key_str = str(k)
+        val_str = str(v)
+        if key_str.upper() in _LOCKED_ENV_KEYS:
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Repro env_whitelist is forbidden from overriding controlled environment key '{key_str}'.",
+                category="validation",
+            )
+        if ws_str and ws_str in val_str:
+            raise WorkspaceError(
+                "repro.sandbox_not_isolated",
+                f"Repro env_whitelist key '{key_str}' references original workspace path.",
+                category="validation",
+            )
+        filtered_whitelist[key_str] = val_str
     sanitized_env = {
+        **filtered_whitelist,
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(sandbox_dir),
-        "TMPDIR": str(sandbox_dir),
-        **env_whitelist,
+        "HOME": str(sb_resolved),
+        "TMPDIR": str(sb_resolved),
+        "TEMP": str(sb_resolved),
+        "TMP": str(sb_resolved),
+        "PWD": str(sb_resolved),
     }
 
     before_ws_digest = _snapshot_workspace_state(workspace_dir)

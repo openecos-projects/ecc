@@ -104,12 +104,10 @@ def _run_sizer_pass(
         stderr=subprocess.STDOUT,
         check=False,
     )
-    # P0-15: Persist per-invocation child wait-status onto step for outer D5 arbitration.
-    terms = getattr(step, "_child_terminations", None)
-    if not isinstance(terms, list):
-        terms = []
-        setattr(step, "_child_terminations", terms)
-    terms.append(
+    # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate frozen EccStep!).
+    from chipcompiler.tools.protocol import record_child_termination
+
+    record_child_termination(
         {
             "invocation_id": label,
             "tool_id": "sizer",

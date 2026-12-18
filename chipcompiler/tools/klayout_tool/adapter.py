@@ -63,17 +63,27 @@ class KLayoutToolAdapter:
             metadata={"attempt_id": attempt_id},
         )
 
-    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+    def run_workspace_step(
+        self,
+        *,
+        workspace: Any,
+        step: Any,
+        ecc_module: Any = None,
+        runner: ManagedToolRunner | None = None,
+    ) -> StepReport:
         """Production SPI entrypoint executing a KLayout workspace step via this adapter (P0-N05)."""
+        import os
+
         from chipcompiler.tools.eda import log_workspace_step
         from chipcompiler.tools.klayout_tool import build_step_config, run_step
 
+        _ = runner
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
             step_id=str(getattr(step, "name", "gds_preview")),
-            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
         )

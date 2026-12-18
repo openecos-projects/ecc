@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import shutil
 import time
 from dataclasses import replace
 from functools import partial
@@ -354,6 +355,11 @@ def _worker_failure(
         )
     if result.get("done") is not True:
         return exited
+    if result.get("committed") is False:
+        return _Failure(
+            FailureKind.ENGINE_ERROR,
+            f"{step_tag} worker did not commit authoritative generation: {result.get('error') or 'commit_uncertain'}",
+        )
     if result.get("ok") is not True:
         return _Failure(
             FailureKind.TOOL_ERROR, f"{step_tag} worker reported failure: {result.get('error')}"
@@ -545,9 +551,11 @@ def run_step_worker(
         if initialization_error is not None:
             raise initialization_error
 
+        from chipcompiler.tools.protocol import StepReport, child_termination_collector
         from chipcompiler.utility.log import capture_stdio_to_file
 
-        with capture_stdio_to_file(step.log.file):
+        collected_terms: list[dict] = []
+        with capture_stdio_to_file(step.log.file), child_termination_collector() as collected_terms:
             engine = flow.engine_db.engine
             replay_attempt = payload.get("replay_attempt")
             if replay_attempt is not None and (
@@ -561,7 +569,6 @@ def run_step_worker(
                 if "replay_attempt" in payload
                 else {}
             )
-            from chipcompiler.tools.protocol import StepReport
 
             raw_outcome = tool_runner(
                 workspace=workspace,
@@ -569,9 +576,8 @@ def run_step_worker(
                 ecc_module=engine,
                 **replay,
             )
-            step_report = raw_outcome if isinstance(raw_outcome, StepReport) else getattr(step, "_last_step_report", None)
-            if isinstance(step_report, StepReport):
-                ok = step_report.status == "ok"
+            if isinstance(raw_outcome, StepReport):
+                ok = raw_outcome.status == "ok"
                 child_terms = [
                     {
                         "invocation_id": inv.invocation_id,
@@ -580,26 +586,26 @@ def run_step_worker(
                         "signal_number": inv.signal_number,
                         "timed_out": inv.timed_out,
                     }
-                    for inv in step_report.invocations
+                    for inv in raw_outcome.invocations
                 ]
+                child_terms.extend(dict(t) for t in raw_outcome.child_terminations)
                 if child_terms:
                     result["child_terminations"] = child_terms
-                result["step_report_status"] = step_report.status
+                result["step_report_status"] = raw_outcome.status
             else:
                 ok = raw_outcome is True
-            # Also collect per-invocation child terminations recorded by runners (P0-15).
-            recorded_terms = getattr(step, "_child_terminations", None)
-            if isinstance(recorded_terms, list) and recorded_terms:
-                existing_terms = list(result.get("child_terminations") or [])
-                existing_terms.extend(recorded_terms)
-                result["child_terminations"] = existing_terms
+        if collected_terms:
+            existing_terms = list(result.get("child_terminations") or [])
+            existing_terms.extend(collected_terms)
+            result["child_terminations"] = existing_terms
         result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
     except (Exception, SystemExit) as exc:
         # Persist any child termination wait-status captured before raising (P0-15).
-        recorded_terms = getattr(step, "_child_terminations", None)
-        if isinstance(recorded_terms, list) and recorded_terms:
-            result["child_terminations"] = list(recorded_terms)
+        if collected_terms:
+            existing_terms = list(result.get("child_terminations") or [])
+            existing_terms.extend(collected_terms)
+            result["child_terminations"] = existing_terms
         result["committed"] = False
         # Downstream steps must see this attempt failed, not a missing answer.
         write_step_parameter_evidence(workspace, step, request.directory)
@@ -612,18 +618,38 @@ def run_step_worker(
         raise
     # The tool has finalized its config: record the parameters that fed the step.
     write_step_parameter_evidence(workspace, step, request.directory)
-    # rsp.json describes the step's design data; the layout thumbnail below is
-    # not part of it, so the response is published before rendering.
-    write_response(
-        request.directory,
-        build_step_response(request, step, succeeded=outputs_complete, declared_spef=declared_spef),
-    )
+
+    # P0-N04 / P1-N09: Commit authoritative Generation FIRST (binding real step outputs, rsp.json,
+    # and subflow state into ONE Generation) BEFORE publishing final successful rsp.json or ok=True!
     if outputs_complete and step.directory:
         try:
             from chipcompiler.engine.storage.generations import GenerationStore
 
-            gen_store = GenerationStore(Path(step.directory), str(step.name or "step"))
+            step_dir = Path(step.directory)
+            gen_store = GenerationStore(step_dir, str(step.name or "step"))
             staging_dir = gen_store.prepare_staging(payload["attempt_id"])
+            # Bind real step output files into the Generation via O(1) hardlink (copy fallback across filesystems).
+            out_dir = step_dir / "output"
+            if out_dir.is_dir():
+                staged_out = staging_dir / "output"
+                for src_file in out_dir.rglob("*"):
+                    if not src_file.is_file() or src_file.is_symlink():
+                        continue
+                    rel = src_file.relative_to(out_dir)
+                    dst = staged_out / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.exists():
+                        try:
+                            os.link(src_file, dst)
+                        except OSError:
+                            shutil.copy2(src_file, dst)
+            subflow_file = step_dir / "subflow.json"
+            if subflow_file.is_file():
+                shutil.copy2(subflow_file, staging_dir / "subflow.json")
+            pending_response = build_step_response(
+                request, step, succeeded=True, declared_spef=declared_spef
+            )
+            write_response(staging_dir, pending_response)
             (staging_dir / "commit-pointer.json").write_text(
                 json.dumps(
                     {
@@ -639,12 +665,23 @@ def run_step_worker(
             commit_res = gen_store.commit_generation(payload["attempt_id"])
             result["active_generation_id"] = commit_res.generation_id
             result["committed"] = True
-        except Exception:
-            # Fail closed on generation commit error (P0-N04): do not mark committed!
-            result["committed"] = False
+            write_response(request.directory, pending_response)
+        except Exception as commit_exc:
+            # Fail closed on generation commit error (P0-N04): NEVER return ok=True or publish succeeded rsp.json!
+            ok = False
             outputs_complete = False
+            result["committed"] = False
+            result["error"] = f"generation commit failed for step {request.step}: {commit_exc}"
+            write_response(
+                request.directory,
+                build_step_response(request, step, succeeded=False, declared_spef=declared_spef),
+            )
     else:
-        result["committed"] = bool(outputs_complete)
+        result["committed"] = False if not outputs_complete else True
+        write_response(
+            request.directory,
+            build_step_response(request, step, succeeded=outputs_complete, declared_spef=declared_spef),
+        )
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
 
@@ -660,7 +697,7 @@ def run_step_worker(
                 result["publication_degraded"] = True
                 workspace.logger.warning("[STEP] %s layout image was not generated", step.name)
     if not ok:
-        result["error"] = f"step {request.step} reported failure"
+        result.setdefault("error", f"step {request.step} reported failure")
     return ok
 
 

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
@@ -238,11 +240,38 @@ class StepReport:
     artifacts: tuple[str, ...] = ()
     # Notice: tools can NEVER forge `gate="pass"` directly; kernel evaluates gate independently (SPI-09).
     claimed_gate: str | None = None
+    # Typed execution facts returned directly instead of mutating frozen WorkspaceStep objects (P0-N05 / P0-15).
+    child_terminations: tuple[Mapping[str, Any], ...] = ()
+    committed_generation_id: str | None = None
+    committed_generation_dir: Path | None = None
 
     def __bool__(self) -> bool:
         raise TypeError(
             "StepReport forbids implicit truthiness (SPI-05); inspect StepReport.status explicitly."
         )
+
+
+_ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "_ACTIVE_CHILD_TERMINATIONS", default=None
+)
+
+
+@contextmanager
+def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
+    """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep (P0-15)."""
+    bucket: list[dict[str, Any]] = []
+    token = _ACTIVE_CHILD_TERMINATIONS.set(bucket)
+    try:
+        yield bucket
+    finally:
+        _ACTIVE_CHILD_TERMINATIONS.reset(token)
+
+
+def record_child_termination(entry: Mapping[str, Any]) -> None:
+    """Append one child waitpid fact into the active collector (if any); never mutates WorkspaceStep."""
+    bucket = _ACTIVE_CHILD_TERMINATIONS.get()
+    if bucket is not None:
+        bucket.append(dict(entry))
 
 
 @dataclass(frozen=True)

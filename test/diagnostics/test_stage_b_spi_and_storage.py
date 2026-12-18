@@ -347,11 +347,16 @@ def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
     assert safe_policy.safe is True
     assert safe_policy.rlimit_core_zero is True
 
-    # P0-14: numeric boundary check — "-40" must NEVER match SIGILL (-4)!
+    # P0-14: ONLY independent wait-status raw_returncode can confirm fatal signal — arbitrary text NEVER confirms!
     from chipcompiler.data.step.failure import confirmed_fatal_signal
 
     assert confirmed_fatal_signal("worker exited with code -40.") is None
-    assert confirmed_fatal_signal("worker exited with code -4.") == (4, "SIGILL", "tool.illegal_instruction")
+    assert confirmed_fatal_signal("hello exited with code -4") is None
+    assert confirmed_fatal_signal("worker exited with code -4.", raw_returncode=-4) == (
+        4,
+        "SIGILL",
+        "tool.illegal_instruction",
+    )
     assert confirmed_fatal_signal("ignored text", raw_returncode=-11) == (11, "SIGSEGV", "tool.segfault")
 
     # SPI-13: Sizer multi-pass: pass 1 ok (full schema-compliant tool-result.v1.json) + pass 2 crash -> crashed!
@@ -361,6 +366,7 @@ def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
         "schema_version": 1,
         "attempt_id": "att_mp",
         "invocation_id": "inv_01",
+        "pass_id": "setup_fix",
         "tool_id": "sizer",
         "status": "ok",
         "observations": [],

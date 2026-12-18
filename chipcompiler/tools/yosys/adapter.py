@@ -65,20 +65,81 @@ class YosysToolAdapter:
             },
         )
 
-    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
-        """Production SPI entrypoint executing a Yosys workspace step via this adapter (P0-N05)."""
+    def run_workspace_step(
+        self,
+        *,
+        workspace: Any,
+        step: Any,
+        ecc_module: Any = None,
+        runner: ManagedToolRunner | None = None,
+    ) -> StepReport:
+        """Production SPI entrypoint executing Yosys through prepare -> execute -> ManagedToolRunner (P0-N05)."""
+        import os
+
+        from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.yosys import build_step_config, run_step
+        from chipcompiler.tools.yosys import build_step_config
+        from chipcompiler.tools.yosys.runner import _finalize_gzip_netlist, _output_netlist_error, _run_ecc_synthesis_sta
+        from chipcompiler.tools.yosys.utility import get_yosys_runtime
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
-        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
-        return StepReport(
-            step_id=str(getattr(step, "name", "synthesis")),
-            attempt_id=str(getattr(step, "attempt_id", "att_0")),
-            tool_id=self.manifest.tool_id,
-            status="ok" if ok else "failed",
+        step_id = str(getattr(step, "name", "synthesis") or "synthesis")
+        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        yosys_cmd, runtime_env = get_yosys_runtime()
+        script_dir = getattr(getattr(step, "script", None), "dir", None) or getattr(step, "directory", None)
+        if not yosys_cmd or not script_dir:
+            return StepReport(step_id=step_id, attempt_id=attempt_id, tool_id=self.manifest.tool_id, status="failed")
+        staging_dir = Path(str(script_dir))
+        output_obj = getattr(step, "output", None)
+        expected_outputs = tuple(
+            p for p in (getattr(output_obj, "verilog", None), getattr(output_obj, "sim_verilog", None), getattr(output_obj, "golden_verilog", None)) if p
         )
+        for stale_target in expected_outputs:
+            for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
+                if p.is_file():
+                    p.unlink()
+        prepared = self.prepare(
+            {
+                "staging_dir": str(staging_dir),
+                "attempt_id": attempt_id,
+                "step_id": step_id,
+                "invocation_id": "yosys_main",
+                "argv": [*yosys_cmd, "yosys_synthesis.tcl"],
+                "expected_outputs": expected_outputs,
+            },
+            {"upstream_generation_ids": {}},
+        )
+        managed = runner if runner is not None else ProcessManagedToolRunner()
+        report = self.execute(prepared, managed)
+        if report.status != "ok":
+            return report
+        # Post-process gzip netlists & verify structural Verilog completeness (P1-14).
+        for target in expected_outputs:
+            _finalize_gzip_netlist(target)
+        for target in expected_outputs:
+            if not Path(target).is_file():
+                return StepReport(
+                    step_id=step_id,
+                    attempt_id=attempt_id,
+                    tool_id=self.manifest.tool_id,
+                    status="failed",
+                    invocations=report.invocations,
+                    diagnostics=report.diagnostics,
+                )
+            err = _output_netlist_error(workspace, target)
+            if err is not None:
+                return StepReport(
+                    step_id=step_id,
+                    attempt_id=attempt_id,
+                    tool_id=self.manifest.tool_id,
+                    status="failed",
+                    invocations=report.invocations,
+                    diagnostics=report.diagnostics,
+                )
+        if ecc_module is not None and not getattr(getattr(workspace, "flow", None), "no_clock", False):
+            _run_ecc_synthesis_sta(workspace, step, ecc_module=ecc_module)
+        return report
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))

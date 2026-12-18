@@ -632,8 +632,8 @@ class ToolResultWriter {
     return true;
   }
 
-  // Publish using supervisor-provided trusted directory FD (`ECOS_TOOL_RESULT_DIR_FD` + fixed filename)
-  // whenever present (P0-21), rejecting arbitrary absolute paths when dir FD mode is active.
+  // Publish using supervisor-provided trusted directory FD (`ECOS_TOOL_RESULT_DIR_FD` + FIXED filename)
+  // whenever present (P0-21): NEVER accepts filename overrides from untrusted environment variables!
   static bool PublishFromEnv(const ToolResultPayload& payload,
                              std::string& error_out,
                              bool allow_overwrite = false) {
@@ -645,10 +645,8 @@ class ToolResultWriter {
         error_out = "invalid ECOS_TOOL_RESULT_DIR_FD";
         return false;
       }
-      const char* fname_env = std::getenv("ECOS_TOOL_RESULT_FILENAME");
-      const std::string filename =
-          (fname_env != nullptr && fname_env[0] != '\0') ? std::string(fname_env) : "tool-result.v1.json";
-      return PublishToDirFd(static_cast<int>(parsed_fd), filename, payload, error_out, allow_overwrite);
+      return PublishToDirFd(
+          static_cast<int>(parsed_fd), "tool-result.v1.json", payload, error_out, allow_overwrite);
     }
     const char* path_env = std::getenv("ECOS_TOOL_RESULT_PATH");
     if (path_env == nullptr || path_env[0] == '\0') {

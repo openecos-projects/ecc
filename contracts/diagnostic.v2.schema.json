@@ -222,7 +222,104 @@
             "maxProperties": 16,
             "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "id": { "const": "open_step_log" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "step_id": { "type": "string", "maxLength": 128 },
+                    "artifact_ref": { "type": "string", "maxLength": 256 },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "tail_lines": { "type": "integer", "minimum": 1, "maximum": 5000 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "id": { "const": "open_step_report" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "step_id": { "type": "string", "maxLength": 128 },
+                    "artifact_ref": { "type": "string", "maxLength": 256 },
+                    "section": { "type": "string", "maxLength": 128 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "id": { "const": "export_diagnostic_bundle" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "attempt_id": { "type": "string", "maxLength": 128 },
+                    "projection": { "type": "string", "enum": ["ExportSafe", "OpsRestricted"] }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "id": { "const": "open_rtl_source" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "artifact_ref": { "type": "string", "maxLength": 256 },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "id": { "const": "open_layout_marker" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation_id": { "type": "string", "maxLength": 128 },
+                    "layer": { "type": "string", "maxLength": 64 },
+                    "rule": { "type": "string", "maxLength": 128 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "id": { "const": "recreate_workspace" } }, "required": ["id"] },
+            "then": {
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "source_workspace_id": { "type": "string", "maxLength": 128 },
+                    "preserve_rtl": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "repro_ref": { "type": ["string", "null"], "maxLength": 256 },

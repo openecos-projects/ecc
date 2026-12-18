@@ -84,17 +84,27 @@ class DreamPlaceToolAdapter:
             },
         )
 
-    def run_workspace_step(self, *, workspace: Any, step: Any, ecc_module: Any = None) -> StepReport:
+    def run_workspace_step(
+        self,
+        *,
+        workspace: Any,
+        step: Any,
+        ecc_module: Any = None,
+        runner: ManagedToolRunner | None = None,
+    ) -> StepReport:
         """Production SPI entrypoint executing a DreamPlace workspace step via this adapter (P0-N05)."""
+        import os
+
         from chipcompiler.tools.ecc_dreamplace import build_step_config, run_step
         from chipcompiler.tools.eda import log_workspace_step
 
+        _ = runner
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
             step_id=str(getattr(step, "name", "place")),
-            attempt_id=str(getattr(step, "attempt_id", "att_0")),
+            attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
         )
@@ -114,6 +124,7 @@ class DreamPlaceToolAdapter:
         invocations = []
         diagnostics = []
         status = "ok"
+        active_attempt_id = attempt_id
         root_exec_id = str(step.metadata.get("root_execution_id", attempt_id))
         cas_store = PersistentFallbackSlotStore(Path(str(step.metadata.get("cas_state_dir", step.staging_dir / ".cas"))))
         cpu_fallback_argv = tuple(step.metadata.get("cpu_fallback_argv") or ())
@@ -212,6 +223,7 @@ class DreamPlaceToolAdapter:
                     )
                     cpu_report = runner.invoke(cpu_spec)
                     invocations.append(cpu_report)
+                    active_attempt_id = new_attempt_id
                     if cpu_report.signal_number is not None:
                         status = "crashed"
                         break
@@ -226,7 +238,7 @@ class DreamPlaceToolAdapter:
 
         return StepReport(
             step_id=step.step_id,
-            attempt_id=attempt_id,
+            attempt_id=active_attempt_id,
             tool_id=self.manifest.tool_id,
             status=status,  # type: ignore[arg-type]
             invocations=tuple(invocations),
