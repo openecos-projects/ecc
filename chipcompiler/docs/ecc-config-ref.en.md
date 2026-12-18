@@ -1077,20 +1077,20 @@ switch controls all timing behavior.
 
 ## 6. timing optimization (Sizer)
 
-Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs`; when `sta_ecc.json` declares a `MIN` corner, run DreamPlace timing-driven detailed placement (Timing-Driven DP) on the setup output to compact wirelength while protecting critical paths, then run a second dual-corner Sizer invocation in `-hold_only` mode loading both the primary corner (`-lib`) and `MIN` corner (`-minlib`), followed by geometry-only DreamPlace legalization (`legalize_flag=1`, `detailed_place_flag=0`) and ECC artifact publishing; when no `MIN` corner is declared, run DreamPlace timing-driven detailed placement directly after setup Sizer and publish the artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The ECC-owned Sizer config supplies hold-pass controls, while the generated scripts carry the complete command line.
+Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs`; when `sta_ecc.json` declares a `MIN` corner, run DreamPlace timing-driven detailed placement (Timing-Driven DP) on the setup output to compact wirelength while protecting critical paths, then run a second dual-corner Sizer invocation in `-hold_only` mode loading both the primary corner (`-lib`) and `MIN` corner (`-minlib`), followed by geometry-only DreamPlace legalization (`legalize_flag=1`, `detailed_place_flag=0`) and ECC artifact publishing; when no `MIN` corner is declared, run DreamPlace timing-driven detailed placement directly after setup Sizer and publish the artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The Sizer config controls setup/DRV and hold repair. ECC generates the command lines for both passes.
 
 After the dual-corner hold pass, the final inner DreamPlace legalization keeps `legalize_flag=1` and `detailed_place_flag=0` to protect the repaired hold timing.
 
 
-`config/sizer_ecc.json` is owned by ECC and is independent of the Sizer repository's command-line defaults. Hold-pass controls are grouped under `hold_stage` so future hold-stage controls can be added without widening the config root:
+`config/sizer_ecc.json` is owned by ECC and is independent of the Sizer repository's command-line defaults. Setup/DRV and hold repair use separate RC maps.
 
 | Field | Default | Meaning |
 |---|---:|---|
+| `setup_stage.global_routing_rc` | `{}` | `timing_opt.setup_global_routing_rc` sets the setup/DRV layer and via RC map in the same units as hold. ICS55 v2 uses `MAX_125/Cworst` (125 °C resistance and minimum-width, minimum-spacing capacitance over substrate). An empty map keeps techLEF RC, as in ICS55 v1. Preplace ignores this field. |
 | `hold_stage.hold_margin` | `0.1` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
 | `hold_stage.rc_mode` | `global_routing` | Hold parasitic model: `global_routing` emits a complete per-layer/via `setRCFile`; `placement` is an explicit scalar-RC comparison mode. |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | Source corner label for the per-layer RC map. |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the CX55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC CX55 LEF. |
-
 | `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 map | Per-via/cut resistance in ohm for the active MET1–MET5 stack. CT uses the conservative 30 ohm value for the CT_NP/CT_PP pair. |
 | `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar values | Explicit placement-RC comparison mode, with resistance in ohm/um and capacitance in pF/um. Default capacitance is also 0.5 times the Cbest source-table value. |
 
@@ -1098,10 +1098,10 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 |---|---|---|
 | `NN_timing_optimization_sizer/script/<design>.env_file` | Sizer `submit/env_base_file` when present, otherwise `-num_vt 1`; plus PDK | Sizer environment: appends tech/cell LEFs (`-lef`), liberty files (`-lib`), and `<sizer-root>/src/sizer_os.tcl` (`-tclFile`) |
 | `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace step + PDK | Sizer command: `-useOpenSTA`, top module, input `-def`/`-v`, `-sdc`, optional `-spef`, and staging output paths |
+| `NN_timing_optimization_sizer/script/setup.rc_file` | `setup_stage.global_routing_rc` | For a nonempty map, the setup environment loads layer and via `set_layer_rc` commands without `-corner` via `-setRCFile`. |
 | `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `MIN` Liberty entries in `sta_ecc.json` | Optional dual-corner (`-lib` + `-minlib`) `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
 | `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `-corner min`-scoped `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization (primary corner keeps Tech LEF unit RC) |
-| `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC-owned Sizer controls grouped under `hold_stage`; the selected RC mode and source are emitted in the hold scripts |
-
+| `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC groups Sizer controls under `setup_stage` and `hold_stage` |
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP output | Snapshot consumed by the hold pass; final legalization proceeds only after the hold pass writes its outputs |
 | `-min_route_layer` / `-max_route_layer` | `route.bottom_layer` / `route.top_layer` when set | Routing-layer limits passed directly to Sizer |
 | `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer output | Staging artifacts consumed by DreamPlace; successful final legalization is then saved as the Timing optimization step output |

@@ -40,6 +40,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "sta.liberty",
         "sta.max_parallel_corners",
         "timing_opt.vt_suffixes",
+        "timing_opt.setup_global_routing_rc",
         "timing_opt.hold_margin",
         "timing_opt.hold_rc_mode",
         "timing_opt.global_routing_rc",
@@ -59,7 +60,8 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "sta.max_parallel_corners": "placement",
         # Preplace and timing optimization both read Sizer's VT suffixes.
         "timing_opt.vt_suffixes": "preplace",
-        # Hold repair settings are read by timing optimization only.
+        # Setup and hold repair settings are read by timing optimization only.
+        "timing_opt.setup_global_routing_rc": "timing_optimization",
         "timing_opt.hold_margin": "timing_optimization",
         "timing_opt.hold_rc_mode": "timing_optimization",
         "timing_opt.global_routing_rc": "timing_optimization",
