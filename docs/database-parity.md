@@ -25,6 +25,14 @@ Power-grid coverage uses the raw EMIR percentage. For the two floating-point val
 - For physical differences, verify both final layouts independently using the same rule decks. Compare DRC markers and rule coverage, LVS opens and shorts, antenna layer coverage, macro pin data, EMIR rule coverage, IR limits, PG connectivity and post-route LEC. Hash the final layout, netlist, SPEF and reports. Confirm full rule and object coverage. Keep absent evidence unknown. Reproduce shared failures on unmodified main before attributing them to upstream.
 - Repeat each pair with pinned inputs. Review area, wire length, via count, slack, runtime and peak memory distributions against the reference. Investigate changes beyond repeatability and record an approved tolerance per project before accepting them.
 
+## Reproduce placement and Sizer differences
+
+1. Check three representations of the same design. Export the current database, reopen its EDB and export again, then perform two consecutive DEF import and export cycles. Compare the ordered names in COMPONENTS, PINS and regular NETS separately from the by-name comparison of geometry, cell types and connectivity. Record pin order within each net as well as the endpoint set. Preserve escaped identifiers. Keep SPECIALNETS wildcard priority separate. After an edit, use the first export of the edited design as the new reference.
+2. At post-floorplan, compare actual boundary tap intervals, both uncovered ends and interior edges around macros against the PDK spacing requirement. At placement initialization, match endpoint names, units, SDC output loads and rise and fall values for each corner. Include an asymmetric load, an explicit zero and an unloaded port. Check that Liberty input pin capacitance is counted exactly once.
+3. For a Sizer discrepancy, freeze the setup DEF and Verilog, SDC, Liberty, LEF, thread settings and tool binaries. Feed the same setup output through both intermediate detailed placement paths. Check the resulting DEF before proceeding. Replay the first hold pass, record the electrical checks that trigger a repair, and retain all intermediate inputs and outputs through repair and the final hold pass.
+4. To measure order sensitivity, use isolated copies of one intermediate DEF. Repeat the unchanged run, reorder only components, reorder only regular nets and reorder both. Verify that undoing the permutations restores the exact original bytes. Compare each output with the actual patched exporter. Record placement displacement and setup, hold and electrical violations at every handoff. Keep the normal repair policy enabled for acceptance.
+5. Rerun fresh CLI projects and compare post-route multi-corner STA, DRC, LVS, LEC and both signoff profiles. Treat intermediate slack as diagnostic evidence only. Report any change of seed, parallelism, stage range or resume point.
+
 ## Release criteria beyond these samples
 
 | Area | Required evidence |
