@@ -14,6 +14,8 @@ from .utility import find_sizer_root
 
 SIZER_STAGING_DEF_NAME = "sizer.def.gz"
 SIZER_STAGING_VERILOG_NAME = "sizer.v.gz"
+SIZER_PRE_DP_STAGING_DEF_NAME = "sizer_pre_dp.def.gz"
+SIZER_PRE_DP_STAGING_VERILOG_NAME = "sizer_pre_dp.v.gz"
 SIZER_SETUP_STAGING_DEF_NAME = "sizer_setup.def.gz"
 SIZER_SETUP_STAGING_VERILOG_NAME = "sizer_setup.v.gz"
 SIZER_SETUP_RC_NAME = "setup.rc_file"
@@ -371,32 +373,35 @@ def _layer_rc_text(corner: str, layers: dict, vias: dict, *, corner_name: str) -
     return "\n".join(lines) + "\n"
 
 
-def sizer_staging_def(step: EccStep) -> Path:
+def _sizer_workdir(step: EccStep) -> Path:
     workdir = step.data.workdir_for(step.name)
     if workdir is None:
         raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_STAGING_DEF_NAME
+    return Path(workdir)
+
+
+def sizer_staging_def(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_STAGING_DEF_NAME
 
 
 def sizer_staging_verilog(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_STAGING_VERILOG_NAME
+    return _sizer_workdir(step) / SIZER_STAGING_VERILOG_NAME
+
+
+def sizer_pre_dp_staging_def(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_PRE_DP_STAGING_DEF_NAME
+
+
+def sizer_pre_dp_staging_verilog(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_PRE_DP_STAGING_VERILOG_NAME
 
 
 def sizer_setup_staging_def(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_SETUP_STAGING_DEF_NAME
+    return _sizer_workdir(step) / SIZER_SETUP_STAGING_DEF_NAME
 
 
 def sizer_setup_staging_verilog(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_SETUP_STAGING_VERILOG_NAME
+    return _sizer_workdir(step) / SIZER_SETUP_STAGING_VERILOG_NAME
 
 
 def min_corner_libs(workspace: Workspace) -> list[Path]:

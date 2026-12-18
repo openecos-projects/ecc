@@ -6,9 +6,49 @@ import pytest
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc_sizer import builder, runner
-from chipcompiler.tools.ecc_sizer.measurements import OpenStaDrvSummary, parse_opensta_drv_summary
+from chipcompiler.tools.ecc_sizer.measurements import (
+    DualCornerSlack,
+    OpenStaDrvSummary,
+    parse_dual_corner_slack,
+    parse_opensta_drv_summary,
+)
 
 from ._sizer_helpers import _patch_success_legalize, _subflow_states, _workspace, _write_staging
+
+
+def _slack(setup, hold) -> str:
+    return f"dual_corner_slack typ_setup_wns={setup} ns min_hold_wns={hold} ns\n"
+
+
+def test_parse_dual_corner_slack_within_pass(tmp_path):
+    log = tmp_path / "step.log"
+    assert parse_dual_corner_slack(log) is None
+    log.write_text("Δ timing\n" + _slack("+0.12", "-5.2e-2"))
+    assert parse_dual_corner_slack(log) == DualCornerSlack(0.12, -0.052)
+    offset = log.stat().st_size
+    assert parse_dual_corner_slack(log, start_offset=offset) is None
+    with log.open("a") as stream:
+        stream.write(_slack(0, 0.101) + "done\n")
+    assert parse_dual_corner_slack(log) == DualCornerSlack(0, 0.101)
+    assert parse_dual_corner_slack(str(log), start_offset=offset) == DualCornerSlack(0, 0.101)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "no measurement\n",
+        "dual_corner_slack typ_setup_wns=0.1 ns\n",
+        _slack("invalid", 0),
+        _slack(0, "1e"),
+        _slack("nan", 0),
+        _slack(0, "-inf"),
+        _slack(1, 2) + _slack("inf", 0),
+    ],
+)
+def test_parse_missing_or_invalid_dual_corner_slack(tmp_path, line):
+    log = tmp_path / "step.log"
+    log.write_text(line)
+    assert parse_dual_corner_slack(log) is None
 
 
 def _summary(section: str, slew: int, slack: float) -> str:
@@ -136,10 +176,12 @@ def legalize(timing_step, monkeypatch):
     return _patch_success_legalize(monkeypatch, runner, step)
 
 
-@pytest.mark.parametrize("hold_log", ["", _summary("Initial", 0, 0.078)])
+@pytest.mark.parametrize(
+    "hold_log", ["", _summary("Initial", 0, 0.078), _slack(0, 0), _slack(0, 0.1)]
+)
 def test_clean_or_missing_hold_summary_skips_recovery(timing_step, legalize, monkeypatch, hold_log):
     workspace, step = timing_step
-    setup_log = _summary("Initial", 3, -0.44) + _summary("Final", 0, 0.154)
+    setup_log = _summary("Initial", 3, -0.44) + _summary("Final", 0, 0.154) + _slack(0, -0.1)
     logs = iter((setup_log, hold_log))
 
     def fake_run(*args, **kwargs):
@@ -212,4 +254,105 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
         "before_slew_violating_pins": 5,
         "after_slew_violating_pins": 0,
         "hold_buffers_inserted": 4,
+    }
+
+
+@pytest.mark.parametrize("repair_drv", [False, True])
+@pytest.mark.parametrize(
+    "post_setup,pre_slack,pre_slew,returncode,keep_pre",
+    [
+        pytest.param(0.1, _slack(0, 0.101), 0, 0, True, id="closes-hold"),
+        pytest.param(-0.1, _slack(-0.1, -0.01), 0, 0, True, id="improves-open-hold"),
+        pytest.param(0.1, _slack(0.1, -0.052), 0, 0, False, id="unchanged"),
+        pytest.param(0.1, _slack(0.1, -0.1), 0, 0, False, id="worse"),
+        pytest.param(0, _slack(-0.001, 0.101), 0, 0, False, id="breaks-setup"),
+        pytest.param(0.1, _slack(0.1, 0.101), 1, 0, False, id="breaks-drv"),
+        pytest.param(0.1, "", 0, 0, False, id="missing-slack"),
+        pytest.param(0.1, _slack(0.1, 0.101), 0, 1, False, id="failed"),
+    ],
+)
+def test_pre_dp_hold_fallback(
+    timing_step,
+    legalize,
+    monkeypatch,
+    repair_drv,
+    post_setup,
+    pre_slack,
+    pre_slew,
+    returncode,
+    keep_pre,
+):
+    workspace, step = timing_step
+    output_def = builder.sizer_staging_def(step)
+    output_v = builder.sizer_staging_verilog(step)
+    setup_def = builder.sizer_setup_staging_def(step)
+    setup_v = builder.sizer_setup_staging_verilog(step)
+    pre_def = builder.sizer_pre_dp_staging_def(step)
+    pre_v = builder.sizer_pre_dp_staging_verilog(step)
+    for path in (pre_def, pre_v):
+        path.write_text("stale")
+
+    def refine(workspace, step, input_def, input_v, *, output_def):
+        assert (pre_def.read_text(), pre_v.read_text()) == ("setup def", "setup v")
+        output_def.write_text("refined def")
+        return True
+
+    hold = step.script.sizer_hold_cmd
+    passes = [(step.script.sizer_cmd, "setup", _summary("Final", 0, 0.13))]
+    if repair_drv:
+        passes.extend(
+            [
+                (hold, "first", _summary("Initial", 1, -0.44) + _slack(0.1, 0.01)),
+                (builder.sizer_post_dp_cmd(step), "repair", _summary("Final", 0, 0.13)),
+            ]
+        )
+    passes.extend(
+        [
+            (
+                hold,
+                "post",
+                _summary("Initial", 0, 0.13)
+                + _slack(post_setup, -0.052)
+                + "[INFO RSZ-0032] Inserted 2 hold buffers.\n",
+            ),
+            (
+                hold,
+                "pre",
+                _summary("Initial", pre_slew, 0.13)
+                + _summary("Final", 0, 0.13)
+                + pre_slack
+                + "[INFO RSZ-0032] Inserted 7 hold buffers.\n",
+            ),
+        ]
+    )
+
+    def fake_run(command, **kwargs):
+        expected_cmd, stage, log = passes.pop(0)
+        assert Path(command[4]) == expected_cmd
+        assert not output_def.exists() and not output_v.exists()
+        if stage == "setup":
+            assert not pre_def.exists() and not pre_v.exists()
+        elif stage == "pre":
+            assert (setup_def.read_text(), setup_v.read_text()) == ("setup def", "setup v")
+        elif stage == "post" and repair_drv:
+            assert (setup_def.read_text(), setup_v.read_text()) == ("repair def", "repair v")
+        else:
+            assert (setup_def.read_text(), setup_v.read_text()) == ("refined def", "setup v")
+        with step.log.file.open("a") as stream:
+            stream.write(log)
+        output_def.write_text(f"{stage} def")
+        output_v.write_text(f"{stage} v")
+        return SimpleNamespace(returncode=returncode if stage == "pre" else 0)
+
+    monkeypatch.setattr(runner, "refine_layout_timing_dp", refine)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner.run_step(workspace, step)
+    assert not passes
+    assert legalize.seen == [(step, output_def, output_v, False)]
+    selected = "pre" if keep_pre else "post"
+    assert (output_def.read_text(), output_v.read_text()) == (f"{selected} def", f"{selected} v")
+    assert not list(output_def.parent.glob("*.bak"))
+    assert json.loads(step.feature.step.read_text())["sizer"] == {
+        "scope": "optimizer_before_final_legalization",
+        "hold_buffers_inserted": 7 if keep_pre else 2,
     }

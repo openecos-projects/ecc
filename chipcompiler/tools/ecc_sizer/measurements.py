@@ -11,6 +11,36 @@ _FILES = ("before_tran.csv", "after_tran.csv")
 _HOLD = re.compile(rb"\[INFO RSZ-0032\] Inserted (\d+) hold buffers?\.")
 _SLEW = re.compile(rb"max_slew_violations\s+(\d+)\s+worst_slew_slack\s+(\S+)")
 _CAP = re.compile(rb"max_cap_violations\s+(\d+)\s+worst_cap_slack\s+(\S+)")
+_DUAL_CORNER = re.compile(
+    rb"dual_corner_slack\s+typ_setup_wns=(\S+)\s+ns\s+min_hold_wns=(\S+)\s+ns"
+)
+
+
+@dataclass(frozen=True)
+class DualCornerSlack:
+    typ_setup_wns: float
+    min_hold_wns: float
+
+
+def parse_dual_corner_slack(
+    log_path: str | Path, *, start_offset: int = 0
+) -> DualCornerSlack | None:
+    """Read the last dual-corner slack measurement in the current pass."""
+    last = None
+    try:
+        with open(log_path, "rb") as stream:
+            stream.seek(start_offset)
+            for line in stream:
+                if match := _DUAL_CORNER.fullmatch(line.strip()):
+                    last = match
+        if last is None:
+            return None
+        setup, hold = float(last[1]), float(last[2])
+        if not math.isfinite(setup) or not math.isfinite(hold):
+            return None
+        return DualCornerSlack(setup, hold)
+    except (OSError, ValueError, OverflowError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -86,6 +116,7 @@ class SizerReports:
         self.step = step
         self.stamps = [_file_stamp(directory / name) for name in _FILES]
         self.log_before = _file_stamp(step.log.file) if step.log.file else None
+        self.log_end: int | None = None
         self.values: dict = {}
 
     @property
@@ -96,6 +127,7 @@ class SizerReports:
     def mark_hold_start(self) -> None:
         path = self.step.log.file
         self.log_before = _file_stamp(path) if path else None
+        self.log_end = None
 
     def collect_slew(self, *, update_before: bool = True) -> None:
         try:
@@ -130,7 +162,13 @@ class SizerReports:
                     if self.log_before[0] != current[0] or current[2] < self.log_before[2]:
                         return
                     stream.seek(self.log_offset)
-                matches = [match[1] for line in stream if (match := _HOLD.fullmatch(line.strip()))]
+                matches = []
+                while self.log_end is None or stream.tell() < self.log_end:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    if match := _HOLD.fullmatch(line.strip()):
+                        matches.append(match[1])
             if len(matches) == 1:
                 self.values["hold_buffers_inserted"] = int(matches[0])
         except (OSError, RuntimeError, ValueError):

@@ -176,9 +176,12 @@ def test_sizer_setup_rc_from_merged_ics55_config(tmp_path, monkeypatch, version,
     builder.build_step_config(workspace, step)
 
     rc_file = builder.sizer_setup_rc(step)
+    assert step.script.dir is not None
+    assert step.script.sizer_env is not None
     assert rc_file == step.script.dir / "setup.rc_file"
     env = step.script.sizer_env.read_text()
     if with_hold:
+        assert step.script.sizer_hold_env is not None
         hold_rc = builder.sizer_hold_rc(step)
         assert f"-setRCFile {hold_rc.resolve()}\n" in step.script.sizer_hold_env.read_text()
         assert "set_layer_rc -corner min -layer MET1 " in hold_rc.read_text()
@@ -219,6 +222,7 @@ def test_sizer_clears_unused_setup_rc(tmp_path, monkeypatch, step_name, config):
     workspace.config["sizer"].write_text(json.dumps(config))
     rc_file = builder.sizer_setup_rc(step)
     rc_file.write_text("stale\n")
+    assert step.script.sizer_env is not None
     step.script.sizer_env.write_text(f"-setRCFile {rc_file.resolve()}\n")
 
     builder.build_step_config(workspace, step)
