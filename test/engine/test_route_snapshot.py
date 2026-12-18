@@ -398,6 +398,7 @@ def filler_gds(route_case, edit_workspace, tmp_path, monkeypatch, route_database
     publish, source, _, _, _ = route_case("filler", dx=300, placed=True)
     workspace = read_committed_workspace(edit_workspace)
     workspace.pdk.mapping_file = tmp_path / "layer.map"
+    assert workspace.pdk.mapping_file is not None
     workspace.pdk.mapping_file.write_text("M1 drawing 31 1\n")
     library = db.Layout()
     library.create_cell("BUF").shapes(library.layer(32, 1)).insert(db.Box(10, 10, 300, 300))
