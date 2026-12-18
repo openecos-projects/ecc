@@ -18,6 +18,7 @@ from chipcompiler.engine.snapshot.store import (
     read_engineering_snapshot,
 )
 from chipcompiler.engine.workspace import configuration
+from chipcompiler.engine.workspace.macro_snapshot import macro_snapshot_paths
 from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
 from test.engine.test_workspace_configuration import _workspace_spec_fixture
 
@@ -25,6 +26,10 @@ PLACEMENTS = [
     {"instance": "U0", "x": 107.175, "y": 3.624, "orientation": "R90"},
     {"instance": "U1", "x": 1306.217, "y": 6.217, "orientation": "MY90"},
 ]
+
+
+def test_no_snapshot_paths_before_flow_is_created(tmp_path):
+    assert list(macro_snapshot_paths(tmp_path)) == []
 
 
 @pytest.fixture
@@ -36,10 +41,11 @@ def published(tmp_path, minimal_ics55_pdk_factory):
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     ws = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     flow = EngineFlow(ws)
-    for step in flow.workspace.flow.data["steps"][:4]:
+    for step in flow.workspace.flow.steps()[:4]:
         step["state"] = "Success"
     assert flow.save()
     row = ws.flow.get_step("macro_placement")
+    assert row is not None
     output = Path(ws.directory) / recorded_step_directory(row) / "output"
     output.mkdir(parents=True, exist_ok=True)
     lef = tmp_path / "macro.lef"
@@ -115,8 +121,10 @@ def test_commit_reopen_retry_and_stale_revision(published):
     layout = gzip.decompress(next(bundle.parent.glob("*.def.gz")).read_bytes())
     assert b"FIXED ( 1306217 6217 ) FE" in layout
     assert parse_macro_location_tcl(committed.config["macro_location"].read_text()) == PLACEMENTS
-    assert committed.flow.get_step("macro_placement")["state"] == "Success"
-    assert committed.flow.get_step("post_floorplan")["state"] == "Unstart"
+    macro = committed.flow.get_step("macro_placement")
+    post = committed.flow.get_step("post_floorplan")
+    assert macro is not None and macro["state"] == "Success"
+    assert post is not None and post["state"] == "Unstart"
     assert read_engineering_snapshot(committed)["workspaceRevision"] == rev + 1
     published_files = _files(ws, bundle)
     assert read_engineering_snapshot(_commit(ws, rev))["workspaceRevision"] == rev + 1
@@ -219,7 +227,7 @@ def test_crash_recovery_and_competing_writers(published):
     for window in windows:
         window.join(60)
     codes = [window.exitcode for window in windows]
-    assert sorted(codes) == [0, 17]
+    assert codes in ([0, 17], [17, 0])
     winner = (100, 200)[codes.index(0)]
     tcl = parse_macro_location_tcl(ws.config["macro_location"].read_text())
     assert tcl[0]["x"] == winner

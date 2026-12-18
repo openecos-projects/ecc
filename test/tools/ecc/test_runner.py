@@ -522,7 +522,7 @@ def test_save_data_stops_before_reading_stale_summary(
 ):
     workspace, step = cts_workspace
     parameters = deepcopy(workspace.parameters.data)
-    module = SnapshotSaveEccModule(write_snapshot=True)
+    module: Any = SnapshotSaveEccModule(write_snapshot=True)
     export = Mock(return_value=False)
     monkeypatch.setattr(module, failed_export, export)
     read_summary = Mock(return_value={"Design Layout": {"core_area": 2400}})

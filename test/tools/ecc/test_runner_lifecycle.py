@@ -1,6 +1,7 @@
 """Lifecycle teardown and save_data failure handling in ECC runners and module."""
 
 import json
+from typing import cast
 
 import pytest
 
@@ -8,6 +9,7 @@ from chipcompiler.data import PDK, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.tools.ecc import gds_merge, rcx, signoff
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read
@@ -241,7 +243,10 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
     assert (
-        signoff.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None) is False
+        signoff.run_prepared_sta(
+            workspace, sta_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+        )
+        is False
     )
     assert sta_subflow.updates[-1] == {"step_name": "save data", "state": StateEnum.Imcomplete}
     assert analyzed == []
@@ -422,7 +427,10 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
     assert (
-        signoff.run_prepared_sta(workspace, sta_step, _Module(), lambda *_a, **_kw: None) is False
+        signoff.run_prepared_sta(
+            workspace, sta_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+        )
+        is False
     )
     sta_states = _subflow_states(sta_subflow)
     assert sta_states[EccSubFlowEnum.run_sta.value] == StateEnum.Success.value
@@ -485,7 +493,9 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
             reset_step.report.dir = tmp_path / "reset_sta_report"
             reset_step.feature.dir = tmp_path / "reset_sta_feature"
             assert (
-                signoff.run_prepared_sta(workspace, reset_step, _Module(), lambda *_a, **_kw: None)
+                signoff.run_prepared_sta(
+                    workspace, reset_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+                )
                 is False
             )
         else:
