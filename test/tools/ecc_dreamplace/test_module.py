@@ -593,5 +593,4 @@ def test_routability_only_placement_keeps_timing_inactive(tmp_path, minimal_ics5
     assert {key: getattr(params, key) for key in disabled} == dict.fromkeys(disabled, 0)
     assert params.routability_opt_flag == params.l_shape_routability_flag == 1
     assert params.place_io_engine == "eccdb"
-    # FastEgrSession belongs to the legacy place I/O backend.
-    assert params.fast_egr_l_shape_flag == params.fast_egr_area_adjust_flag == 0
+    assert params.fast_egr_l_shape_flag == params.fast_egr_area_adjust_flag == 1

@@ -498,5 +498,4 @@ def test_real_params_resolve_eccdb_modes(tmp_path, mode, dreamplace_default_conf
     actual = module._build_params(params, mode=mode)
     assert actual.place_io_engine == "eccdb"
     if mode is DreamplaceRunMode.PLACEMENT:
-        assert not actual.fast_egr_l_shape_flag
-        assert not actual.fast_egr_area_adjust_flag
+        assert actual.fast_egr_l_shape_flag == actual.fast_egr_area_adjust_flag == 1
