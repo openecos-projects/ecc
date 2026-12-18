@@ -54,15 +54,69 @@ def run_klayout_batch(
     for key, value in rd_vars.items():
         cmd.extend(["-rd", f"{key}={value}"])
 
-    completed = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
+    from chipcompiler.engine.step.managed import InvocationSpec
+    from chipcompiler.tools.protocol import get_active_managed_runner, record_child_termination
+
     log_file = Path(log_path)
     log_file.parent.mkdir(parents=True, exist_ok=True)
+    active_runner = get_active_managed_runner()
+    if active_runner is not None:
+        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout")
+        spec = InvocationSpec(
+            argv=tuple(cmd),
+            cwd=log_file.parent,
+            step_id="klayout",
+            step_kind="visualization",
+            capability="layout.render@1",
+            tool_id="klayout",
+            tool_version="unknown",
+            attempt_id=attempt_id,
+            invocation_id="klayout_batch",
+            timeout_sec=float(timeout_s),
+            log_dir=log_file.parent,
+        )
+        inv_report = active_runner.invoke(spec)
+        stdout_text = (
+            inv_report.stdout_log_path.read_text(encoding="utf-8", errors="replace")
+            if inv_report.stdout_log_path.is_file()
+            else ""
+        )
+        stderr_text = (
+            inv_report.stderr_log_path.read_text(encoding="utf-8", errors="replace")
+            if inv_report.stderr_log_path.is_file()
+            else ""
+        )
+        raw_rc = (
+            inv_report.raw_returncode
+            if inv_report.raw_returncode is not None
+            else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
+        )
+        completed = subprocess.CompletedProcess(cmd, raw_rc, stdout_text, stderr_text)
+        record_child_termination(
+            {
+                "invocation_id": "klayout_batch",
+                "tool_id": "klayout",
+                "raw_returncode": raw_rc,
+                "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                "timed_out": inv_report.timed_out,
+            }
+        )
+    else:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        record_child_termination(
+            {
+                "invocation_id": "klayout_batch",
+                "tool_id": "klayout",
+                "raw_returncode": completed.returncode,
+                "signal_number": (-completed.returncode if completed.returncode < 0 else None),
+            }
+        )
     log_text = completed.stdout or ""
     if completed.stderr:
         if log_text and not log_text.endswith("\n"):

@@ -99,7 +99,7 @@ def classify_kepler_formal_output(
             verdict="Different",
             proven=False,
             canonical_code="formal.not_equivalent",
-            reason="kepler-formal found a functional difference between golden and gate designs.",
+            reason="kepler-formal found a difference; see the miter log for details",
             execution_status="completed",
             domain_status="different",
             gate_status="fail",

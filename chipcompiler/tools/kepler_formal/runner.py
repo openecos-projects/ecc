@@ -176,14 +176,69 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
         env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
     run_argv = list(cmd) + ["--config", str(require_path(step.data.config, "LEC config"))]
     started = perf_counter()
+    from chipcompiler.engine.step.managed import InvocationSpec
+    from chipcompiler.tools.protocol import get_active_managed_runner, record_child_termination
+
+    active_runner = get_active_managed_runner()
+    step_dir = require_path(step.directory, "step directory")
     try:
-        with open_step_log(log_path, encoding="utf-8") as log_file:
-            process = subprocess.run(
-                run_argv,
-                cwd=str(require_path(step.directory, "step directory")),
+        if active_runner is not None:
+            attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
+            spec = InvocationSpec(
+                argv=tuple(run_argv),
+                cwd=Path(step_dir),
                 env=env,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
+                inherit_env=False,
+                step_id=str(getattr(step, "name", "post_route_lec")),
+                step_kind="lec",
+                capability="verification.lec@1",
+                tool_id="kepler_formal",
+                tool_version="unknown",
+                attempt_id=attempt_id,
+                invocation_id="kepler_formal_main",
+                log_dir=log_path.parent,
+            )
+            inv_report = active_runner.invoke(spec)
+            combined_parts: list[str] = []
+            for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
+                if src and src.is_file():
+                    text = src.read_text(encoding="utf-8", errors="replace")
+                    if text:
+                        combined_parts.append(text)
+            with open_step_log(log_path, encoding="utf-8") as log_file:
+                if combined_parts:
+                    log_file.write("\n".join(combined_parts))
+            raw_rc = (
+                inv_report.raw_returncode
+                if inv_report.raw_returncode is not None
+                else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
+            )
+            process = subprocess.CompletedProcess(run_argv, raw_rc)
+            record_child_termination(
+                {
+                    "invocation_id": "kepler_formal_main",
+                    "tool_id": "kepler_formal",
+                    "raw_returncode": raw_rc,
+                    "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                    "timed_out": inv_report.timed_out,
+                }
+            )
+        else:
+            with open_step_log(log_path, encoding="utf-8") as log_file:
+                process = subprocess.run(
+                    run_argv,
+                    cwd=str(step_dir),
+                    env=env,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                )
+            record_child_termination(
+                {
+                    "invocation_id": "kepler_formal_main",
+                    "tool_id": "kepler_formal",
+                    "raw_returncode": process.returncode,
+                    "signal_number": (-process.returncode if process.returncode < 0 else None),
+                }
             )
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         elapsed = perf_counter() - started

@@ -38,7 +38,11 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
 
 
 def _strip_verilog_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
-    """Lexical single-line stripper for Verilog // and /* ... */ comments respecting string literals (P1-14)."""
+    """Lexical single-line stripper for Verilog comments and string literal interiors (P1-14).
+
+    Replaces string literal contents with empty quotes (`""`) so `"endmodule"` inside
+    a string literal (e.g. `initial $display("endmodule");`) cannot spoof module closure.
+    """
     out: list[str] = []
     i = 0
     n = len(line)
@@ -53,18 +57,17 @@ def _strip_verilog_comments(line: str, in_block_comment: bool) -> tuple[str, boo
             continue
         ch = line[i]
         if in_string:
-            out.append(ch)
             if ch == "\\" and i + 1 < n:
-                out.append(line[i + 1])
                 i += 2
                 continue
             if ch == '"':
                 in_string = False
+                out.append('"')
             i += 1
             continue
         if ch == '"':
             in_string = True
-            out.append(ch)
+            out.append('"')
             i += 1
             continue
         if ch == "/" and i + 1 < n:

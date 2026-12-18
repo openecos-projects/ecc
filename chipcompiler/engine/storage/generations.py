@@ -531,23 +531,51 @@ class GenerationStore:
         self.pin_registry.bind_generations_root(self.generations_root)
 
     def read_head(self) -> GenerationHead | None:
-        """Read persistent authoritative Head from `.generations/head.json`."""
-        if not self.head_path.is_file():
+        """Read persistent authoritative Head from `.generations/head.json`.
+
+        Returns ``None`` ONLY when ``.generations/head.json`` does not exist.
+        When ``head.json`` exists but is unreadable, malformed JSON, a symlink, or
+        missing a valid non-empty ``active_generation_id``, raises ``WorkspaceError``
+        so callers fail closed instead of falling back to legacy output paths (P0-N04).
+        """
+        if not self.head_path.exists() and not self.head_path.is_symlink():
             return None
+        if self.head_path.is_symlink() or not self.head_path.is_file():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' is not a regular file.",
+                category="concurrency",
+            )
         try:
             data = json.loads(self.head_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        if not isinstance(data, dict) or not data.get("active_generation_id"):
-            return None
-        return GenerationHead(
-            schema_version=int(data.get("schema_version", 1)),
-            step_id=str(data.get("step_id", self.step_id)),
-            active_generation_id=str(data["active_generation_id"]),
-            writer_generation=int(data.get("writer_generation", 1)),
-            manifest_sha256=str(data.get("manifest_sha256", "")),
-            updated_at=float(data.get("updated_at", 0.0)),
-        )
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' is corrupt or unreadable: {exc}",
+                category="concurrency",
+            ) from exc
+        active_id = data.get("active_generation_id") if isinstance(data, dict) else None
+        if not isinstance(active_id, str) or not active_id.strip():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' is missing a valid active_generation_id.",
+                category="concurrency",
+            )
+        try:
+            return GenerationHead(
+                schema_version=int(data.get("schema_version", 1)),
+                step_id=str(data.get("step_id", self.step_id)),
+                active_generation_id=active_id.strip(),
+                writer_generation=int(data.get("writer_generation", 1)),
+                manifest_sha256=str(data.get("manifest_sha256", "")),
+                updated_at=float(data.get("updated_at", 0.0)),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' has invalid field types: {exc}",
+                category="concurrency",
+            ) from exc
 
     def ensure_write_safe(
         self,
@@ -807,6 +835,37 @@ class GenerationStore:
             self.pin_registry.release_pin(pin)
 
 
+@contextmanager
+def pin_step_artifact(
+    step_dir: Path,
+    relative_path: str,
+    step_id: str = "step",
+    *,
+    reader_instance_id: str | None = None,
+) -> Iterator[Path]:
+    """Hold a cross-process ReaderPin across the full lifetime of an artifact read (P0-N04).
+
+    When an authoritative Generation Head exists for ``step_dir``, acquires a ReaderPin
+    before resolving the artifact, yields the immutable generation path while the pin
+    remains active on disk, and releases the pin ONLY after the caller exits the context.
+    Corrupt/invalid ``head.json`` or missing generation manifest fails closed via ``WorkspaceError``.
+    """
+    store = GenerationStore(step_dir, step_id)
+    head = store.read_head()
+    if head is None:
+        yield step_dir / relative_path
+        return
+    pin = store.pin_registry.acquire_pin(
+        head.active_generation_id,
+        reader_instance_id=reader_instance_id or f"pin:{os.getpid()}",
+    )
+    try:
+        resolver = ArtifactResolver(store)
+        yield resolver.resolve(head.active_generation_id, relative_path)
+    finally:
+        store.pin_registry.release_pin(pin)
+
+
 def resolve_step_artifact(
     step_dir: Path,
     relative_path: str,
@@ -816,23 +875,16 @@ def resolve_step_artifact(
 ) -> Path:
     """Resolve a step artifact through active Generation Head (fail-closed when Head exists — P0-N04).
 
-    When an authoritative Generation Head exists for `step_dir`, missing/corrupt generation manifests
-    or undeclared artifacts MUST fail closed (raise `WorkspaceError`) rather than silently falling back
-    to mutable legacy directories! Legacy fallback applies ONLY when no Generation Head exists at all.
+    Prefer ``pin_step_artifact()`` whenever the caller reads the returned path so the cross-process
+    ReaderPin stays held across the entire read/copy operation.
     """
-    store = GenerationStore(step_dir, step_id)
-    head = store.read_head()
-    if head is not None:
-        pin = store.pin_registry.acquire_pin(
-            head.active_generation_id,
-            reader_instance_id=reader_instance_id or f"resolve:{os.getpid()}",
-        )
-        try:
-            resolver = ArtifactResolver(store)
-            return resolver.resolve(head.active_generation_id, relative_path)
-        finally:
-            store.pin_registry.release_pin(pin)
-    return step_dir / relative_path
+    with pin_step_artifact(
+        step_dir,
+        relative_path,
+        step_id,
+        reader_instance_id=reader_instance_id or f"resolve:{os.getpid()}",
+    ) as resolved:
+        return resolved
 
 
 class ArtifactResolver:

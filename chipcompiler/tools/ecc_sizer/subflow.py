@@ -61,7 +61,7 @@ class SizerSubFlow(SubFlow):
             if not self._invalidate_owner_and_suffix(on_locked_commit=self.save):
                 self.workspace_step.subflow.steps = previous_stages
                 raise RuntimeError(
-                    f"Failed to persist atomic flow+subflow reset for {self.workspace_step.name}"
+                    f"Failed to persist the flow reset for {self.workspace_step.name}"
                 )
             return self.workspace_step.subflow.steps
         self.save()

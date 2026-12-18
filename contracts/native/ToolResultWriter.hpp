@@ -634,6 +634,8 @@ class ToolResultWriter {
 
   // Publish using supervisor-provided trusted directory FD (`ECOS_TOOL_RESULT_DIR_FD` + FIXED filename)
   // whenever present (P0-21): NEVER accepts filename overrides from untrusted environment variables!
+  // Managed invocations (`ECOS_ATTEMPT_ID` set) MUST provide `ECOS_TOOL_RESULT_DIR_FD` (fail closed;
+  // never fall back to `ECOS_TOOL_RESULT_PATH` in managed runs).
   static bool PublishFromEnv(const ToolResultPayload& payload,
                              std::string& error_out,
                              bool allow_overwrite = false) {
@@ -647,6 +649,11 @@ class ToolResultWriter {
       }
       return PublishToDirFd(
           static_cast<int>(parsed_fd), "tool-result.v1.json", payload, error_out, allow_overwrite);
+    }
+    const char* attempt_env = std::getenv("ECOS_ATTEMPT_ID");
+    if (attempt_env != nullptr && attempt_env[0] != '\0') {
+      error_out = "ECOS_TOOL_RESULT_DIR_FD is required for managed invocations (ECOS_ATTEMPT_ID set)";
+      return false;
     }
     const char* path_env = std::getenv("ECOS_TOOL_RESULT_PATH");
     if (path_env == nullptr || path_env[0] == '\0') {

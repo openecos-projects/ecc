@@ -133,7 +133,10 @@ def spawn_with_result(
     result_path, result, *, returncode=0, parasitics=(), status=ResponseStatus.SUCCESS
 ):
     def spawn(*_args, **_kwargs):
-        result_path.write_text(json.dumps({"attempt_id": "test-attempt", **result}))
+        payload = {"attempt_id": "test-attempt", **result}
+        if payload.get("ok") is True and "committed" not in payload:
+            payload["committed"] = True
+        result_path.write_text(json.dumps(payload))
         if result.get("done"):
             publish_response(result_path, parasitics=parasitics, status=status)
         return FakePopen(poll_script=[returncode])

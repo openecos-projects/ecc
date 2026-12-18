@@ -153,7 +153,15 @@ def test_sequential_attempts_accept_only_their_own_results(monkeypatch, tmp_path
         process = fakes.FakePopen(poll_script=[0])
         processes.append(process)
         result_path.write_text(
-            json.dumps({"attempt_id": attempt_id, "done": True, "ok": True, "events": []})
+            json.dumps(
+                {
+                    "attempt_id": attempt_id,
+                    "done": True,
+                    "ok": True,
+                    "committed": True,
+                    "events": [],
+                }
+            )
         )
         fakes.publish_response(result_path)
         return process
@@ -373,7 +381,9 @@ def test_a_response_left_by_an_earlier_attempt_is_not_accepted(monkeypatch, tmp_
     assert execute_tool_step(fakes.workspace(tmp_path), step, None).error is None
 
     def spawn_without_response(*_args, **_kwargs):
-        result_path.write_text(json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True}))
+        result_path.write_text(
+            json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True, "committed": True})
+        )
         return fakes.FakePopen(poll_script=[0])
 
     monkeypatch.setattr(step_subprocess.worker.subprocess, "Popen", spawn_without_response)
