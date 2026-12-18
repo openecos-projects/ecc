@@ -71,18 +71,14 @@ class DreamplaceModule:
         elif mode is not DreamplaceRunMode.PLACEMENT:
             config.update(GEOMETRY_ONLY_CONFIG)
 
-        # Resolve the backend before selecting the flow defaults. The ECCDB
-        # binding has no FastEgrSession, even for legacy "ecc" configurations.
+        # Both backends use the same FastEGR defaults. Keep explicit overrides
+        # when normalizing a previously resolved placement configuration.
         database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
         if (
             mode is not DreamplaceRunMode.PLACEMENT
             or database_api(database) is not None
             or config.get("place_io_engine", "ecc") == "ecc"
         ):
-            if config.get("place_io_engine", "ecc") == "ecc":
-                # Previously resolved step files may contain legacy defaults.
-                config.pop("fast_egr_l_shape_flag", None)
-                config.pop("fast_egr_area_adjust_flag", None)
             config["place_io_engine"] = "eccdb"
 
         params = params_cls()
