@@ -81,7 +81,19 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
     has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
+    published_names = {
+        path.name
+        for path in report_paths
+        if path.suffix not in {".gdisplay", ".tmp"}
+        and not (has_binary_display and path.name == "ir_drop.json")
+    }
     report_root = Path(report_dir)
+    if report_root.is_dir():
+        for stale in report_root.glob("*.ir.worst"):
+            if stale.name not in published_names:
+                stale.unlink(missing_ok=True)
+        if "ir_windows.tsv" not in published_names:
+            (report_root / "ir_windows.tsv").unlink(missing_ok=True)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue
