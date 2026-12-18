@@ -246,7 +246,7 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
 @pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("snapshot", ["saved", "failed", "missing", "exception"])
 def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
-    timing_workspace, native_module, monkeypatch, record, snapshot
+    timing_workspace, native_module, monkeypatch, record, snapshot, thumbnail_renderer
 ):
     workspace = timing_workspace
     config_path = workspace.config[StepEnum.STA.value]
@@ -272,7 +272,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
             path.write_text("library(gcd) {}")
 
     native_module.write_timing_model.side_effect = write_model
-    native_module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
+    render = thumbnail_renderer()
 
     capture = workspace.directory / "capture"
     if record:
@@ -302,6 +302,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     analyze.assert_called_once()
     native_module.save_data.assert_called_once()
     assert database.is_file() == (snapshot == "saved")
+    assert render.call_count == int(snapshot == "saved")
     warning.assert_any_call(
         "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", step.output.gds
     )

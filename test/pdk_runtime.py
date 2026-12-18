@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 
 
 def complete_ics55_pdk_available(pdk_root: str = "") -> bool:

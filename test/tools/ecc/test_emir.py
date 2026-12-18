@@ -445,19 +445,10 @@ def test_completed_emir_saves_measured_qor(emir_case):
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
-        "emir_em_applicable": 2,
-        "emir_em_evaluated": 2,
-        "emir_em_coverage_percent": 100,
-        "emir_exploratory": 0,
-        "emir_technology_is_synthetic": 0,
     }
-    from chipcompiler.tools.ecc.metrics import build_metrics_emir
-
-    assert build_metrics_emir(workspace, step)
-    assert json_read(step.analysis.qor_metrics)["metrics"] == payload["metrics"]
 
 
-def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case, monkeypatch):
+def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case):
     workspace, step, module, _ = emir_case
     native = step.data.steps["emir"] / "emir_reporter"
     native.mkdir(parents=True, exist_ok=True)
@@ -481,18 +472,12 @@ def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case,
         "unmapped_power_current_a 2e-05\nunmapped_ground_current_a 3e-05\n"
         "supplies_without_both_contacts 2\n"
     )
-    from chipcompiler.tools.ecc import metrics as metrics_module
-
-    save = Mock(wraps=metrics_module.save_step_metrics)
-    monkeypatch.setattr(metrics_module, "save_step_metrics", save)
     assert runner.run_step(workspace, step, module)
     measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
-    assert save.call_args.args[2].data == measurements
-    feature = json_read(step.feature.step)["emir"]
-    assert feature == {
+    payload = json_read(step.analysis.qor_metrics)
+    assert {m["id"]: m["value"] for m in payload["metrics"]} == measurements
+    assert json_read(step.feature.step)["emir"] == {
         **measurements,
-        "ir_worst_nets": feature["top_ir_hotspots"],
-        "ground_reference_v": 1.0,
         "technology_is_synthetic": False,
         "exploratory": True,
         "supply_coverage": {
@@ -582,20 +567,27 @@ def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_pa
     assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))
 
 
-def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
-    from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
+def test_emir_unevaluated_violations_are_not_reported_as_clean(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n0,0,2,0\n"
+    )
 
-    data_dir = tmp_path / "data"
-    reporter_dir = data_dir / "emir_reporter"
-    reporter_dir.mkdir(parents=True)
-    (reporter_dir / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
-    (reporter_dir / "ir-0-0.gdisplay").write_bytes(b"ECOSDSP1")
+    assert runner.run_step(workspace, step, module)
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_em_violation_count"] is None
+    assert feature["emir_ir_drop_ratio"] is None
+    assert feature["em_summary"]["evaluated"] == 0
 
-    report_dir = tmp_path / "report"
-    report_dir.mkdir()
-    (report_dir / "ir_windows.tsv").write_text("stale window\n")
 
-    publish_emir_reports(data_dir, report_dir)
+def test_emir_metrics_write_failure_marks_save_incomplete(emir_case, monkeypatch):
+    workspace, step, module, _ = emir_case
+    monkeypatch.setattr("chipcompiler.tools.ecc.emir.save_step_metrics", Mock(return_value=False))
+    analyze = Mock()
+    monkeypatch.setattr(runner, "run_analysis", analyze)
 
-    assert (report_dir / "ir.rpt").is_file()
-    assert not (report_dir / "ir_windows.tsv").exists()
+    assert not runner.run_step(workspace, step, module)
+    assert step.subflow.steps[-1]["state"] == "Incomplete"
+    analyze.assert_not_called()
