@@ -98,6 +98,24 @@ def test_kepler_formal_build_step_derives_golden_and_creates_workspace(tmp_path)
     assert step.data.dir.is_dir()
 
 
+def test_post_route_lec_keeps_snapshot_separate_from_reference_netlist(tmp_path):
+    from chipcompiler.tools.kepler_formal import builder
+
+    workspace = _workspace(tmp_path)
+    gate = tmp_path / "gcd.v"
+    reference = tmp_path / "reference.v.gz"
+    snapshot = tmp_path / "design.edb"
+    args = (workspace, "post_route_lec", tmp_path / "gcd.def", gate)
+
+    legacy = builder.build_step(*args, reference)
+    current = builder.build_step(*args, snapshot, golden_verilog=reference)
+    derived = builder.build_step(*args, snapshot)
+
+    assert (legacy.input.db, legacy.input.golden_verilog) == (None, reference)
+    assert (current.input.db, current.input.golden_verilog) == (snapshot, reference)
+    assert (derived.input.db, derived.input.golden_verilog) == (snapshot, tmp_path / "gcd_golden.v")
+
+
 def test_kepler_formal_build_step_config_writes_yaml(tmp_path):
     from chipcompiler.tools.kepler_formal import builder
 

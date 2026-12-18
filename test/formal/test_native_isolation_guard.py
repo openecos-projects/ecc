@@ -31,7 +31,7 @@ _ALLOWLIST = {
         "chipcompiler.tools.ecc_dreamplace.runner",
         "_prepare_inner_db_engine",
     ): "Sizer worker rebuilds a DEF for timing refinement or legalization",
-    ("chipcompiler.tools.ecc_sizer.runner", "run_step"): "worker DEF and snapshot handoff",
+    ("chipcompiler.tools.ecc_sizer.runner", "_sizer_database"): "worker DEF and snapshot handoff",
     ("chipcompiler.tools.ecc.eccdb_module", "read_def"): "load LEF/DEF in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "load LEF/Verilog in a worker",
     ("chipcompiler.tools.ecc.eccdb_module", "load_data"): "load Binary v3 in a worker",
