@@ -245,11 +245,11 @@ def test_execute_tool_step_selects_worker_module(monkeypatch, tmp_path):
     monkeypatch.setattr(step_subprocess.worker.subprocess, "Popen", spawn)
 
     result = execute_tool_step(
-        fakes.workspace(tmp_path), step, None, worker_module="agent.step_worker"
+        fakes.workspace(tmp_path), step, None, worker_module="custom.step_worker"
     )
 
     assert result.error is None
-    assert commands == [[sys.executable, "-m", "agent.step_worker"]]
+    assert commands == [[sys.executable, "-m", "custom.step_worker"]]
 
 
 def test_parent_carries_structured_worker_response(monkeypatch, tmp_path):

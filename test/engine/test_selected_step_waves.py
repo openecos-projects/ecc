@@ -455,14 +455,3 @@ def test_cancel_is_checked_before_every_sequential_step(resumed):
 
     assert resumed.run.log == [(what, name) for name in _RESUMED[:2] for what in ("start", "end")]
     assert resumed.sink.events[-1] == ("finished", "interrupted")
-
-
-def test_the_agent_flow_stays_sequential_on_resumed_runs(tmp_path, monkeypatch):
-    from agent.engine import AgentEngineFlow
-
-    agent = _resumed_workspace(tmp_path, monkeypatch, AgentEngineFlow)
-
-    result = rerun.run_resume(agent.flow, event_sink=agent.sink)
-
-    assert result == rerun.StepRunResult(ok=True, executed=tuple(_RESUMED), failed=None)
-    assert agent.run.peak == 1

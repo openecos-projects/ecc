@@ -214,7 +214,7 @@ def test_timing_scenario_and_clockless(tmp_path):
         "slack": -0.12,
         "scenario": "FAST/-40",
     }
-    assert violation.get("actions", [])[0].get("ui_target") == "agent"
+    assert violation.get("actions", [])[0].get("ui_target") == "step_config"
     assert "code" not in classify(tmp_path, "cts", "ERROR: 0 clock sinks", no_clock=True)
 
 

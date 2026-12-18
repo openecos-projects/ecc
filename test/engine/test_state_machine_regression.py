@@ -10,7 +10,6 @@ import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -18,7 +17,6 @@ from chipcompiler import tools
 from chipcompiler.data import (
     EccOutput,
     EccStep,
-    LogPaths,
     OriginDesign,
     StateEnum,
     StepEnum,
@@ -543,107 +541,6 @@ class TestTerminalStateNormalization:
             flow.run_step(flow.workspace_steps[1], rerun=False)
         assert "Resetting" in caplog.text
         assert "Incomplete" in caplog.text
-
-
-def test_agent_flow_unusable_log_path_fails_step_without_ongoing(tmp_path, monkeypatch):
-    """AgentEngineFlow uses the shared step-log failure contract."""
-    import agent.engine as agent_engine
-
-    step_dir = tmp_path / "floorplan_ecc"
-    step_dir.mkdir()
-
-    workspace = Workspace(directory=tmp_path, flow=Flow(path=tmp_path / "flow.json"))
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [
-            {
-                "name": "floorplan",
-                "tool": "ecc",
-                "state": StateEnum.Unstart.value,
-                "runtime": "",
-                "peak memory (mb)": 0,
-                "info": {},
-                **step_fields("floorplan", "ecc"),
-            }
-        ],
-    }
-    workspace.logger = Logger()
-
-    agent_flow = agent_engine.AgentEngineFlow.__new__(agent_engine.AgentEngineFlow)
-    agent_flow.workspace = workspace
-    agent_flow.workspace_steps = [
-        EccStep(
-            name="floorplan",
-            tool="ecc",
-            directory=step_dir,
-            output=EccOutput(verilog=step_dir / "design.v"),
-            log=LogPaths(file=tmp_path),  # directory — open() raises IsADirectoryError
-        )
-    ]
-    vars(agent_flow)["engine_db"] = SimpleNamespace(engine=None)
-
-    mock_run = MagicMock(return_value=True)
-    monkeypatch.setattr("agent.tools.run_step", mock_run)
-    monkeypatch.setattr(agent_flow, "check_step_result", lambda **_kw: True)
-
-    result = agent_flow.run_step(agent_flow.workspace_steps[0], rerun=False)
-
-    assert mock_run.call_count == 0
-    assert result == StateEnum.Imcomplete
-
-    persisted = json.loads((tmp_path / "flow.json").read_text())
-    assert persisted["steps"][0]["state"] != StateEnum.Ongoing.value
-
-
-def test_agent_flow_step_failure_not_silently_swallowed(tmp_path, monkeypatch):
-    """AgentEngineFlow reports tool failures through the shared terminal path."""
-    import agent.engine as agent_engine
-
-    log_file = tmp_path / "agent_step.log"
-    step_dir = tmp_path / "floorplan_ecc"
-    step_dir.mkdir()
-
-    workspace = Workspace(directory=tmp_path, flow=Flow(path=tmp_path / "flow.json"))
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [
-            {
-                "name": "floorplan",
-                "tool": "ecc",
-                "state": StateEnum.Unstart.value,
-                "runtime": "",
-                "peak memory (mb)": 0,
-                "info": {},
-                **step_fields("floorplan", "ecc"),
-            }
-        ],
-    }
-    workspace.logger = Logger()
-
-    agent_flow = agent_engine.AgentEngineFlow.__new__(agent_engine.AgentEngineFlow)
-    agent_flow.workspace = workspace
-    agent_flow.workspace_steps = [
-        EccStep(
-            name="floorplan",
-            tool="ecc",
-            directory=step_dir,
-            output=EccOutput(verilog=step_dir / "design.v"),
-            log=LogPaths(file=log_file),
-        )
-    ]
-    vars(agent_flow)["engine_db"] = SimpleNamespace(engine=None)
-
-    def _raise(**_kw):
-        raise RuntimeError("tool crashed")
-
-    monkeypatch.setattr("agent.tools.run_step", _raise)
-
-    result = agent_flow.run_step(agent_flow.workspace_steps[0], rerun=False)
-
-    assert result == StateEnum.Imcomplete
-
-    persisted = json.loads((tmp_path / "flow.json").read_text())
-    assert persisted["steps"][0]["state"] != StateEnum.Ongoing.value
 
 
 class TestRunStepsLedgerCompleteness:

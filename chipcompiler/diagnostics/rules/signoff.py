@@ -24,7 +24,6 @@ _INPUTS = {
         Pattern(
             "rcx.geometry_invalid",
             r"Invalid (?:capacitance|resistance) geometry|etch creates overlapping",
-            target="agent",
         ),
         Pattern(
             "rcx.spef_or_tech_missing",
@@ -150,7 +149,6 @@ def signoff(step: str, context: StepDiagnosticContext) -> Cause | None:
                     "sta.timing_violation",
                     step,
                     facts,
-                    target="agent",
                     tier=ActionTier.DECISION,
                     kind=FailureKind.TOOL_ERROR,
                 )
