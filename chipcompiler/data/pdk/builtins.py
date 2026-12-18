@@ -284,3 +284,11 @@ def PDK_SG13G2(pdk_root: str | Path = "") -> PDK:
     )
 
     return pdk
+
+
+def inspection_lefs(pdk: PDK) -> list[Path]:
+    """Include optional IO geometry without adding pads to core-only flows."""
+    paths = list(pdk.lefs)
+    if pdk.config_variant == "ics55-v2" and pdk.root:
+        paths.extend(sorted((pdk.root / "IP/IO/lef").glob("*.lef")))
+    return list(dict.fromkeys(paths))

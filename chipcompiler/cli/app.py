@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 
+from chipcompiler.cli.commands.area import area_estimate
 from chipcompiler.cli.commands.check_update import register_check_update_command
 from chipcompiler.cli.commands.chipview import register_chipview_commands
 from chipcompiler.cli.commands.compare import compare_app
@@ -84,6 +85,7 @@ register_project_commands(app)
 register_doctor_commands(app)
 register_check_update_command(app)
 register_fe_command(app)
+app.command("area-estimate")(area_estimate)
 app.add_typer(param_app, name="param")
 app.add_typer(flow_app, name="flow")
 app.add_typer(edit_app, name="edit")
