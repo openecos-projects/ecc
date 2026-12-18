@@ -61,7 +61,27 @@ def test_structured_origin_overrides_log_and_telemetry(tmp_path):
 @pytest.mark.parametrize(
     ("facts", "code", "confidence"),
     [
-        ({"oom_kill_delta": 2}, "resource.oom_killed", "confirmed"),
+        (
+            {"oom_kill_delta": 2, "resource_domain_exclusive": True},
+            "resource.oom_killed",
+            "confirmed",
+        ),
+        (
+            {"oom_kill_delta": 1, "victim_identity_verified": True},
+            "resource.oom_killed",
+            "confirmed",
+        ),
+        # Shared cgroup (resource_domain_exclusive=False, victim unverified) must NOT false-confirm OOM!
+        (
+            {"oom_kill_delta": 1, "process_tree_isolated": True, "resource_domain_exclusive": False, "victim_identity_verified": False},
+            "step.killed",
+            "unknown",
+        ),
+        (
+            {"oom_kill_delta": 1, "resource_domain_exclusive": True, "evidence_complete": False},
+            "step.killed",
+            "unknown",
+        ),
         ({"peak_rss_mb": 9000, "mem_available_mb_at_exit": 400}, "step.killed", "likely"),
         ({"peak_rss_mb": 512, "mem_available_mb_at_exit": 250}, "step.killed", "likely"),
         ({"peak_rss_mb": 50, "mem_available_mb_at_exit": 200}, "step.killed", "unknown"),

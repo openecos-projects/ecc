@@ -1,0 +1,292 @@
+{
+  "schema_version": 1,
+  "domain": "eda",
+  "owner": "ecos-studio/ecc",
+  "slice_version": "1.0.0",
+  "requires_core": ">=1.0.0",
+  "visibility": "public",
+  "namespaces": [
+    "synthesis",
+    "floorplan",
+    "macro",
+    "placement",
+    "cts",
+    "timing",
+    "routing",
+    "sta",
+    "rcx",
+    "drc",
+    "lvs",
+    "formal",
+    "pdk",
+    "artifact",
+    "tool",
+    "step",
+    "engine"
+  ],
+  "codes": {
+    "synthesis.top_not_found": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Declared top module was not found in the RTL sources.",
+      "summary_zh": "RTL 源文件中未找到指定的顶层模块。"
+    },
+    "synthesis.rtl_error": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "RTL syntax, elaboration, or synthesizability error during synthesis.",
+      "summary_zh": "综合阶段发现 RTL 语法、展开或可综合性错误。"
+    },
+    "synthesis.netlist_invalid": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Synthesized output netlist is missing, empty, or structurally invalid.",
+      "summary_zh": "综合输出网表缺失、为空或结构不合法。"
+    },
+    "timing.port_not_found": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Declared clock or timing port does not exist on the top module.",
+      "summary_zh": "顶层模块中不存在指定的时钟或时序端口。"
+    },
+    "timing.sdc_mismatch": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "SDC timing constraints conflict with design clock configuration.",
+      "summary_zh": "SDC 时序约束与设计时钟配置冲突。"
+    },
+    "timing.setup_violated": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "summary_en": "Setup timing constraints are violated.",
+      "summary_zh": "建立时间（Setup）时序约束未满足。"
+    },
+    "timing.hold_violated": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "summary_en": "Hold timing constraints are violated.",
+      "summary_zh": "保持时间（Hold）时序约束未满足。"
+    },
+    "floorplan.core_area_invalid": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Floorplan die or core area dimensions are invalid or insufficient.",
+      "summary_zh": "版图规划芯片或核心区尺寸非法或面积不足。"
+    },
+    "macro.manual_placement_required": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Design contains macros requiring manual placement before continuing.",
+      "summary_zh": "设计包含需要手动摆放的宏单元，请在完成摆宏后继续。"
+    },
+    "placement.area_or_density_infeasible": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Placement or legalization failed because core area or density is infeasible.",
+      "summary_zh": "布局或合法化面积/利用率超限，无法完成合法摆放。"
+    },
+    "placement.numerical_divergence": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Placement solver experienced numerical divergence (NaN/Inf).",
+      "summary_zh": "布局求解器出现数值发散（NaN/Inf）。"
+    },
+    "cts.clock_unbound_or_no_sinks": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Clock tree synthesis found zero clock sinks or unbound clock root.",
+      "summary_zh": "时钟树综合未检测到有效时钟终端或时钟源未绑定。"
+    },
+    "routing.congestion_infeasible": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Routing failed due to unresolvable congestion or open nets.",
+      "summary_zh": "布线阶段因拥塞超限或开路网线无法收敛。"
+    },
+    "rcx.spef_or_tech_missing": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Parasitic extraction technology or SPEF file is missing.",
+      "summary_zh": "寄生参数提取所需的工艺规则或 SPEF 文件缺失。"
+    },
+    "sta.corner_failed": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "summary_en": "One or more parallel STA timing corners failed.",
+      "summary_zh": "一个或多个并行 STA 时序角执行失败。"
+    },
+    "drc.violations_detected": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 6,
+      "summary_en": "DRC completed and detected design rule violations.",
+      "summary_zh": "DRC 检查完成，存在版图设计规则违规。"
+    },
+    "lvs.mismatch_detected": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 6,
+      "summary_en": "LVS completed and detected layout-versus-schematic mismatch.",
+      "summary_zh": "LVS 检查完成，版图与原理图网表不一致。"
+    },
+    "formal.not_equivalent": {
+      "category": "domain_gate",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 6,
+      "summary_en": "Formal equivalence checking found a counterexample.",
+      "summary_zh": "形式等价性检查发现反例，电路不等价。"
+    },
+    "formal.partially_proved": {
+      "category": "domain_gate",
+      "default_severity": "warning",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 7,
+      "summary_en": "Formal verification proved only a subset of outputs; remaining outputs are unproven.",
+      "summary_zh": "形式验证仅证明了部分输出，其余输出尚未证明（不等同于不等价）。"
+    },
+    "formal.inconclusive": {
+      "category": "domain_gate",
+      "default_severity": "warning",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 7,
+      "summary_en": "Formal equivalence checking reached an inconclusive verdict.",
+      "summary_zh": "形式等价性检查结论不确定。"
+    },
+    "formal.exported_only": {
+      "category": "domain_gate",
+      "default_severity": "info",
+      "retry_mode": "never",
+      "summary_en": "Formal tool exported verification collateral without executing proof.",
+      "summary_zh": "形式工具仅导出了检查产物，尚未执行完整等价性证明。"
+    },
+    "pdk.tech_file_missing": {
+      "category": "validation",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Required PDK technology or mapping file is missing.",
+      "summary_zh": "缺少必需的 PDK 工艺文件或映射表。"
+    },
+    "pdk.version_mismatch": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 23,
+      "summary_en": "Installed PDK version or schema does not match workspace binding.",
+      "summary_zh": "当前 PDK 版本或 Schema 与工作区绑定不一致。"
+    },
+    "artifact.missing": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "after_reset",
+      "summary_en": "Required step output artifact is missing after tool completion.",
+      "summary_zh": "工具结束后缺失必需的步骤产物文件。"
+    },
+    "artifact.corrupt_or_stale": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "after_reset",
+      "summary_en": "Artifact digest or lineage verification failed (corrupt or stale).",
+      "summary_zh": "产物摘要或血缘校验失败（损坏或陈旧）。"
+    },
+    "tool.not_available": {
+      "category": "external_dependency",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Required EDA tool binary or runtime module is unavailable.",
+      "summary_zh": "所需的 EDA 工具二进制或运行模块不可用。"
+    },
+    "tool.segfault": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool crashed with SIGSEGV (segmentation fault).",
+      "summary_zh": "底层原生 EDA 工具发生段错误（SIGSEGV）异常崩溃，非用户操作错误。"
+    },
+    "tool.abort": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool aborted with SIGABRT.",
+      "summary_zh": "底层原生 EDA 工具触发中止信号（SIGABRT）异常崩溃，非用户操作错误。"
+    },
+    "tool.bus_error": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool crashed with SIGBUS.",
+      "summary_zh": "底层原生 EDA 工具发生总线错误（SIGBUS）异常崩溃。"
+    },
+    "tool.floating_point_exception": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool crashed with SIGFPE.",
+      "summary_zh": "底层原生 EDA 工具发生浮点异常（SIGFPE）崩溃。"
+    },
+    "tool.illegal_instruction": {
+      "category": "tool_crash",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "cli_exit_code": 24,
+      "summary_en": "Underlying native EDA tool crashed with SIGILL.",
+      "summary_zh": "底层原生 EDA 工具发生非法指令（SIGILL）崩溃。"
+    },
+    "tool.gpu_runtime_failed": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "summary_en": "GPU/CUDA runtime initialization failed before solver start.",
+      "summary_zh": "GPU/CUDA 运行时在求解器启动前初始化失败。"
+    },
+    "tool.protocol_violation": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "summary_en": "EDA tool exited normally but violated its structured result protocol.",
+      "summary_zh": "EDA 工具正常退出但违背了结构化结果协议（缺失或格式非法）。"
+    },
+    "tool.unclassified_failure": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "summary_en": "EDA tool reported a failure with an experimental or tool-local diagnostic rule.",
+      "summary_zh": "EDA 工具报告了尚未晋升为全局规范码的局部失败原因，请查看具体摘要与事实。"
+    },
+    "step.killed": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "transient",
+      "summary_en": "Step process was forcefully terminated by an external signal.",
+      "summary_zh": "步骤进程被外部信号强制终止。"
+    },
+    "engine.unhandled_exception": {
+      "category": "engine_internal",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "summary_en": "ECC orchestration engine encountered an unexpected internal exception.",
+      "summary_zh": "ECC 编排引擎发生未预期内部异常，非用户操作错误。"
+    }
+  }
+}
