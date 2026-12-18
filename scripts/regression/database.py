@@ -44,7 +44,14 @@ ZERO = {
         "sta_setup_violation_count",
         "sta_hold_violation_count",
     ],
-    "emir": ["emir_em_violation_count", "emir_em_invalid_input", "emir_em_no_rule"],
+    "emir": [
+        "emir_em_violation_count",
+        "emir_em_invalid_input",
+        "emir_em_no_rule",
+        "emir_pg_unmapped_ground_current_a",
+        "emir_pg_unmapped_power_current_a",
+        "emir_pg_supplies_without_both_contacts",
+    ],
 }
 
 
@@ -272,7 +279,8 @@ def measure(work: Path, cli: Path, *, native: bool) -> dict:
     ):
         gates[key] = metrics.get(key, 0) > 0
     for key in ("emir_em_coverage_percent", "emir_pg_coverage_percent"):
-        gates[key] = metrics.get(key) == 100
+        # A fully mapped supply can round to the adjacent float after conversion to percent.
+        gates[key] = 100 - math.ulp(100.0) <= metrics.get(key, -1) <= 100
     gates["ir_reported"] = metrics.get("emir_ir_drop_ratio", -1) >= 0
     gates["real_technology"] = metrics.get("emir_technology_is_synthetic") == 0
     gates["lec"] = gates["step.post_route_lec"] and lec(work, steps) == "proven"

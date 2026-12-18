@@ -215,3 +215,64 @@ def test_missed_antenna_rules_and_tns_change_with_shared_failures():
     assert report["status"] == "regression"
     assert report["degraded"] == ["sta_hold_tns"]
     assert report["increased_violations"] == ["unmodeled_max_cut_car_count"]
+
+
+@pytest.mark.parametrize(
+    "percent, expected",
+    [
+        (99.99999999999999, True),
+        (99.99999, False),
+        (99.99999999999997, False),
+        (100.00000000000001, False),
+        (None, False),
+    ],
+)
+def test_pg_coverage_rounding_cannot_hide_unmapped_current(
+    tmp_path, monkeypatch, percent, expected
+):
+    stages = [*database.ZERO, "pre_floorplan", "synthesis", "post_route_lec", "harden"]
+    rows = [
+        {"name": k, "directory": k, "state": "Success" if k == "emir" else "Unstart"}
+        for k in stages
+    ]
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/flow.json").write_text(json.dumps({"steps": rows}))
+    analysis = tmp_path / "emir/analysis"
+    analysis.mkdir(parents=True)
+    (tmp_path / "emir/output/geometry").mkdir(parents=True)
+    (analysis / "qor_metrics.json").write_text(
+        json.dumps(
+            {
+                "metrics": [
+                    {"id": "emir_pg_coverage_percent", "value": percent},
+                    {"id": "emir_pg_unmapped_ground_current_a", "value": 1e-12},
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(database, "signoff", lambda *args: ("unknown", {}))
+    gates = database.measure(tmp_path, Path("ecc"), native=False)["gates"]
+    assert gates["emir_pg_coverage_percent"] is expected
+    assert not gates["emir_pg_unmapped_ground_current_a"]
+
+
+def test_missing_corners_cannot_be_hidden_by_positive_coverage(tmp_path, monkeypatch):
+    stages = [*database.ZERO, "pre_floorplan", "synthesis", "post_route_lec", "harden"]
+    rows = [
+        {"name": k, "directory": k, "state": "Success" if k == "sta" else "Unstart"} for k in stages
+    ]
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/flow.json").write_text(json.dumps({"steps": rows}))
+    analysis = tmp_path / "sta/analysis"
+    analysis.mkdir(parents=True)
+    (tmp_path / "sta/output/geometry").mkdir(parents=True)
+    monkeypatch.setattr(database, "signoff", lambda *args: ("unknown", {}))
+
+    def run(available):
+        (analysis / "qor_metrics.json").write_text(
+            json.dumps({"metrics": [{"id": "sta_coverage_available_count", "value": available}]})
+        )
+        return database.measure(tmp_path, Path("ecc"), native=False)
+
+    assert database.compare(run(13), run(1))["lost"] == ["sta_coverage_available_count"]
+    assert database.compare(run(9), run(1))["degraded"] == ["sta_coverage_available_count"]
