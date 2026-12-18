@@ -12,7 +12,7 @@ from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
 from .eccdb_module import EccModule
-from .rcx_artifacts import read_checked_spef_header
+from .rcx_artifacts import read_checked_spef_header, relocated_rcx_config
 from .timing_constraints import step_tcl_path
 
 CLOCK_TREE_STEPS: Final = frozenset(
@@ -114,7 +114,7 @@ def _typical_spef(rcx_dir: Path) -> Path:
 def _extract_parasitics(workspace: Workspace, clock_dir: Path, ecc_module: EccModule) -> Path:
     rcx_dir = clock_dir / "rcx"
     source = _config_path(workspace, StepEnum.RCX)
-    payload = json_read_strict(source)
+    payload = relocated_rcx_config(source)
     corners = [
         {**corner, "temperature": [FILLER_TEMPERATURE_C]}
         for corner in payload["corners"]
@@ -129,6 +129,7 @@ def _extract_parasitics(workspace: Workspace, clock_dir: Path, ecc_module: EccMo
     rcx_dir.mkdir(parents=True)
     config = clock_dir / "rcx_config.json"
     payload["output"] = str(rcx_dir.resolve())
+    payload["compress_spef"] = True
     if not json_write(config, payload):
         raise ClockTreeCaptureError(f"Cannot write clock-tree RCX config {config}")
     if not ecc_module.init_rcx(config=config):

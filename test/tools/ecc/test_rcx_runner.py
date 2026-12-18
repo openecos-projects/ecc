@@ -1,3 +1,5 @@
+import gzip
+import json
 from typing import Any
 from unittest.mock import Mock
 
@@ -113,6 +115,41 @@ def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monk
     sub_flow.update_step.assert_any_call(
         step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Success
     )
+
+
+def test_run_rcx_requests_native_gzip_without_mutating_workspace_config(tmp_path, monkeypatch):
+    workspace = Workspace(directory=tmp_path, logger=Mock())
+    step = _make_rcx_step(tmp_path)
+    data = step.data.dir
+    assert data is not None and step.output.dir is not None
+    writer = data / "spef_writer"
+    config = tmp_path / "rcx.json"
+    original = {"output": "rcx_ecc/data", "corners": [{"process_file": "typ.tech"}]}
+    config.write_text(json.dumps(original), encoding="utf-8")
+    workspace.config["rcx"] = config
+    step.output.spef = [data / "gcd_TYPICAL_25C.spef"]
+    module: Any = FakeRcxModule()
+
+    def extract():
+        path = next(call[1]["config"] for call in module.calls if call[0] == "init_rcx")
+        assert json.loads(path.read_text()) == {
+            "output": str(data),
+            "corners": [{"process_file": str(tmp_path / "typ.tech")}],
+            "compress_spef": True,
+        }
+        writer.mkdir()
+        (writer / "gcd_TYPICAL_25C.spef.gz").write_bytes(gzip.compress(b"*SPEF\n"))
+        return True
+
+    module.run_rcx = extract
+    monkeypatch.setattr(rcx, "EccSubFlow", Mock())
+    monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
+    monkeypatch.setattr(rcx, "save_rcx_spef_feature_facts", lambda **kwargs: True)
+    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
+
+    assert ecc_runner.run_rcx(workspace, step, module)
+    assert json.loads(config.read_text()) == original
+    assert step.output.spef == [step.output.dir / "gcd_TYPICAL_25C.spef.gz"]
 
 
 def test_run_rcx_wipes_stale_spef_and_fails_when_extraction_produces_nothing(tmp_path, monkeypatch):
