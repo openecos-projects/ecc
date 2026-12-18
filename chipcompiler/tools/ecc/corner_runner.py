@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 from chipcompiler.engine.memory import get_process_rss_mb, read_memory_status
 from chipcompiler.engine.worker import arm_parent_death_signal
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
@@ -59,14 +59,14 @@ def check_cancelled(workspace):
 @contextmanager
 def isolated_corner_module(
     db_config, snapshot, work_dir, feature_dir, log_path
-) -> Iterator[ECCToolsModule]:
+) -> Iterator[EccDbModule]:
     """Worker-side bootstrap: redirect output, load the snapshot, release on exit."""
     from chipcompiler.replay.capture import anchor_native_capture
 
     arm_parent_death_signal()
     redirect_stdio_to_file(str(log_path))
     anchor_native_capture()
-    module = ECCToolsModule()
+    module = EccDbModule()
     try:
         module.init_config(db_config, work_dir, feature_dir)
         if not module.load_data(snapshot):

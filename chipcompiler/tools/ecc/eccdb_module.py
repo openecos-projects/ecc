@@ -83,7 +83,7 @@ class EccDbModule:
         self.mj_dir: str = ""
         self.rcx_config: PathArg = ""
         self.pw_options: dict[str, list[str] | str | int] = {}
-        self.emir_options: dict[str, str | int | bool | dict[str, str]] = {}
+        self.emir_options: dict[str, str | int | bool | dict[str, str] | list[str]] = {}
 
     def close(self):
         self.eccdb_database = None
@@ -265,12 +265,17 @@ class EccDbModule:
     def run_fp(self):
         return self._run_fp(simple=False)
 
-    def _run_fp(self, *, simple: bool) -> bool:
+    def run_macro_placement(self):
+        return self._run_fp(simple=False, macro_only=True)
+
+    def _run_fp(self, *, simple: bool, macro_only: bool = False) -> bool:
         with _threaded_tool_call(
             self.fp_config,
             "thread_number",
             section="ifp",
-            base_options={"simple": True} if simple else {},
+            base_options={"simple": True}
+            if simple
+            else ({"macro_only": True} if macro_only else {}),
         ) as (config, options):
             if options:
                 self.eccdb_database.run_fp(config, options)
@@ -432,21 +437,28 @@ class EccDbModule:
         sdc_path: PathArg = "",
         spef_path: PathArg = "",
         replay_geometry_dir: PathArg = "",
+        *,
+        vcd_path: PathArg = "",
+        thread_number: int | None = None,
     ):
         self.pw_options = {
             "temp_directory_path": str(output_dir),
             "liberty_files": list(map(str, lib_paths or ())),
             "sdc_file": str(sdc_path),
             "spef_file": str(spef_path),
-            "thread_number": thread_budget(default=128),
+            "thread_number": resolve_thread_count(thread_number, default=128),
         }
+        if vcd_path:
+            self.pw_options["vcd_file"] = os.fspath(vcd_path)
         if replay_geometry_dir:
             self.pw_options["replay_geometry_directory"] = os.fspath(replay_geometry_dir)
         return True
 
-    def run_pw(self):
-        self.eccdb_database.run_pw(options=self.pw_options)
-        return True
+    def run_pw(self, mode: str = "average", *, window_ns: float | None = None):
+        options: dict[str, object] = {**self.pw_options, "mode": mode}
+        if window_ns is not None:
+            options["window_ns"] = window_ns
+        return self.eccdb_database.run_pw(options=options)
 
     def destroy_pw(self):
         return True
@@ -454,7 +466,7 @@ class EccDbModule:
     def init_emir(
         self,
         output_dir,
-        instance_power_file_path,
+        power,
         technology_file_path,
         ploc_file_path,
         spef_path="",
@@ -464,9 +476,9 @@ class EccDbModule:
     ):
         self.emir_options = {
             "temp_directory_path": str(output_dir),
-            "instance_power_file_path": str(instance_power_file_path),
+            "power": str(power),
             "technology_file_path": str(technology_file_path),
-            "ploc_file_path": str(ploc_file_path),
+            "ploc_files": [str(ploc_file_path)],
             "supply_ground_pins": supply_ground_pins or {},
             "allow_unmapped_pg_pins": allow_unmapped_pg_pins,
             "thread_number": thread_budget(default=128),

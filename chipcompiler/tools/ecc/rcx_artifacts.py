@@ -8,13 +8,15 @@ of destroying them, and a successful pass leaves no backups behind.
 """
 
 import os
-import shutil
 import zlib
 from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace
 from chipcompiler.data.step import STEP_DIRECTORIES
-from chipcompiler.data.step.spef import read_spef_text, resolve_spef, spef_files
+from chipcompiler.data.step.spef import read_spef_text
+from chipcompiler.utility.compressed_io import link_or_copy_atomic
+
+from .spef_io import find_spef_files, is_spef_path, spef_logical_stem
 
 
 def _workspace_rcx_dir(path_text: str, workspace_dir: Path, step_directory: str) -> Path:
@@ -47,8 +49,9 @@ def resolve_rcx_dirs(workspace: Workspace, step: EccStep) -> tuple[Path | None, 
 
 
 def wipe_stale_spef_artifacts(data_dir: Path) -> None:
-    for stale_path in spef_files(data_dir / "spef_writer"):
-        stale_path.unlink(missing_ok=True)
+    for stale_path in (data_dir / "spef_writer").glob("*.spef*"):
+        if is_spef_path(stale_path):
+            stale_path.unlink(missing_ok=True)
 
 
 def read_checked_spef_header(path: Path) -> str:
@@ -83,23 +86,20 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
 
     declared_paths = [spef_path for spef_path in step.output.spef if spef_path]
     try:
-        sources = [
-            resolve_spef(spef_writer_dir / path.name)
-            for path in (declared_paths or spef_files(spef_writer_dir))
-        ]
-        # Validate every corner before retiring any previously published file.
+        sources = find_spef_files(spef_writer_dir)
+        expected = {spef_logical_stem(p) for p in declared_paths}
+        if declared_paths and (
+            len(expected) != len(declared_paths)
+            or expected != {spef_logical_stem(p) for p in sources}
+        ):
+            raise ValueError("RCX extraction artifact is missing or unexpected")
         for source in sources:
-            if not source.is_file() or source.stat().st_size == 0:
-                raise ValueError(f"RCX extraction artifact is missing or empty: {source}")
-            if source.name.endswith(".gz"):
+            if source.suffix == ".gz":
                 read_checked_spef_header(source)
-    except (ValueError, OSError) as error:
-        workspace.logger.error("%s", error)
+    except (ValueError, OSError, EOFError, zlib.error) as error:
+        workspace.logger.error("Invalid RCX SPEF set: %s", error)
         return False
-    output_paths = [output_dir / path.name for path in sources]
-    if len(set(output_paths)) != len(output_paths):
-        workspace.logger.error("RCX extraction contains duplicate SPEF corners")
-        return False
+    output_paths = [output_dir / source.name for source in sources]
 
     if not output_paths:
         workspace.logger.error("RCX extraction produced no SPEF artifacts to publish")
@@ -108,11 +108,11 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     processed: list[tuple[Path, Path | None]] = []
 
     try:
-        # Retire old formats and removed corners in the same rollback set.
-        for stale in set(spef_files(output_dir)) - set(output_paths):
-            backup = stale.with_name(f".{stale.name}.prev")
-            stale.replace(backup)
-            processed.append((stale, backup))
+        for stale in output_dir.glob("*.spef*"):
+            if is_spef_path(stale) and stale not in output_paths:
+                backup = stale.with_name(f".{stale.name}.prev")
+                stale.replace(backup)
+                processed.append((stale, backup))
         for output_path in output_paths:
             source_path = spef_writer_dir / output_path.name
             output_path.parent.mkdir(parents=True, exist_ok=True)

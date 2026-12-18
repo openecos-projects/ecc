@@ -477,7 +477,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if metadata is not None:
         _require_declared_libraries(workspace)
     libraries = pdk_gds_files(workspace.pdk)
-    if not libraries and metadata is None:
+    if not libraries and not harden:
         workspace.logger.warning(
             "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
         )

@@ -119,7 +119,7 @@ def test_ecc_build_step_space_creates_path_directories(tmp_path):
 
     step = build_step(
         workspace=workspace,
-        step_name=StepEnum.FLOORPLAN.value,
+        step_name=StepEnum.PRE_FLOORPLAN.value,
         input_def=tmp_path / "input.def",
         input_verilog=tmp_path / "input.v",
     )
@@ -135,8 +135,8 @@ def test_ecc_build_step_space_creates_path_directories(tmp_path):
     assert step.script.dir and step.script.dir.is_dir()
     assert step.analysis.dir and step.analysis.dir.is_dir()
     assert step.directory is not None
-    assert (step.directory / "data" / "pl" / "density").is_dir()
-    assert (step.directory / "data" / "pl" / "report").is_dir()
+    assert (step.directory / "data" / "fp").is_dir()
+    assert not (step.directory / "data" / "pl").exists()
 
 
 def test_ecc_subflow_writes_path_payload_as_json_strings(tmp_path):

@@ -235,10 +235,14 @@ def test_crash_recovery_and_competing_writers(published):
     assert read_engineering_snapshot(ws)["workspaceRevision"] == rev + 1
 
 
-def test_all_orientations_and_live_manual_placement(published, monkeypatch):
+@pytest.mark.parametrize("tool", ["ecc", "dreamplace"])
+def test_all_orientations_and_live_manual_placement(published, monkeypatch, tool):
+    from chipcompiler.tools.ecc import runner as ecc_runner
     from chipcompiler.tools.ecc.builder import build_step, build_step_space
     from chipcompiler.tools.ecc.eccdb_module import EccDbModule
-    from chipcompiler.tools.ecc_dreamplace import runner
+    from chipcompiler.tools.ecc_dreamplace import runner as dreamplace_runner
+
+    runner = ecc_runner if tool == "ecc" else dreamplace_runner
 
     ws, rev, bundle, db_type = published
     for tcl, native in zip(
@@ -252,7 +256,7 @@ def test_all_orientations_and_live_manual_placement(published, monkeypatch):
 
     module = EccDbModule(db_type.open_binary(bundle))
     committed = _commit(ws, rev)
-    step = build_step(committed, "macro_placement", None, None, tool="dreamplace")
+    step = build_step(committed, "macro_placement", None, None, tool=tool)
     build_step_space(step)
     monkeypatch.setattr("chipcompiler.tools.ecc.snapshot.render_thumbnail", lambda *_: False)
     assert runner.run_macro_placement(committed, step, module)

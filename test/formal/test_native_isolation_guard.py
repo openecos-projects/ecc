@@ -62,6 +62,10 @@ _ALLOWLIST = {
         "chipcompiler.replay.capture",
         "capture_step_database",
     ): "Replay database capture inside worker",
+    (
+        "chipcompiler.tools.ecc.corner_runner",
+        "isolated_corner_module",
+    ): "isolated power corner worker",
     ("chipcompiler.tools.ecc.sta_parallel", "_run_eccdb_corner"): "isolated STA corner worker",
     ("chipcompiler.tools.ecc.sta_parallel", "run_parallel_sta"): "STA step worker snapshot",
     (

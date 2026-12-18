@@ -1,6 +1,7 @@
 """STA corner items: where each corner's SPEF comes from and which corners run."""
 
 import json
+from pathlib import Path
 
 import pytest
 

@@ -2,12 +2,11 @@
 import importlib
 import json
 import os
-import shutil
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
-from chipcompiler.utility.gzip import uncompressed_path
+from chipcompiler.utility.compressed_io import move_file_atomic, unlink_target_if_exists
 from chipcompiler.utility.path import PathArg, path_list, path_text
 from chipcompiler.utility.threads import resolve_thread_count
 
@@ -150,6 +149,7 @@ class ECCToolsModule:
         if isinstance(max_paths, bool) or int(max_paths) <= 0:
             raise ValueError("placement timing max_paths must be positive")
         config_dict = {
+            "-output_sdf": "0",
             "-output_timing_reports": "0",
             "-output_timing_features": "0",
             "-timing_path_limit": str(int(max_paths)),
@@ -202,9 +202,8 @@ class ECCToolsModule:
             }
         if normalized_spef:
             scratch_parent = Path(work_dir).parent if work_dir else None
-            with uncompressed_path(normalized_spef, directory=scratch_parent) as plain_spef:
-                if self.ecc.spef_init(plain_spef) is not True:
-                    raise RuntimeError("ECC placement timing SPEF initialization failed")
+            if not init_spef(self.ecc, normalized_spef, directory=scratch_parent):
+                raise RuntimeError("ECC placement timing SPEF initialization failed")
         config_dict = self._place_timing_config(
             config=config,
             work_dir=work_dir,
@@ -263,13 +262,7 @@ class ECCToolsModule:
         requested_spef: str = "",
     ) -> tuple[str, dict[str, object]]:
         """Run the configured native RCX backend and select its fresh SPEF."""
-        if self.init_rcx(config=config) is not True:
-            raise RuntimeError("ECC placement timing RCX initialization failed")
-        try:
-            if self.run_rcx() is not True:
-                raise RuntimeError("ECC placement timing RCX execution failed")
-        finally:
-            self.destroy_rcx()
+        from .rcx_artifacts import execution_rcx_config
 
         output_path = Path(output_dir) if output_dir else None
         if output_path is None:
@@ -278,15 +271,28 @@ class ECCToolsModule:
             configured_output = config_payload.get("output")
             if not configured_output:
                 raise ValueError("ECC placement timing RCX config has no output")
-            output_path = Path(configured_output)
-            if not output_path.is_absolute():
-                output_path = Path(config).resolve().parent / output_path
+            output_path = Path(config).resolve().parent / configured_output
+        config = execution_rcx_config(
+            Path(config), output_path, compress=supports_gzip_spef(self.ecc)
+        )
+        if self.init_rcx(config=config) is not True:
+            raise RuntimeError("ECC placement timing RCX initialization failed")
+        try:
+            if self.run_rcx() is not True:
+                raise RuntimeError("ECC placement timing RCX execution failed")
+        finally:
+            self.destroy_rcx()
+
         spef_dir = output_path / "spef_writer"
-        candidates = sorted(spef_dir.glob("*.spef"))
+        candidates = find_spef_files(spef_dir)
         selected = None
         if requested_spef:
-            requested_name = Path(requested_spef).name
-            matching = [candidate for candidate in candidates if candidate.name == requested_name]
+            requested_name = spef_logical_stem(requested_spef)
+            matching = [
+                candidate
+                for candidate in candidates
+                if spef_logical_stem(candidate) == requested_name
+            ]
             if matching:
                 selected = matching[0]
         elif len(candidates) == 1:
@@ -489,6 +495,7 @@ class ECCToolsModule:
 
     def def_save(self, def_path: PathArg) -> bool:
         """save def file"""
+        unlink_target_if_exists(def_path)
         return self.ecc.def_save(def_name=def_path)
 
     def gds_save(self, output_path: PathArg, layer_map_path: PathArg) -> bool:
@@ -497,6 +504,7 @@ class ECCToolsModule:
             raise ValueError(
                 "PDK layer mapping file is required for GDS export; set pdk.mapping_file"
             )
+        unlink_target_if_exists(output_path)
         return self.ecc.gds_save(gds_name=output_path, layer_map_path=layer_map_path)
 
     def tcl_save(self, output_path: PathArg) -> bool:
@@ -507,6 +515,7 @@ class ECCToolsModule:
         """verilog save"""
         if cell_names is None:
             cell_names = set()
+        unlink_target_if_exists(output_verilog)
         return self.ecc.netlist_save(netlist_path=output_verilog, exclude_cell_names=cell_names)
 
     def json_save(self, path: PathArg):
@@ -544,6 +553,8 @@ class ECCToolsModule:
         if include_drc:
             kwargs["include_drc"] = True
         if thumbnail_path is not None:
+            if thumbnail_path:
+                unlink_target_if_exists(thumbnail_path)
             kwargs["thumbnail_path"] = thumbnail_path
         if clock_tree_stage is not None:
             kwargs["clock_tree_stage"] = clock_tree_stage
@@ -774,6 +785,9 @@ class ECCToolsModule:
     def run_simple_fp(self):
         return self.ecc.run_simple_fp()
 
+    def run_macro_placement(self):
+        return self.ecc.run_macro_placement()
+
     def run_fp(self):
         return self.ecc.run_fp()
 
@@ -881,14 +895,15 @@ class ECCToolsModule:
         if not self.ecc.lib_init(lib_paths=lib_paths):
             return False
         self.ecc.sdc_init(sdc_path)
-        self.ecc.spef_init(spef_path)
+        if spef_path and not init_spef(self.ecc, spef_path):
+            return False
         config = {"-temp_directory_path": os.fspath(output_dir)}
         if replay_geometry_dir:
             config["-replay_geometry_directory"] = os.fspath(replay_geometry_dir)
         return self.ecc.init_pw(config_dict=config)
 
-    def run_pw(self):
-        return self.ecc.run_pw()
+    def run_pw(self, mode: str = "average", *, window_ns: float | None = None):
+        return self.ecc.run_pw(mode, window_ns=window_ns)
 
     def destroy_pw(self):
         return self.ecc.destroy_pw()
@@ -899,7 +914,7 @@ class ECCToolsModule:
     def init_emir(
         self,
         output_dir: PathArg,
-        instance_power_file_path: PathArg,
+        power: PathArg,
         technology_file_path: PathArg,
         ploc_file_path: PathArg,
         spef_path: PathArg = "",
@@ -908,13 +923,13 @@ class ECCToolsModule:
         allow_unmapped_pg_pins: bool = False,
     ):
         normalized_spef = os.fspath(spef_path)
-        if normalized_spef and self.ecc.spef_init(normalized_spef) is not True:
+        if normalized_spef and not init_spef(self.ecc, normalized_spef):
             raise RuntimeError("ECC EMIR SPEF initialization failed")
         return self.ecc.init_emir(
+            power,
             temp_directory_path=output_dir,
-            instance_power_file_path=instance_power_file_path,
             technology_file_path=technology_file_path,
-            ploc_file_path=ploc_file_path,
+            ploc_files=[ploc_file_path],
             supply_ground_pins={} if supply_ground_pins is None else supply_ground_pins,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )
@@ -942,6 +957,8 @@ class ECCToolsModule:
         max_paths: int = 1000,
         corner: str = "",
         min_lib_paths: list[str] | None = None,
+        *,
+        output_sdf: bool = True,
     ):
         if lib_paths is None:
             lib_paths = []
@@ -966,12 +983,14 @@ class ECCToolsModule:
         if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for STA")
         self.ecc.sdc_init(sdc_path)
-        self.ecc.spef_init(spef_path)
+        if spef_path and not init_spef(self.ecc, spef_path):
+            raise RuntimeError(f"Failed to load SPEF: {spef_path}")
         config_dict = {}
         if work_dir:
             config_dict["-temp_directory_path"] = os.fspath(work_dir)
         config_dict.update(
             {
+                "-output_sdf": "1" if output_sdf else "0",
                 "-output_timing_reports": "1" if "report" in modes else "0",
                 "-output_timing_features": "1" if "structured" in modes else "0",
                 "-timing_path_limit": str(max_paths_per_analysis),
@@ -991,6 +1010,7 @@ class ECCToolsModule:
             report_dir=report_dir or "",
             feature_dir=feature_dir or "",
             modes=modes,
+            output_sdf=output_sdf,
         )
 
     def write_abstract_lef(self, output_lef_path: PathArg):
@@ -1028,8 +1048,9 @@ class ECCToolsModule:
         if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for timing model")
         self.ecc.sdc_init(sdc_path)
-        self.ecc.spef_init(spef_path)
-        config_dict = {"-temp_directory_path": os.fspath(sta_output_dir)}
+        if spef_path and not init_spef(self.ecc, spef_path):
+            raise RuntimeError(f"Failed to load SPEF: {spef_path}")
+        config_dict = {"-temp_directory_path": os.fspath(sta_output_dir), "-output_sdf": "0"}
         self.ecc.init_sta(config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or [])
         try:
             self.ecc.extract_lib()
@@ -1049,4 +1070,4 @@ class ECCToolsModule:
         for mode, destination in outputs.items():
             destination.parent.mkdir(parents=True, exist_ok=True)
             if sources[mode].resolve() != destination.resolve():
-                shutil.copyfile(sources[mode], destination)
+                move_file_atomic(sources[mode], destination)

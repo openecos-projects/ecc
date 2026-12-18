@@ -36,7 +36,16 @@ class FakePowerModule:
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
         return True
 
-    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+    def init_pw(
+        self,
+        output_dir,
+        lib_paths,
+        sdc_path,
+        spef_path,
+        replay_geometry_dir="",
+        *,
+        thread_number=None,
+    ):
         self.calls.append(
             (
                 "init_pw",
@@ -72,10 +81,10 @@ class FakePowerModule:
         return True
 
     def save_data(self, path):
-        Path(path).mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(b"ECCDB")
 
     def is_db_data_exists(self, path):
-        return Path(path).is_dir()
+        return Path(path).is_file()
 
 
 class FakeSubFlow:
@@ -122,7 +131,7 @@ def inline_corner_runner(module) -> Callable[[list[tuple], int, Callable[[], Non
     def run(tasks, _workers, check):
         for _db_config, snapshot, job, _log_path in tasks:
             check()
-            assert Path(snapshot).is_dir()
+            assert Path(snapshot).is_file()
             assert module.init_pw(
                 output_dir=job["output_dir"],
                 lib_paths=job["lib_paths"],

@@ -9,7 +9,6 @@ from chipcompiler.data import (
     EccStep,
     StateEnum,
     StepEnum,
-    StepMetrics,
     Workspace,
     WorkspaceStep,
     workspace_config_key_path,
@@ -17,23 +16,13 @@ from chipcompiler.data import (
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
 from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
+from chipcompiler.tools.ecc import power_multicorner
 from chipcompiler.tools.ecc.artifact_reuse import can_reuse_input_bundle
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
-from chipcompiler.tools.ecc.metrics import (
-    save_step_metrics,
-)
-from chipcompiler.tools.ecc.power_artifacts import (
-    discard_power_artifacts,
-    power_step_path,
-    publish_power_report,
-    publish_power_summary,
-)
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
-    read_power_step_summary_json,
     sta_artifact_directory,
-    sta_power_summary_payload,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
@@ -230,172 +219,24 @@ def run_power_analysis(
     workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run iPW power analysis and release its native resources."""
-    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    ecc_module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-
-    if ecc_module is None:
+    sub_flow = runner.EccSubFlow(workspace=workspace, workspace_step=step)
+    module = runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if module is None:
         return False
-    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
 
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-    signoff_items = collect_sta_signoff_items(workspace, step)
-    if not signoff_items:
-        workspace.logger.error("No signoff STA items found for power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    # iPW produces one report, so use the same TYP/TYPICAL scenario as the SDC.
-    power_item = typical_signoff_item(signoff_items)
-    if power_item is None:
-        workspace.logger.error("No TYP/TYPICAL signoff STA item found for power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    liberty_files = power_item["liberty_files"]
-    spef_file = power_item["spef_file"]
-    if not workspace.pdk.sdc or not os.path.exists(workspace.pdk.sdc):
-        workspace.logger.error("Power SDC does not exist: %s", workspace.pdk.sdc)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    if not os.path.exists(spef_file):
-        workspace.logger.error("Power SPEF does not exist: %s", spef_file)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    missing_liberty_files = [lib_path for lib_path in liberty_files if not os.path.exists(lib_path)]
-    if not liberty_files or missing_liberty_files:
-        workspace.logger.error(
-            "Power liberty does not exist: %s; missing: %s",
-            liberty_files,
-            missing_liberty_files,
-        )
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_data_dir = (step.data.steps or {}).get(StepEnum.POWER_ANALYSIS.value, "")
-    if not power_data_dir:
-        workspace.logger.error("Power analysis data directory is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_feature_dir = step.feature.dir
-    if not power_feature_dir:
-        workspace.logger.error("Power analysis feature directory is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_report_path = step.report.step
-    if power_report_path is None:
-        workspace.logger.error("Power analysis report path is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    # Replay owns its spatial power evidence even when layout snapshots are disabled.
-    geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
-    discard_power_artifacts(power_data_dir, power_feature_dir, power_report_path, geometry_dir)
-
-    if not ecc_module.init_pw(
-        output_dir=power_data_dir,
-        lib_paths=liberty_files,
-        sdc_path=step_tcl_path(workspace, step) or "",
-        spef_path=spef_file,
-        replay_geometry_dir=(
-            str(geometry_dir / "power")
-            if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
-            else ""
-        ),
-    ):
-        workspace.logger.error("Failed to initialize power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    try:
-        from chipcompiler.replay.events import analysis_event
-
-        analysis_event("power_analysis_started", "run power analysis")
-        if not ecc_module.run_pw():
-            analysis_event("power_analysis_failed", "run power analysis")
-            workspace.logger.error("Power analysis failed")
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.run_power_analysis.value,
-                state=StateEnum.Imcomplete,
-            )
-            return False
-
-        analysis_event("power_analysis_completed", "run power analysis")
-    finally:
-        ecc_module.destroy_pw()
-
-    try:
-        publish_power_report(power_data_dir, power_report_path)
-        publish_power_summary(power_data_dir, power_feature_dir)
-    except (FileNotFoundError, OSError, ValueError) as error:
-        workspace.logger.error("Power analysis artifact publication failed: %s", error)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_summary = read_power_step_summary_json(power_step_path(power_feature_dir))
-    if power_summary is None:
-        workspace.logger.error("Merged power analysis step artifact is invalid")
-        return False
-    power_payload = sta_power_summary_payload(power_summary)
-    power_metrics = StepMetrics(
-        data={
-            "Power internal [uW]": power_payload.get("internal_uw"),
-            "Power switching [uW]": power_payload.get("switching_uw"),
-            "Power dynamic [uW]": power_payload.get("dynamic_uw"),
-            "Power leakage [uW]": power_payload.get("leakage_uw"),
-        }
+    signoff_items = runner.collect_sta_signoff_items(workspace, step)
+    return power_multicorner.run_multicorner_power_analysis(
+        workspace,
+        step,
+        module,
+        sub_flow=sub_flow,
+        signoff_items=signoff_items,
+        nominal_item=typical_signoff_item(signoff_items),
+        save_data_fn=partial(runner.save_data, reuse_inputs=can_reuse_input_bundle(step, module)),
+        run_analysis_fn=runner.run_analysis,
+        run_corners_fn=power_multicorner.run_power_corner_processes,
     )
-    if not save_step_metrics(workspace, step, power_metrics):
-        workspace.logger.error("Failed to save power QoR metrics")
-        return False
-
-    sub_flow.update_step(
-        step_name=EccSubFlowEnum.run_power_analysis.value,
-        state=StateEnum.Success,
-    )
-
-    if not runner.save_data(
-        workspace=workspace,
-        step=step,
-        ecc_module=ecc_module,
-        feature_step=False,
-        reuse_inputs=reuse_inputs,
-    ):
-        return False
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.save_data.value, state=StateEnum.Success)
-    runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-    return True
 
 
 def run_sta(

@@ -1,10 +1,11 @@
 """Run iEMIR on the routed database using iPW's per-instance power output."""
 
 import shlex
+from contextlib import ExitStack
 from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
-from chipcompiler.data import EccStep, StateEnum, StepEnum, StepMetrics, Workspace
+from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
@@ -18,11 +19,11 @@ from chipcompiler.tools.ecc.emir_artifacts import (
     publish_ir_snapshot,
 )
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
-from chipcompiler.tools.ecc.metrics import save_step_metrics
-from chipcompiler.tools.ecc.power_artifacts import instance_power_path
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.geometry_display import display_manifest
 from chipcompiler.utility import json_read, json_write
+
+from .artifact_resolvers import resolve_power_ploc
 
 #: The packaged placeholder technology file the workspace injects when none is
 #: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
@@ -82,28 +83,29 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
 
     sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Ongoing)
     try:
-        pdn_directory, power_directory = _upstream_directories(workspace, step)
-        initialized = ecc_module.init_emir(
-            output_dir=step.data.steps[StepEnum.EMIR.value],
-            instance_power_file_path=instance_power_path(power_directory),
-            technology_file_path=technology_file,
-            ploc_file_path=config.get("ploc_file_path")
-            or pdn_directory / "data" / "fp" / "pdn_generator" / "power.ploc",
-            spef_path=spef_path,
-            supply_ground_pins=config.get("supply_ground_pins", {}),
-            allow_unmapped_pg_pins=allow_unmapped,
-        )
-        if not initialized:
-            workspace.logger.error("Failed to initialize EMIR")
-            sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
-            return False
-        from chipcompiler.replay.capture import anchor_native_capture
+        with ExitStack() as resources:
+            pdn_directory, power_file = _upstream_directories(workspace, step)
+            initialized = ecc_module.init_emir(
+                output_dir=step.data.steps[StepEnum.EMIR.value],
+                power=power_file,
+                technology_file_path=technology_file,
+                ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
+                spef_path=spef_path,
+                supply_ground_pins=config.get("supply_ground_pins", {}),
+                allow_unmapped_pg_pins=allow_unmapped,
+            )
+            if not initialized:
+                workspace.logger.error("Failed to initialize EMIR")
+                sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
+                return False
+            resources.callback(ecc_module.destroy_emir)
+            from chipcompiler.replay.capture import anchor_native_capture
 
-        anchor_native_capture()
-        if not ecc_module.run_emir():
-            workspace.logger.error("EMIR analysis failed")
-            sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
-            return False
+            anchor_native_capture()
+            if not ecc_module.run_emir():
+                workspace.logger.error("EMIR analysis failed")
+                sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
+                return False
     except Exception:
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
         raise
@@ -118,6 +120,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
     ):
         sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Imcomplete)
         return False
+    native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
     report_dir = step.report.dir
     try:
         if manifest is not None and manifest.is_file():
@@ -135,21 +138,25 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: EccModule | None =
                 report_dir=report_dir,
             )
         except Exception as error:
+            workspace._runtime_publication_degraded = True
+            report_dir = None
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    # Use the current native output even if copying reports failed partway.
-    native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
-    facts = read_emir_report(workspace.directory, native)
+    facts = read_emir_report(workspace.directory, report_dir or native)
     measurements = {
         "emir_ir_drop_ratio": facts.max_ir_drop_pct,
         "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
     }
     details = emir_feature_summary(
-        native, technology_is_synthetic=synthetic, allow_unmapped_pg_pins=allow_unmapped
+        report_dir or native,
+        technology_is_synthetic=synthetic,
+        allow_unmapped_pg_pins=allow_unmapped,
     )
+    from chipcompiler.tools.ecc.metrics import build_metrics_emir
+
     saved = (
         step.feature.step is not None
         and json_write(step.feature.step, {"emir": {**measurements, **details}})
-        and save_step_metrics(workspace, step, StepMetrics(data=measurements))
+        and build_metrics_emir(workspace, step) is not None
     )
     return finalize_save_stage(
         sub_flow,

@@ -10,6 +10,15 @@ from chipcompiler.data import (
     Workspace,
     WorkspaceStep,
 )
+from chipcompiler.data.workspace.macro_location import (
+    clear_ifp_macro_placement_provenance,
+    has_valid_ifp_macro_placement_provenance,
+    macro_engine,
+    macro_placements,
+    manual_macro_location_ready,
+    manual_placement_required,
+    record_ifp_macro_placement_provenance,
+)
 from chipcompiler.tools.ecc.antenna import repair_antennas
 from chipcompiler.tools.ecc.artifact_reuse import (
     can_reuse_input_bundle,
@@ -28,7 +37,7 @@ from chipcompiler.tools.ecc.gds_merge import GdsSaveError, export_step_gds
 from chipcompiler.tools.ecc.harden import export_harden_views
 from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.layout_parameters import persist_layout_parameters
-from chipcompiler.tools.ecc.lifecycle import run_native_lifecycle
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
 )
@@ -64,10 +73,6 @@ from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read, json_write
 from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import path_text
-
-from .gds_provenance import provenance_path, record_filler_provenance
-from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
-from .spef_io import resolve_corner_spef, supports_gzip_spef
 
 ECCToolsPlot: type | None = None
 
@@ -620,7 +625,7 @@ def run_pre_floorplan(
     simple_floorplan_config = os.fspath(floorplan_path.with_stem(f"{floorplan_path.stem}_simple"))
     simple_floorplan = json_read(floorplan_config)
     io_cell_placement_file(simple_floorplan, floorplan_path.parent)
-    simple_floorplan["macro_placer"].pop("mode", None)
+    apply_macro_placer_runtime_fields(workspace, simple_floorplan)
     simple_floorplan["macro_placer"]["file_path"] = ""
     json_write(simple_floorplan_config, simple_floorplan)
 
@@ -667,9 +672,7 @@ def _rebase_io_placer_paths(io_placer: dict, config_dir: Path) -> None:
             section[key] = path_text(config_dir / value)
 
 
-def _run_ifp_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
-) -> bool:
+def _run_ifp_macro_placement(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> bool:
     """Run native iFP macro placement without loading a Tcl handoff."""
     floorplan_config = workspace.config.get(StepEnum.FLOORPLAN.value)
     floorplan = json_read(floorplan_config) if floorplan_config else {}
@@ -703,7 +706,7 @@ def _run_ifp_macro_placement(
 
 
 def _run_dreamplace_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+    workspace: Workspace, step: EccStep, ecc_module: EccModule
 ) -> bool:
     from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as dreamplace_available
 
@@ -729,7 +732,7 @@ def _run_dreamplace_macro_placement(
 
 
 def run_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
     clear_ifp_macro_placement_provenance(workspace)
@@ -752,6 +755,9 @@ def run_macro_placement(
 
     location = workspace.config.get("macro_location", "")
     if manual:
+        from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
+
+        apply_manual_placements(ecc_module.eccdb_database, manual)
         workspace.logger.info(
             "macro.placements set (%d entries), skipping automatic macro placement, using %s",
             len(manual),
@@ -789,12 +795,25 @@ def run_post_floorplan(
 
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+    fp = step.data.steps.get(step.name)
+    pdn = fp / "pdn_generator/power.ploc" if fp else None
+    published_ploc = fp.parents[1] / "output/power.ploc" if fp else None
+    if pdn and published_ploc:
+        for stale in (published_ploc, pdn):
+            stale.unlink(missing_ok=True)
     floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
     floorplan = json_read(floorplan_config)
     io_cell_placement_file(floorplan, Path(floorplan_config).parent)
-    floorplan["macro_placer"].pop("mode", None)
+    use_ifp_protection = has_valid_ifp_macro_placement_provenance(workspace)
+    apply_macro_placer_runtime_fields(
+        workspace, floorplan, enable_ifp_protection=use_ifp_protection
+    )
     floorplan["macro_placer"]["file_path"] = os.fspath(workspace.config.get("macro_location", ""))
-    json_write(floorplan_config, floorplan)
+    post_floorplan_config = floorplan_config
+    if use_ifp_protection:
+        floorplan_path = Path(floorplan_config)
+        post_floorplan_config = os.fspath(floorplan_path.with_stem(f"{floorplan_path.stem}_post"))
+    json_write(post_floorplan_config, floorplan)
 
     from chipcompiler.replay.capture import anchor_native_capture
 
@@ -807,7 +826,7 @@ def run_post_floorplan(
     anchor_native_capture()
     with _record_native_failure(sub_flow, *stages):
         ok = run_native_lifecycle(
-            lambda: ecc_module.init_fp(config=floorplan_config),
+            lambda: ecc_module.init_fp(config=post_floorplan_config),
             ecc_module.run_fp,
             ecc_module.destroy_fp,
         )
@@ -817,6 +836,8 @@ def run_post_floorplan(
     if ok is False:
         return False
 
+    if pdn and published_ploc and pdn.is_file():
+        move_file_atomic(pdn, published_ploc)
     if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
         ecc_module.capture_clock_tree_topology("post_floorplan")
 

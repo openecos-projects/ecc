@@ -23,6 +23,11 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.macro_location import (
+    macro_engine,
+    macro_placements,
+    manual_placement_required,
+)
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 QOR_SUMMARY_FILENAME = "qor_summary.json"

@@ -28,7 +28,6 @@ from chipcompiler.data import (
     inserted_step_kind,
 )
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.step.spef import resolve_spef, spef_files
 from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
 from chipcompiler.tools.ecc.antenna import (
     antenna_coverage,
@@ -472,12 +471,13 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     layout; a run without a recorded result leaves whatever violations the
     antenna check then reports.
     """
-    data_dir = (
-        step.data.steps.get(StepEnum.FILLER.value) if isinstance(step.data, EccData) else None
-    )
-    repair_json = (
-        Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
-    )
+    from .artifact_resolvers import resolve_antenna_repair_step
+
+    data_dir = step.data.workdir_for(step.name)
+    root = step.directory or (data_dir.parents[1] if data_dir else None)
+    repair_json = resolve_antenna_repair_step(root) if root else None
+    if data_dir and not step.directory:
+        repair_json = data_dir / "antenna_repairer" / "antenna_repair.step.json"
     result = read_antenna_repair(repair_json)
     if result is None:
         summary = "Antenna repair has no valid result. Review the final antenna check."
@@ -545,10 +545,12 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         )
     elif step.name == StepEnum.RCX.value:
         spefs = getattr(step.output, "spef", []) or []
-        files = [resolve_spef(Path(path)) for path in spefs] if isinstance(spefs, list) else []
-        if not files:
-            output_dir = step.output.dir
-            files = spef_files(Path(output_dir)) if output_dir else []
+        files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
+        if step.output.dir:
+            from .spef_io import published_spefs, spef_logical_stem
+
+            found = published_spefs(Path(step.output.dir))
+            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
         state = (
             "pass" if files and all(_file_state(path)[0] == "pass" for path in files) else "failed"
         )
