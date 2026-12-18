@@ -30,6 +30,7 @@ def test_sizer_materializes_only_shared_outputs_for_generated_sdc(
         )
     elif constraint_source == "custom":
         workspace.pdk.sdc = tmp_path / "custom.sdc"
+        assert workspace.pdk.sdc is not None
         workspace.pdk.sdc.write_text("set_dont_touch [get_nets OUT]\n")
     bundle = tmp_path / "design.edb"
     bundle.touch()

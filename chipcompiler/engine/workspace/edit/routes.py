@@ -269,10 +269,10 @@ def _publish_locked(
         )
     history = route_history(source, step, current)
     ops = history["ops"]
+    index = len(ops) - 1 if restore == "undo" else 0
     if restore:
         if not ops:
             raise WorkspaceLifecycleError("edit_backup_missing", "No ECCDB edits to restore")
-        index = len(ops) - 1 if restore == "undo" else 0
         staged = _file(root, _checkpoint(source, ops[index]["revision"]))
         expected = ops[index]["before"]
     else:
