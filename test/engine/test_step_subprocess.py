@@ -181,6 +181,7 @@ def test_worker_parameter_updates_are_visible_before_terminal_snapshot(
                     "attempt_id": "test-attempt",
                     "done": True,
                     "ok": worker_ok,
+                    "committed": worker_ok,
                     "error": "boom",
                 }
             )
@@ -203,7 +204,9 @@ def test_worker_corrupt_parameters_prevent_success(monkeypatch, tmp_path):
 
     def spawn(*_args, **_kwargs):
         workspace.parameters.path.write_text("{broken")
-        result_path.write_text(json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True}))
+        result_path.write_text(
+            json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True, "committed": True})
+        )
         fakes.publish_response(result_path)
         return fakes.FakePopen(poll_script=[0])
 

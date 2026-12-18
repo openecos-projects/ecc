@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #if defined(__linux__)
+#include <sys/prctl.h>
 #include <sys/vfs.h>
 #endif
 #include <ucontext.h>
@@ -211,7 +212,20 @@ class CrashSignalGuard {
     if (::getrlimit(RLIMIT_CORE, &verify) != 0) {
       return false;
     }
-    return verify.rlim_cur == 0 && verify.rlim_max == 0;
+    if (verify.rlim_cur != 0 || verify.rlim_max != 0) {
+      return false;
+    }
+#if defined(__linux__)
+    // P1-11: Linux resets PR_SET_DUMPABLE across execve(), so native tools enforce
+    // PR_SET_DUMPABLE=0 post-exec inside the running process to suppress pipe collectors too!
+    if (::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+      return false;
+    }
+    if (::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0) {
+      return false;
+    }
+#endif
+    return true;
   }
 
   static void SetStageId(uint32_t stage_id) noexcept {

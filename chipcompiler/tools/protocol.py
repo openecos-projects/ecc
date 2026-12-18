@@ -254,17 +254,28 @@ class StepReport:
 _ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "_ACTIVE_CHILD_TERMINATIONS", default=None
 )
+_ACTIVE_MANAGED_RUNNER: ContextVar[ManagedToolRunner | None] = ContextVar(
+    "_ACTIVE_MANAGED_RUNNER", default=None
+)
 
 
 @contextmanager
 def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
-    """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep (P0-15)."""
+    """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep (P0-15).
+
+    Nested collectors propagate all recorded entries upward to any outer active collector
+    in ``finally`` (including when an exception unwinds), so inner tool wait-status facts
+    can never be shadowed or lost before reaching worker result persistence and D5 arbitration.
+    """
+    parent = _ACTIVE_CHILD_TERMINATIONS.get()
     bucket: list[dict[str, Any]] = []
     token = _ACTIVE_CHILD_TERMINATIONS.set(bucket)
     try:
         yield bucket
     finally:
         _ACTIVE_CHILD_TERMINATIONS.reset(token)
+        if parent is not None and bucket:
+            parent.extend(bucket)
 
 
 def record_child_termination(entry: Mapping[str, Any]) -> None:
@@ -272,6 +283,21 @@ def record_child_termination(entry: Mapping[str, Any]) -> None:
     bucket = _ACTIVE_CHILD_TERMINATIONS.get()
     if bucket is not None:
         bucket.append(dict(entry))
+
+
+@contextmanager
+def active_managed_runner(runner: ManagedToolRunner | None) -> Iterator[ManagedToolRunner | None]:
+    """Bind the active SPI ManagedToolRunner for subprocess tool adapters in this execution scope."""
+    token = _ACTIVE_MANAGED_RUNNER.set(runner)
+    try:
+        yield runner
+    finally:
+        _ACTIVE_MANAGED_RUNNER.reset(token)
+
+
+def get_active_managed_runner() -> ManagedToolRunner | None:
+    """Return the active SPI ManagedToolRunner for the current worker step scope, if any."""
+    return _ACTIVE_MANAGED_RUNNER.get()
 
 
 @dataclass(frozen=True)

@@ -90,7 +90,14 @@ def _load_index_raw(index_path: Path = TOOL_INDEX_PATH) -> list[ToolManifest]:
 
 
 def _load_env_plugin_manifests() -> list[ToolManifest]:
-    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS (SPI-04)."""
+    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS (SPI-04).
+
+    Automatically registers each valid plugin's package root (`<tool.toml>.parent.parent`) onto
+    `chipcompiler.tools.__path__` so a fresh Worker process with ONLY `ECOS_TOOL_PLUGIN_MANIFESTS`
+    set can discover, build, and execute `chipcompiler.tools.<plugin>` without manual path patching.
+    """
+    import chipcompiler.tools as tools_pkg
+
     raw = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS", "").strip()
     if not raw:
         return []
@@ -100,7 +107,11 @@ def _load_env_plugin_manifests() -> list[ToolManifest]:
         if not entry.strip() or not p.is_file():
             continue
         data = tomllib.loads(p.read_text(encoding="utf-8"))
-        out.append(ToolManifest.from_dict(data))
+        manifest = ToolManifest.from_dict(data)
+        plugin_root = str(p.resolve().parent.parent)
+        if plugin_root not in tools_pkg.__path__:
+            tools_pkg.__path__.append(plugin_root)
+        out.append(manifest)
     return out
 
 

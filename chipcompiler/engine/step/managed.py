@@ -502,9 +502,15 @@ class ProcessManagedToolRunner:
         termination_path = log_dir / f"term_{spec.attempt_id}_{spec.invocation_id}.json"
 
         # P1-11: Inspect host core dump collector policy before launching child.
-        # On Linux, child preexec enforces PR_SET_DUMPABLE=0 (suppressing pipe collectors too).
+        # Note: Linux preserves RLIMIT_CORE=0 across execve(), but resets PR_SET_DUMPABLE to 1
+        # on execve(); first-party native binaries enforce post-exec PR_SET_DUMPABLE=0 inside
+        # CrashSignalGuard::DisableCoreDumps(), while strict mode fails closed on pipe collectors.
         core_policy = inspect_core_dump_policy()
-        strict_core = spec.strict_core_policy or os.environ.get("ECOS_STRICT_CORE_POLICY") == "1"
+        strict_core = (
+            spec.strict_core_policy
+            or os.environ.get("ECOS_STRICT_CORE_POLICY") == "1"
+            or os.environ.get("ECOS_PRODUCTION") == "1"
+        )
         if strict_core and not core_policy.safe:
             raise ToolInvocationError(
                 "runtime.unsafe_core_dump_policy",
@@ -699,7 +705,9 @@ class ProcessManagedToolRunner:
                 "safe": core_policy.safe,
                 "pipe_collector_detected": core_policy.pipe_collector_detected,
                 "rlimit_core_zero": core_policy.rlimit_core_zero,
-                "child_pr_set_dumpable_zero": sys.platform.startswith("linux"),
+                "preexec_rlimit_core_zero": True,
+                # Linux resets PR_SET_DUMPABLE on execve(); never claim true from preexec alone!
+                "child_pr_set_dumpable_zero": False,
                 "warning": core_policy.warning,
             },
         }

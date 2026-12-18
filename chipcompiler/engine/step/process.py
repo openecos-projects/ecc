@@ -355,14 +355,14 @@ def _worker_failure(
         )
     if result.get("done") is not True:
         return exited
-    if result.get("committed") is False:
-        return _Failure(
-            FailureKind.ENGINE_ERROR,
-            f"{step_tag} worker did not commit authoritative generation: {result.get('error') or 'commit_uncertain'}",
-        )
     if result.get("ok") is not True:
         return _Failure(
             FailureKind.TOOL_ERROR, f"{step_tag} worker reported failure: {result.get('error')}"
+        )
+    if result.get("committed") is not True:
+        return _Failure(
+            FailureKind.ENGINE_ERROR,
+            f"{step_tag} worker did not commit authoritative generation: {result.get('error') or 'commit_uncertain'}",
         )
     if returncode != 0:
         return exited
@@ -538,6 +538,7 @@ def run_step_worker(
     workspace._runtime_publication_degraded = False
     step = _build_requested_step(workspace, request)
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
+    collected_terms: list[dict] = []
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
             raise missing_upstream(request, missing)
@@ -554,7 +555,6 @@ def run_step_worker(
         from chipcompiler.tools.protocol import StepReport, child_termination_collector
         from chipcompiler.utility.log import capture_stdio_to_file
 
-        collected_terms: list[dict] = []
         with capture_stdio_to_file(step.log.file), child_termination_collector() as collected_terms:
             engine = flow.engine_db.engine
             replay_attempt = payload.get("replay_attempt")
@@ -600,6 +600,10 @@ def run_step_worker(
             result["child_terminations"] = existing_terms
         result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
+        if ok and not outputs_complete:
+            ok = False
+            if not result.get("error"):
+                result["error"] = f"step {request.step} outputs incomplete"
     except (Exception, SystemExit) as exc:
         # Persist any child termination wait-status captured before raising (P0-15).
         if collected_terms:
@@ -696,8 +700,8 @@ def run_step_worker(
             if not rendered:
                 result["publication_degraded"] = True
                 workspace.logger.warning("[STEP] %s layout image was not generated", step.name)
-    if not ok:
-        result.setdefault("error", f"step {request.step} reported failure")
+    if not ok and not result.get("error"):
+        result["error"] = f"step {request.step} reported failure"
     return ok
 
 
@@ -728,10 +732,24 @@ def _build_requested_step(workspace: Workspace, request: StepRequest) -> Workspa
 
 
 def main() -> int:
+    import chipcompiler.tools as tools_pkg
     from chipcompiler.engine.flow.runner import EngineFlow
-    from chipcompiler.tools import run_step
+    from chipcompiler.tools.eda import run_step as default_run_step
+    from chipcompiler.tools.eda import run_step_report as default_run_step_report
 
-    handler = partial(run_step_worker, flow_factory=EngineFlow, tool_runner=run_step)
+    # Production always invokes typed `run_step_report` so StepReport invocations and child
+    # wait-status facts reach the worker result and D5 arbitration directly (P0-15 / P0-N05).
+    # If a unit test explicitly monkeypatches `chipcompiler.tools.run_step` without patching
+    # `run_step_report`, honor the test double cleanly.
+    current_report_runner = getattr(tools_pkg, "run_step_report", default_run_step_report)
+    if (
+        tools_pkg.run_step is not default_run_step
+        and current_report_runner is default_run_step_report
+    ):
+        runner_fn = tools_pkg.run_step
+    else:
+        runner_fn = current_report_runner
+    handler = partial(run_step_worker, flow_factory=EngineFlow, tool_runner=runner_fn)
     return worker.worker_main(handler)
 
 

@@ -330,7 +330,7 @@ def test_worker_layout_image_gate(
     )
 
     assert calls == expected_calls
-    assert (exit_code == 0) is tool_ok
+    assert (exit_code == 0) is (tool_ok and outputs_complete)
 
 
 def test_worker_layout_image_false_is_logged_without_failing(monkeypatch, tmp_path, caplog):

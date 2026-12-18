@@ -93,15 +93,22 @@ def build_step(
     input_gds: Path | None = None,
     **kwargs: Any,
 ) -> DemoRouterStep:
+    import json
+
     _ = (workspace, input_def, input_verilog, input_db, output_def, output_verilog, output_gds, input_gds)
+    step_dir = Path(step_directory) if step_directory else Path(".")
+    cfg: dict[str, Any] = {}
+    cfg_path = step_dir / "demo_router_config.json"
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     return DemoRouterStep(
         tool="demo_router",
         name=step_name,
-        directory=Path(step_directory) if step_directory else Path("."),
-        attempt_id=str(kwargs.get("attempt_id", "att_demo")),
-        invocation_id=str(kwargs.get("invocation_id", "inv_01")),
-        upstream_generation_ids=dict(kwargs.get("upstream_generation_ids", {})),
-        argv=tuple(kwargs.get("argv", ())),
+        directory=step_dir,
+        attempt_id=str(kwargs.get("attempt_id", cfg.get("attempt_id", "att_demo"))),
+        invocation_id=str(kwargs.get("invocation_id", cfg.get("invocation_id", "inv_01"))),
+        upstream_generation_ids=dict(kwargs.get("upstream_generation_ids", cfg.get("upstream_generation_ids", {}))),
+        argv=tuple(kwargs.get("argv", cfg.get("argv", ()))),
     )
 
 
@@ -452,87 +459,120 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "demo_via_polish" in plan_enabled.required_steps
     assert plan_enabled.step_providers["demo_via_polish"] == "demo_router"
 
-    # 4. Dispatch brand-new plugin via REAL worker discovery (`create_step` + `ECOS_TOOL_PLUGIN_MANIFESTS`)
-    #    returning a REAL frozen `WorkspaceStepBase` dataclass, executed through production `_run_step`!
-    orig_tools_path = list(tools_pkg.__path__)
-    orig_plugin_env = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS")
-    tools_pkg.__path__.append(str(plugin_root))
-    os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = str(pkg_dir / "tool.toml")
-    try:
-        from dataclasses import replace
-        from types import SimpleNamespace
-        from chipcompiler.data.workspace.layout import WorkspaceStepBase
+    # 4. Dispatch brand-new plugin inside a BRAND-NEW FRESH Python Worker subprocess with ONLY
+    #    `ECOS_TOOL_PLUGIN_MANIFESTS` set (ZERO manual `tools_pkg.__path__.append(...)` AND ZERO
+    #    `dataclasses.replace()` monkeypatching!), calling production `_build_requested_step()` + `_run_step()`!
+    step_dir = tmp_path / "12_demo_via_polish"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    worker_out_path = tmp_path / "fresh_worker_stage_c_out.json"
 
-        step_dir = tmp_path / "12_demo_via_polish"
-        step_dir.mkdir(parents=True, exist_ok=True)
-        ws_stub = SimpleNamespace(directory=str(tmp_path))
+    fail_cfg = {
+        "attempt_id": "att_demo_fail",
+        "invocation_id": "inv_01",
+        "upstream_generation_ids": {"routing": "att_route_1"},
+        "argv": [
+            sys.executable,
+            "-c",
+            "import json, pathlib, sys; "
+            "pathlib.Path('markers.json').write_text(json.dumps({'layer': 'M3', 'rule': 'VIA.M3_M4.BLOCKED'})); "
+            "sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
+        ],
+    }
+    ok_cfg = {
+        "attempt_id": "att_demo_ok",
+        "invocation_id": "inv_01",
+        "upstream_generation_ids": {"routing": "att_route_1"},
+        "argv": [
+            sys.executable,
+            "-c",
+            "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
+        ],
+    }
 
-        # 4a. REAL worker plugin discovery through production `create_step` (zero core edits!)
-        base_step = create_step(
-            workspace=ws_stub,
-            step="demo_via_polish",
-            eda="demo_router",
-            input_def=None,
-            input_verilog=None,
-            step_directory=step_dir,
-            initialize_config=False,
-            check_dependency=False,
-        )
-        assert base_step is not None, "Production create_step failed to discover dynamic demo_router plugin!"
-        assert isinstance(base_step, WorkspaceStepBase)
-        assert base_step.__dataclass_params__.frozen is True  # type: ignore[attr-defined]
-
-        # 4b. FAILURE PATH via production `_run_step` -> real frozen WorkspaceStepBase -> writes real markers.json!
-        fail_step = replace(
-            base_step,
-            attempt_id="att_demo_fail",
-            invocation_id="inv_01",
-            upstream_generation_ids={"routing": "att_route_1"},
-            argv=(
-                sys.executable,
-                "-c",
-                "import json, pathlib, sys; "
-                "pathlib.Path('markers.json').write_text(json.dumps({'layer': 'M3', 'rule': 'VIA.M3_M4.BLOCKED'})); "
-                "sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
-            ),
-        )
-        fail_report = _run_step(ws_stub, fail_step)
-        assert isinstance(fail_report, StepReport)
-        assert fail_report.status == "failed"
-        assert len(fail_report.invocations) == 1
-        assert fail_report.invocations[0].termination_record_path.is_file()
-        assert fail_report.invocations[0].repro_manifest_path is not None
-        assert (step_dir / ".staging" / "att_demo_fail" / "markers.json").is_file()
-        assert len(fail_report.diagnostics) == 1
-        diag = fail_report.diagnostics[0]
-        term_record = json.loads(fail_report.invocations[0].termination_record_path.read_text(encoding="utf-8"))
-
-        # 4c. SUCCESS PATH via production `_run_step` -> automatic authoritative D2 GenerationStore commit!
-        ok_step = replace(
-            base_step,
-            attempt_id="att_demo_ok",
-            invocation_id="inv_01",
-            upstream_generation_ids={"routing": "att_route_1"},
-            argv=(
-                sys.executable,
-                "-c",
-                "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
-            ),
-        )
-        ok_report = _run_step(ws_stub, ok_step)
-        assert isinstance(ok_report, StepReport)
-        assert ok_report.status == "ok"
-        assert ok_report.committed_generation_id == "att_demo_ok"
-        assert ok_report.committed_generation_dir is not None
-        assert (ok_report.committed_generation_dir / "polished.def").is_file()
-    finally:
-        if orig_plugin_env is None:
-            os.environ.pop("ECOS_TOOL_PLUGIN_MANIFESTS", None)
-        else:
-            os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = orig_plugin_env
-        tools_pkg.__path__[:] = orig_tools_path
-        for mod_name in [m for m in list(sys.modules) if m.startswith("chipcompiler.tools.demo_router")]:
-            sys.modules.pop(mod_name, None)
+    fresh_worker_script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "from chipcompiler.data.handshake import StepInputs, StepRequest\n"
+        "from chipcompiler.data.workspace.layout import WorkspaceStepBase\n"
+        "from chipcompiler.engine.step.process import _build_requested_step\n"
+        "from chipcompiler.tools.eda import _run_step\n"
+        "from chipcompiler.tools.protocol import StepReport\n"
+        "ws_dir = Path(sys.argv[1])\n"
+        "step_dir = Path(sys.argv[2])\n"
+        "fail_cfg = json.loads(sys.argv[3])\n"
+        "ok_cfg = json.loads(sys.argv[4])\n"
+        "out_path = Path(sys.argv[5])\n"
+        "ws_stub = SimpleNamespace(directory=str(ws_dir))\n"
+        "def run_one(cfg):\n"
+        "    (step_dir / 'demo_router_config.json').write_text(json.dumps(cfg), encoding='utf-8')\n"
+        "    req = StepRequest(\n"
+        "        workspace_directory=ws_dir,\n"
+        "        step='demo_via_polish',\n"
+        "        tool='demo_router',\n"
+        "        step_directory=step_dir.name,\n"
+        "        attempt_id=cfg['attempt_id'],\n"
+        "        inputs=StepInputs(),\n"
+        "        design_source=None,\n"
+        "        upstream={},\n"
+        "        final_step=False,\n"
+        "        layout_image=False,\n"
+        "    )\n"
+        "    built = _build_requested_step(ws_stub, req)\n"
+        "    assert isinstance(built, WorkspaceStepBase)\n"
+        "    assert built.__dataclass_params__.frozen is True\n"
+        "    rep = _run_step(ws_stub, built)\n"
+        "    assert isinstance(rep, StepReport)\n"
+        "    return rep\n"
+        "fail_rep = run_one(fail_cfg)\n"
+        "assert fail_rep.status == 'failed', fail_rep\n"
+        "assert len(fail_rep.invocations) == 1\n"
+        "assert fail_rep.invocations[0].termination_record_path.is_file()\n"
+        "assert fail_rep.invocations[0].repro_manifest_path is not None\n"
+        "assert (step_dir / '.staging' / 'att_demo_fail' / 'markers.json').is_file()\n"
+        "assert len(fail_rep.diagnostics) == 1\n"
+        "term_rec = json.loads(fail_rep.invocations[0].termination_record_path.read_text(encoding='utf-8'))\n"
+        "ok_rep = run_one(ok_cfg)\n"
+        "assert ok_rep.status == 'ok', ok_rep\n"
+        "assert ok_rep.committed_generation_id == 'att_demo_ok'\n"
+        "assert ok_rep.committed_generation_dir is not None\n"
+        "assert (ok_rep.committed_generation_dir / 'polished.def').is_file()\n"
+        "out_path.write_text(json.dumps({\n"
+        "    'fail_status': fail_rep.status,\n"
+        "    'fail_returncode': fail_rep.invocations[0].raw_returncode,\n"
+        "    'fail_step_id': fail_rep.step_id,\n"
+        "    'ok_status': ok_rep.status,\n"
+        "    'ok_returncode': ok_rep.invocations[0].raw_returncode,\n"
+        "    'ok_generation_id': ok_rep.committed_generation_id,\n"
+        "    'diag': fail_rep.diagnostics[0],\n"
+        "    'term_record': term_rec,\n"
+        "}), encoding='utf-8')\n"
+    )
+    fresh_env = {**os.environ, "ECOS_TOOL_PLUGIN_MANIFESTS": str(pkg_dir / "tool.toml")}
+    fresh_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            fresh_worker_script,
+            str(tmp_path),
+            str(step_dir),
+            json.dumps(fail_cfg),
+            json.dumps(ok_cfg),
+            str(worker_out_path),
+        ],
+        cwd=str(ECC_ROOT),
+        env=fresh_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fresh_proc.returncode == 0, (
+        f"Fresh Worker plugin discovery/execution failed (rc={fresh_proc.returncode}):\n"
+        f"STDOUT:\n{fresh_proc.stdout}\nSTDERR:\n{fresh_proc.stderr}"
+    )
+    worker_out = json.loads(worker_out_path.read_text(encoding="utf-8"))
+    diag = worker_out["diag"]
+    term_record = worker_out["term_record"]
 
     # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json + registered canonical code!
     diag_errors = _validate_draft202012(DIAGNOSTIC_V2_SCHEMA_PATH, diag)
@@ -647,8 +687,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     )
     assert vue_proc.returncode == 0, f"Chained HTTP -> Vue @ecos/error-ui Stage C failed:\n{vue_proc.stdout}\n{vue_proc.stderr}"
 
-    # 8c. Studio Desktop REAL Electron IPC `serializeIpcError` path!
-    studio_env = {**os.environ, "ECOS_STAGE_C_DIAGNOSTIC_JSON": json.dumps(diag)}
+    # 8c. Studio Desktop REAL Electron IPC `serializeIpcError` path chained from THAT SAME HTTP response!
+    studio_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
     studio_proc = subprocess.run(
         ["../../node_modules/.bin/vitest", "run", "electron/services/stageBDesktop.test.ts"],
         cwd=str(REPOS_ROOT / "ecos-studio" / "ecos" / "gui" / "apps" / "desktop-electron"),
@@ -661,20 +701,20 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         f"Studio Desktop Stage C consumer failed:\n{studio_proc.stdout}\n{studio_proc.stderr}"
     )
 
-    # Real ecos-agent playbook routing consumer for the emitted plugin DiagnosticRecord v2:
+    # 8d. Real ecos-agent playbook routing consumer chained directly from THAT SAME HTTP response diagnostic!
     agent_src = REPOS_ROOT / "ecos-agent" / "src"
     assert agent_src.is_dir()
     sys.path.insert(0, str(agent_src))
     try:
         from ecos_agent.adapters.ecc_backend.diagnostics import failure_record as agent_failure_record  # type: ignore
 
-        agent_rec = agent_failure_record({"failure": diag})
+        agent_rec = agent_failure_record({"failure": http_body["diagnostic"]})
         assert agent_rec["code"] == "routing.congestion_infeasible"
         assert agent_rec["routing"]["playbook"] == "placement_and_congestion"
     finally:
         sys.path.remove(str(agent_src))
 
-    # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan on BOTH success AND non-skipped failure paths!
+    # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan driven directly by REAL fresh-worker outputs!
     bench_root = REPOS_ROOT / "ecc-benchmark-suite"
     assert bench_root.is_dir(), "ecc-benchmark-suite required for Stage C E2E verification"
     sys.path.insert(0, str(bench_root))
@@ -691,18 +731,22 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             "drc_count": 0,
             "lvs_count": 0,
         }
-        # 9a. Enabled plugin step succeeds -> harden_success
-        steps_ok = [{"name": s, "state": "Success"} for s in plan_enabled.required_steps]
+        # 9a. Enabled plugin step succeeds (driven by real ok_report exit code & status!) -> harden_success
+        ok_step_state = "Success" if worker_out["ok_status"] == "ok" else "Imcomplete"
+        steps_ok = [
+            {"name": s, "state": ok_step_state if s == worker_out["fail_step_id"] else "Success"}
+            for s in plan_enabled.required_steps
+        ]
         assert (
             outcome(
                 attempt={
-                    "exit_code": 0,
+                    "exit_code": int(worker_out["ok_returncode"]),
                     "oom": False,
                     "resource_stop": None,
                     "step_failures": [],
                     "errors": [],
                     "required_steps": list(plan_enabled.required_steps),
-                    "systemd_result": "success",
+                    "systemd_result": "success" if worker_out["ok_returncode"] == 0 else "exit-code",
                 },
                 quality=base_q,
                 blockers=set(),
@@ -714,18 +758,19 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             == "harden_success"
         )
 
-        # 9b. Enabled plugin step fails (non-skipped failure path!) -> flow_failed!
+        # 9b. Enabled plugin step fails (driven by real fail_report exit code, step_id & diagnostic summary!) -> flow_failed!
+        fail_step_state = "Imcomplete" if worker_out["fail_status"] != "ok" else "Success"
         steps_fail = [
-            {"name": s, "state": "Imcomplete" if s == "demo_via_polish" else "Success"}
+            {"name": s, "state": fail_step_state if s == worker_out["fail_step_id"] else "Success"}
             for s in plan_enabled.required_steps
         ]
         fail_outcome = outcome(
             attempt={
-                "exit_code": 1,
+                "exit_code": int(worker_out["fail_returncode"]),
                 "oom": False,
                 "resource_stop": None,
-                "step_failures": ["demo_via_polish"],
-                "errors": [diag["summary"]],
+                "step_failures": [worker_out["fail_step_id"]],
+                "errors": [http_body["diagnostic"]["summary"]],
                 "required_steps": list(plan_enabled.required_steps),
                 "systemd_result": "exit-code",
             },

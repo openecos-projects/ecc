@@ -80,18 +80,37 @@ class EccToolAdapter:
         """Production SPI entrypoint executing an ECC workspace step via this adapter (P0-N05)."""
         import os
 
+        from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.ecc import build_step_config, run_step
         from chipcompiler.tools.eda import log_workspace_step
+        from chipcompiler.tools.protocol import active_managed_runner, child_termination_collector
 
-        _ = runner
+        managed = runner if runner is not None else ProcessManagedToolRunner()
+        step_id = str(getattr(step, "name", "ecc"))
+        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        explicit_argv = getattr(step, "argv", None)
+        if explicit_argv:
+            step_dir = Path(str(getattr(step, "directory", None) or getattr(workspace, "directory", ".")))
+            prepared = self.prepare(
+                {
+                    "staging_dir": str(step_dir),
+                    "attempt_id": attempt_id,
+                    "step_id": step_id,
+                    "argv": list(explicit_argv),
+                },
+                {"upstream_generation_ids": {}},
+            )
+            return self.execute(prepared, managed)
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
-        ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
+        with active_managed_runner(managed), child_termination_collector() as collected_terms:
+            ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
-            step_id=str(getattr(step, "name", "ecc")),
-            attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
+            step_id=step_id,
+            attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
+            child_terminations=tuple(collected_terms),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:

@@ -97,24 +97,76 @@ def _run_sizer_pass(
     from chipcompiler.replay.capture import anchor_native_capture
 
     anchor_native_capture()
-    result = subprocess.run(
-        get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)],
-        cwd=str(output_dir),
-        stdout=None,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
-    # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate frozen EccStep!).
-    from chipcompiler.tools.protocol import record_child_termination
+    from chipcompiler.engine.step.managed import InvocationSpec
+    from chipcompiler.tools.protocol import get_active_managed_runner, record_child_termination
 
-    record_child_termination(
-        {
-            "invocation_id": label,
-            "tool_id": "sizer",
-            "raw_returncode": result.returncode,
-            "signal_number": (-result.returncode if result.returncode < 0 else None),
-        }
-    )
+    cmd = get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)]
+    active_runner = get_active_managed_runner()
+    if active_runner is not None:
+        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
+        inv_id = "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in label) or "sizer_pass"
+        spec = InvocationSpec(
+            argv=tuple(cmd),
+            cwd=Path(output_dir),
+            step_id=str(getattr(step, "name", "timing_optimization")),
+            step_kind="timing_optimization",
+            capability="timing.repair@1",
+            tool_id="sizer",
+            tool_version="0.1.0-alpha",
+            attempt_id=attempt_id,
+            invocation_id=inv_id,
+            pass_id=inv_id,
+            expects_tool_result_json=False,
+            log_dir=Path(log_path).parent if log_path else Path(output_dir),
+        )
+        inv_report = active_runner.invoke(spec)
+        if log_path:
+            try:
+                lp = Path(log_path)
+                lp.parent.mkdir(parents=True, exist_ok=True)
+                chunks: list[str] = []
+                for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
+                    if src and src.is_file() and src.resolve() != lp.resolve():
+                        text = src.read_text(encoding="utf-8", errors="replace")
+                        if text:
+                            chunks.append(text)
+                if chunks:
+                    with lp.open("a", encoding="utf-8") as fh:
+                        fh.write("\n".join(chunks) + "\n")
+            except OSError:
+                pass
+        raw_rc = (
+            inv_report.raw_returncode
+            if inv_report.raw_returncode is not None
+            else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
+        )
+        result = subprocess.CompletedProcess(cmd, raw_rc)
+        record_child_termination(
+            {
+                "invocation_id": label,
+                "tool_id": "sizer",
+                "raw_returncode": raw_rc,
+                "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                "timed_out": inv_report.timed_out,
+            }
+        )
+    else:
+        result = subprocess.run(
+            cmd,
+            cwd=str(output_dir),
+            stdout=None,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate frozen EccStep!).
+        record_child_termination(
+            {
+                "invocation_id": label,
+                "tool_id": "sizer",
+                "raw_returncode": result.returncode,
+                "signal_number": (-result.returncode if result.returncode < 0 else None),
+            }
+        )
     if result.returncode < 0:
         from chipcompiler.data.step.failure import FailureKind
         from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
@@ -403,14 +455,19 @@ def run_step(
     capture_step_database(workspace, step)
     reports = SizerReports(step, Path(output_dir))
     setup_log_offset = reports.log_offset
-    if not _run_sizer_pass(
-        env_path,
-        cmd_path,
-        step=step,
-        output_dir=output_dir,
-        log_path=log_path,
-        label="Sizer",
-    ):
+    try:
+        passed = _run_sizer_pass(
+            env_path,
+            cmd_path,
+            step=step,
+            output_dir=output_dir,
+            log_path=log_path,
+            label="Sizer",
+        )
+    except Exception:
+        sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
+        raise
+    if not passed:
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
         return False
 

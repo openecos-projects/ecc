@@ -506,7 +506,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
-        from chipcompiler.engine.storage.generations import resolve_step_artifact
+        from chipcompiler.engine.storage.generations import pin_step_artifact
 
         add_file(
             role="final.design.verilog",
@@ -516,43 +516,49 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
-        add_file(
-            role="final.design.def",
-            source=resolve_step_artifact(filler_dir, f"output/{design}_filler.def.gz", StepEnum.FILLER.value),
-            destination=f"final/design/{design}.def.gz",
-            required=True,
-            source_workspace_id=filler_ws_id,
-            inherited=filler_inherited,
+        with pin_step_artifact(
+            filler_dir, f"output/{design}_filler.def.gz", StepEnum.FILLER.value
+        ) as filler_def_source:
+            add_file(
+                role="final.design.def",
+                source=filler_def_source,
+                destination=f"final/design/{design}.def.gz",
+                required=True,
+                source_workspace_id=filler_ws_id,
+                inherited=filler_inherited,
+            )
+        # The tapeout GDS: the last post-harden GDS step that ran, here or in
+        # an ancestor workspace, else filler's.
+        gds_source_step = next(
+            (
+                name
+                for name in reversed(POST_HARDEN_GDS_STEPS)
+                if name in lineage.resolved_steps or name in succeeded_steps
+            ),
+            StepEnum.FILLER.value,
         )
-        gds = resolve_final_gds(directories, flow_steps, design, lineage)
-        gds_destination = f"final/design/{design}.gds"
-        if gds.status == "pass":
+        gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
+        with pin_step_artifact(
+            gds_dir, f"output/{design}_{gds_source_step}.gds", gds_source_step
+        ) as gds_source:
             add_file(
                 role="final.design.gds",
-                source=gds.path,
-                destination=gds_destination,
+                source=gds_source,
+                destination=f"final/design/{design}.gds",
                 required=True,
-                source_workspace_id=gds.workspace_id,
-                inherited=gds.inherited,
+                source_workspace_id=gds_ws_id,
+                inherited=gds_inherited,
             )
-        else:
-            issues.append(
-                SignoffPackageIssue(
-                    kind="resource",
-                    required=True,
-                    label="final.design.gds",
-                    reason=gds.reason,
-                    location=self._review_source_path(workspace_dir, gds.path, gds_destination),
-                    destination=gds_destination,
-                )
+        with pin_step_artifact(
+            filler_dir, f"output/{design}_filler.png", StepEnum.FILLER.value
+        ) as filler_image_source:
+            add_file(
+                role="final.design.image",
+                source=filler_image_source,
+                destination=f"final/design/{design}.png",
+                source_workspace_id=filler_ws_id,
+                inherited=filler_inherited,
             )
-        add_file(
-            role="final.design.image",
-            source=resolve_step_artifact(filler_dir, f"output/{design}_filler.png", StepEnum.FILLER.value),
-            destination=f"final/design/{design}.png",
-            source_workspace_id=filler_ws_id,
-            inherited=filler_inherited,
-        )
 
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
         sta_config = self._read_json(sta_dir.parent / "config" / "sta_ecc.json")

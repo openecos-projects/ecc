@@ -48,6 +48,7 @@ class YosysToolAdapter:
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
+                    env=dict(request.get("env", {})) if isinstance(request.get("env"), Mapping) else {},
                     quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
@@ -76,10 +77,10 @@ class YosysToolAdapter:
         """Production SPI entrypoint executing Yosys through prepare -> execute -> ManagedToolRunner (P0-N05)."""
         import os
 
+        import chipcompiler.tools.yosys.runner as yosys_runner
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.eda import log_workspace_step
         from chipcompiler.tools.yosys import build_step_config
-        from chipcompiler.tools.yosys.runner import _finalize_gzip_netlist, _output_netlist_error, _run_ecc_synthesis_sta
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 
         build_step_config(workspace, step)
@@ -106,6 +107,7 @@ class YosysToolAdapter:
                 "step_id": step_id,
                 "invocation_id": "yosys_main",
                 "argv": [*yosys_cmd, "yosys_synthesis.tcl"],
+                "env": dict(runtime_env) if isinstance(runtime_env, Mapping) else {},
                 "expected_outputs": expected_outputs,
             },
             {"upstream_generation_ids": {}},
@@ -116,9 +118,10 @@ class YosysToolAdapter:
             return report
         # Post-process gzip netlists & verify structural Verilog completeness (P1-14).
         for target in expected_outputs:
-            _finalize_gzip_netlist(target)
+            yosys_runner._finalize_gzip_netlist(target)
         for target in expected_outputs:
-            if not Path(target).is_file():
+            target_path = Path(target)
+            if not target_path.is_file() or target_path.stat().st_size == 0:
                 return StepReport(
                     step_id=step_id,
                     attempt_id=attempt_id,
@@ -127,7 +130,7 @@ class YosysToolAdapter:
                     invocations=report.invocations,
                     diagnostics=report.diagnostics,
                 )
-            err = _output_netlist_error(workspace, target)
+            err = yosys_runner._output_netlist_error(workspace, target)
             if err is not None:
                 return StepReport(
                     step_id=step_id,
@@ -138,7 +141,7 @@ class YosysToolAdapter:
                     diagnostics=report.diagnostics,
                 )
         if ecc_module is not None and not getattr(getattr(workspace, "flow", None), "no_clock", False):
-            _run_ecc_synthesis_sta(workspace, step, ecc_module=ecc_module)
+            yosys_runner._run_ecc_synthesis_sta(workspace, step, ecc_module=ecc_module)
         return report
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
@@ -187,7 +190,12 @@ class YosysToolAdapter:
 
         if status == "ok" and expected_outputs:
             for out_file in expected_outputs:
-                if not out_file.is_file() or out_file.stat().st_size == 0:
+                # Production yosys_synthesis.tcl writes `<target>.gz.tmp` before run_workspace_step
+                # atomically stream-compresses it to `<target>.gz` via `_finalize_gzip_netlist`.
+                has_final = out_file.is_file() and out_file.stat().st_size > 0
+                staged = Path(f"{out_file}.tmp") if out_file.suffix == ".gz" else None
+                has_staged = staged is not None and staged.is_file() and staged.stat().st_size > 0
+                if not (has_final or has_staged):
                     status = "failed"
                     break
 

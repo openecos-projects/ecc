@@ -309,6 +309,10 @@ def invalidate_step_and_suffix(
         None,
     )
     if start is None:
+        if not steps and getattr(flow, "path", None) is None:
+            if on_locked_commit is not None:
+                on_locked_commit()
+            return True
         if log is not None:
             log.error("Cannot invalidate unknown step '%s' (tool='%s') in flow ledger", step_name, tool)
         return False
