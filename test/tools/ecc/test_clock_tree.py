@@ -104,7 +104,7 @@ def filler_inputs(tmp_path, monkeypatch):
             {
                 "output": str(tmp_path / "signoff_rcx"),
                 "corners": [
-                    {"name": "TYPICAL", "temperature": [25, 125]},
+                    {"name": "TYPICAL", "temperature": [25, 125], "process_file": "typ.tech"},
                     {"name": "Cworst", "temperature": [125]},
                 ],
             }
@@ -131,7 +131,13 @@ def _spef_writer(inputs, names):
         output = Path(payload["output"])
         assert output == inputs.clock_dir / "rcx"
         assert payload["compress_spef"] is True
-        assert payload["corners"] == [{"name": "TYPICAL", "temperature": [25]}]
+        assert payload["corners"] == [
+            {
+                "name": "TYPICAL",
+                "temperature": [25],
+                "process_file": str(inputs.rcx.parent / "typ.tech"),
+            }
+        ]
         writer = output / "spef_writer"
         writer.mkdir()
         for name in names:

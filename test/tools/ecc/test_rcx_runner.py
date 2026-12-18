@@ -117,6 +117,24 @@ def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monk
     )
 
 
+def test_run_rcx_config_failure_stops_before_native_initialization(tmp_path, monkeypatch):
+    workspace = Workspace(directory=tmp_path, logger=Mock())
+    step = _make_rcx_step(tmp_path)
+    config = tmp_path / "rcx.json"
+    config.write_text("{}", encoding="utf-8")
+    workspace.config["rcx"] = config
+    module: Any = FakeRcxModule()
+    sub_flow = Mock()
+    monkeypatch.setattr(rcx, "EccSubFlow", lambda **kwargs: sub_flow)
+    monkeypatch.setattr("chipcompiler.utility.json_write", lambda *_: False)
+
+    assert not ecc_runner.run_rcx(workspace, step, module)
+    assert [call[0] for call in module.calls] == ["update_step_paths"]
+    sub_flow.update_step.assert_called_with(
+        step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
+    )
+
+
 def test_run_rcx_requests_native_gzip_without_mutating_workspace_config(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, logger=Mock())
     step = _make_rcx_step(tmp_path)

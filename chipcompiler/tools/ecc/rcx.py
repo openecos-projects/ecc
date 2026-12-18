@@ -20,6 +20,7 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
     wipe_stale_spef_artifacts,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
+from chipcompiler.utility import JsonReadError
 
 from . import runner
 
@@ -51,6 +52,12 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = 
                 # EccDB's SPEF writer and all native readers support gzip.
                 data_dir.mkdir(parents=True, exist_ok=True)
                 config = execution_rcx_config(Path(config), data_dir, compress=True)
+        except (JsonReadError, OSError) as exc:
+            workspace.logger.error("Failed to prepare RCX config: %s", exc)
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete)
+            return False
+
+        try:
             if not ecc_module.init_rcx(config=config):
                 workspace.logger.error("Failed to initialize RCX extraction")
                 sub_flow.update_step(
