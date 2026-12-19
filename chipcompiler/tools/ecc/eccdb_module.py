@@ -533,6 +533,7 @@ class EccDbModule:
             spef_path,
             output_timing_reports=0,
             output_timing_features=0,
+            output_sdf=0,
             timing_corner=liberty_corner,
             capture_clock_tree=True,
             clock_tree_stage=stage,

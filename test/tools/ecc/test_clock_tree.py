@@ -220,6 +220,7 @@ def test_native_sta_capture_options(tmp_path):
             "spef_file": "clock.spef",
             "output_timing_reports": 0,
             "output_timing_features": 0,
+            "output_sdf": 0,
             "timing_corner": "TYP",
             "capture_clock_tree": True,
             "clock_tree_stage": "filler",
