@@ -225,6 +225,7 @@ def write_staged_bytes_nofollow(
     leaf = validate_single_component(
         relative_parts[-1],
         label="staged filename",
+        max_length=255,
         error_cls=error_cls,
         category="contract",
     )
@@ -265,6 +266,7 @@ def copy_file_to_staging_nofollow(
     leaf = validate_single_component(
         relative_parts[-1],
         label="staged filename",
+        max_length=255,
         error_cls=error_cls,
         category="contract",
     )
@@ -336,6 +338,7 @@ def write_json_in_dir_fd(
     safe_name = validate_single_component(
         filename,
         label="json filename",
+        max_length=255,
         error_cls=error_cls,
         category="contract",
     )

@@ -251,7 +251,7 @@ def _reconcile_diverged_head(
                 category="concurrency",
             )
         _prior_gen_dir, prior_manifest = verify_generation_head_and_manifest(
-            store.step_dir, previous_head
+            store.step_dir, previous_head, expected_step_id=store.step_id
         )
         verify_published_generation_tree(prior_dir, prior_id, prior_manifest)
 

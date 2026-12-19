@@ -136,11 +136,16 @@ class ReaderPinRegistry:
 
     def _has_disk_pins(self, generation_id: str) -> bool:
         pdir = self._pins_dir(generation_id)
-        if pdir is None or pdir.is_symlink() or not pdir.is_dir():
+        if pdir is None:
             return False
-        return any(
-            p.suffix == ".json" for p in pdir.iterdir() if p.is_file() and not p.is_symlink()
-        )
+        if (
+            self._generations_root is not None
+            and (self._generations_root / PINS_DIR_NAME).is_symlink()
+        ) or pdir.is_symlink():
+            return True
+        if not pdir.is_dir():
+            return False
+        return any(p.is_symlink() or (p.is_file() and p.suffix == ".json") for p in pdir.iterdir())
 
     def _existing_disk_generations(self) -> list[str]:
         if (
@@ -352,10 +357,25 @@ class ReaderPinRegistry:
                 )
                 if pfd is not None:
                     try:
-                        with suppress(FileNotFoundError):
-                            os.unlink(f"{pin.pin_id}.json", dir_fd=pfd)
-                        with suppress(OSError):
-                            os.fsync(pfd)
+                        fname = f"{pin.pin_id}.json"
+                        try:
+                            pst = os.lstat(fname, dir_fd=pfd)
+                        except FileNotFoundError:
+                            pst = None
+                        if pst is not None:
+                            if stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode):
+                                raise GenerationCommitError(
+                                    "artifact.symlink_forbidden",
+                                    f"Pin marker '{fname}' is not a regular file.",
+                                    category="contract",
+                                )
+                            try:
+                                os.unlink(fname, dir_fd=pfd)
+                            except OSError as exc:
+                                if exc.errno != errno.ENOENT:
+                                    raise
+                            with suppress(OSError):
+                                os.fsync(pfd)
                     finally:
                         os.close(pfd)
 
@@ -415,11 +435,12 @@ class ReaderPinRegistry:
                     return False
             if self._states.get(safe_id) not in {"retiring", None}:
                 return False
-            if self._generations_root is not None and (
-                (self._generations_root / PINS_DIR_NAME).is_symlink()
-                or (self._generations_root / UNCERTAIN_DIR_NAME).is_symlink()
-            ):
-                return False
+            if self._generations_root is not None:
+                pins_root = self._generations_root / PINS_DIR_NAME
+                uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
+                gen_pdir = pins_root / safe_id
+                if pins_root.is_symlink() or uncertain_root.is_symlink() or gen_pdir.is_symlink():
+                    return False
             if self._pins.get(safe_id) or self._has_disk_pins(safe_id):
                 return False
             upath = self._uncertain_path(safe_id)
@@ -466,14 +487,11 @@ class ReaderPinRegistry:
                     protected.update(self._existing_disk_generations())
                 elif pins_root.is_dir():
                     for gdir in pins_root.iterdir():
-                        if (
-                            not gdir.is_symlink()
-                            and gdir.is_dir()
-                            and any(
-                                p.suffix == ".json"
-                                for p in gdir.iterdir()
-                                if p.is_file() and not p.is_symlink()
-                            )
+                        if gdir.is_symlink():
+                            protected.update(self._existing_disk_generations())
+                        elif gdir.is_dir() and any(
+                            p.is_symlink() or (p.is_file() and p.suffix == ".json")
+                            for p in gdir.iterdir()
                         ):
                             protected.add(gdir.name)
                 uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
@@ -481,7 +499,9 @@ class ReaderPinRegistry:
                     protected.update(self._existing_disk_generations())
                 elif uncertain_root.is_dir():
                     for ufile in uncertain_root.iterdir():
-                        if not ufile.is_symlink() and ufile.is_file() and ufile.suffix == ".json":
+                        if ufile.is_symlink():
+                            protected.update(self._existing_disk_generations())
+                        elif ufile.is_file() and ufile.suffix == ".json":
                             protected.add(ufile.stem)
             return protected
 
