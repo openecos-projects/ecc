@@ -76,14 +76,14 @@ def _cross_process_store_lock(
     generations_root: Path | None,
     *,
     create: bool = True,
-) -> Iterator[None]:
+) -> Iterator[int | None]:
     """Reentrant-safe cross-process POSIX flock around Head CAS, ReaderPin, and GC (P0-N04)."""
     with generation_store_lock(
         generations_root,
         create=create,
         error_cls=GenerationCommitError,
-    ):
-        yield
+    ) as gen_fd:
+        yield gen_fd
 
 
 @dataclass(frozen=True)
@@ -431,8 +431,26 @@ class ReaderPinRegistry:
                     f"Generation head is corrupt; refusing ReaderPin for '{safe_id}'.",
                     category="concurrency",
                 )
-            is_active = state == "active" or (state is None and disk_head == safe_id)
-            if not is_active:
+            if self._generations_root is not None:
+                # R11-10: On disk-backed stores, authoritative Head + directory existence ALWAYS
+                # govern over stale cached "active" state across independent store instances!
+                gen_dir = self._generations_root / safe_id
+                disk_exists = gen_dir.is_dir() and not gen_dir.is_symlink()
+                if (
+                    head_status != "valid"
+                    or disk_head != safe_id
+                    or not disk_exists
+                    or state in {"retiring", "deleting"}
+                ):
+                    if state == "active" and (disk_head != safe_id or not disk_exists):
+                        self._states[safe_id] = "retiring"
+                    raise WorkspaceError(
+                        "workspace.snapshot_expired",
+                        f"Generation '{safe_id}' is not active "
+                        f"(state={state!r}, head={disk_head!r}); rebind to active Head.",
+                        category="concurrency",
+                    )
+            elif state != "active":
                 raise WorkspaceError(
                     "workspace.snapshot_expired",
                     f"Generation '{safe_id}' is not active "
@@ -732,9 +750,11 @@ class GenerationStore:
                 f"Generations root is a symlink: {self.generations_root}",
                 category="contract",
             )
-        with _cross_process_store_lock(self.generations_root):
+        with _cross_process_store_lock(self.generations_root) as gen_fd:
+            assert gen_fd is not None
             return self._commit_generation_locked(
                 safe_attempt_id,
+                gen_fd=gen_fd,
                 writer_generation=writer_generation,
                 upstream_generation_ids=upstream_generation_ids,
                 previous_active_generation_id=previous_active_generation_id,
@@ -744,10 +764,15 @@ class GenerationStore:
         self,
         attempt_id: str,
         *,
+        gen_fd: int,
         writer_generation: int | None = None,
         upstream_generation_ids: Mapping[str, str] | None = None,
         previous_active_generation_id: str | None = None,
     ) -> CommitResult:
+        from chipcompiler.data.step.generation_lock import open_dir_nofollow, verify_dir_fd_identity
+        from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
+
+        verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
         current_head = self.read_head()
         if (
             previous_active_generation_id is not None
@@ -913,22 +938,38 @@ class GenerationStore:
         # Step 3: fsync staging directory itself.
         _fsync_dir(staging_dir)
 
-        # Step 4: Atomic same-filesystem rename to .generations/<attempt_id> + fsync .generations.
-        self.generations_root.mkdir(parents=True, exist_ok=True)
-        target_dir = self.generations_root / attempt_id
-        if target_dir.exists() or target_dir.is_symlink():
+        # Step 4: Atomic same-filesystem rename directly into the locked gen_fd + identity fence
+        # (R11-02: prevents committing into a replacement .generations dir after lock acquisition!).
+        verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
+        try:
+            os.stat(attempt_id, dir_fd=gen_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
             raise GenerationCommitError(
                 "artifact.generation_exists",
                 f"Generation '{attempt_id}' already exists; generations are immutable.",
                 category="concurrency",
             )
-        os.rename(staging_dir, target_dir)
-        _fsync_dir(self.generations_root)
+        staging_root_fd = open_dir_nofollow(
+            self.staging_root,
+            (),
+            create=False,
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
+        try:
+            verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
+            os.rename(attempt_id, attempt_id, src_dir_fd=staging_root_fd, dst_dir_fd=gen_fd)
+            os.fsync(gen_fd)
+        finally:
+            os.close(staging_root_fd)
 
+        target_dir = self.generations_root / attempt_id
+        verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
         final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
 
-        # Step 5: Persist authoritative Head atomically to `.generations/head.json` & retire prior
-        # Head.
+        # Step 5: Persist authoritative Head atomically inside locked gen_fd & retire prior Head.
         head = GenerationHead(
             schema_version=1,
             step_id=self.step_id,
@@ -937,8 +978,9 @@ class GenerationStore:
             manifest_sha256=final_manifest.manifest_sha256,
             updated_at=time.time(),
         )
-        _write_json_durable(
-            self.head_path,
+        write_json_in_dir_fd(
+            gen_fd,
+            HEAD_NAME,
             {
                 "schema_version": head.schema_version,
                 "step_id": head.step_id,
@@ -947,6 +989,8 @@ class GenerationStore:
                 "manifest_sha256": head.manifest_sha256,
                 "updated_at": head.updated_at,
             },
+            expected_dir_path=self.generations_root,
+            error_cls=GenerationCommitError,
         )
         self.pin_registry.mark_active(attempt_id)
         prior_id = previous_active_generation_id or (
@@ -1002,7 +1046,12 @@ class GenerationStore:
         if not self.generations_root.is_dir():
             return [], []
 
-        with _cross_process_store_lock(self.generations_root, create=False):
+        with _cross_process_store_lock(self.generations_root, create=False) as gen_fd:
+            if gen_fd is None:
+                return [], []
+            from chipcompiler.data.step.generation_lock import verify_dir_fd_identity
+
+            verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
             existing_dirs = [
                 entry
                 for entry in sorted(self.generations_root.iterdir())

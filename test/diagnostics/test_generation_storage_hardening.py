@@ -291,7 +291,7 @@ def test_f08_malformed_manifests_frozen_relpath_and_parser_DoS_convert_to_typed_
                             "relative_path": "name../file",
                             "size_bytes": len(fbytes),
                             "sha256": fsha,
-                            "inode": 1,
+                            "ino": 1,
                         }
                     ],
                 }

@@ -27,10 +27,15 @@ class UpstreamResponse:
     ``attempt_id`` is None when the step has no accepted run: it had not
     answered when the request was written, or the flow ledger no longer
     claims its last run. Nothing is read from it, so it is never stale.
+    Generation-backed links also carry ``manifest_sha256`` and
+    ``require_committed=True`` so serialized requests preserve committed
+    verification across downstream consumers (R11-03).
     """
 
     step_directory: str
     attempt_id: str | None
+    manifest_sha256: str | None = None
+    require_committed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

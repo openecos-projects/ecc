@@ -80,8 +80,10 @@ def accepted_design(
         response = load_verified_response(
             root,
             expected_attempt_id=link.attempt_id,
+            expected_manifest_sha256=link.manifest_sha256,
             expected_step=StepEnum.FILLER.value if filler_only else None,
             require_success=True,
+            require_committed=link.require_committed,
         )
         if (
             response is None

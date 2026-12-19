@@ -176,12 +176,31 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
         return UpstreamResponse(directory, None)
     gen_root = step_dir / ".generations"
     has_generation_binding = valid_gen is not None or gen_root.exists() or gen_root.is_symlink()
+    resolved_sha = valid_sha
+    if has_generation_binding and resolved_sha is None:
+        from chipcompiler.data.step.generation_verify import read_generation_head
+        from chipcompiler.diagnostics.model import WorkspaceError
+
+        try:
+            head = read_generation_head(step_dir, expected_step_id=expected_step)
+        except WorkspaceError:
+            return UpstreamResponse(directory, None)
+        if head is None:
+            return UpstreamResponse(directory, None)
+        resolved_sha = head.manifest_sha256
     response = load_verified_response(
         step_dir,
         expected_attempt_id=valid_gen,
-        expected_manifest_sha256=valid_sha,
+        expected_manifest_sha256=resolved_sha,
         expected_step=expected_step,
         require_success=True,
         require_committed=has_generation_binding,
     )
-    return UpstreamResponse(directory, None if response is None else response.attempt_id)
+    if response is None:
+        return UpstreamResponse(directory, None)
+    return UpstreamResponse(
+        directory,
+        response.attempt_id,
+        manifest_sha256=resolved_sha if has_generation_binding else None,
+        require_committed=has_generation_binding,
+    )

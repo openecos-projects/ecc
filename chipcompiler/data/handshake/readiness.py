@@ -121,7 +121,9 @@ def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, .
     response = load_verified_response(
         request.workspace_directory / link.step_directory,
         expected_attempt_id=link.attempt_id,
+        expected_manifest_sha256=link.manifest_sha256,
         require_success=True,
+        require_committed=link.require_committed,
     )
     if response is None or response.attempt_id != link.attempt_id:
         return ()
@@ -147,6 +149,8 @@ def input_design_states(request: StepRequest) -> frozenset[DesignState]:
         response = load_verified_response(
             request.workspace_directory / source.step_directory,
             expected_attempt_id=source.attempt_id,
+            expected_manifest_sha256=source.manifest_sha256,
+            require_committed=source.require_committed,
         )
         if response is not None and response.attempt_id == source.attempt_id:
             return response.design_states

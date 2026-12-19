@@ -58,9 +58,22 @@ def stale_steps(
                 stale_upstream.append(link.step_directory)
             if link.attempt_id is None:
                 continue
-            current = _current_response(workspace_directory / link.step_directory)
+            current = _current_response(
+                workspace_directory / link.step_directory,
+                require_committed=link.require_committed,
+            )
             current_attempt_id = None if current is None else current.attempt_id
-            if current_attempt_id != link.attempt_id:
+            digest_ok = True
+            if current is not None and link.manifest_sha256 is not None:
+                matched = load_verified_response(
+                    workspace_directory / link.step_directory,
+                    expected_attempt_id=link.attempt_id,
+                    expected_manifest_sha256=link.manifest_sha256,
+                    require_success=True,
+                    require_committed=True,
+                )
+                digest_ok = matched is not None
+            if current_attempt_id != link.attempt_id or not digest_ok:
                 changed.append(
                     ChangedInput(link.step_directory, link.attempt_id, current_attempt_id)
                 )
@@ -71,9 +84,13 @@ def stale_steps(
     return tuple(stale.values())
 
 
-def _current_response(step_directory: Path) -> StepResponse | None:
+def _current_response(
+    step_directory: Path, *, require_committed: bool = False
+) -> StepResponse | None:
     """The step's successful verified response; None when absent or corrupt."""
-    return load_verified_response(step_directory, require_success=True)
+    return load_verified_response(
+        step_directory, require_success=True, require_committed=require_committed
+    )
 
 
 def _accepted_links(response: StepResponse) -> tuple[UpstreamResponse, ...]:
