@@ -277,10 +277,6 @@ def collect_analysis(
             )
             return {"analysis": relative, "analysis_view_count": native_views}
     root = Path(step.directory).resolve() if getattr(step, "directory", None) else None
-    emir_pattern = "data/emir/emir_reporter/ir_drop.json"
-    if step_kind == StepEnum.EMIR and (directory / "capture/analysis/emir.json").is_file():
-        root = (directory / "capture/analysis").resolve()
-        emir_pattern = "emir.json"
     if root is None:
         return {}
 
@@ -306,7 +302,6 @@ def collect_analysis(
             ("output/*.lef", lambda p: lef_views(p, Path(step.input.def_))),
             ("output/*.lib", liberty_views),
         ],
-        StepEnum.EMIR: [(emir_pattern, lambda p: read_json(p)["views"])],
     }
     if step_kind not in patterns:
         return {}

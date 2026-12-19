@@ -12,7 +12,7 @@ from chipcompiler.data import (
     WorkspaceStep,
     log_workspace_step,
 )
-from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
+from chipcompiler.data.types import SkippableStepEnum, inserted_step_kind
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
 
 logger = logging.getLogger(__name__)
@@ -196,13 +196,9 @@ def run_step_with_capture(
             outcome["ok"] or (inserted_step_kind(step.name) or step.name) in CHECKS
         ):
             try:
-                published = geometry_display.publish(
+                geometry_display.publish(
                     step, display_started_ns, require_fresh_manifest=not outcome["ok"]
                 )
-                if published and step.name == StepEnum.EMIR:
-                    from .ecc.emir_artifacts import refresh_ir_snapshot
-
-                    refresh_ir_snapshot(step)
             except Exception:
                 workspace._runtime_publication_degraded = True
                 logger.warning("Cannot publish display data for %s", step.name, exc_info=True)
