@@ -90,12 +90,20 @@ def validate_single_component(
     category: str = "auth_security",
 ) -> str:
     """Require *value* to be a single safe path component with no traversal or separators."""
+    try:
+        encoded_len = len(value.encode("utf-8")) if isinstance(value, str) else -1
+    except UnicodeEncodeError as exc:
+        raise error_cls(
+            "artifact.path_traversal",
+            f"Invalid {label}: contains lone UTF-16 surrogate, got {value!r}",
+            category=category,
+        ) from exc
     if (
         not isinstance(value, str)
         or not value
         or value != value.strip()
         or len(value) > max_length
-        or len(value.encode("utf-8")) > max_bytes
+        or encoded_len > max_bytes
         or "/" in value
         or "\\" in value
         or "\x00" in value
