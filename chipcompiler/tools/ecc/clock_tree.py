@@ -84,7 +84,7 @@ def _typical_liberty(config: Path) -> list[str]:
         payload.get("liberty", []), FILLER_LIBERTY_CORNER, FILLER_RC_CORNER
     )
     if entry is None or float(entry["temperature"]) != FILLER_TEMPERATURE_C:
-        raise ClockTreeCaptureError(f"{config} requires a TYP/TYPICAL Liberty group at 25°C")
+        raise ClockTreeCaptureError(f"{config} requires a TYP/TYPICAL Liberty group at 25C")
     paths = entry["path"]
     if isinstance(paths, str):
         paths = [paths]
@@ -102,7 +102,7 @@ def _typical_spef(rcx_dir: Path) -> Path:
     )
     if len(matches) != 1:
         raise ClockTreeCaptureError(
-            f"{writer} requires exactly one TYPICAL SPEF at 25°C, found {matches}"
+            f"{writer} requires exactly one TYPICAL SPEF at 25C, found {matches}"
         )
     spef = matches[0]
     header = read_checked_spef_header(spef)
@@ -122,7 +122,7 @@ def _extract_parasitics(workspace: Workspace, clock_dir: Path, ecc_module: EccMo
         and FILLER_TEMPERATURE_C in corner["temperature"]
     ]
     if len(corners) != 1:
-        raise ClockTreeCaptureError(f"{source} requires exactly one TYPICAL RC corner at 25°C")
+        raise ClockTreeCaptureError(f"{source} requires exactly one TYPICAL RC corner at 25C")
     payload["corners"] = corners
     if rcx_dir.exists():
         shutil.rmtree(rcx_dir)
