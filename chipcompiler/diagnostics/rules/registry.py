@@ -6,6 +6,7 @@ from . import physical
 from .context import StepDiagnosticContext
 from .patterns import Pattern, diagnosed
 from .signoff import signoff
+from .utilization import overflow_cause
 
 
 class StepDiagnosticRule(Protocol):
@@ -40,11 +41,11 @@ RULES: dict[str, StepDiagnosticRule] = {
     "pre_floorplan": _patterns(*physical.FLOORPLAN),
     "macro_placement": _patterns(*physical.MACRO_PLACEMENT, *physical.FLOORPLAN),
     "post_floorplan": _patterns(*physical.POST, *physical.FLOORPLAN),
-    "preplace": _patterns(*physical.UTILIZATION_OVERFLOW, *physical.SIZER),
-    "timing_optimization": _patterns(*physical.UTILIZATION_OVERFLOW, *physical.SIZER),
-    "placement": _patterns(*physical.UTILIZATION_OVERFLOW, *physical.PLACEMENT),
-    "diff_sizing": _patterns(*physical.UTILIZATION_OVERFLOW, *physical.PLACEMENT),
-    "legalization": _patterns(*physical.UTILIZATION_OVERFLOW, *physical.LEGAL),
+    "preplace": _patterns(*physical.SIZER),
+    "timing_optimization": _patterns(*physical.SIZER),
+    "placement": _patterns(*physical.PLACEMENT),
+    "diff_sizing": _patterns(*physical.PLACEMENT),
+    "legalization": _patterns(*physical.LEGAL),
     "cts": _cts,
     "routing": _patterns(*physical.ROUTING),
     "filler": _patterns(*physical.FILLER),
@@ -53,5 +54,7 @@ RULES: dict[str, StepDiagnosticRule] = {
 
 
 def recognize(context: StepDiagnosticContext) -> Cause | None:
+    if cause := overflow_cause(context.step_name, context.terminal_text(), context.workspace_dir):
+        return cause
     rule = RULES.get(context.step_name)
     return rule(context.step_name, context) if rule else None

@@ -30,6 +30,7 @@ from chipcompiler.data.workspace.macro_location import (
 from chipcompiler.tools.ecc.sta_artifacts import preserve_sta_published_corners
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
+QOR_METRICS_FILENAME = "qor_metrics.json"
 QOR_SUMMARY_FILENAME = "qor_summary.json"
 
 
@@ -63,7 +64,7 @@ def build_step(
     feature_dir = directory / "feature"
     report_dir = directory / "report"
     analysis_dir = directory / "analysis"
-    qor_metrics_path = analysis_dir / "qor_metrics.json"
+    qor_metrics_path = analysis_dir / QOR_METRICS_FILENAME
     capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
     output_geometry = output_dir / "geometry" if capture_geometry else None
 
@@ -149,7 +150,7 @@ def build_step(
             dir=analysis_dir,
             metrics=qor_metrics_path,
             qor_metrics=qor_metrics_path,
-            qor_summary=analysis_dir / "qor_summary.json",
+            qor_summary=analysis_dir / QOR_SUMMARY_FILENAME,
             qor_hotspots=analysis_dir / "qor_hotspots.json",
             sta_timing_issues=analysis_dir / "sta_timing_issues.json",
             statis_csv=analysis_dir / f"{step_name}_statis.csv",
