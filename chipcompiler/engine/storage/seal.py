@@ -30,9 +30,10 @@ from chipcompiler.data.step.generation_verify import (
 )
 from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 from chipcompiler.engine.storage.seal_cleanup import (
-    _open_rel_parent_fd,
-    cleanup_owned_assembly_contents,
+    StagingFileSnapshot,
+    cleanup_empty_assembly_wrapper,
     cleanup_sealed_assembly,
+    verify_src_fd_unchanged,
 )
 
 __all__ = [
@@ -69,7 +70,6 @@ class SealedAssembly:
     manifest_sha256: str
     manifest_inode: tuple[int, int]
     sealed_ctimes: dict[str, int]
-    created_files: tuple[tuple[tuple[str, ...], tuple[int, int]], ...]
     created_dirs: tuple[tuple[tuple[str, ...], tuple[int, int]], ...]
 
 
@@ -78,10 +78,11 @@ def _stream_and_seal_fd(
     *,
     src_fd: int | None,
     raw_bytes: bytes | None,
+    expected_src_snapshot: StagingFileSnapshot | None,
     label: str,
     expect_nlink: int,
 ) -> tuple[str, int, os.stat_result]:
-    """Write payload, verify birth isolation, apply ``fchmod(0o444)`` BEFORE ``fsync``."""
+    """Write payload, verify birth & source isolation, apply ``fchmod(0o444)`` BEFORE ``fsync``."""
     try:
         birth_st = os.fstat(dst_fd)
         if (
@@ -104,6 +105,15 @@ def _stream_and_seal_fd(
                     view = view[written:]
                 hasher.update(chunk)
                 size_bytes += len(chunk)
+            digest = hasher.hexdigest()
+            if expected_src_snapshot is not None:
+                verify_src_fd_unchanged(
+                    src_fd,
+                    expected_src_snapshot,
+                    observed_digest=digest,
+                    observed_size=size_bytes,
+                    label=label,
+                )
         else:
             payload = raw_bytes or b""
             view = memoryview(payload)
@@ -112,6 +122,7 @@ def _stream_and_seal_fd(
                 view = view[written:]
             hasher.update(payload)
             size_bytes = len(payload)
+            digest = hasher.hexdigest()
 
         # R15-02: Apply read-only 0o444 mode BEFORE the final file durability fsync barrier.
         os.fchmod(dst_fd, 0o444)
@@ -128,7 +139,7 @@ def _stream_and_seal_fd(
                 f"Sealed file '{label}' failed post-fsync immutability verification.",
                 category="concurrency",
             )
-        return hasher.hexdigest(), size_bytes, post_st
+        return digest, size_bytes, post_st
     except GenerationCommitError:
         raise
     except OSError as exc:
@@ -143,6 +154,7 @@ def _try_seal_via_tmpfile(
     *,
     src_fd: int | None,
     raw_bytes: bytes | None,
+    expected_src_snapshot: StagingFileSnapshot | None,
     dst_parent_fd: int,
     leaf: str,
     label: str,
@@ -170,6 +182,7 @@ def _try_seal_via_tmpfile(
             tfd,
             src_fd=src_fd,
             raw_bytes=raw_bytes,
+            expected_src_snapshot=expected_src_snapshot,
             label=label,
             expect_nlink=0,
         )
@@ -225,6 +238,7 @@ def _seal_stream_to_private_inode(
     *,
     src_fd: int | None,
     raw_bytes: bytes | None,
+    expected_src_snapshot: StagingFileSnapshot | None,
     dst_parent_fd: int,
     leaf: str,
     label: str,
@@ -239,6 +253,7 @@ def _seal_stream_to_private_inode(
     tmpfile_res = _try_seal_via_tmpfile(
         src_fd=src_fd,
         raw_bytes=raw_bytes,
+        expected_src_snapshot=expected_src_snapshot,
         dst_parent_fd=dst_parent_fd,
         leaf=leaf,
         label=label,
@@ -260,6 +275,7 @@ def _seal_stream_to_private_inode(
             dst_fd,
             src_fd=src_fd,
             raw_bytes=raw_bytes,
+            expected_src_snapshot=expected_src_snapshot,
             label=label,
             expect_nlink=1,
         )
@@ -343,9 +359,61 @@ def _ensure_assembly_subdir(
     attempt_fd: int,
     parts: Sequence[str],
     created_dirs: list[tuple[tuple[str, ...], tuple[int, int]]],
-    seen_dirs: set[tuple[str, ...]],
+    seen_dirs: dict[tuple[str, ...], tuple[int, int]],
 ) -> int:
-    """Walk/create subdirectories inside ``attempt_fd`` and record every owned directory inode."""
+    """Create-or-verify owned subdirectories inside ``attempt_fd`` (never adopts foreign dirs)."""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.dup(attempt_fd)
+    prefix: tuple[str, ...] = ()
+    try:
+        for part in parts:
+            prefix = (*prefix, part)
+            expected_inode = seen_dirs.get(prefix)
+            if expected_inode is None:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=cur_fd)
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Exclusive assembly subdirectory creation failed for "
+                        f"'{'/'.join(prefix)}': {exc}",
+                        category="concurrency",
+                    ) from exc
+                st = os.fstat(next_fd)
+                inode = (st.st_dev, st.st_ino)
+                seen_dirs[prefix] = inode
+                created_dirs.append((prefix, inode))
+            else:
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Assembly subdirectory '{'/'.join(prefix)}' unavailable: {exc}",
+                        category="concurrency",
+                    ) from exc
+                st = os.fstat(next_fd)
+                if (st.st_dev, st.st_ino) != expected_inode:
+                    os.close(next_fd)
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Assembly subdirectory '{'/'.join(prefix)}' identity changed during seal.",
+                        category="concurrency",
+                    )
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
+def _open_verified_assembly_subdir(
+    attempt_fd: int,
+    parts: Sequence[str],
+    seen_dirs: Mapping[tuple[str, ...], tuple[int, int]],
+) -> int:
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     cur_fd = os.dup(attempt_fd)
     prefix: tuple[str, ...] = ()
@@ -354,15 +422,21 @@ def _ensure_assembly_subdir(
             prefix = (*prefix, part)
             try:
                 next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-            except FileNotFoundError:
-                os.mkdir(part, 0o755, dir_fd=cur_fd)
-                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-                if prefix not in seen_dirs:
-                    st = os.fstat(next_fd)
-                    seen_dirs.add(prefix)
-                    created_dirs.append((prefix, (st.st_dev, st.st_ino)))
+            except OSError as exc:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Sealed assembly subdirectory vanished: {'/'.join(prefix)}",
+                    category="concurrency",
+                ) from exc
             os.close(cur_fd)
             cur_fd = next_fd
+            st = os.fstat(cur_fd)
+            if seen_dirs.get(prefix) != (st.st_dev, st.st_ino):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Sealed assembly subdirectory inode changed: {'/'.join(prefix)}",
+                    category="concurrency",
+                )
         return cur_fd
     except BaseException:
         os.close(cur_fd)
@@ -377,6 +451,7 @@ def build_sealed_assembly(
     staging_attempt_fd: int,
     expected_staging_attempt_id: tuple[int, int],
     staging_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
+    staging_file_snapshots: Mapping[tuple[str, ...], StagingFileSnapshot],
     step_id: str,
     attempt_id: str,
     writer_generation: int,
@@ -394,9 +469,8 @@ def build_sealed_assembly(
     parent_inode: tuple[int, int] | None = None
     attempt_fd = -1
     attempt_inode: tuple[int, int] | None = None
-    created_files: list[tuple[tuple[str, ...], tuple[int, int]]] = []
     created_dirs: list[tuple[tuple[str, ...], tuple[int, int]]] = []
-    seen_dirs: set[tuple[str, ...]] = set()
+    seen_dirs: dict[tuple[str, ...], tuple[int, int]] = {}
     sealed_ctimes: dict[str, int] = {}
 
     try:
@@ -458,15 +532,23 @@ def build_sealed_assembly(
                             f"(nlink={src_st.st_nlink}): {rel}",
                             category="contract",
                         )
-                    if staging_subtree_ids.get(parts) != (src_st.st_dev, src_st.st_ino):
+                    src_snap = staging_file_snapshots.get(parts)
+                    if (
+                        src_snap is None
+                        or (src_st.st_dev, src_st.st_ino) != (src_snap[0], src_snap[1])
+                        or src_st.st_size != src_snap[2]
+                        or src_st.st_mtime_ns != src_snap[3]
+                        or src_st.st_ctime_ns != src_snap[4]
+                    ):
                         raise GenerationCommitError(
                             "workspace.revision_conflict",
-                            f"Staged artifact '{rel}' inode changed before seal copy.",
+                            f"Staged artifact '{rel}' inode/metadata changed before seal copy.",
                             category="concurrency",
                         )
                     digest, size_bytes, finode, ctime_ns = _seal_stream_to_private_inode(
                         src_fd=src_fd,
                         raw_bytes=None,
+                        expected_src_snapshot=src_snap,
                         dst_parent_fd=dst_parent_fd,
                         leaf=leaf,
                         label=rel,
@@ -477,7 +559,6 @@ def build_sealed_assembly(
                 if dst_parent_fd >= 0:
                     os.close(dst_parent_fd)
                 os.close(src_parent_fd)
-            created_files.append((parts, finode))
             sealed_ctimes[rel] = ctime_ns
             entries.append(
                 ArtifactEntry(
@@ -505,30 +586,17 @@ def build_sealed_assembly(
         manifest_sha, _msize, manifest_inode, m_ctime_ns = _seal_stream_to_private_inode(
             src_fd=None,
             raw_bytes=manifest_bytes,
+            expected_src_snapshot=None,
             dst_parent_fd=attempt_fd,
             leaf=MANIFEST_NAME,
             label=f"{attempt_id}/{MANIFEST_NAME}",
         )
-        created_files.append(((MANIFEST_NAME,), manifest_inode))
         sealed_ctimes[MANIFEST_NAME] = m_ctime_ns
 
         # R16-01/02: Seal all internal subdirectories 0o555 bottom-up + fsync before publish.
-        for d_parts, d_inode in reversed(created_dirs):
-            dfd = _open_rel_parent_fd(attempt_fd, d_parts)
-            if dfd is None:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Sealed assembly subdirectory vanished: {'/'.join(d_parts)}",
-                    category="concurrency",
-                )
+        for d_parts, _d_inode in reversed(created_dirs):
+            dfd = _open_verified_assembly_subdir(attempt_fd, d_parts, seen_dirs)
             try:
-                dst = os.fstat(dfd)
-                if (dst.st_dev, dst.st_ino) != d_inode:
-                    raise GenerationCommitError(
-                        "workspace.revision_conflict",
-                        f"Sealed assembly subdirectory inode changed: {'/'.join(d_parts)}",
-                        category="concurrency",
-                    )
                 os.fchmod(dfd, 0o555)
                 os.fsync(dfd)
             finally:
@@ -547,7 +615,6 @@ def build_sealed_assembly(
             manifest_sha256=manifest_sha,
             manifest_inode=manifest_inode,
             sealed_ctimes=sealed_ctimes,
-            created_files=tuple(created_files),
             created_dirs=tuple(created_dirs),
         )
     except BaseException:
@@ -558,13 +625,11 @@ def build_sealed_assembly(
             with suppress(OSError):
                 os.close(parent_fd)
         if parent_created and parent_inode is not None:
-            cleanup_owned_assembly_contents(
+            cleanup_empty_assembly_wrapper(
                 gen_fd,
                 parent_name,
                 parent_inode,
                 attempt_id,
                 attempt_inode,
-                created_files,
-                created_dirs,
             )
         raise

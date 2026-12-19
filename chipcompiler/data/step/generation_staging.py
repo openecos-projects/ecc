@@ -242,8 +242,9 @@ def write_json_in_dir_fd(
     """Atomically write a JSON file directly inside an already-locked ``dir_fd`` (R11-02/R18-02).
 
     Prefers anonymous Linux ``O_TMPFILE`` so ``fsync`` and ``pre_replace_check`` complete with zero
-    directory entries and zero error-path ``os.unlink`` calls; falls back to exclusive ``O_CREAT |
-    O_EXCL | O_NOFOLLOW`` when ``O_TMPFILE`` is unavailable. Returns the persisted ``(dev, ino)``.
+    directory entries and zero error-path ``os.unlink`` calls. Fallback uses exclusive ``O_CREAT |
+    O_EXCL | O_NOFOLLOW`` with zero error-path ``os.unlink`` to avoid filename-substitution unlink
+    races. Returns the persisted ``(dev, ino)``.
     """
     safe_name = validate_single_component(
         filename,
@@ -291,30 +292,14 @@ def write_json_in_dir_fd(
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     wfd = os.open(tmp_name, flags, mode, dir_fd=dir_fd)
-    tmp_st = os.fstat(wfd)
-    tmp_inode = (tmp_st.st_dev, tmp_st.st_ino)
-
-    def _cleanup_owned_tmp() -> None:
-        with suppress(OSError):
-            st = os.lstat(tmp_name, dir_fd=dir_fd)
-            if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == tmp_inode:
-                os.unlink(tmp_name, dir_fd=dir_fd)
-
     try:
         tmp_inode = _write_all_fchmod_fsync(wfd, raw, mode)
-    except Exception:
+    finally:
         os.close(wfd)
-        _cleanup_owned_tmp()
-        raise
-    os.close(wfd)
-    try:
-        if expected_dir_path is not None:
-            verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
-        if pre_replace_check is not None:
-            pre_replace_check()
-    except Exception:
-        _cleanup_owned_tmp()
-        raise
+    if expected_dir_path is not None:
+        verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
+    if pre_replace_check is not None:
+        pre_replace_check()
     os.replace(tmp_name, safe_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     os.fsync(dir_fd)
     return tmp_inode
