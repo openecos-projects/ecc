@@ -148,7 +148,9 @@ class ToolManifest:
             deferred=bool(item.get("deferred", False)),
             skip_dependency_check=bool(item.get("skip_dependency_check", False)),
             db_lifetime=str(item.get("db_lifetime", "shared")),  # type: ignore[arg-type]
-            local_rules_path=str(item["local_rules_path"]) if item.get("local_rules_path") is not None else None,
+            local_rules_path=str(item["local_rules_path"])
+            if item.get("local_rules_path") is not None
+            else None,
             provides=provides,
         )
 
@@ -257,47 +259,109 @@ _ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar
 _ACTIVE_MANAGED_RUNNER: ContextVar[ManagedToolRunner | None] = ContextVar(
     "_ACTIVE_MANAGED_RUNNER", default=None
 )
-_ACTIVE_ATTEMPT_ID: ContextVar[str | None] = ContextVar(
-    "_ACTIVE_ATTEMPT_ID", default=None
-)
+_ACTIVE_ATTEMPT_ID: ContextVar[str | None] = ContextVar("_ACTIVE_ATTEMPT_ID", default=None)
+_IN_STEP_WORKER: ContextVar[bool] = ContextVar("_IN_STEP_WORKER", default=False)
+
+
+@contextmanager
+def in_step_worker() -> Iterator[None]:
+    """Mark execution as running inside `run_step_worker()` so generation commit is centralized."""
+    token = _IN_STEP_WORKER.set(True)
+    try:
+        yield
+    finally:
+        _IN_STEP_WORKER.reset(token)
+
+
+def is_in_step_worker() -> bool:
+    """Return True when executing inside `run_step_worker()`."""
+    return _IN_STEP_WORKER.get()
+
+
+_STOP_DISPATCH_RANK: dict[str, int] = {"not_sent": 0, "sent": 1, "effective": 2}
+_TOOL_RESULT_STATUS_RANK: dict[str, int] = {
+    "not_expected": 0,
+    "ok": 1,
+    "missing": 2,
+    "mismatch": 3,
+    "invalid": 4,
+}
+
+
+def _merge_stop_events(
+    existing_stops: Iterable[Any], new_stops: Iterable[Any]
+) -> list[dict[str, Any]]:
+    """Merge stop events by event_id, monotonically upgrading dispatch_state (not_sent < sent < effective)."""
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for raw in (*existing_stops, *new_stops):
+        if not isinstance(raw, Mapping):
+            continue
+        ev_id = str(raw.get("event_id") or "")
+        if not ev_id:
+            continue
+        cand = dict(raw)
+        if ev_id not in merged:
+            merged[ev_id] = cand
+            order.append(ev_id)
+            continue
+        cur = merged[ev_id]
+        cur_rank = _STOP_DISPATCH_RANK.get(str(cur.get("dispatch_state", "")), -1)
+        cand_rank = _STOP_DISPATCH_RANK.get(str(cand.get("dispatch_state", "")), -1)
+        if cand_rank > cur_rank:
+            # Upgrade dispatch_state and preserve any additional non-null metadata.
+            updated = {**cur, **cand}
+            merged[ev_id] = updated
+        else:
+            for k, v in cand.items():
+                if cur.get(k) is None and v is not None:
+                    cur[k] = v
+    return [merged[eid] for eid in order]
 
 
 def deduplicate_child_terminations(
     entries: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Collapse duplicate child termination entries for the same invocation (preserving order & merging stop_events)."""
+    """Collapse duplicate child termination entries for the same invocation (merging stop_events monotonically)."""
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     ordered_keys: list[tuple[Any, ...]] = []
     for raw in entries:
         if not isinstance(raw, Mapping):
             continue
         item = dict(raw)
+        if isinstance(item.get("stop_events"), list):
+            item["stop_events"] = _merge_stop_events((), item["stop_events"])
         key = (
             item.get("attempt_id"),
             item.get("invocation_id"),
             item.get("tool_id"),
             item.get("raw_returncode"),
             item.get("signal_number"),
-            bool(item.get("timed_out", False)),
         )
         if key not in by_key:
             by_key[key] = item
             ordered_keys.append(key)
         else:
             existing = by_key[key]
-            # Merge any richer fields (e.g. stop_events, effective_stop_event_id, tool_result_status)
-            for field in ("effective_stop_event_id", "tool_result_status", "domain_failure_code", "domain_failure_confidence"):
+            existing["timed_out"] = bool(existing.get("timed_out", False)) or bool(
+                item.get("timed_out", False)
+            )
+            for field in (
+                "effective_stop_event_id",
+                "domain_failure_code",
+                "domain_failure_confidence",
+            ):
                 if existing.get(field) is None and item.get(field) is not None:
                     existing[field] = item[field]
+            cur_tr = str(existing.get("tool_result_status") or "")
+            new_tr = str(item.get("tool_result_status") or "")
+            if _TOOL_RESULT_STATUS_RANK.get(new_tr, -1) > _TOOL_RESULT_STATUS_RANK.get(cur_tr, -1):
+                existing["tool_result_status"] = new_tr
             new_stops = item.get("stop_events")
             if isinstance(new_stops, list) and new_stops:
-                cur_stops = list(existing.get("stop_events") or [])
-                seen_ids = {s.get("event_id") for s in cur_stops if isinstance(s, Mapping)}
-                for ev in new_stops:
-                    if isinstance(ev, Mapping) and ev.get("event_id") not in seen_ids:
-                        cur_stops.append(dict(ev))
-                        seen_ids.add(ev.get("event_id"))
-                existing["stop_events"] = cur_stops
+                existing["stop_events"] = _merge_stop_events(
+                    existing.get("stop_events") or (), new_stops
+                )
     return [by_key[k] for k in ordered_keys]
 
 

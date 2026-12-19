@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import logging
+import os
 import time
 from collections.abc import Callable, Sequence
 from copy import deepcopy
@@ -406,6 +407,19 @@ class EngineFlow(FlowWorkspace):
             flow_step = self.get_step(workspace_step.name, workspace_step.tool)
             execution_marker = getattr(observer, "execution", None)
             operation_marker = getattr(observer, "runtime_operation", None)
+            durable_run_id = (
+                execution_marker.get("run_id")
+                if isinstance(execution_marker, dict)
+                and isinstance(execution_marker.get("run_id"), str)
+                else (getattr(self.workspace, "_ecc_run_id", None) or os.environ.get("ECOS_RUN_ID"))
+            )
+            valid_durable_run_id = (
+                durable_run_id
+                if isinstance(durable_run_id, str)
+                and 0 < len(durable_run_id) <= 256
+                and durable_run_id == durable_run_id.strip()
+                else None
+            )
             if isinstance(execution_marker, dict) or isinstance(operation_marker, dict):
                 if flow_step is None:
                     raise RuntimeError(f"cannot persist runtime operation marker for {step_tag}")
@@ -417,6 +431,8 @@ class EngineFlow(FlowWorkspace):
                     workspace_step.tool,
                 )
                 previous_info = dict(flow_step.get("info", {}))
+                had_root_run_id = "run_id" in self.workspace.flow.data
+                previous_root_run_id = self.workspace.flow.data.get("run_id")
                 info = flow_step.setdefault("info", {})
                 previous_resources = flow_step.pop("resource_observation", None)
                 if isinstance(execution_marker, dict):
@@ -426,14 +442,22 @@ class EngineFlow(FlowWorkspace):
                         **operation_marker,
                         "started_at": start_time,
                     }
+                if valid_durable_run_id is not None:
+                    self.workspace.flow.data["run_id"] = valid_durable_run_id
                 flow_step["state"] = StateEnum.Ongoing.value
                 if not self.save():
                     flow_step["state"] = previous_state
                     flow_step["info"] = previous_info
+                    if had_root_run_id:
+                        self.workspace.flow.data["run_id"] = previous_root_run_id
+                    else:
+                        self.workspace.flow.data.pop("run_id", None)
                     if previous_resources is not None:
                         flow_step["resource_observation"] = previous_resources
                     raise RuntimeError(f"failed to persist runtime operation marker for {step_tag}")
             else:
+                if valid_durable_run_id is not None:
+                    self.workspace.flow.data["run_id"] = valid_durable_run_id
                 if flow_step is not None and not self.set_state(
                     name=workspace_step.name,
                     tool=workspace_step.tool,

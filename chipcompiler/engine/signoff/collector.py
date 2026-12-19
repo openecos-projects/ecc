@@ -541,30 +541,8 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
-        from chipcompiler.engine.storage.generations import pin_step_artifact
+        from chipcompiler.engine.storage.generations import pin_step_generation
 
-        with pin_step_artifact(
-            filler_dir, f"output/{design}_filler.v.gz", StepEnum.FILLER.value
-        ) as filler_verilog_source:
-            add_file(
-                role="final.design.verilog",
-                source=filler_verilog_source,
-                destination=f"final/design/{design}.v.gz",
-                required=True,
-                source_workspace_id=filler_ws_id,
-                inherited=filler_inherited,
-            )
-        with pin_step_artifact(
-            filler_dir, f"output/{design}_filler.def.gz", StepEnum.FILLER.value
-        ) as filler_def_source:
-            add_file(
-                role="final.design.def",
-                source=filler_def_source,
-                destination=f"final/design/{design}.def.gz",
-                required=True,
-                source_workspace_id=filler_ws_id,
-                inherited=filler_inherited,
-            )
         # The tapeout GDS: the last post-harden GDS step that ran, here or in
         # an ancestor workspace, else filler's.
         gds_source_step = next(
@@ -576,30 +554,56 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             StepEnum.FILLER.value,
         )
         gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
-        with pin_step_artifact(
-            gds_dir, f"output/{design}_{gds_source_step}.gds", gds_source_step
-        ) as gds_source:
+        # R6-06: Pin ONE verified Generation snapshot for the filler step across ALL filler copies
+        # (verilog, def, optional image, and gds when filler owns tapeout GDS) so Head changes
+        # mid-collection can NEVER combine artifacts across two generations!
+        with pin_step_generation(filler_dir, StepEnum.FILLER.value) as filler_snap:
             add_file(
-                role="final.design.gds",
-                source=gds_source,
-                destination=f"final/design/{design}.gds",
+                role="final.design.verilog",
+                source=filler_snap.resolve(f"output/{design}_filler.v.gz", required=True),
+                destination=f"final/design/{design}.v.gz",
                 required=True,
-                source_workspace_id=gds_ws_id,
-                inherited=gds_inherited,
+                source_workspace_id=filler_ws_id,
+                inherited=filler_inherited,
             )
-        with pin_step_artifact(
-            filler_dir,
-            f"output/{design}_filler.png",
-            StepEnum.FILLER.value,
-            required=False,
-        ) as filler_image_source:
+            add_file(
+                role="final.design.def",
+                source=filler_snap.resolve(f"output/{design}_filler.def.gz", required=True),
+                destination=f"final/design/{design}.def.gz",
+                required=True,
+                source_workspace_id=filler_ws_id,
+                inherited=filler_inherited,
+            )
+            if gds_source_step == StepEnum.FILLER.value:
+                add_file(
+                    role="final.design.gds",
+                    source=filler_snap.resolve(
+                        f"output/{design}_{gds_source_step}.gds", required=True
+                    ),
+                    destination=f"final/design/{design}.gds",
+                    required=True,
+                    source_workspace_id=gds_ws_id,
+                    inherited=gds_inherited,
+                )
             add_file(
                 role="final.design.image",
-                source=filler_image_source,
+                source=filler_snap.resolve(f"output/{design}_filler.png", required=False),
                 destination=f"final/design/{design}.png",
                 source_workspace_id=filler_ws_id,
                 inherited=filler_inherited,
             )
+        if gds_source_step != StepEnum.FILLER.value:
+            with pin_step_generation(gds_dir, gds_source_step) as gds_snap:
+                add_file(
+                    role="final.design.gds",
+                    source=gds_snap.resolve(
+                        f"output/{design}_{gds_source_step}.gds", required=True
+                    ),
+                    destination=f"final/design/{design}.gds",
+                    required=True,
+                    source_workspace_id=gds_ws_id,
+                    inherited=gds_inherited,
+                )
 
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
         sta_config = self._read_json(config_dir / "sta_ecc.json")

@@ -68,7 +68,7 @@ def ledger_category(record: Mapping[str, object]) -> FlowStepCategory:
 
     An unregistered step name or missing category raises before execution.
     """
-    flow_step_policy(step_name(record))
+    flow_step_policy(step_name(record), tool=step_tool(record))
     return _declared_category(record)
 
 
@@ -80,7 +80,7 @@ def is_checker_batch_step(record: Mapping[str, object]) -> bool:
     """
     try:
         category = ledger_category(record)
-        policy = flow_step_policy(step_name(record))
+        policy = flow_step_policy(step_name(record), tool=step_tool(record))
     except ValueError:
         # Dispatch treats an unregistered step as non-batchable; the input
         # chain resolver is where an unknown step fails loudly.
@@ -154,7 +154,7 @@ class FlowInputResolver:
     def _resolve(self, index: int, *, require_created: bool) -> tuple[str | None, bool]:
         record = self._records[index]
         try:
-            flow_step_policy(step_name(record))
+            policy = flow_step_policy(step_name(record), tool=step_tool(record))
         except ValueError as error:
             raise FlowInputStepError(str(error)) from None
         explicit = explicit_input_step(record)
@@ -172,7 +172,6 @@ class FlowInputResolver:
                 )
             return explicit, True
 
-        policy = flow_step_policy(step_name(record))
         if policy.input_source in (FlowInputSource.FILLER, FlowInputSource.CHECKER_BATCH):
             anchor = filler_anchor(self._records, index)
             if anchor is not None and (not require_created or anchor in self._created):
@@ -235,24 +234,29 @@ def analysis_wave_end(records: Sequence[Mapping[str, object]], start: int) -> in
     CHECKER step is a wave of its own.
     """
     resolver = FlowInputResolver(records)
-    members: list[str] = []
+    members: list[tuple[str, str]] = []
     end = start
     while end < len(records):
         record = records[end]
         try:
             if ledger_category(record) != FlowStepCategory.CHECKER:
                 break
-            policy = flow_step_policy(step_name(record))
+            policy = flow_step_policy(step_name(record), tool=step_tool(record))
             source = resolver.input_step_name(end)
         except (ValueError, FlowInputStepError):
             break
         needs = policy.requires | policy.uses
+        member_names = [m_name for m_name, _m_tool in members]
         if (
-            any(step_provides(member, item) for member in members for item in needs)
-            or source in members
-            or explicit_input_step(record) in members
+            any(
+                step_provides(m_name, item, tool=m_tool)
+                for m_name, m_tool in members
+                for item in needs
+            )
+            or source in member_names
+            or explicit_input_step(record) in member_names
         ):
             break
-        members.append(step_name(record))
+        members.append((step_name(record), step_tool(record)))
         end += 1
     return max(end, start + 1)

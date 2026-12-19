@@ -168,7 +168,7 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
     if reason:
         with open_step_log(log_path, encoding="utf-8") as log_file:
             log_file.write(f"Error: {reason}\n")
-        return _Run(StateEnum.Invalid, False, reason)
+        return _Run(state=StateEnum.Invalid, proven=False, reason=reason)
 
     env = {k: v for k, v in env.items() if not k.startswith("ECC_REPLAY_")}
     anchor_native_capture()
@@ -187,7 +187,9 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
     step_dir = require_path(step.directory, "step directory")
     try:
         if active_runner is not None:
-            attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
+            attempt_id = str(
+                get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
+            )
             spec = InvocationSpec(
                 argv=tuple(run_argv),
                 cwd=Path(step_dir),
@@ -218,14 +220,20 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
                 else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
             )
             process = subprocess.CompletedProcess(run_argv, raw_rc)
-            term_rec = inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
+            term_rec = (
+                inv_report.termination_record
+                if isinstance(inv_report.termination_record, dict)
+                else {}
+            )
             record_child_termination(
                 {
                     "attempt_id": attempt_id,
                     "invocation_id": "kepler_formal_main",
                     "tool_id": "kepler_formal",
                     "raw_returncode": raw_rc,
-                    "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                    "signal_number": inv_report.signal_number
+                    if inv_report.signal_number is not None
+                    else (-raw_rc if raw_rc < 0 else None),
                     "timed_out": inv_report.timed_out,
                     "stop_events": list(term_rec.get("stop_events") or []),
                     "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
@@ -243,7 +251,11 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
                 )
             record_child_termination(
                 {
-                    "attempt_id": str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"),
+                    "attempt_id": str(
+                        get_active_attempt_id()
+                        or os.environ.get("ECOS_ATTEMPT_ID")
+                        or f"att_{step.name}"
+                    ),
                     "invocation_id": "kepler_formal_main",
                     "tool_id": "kepler_formal",
                     "raw_returncode": process.returncode,
@@ -254,7 +266,12 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
         elapsed = perf_counter() - started
         with suppress(OSError), log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(f"Error running kepler-formal LEC: {exc}\n")
-        return _Run(StateEnum.Imcomplete, False, f"execution error: {exc}", elapsed)
+        return _Run(
+            state=StateEnum.Imcomplete,
+            proven=False,
+            reason=f"execution error: {exc}",
+            runtime_seconds=elapsed,
+        )
 
     elapsed = perf_counter() - started
     state, proven, reason = _classify(read_log(log_path), process.returncode, argv=tuple(run_argv))
@@ -273,9 +290,7 @@ def run_step(workspace: Workspace, step: KeplerFormalStep, ecc_module=None) -> b
         state, proven, reason = StateEnum.Imcomplete, False, "missing equivalence status path"
     if not _write_status_report(step, proven=proven, reason=reason):
         state, proven = StateEnum.Imcomplete, False
-    result = write_step_result(
-        step, proven=proven, golden_kind=golden_kind(workspace, step)
-    )
+    result = write_step_result(step, proven=proven, golden_kind=golden_kind(workspace, step))
     if not write_feature_summary(
         step, result, run.miter, state, run.runtime_seconds, run.peak_memory_mb
     ):

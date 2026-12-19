@@ -32,7 +32,7 @@ class EccToolAdapter:
 
             available = bool(ecc_pkg.is_eda_exist())
         except Exception as exc:
-            return ProbeReport(False, self.manifest.tool_id, reason=str(exc))
+            return ProbeReport(available=False, tool_id=self.manifest.tool_id, reason=str(exc))
         return ProbeReport(available, self.manifest.tool_id, tool_version="0.1.0-alpha")
 
     def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
@@ -54,8 +54,14 @@ class EccToolAdapter:
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
                     expects_tool_result_json=True,
-                    tool_result_path=staging_dir / "tools" / "main" / "inv_01" / "tool-result.v1.json",
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    tool_result_path=staging_dir
+                    / "tools"
+                    / "main"
+                    / "inv_01"
+                    / "tool-result.v1.json",
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
             )
@@ -92,10 +98,14 @@ class EccToolAdapter:
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
         step_id = str(getattr(step, "name", "ecc"))
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        attempt_id = str(
+            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
+        )
         explicit_argv = getattr(step, "argv", None)
         if explicit_argv:
-            step_dir = Path(str(getattr(step, "directory", None) or getattr(workspace, "directory", ".")))
+            step_dir = Path(
+                str(getattr(step, "directory", None) or getattr(workspace, "directory", "."))
+            )
             prepared = self.prepare(
                 {
                     "staging_dir": str(step_dir),

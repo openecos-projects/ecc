@@ -286,9 +286,22 @@ class FlowWorkspace:
                 )
             if workspace_step.directory:
                 from chipcompiler.engine.storage.generations import GenerationStore
+                from chipcompiler.tools.protocol import get_active_attempt_id
 
-                head = GenerationStore(Path(workspace_step.directory), str(workspace_step.name or "step")).read_head()
-                return head is not None
+                step_dir = Path(workspace_step.directory)
+                store = GenerationStore(step_dir, str(workspace_step.name or "step"))
+                active_att = get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID")
+                if active_att:
+                    staging_dir = store.staging_root / active_att
+                    if staging_dir.is_dir():
+                        has_staged_file = any(
+                            p.is_file() and not p.is_symlink() and p.stat().st_size > 0
+                            for p in staging_dir.rglob("*")
+                            if "logs" not in p.relative_to(staging_dir).parts
+                        )
+                        if has_staged_file:
+                            return True
+                return store.read_head() is not None
             return False
         match workspace_step.name:
             case StepEnum.SYNTHESIS.value:

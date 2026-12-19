@@ -113,6 +113,43 @@ def recognize_cause(
             [],
             "confirmed",
         )
+    # R6-11: Honor authoritative D5 arbitration outcome (confirmed timeouts, OOM, protocol/contract
+    # violations, and plugin domain codes) BEFORE falling back to generic signal-kill or log regexes!
+    arb = (
+        resource_observation.get("arbitration")
+        if isinstance(resource_observation, Mapping)
+        else None
+    )
+    if isinstance(arb, Mapping):
+        arb_code = arb.get("primary_code")
+        arb_conf = str(arb.get("confidence") or "confirmed")
+        if isinstance(arb_code, str) and arb_code:
+            if arb_code in {
+                "resource.step_timeout",
+                "resource.job_timeout",
+                "resource.wall_timeout",
+                "resource.startup_timeout",
+            }:
+                timeout_facts: dict[str, object] = {}
+                if arb.get("effective_stop_event_id"):
+                    timeout_facts["effective_stop_event_id"] = arb["effective_stop_event_id"]
+                return Cause(
+                    arb_code,
+                    FailureKind.TOOL_ERROR,
+                    "Step execution exceeded its configured timeout limit.",
+                    timeout_facts,
+                    [],
+                    arb_conf,
+                )
+            if arb_code in {"tool.protocol_violation", "diagnostic.contract_invalid"}:
+                return Cause(
+                    arb_code,
+                    FailureKind.TOOL_ERROR,
+                    f"Tool structured result failed contract verification ({arb_code}).",
+                    {},
+                    [],
+                    arb_conf,
+                )
     if was_killed(message, raw_returncode=raw_rc):
         return _killed(resource_observation)
     if step_name:
@@ -143,6 +180,21 @@ def recognize_cause(
                     action.setdefault("ui_target", "step_config")
                     action.setdefault("cli_command", f"ecc run --only {step_name}")
             return cause
+    if isinstance(arb, Mapping):
+        arb_code = arb.get("primary_code")
+        if (
+            isinstance(arb_code, str)
+            and arb_code
+            and arb_code not in {"tool.unclassified_failure", "step.killed"}
+        ):
+            return Cause(
+                arb_code,
+                FailureKind.TOOL_ERROR,
+                message,
+                {},
+                [],
+                str(arb.get("confidence") or "confirmed"),
+            )
     return None
 
 

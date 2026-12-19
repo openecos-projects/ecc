@@ -48,8 +48,12 @@ class YosysToolAdapter:
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
-                    env=dict(request.get("env", {})) if isinstance(request.get("env"), Mapping) else {},
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    env=dict(request.get("env", {}))
+                    if isinstance(request.get("env"), Mapping)
+                    else {},
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
             )
@@ -87,15 +91,30 @@ class YosysToolAdapter:
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         step_id = str(getattr(step, "name", "synthesis") or "synthesis")
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        attempt_id = str(
+            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
+        )
         yosys_cmd, runtime_env = get_yosys_runtime()
-        script_dir = getattr(getattr(step, "script", None), "dir", None) or getattr(step, "directory", None)
+        script_dir = getattr(getattr(step, "script", None), "dir", None) or getattr(
+            step, "directory", None
+        )
         if not yosys_cmd or not script_dir:
-            return StepReport(step_id=step_id, attempt_id=attempt_id, tool_id=self.manifest.tool_id, status="failed")
+            return StepReport(
+                step_id=step_id,
+                attempt_id=attempt_id,
+                tool_id=self.manifest.tool_id,
+                status="failed",
+            )
         staging_dir = Path(str(script_dir))
         output_obj = getattr(step, "output", None)
         expected_outputs = tuple(
-            p for p in (getattr(output_obj, "verilog", None), getattr(output_obj, "sim_verilog", None), getattr(output_obj, "golden_verilog", None)) if p
+            p
+            for p in (
+                getattr(output_obj, "verilog", None),
+                getattr(output_obj, "sim_verilog", None),
+                getattr(output_obj, "golden_verilog", None),
+            )
+            if p
         )
         for stale_target in expected_outputs:
             for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
@@ -141,7 +160,9 @@ class YosysToolAdapter:
                     invocations=report.invocations,
                     diagnostics=report.diagnostics,
                 )
-        if ecc_module is not None and not getattr(getattr(workspace, "flow", None), "no_clock", False):
+        if ecc_module is not None and not getattr(
+            getattr(workspace, "flow", None), "no_clock", False
+        ):
             yosys_runner._run_ecc_synthesis_sta(workspace, step, ecc_module=ecc_module)
         return report
 

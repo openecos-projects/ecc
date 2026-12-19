@@ -640,7 +640,11 @@ class ToolResultWriter {
                              std::string& error_out,
                              bool allow_overwrite = false) {
     const char* dir_fd_env = std::getenv("ECOS_TOOL_RESULT_DIR_FD");
-    if (dir_fd_env != nullptr && dir_fd_env[0] != '\0') {
+    if (dir_fd_env != nullptr) {
+      if (dir_fd_env[0] == '\0') {
+        error_out = "invalid ECOS_TOOL_RESULT_DIR_FD";
+        return false;
+      }
       char* endptr = nullptr;
       const long parsed_fd = std::strtol(dir_fd_env, &endptr, 10);
       if (endptr == dir_fd_env || *endptr != '\0' || parsed_fd < 0 || parsed_fd > 65535) {
@@ -651,13 +655,17 @@ class ToolResultWriter {
           static_cast<int>(parsed_fd), "tool-result.v1.json", payload, error_out, allow_overwrite);
     }
     const char* attempt_env = std::getenv("ECOS_ATTEMPT_ID");
-    if (attempt_env != nullptr && attempt_env[0] != '\0') {
+    if (attempt_env != nullptr) {
       error_out = "ECOS_TOOL_RESULT_DIR_FD is required for managed invocations (ECOS_ATTEMPT_ID set)";
       return false;
     }
     const char* path_env = std::getenv("ECOS_TOOL_RESULT_PATH");
-    if (path_env == nullptr || path_env[0] == '\0') {
+    if (path_env == nullptr) {
       return true;
+    }
+    if (path_env[0] == '\0') {
+      error_out = "ECOS_TOOL_RESULT_PATH is empty";
+      return false;
     }
     ToolResultWriter writer(path_env);
     return writer.Publish(payload, error_out, allow_overwrite);

@@ -52,7 +52,9 @@ class KeplerFormalToolAdapter:
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
             )
@@ -145,7 +147,9 @@ class KeplerFormalToolAdapter:
             if report.stdout_log_path.is_file():
                 full_log += report.stdout_log_path.read_text(encoding="utf-8", errors="replace")
             if report.stderr_log_path.is_file():
-                full_log += "\n" + report.stderr_log_path.read_text(encoding="utf-8", errors="replace")
+                full_log += "\n" + report.stderr_log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )
             cls = classify_kepler_formal_output(
                 full_log,
                 report.raw_returncode,
@@ -154,9 +158,7 @@ class KeplerFormalToolAdapter:
             )
             # P1-N07: Only proven Equivalent (or explicit --dump-only Exported with non-proven gate) succeeds;
             # Different / PartiallyProved / Inconclusive map to violated, never conflated with proven!
-            if cls.verdict == "Equivalent":
-                status = "ok"
-            elif cls.verdict == "Exported":
+            if cls.verdict in {"Equivalent", "Exported"}:
                 status = "ok"
             elif cls.verdict in {"Different", "PartiallyProved", "Inconclusive"}:
                 status = "violated"

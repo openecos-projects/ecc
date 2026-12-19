@@ -138,9 +138,10 @@ def probe_nfs_lock_capability(
         if len(parts) < 4:
             continue
         _device, mount_point, fs_type, opts_raw = parts[0], parts[1], parts[2], parts[3]
-        if resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/"):
-            if best_match is None or len(mount_point) > len(best_match[0]):
-                best_match = (mount_point, fs_type, tuple(opts_raw.split(",")))
+        if (resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/")) and (
+            best_match is None or len(mount_point) > len(best_match[0])
+        ):
+            best_match = (mount_point, fs_type, tuple(opts_raw.split(",")))
 
     if best_match is None:
         if has_distributed_mutex:
@@ -169,7 +170,9 @@ def probe_nfs_lock_capability(
         )
 
     opt_set = set(options)
-    unsafe_local_lock = "nolock" in opt_set or "local_lock=all" in opt_set or "local_lock=flock" in opt_set
+    unsafe_local_lock = (
+        "nolock" in opt_set or "local_lock=all" in opt_set or "local_lock=flock" in opt_set
+    )
     if unsafe_local_lock and not has_distributed_mutex:
         return NfsCapabilityReport(
             is_nfs=True,
@@ -374,7 +377,9 @@ class ReaderPinRegistry:
             self._states[generation_id] = "commit_uncertain"
             upath = self._uncertain_path(generation_id)
             if upath is not None:
-                _write_json_durable(upath, {"generation_id": generation_id, "marked_at": time.time()})
+                _write_json_durable(
+                    upath, {"generation_id": generation_id, "marked_at": time.time()}
+                )
 
     def clear_commit_uncertain(self, generation_id: str) -> None:
         with self._lock, _cross_process_store_lock(self._generations_root):
@@ -440,7 +445,10 @@ class ReaderPinRegistry:
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""
         with self._lock, _cross_process_store_lock(self._generations_root):
-            if self._states.get(generation_id) == "active" or self._disk_active_head() != generation_id:
+            if (
+                self._states.get(generation_id) == "active"
+                or self._disk_active_head() != generation_id
+            ):
                 self._states[generation_id] = "retiring"
 
     def active_pin_count(self, generation_id: str) -> int:
@@ -477,15 +485,17 @@ class ReaderPinRegistry:
             if disk_head is not None:
                 protected.add(disk_head)
             for gen_id, state in self._states.items():
-                if state in {"active", "commit_uncertain"}:
-                    protected.add(gen_id)
-                elif state == "retiring" and (self._pins.get(gen_id) or self._has_disk_pins(gen_id)):
+                if state in {"active", "commit_uncertain"} or (
+                    state == "retiring" and (self._pins.get(gen_id) or self._has_disk_pins(gen_id))
+                ):
                     protected.add(gen_id)
             if self._generations_root is not None:
                 pins_root = self._generations_root / PINS_DIR_NAME
                 if pins_root.is_dir():
                     for gdir in pins_root.iterdir():
-                        if gdir.is_dir() and any(p.suffix == ".json" for p in gdir.iterdir() if p.is_file()):
+                        if gdir.is_dir() and any(
+                            p.suffix == ".json" for p in gdir.iterdir() if p.is_file()
+                        ):
                             protected.add(gdir.name)
                 uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
                 if uncertain_root.is_dir():
@@ -611,7 +621,14 @@ class GenerationStore:
         return staging_dir
 
     def tool_result_path(self, attempt_id: str, pass_id: str, invocation_id: str) -> Path:
-        path = self.staging_root / attempt_id / "tools" / pass_id / invocation_id / "tool-result.v1.json"
+        path = (
+            self.staging_root
+            / attempt_id
+            / "tools"
+            / pass_id
+            / invocation_id
+            / "tool-result.v1.json"
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -663,13 +680,16 @@ class GenerationStore:
             if writer_generation is not None
             else ((current_head.writer_generation + 1) if current_head is not None else 1)
         )
-        if current_head is not None and next_writer_gen <= current_head.writer_generation:
-            if writer_generation is not None:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Fenced stale writer_generation={writer_generation} <= current={current_head.writer_generation}.",
-                    category="concurrency",
-                )
+        if (
+            current_head is not None
+            and writer_generation is not None
+            and next_writer_gen <= current_head.writer_generation
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Fenced stale writer_generation={writer_generation} <= current={current_head.writer_generation}.",
+                category="concurrency",
+            )
 
         staging_dir = self.staging_root / attempt_id
         if not staging_dir.is_dir():
@@ -694,6 +714,12 @@ class GenerationStore:
             rel = file_path.relative_to(staging_real).as_posix()
             _fsync_file(file_path)
             st = file_path.stat()
+            if st.st_nlink > 1:
+                raise GenerationCommitError(
+                    "artifact.shared_inode_forbidden",
+                    f"Staged artifact shares a mutable hardlink (nlink={st.st_nlink}): {file_path}",
+                    category="contract",
+                )
             entries.append(
                 ArtifactEntry(
                     relative_path=rel,
@@ -714,7 +740,9 @@ class GenerationStore:
             files=tuple(entries),
         )
         manifest_path = staging_dir / MANIFEST_NAME
-        manifest_bytes = (json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8")
+        manifest_bytes = (json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n").encode(
+            "utf-8"
+        )
         manifest_path.write_bytes(manifest_bytes)
         _fsync_file(manifest_path)
 
@@ -817,9 +845,10 @@ class GenerationStore:
 
             return deleted, retained
 
-
     @contextmanager
-    def pin_active_generation(self, reader_instance_id: str) -> Iterator[tuple[GenerationHead, Path] | None]:
+    def pin_active_generation(
+        self, reader_instance_id: str
+    ) -> Iterator[tuple[GenerationHead, Path] | None]:
         """Hold a real cross-process ReaderPin on active Generation Head for the duration of artifact reads (P0-N04)."""
         head = self.read_head()
         if head is None:
@@ -835,6 +864,65 @@ class GenerationStore:
             self.pin_registry.release_pin(pin)
 
 
+class PinnedStepSnapshot:
+    """Coherent single-generation read view bound to one verified Head and ReaderPin (R6-06)."""
+
+    def __init__(
+        self,
+        step_dir: Path,
+        store: GenerationStore,
+        head: GenerationHead | None,
+    ) -> None:
+        self._step_dir = step_dir
+        self._store = store
+        self.head = head
+        self._resolver = ArtifactResolver(store) if head is not None else None
+
+    def resolve(self, relative_path: str, *, required: bool = True) -> Path | None:
+        if self.head is None or self._resolver is None:
+            return self._step_dir / relative_path
+        try:
+            return self._resolver.resolve(
+                self.head.active_generation_id,
+                relative_path,
+                expected_head=self.head,
+            )
+        except WorkspaceError as exc:
+            if not required and exc.code == "artifact.missing":
+                return None
+            raise
+
+
+@contextmanager
+def pin_step_generation(
+    step_dir: Path,
+    step_id: str = "step",
+    *,
+    reader_instance_id: str | None = None,
+) -> Iterator[PinnedStepSnapshot]:
+    """Hold ONE cross-process ReaderPin on a single verified Generation across multiple artifact reads (R6-06).
+
+    Prevents Head updates mid-signoff from mixing artifacts across two generations, and verifies
+    the Generation manifest against Head (attempt_id, step_id, manifest_sha256) up front.
+    """
+    store = GenerationStore(step_dir, step_id)
+    head = store.read_head()
+    if head is None:
+        yield PinnedStepSnapshot(step_dir, store, head=None)
+        return
+    pin = store.pin_registry.acquire_pin(
+        head.active_generation_id,
+        reader_instance_id=reader_instance_id or f"pin:{os.getpid()}",
+    )
+    try:
+        # Verify manifest identity & digest immediately against pinned Head before any artifact lookup!
+        resolver = ArtifactResolver(store)
+        resolver.verify_head_manifest(head)
+        yield PinnedStepSnapshot(step_dir, store, head=head)
+    finally:
+        store.pin_registry.release_pin(pin)
+
+
 @contextmanager
 def pin_step_artifact(
     step_dir: Path,
@@ -844,36 +932,13 @@ def pin_step_artifact(
     reader_instance_id: str | None = None,
     required: bool = True,
 ) -> Iterator[Path | None]:
-    """Hold a cross-process ReaderPin across the full lifetime of an artifact read (P0-N04).
-
-    When an authoritative Generation Head exists for ``step_dir``, acquires a ReaderPin
-    before resolving the artifact, yields the immutable generation path while the pin
-    remains active on disk, and releases the pin ONLY after the caller exits the context.
-    Corrupt/invalid ``head.json`` or missing generation manifest ALWAYS fails closed via ``WorkspaceError``.
-    When ``required=False`` and the active Generation simply does not declare the optional artifact
-    (``artifact.missing``), yields ``None`` so callers can record ``missing_optional`` cleanly.
-    """
-    store = GenerationStore(step_dir, step_id)
-    head = store.read_head()
-    if head is None:
-        yield step_dir / relative_path
-        return
-    pin = store.pin_registry.acquire_pin(
-        head.active_generation_id,
-        reader_instance_id=reader_instance_id or f"pin:{os.getpid()}",
-    )
-    try:
-        resolver = ArtifactResolver(store)
-        try:
-            resolved = resolver.resolve(head.active_generation_id, relative_path)
-        except WorkspaceError as exc:
-            if not required and exc.code == "artifact.missing":
-                yield None
-                return
-            raise
-        yield resolved
-    finally:
-        store.pin_registry.release_pin(pin)
+    """Hold a cross-process ReaderPin across the full lifetime of an artifact read (P0-N04)."""
+    with pin_step_generation(
+        step_dir,
+        step_id,
+        reader_instance_id=reader_instance_id,
+    ) as snap:
+        yield snap.resolve(relative_path, required=required)
 
 
 def resolve_step_artifact(
@@ -903,16 +968,75 @@ class ArtifactResolver:
     def __init__(self, store: GenerationStore) -> None:
         self._store = store
 
-    def resolve(self, generation_id: str, relative_path: str) -> Path:
-        gen_dir = (self._store.generations_root / generation_id).resolve()
+    def verify_head_manifest(self, head: GenerationHead) -> ArtifactManifest:
+        """Load and strictly verify that a Generation manifest matches its pinned Head (R6-06)."""
+        gen_dir = (self._store.generations_root / head.active_generation_id).resolve()
         manifest_path = gen_dir / MANIFEST_NAME
         if not manifest_path.is_file():
             raise WorkspaceError(
                 "workspace.snapshot_expired",
-                f"Generation '{generation_id}' manifest not found.",
+                f"Generation '{head.active_generation_id}' manifest not found.",
                 category="concurrency",
             )
-        manifest = ArtifactManifest.from_file(manifest_path)
+        try:
+            manifest = ArtifactManifest.from_file(manifest_path)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation '{head.active_generation_id}' manifest is corrupt: {exc}",
+                category="concurrency",
+            ) from exc
+        if manifest.attempt_id != head.active_generation_id:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Manifest attempt_id '{manifest.attempt_id}' != head '{head.active_generation_id}'.",
+                category="concurrency",
+            )
+        if not head.step_id or manifest.step_id != head.step_id:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Manifest step_id '{manifest.step_id}' != head '{head.step_id}'.",
+                category="concurrency",
+            )
+        if self._store.step_id != "step" and head.step_id != self._store.step_id:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Head step_id '{head.step_id}' != expected step '{self._store.step_id}'.",
+                category="concurrency",
+            )
+        if not head.manifest_sha256 or manifest.manifest_sha256 != head.manifest_sha256:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Manifest digest mismatch for generation '{head.active_generation_id}'.",
+                category="concurrency",
+            )
+        return manifest
+
+    def resolve(
+        self,
+        generation_id: str,
+        relative_path: str,
+        *,
+        expected_head: GenerationHead | None = None,
+    ) -> Path:
+        gen_dir = (self._store.generations_root / generation_id).resolve()
+        if expected_head is not None:
+            manifest = self.verify_head_manifest(expected_head)
+        else:
+            manifest_path = gen_dir / MANIFEST_NAME
+            if not manifest_path.is_file():
+                raise WorkspaceError(
+                    "workspace.snapshot_expired",
+                    f"Generation '{generation_id}' manifest not found.",
+                    category="concurrency",
+                )
+            manifest = ArtifactManifest.from_file(manifest_path)
+            if manifest.attempt_id != generation_id:
+                raise WorkspaceError(
+                    "artifact.corrupt_or_stale",
+                    f"Manifest attempt_id '{manifest.attempt_id}' != generation '{generation_id}'.",
+                    category="concurrency",
+                )
         valid_paths = {f.relative_path for f in manifest.files}
         normalized = Path(relative_path).as_posix().lstrip("./")
         if normalized not in valid_paths:
@@ -965,25 +1089,33 @@ def evaluate_resume_eligibility(
         head = store.read_head()
         gen_id = head.active_generation_id if head is not None else None
     if not gen_id:
-        return ResumeDecision(False, "no_active_generation")
+        return ResumeDecision(eligible=False, reason="no_active_generation")
     gen_dir = store.generations_root / gen_id
     manifest_path = gen_dir / MANIFEST_NAME
     if not manifest_path.is_file():
-        return ResumeDecision(False, "manifest_missing", gen_id)
+        return ResumeDecision(
+            eligible=False, reason="manifest_missing", active_generation_id=gen_id
+        )
     manifest = ArtifactManifest.from_file(manifest_path)
     if expected_upstream_generations:
         for step, expected_gen in expected_upstream_generations.items():
             if manifest.upstream_generation_ids.get(step) != expected_gen:
                 return ResumeDecision(
-                    False,
-                    f"upstream_generation_changed:{step}",
-                    gen_id,
+                    eligible=False,
+                    reason=f"upstream_generation_changed:{step}",
+                    active_generation_id=gen_id,
                 )
     present = {f.relative_path for f in manifest.files}
     for req in required_relative_paths:
         if req not in present:
-            return ResumeDecision(False, f"missing_required_artifact:{req}", gen_id)
+            return ResumeDecision(
+                eligible=False,
+                reason=f"missing_required_artifact:{req}",
+                active_generation_id=gen_id,
+            )
     resolver = ArtifactResolver(store)
     if not resolver.verify_integrity(gen_id):
-        return ResumeDecision(False, "artifact_checksum_mismatch", gen_id)
-    return ResumeDecision(True, "verified", gen_id)
+        return ResumeDecision(
+            eligible=False, reason="artifact_checksum_mismatch", active_generation_id=gen_id
+        )
+    return ResumeDecision(eligible=True, reason="verified", active_generation_id=gen_id)

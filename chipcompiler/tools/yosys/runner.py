@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 import logging
 import os
-import re
 import subprocess
 import zlib
 from pathlib import Path
@@ -37,115 +36,185 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
         compress_file_atomic(staged, target, remove_source=True)
 
 
-def _strip_verilog_comments(
-    line: str,
-    in_block_comment: bool,
-    in_string: bool = False,
-) -> tuple[str, bool, bool]:
-    """Lexical single-line stripper for Verilog comments and string literal interiors (P1-14).
+def _scan_verilog_netlist(
+    stream,
+    *,
+    top: str | None,
+) -> tuple[bool, bool, bool, bool, str | None]:
+    """Full-stream Verilog lexical scanner for netlist completeness verification (P1-14 / R6-14).
 
-    Replaces string literal contents with empty quotes (`""`) and carries `in_string` across
-    Verilog `\\`-continued multiline strings so `"abc\\\\\\nendmodule"` cannot spoof module closure.
+    Handles escaped identifiers (`\\foo.endmodule `, `\\foo.module `, `\\a//b `) BEFORE comment/string
+    scanning, treats `[A-Za-z0-9_$]` as identifier characters (`foo$endmodule`), carries pending
+    `module` declarations across newlines (`module\\ntop;`), tracks all open modules so truncated
+    trailing modules (`module top; endmodule module another;`) fail, and validates terminal lexer
+    state at EOF (rejecting unterminated `/*` block comments or `"` string literals).
     """
-    out: list[str] = []
-    i = 0
-    n = len(line)
-    while i < n:
-        if in_block_comment:
-            end = line.find("*/", i)
-            if end == -1:
-                return "".join(out), True, False
-            in_block_comment = False
-            i = end + 2
-            continue
-        ch = line[i]
-        if in_string:
+    saw_content = False
+    matched_top = False
+    in_any_module = False
+    in_top_module = False
+    top_closed = False
+    pending_module_name = False
+    in_block_comment = False
+    in_string = False
+    str_escape = False
+    str_escape_cr = False
+    in_escaped_ident = False
+    escaped_buf: list[str] = []
+    ident_buf: list[str] = []
+    structural_error: str | None = None
+
+    def _on_token(kind: str, text: str) -> None:
+        nonlocal saw_content, matched_top, in_any_module, in_top_module, top_closed
+        nonlocal pending_module_name, structural_error
+        saw_content = True
+        if structural_error is not None:
+            return
+        if pending_module_name:
+            if kind in ("ident", "escaped_ident"):
+                pending_module_name = False
+                if not top or text == top:
+                    matched_top = True
+                    in_top_module = True
+                return
+            structural_error = "malformed module declaration"
+            pending_module_name = False
+            return
+        if kind == "ident" and text == "module":
+            if in_any_module:
+                structural_error = "unclosed module before next module declaration"
+                return
+            in_any_module = True
+            pending_module_name = True
+        elif kind == "ident" and text == "endmodule":
+            if not in_any_module:
+                structural_error = "unexpected endmodule without open module"
+                return
+            in_any_module = False
+            if in_top_module:
+                top_closed = True
+                in_top_module = False
+
+    def _flush_ident() -> None:
+        if ident_buf:
+            tok = "".join(ident_buf)
+            ident_buf.clear()
+            _on_token("ident", tok)
+
+    def _flush_escaped() -> None:
+        if escaped_buf:
+            tok = "".join(escaped_buf)
+            escaped_buf.clear()
+            _on_token("escaped_ident", tok)
+
+    for raw_line in stream:
+        i = 0
+        n = len(raw_line)
+        while i < n:
+            ch = raw_line[i]
+            if in_block_comment:
+                end = raw_line.find("*/", i)
+                if end == -1:
+                    break
+                in_block_comment = False
+                i = end + 2
+                continue
+            if in_string:
+                if str_escape_cr:
+                    str_escape_cr = False
+                    if ch == "\n":
+                        i += 1
+                        continue
+                if str_escape:
+                    str_escape = False
+                    if ch == "\r":
+                        str_escape_cr = True
+                    i += 1
+                    continue
+                if ch == "\\":
+                    str_escape = True
+                    i += 1
+                    continue
+                if ch == '"':
+                    in_string = False
+                    i += 1
+                    continue
+                if ch == "\n":
+                    structural_error = structural_error or "unterminated string literal"
+                    in_string = False
+                    i += 1
+                    continue
+                i += 1
+                continue
+            if in_escaped_ident:
+                if ch.isspace():
+                    in_escaped_ident = False
+                    _flush_escaped()
+                else:
+                    escaped_buf.append(ch)
+                i += 1
+                continue
             if ch == "\\":
-                if i + 1 >= n:
-                    return "".join(out), False, True
-                nxt = line[i + 1]
-                if nxt == "\n":
-                    return "".join(out), False, True
-                if nxt == "\r" and i + 2 < n and line[i + 2] == "\n":
-                    return "".join(out), False, True
-                i += 2
+                _flush_ident()
+                in_escaped_ident = True
+                escaped_buf.clear()
+                i += 1
                 continue
+            if ch == "/" and i + 1 < n:
+                nxt = raw_line[i + 1]
+                if nxt == "/":
+                    _flush_ident()
+                    break
+                if nxt == "*":
+                    _flush_ident()
+                    in_block_comment = True
+                    i += 2
+                    continue
             if ch == '"':
-                in_string = False
-                out.append('"')
+                _flush_ident()
+                in_string = True
+                saw_content = True
                 i += 1
                 continue
-            if ch == "\n":
-                in_string = False
-                out.append("\n")
+            if ch.isalnum() or ch in ("_", "$"):
+                ident_buf.append(ch)
                 i += 1
                 continue
+            _flush_ident()
+            if not ch.isspace():
+                saw_content = True
             i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append('"')
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n:
-            nxt = line[i + 1]
-            if nxt == "/":
-                break
-            if nxt == "*":
-                in_block_comment = True
-                out.append(" ")
-                i += 2
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out), in_block_comment, in_string
+        if in_escaped_ident:
+            # Escaped identifier ended at EOF without trailing whitespace on this line
+            # (only flush at EOF below if stream ends; if line ended with \n, space above flushed it).
+            pass
+    _flush_ident()
+    if in_escaped_ident:
+        in_escaped_ident = False
+        _flush_escaped()
+    if in_block_comment:
+        structural_error = structural_error or "unterminated block comment"
+    if in_string:
+        structural_error = structural_error or "unterminated string literal"
+    if pending_module_name or in_any_module:
+        structural_error = structural_error or "truncated module missing endmodule"
+    return saw_content, matched_top, top_closed, in_any_module, structural_error
 
 
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
-    """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14).
-
-    Streams line-by-line with Verilog comment & multiline-string lexing and ordered keyword scanning
-    so `module top; // endmodule`, `initial $display("abc\\\\\\nendmodule");`, and
-    `module top;\\nmodule sub; endmodule` cannot spoof top-module closure.
-    """
+    """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14 / R6-14)."""
     top = workspace.design.top_module or workspace.design.name
-    top_name_re = (
-        re.compile(rf"^\s+\\?{re.escape(top)}(?:\s*[#(;]|\s*$)")
-        if top
-        else re.compile(r"^\s+\S+")
-    )
-    keyword_re = re.compile(r"(?<!\\)\b(module|endmodule)\b")
-    saw_content = False
-    matched_top = False
-    in_top_module = False
-    top_closed = False
-    in_block_comment = False
-    in_string = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
-            for raw_line in stream:
-                line, in_block_comment, in_string = _strip_verilog_comments(
-                    raw_line, in_block_comment, in_string
-                )
-                if line.strip():
-                    saw_content = True
-                for match in keyword_re.finditer(line):
-                    kw = match.group(1)
-                    if kw == "module":
-                        if in_top_module:
-                            # A new module began before closing top module -> top module is truncated/unclosed!
-                            return f"output netlist {netlist} has unclosed top module {top!r}"
-                        if top_name_re.match(line[match.end() :]):
-                            matched_top = True
-                            in_top_module = True
-                    elif kw == "endmodule":
-                        if in_top_module:
-                            top_closed = True
-                            in_top_module = False
+            saw_content, matched_top, top_closed, _in_any, structural_error = _scan_verilog_netlist(
+                stream, top=top
+            )
     except (OSError, EOFError, zlib.error) as exc:
         return f"output netlist {netlist} could not be read: {exc}"
     if not saw_content:
         return f"output netlist {netlist} is empty"
+    if structural_error is not None:
+        return f"output netlist {netlist} is truncated or malformed ({structural_error})"
     if not matched_top:
         if top:
             return f"output netlist {netlist} does not define top module {top!r}"
@@ -252,7 +321,11 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
             # Remove any stale output artifacts before invoking Yosys so a clean exit
             # can never silently accept outputs left behind by an earlier attempt (P1-14).
-            for stale_target in (step.output.verilog, step.output.sim_verilog, step.output.golden_verilog):
+            for stale_target in (
+                step.output.verilog,
+                step.output.sim_verilog,
+                step.output.golden_verilog,
+            ):
                 if stale_target:
                     for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
                         if p.is_file():

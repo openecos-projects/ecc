@@ -65,7 +65,9 @@ def run_klayout_batch(
     log_file.parent.mkdir(parents=True, exist_ok=True)
     active_runner = get_active_managed_runner()
     if active_runner is not None:
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout")
+        attempt_id = str(
+            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout"
+        )
         spec = InvocationSpec(
             argv=tuple(cmd),
             cwd=log_file.parent,
@@ -96,20 +98,34 @@ def run_klayout_batch(
             else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
         )
         completed = subprocess.CompletedProcess(cmd, raw_rc, stdout_text, stderr_text)
-        term_rec = inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
+        term_rec = (
+            inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
+        )
         record_child_termination(
             {
                 "attempt_id": attempt_id,
                 "invocation_id": "klayout_batch",
                 "tool_id": "klayout",
                 "raw_returncode": raw_rc,
-                "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                "signal_number": inv_report.signal_number
+                if inv_report.signal_number is not None
+                else (-raw_rc if raw_rc < 0 else None),
                 "timed_out": inv_report.timed_out,
                 "stop_events": list(term_rec.get("stop_events") or []),
                 "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
                 "tool_result_status": inv_report.tool_result_status,
             }
         )
+        log_text = completed.stdout or ""
+        if completed.stderr:
+            if log_text and not log_text.endswith("\n"):
+                log_text += "\n"
+            log_text += completed.stderr
+        log_file.write_text(log_text, encoding="utf-8")
+        # R6-03: An already-established timeout MUST fail closed even if KLayout caught SIGTERM and exited 0!
+        if inv_report.timed_out or term_rec.get("effective_stop_event_id"):
+            raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout_text, stderr=stderr_text)
+        return completed
     else:
         completed = subprocess.run(
             cmd,
@@ -120,7 +136,9 @@ def run_klayout_batch(
         )
         record_child_termination(
             {
-                "attempt_id": str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout"),
+                "attempt_id": str(
+                    get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout"
+                ),
                 "invocation_id": "klayout_batch",
                 "tool_id": "klayout",
                 "raw_returncode": completed.returncode,
