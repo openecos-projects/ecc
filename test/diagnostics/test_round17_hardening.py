@@ -378,3 +378,257 @@ def test_r16_05_termination_canonicalization_normalizes_empty_strings_and_unknow
     ba3 = deduplicate_child_terminations([b_unknown_status, a_no_status], attempt_id="a")
     assert ab3 == ba3
     assert "tool_result_status" not in ab3[0]
+
+
+def test_r17_01_exclusive_seal_link_blocks_eexist_overwrite_and_preserves_foreign_inode(
+    tmp_path: Path, monkeypatch
+):
+    """R17-01: os.link EEXIST during O_TMPFILE seal MUST fail closed without falling back to
+    os.replace or deleting a foreign destination file.
+    """
+    import chipcompiler.engine.storage.seal as seal_mod
+
+    step_dir = tmp_path / "01_syn_r1701"
+    store = GenerationStore(step_dir, "synthesis")
+    stg = store.prepare_staging("E1")
+    write_staged_bytes_nofollow(stg, ("out.v",), b"new_bytes")
+
+    real_link = seal_mod.os.link
+    foreign_path: list[Path] = []
+
+    def _collide_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+        if dst == "out.v" and dst_dir_fd is not None:
+            # Plant a foreign file at destination right before exclusive link!
+            for wrapper in store.generations_root.iterdir():
+                if wrapper.name.startswith(".seal."):
+                    fp = wrapper / "E1" / "out.v"
+                    fp.write_bytes(b"FOREIGN_PRECIOUS")
+                    foreign_path.append(fp)
+            raise FileExistsError(errno.EEXIST, "File exists", dst)
+        return real_link(
+            src,
+            dst,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
+
+    monkeypatch.setattr(seal_mod.os, "link", _collide_link)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("E1")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store.read_head() is None
+    assert foreign_path and foreign_path[0].read_bytes() == b"FOREIGN_PRECIOUS"
+
+
+def test_r17_02_pre_head_tamper_and_rename_during_uncertain_marker_blocked(
+    tmp_path: Path, monkeypatch
+):
+    """R17-02: Mutation or same-parent rename during mark_commit_uncertain MUST abort pre-Head."""
+    step_dir = tmp_path / "01_syn_r1702"
+    store = GenerationStore(step_dir, "synthesis")
+    stg = store.prepare_staging("M1")
+    write_staged_bytes_nofollow(stg, ("out.v",), b"good")
+
+    orig_mark = store.pin_registry.mark_commit_uncertain
+
+    def _rename_during_mark(gid: str) -> None:
+        orig_mark(gid)
+        if gid == "M1":
+            os.chmod(store.generations_root / "M1", 0o755)
+            (store.generations_root / "M1").rename(store.generations_root / "M1_moved")
+
+    monkeypatch.setattr(store.pin_registry, "mark_commit_uncertain", _rename_during_mark)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("M1")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store.read_head() is None
+
+
+def test_r17_03_cleanup_eio_and_foreign_staging_replacement_fail_safe(tmp_path: Path, monkeypatch):
+    """R17-03: (a) Published wrapper cleanup EIO aborts commit before Head;
+    (b) Post-Head staging cleanup NEVER deletes a foreign directory planted at .staging/<id>.
+    """
+    import chipcompiler.engine.storage.commit as commit_mod
+    import chipcompiler.engine.storage.seal_cleanup as sc_mod
+
+    step_a = tmp_path / "01_syn_r1703a"
+    store_a = GenerationStore(step_a, "synthesis")
+    stg_a = store_a.prepare_staging("W1")
+    write_staged_bytes_nofollow(stg_a, ("out.v",), b"w1")
+
+    real_listdir = sc_mod.os.listdir
+    real_cleanup = commit_mod.cleanup_sealed_assembly
+    target_wrapper_ino: list[int] = []
+
+    def _capture_and_cleanup(gen_fd, assembly, *, published):
+        if published:
+            target_wrapper_ino.append(assembly.parent_inode[1])
+        return real_cleanup(gen_fd, assembly, published=published)
+
+    def _eio_listdir(path="."):
+        if (
+            isinstance(path, int)
+            and target_wrapper_ino
+            and os.fstat(path).st_ino == target_wrapper_ino[0]
+        ):
+            raise OSError(errno.EIO, "wrapper listdir EIO")
+        return real_listdir(path)
+
+    monkeypatch.setattr(commit_mod, "cleanup_sealed_assembly", _capture_and_cleanup)
+    monkeypatch.setattr(sc_mod.os, "listdir", _eio_listdir)
+    with pytest.raises(GenerationCommitError) as exc:
+        store_a.commit_generation("W1")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store_a.read_head() is None
+
+    # (b) Replacing .staging/W2 with a foreign 0o555 directory right before post-Head cleanup
+    step_b = tmp_path / "01_syn_r1703b"
+    store_b = GenerationStore(step_b, "synthesis")
+    stg_b = store_b.prepare_staging("W2")
+    write_staged_bytes_nofollow(stg_b, ("out.v",), b"w2")
+
+    foreign_dir = tmp_path / "foreign_precious_dir"
+    foreign_dir.mkdir()
+    (foreign_dir / "keep.txt").write_text("KEEP_FOREIGN", encoding="utf-8")
+    os.chmod(foreign_dir / "keep.txt", 0o444)
+    os.chmod(foreign_dir, 0o555)
+
+    real_write_head = commit_mod.write_json_in_dir_fd
+
+    def _swap_staging_on_head(*args, **kwargs):
+        res = real_write_head(*args, **kwargs)
+        moved = tmp_path / "old_stg_w2"
+        (store_b.staging_root / "W2").rename(moved)
+        os.chmod(foreign_dir, 0o755)
+        foreign_dir.rename(store_b.staging_root / "W2")
+        os.chmod(store_b.staging_root / "W2", 0o555)
+        return res
+
+    monkeypatch.setattr(commit_mod, "write_json_in_dir_fd", _swap_staging_on_head)
+    store_b.commit_generation("W2")
+    monkeypatch.undo()
+    assert (store_b.staging_root / "W2" / "keep.txt").read_text(encoding="utf-8") == "KEEP_FOREIGN"
+
+
+def test_r17_04_existing_ledger_snapshot_read_eio_aborts_without_deleting_ledger(
+    tmp_path: Path, monkeypatch
+):
+    """R17-04: Snapshot read EIO on existing flow.json aborts BEFORE replacing or unlinking."""
+    ws_dir = tmp_path / "ws_r17_04"
+    (ws_dir / "home").mkdir(parents=True)
+    data = cast(
+        "dict[str, Any]",
+        build_dynamic_flow_data(
+            {"start_step": "synthesis", "end_step": "synthesis", "skip_steps": []}
+        ),
+    )
+    step_dir = ws_dir / str(data["steps"][0]["directory"])
+    step_dir.mkdir(parents=True)
+    data["steps"][0]["state"] = StateEnum.Ongoing.value
+
+    ws = Workspace(directory=ws_dir, design=OriginDesign(name="gcd", top_module="gcd"))
+    ws.flow.path = ws_dir / "home" / "flow.json"
+    ws.flow.data = cast("FlowDocument", data)
+    assert save_ledger(ws.flow) is True
+    original_flow = (ws_dir / "home" / "flow.json").read_bytes()
+    original_state = (step_dir / STATE_FILE).read_bytes()
+
+    real_read_bytes = Path.read_bytes
+
+    def _eio_on_flow(self: Path) -> bytes:
+        if self == ws_dir / "home" / "flow.json":
+            raise OSError(errno.EIO, "snapshot read EIO")
+        return real_read_bytes(self)
+
+    ws.flow.data.get("steps", [])[0]["state"] = StateEnum.Success.value
+    monkeypatch.setattr(Path, "read_bytes", _eio_on_flow)
+    assert save_ledger(ws.flow) is False
+    monkeypatch.undo()
+    assert (ws_dir / "home" / "flow.json").read_bytes() == original_flow
+    assert (step_dir / STATE_FILE).read_bytes() == original_state
+
+
+def test_r17_05_gc_suspends_on_malformed_or_cross_generation_pointer_digests(tmp_path: Path):
+    """R17-05: Non-64-hex digest ('x') or cross-generation digest mismatch suspends GC."""
+    ws_dir = tmp_path / "ws_r17_05"
+    (ws_dir / "home").mkdir(parents=True)
+    step_dir = ws_dir / "01_synthesis_ecc"
+    store = GenerationStore(step_dir, "synthesis")
+
+    res_d = store.commit_generation("D") if False else None
+    stg_d = store.prepare_staging("D")
+    write_staged_bytes_nofollow(stg_d, ("out.v",), b"D_bytes")
+    res_d = store.commit_generation("D")
+    stg_s = store.prepare_staging("S")
+    write_staged_bytes_nofollow(stg_s, ("out.v",), b"S_bytes")
+    store.commit_generation("S")
+
+    # 1. Malformed digest 'x' in flow.json -> suspend GC
+    (ws_dir / "home" / "flow.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "steps": [
+                    {
+                        "name": "synthesis",
+                        "tool": "ecc",
+                        "state": "Success",
+                        "directory": "01_synthesis_ecc",
+                        "category": "flow",
+                        "active_generation_id": "S",
+                        "manifest_sha256": "x",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert GenerationStore(step_dir, "synthesis").collect_garbage() == ([], ["D", "S"])
+
+    # 2. Cross-generation mismatch: S paired with D's valid digest -> suspend GC (D survives!)
+    (ws_dir / "home" / "flow.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "steps": [
+                    {
+                        "name": "synthesis",
+                        "tool": "ecc",
+                        "state": "Success",
+                        "directory": "01_synthesis_ecc",
+                        "category": "flow",
+                        "active_generation_id": "S",
+                        "manifest_sha256": res_d.head.manifest_sha256,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert GenerationStore(step_dir, "synthesis").collect_garbage() == ([], ["D", "S"])
+
+
+def test_r17_06_supported_tool_result_status_failed_preserved_and_beats_ok():
+    """R17-06: Producer-emitted 'failed' status survives canonicalization and beats 'ok'."""
+    rec_failed = {
+        "attempt_id": "a",
+        "invocation_id": "i",
+        "tool_id": "ecc",
+        "tool_result_status": "failed",
+    }
+    rec_ok = {
+        "attempt_id": "a",
+        "invocation_id": "i",
+        "tool_id": "ecc",
+        "tool_result_status": "ok",
+    }
+    single = deduplicate_child_terminations([rec_failed], attempt_id="a")
+    assert single[0]["tool_result_status"] == "failed"
+    ab = deduplicate_child_terminations([rec_failed, rec_ok], attempt_id="a")
+    ba = deduplicate_child_terminations([rec_ok, rec_failed], attempt_id="a")
+    assert ab == ba
+    assert ab[0]["tool_result_status"] == "failed"

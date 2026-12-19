@@ -51,12 +51,20 @@ RESULT_FIELDS: Final = (
 RUN_MARKERS: Final = ("execution", "runtime_operation")
 
 
+_HEX_DIGITS: Final = frozenset("0123456789abcdef")
+
+
+def is_valid_sha256_hex(value: object) -> bool:
+    """Return True iff *value* is a canonical 64-char lowercase hexadecimal SHA-256 digest."""
+    return isinstance(value, str) and len(value) == 64 and all(ch in _HEX_DIGITS for ch in value)
+
+
 def validate_generation_pointer(
     record: Mapping[str, object],
     *,
     step_name: str = "step",
 ) -> tuple[str | None, str | None]:
-    """Validate ``(active_generation_id, manifest_sha256)`` as an indivisible pair (R10-05)."""
+    """Validate ``(active_generation_id, manifest_sha256)`` as an indivisible pair (R17-05)."""
     has_gen_key = "active_generation_id" in record
     has_sha_key = "manifest_sha256" in record
     if not has_gen_key and not has_sha_key:
@@ -64,13 +72,13 @@ def validate_generation_pointer(
     rec_gen = record.get("active_generation_id")
     rec_sha = record.get("manifest_sha256")
     valid_gen = isinstance(rec_gen, str) and bool(rec_gen.strip())
-    valid_sha = isinstance(rec_sha, str) and bool(rec_sha.strip())
+    valid_sha = is_valid_sha256_hex(rec_sha)
     if has_gen_key != has_sha_key or not valid_gen or not valid_sha:
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
             (
-                f"Incomplete generation pointer on step '{step_name}': "
-                "active_generation_id and manifest_sha256 must be persisted together."
+                f"Incomplete or malformed generation pointer on step '{step_name}': "
+                "active_generation_id and a 64-hex manifest_sha256 must be persisted together."
             ),
             category="concurrency",
         )
