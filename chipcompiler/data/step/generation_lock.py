@@ -289,6 +289,91 @@ def ensure_subdir_nofollow(
     return target
 
 
+def rmtree_in_dir_fd(
+    parent_fd: int,
+    name: str,
+    *,
+    expected_parent_path: Path | None = None,
+    missing_ok: bool = False,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+) -> None:
+    """Recursively delete directory *name* strictly inside *parent_fd* without following symlinks
+    or re-resolving pathnames (R12-02).
+
+    When *expected_parent_path* is provided, fences against parent directory replacement right
+    before opening and right before final ``rmdir``.
+    """
+    safe_name = validate_single_component(
+        name,
+        label="directory entry",
+        error_cls=error_cls,
+        category="auth_security",
+    )
+    if expected_parent_path is not None:
+        verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+    def _clear_dir_fd(dir_fd: int) -> None:
+        for child_name in os.listdir(dir_fd):
+            try:
+                st = os.lstat(child_name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                try:
+                    child_fd = os.open(child_name, dir_flags, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    _raise_dir_open_error(
+                        exc,
+                        child_name,
+                        path_for_lstat=child_name,
+                        dir_fd=dir_fd,
+                        error_cls=error_cls,
+                        category="auth_security",
+                    )
+                try:
+                    _clear_dir_fd(child_fd)
+                finally:
+                    os.close(child_fd)
+                with suppress(FileNotFoundError):
+                    os.rmdir(child_name, dir_fd=dir_fd)
+            else:
+                with suppress(FileNotFoundError):
+                    os.unlink(child_name, dir_fd=dir_fd)
+
+    try:
+        target_fd = os.open(safe_name, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if missing_ok:
+            return
+        raise
+    except OSError as exc:
+        _raise_dir_open_error(
+            exc,
+            safe_name,
+            path_for_lstat=safe_name,
+            dir_fd=parent_fd,
+            error_cls=error_cls,
+            category="auth_security",
+        )
+    try:
+        if expected_parent_path is not None:
+            verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
+        _clear_dir_fd(target_fd)
+    finally:
+        os.close(target_fd)
+    if expected_parent_path is not None:
+        verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
+    try:
+        os.rmdir(safe_name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+
+
 @contextmanager
 def generation_store_lock(
     generations_root: Path | None,

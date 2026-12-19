@@ -692,142 +692,142 @@ class ProcessManagedToolRunner:
             except OSError:
                 return None, None
 
-        cg_before_path, oom_before = _read_self_cgroup_oom_kills()
-
-        started = time.monotonic()
-        timed_out = False
-        stop_events: list[dict[str, Any]] = []
-        crash_pipe_bytes = b""
-
+        # R12-02: Single outer descriptor cleanup boundary covering spawn, wait, termination-record
+        # persistence, and result validation so NO OSError/exception can ever leak result_dir_fd!
         try:
-            with stdout_log.open("wb") as out_fh, stderr_log.open("wb") as err_fh:
-                proc = subprocess.Popen(
-                    list(spec.argv),
-                    cwd=str(spec.cwd),
-                    env=env,
-                    stdout=out_fh,
-                    stderr=err_fh,
-                    pass_fds=tuple(pass_fds),
-                    preexec_fn=_child_preexec_setup,
-                )
-                # Parent closes its copy of write end immediately after spawn, while retaining
-                # result_dir_fd so post-exit tool-result validation reads ONLY the original trusted
-                # directory inode and rejects post-spawn parent replacement (R11-02).
-                os.close(crash_w_fd)
-                crash_w_fd = -1
-                pgid = proc.pid
-                try:
-                    raw_rc = proc.wait(timeout=spec.timeout_sec)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    stop_events.append(
-                        {
-                            "event_id": f"stop_timeout_{spec.invocation_id}",
-                            "reason": "step_timeout",
-                            "accepted_seq": 1,
-                            "dispatch_state": "sent",
-                        }
+            cg_before_path, oom_before = _read_self_cgroup_oom_kills()
+
+            started = time.monotonic()
+            timed_out = False
+            stop_events: list[dict[str, Any]] = []
+            crash_pipe_bytes = b""
+
+            try:
+                with stdout_log.open("wb") as out_fh, stderr_log.open("wb") as err_fh:
+                    proc = subprocess.Popen(
+                        list(spec.argv),
+                        cwd=str(spec.cwd),
+                        env=env,
+                        stdout=out_fh,
+                        stderr=err_fh,
+                        pass_fds=tuple(pass_fds),
+                        preexec_fn=_child_preexec_setup,
                     )
-                    with suppress(ProcessLookupError):
-                        os.killpg(pgid, signal.SIGTERM)
+                    # Parent closes its copy of write end immediately after spawn, while retaining
+                    # result_dir_fd so post-exit tool-result validation reads ONLY the original
+                    # trusted directory inode and rejects post-spawn parent replacement (R11-02).
+                    os.close(crash_w_fd)
+                    crash_w_fd = -1
+                    pgid = proc.pid
                     try:
-                        raw_rc = proc.wait(timeout=spec.cleanup_budget.tool_grace_sec)
+                        raw_rc = proc.wait(timeout=spec.timeout_sec)
                     except subprocess.TimeoutExpired:
+                        timed_out = True
+                        stop_events.append(
+                            {
+                                "event_id": f"stop_timeout_{spec.invocation_id}",
+                                "reason": "step_timeout",
+                                "accepted_seq": 1,
+                                "dispatch_state": "sent",
+                            }
+                        )
+                        with suppress(ProcessLookupError):
+                            os.killpg(pgid, signal.SIGTERM)
+                        try:
+                            raw_rc = proc.wait(timeout=spec.cleanup_budget.tool_grace_sec)
+                        except subprocess.TimeoutExpired:
+                            with suppress(ProcessLookupError):
+                                os.killpg(pgid, signal.SIGKILL)
+                            raw_rc = proc.wait()
+                    finally:
                         with suppress(ProcessLookupError):
                             os.killpg(pgid, signal.SIGKILL)
-                        raw_rc = proc.wait()
-                finally:
-                    with suppress(ProcessLookupError):
-                        os.killpg(pgid, signal.SIGKILL)
-            # Drain non-blocking crash pipe after child exit
-            try:
-                crash_pipe_bytes = os.read(crash_r_fd, 4096)
-            except BlockingIOError:
-                crash_pipe_bytes = b""
-        except BaseException:
-            if result_dir_fd >= 0:
-                os.close(result_dir_fd)
-                result_dir_fd = -1
-            raise
-        finally:
-            if crash_w_fd >= 0:
-                os.close(crash_w_fd)
-            os.close(crash_r_fd)
+                # Drain non-blocking crash pipe after child exit
+                try:
+                    crash_pipe_bytes = os.read(crash_r_fd, 4096)
+                except BlockingIOError:
+                    crash_pipe_bytes = b""
+            finally:
+                if crash_w_fd >= 0:
+                    os.close(crash_w_fd)
+                    crash_w_fd = -1
+                if crash_r_fd >= 0:
+                    os.close(crash_r_fd)
+                    crash_r_fd = -1
 
-        duration = time.monotonic() - started
-        signal_number = -raw_rc if raw_rc < 0 else None
-        signal_name = _SIGNAL_NAMES.get(signal_number) if signal_number is not None else None
-        raw_crash = decode_raw_crash_bytes(crash_pipe_bytes) or decode_raw_crash_record(
-            crash_raw_path
-        )
+            duration = time.monotonic() - started
+            signal_number = -raw_rc if raw_rc < 0 else None
+            signal_name = _SIGNAL_NAMES.get(signal_number) if signal_number is not None else None
+            raw_crash = decode_raw_crash_bytes(crash_pipe_bytes) or decode_raw_crash_record(
+                crash_raw_path
+            )
 
-        cg_after_path, oom_after = _read_self_cgroup_oom_kills()
-        resource_events: list[dict[str, Any]] = []
-        if (
-            cg_before_path is not None
-            and cg_after_path == cg_before_path
-            and oom_before is not None
-            and oom_after is not None
-            and oom_after >= oom_before
-        ):
-            delta = oom_after - oom_before
-            if delta > 0:
-                resource_events.append(
-                    {
-                        "kind": "oom_kill",
-                        "oom_killed": True,
-                        "oom_kill_delta": delta,
-                        "control_group": cg_after_path,
-                    }
-                )
+            cg_after_path, oom_after = _read_self_cgroup_oom_kills()
+            resource_events: list[dict[str, Any]] = []
+            if (
+                cg_before_path is not None
+                and cg_after_path == cg_before_path
+                and oom_before is not None
+                and oom_after is not None
+                and oom_after >= oom_before
+            ):
+                delta = oom_after - oom_before
+                if delta > 0:
+                    resource_events.append(
+                        {
+                            "kind": "oom_kill",
+                            "oom_killed": True,
+                            "oom_kill_delta": delta,
+                            "control_group": cg_after_path,
+                        }
+                    )
 
-        # Control-channel-first persistence of TerminationRecord
-        term_record: dict[str, Any] = {
-            "schema_version": 1,
-            "termination_id": f"term_{spec.attempt_id}_{spec.invocation_id}",
-            "attempt_id": spec.attempt_id,
-            "scope": "invocation",
-            "runtime_identity": {
-                "pid": proc.pid,
-                "pgid": pgid,
-                "tool_id": spec.tool_id,
-                "tool_version": spec.tool_version,
-                "pass_id": spec.pass_id,
-                "invocation_id": spec.invocation_id,
-            },
-            "observed_exit": {
-                "kind": "posix_child",
-                "raw_returncode": raw_rc,
-                "signal_number": signal_number,
-                "signal_name": signal_name,
-                "source": "waitpid",
-            },
-            "stop_events": stop_events,
-            "resource_events": resource_events,
-            "effective_stop_event_id": (
-                stop_events[0]["event_id"]
-                if timed_out and signal_number not in {4, 6, 7, 8, 11}
-                else None
-            ),
-            "evidence_complete": True,
-            "core_dump_policy": {
-                "safe": core_policy.safe,
-                "pipe_collector_detected": core_policy.pipe_collector_detected,
-                "rlimit_core_zero": core_policy.rlimit_core_zero,
-                "preexec_rlimit_core_zero": True,
-                # Linux resets PR_SET_DUMPABLE on execve(); never claim true from preexec alone!
-                "child_pr_set_dumpable_zero": False,
-                "warning": core_policy.warning,
-            },
-        }
-        if raw_crash is not None:
-            term_record["raw_crash_fact"] = raw_crash
-        _write_json_atomic(termination_path, term_record)
+            # Control-channel-first persistence of TerminationRecord
+            term_record: dict[str, Any] = {
+                "schema_version": 1,
+                "termination_id": f"term_{spec.attempt_id}_{spec.invocation_id}",
+                "attempt_id": spec.attempt_id,
+                "scope": "invocation",
+                "runtime_identity": {
+                    "pid": proc.pid,
+                    "pgid": pgid,
+                    "tool_id": spec.tool_id,
+                    "tool_version": spec.tool_version,
+                    "pass_id": spec.pass_id,
+                    "invocation_id": spec.invocation_id,
+                },
+                "observed_exit": {
+                    "kind": "posix_child",
+                    "raw_returncode": raw_rc,
+                    "signal_number": signal_number,
+                    "signal_name": signal_name,
+                    "source": "waitpid",
+                },
+                "stop_events": stop_events,
+                "resource_events": resource_events,
+                "effective_stop_event_id": (
+                    stop_events[0]["event_id"]
+                    if timed_out and signal_number not in {4, 6, 7, 8, 11}
+                    else None
+                ),
+                "evidence_complete": True,
+                "core_dump_policy": {
+                    "safe": core_policy.safe,
+                    "pipe_collector_detected": core_policy.pipe_collector_detected,
+                    "rlimit_core_zero": core_policy.rlimit_core_zero,
+                    "preexec_rlimit_core_zero": True,
+                    # Linux resets PR_SET_DUMPABLE on execve(); never claim true from preexec alone!
+                    "child_pr_set_dumpable_zero": False,
+                    "warning": core_policy.warning,
+                },
+            }
+            if raw_crash is not None:
+                term_record["raw_crash_fact"] = raw_crash
+            _write_json_atomic(termination_path, term_record)
 
-        # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass binding
-        # + artifact digests via the pre-opened trusted result_dir_fd (P1-N05 / R11-02).
-        tool_result: dict[str, Any] | None = None
-        try:
+            # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass
+            # binding + artifact digests via the pre-opened trusted result_dir_fd (P1-N05 / R11-02).
+            tool_result: dict[str, Any] | None = None
             if spec.expects_tool_result_json and spec.tool_result_path is not None:
                 tool_result, tool_result_status = _validate_tool_result_file(
                     spec.tool_result_path,
@@ -841,6 +841,12 @@ class ProcessManagedToolRunner:
             else:
                 tool_result_status = "not_expected"
         finally:
+            if crash_w_fd >= 0:
+                os.close(crash_w_fd)
+                crash_w_fd = -1
+            if crash_r_fd >= 0:
+                os.close(crash_r_fd)
+                crash_r_fd = -1
             if result_dir_fd >= 0:
                 os.close(result_dir_fd)
                 result_dir_fd = -1

@@ -408,6 +408,56 @@ def stop_event_matches_scope(
     return not (invocation_id and resolved_inv is not None and resolved_inv != invocation_id)
 
 
+_FATAL_NATIVE_SIGNALS = frozenset({4, 6, 7, 8, 11})
+
+
+def _exit_rc_rank(rc: int) -> tuple[int, int]:
+    if rc < 0:
+        sig = -rc
+        if sig in _FATAL_NATIVE_SIGNALS:
+            return (0, sig)
+        return (1, sig)
+    if rc != 0:
+        return (2, rc)
+    return (3, 0)
+
+
+def normalize_termination_exit(
+    term: Mapping[str, Any] | None,
+    *,
+    raw_returncode: object = None,
+    signal_number: object = None,
+) -> tuple[int | None, int | None]:
+    """Extract canonical ``(raw_returncode, signal_number)`` across flat fields and nested
+    ``observed_exit``, deterministically preserving confirmed fatal native signals (R12-01).
+    """
+    candidate_rcs: list[int] = []
+
+    def _add_rc(val: object) -> None:
+        if type(val) is int:
+            candidate_rcs.append(val)
+
+    def _add_sig(val: object) -> None:
+        if type(val) is int and val > 0:
+            candidate_rcs.append(-val)
+
+    _add_rc(raw_returncode)
+    _add_sig(signal_number)
+    if isinstance(term, Mapping):
+        _add_rc(term.get("raw_returncode"))
+        _add_sig(term.get("signal_number"))
+        obs_exit = term.get("observed_exit")
+        if isinstance(obs_exit, Mapping):
+            _add_rc(obs_exit.get("raw_returncode"))
+            _add_sig(obs_exit.get("signal_number"))
+
+    if not candidate_rcs:
+        return None, None
+    best_rc = min(candidate_rcs, key=_exit_rc_rank)
+    best_sig = -best_rc if best_rc < 0 else None
+    return best_rc, best_sig
+
+
 def sanitize_termination_record(
     raw_term: object,
     *,
@@ -488,6 +538,26 @@ def sanitize_termination_record(
         raw_eff_id = cleaned.get("effective_stop_event_id")
         if not (isinstance(raw_eff_id, str) and raw_eff_id and raw_eff_id in kept_ev_ids):
             cleaned["effective_stop_event_id"] = None
+
+    # R12-01: Normalize nested observed_exit into flat canonical fields BEFORE projection,
+    # deduplication, precommit gating, and D5 arbitration so confirmed fatal native exits can
+    # never vanish due to record representation or ordering.
+    norm_rc, norm_sig = normalize_termination_exit(cleaned)
+    if norm_rc is not None:
+        cleaned["raw_returncode"] = norm_rc
+        cleaned["signal_number"] = norm_sig
+        if isinstance(cleaned.get("observed_exit"), Mapping):
+            obs_copy = dict(cleaned["observed_exit"])
+            obs_copy["raw_returncode"] = norm_rc
+            obs_copy["signal_number"] = norm_sig
+            cleaned["observed_exit"] = obs_copy
+    else:
+        if "raw_returncode" in cleaned and type(cleaned["raw_returncode"]) is not int:
+            cleaned["raw_returncode"] = None
+        if "signal_number" in cleaned and not (
+            type(cleaned["signal_number"]) is int and cleaned["signal_number"] > 0
+        ):
+            cleaned["signal_number"] = None
     return cleaned
 
 
@@ -634,6 +704,30 @@ def deduplicate_child_terminations(
             new_tr = str(item.get("tool_result_status") or "")
             if _TOOL_RESULT_STATUS_RANK.get(new_tr, -1) > _TOOL_RESULT_STATUS_RANK.get(cur_tr, -1):
                 existing["tool_result_status"] = new_tr
+            merged_rc, merged_sig = normalize_termination_exit(
+                existing,
+                raw_returncode=item.get("raw_returncode"),
+                signal_number=item.get("signal_number"),
+            )
+            if isinstance(item.get("observed_exit"), Mapping):
+                merged_rc, merged_sig = normalize_termination_exit(
+                    item,
+                    raw_returncode=merged_rc,
+                    signal_number=merged_sig,
+                )
+            if merged_rc is not None:
+                existing["raw_returncode"] = merged_rc
+                existing["signal_number"] = merged_sig
+            if isinstance(item.get("observed_exit"), Mapping):
+                cur_obs = existing.get("observed_exit")
+                merged_obs = dict(cur_obs) if isinstance(cur_obs, Mapping) else {}
+                for ok_k, ok_v in item["observed_exit"].items():
+                    if merged_obs.get(ok_k) is None and ok_v is not None:
+                        merged_obs[ok_k] = ok_v
+                if merged_rc is not None:
+                    merged_obs["raw_returncode"] = merged_rc
+                    merged_obs["signal_number"] = merged_sig
+                existing["observed_exit"] = merged_obs
             new_stops = item.get("stop_events")
             if isinstance(new_stops, list) and new_stops:
                 existing["stop_events"] = _merge_stop_events(

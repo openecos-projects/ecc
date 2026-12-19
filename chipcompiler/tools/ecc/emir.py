@@ -6,8 +6,12 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
-from chipcompiler.data.config_params.emir import SYNTHETIC_TECHNOLOGY_NAME, technology_file_problem
-from chipcompiler.data.handshake import load_request, power_source
+from chipcompiler.data.handshake import (
+    link_requires_committed_verification,
+    load_request,
+    power_source,
+    resolve_verified_upstream_directory,
+)
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
 from chipcompiler.tools.ecc.emir_artifacts import (
@@ -174,9 +178,22 @@ def _upstream_directories(workspace: Workspace, step: EccStep) -> tuple[Path, Pa
             "run and no inherited power outputs"
         )
     pdn = request.upstream.get(DesignState.PDN)
-    pdn_directory = (
-        Path(workspace.directory) / pdn.step_directory
-        if pdn is not None
-        else StepDirectories.of(workspace).path(StepEnum.POST_FLOORPLAN.value)
-    )
+    if pdn is not None:
+        ws_dir = Path(workspace.directory)
+        if link_requires_committed_verification(ws_dir, pdn):
+            resolved = resolve_verified_upstream_directory(
+                ws_dir,
+                pdn,
+                require_success=True,
+            )
+            if resolved is None or DesignState.PDN not in resolved[1].design_states:
+                raise ValueError(
+                    f"{step.name} upstream PDN ({pdn.step_directory}@{pdn.attempt_id}) "
+                    "failed committed provenance verification"
+                )
+            pdn_directory = resolved[0]
+        else:
+            pdn_directory = ws_dir / pdn.step_directory
+    else:
+        pdn_directory = StepDirectories.of(workspace).path(StepEnum.POST_FLOORPLAN.value)
     return pdn_directory, power_file

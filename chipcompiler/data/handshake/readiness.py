@@ -11,7 +11,11 @@ from typing import NamedTuple
 
 from chipcompiler.data import StepEnum, WorkspaceStep
 from chipcompiler.data.flow.plan import entry_design_states
-from chipcompiler.data.handshake.files import load_verified_response
+from chipcompiler.data.handshake.files import (
+    link_requires_committed_verification,
+    load_verified_response,
+    resolve_verified_upstream_directory,
+)
 from chipcompiler.data.handshake.messages import StepRequest
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
@@ -31,6 +35,18 @@ def missing_design_data(
         if isinstance(item, DesignState):
             if item not in input_states:
                 missing.add(item)
+            elif item in request.upstream:
+                link = request.upstream[item]
+                if link_requires_committed_verification(request.workspace_directory, link):
+                    rsp = load_verified_response(
+                        request.workspace_directory / link.step_directory,
+                        expected_attempt_id=link.attempt_id,
+                        expected_manifest_sha256=link.manifest_sha256,
+                        require_success=True,
+                        require_committed=True,
+                    )
+                    if rsp is None or item not in rsp.design_states:
+                        missing.add(item)
         elif not analysis_available(request, item, step, declared_spef=declared_spef):
             missing.add(item)
     return frozenset(missing)
@@ -106,9 +122,23 @@ def power_source(request: StepRequest) -> Path | None:
         paths = _accepted_outputs(request, AnalysisData.POWER)
         if len(paths) != 1:
             return None
-        return resolve_power_dataset(
-            request.workspace_directory / link.step_directory, accepted_path=paths[0]
+        step_dir = request.workspace_directory / link.step_directory
+        accepted = paths[0]
+        resolved = resolve_verified_upstream_directory(
+            request.workspace_directory,
+            link,
+            require_success=True,
         )
+        if resolved is not None:
+            gen_dir, _rsp = resolved
+            if gen_dir != step_dir:
+                try:
+                    rel = accepted.relative_to(step_dir)
+                except ValueError:
+                    rel = None
+                if rel is not None and (gen_dir / rel).is_file():
+                    accepted = gen_dir / rel
+        return resolve_power_dataset(step_dir, accepted_path=accepted)
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.POWER_ANALYSIS.value)
     path = resolve_power_dataset(inherited)
     return path if path.is_file() else None

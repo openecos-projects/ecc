@@ -1,3 +1,4 @@
+from copy import deepcopy
 from enum import Enum
 
 from chipcompiler.data import StateEnum, StepEnum
@@ -56,9 +57,14 @@ class SizerSubFlow(SubFlow):
                 raise RuntimeError(
                     f"Worker cannot rebuild persisted stages for {self.workspace_step.name}"
                 )
-            previous_stages = list(self.workspace_step.subflow.steps or [])
+            previous_stages = deepcopy(list(self.workspace_step.subflow.steps or []))
             self.workspace_step.subflow.steps = [stage_template(name) for name in self.stages()]
-            if not self._invalidate_owner_and_suffix(on_locked_commit=self.save):
+            try:
+                invalidated = self._invalidate_owner_and_suffix(on_locked_commit=self.save)
+            except Exception:
+                self.workspace_step.subflow.steps = previous_stages
+                raise
+            if not invalidated:
                 self.workspace_step.subflow.steps = previous_stages
                 raise RuntimeError(
                     f"Failed to persist the flow reset for {self.workspace_step.name}"

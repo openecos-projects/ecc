@@ -14,7 +14,7 @@ guard's allowlist.
 import logging
 import os
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from typing import TYPE_CHECKING, cast
 
@@ -28,6 +28,7 @@ from chipcompiler.data.flow.document import (
 from chipcompiler.data.flow.topology import stamp_flow_topology
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
 from chipcompiler.data.types import StateEnum
+from chipcompiler.diagnostics.model import WorkspaceError
 
 if TYPE_CHECKING:
     from chipcompiler.data.step.failure import StepFailure
@@ -99,11 +100,15 @@ def save_ledger(flow) -> bool:
     if getattr(flow, "read_only", False):
         raise RuntimeError("flow ledger is read-only")
 
+    from chipcompiler.data.step.generation_verify import generation_store_lock
     from chipcompiler.data.step.results import (
+        HeadSnapshot,
+        existing_step_generation_roots,
         persist_step_results,
         restore_step_results,
         results_digest,
         synchronize_step_generation_pointers,
+        verify_observed_heads,
     )
     from chipcompiler.utility import json_write
 
@@ -140,19 +145,29 @@ def save_ledger(flow) -> bool:
                 flow.data.pop("steps", None)
 
         try:
-            observed_heads: dict[str, tuple[str, str] | None] | None = None
-            if workspace_directory is not None:
-                _reset_stale_steps(workspace_directory, records)
-                observed_heads = synchronize_step_generation_pointers(workspace_directory, records)
-            flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
-            stamp_flow_topology(flow.data)
-            if workspace_directory is not None:
-                written = persist_step_results(
-                    workspace_directory, records, expected_heads=observed_heads
-                )
-                flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
-            if json_write(path, deepcopy(flow.data)):
-                return True
+            observed_heads: dict[str, HeadSnapshot | None] | None = None
+            # R12-05: Hold ALL existing step generation store locks in canonical sorted order
+            # across synchronize -> persist_step_results -> final Head re-check -> flow.json write
+            # so earlier steps cannot advance before the ledger transaction finishes.
+            with ExitStack() as gen_locks:
+                if workspace_directory is not None:
+                    for gen_root in existing_step_generation_roots(workspace_directory, records):
+                        gen_locks.enter_context(generation_store_lock(gen_root, create=False))
+                    _reset_stale_steps(workspace_directory, records)
+                    observed_heads = synchronize_step_generation_pointers(
+                        workspace_directory, records
+                    )
+                flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
+                stamp_flow_topology(flow.data)
+                if workspace_directory is not None:
+                    written = persist_step_results(
+                        workspace_directory, records, expected_heads=observed_heads
+                    )
+                    assert observed_heads is not None
+                    verify_observed_heads(workspace_directory, records, observed_heads)
+                    flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
+                if json_write(path, deepcopy(flow.data)):
+                    return True
         except OSError:
             logger.exception("Failed to write the step results of %s", path)
             _rollback()
@@ -362,7 +377,7 @@ def invalidate_step_and_suffix(
     if start is None:
         if not steps and getattr(flow, "path", None) is None:
             if on_locked_commit is not None:
-                on_locked_commit()
+                return on_locked_commit() is not False
             return True
         if log is not None:
             log.error(
@@ -389,23 +404,43 @@ def invalidate_step_and_suffix(
             if log is not None:
                 log.error("Failed to persist the flow reset for %s", step_name)
             return False
+        committed_reset_data = deepcopy(flow.data)
         if on_locked_commit is not None:
+            commit_exc: Exception | None = None
+            commit_ok: object = True
             try:
                 commit_ok = on_locked_commit()
-            except Exception:
+            except Exception as exc:
+                commit_exc = exc
+            if commit_exc is not None or commit_ok is False:
                 flow.data = previous_data
-                save_ledger(flow)
+                rollback_exc: Exception | None = None
+                try:
+                    rolled_back = bool(save_ledger(flow))
+                except Exception as r_exc:
+                    rolled_back = False
+                    rollback_exc = r_exc
+                if not rolled_back:
+                    # R12-04: Compensating ledger rollback failed while Unstart remains persisted
+                    # on disk. Synchronize memory to disk truth and fail loudly.
+                    flow.data = committed_reset_data
+                    if log is not None:
+                        log.error(
+                            "Failed to roll back ledger after subflow commit failure for %s; "
+                            "ledger remains Unstart on disk",
+                            step_name,
+                        )
+                    raise WorkspaceError(
+                        "workspace.revision_conflict",
+                        (
+                            f"Subflow commit failed for '{step_name}' and compensating ledger "
+                            "rollback failed; ledger remains Unstart on disk."
+                        ),
+                        category="concurrency",
+                    ) from (rollback_exc or commit_exc)
                 if log is not None:
                     log.error(
-                        "Failed to commit subflow state for %s; rolled back ledger", step_name
-                    )
-                return False
-            if commit_ok is False:
-                flow.data = previous_data
-                save_ledger(flow)
-                if log is not None:
-                    log.error(
-                        "Subflow commit callback returned False for %s; rolled back ledger",
+                        "Subflow commit failed for %s; rolled back ledger",
                         step_name,
                     )
                 return False

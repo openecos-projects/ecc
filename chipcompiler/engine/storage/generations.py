@@ -32,9 +32,11 @@ Enforces (P0-N04):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -532,6 +534,8 @@ class ReaderPinRegistry:
 
     def try_claim_for_deletion(self, generation_id: str) -> bool:
         """Atomically CAS retiring -> deleting ONLY when authoritative Head & pin checks pass."""
+        from chipcompiler.data.step.generation_lock import verify_dir_fd_identity
+
         safe_id = _validate_generation_id(
             generation_id,
             label="generation_id",
@@ -539,7 +543,9 @@ class ReaderPinRegistry:
             category="auth_security",
         )
         gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=False), self._lock:
+        with _cross_process_store_lock(gen_root, create=False) as gen_fd, self._lock:
+            if gen_fd is not None and gen_root is not None:
+                verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
             if self._generations_root is not None:
                 head_status, disk_head = self._disk_active_head_status()
                 # F02: Suspend destructive GC unless authoritative Head reachability is proven!
@@ -554,6 +560,18 @@ class ReaderPinRegistry:
                 return False
             self._states[safe_id] = "deleting"
             return True
+
+    def abort_deletion_claim(self, generation_id: str) -> None:
+        """Release an unfinished deletion claim back to ``retiring`` if GC aborts (R12-02)."""
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        with self._lock:
+            if self._states.get(safe_id) == "deleting":
+                self._states[safe_id] = "retiring"
 
     def protected_generations(self) -> set[str]:
         """Return the 3 protected generation classes across memory and disk state."""
@@ -599,6 +617,8 @@ class ReaderPinRegistry:
             return protected
 
     def finalize_deleted(self, generation_id: str) -> None:
+        from chipcompiler.data.step.generation_lock import rmtree_in_dir_fd, verify_dir_fd_identity
+
         safe_id = _validate_generation_id(
             generation_id,
             label="generation_id",
@@ -606,12 +626,29 @@ class ReaderPinRegistry:
             category="auth_security",
         )
         gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=False), self._lock:
+        with _cross_process_store_lock(gen_root, create=False) as gen_fd, self._lock:
+            if gen_fd is not None and gen_root is not None:
+                verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+                dir_flags = (
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                )
+                try:
+                    pins_fd = os.open(PINS_DIR_NAME, dir_flags, dir_fd=gen_fd)
+                except OSError:
+                    pins_fd = -1
+                if pins_fd >= 0:
+                    try:
+                        with suppress(OSError, WorkspaceError):
+                            rmtree_in_dir_fd(
+                                pins_fd,
+                                safe_id,
+                                missing_ok=True,
+                                error_cls=GenerationCommitError,
+                            )
+                    finally:
+                        os.close(pins_fd)
             self._states.pop(safe_id, None)
             self._pins.pop(safe_id, None)
-            pdir = self._pins_dir(safe_id)
-            if pdir is not None and not pdir.is_symlink() and pdir.is_dir():
-                shutil.rmtree(pdir, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -769,7 +806,11 @@ class GenerationStore:
         upstream_generation_ids: Mapping[str, str] | None = None,
         previous_active_generation_id: str | None = None,
     ) -> CommitResult:
-        from chipcompiler.data.step.generation_lock import open_dir_nofollow, verify_dir_fd_identity
+        from chipcompiler.data.step.generation_lock import (
+            _raise_dir_open_error,
+            open_dir_nofollow,
+            verify_dir_fd_identity,
+        )
         from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
 
         verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
@@ -836,138 +877,251 @@ class GenerationStore:
                 category="contract",
             )
 
-        # Pass 1 (READ-ONLY full-tree validation — R8-01): Validate ALL directories and files
-        # (including root and nested artifact-manifest.v1.json) BEFORE unlinking or mutating!
-        root_manifest_real = staging_real / MANIFEST_NAME
-        preexisting_root_manifest: Path | None = None
-        validated_files: list[tuple[Path, str, os.stat_result]] = []
-        for entry_path in sorted(staging_dir.rglob("*")):
-            if entry_path.is_symlink():
-                raise GenerationCommitError(
-                    "artifact.symlink_forbidden",
-                    f"Symlink forbidden inside immutable generation: {entry_path}",
-                    category="contract",
-                )
-            resolved_entry = entry_path.resolve()
-            if not resolved_entry.is_relative_to(staging_real):
-                raise GenerationCommitError(
-                    "artifact.symlink_forbidden",
-                    f"Staged entry escapes staging root: {entry_path}",
-                    category="contract",
-                )
-            if entry_path.is_dir():
-                continue
-            if not entry_path.is_file():
-                raise GenerationCommitError(
-                    "artifact.unsupported_file_type",
-                    f"Non-regular file forbidden inside immutable generation: {entry_path}",
-                    category="contract",
-                )
-            st = entry_path.lstat()
-            if st.st_nlink > 1:
-                raise GenerationCommitError(
-                    "artifact.shared_inode_forbidden",
-                    f"Staged artifact shares a mutable hardlink "
-                    f"(nlink={st.st_nlink}): {entry_path}",
-                    category="contract",
-                )
-            if resolved_entry == root_manifest_real:
-                preexisting_root_manifest = entry_path
-                continue
-            rel = resolved_entry.relative_to(staging_real).as_posix()
-            validated_files.append((entry_path, rel, st))
-
-        # Pass 2: Only AFTER complete read-only validation succeeds, remove any single-link
-        # pre-existing root manifest, fsync/hash files, and create manifest exclusively.
-        if preexisting_root_manifest is not None:
-            preexisting_root_manifest.unlink()
-
-        entries: list[ArtifactEntry] = []
-        for file_path, rel, st in validated_files:
-            _fsync_file(file_path)
-            entries.append(
-                ArtifactEntry(
-                    relative_path=rel,
-                    sha256=_sha256_file(file_path),
-                    size_bytes=st.st_size,
-                    dev=st.st_dev,
-                    ino=st.st_ino,
-                )
-            )
-
-        # Step 2: Write and fsync artifact-manifest.v1.json inside staging via O_CREAT|O_EXCL.
-        manifest = ArtifactManifest(
-            schema_version=1,
-            step_id=self.step_id,
-            attempt_id=attempt_id,
-            writer_generation=next_writer_gen,
-            upstream_generation_ids=dict(upstream_generation_ids or {}),
-            files=tuple(entries),
-        )
-        manifest_path = staging_dir / MANIFEST_NAME
-        manifest_bytes = (json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n").encode(
-            "utf-8"
-        )
-        if manifest_path.is_symlink():
-            raise GenerationCommitError(
-                "artifact.symlink_forbidden",
-                f"Manifest target is a symlink: {manifest_path}",
+        # R12-02: Anchor BOTH staging parent and staging attempt directory FDs BEFORE Pass 1 so we
+        # fence against directory substitution between validation, sealing, rename, and Head write.
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            staging_root_fd = open_dir_nofollow(
+                self.staging_root.parent,
+                (self.staging_root.name,),
+                create=False,
+                error_cls=GenerationCommitError,
                 category="contract",
             )
-        if manifest_path.exists():
+        except FileNotFoundError as exc:
             raise GenerationCommitError(
-                "artifact.manifest_exists",
-                f"Unexpected pre-existing manifest after validation: {manifest_path}",
-                category="contract",
-            )
-        mfd = os.open(
-            manifest_path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            0o644,
-        )
-        try:
-            with os.fdopen(mfd, "wb") as mfh:
-                mfh.write(manifest_bytes)
-                mfh.flush()
-                os.fsync(mfh.fileno())
-        except Exception:
-            with suppress(OSError):
-                manifest_path.unlink()
-            raise
+                "artifact.staging_missing",
+                f"Staging root missing for attempt '{attempt_id}'",
+                category="engine_internal",
+            ) from exc
 
-        # Step 3: fsync staging directory itself.
-        _fsync_dir(staging_dir)
+        staging_attempt_fd = -1
+        try:
+            try:
+                staging_attempt_fd = os.open(attempt_id, dir_flags, dir_fd=staging_root_fd)
+            except FileNotFoundError as exc:
+                raise GenerationCommitError(
+                    "artifact.staging_missing",
+                    f"Staging directory missing for attempt '{attempt_id}'",
+                    category="engine_internal",
+                ) from exc
+            except OSError as exc:
+                _raise_dir_open_error(
+                    exc,
+                    attempt_id,
+                    path_for_lstat=attempt_id,
+                    dir_fd=staging_root_fd,
+                    error_cls=GenerationCommitError,
+                    category="contract",
+                )
+            staging_attempt_st = os.fstat(staging_attempt_fd)
+            expected_staging_id = (staging_attempt_st.st_dev, staging_attempt_st.st_ino)
+            verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
 
-        # Step 4: Atomic same-filesystem rename directly into the locked gen_fd + identity fence
-        # (R11-02: prevents committing into a replacement .generations dir after lock acquisition!).
-        verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
-        try:
-            os.stat(attempt_id, dir_fd=gen_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise GenerationCommitError(
-                "artifact.generation_exists",
-                f"Generation '{attempt_id}' already exists; generations are immutable.",
-                category="concurrency",
+            # Pass 1 (READ-ONLY full-tree validation — R8-01): Validate ALL directories and files
+            # (including root and nested artifact-manifest.v1.json) BEFORE unlinking or mutating!
+            root_manifest_real = staging_real / MANIFEST_NAME
+            preexisting_root_manifest: Path | None = None
+            validated_files: list[tuple[Path, str, os.stat_result]] = []
+            for entry_path in sorted(staging_dir.rglob("*")):
+                if entry_path.is_symlink():
+                    raise GenerationCommitError(
+                        "artifact.symlink_forbidden",
+                        f"Symlink forbidden inside immutable generation: {entry_path}",
+                        category="contract",
+                    )
+                resolved_entry = entry_path.resolve()
+                if not resolved_entry.is_relative_to(staging_real):
+                    raise GenerationCommitError(
+                        "artifact.symlink_forbidden",
+                        f"Staged entry escapes staging root: {entry_path}",
+                        category="contract",
+                    )
+                if entry_path.is_dir():
+                    continue
+                if not entry_path.is_file():
+                    raise GenerationCommitError(
+                        "artifact.unsupported_file_type",
+                        f"Non-regular file forbidden inside immutable generation: {entry_path}",
+                        category="contract",
+                    )
+                st = entry_path.lstat()
+                if st.st_nlink > 1:
+                    raise GenerationCommitError(
+                        "artifact.shared_inode_forbidden",
+                        f"Staged artifact shares a mutable hardlink "
+                        f"(nlink={st.st_nlink}): {entry_path}",
+                        category="contract",
+                    )
+                if resolved_entry == root_manifest_real:
+                    preexisting_root_manifest = entry_path
+                    continue
+                rel = resolved_entry.relative_to(staging_real).as_posix()
+                validated_files.append((entry_path, rel, st))
+
+            verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+
+            # Pass 2: Only AFTER complete read-only validation succeeds, remove any single-link
+            # pre-existing root manifest, fsync/hash files, and create manifest exclusively.
+            if preexisting_root_manifest is not None:
+                os.unlink(MANIFEST_NAME, dir_fd=staging_attempt_fd)
+
+            entries: list[ArtifactEntry] = []
+            for file_path, rel, st in validated_files:
+                _fsync_file(file_path)
+                entries.append(
+                    ArtifactEntry(
+                        relative_path=rel,
+                        sha256=_sha256_file(file_path),
+                        size_bytes=st.st_size,
+                        dev=st.st_dev,
+                        ino=st.st_ino,
+                    )
+                )
+
+            # Step 2: Write and fsync artifact-manifest.v1.json inside staging_attempt_fd via
+            # O_CREAT|O_EXCL|O_NOFOLLOW and seal its exact SHA-256 digest before rename (R12-02).
+            manifest = ArtifactManifest(
+                schema_version=1,
+                step_id=self.step_id,
+                attempt_id=attempt_id,
+                writer_generation=next_writer_gen,
+                upstream_generation_ids=dict(upstream_generation_ids or {}),
+                files=tuple(entries),
             )
-        staging_root_fd = open_dir_nofollow(
-            self.staging_root,
-            (),
-            create=False,
-            error_cls=GenerationCommitError,
-            category="contract",
-        )
-        try:
+            manifest_path = staging_dir / MANIFEST_NAME
+            manifest_bytes = (
+                json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            sealed_manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+            if manifest_path.is_symlink():
+                raise GenerationCommitError(
+                    "artifact.symlink_forbidden",
+                    f"Manifest target is a symlink: {manifest_path}",
+                    category="contract",
+                )
+            try:
+                os.lstat(MANIFEST_NAME, dir_fd=staging_attempt_fd)
+            except FileNotFoundError:
+                pass
+            else:
+                raise GenerationCommitError(
+                    "artifact.manifest_exists",
+                    f"Unexpected pre-existing manifest after validation: {manifest_path}",
+                    category="contract",
+                )
+            mfd = os.open(
+                MANIFEST_NAME,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o644,
+                dir_fd=staging_attempt_fd,
+            )
+            try:
+                with os.fdopen(mfd, "wb") as mfh:
+                    mfh.write(manifest_bytes)
+                    mfh.flush()
+                    os.fsync(mfh.fileno())
+            except Exception:
+                with suppress(OSError):
+                    os.unlink(MANIFEST_NAME, dir_fd=staging_attempt_fd)
+                raise
+
+            # Step 3: fsync validated staging attempt directory itself.
+            os.fsync(staging_attempt_fd)
+
+            # Step 4: Atomic same-filesystem rename directly into locked gen_fd + identity fence
+            # (R11-02 / R12-02: verify BOTH staging attempt inode AND generations root identity).
             verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
+            verify_dir_fd_identity(
+                staging_root_fd, self.staging_root, error_cls=GenerationCommitError
+            )
+            try:
+                pre_rename_st = os.stat(attempt_id, dir_fd=staging_root_fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staged directory vanished before commit rename: '{attempt_id}'",
+                    category="concurrency",
+                ) from exc
+            if (
+                not stat.S_ISDIR(pre_rename_st.st_mode)
+                or (pre_rename_st.st_dev, pre_rename_st.st_ino) != expected_staging_id
+            ):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staged directory identity changed before commit rename for '{attempt_id}'",
+                    category="concurrency",
+                )
+            try:
+                os.stat(attempt_id, dir_fd=gen_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise GenerationCommitError(
+                    "artifact.generation_exists",
+                    f"Generation '{attempt_id}' already exists; generations are immutable.",
+                    category="concurrency",
+                )
             os.rename(attempt_id, attempt_id, src_dir_fd=staging_root_fd, dst_dir_fd=gen_fd)
             os.fsync(gen_fd)
+
+            # Step 4b (R12-02): Re-verify destination directory inode AND exact sealed manifest
+            # digest directly via gen_fd BEFORE publishing Head so rename-boundary substitution
+            # can NEVER publish an unvalidated manifest!
+            verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
+            try:
+                dst_dir_fd = os.open(attempt_id, dir_flags, dir_fd=gen_fd)
+            except OSError as exc:
+                _raise_dir_open_error(
+                    exc,
+                    attempt_id,
+                    path_for_lstat=attempt_id,
+                    dir_fd=gen_fd,
+                    error_cls=GenerationCommitError,
+                    category="concurrency",
+                )
+            try:
+                dst_st = os.fstat(dst_dir_fd)
+                if (dst_st.st_dev, dst_st.st_ino) != expected_staging_id:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Published generation '{attempt_id}' inode mismatch after rename",
+                        category="concurrency",
+                    )
+                pub_mfd = os.open(
+                    MANIFEST_NAME,
+                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                    dir_fd=dst_dir_fd,
+                )
+                try:
+                    with os.fdopen(pub_mfd, "rb") as pmf:
+                        published_manifest_bytes = pmf.read()
+                except Exception:
+                    raise
+                published_sha = hashlib.sha256(published_manifest_bytes).hexdigest()
+                if published_sha != sealed_manifest_sha256:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Published manifest digest mismatch for '{attempt_id}': "
+                        f"expected {sealed_manifest_sha256}, observed {published_sha}",
+                        category="concurrency",
+                    )
+            finally:
+                os.close(dst_dir_fd)
         finally:
+            if staging_attempt_fd >= 0:
+                os.close(staging_attempt_fd)
             os.close(staging_root_fd)
 
         target_dir = self.generations_root / attempt_id
         verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
         final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
+        if final_manifest.manifest_sha256 != sealed_manifest_sha256:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published manifest digest diverged before Head write for '{attempt_id}'",
+                category="concurrency",
+            )
 
         # Step 5: Persist authoritative Head atomically inside locked gen_fd & retire prior Head.
         head = GenerationHead(
@@ -975,7 +1129,7 @@ class GenerationStore:
             step_id=self.step_id,
             active_generation_id=attempt_id,
             writer_generation=next_writer_gen,
-            manifest_sha256=final_manifest.manifest_sha256,
+            manifest_sha256=sealed_manifest_sha256,
             updated_at=time.time(),
         )
         write_json_in_dir_fd(
@@ -1049,16 +1203,23 @@ class GenerationStore:
         with _cross_process_store_lock(self.generations_root, create=False) as gen_fd:
             if gen_fd is None:
                 return [], []
-            from chipcompiler.data.step.generation_lock import verify_dir_fd_identity
+            from chipcompiler.data.step.generation_lock import (
+                rmtree_in_dir_fd,
+                verify_dir_fd_identity,
+            )
 
             verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
-            existing_dirs = [
-                entry
-                for entry in sorted(self.generations_root.iterdir())
-                if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
-            ]
-            all_gen_ids = [entry.name for entry in existing_dirs]
-            if not existing_dirs:
+            all_gen_ids: list[str] = []
+            for entry_name in sorted(os.listdir(gen_fd)):
+                if entry_name.startswith("."):
+                    continue
+                try:
+                    entry_st = os.lstat(entry_name, dir_fd=gen_fd)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(entry_st.st_mode) and not stat.S_ISLNK(entry_st.st_mode):
+                    all_gen_ids.append(entry_name)
+            if not all_gen_ids:
                 return [], []
 
             # F02: Establish authoritative Head + manifest reachability BEFORE deleting anything.
@@ -1074,6 +1235,7 @@ class GenerationStore:
             except WorkspaceError:
                 return [], all_gen_ids
 
+            verify_dir_fd_identity(gen_fd, self.generations_root, error_cls=GenerationCommitError)
             protected = self.pin_registry.protected_generations()
             protected_inodes: set[tuple[int, int]] = set()
             for gen_id in protected:
@@ -1090,15 +1252,28 @@ class GenerationStore:
 
             deleted: list[str] = []
             retained: list[str] = []
-            for entry in existing_dirs:
-                gen_id = entry.name
+            for gen_id in all_gen_ids:
                 if gen_id in protected:
                     retained.append(gen_id)
                     continue
                 if not self.pin_registry.try_claim_for_deletion(gen_id):
                     retained.append(gen_id)
                     continue
-                shutil.rmtree(entry, ignore_errors=False)
+                # R12-02: Re-verify locked gen_fd identity right before deletion AND delete
+                # strictly via dir_fd (NEVER shutil.rmtree by pathname!).
+                try:
+                    verify_dir_fd_identity(
+                        gen_fd, self.generations_root, error_cls=GenerationCommitError
+                    )
+                    rmtree_in_dir_fd(
+                        gen_fd,
+                        gen_id,
+                        expected_parent_path=self.generations_root,
+                        error_cls=GenerationCommitError,
+                    )
+                except BaseException:
+                    self.pin_registry.abort_deletion_claim(gen_id)
+                    raise
                 self.pin_registry.finalize_deleted(gen_id)
                 deleted.append(gen_id)
 
