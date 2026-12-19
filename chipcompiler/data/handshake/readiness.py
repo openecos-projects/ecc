@@ -27,7 +27,7 @@ def missing_design_data(
     """
     input_states = input_design_states(request)
     missing: set[DesignData] = set()
-    for item in flow_step_policy(request.step).requires:
+    for item in flow_step_policy(request.step, tool=request.tool).requires:
         if isinstance(item, DesignState):
             if item not in input_states:
                 missing.add(item)
@@ -148,7 +148,7 @@ def input_design_states(request: StepRequest) -> frozenset[DesignState]:
         if response is not None and response.attempt_id == source.attempt_id:
             return response.design_states
         return frozenset()
-    policy = flow_step_policy(request.step)
+    policy = flow_step_policy(request.step, tool=request.tool)
     return entry_design_states(request.step) | frozenset(
         item for item in policy.requires | policy.uses if isinstance(item, DesignState)
     )

@@ -55,7 +55,7 @@ def step_provides(step: str, item: DesignData) -> bool:
 
 
 def design_data_after(
-    steps: Iterable[str], *, available: Iterable[DesignData]
+    steps: Iterable[str], *, available: Iterable[DesignData], tool: str | None = None
 ) -> frozenset[DesignData]:
     """The design data present after running *steps* in order from *available*.
 
@@ -64,22 +64,24 @@ def design_data_after(
     """
     present: set[DesignData] = set(available)
     for step in steps:
-        _advance(step, present)
+        _advance(step, present, tool=tool)
     return frozenset(present)
 
 
-def design_states_after(step: str, states: Iterable[DesignState]) -> frozenset[DesignState]:
+def design_states_after(
+    step: str, states: Iterable[DesignState], *, tool: str | None = None
+) -> frozenset[DesignState]:
     """The design states the output design of *step* carries.
 
     *states* are the states of the design the step read. An unknown step name
     raises ``ValueError``.
     """
-    present = design_data_after([step], available=states)
+    present = design_data_after([step], available=states, tool=tool)
     return frozenset(item for item in present if isinstance(item, DesignState))
 
 
-def _advance(step: str, present: set[DesignData]) -> None:
-    policy = flow_step_policy(step)
+def _advance(step: str, present: set[DesignData], *, tool: str | None = None) -> None:
+    policy = flow_step_policy(step, tool=tool)
     present |= policy.provides
     match policy.legality:
         case PlacementLegality.LEGALIZED:

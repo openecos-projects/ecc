@@ -26,21 +26,26 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-import chipcompiler.tools as tools_pkg
 from chipcompiler.data.flow.catalog import (
     FlowStepDescriptor,
     build_default_flow_catalog,
     resolve_flow_plan,
 )
+from chipcompiler.data.handshake import (
+    ResponseStatus,
+    StepInputs,
+    StepRequest,
+    clear_response,
+    load_response,
+    write_request,
+)
 from chipcompiler.diagnostics.privacy import project_diagnostic_for_audience
 from chipcompiler.diagnostics.ranking import rank_diagnostics
 from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
-from chipcompiler.engine.step.managed import ProcessManagedToolRunner
-from chipcompiler.engine.storage.generations import GenerationStore
+from chipcompiler.engine.step.process import PAYLOAD_SCHEMA_VERSION, _attach_d5_arbitration
 from chipcompiler.tools.build_tool_index import build_tool_index
-from chipcompiler.tools.eda import _run_step, create_step
-from chipcompiler.tools.protocol import StepReport, ToolManifest
-from chipcompiler.tools.registry import list_tool_manifests, load_tool_adapter
+from chipcompiler.tools.protocol import ToolManifest
+from chipcompiler.tools.registry import list_tool_manifests
 
 ECC_ROOT = Path(__file__).resolve().parents[2]
 REPOS_ROOT = Path(__file__).resolve().parents[4]
@@ -62,7 +67,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.workspace.layout import WorkspaceStepBase
+from chipcompiler.data.workspace.layout import LogPaths, WorkspaceStepBase
 
 STEP_CONFIG_READS: dict[str, tuple[str, ...]] = {}
 
@@ -97,6 +102,8 @@ def build_step(
 
     _ = (workspace, input_def, input_verilog, input_db, output_def, output_verilog, output_gds, input_gds)
     step_dir = Path(step_directory) if step_directory else Path(".")
+    log_dir = step_dir / "log"
+    log_dir.mkdir(parents=True, exist_ok=True)
     cfg: dict[str, Any] = {}
     cfg_path = step_dir / "demo_router_config.json"
     if cfg_path.is_file():
@@ -105,6 +112,7 @@ def build_step(
         tool="demo_router",
         name=step_name,
         directory=step_dir,
+        log=LogPaths(dir=log_dir, file=log_dir / f"{step_name}.log"),
         attempt_id=str(kwargs.get("attempt_id", cfg.get("attempt_id", "att_demo"))),
         invocation_id=str(kwargs.get("invocation_id", cfg.get("invocation_id", "inv_01"))),
         upstream_generation_ids=dict(kwargs.get("upstream_generation_ids", cfg.get("upstream_generation_ids", {}))),
@@ -459,12 +467,41 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "demo_via_polish" in plan_enabled.required_steps
     assert plan_enabled.step_providers["demo_via_polish"] == "demo_router"
 
-    # 4. Dispatch brand-new plugin inside a BRAND-NEW FRESH Python Worker subprocess with ONLY
-    #    `ECOS_TOOL_PLUGIN_MANIFESTS` set (ZERO manual `tools_pkg.__path__.append(...)` AND ZERO
-    #    `dataclasses.replace()` monkeypatching!), calling production `_build_requested_step()` + `_run_step()`!
-    step_dir = tmp_path / "12_demo_via_polish"
+    # 4. Dispatch brand-new plugin through the REAL production Worker entrypoint
+    #    `python -m chipcompiler.engine.step.process` via `write_request()` + stdin v2 payload
+    #    with ONLY `ECOS_TOOL_PLUGIN_MANIFESTS` set (ZERO monkeypatching or synthetic scripts!).
+    ws_dir = tmp_path / "ws"
+    from chipcompiler.data.parameter import Parameters, save_parameter
+
+    (ws_dir / "origin").mkdir(parents=True, exist_ok=True)
+    (ws_dir / "home").mkdir(parents=True, exist_ok=True)
+    (ws_dir / "origin" / "gcd.v").write_text("module gcd; endmodule\n", encoding="utf-8")
+    save_parameter(
+        Parameters(
+            path=ws_dir / "home" / "params.toml",
+            data={"design": "gcd", "top_module": "gcd", "pdk": "ics55"},
+        )
+    )
+    (ws_dir / "home" / "db.json").write_text(json.dumps({"INPUT": {}}), encoding="utf-8")
+    (ws_dir / "home" / "flow.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "steps": [
+                    {
+                        "name": "demo_via_polish",
+                        "tool": "demo_router",
+                        "category": "pnr",
+                        "directory": "12_demo_via_polish",
+                        "state": "Unstart",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    step_dir = ws_dir / "12_demo_via_polish"
     step_dir.mkdir(parents=True, exist_ok=True)
-    worker_out_path = tmp_path / "fresh_worker_stage_c_out.json"
 
     fail_cfg = {
         "attempt_id": "att_demo_fail",
@@ -489,90 +526,106 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         ],
     }
 
-    fresh_worker_script = (
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        "from types import SimpleNamespace\n"
-        "from chipcompiler.data.handshake import StepInputs, StepRequest\n"
-        "from chipcompiler.data.workspace.layout import WorkspaceStepBase\n"
-        "from chipcompiler.engine.step.process import _build_requested_step\n"
-        "from chipcompiler.tools.eda import _run_step\n"
-        "from chipcompiler.tools.protocol import StepReport\n"
-        "ws_dir = Path(sys.argv[1])\n"
-        "step_dir = Path(sys.argv[2])\n"
-        "fail_cfg = json.loads(sys.argv[3])\n"
-        "ok_cfg = json.loads(sys.argv[4])\n"
-        "out_path = Path(sys.argv[5])\n"
-        "ws_stub = SimpleNamespace(directory=str(ws_dir))\n"
-        "def run_one(cfg):\n"
-        "    (step_dir / 'demo_router_config.json').write_text(json.dumps(cfg), encoding='utf-8')\n"
-        "    req = StepRequest(\n"
-        "        workspace_directory=ws_dir,\n"
-        "        step='demo_via_polish',\n"
-        "        tool='demo_router',\n"
-        "        step_directory=step_dir.name,\n"
-        "        attempt_id=cfg['attempt_id'],\n"
-        "        inputs=StepInputs(),\n"
-        "        design_source=None,\n"
-        "        upstream={},\n"
-        "        final_step=False,\n"
-        "        layout_image=False,\n"
-        "    )\n"
-        "    built = _build_requested_step(ws_stub, req)\n"
-        "    assert isinstance(built, WorkspaceStepBase)\n"
-        "    assert built.__dataclass_params__.frozen is True\n"
-        "    rep = _run_step(ws_stub, built)\n"
-        "    assert isinstance(rep, StepReport)\n"
-        "    return rep\n"
-        "fail_rep = run_one(fail_cfg)\n"
-        "assert fail_rep.status == 'failed', fail_rep\n"
-        "assert len(fail_rep.invocations) == 1\n"
-        "assert fail_rep.invocations[0].termination_record_path.is_file()\n"
-        "assert fail_rep.invocations[0].repro_manifest_path is not None\n"
-        "assert (step_dir / '.staging' / 'att_demo_fail' / 'markers.json').is_file()\n"
-        "assert len(fail_rep.diagnostics) == 1\n"
-        "term_rec = json.loads(fail_rep.invocations[0].termination_record_path.read_text(encoding='utf-8'))\n"
-        "ok_rep = run_one(ok_cfg)\n"
-        "assert ok_rep.status == 'ok', ok_rep\n"
-        "assert ok_rep.committed_generation_id == 'att_demo_ok'\n"
-        "assert ok_rep.committed_generation_dir is not None\n"
-        "assert (ok_rep.committed_generation_dir / 'polished.def').is_file()\n"
-        "out_path.write_text(json.dumps({\n"
-        "    'fail_status': fail_rep.status,\n"
-        "    'fail_returncode': fail_rep.invocations[0].raw_returncode,\n"
-        "    'fail_step_id': fail_rep.step_id,\n"
-        "    'ok_status': ok_rep.status,\n"
-        "    'ok_returncode': ok_rep.invocations[0].raw_returncode,\n"
-        "    'ok_generation_id': ok_rep.committed_generation_id,\n"
-        "    'diag': fail_rep.diagnostics[0],\n"
-        "    'term_record': term_rec,\n"
-        "}), encoding='utf-8')\n"
-    )
     fresh_env = {**os.environ, "ECOS_TOOL_PLUGIN_MANIFESTS": str(pkg_dir / "tool.toml")}
-    fresh_proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            fresh_worker_script,
-            str(tmp_path),
-            str(step_dir),
-            json.dumps(fail_cfg),
-            json.dumps(ok_cfg),
-            str(worker_out_path),
-        ],
-        cwd=str(ECC_ROOT),
-        env=fresh_env,
-        capture_output=True,
-        text=True,
-        check=False,
+
+    def _run_real_worker(cfg: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], Any]:
+        (step_dir / "demo_router_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        req = StepRequest(
+            workspace_directory=ws_dir,
+            step="demo_via_polish",
+            tool="demo_router",
+            step_directory=step_dir.name,
+            attempt_id=cfg["attempt_id"],
+            inputs=StepInputs(),
+            design_source=None,
+            upstream={},
+            final_step=False,
+            layout_image=False,
+        )
+        clear_response(step_dir)
+        write_request(req)
+        res_path = step_dir / "log" / f"worker_result_{cfg['attempt_id']}.json"
+        res_path.parent.mkdir(parents=True, exist_ok=True)
+        res_path.unlink(missing_ok=True)
+        worker_payload = {
+            "schema_version": PAYLOAD_SCHEMA_VERSION,
+            "step_directory": str(step_dir),
+            "attempt_id": cfg["attempt_id"],
+            "result_path": str(res_path),
+            "parent_pid": os.getpid(),
+        }
+        proc = subprocess.run(
+            [sys.executable, "-m", "chipcompiler.engine.step.process"],
+            input=json.dumps(worker_payload),
+            cwd=str(ECC_ROOT),
+            env=fresh_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_path.is_file(), (
+            f"Real worker did not emit result.json (rc={proc.returncode}):\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+        res_json = json.loads(res_path.read_text(encoding="utf-8"))
+        # Temporarily set ECOS_TOOL_PLUGIN_MANIFESTS in parent process to validate rsp.json via load_response
+        prev_env = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS")
+        os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = str(pkg_dir / "tool.toml")
+        try:
+            rsp = load_response(step_dir)
+        finally:
+            if prev_env is None:
+                os.environ.pop("ECOS_TOOL_PLUGIN_MANIFESTS", None)
+            else:
+                os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = prev_env
+        return proc, res_json, rsp
+
+    # 4a. Real Worker FAILURE path (rc=1 -> ok=False, committed=False, rsp.json=failed)
+    fail_proc, fail_result, fail_rsp = _run_real_worker(fail_cfg)
+    assert fail_proc.returncode == 1, f"Expected worker exit 1, got {fail_proc.returncode}:\n{fail_proc.stderr}"
+    assert fail_result.get("ok") is False, fail_result
+    assert fail_result.get("committed") is False, fail_result
+    assert fail_rsp is not None and fail_rsp.status is ResponseStatus.FAILED, fail_rsp
+    assert fail_rsp.attempt_id == "att_demo_fail"
+    assert (step_dir / ".staging" / "att_demo_fail" / "markers.json").is_file()
+    assert len(fail_result.get("diagnostics") or []) == 1, fail_result
+    assert len(fail_result.get("child_terminations") or []) == 1, fail_result
+    term_files = list((step_dir / ".staging" / "att_demo_fail").rglob("term_*.json"))
+    assert len(term_files) == 1, list((step_dir / ".staging" / "att_demo_fail").rglob("*"))
+    term_record = json.loads(term_files[0].read_text(encoding="utf-8"))
+    diag = fail_result["diagnostics"][0]
+
+    # 4b. Real Worker SUCCESS path (rc=0 -> ok=True, committed=True, rsp.json=success, immutable Generation)
+    ok_proc, ok_result, ok_rsp = _run_real_worker(ok_cfg)
+    assert ok_proc.returncode == 0, (
+        f"Expected worker exit 0, got {ok_proc.returncode}:\nSTDOUT:\n{ok_proc.stdout}\nSTDERR:\n{ok_proc.stderr}"
     )
-    assert fresh_proc.returncode == 0, (
-        f"Fresh Worker plugin discovery/execution failed (rc={fresh_proc.returncode}):\n"
-        f"STDOUT:\n{fresh_proc.stdout}\nSTDERR:\n{fresh_proc.stderr}"
+    assert ok_result.get("ok") is True, ok_result
+    assert ok_result.get("committed") is True, ok_result
+    assert ok_result.get("active_generation_id") == "att_demo_ok", ok_result
+    assert ok_rsp is not None and ok_rsp.status is ResponseStatus.SUCCESS, ok_rsp
+    assert ok_rsp.attempt_id == "att_demo_ok"
+    assert (step_dir / ".generations" / "att_demo_ok" / "polished.def").is_file()
+
+    worker_out = {
+        "fail_status": "failed" if not fail_result.get("ok") else "ok",
+        "fail_returncode": int(fail_result["child_terminations"][0]["raw_returncode"]),
+        "fail_step_id": "demo_via_polish",
+        "ok_status": "ok" if ok_result.get("ok") and ok_result.get("committed") else "failed",
+        "ok_returncode": int(ok_result["child_terminations"][0]["raw_returncode"]),
+        "ok_generation_id": ok_result.get("active_generation_id"),
+    }
+
+    # Verify production `_attach_d5_arbitration` fed directly by REAL Worker `fail_result["child_terminations"]`
+    d5_attached = _attach_d5_arbitration(
+        {},
+        attempt_id="att_demo_fail",
+        returncode=fail_proc.returncode,
+        step_committed=bool(fail_result.get("committed")),
+        child_terminations=fail_result["child_terminations"],
     )
-    worker_out = json.loads(worker_out_path.read_text(encoding="utf-8"))
-    diag = worker_out["diag"]
-    term_record = worker_out["term_record"]
+    assert d5_attached["arbitration"]["job_status"] == "failed", d5_attached
+    assert d5_attached["arbitration"]["primary_code"] == "routing.congestion_infeasible", d5_attached
 
     # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json + registered canonical code!
     diag_errors = _validate_draft202012(DIAGNOSTIC_V2_SCHEMA_PATH, diag)
@@ -706,7 +759,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert agent_src.is_dir()
     sys.path.insert(0, str(agent_src))
     try:
-        from ecos_agent.adapters.ecc_backend.diagnostics import failure_record as agent_failure_record  # type: ignore
+        from ecos_agent.adapters.ecc_backend.diagnostics import (
+            failure_record as agent_failure_record,  # type: ignore
+        )
 
         agent_rec = agent_failure_record({"failure": http_body["diagnostic"]})
         assert agent_rec["code"] == "routing.congestion_infeasible"

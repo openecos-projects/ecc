@@ -80,7 +80,12 @@ class KeplerFormalToolAdapter:
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.eda import log_workspace_step
         from chipcompiler.tools.kepler_formal import build_step_config, run_step
-        from chipcompiler.tools.protocol import active_managed_runner, child_termination_collector
+        from chipcompiler.tools.protocol import (
+            active_managed_runner,
+            child_termination_collector,
+            deduplicate_child_terminations,
+            get_active_attempt_id,
+        )
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
@@ -89,10 +94,10 @@ class KeplerFormalToolAdapter:
             ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
             step_id=str(getattr(step, "name", "post_route_lec")),
-            attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
+            attempt_id=str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=tuple(collected_terms),
+            child_terminations=deduplicate_child_terminations(collected_terms),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:

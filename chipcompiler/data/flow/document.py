@@ -146,7 +146,11 @@ def _validate_step_records(document: dict) -> None:
             flow_step_kind(step["name"])
             FlowStepCategory(step["category"].upper())
         except ValueError as exc:
-            raise FlowLedgerRecordError(f"flow.json: {exc}; create a new workspace") from exc
+            from chipcompiler.tools.registry import get_tool_manifest
+
+            manifest = get_tool_manifest(step["tool"])
+            if manifest is None or manifest.distribution != "plugin":
+                raise FlowLedgerRecordError(f"flow.json: {exc}; create a new workspace") from exc
 
 
 def _validate_step_states(document: dict) -> None:

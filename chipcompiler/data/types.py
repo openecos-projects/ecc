@@ -398,15 +398,27 @@ def flow_step_kind(name: str) -> StepBaseEnum:
     return step_from_value(inserted_step_kind(name) or name)
 
 
-def flow_step_policy(step: StepBaseEnum | str) -> FlowStepPolicy:
+def flow_step_policy(step: StepBaseEnum | str, *, tool: str | None = None) -> FlowStepPolicy:
     """The registered policy for a flow step; unknown names raise.
 
     An inserted step (``lec@cts``) has the policy of the step it copies.
+    A dynamic SPI plugin step whose *tool* resolves to a registered plugin manifest
+    (``distribution == "plugin"``) receives a neutral PNR plugin policy so real step
+    worker handshakes work without core enum modifications (SPI-04 / Stage C).
     """
     value = str(step)
     try:
         return FLOW_STEP_POLICIES[inserted_step_kind(value) or value]
     except KeyError:
+        if tool:
+            from chipcompiler.tools.registry import get_tool_manifest
+
+            manifest = get_tool_manifest(tool)
+            if manifest is not None and manifest.distribution == "plugin":
+                return FlowStepPolicy(
+                    category=FlowStepCategory.PNR,
+                    legality=PlacementLegality.UNCHANGED,
+                )
         raise ValueError(f"no flow policy registered for step: {value!r}") from None
 
 

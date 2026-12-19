@@ -80,13 +80,14 @@ class YosysToolAdapter:
         import chipcompiler.tools.yosys.runner as yosys_runner
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.eda import log_workspace_step
+        from chipcompiler.tools.protocol import get_active_attempt_id
         from chipcompiler.tools.yosys import build_step_config
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         step_id = str(getattr(step, "name", "synthesis") or "synthesis")
-        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
         yosys_cmd, runtime_env = get_yosys_runtime()
         script_dir = getattr(getattr(step, "script", None), "dir", None) or getattr(step, "directory", None)
         if not yosys_cmd or not script_dir:
