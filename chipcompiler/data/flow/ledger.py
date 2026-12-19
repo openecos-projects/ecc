@@ -103,6 +103,7 @@ def save_ledger(flow) -> bool:
         persist_step_results,
         restore_step_results,
         results_digest,
+        synchronize_step_generation_pointers,
     )
     from chipcompiler.utility import json_write
 
@@ -115,10 +116,11 @@ def save_ledger(flow) -> bool:
             field: deepcopy(flow.data[field]) for field in managed_fields if field in flow.data
         }
         steps = flow.data.get("steps", [])
+        had_steps = "steps" in flow.data
+        previous_steps = deepcopy(steps)
         # A malformed ledger may hold non-object steps; they carry no results.
         records = cast("list[FlowStepEntry]", [step for step in steps if isinstance(step, dict)])
         workspace_directory = ledger_workspace_directory(path)
-        reset: list[tuple[FlowStepEntry, FlowStepEntry]] = []
         written: list = []
 
         def _rollback() -> None:
@@ -128,18 +130,19 @@ def save_ledger(flow) -> bool:
                     flow.data[field] = previous_document[field]
                 else:
                     flow.data.pop(field, None)
-            for record, previous in reset:
-                for index, step in enumerate(steps):
-                    if step is record:
-                        steps[index] = previous
-                        break
+            if had_steps:
+                if isinstance(steps, list) and isinstance(previous_steps, list):
+                    steps[:] = previous_steps
+                    flow.data["steps"] = steps
+                else:
+                    flow.data["steps"] = previous_steps
+            else:
+                flow.data.pop("steps", None)
 
         try:
-            reset = (
-                []
-                if workspace_directory is None
-                else _reset_stale_steps(workspace_directory, records)
-            )
+            if workspace_directory is not None:
+                _reset_stale_steps(workspace_directory, records)
+                synchronize_step_generation_pointers(workspace_directory, records)
             flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
             stamp_flow_topology(flow.data)
             if workspace_directory is not None:
@@ -287,8 +290,17 @@ def set_flow_state(
 
             if flow.path is None:
                 return True
-            if not write():
-                steps[index] = previous_step
+            try:
+                saved = bool(write())
+            except Exception:
+                flow.data["steps"][index] = previous_step
+                if had_root_run_id:
+                    flow.data["run_id"] = previous_root_run_id
+                else:
+                    flow.data.pop("run_id", None)
+                raise
+            if not saved:
+                flow.data["steps"][index] = previous_step
                 if had_root_run_id:
                     flow.data["run_id"] = previous_root_run_id
                 else:
@@ -309,10 +321,14 @@ def clear_flow_states(flow, *, persist=None) -> bool:
     write = persist if persist is not None else (lambda: save_ledger(flow))
     with ledger_lock(flow):
         previous_data = deepcopy(flow.data)
-        for step in flow.data.get("steps", []):
-            reset_step_record(step)
-        if write():
-            return True
+        try:
+            for step in flow.data.get("steps", []):
+                reset_step_record(step)
+            if write():
+                return True
+        except Exception:
+            flow.data = previous_data
+            raise
         flow.data = previous_data
         return False
 
@@ -352,15 +368,20 @@ def invalidate_step_and_suffix(
         return False
     with ledger_lock(flow):
         previous_data = deepcopy(flow.data)
-        for step in steps[start:]:
-            if not isinstance(step, dict):
-                continue
-            step["state"] = StateEnum.Unstart.value
-            step["runtime"] = ""
-            step["peak memory (mb)"] = 0
-            step.pop("active_generation_id", None)
-            step.pop("manifest_sha256", None)
-        if not save_ledger(flow):
+        try:
+            for step in steps[start:]:
+                if not isinstance(step, dict):
+                    continue
+                step["state"] = StateEnum.Unstart.value
+                step["runtime"] = ""
+                step["peak memory (mb)"] = 0
+                step.pop("active_generation_id", None)
+                step.pop("manifest_sha256", None)
+            saved = save_ledger(flow)
+        except Exception:
+            flow.data = previous_data
+            raise
+        if not saved:
             flow.data = previous_data
             if log is not None:
                 log.error("Failed to persist the flow reset for %s", step_name)
@@ -447,20 +468,23 @@ def commit_step_generation_pointer(
         previous_data = deepcopy(flow.data)
         try:
             with store_ctx:
-                if step_dir is not None and step_dir.is_dir():
+                if workspace_directory is not None:
+                    # R10-05: Require an authoritative on-disk Head + verified manifest for any
+                    # persisted workspace step; never accept fabricated pointers without a store.
+                    if step_dir is None or not step_dir.is_dir():
+                        return False
                     head = read_generation_head(step_dir, expected_step_id=step_name)
-                    if head is not None:
-                        verify_generation_head_and_manifest(
-                            step_dir,
-                            head,
-                            expected_step_id=step_name,
-                        )
-                        if (
-                            head.active_generation_id != safe_gen_id
-                            or head.manifest_sha256 != manifest_sha256
-                        ):
-                            return False
-                    elif (step_dir / ".generations").exists():
+                    if head is None:
+                        return False
+                    verify_generation_head_and_manifest(
+                        step_dir,
+                        head,
+                        expected_step_id=step_name,
+                    )
+                    if (
+                        head.active_generation_id != safe_gen_id
+                        or head.manifest_sha256 != manifest_sha256
+                    ):
                         return False
                 target["active_generation_id"] = safe_gen_id
                 target["manifest_sha256"] = manifest_sha256

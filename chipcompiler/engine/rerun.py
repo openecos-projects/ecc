@@ -10,6 +10,7 @@ waves, stays in ``EngineFlow.run_steps``.
 
 import shutil
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -55,13 +56,12 @@ def step_resume_eligible(
     workspace_directory: Path,
     step: Mapping[str, object],
     *,
-    prior_generations: Mapping[str, str] | None = None,
+    prior_generations: Mapping[str, str | None] | None = None,
 ) -> tuple[bool, str | None]:
-    """Return ``(eligible, verified_generation_id)`` for one persisted ledger step (F06).
+    """Return ``(eligible, verified_generation_id)`` for one persisted ledger step (F06 / R10-06).
 
-    Pure-read: checks both ledger state and, whenever generation storage or a ledger generation
-    pointer is present, full ``evaluate_resume_eligibility()`` checksum/manifest/provenance
-    verification.
+    Pure-read: checks ledger state, step directory validity, generation pointer completeness,
+    and full ``evaluate_resume_eligibility()`` checksum/manifest/provenance verification.
     """
     if not is_finished_step_state(step.get("state")):
         return False, None
@@ -70,18 +70,27 @@ def step_resume_eligible(
     try:
         directory = recorded_step_directory(step)
     except ValueError:
-        return True, None
+        return False, None
     step_dir = workspace_directory / directory
     gen_root = step_dir / ".generations"
+    has_gen_key = "active_generation_id" in step
+    has_sha_key = "manifest_sha256" in step
     raw_gen = step.get("active_generation_id")
     raw_sha = step.get("manifest_sha256")
-    rec_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
-    rec_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
+    rec_gen = raw_gen if isinstance(raw_gen, str) and raw_gen.strip() else None
+    rec_sha = raw_sha if isinstance(raw_sha, str) and raw_sha.strip() else None
+    if has_gen_key != has_sha_key or (has_gen_key and (rec_gen is None or rec_sha is None)):
+        return False, None
     has_generation_state = (
         gen_root.exists() or gen_root.is_symlink() or rec_gen is not None or rec_sha is not None
     )
     if not has_generation_state:
-        return True, None
+        legacy_rsp = load_verified_response(
+            step_dir,
+            expected_step=str(step.get("name") or "") or None,
+            require_success=True,
+        )
+        return True, None if legacy_rsp is None else legacy_rsp.attempt_id
     step_name = str(step.get("name") or "step")
     store = GenerationStore(step_dir, step_name)
     decision = evaluate_resume_eligibility(
@@ -102,10 +111,35 @@ def step_resume_eligible(
         except WorkspaceError:
             return False, None
         for upstream_step, upstream_gen in manifest.upstream_generation_ids.items():
-            expected_prior = prior_generations.get(upstream_step)
-            if expected_prior is not None and upstream_gen != expected_prior:
+            if (
+                upstream_step in prior_generations
+                and prior_generations[upstream_step] != upstream_gen
+            ):
                 return False, None
     return True, decision.active_generation_id
+
+
+def evaluate_steps_resume_eligibility(
+    workspace_directory: Path,
+    steps: Sequence[Mapping[str, object]],
+    *,
+    end_index: int | None = None,
+) -> list[tuple[bool, str | None]]:
+    """Evaluate dependency-aware resume eligibility across a prefix of ledger steps (R10-06)."""
+    limit = len(steps) if end_index is None else min(end_index, len(steps))
+    results: list[tuple[bool, str | None]] = []
+    prior_generations: dict[str, str | None] = {}
+    for step in steps[:limit]:
+        eligible, gen_id = step_resume_eligible(
+            workspace_directory,
+            step,
+            prior_generations=prior_generations,
+        )
+        results.append((eligible, gen_id))
+        step_name = step.get("name")
+        if isinstance(step_name, str) and step_name and not is_skipped_record(step):
+            prior_generations[step_name] = gen_id if eligible else None
+    return results
 
 
 def selected_step_names(
@@ -122,8 +156,10 @@ def selected_step_names(
     if only is not None:
         index = _require_step_index(flow, only)
         if not force:
-            eligible, _gen_id = step_resume_eligible(workspace_dir, steps[index])
-            if eligible:
+            eligibility = evaluate_steps_resume_eligibility(
+                workspace_dir, steps, end_index=index + 1
+            )
+            if eligibility[index][0]:
                 return []
         return [steps[index]["name"]]
     if from_step is not None:
@@ -133,17 +169,10 @@ def selected_step_names(
             raise ValueError(f"step '{through}' is before '{from_step}'")
         return [step["name"] for step in steps[first : last + 1]]
     last = _through_index(flow, through) + 1 if through is not None else len(steps)
-    verified_gens: dict[str, str] = {}
-    for index, step in enumerate(steps[:last]):
-        eligible, gen_id = step_resume_eligible(
-            workspace_dir,
-            step,
-            prior_generations=verified_gens,
-        )
+    eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps, end_index=last)
+    for index, (eligible, _gen_id) in enumerate(eligibility):
         if not eligible:
             return [row["name"] for row in steps[index:last] if not is_skipped_record(row)]
-        if gen_id is not None and isinstance(step.get("name"), str):
-            verified_gens[step["name"]] = gen_id
     return []
 
 
@@ -242,8 +271,10 @@ def run_only(
     steps = flow.workspace.flow.data.get("steps", [])
     index = _require_step_index(flow, name)
     if not force:
-        eligible, _gen_id = step_resume_eligible(Path(flow.workspace.directory), steps[index])
-        if eligible:
+        eligibility = evaluate_steps_resume_eligibility(
+            Path(flow.workspace.directory), steps, end_index=index + 1
+        )
+        if eligibility[index][0]:
             return StepRunResult(ok=True, executed=())
     _require_steps_available(flow, index)
     workspace_step = flow.get_workspace_step(steps[index]["name"])
@@ -329,15 +360,22 @@ def _invalidate_suffix(
     *last_index* bounds the invalidation to the reconciled target: steps
     beyond it keep their state and outputs.
     """
+    previous_data = deepcopy(flow.workspace.flow.data)
     steps = flow.workspace.flow.data.get("steps", [])
     end = len(steps) if last_index is None else last_index + 1
     invalidated_names = []
-    for step in steps[index:end]:
-        if preserve_skipped and is_skipped_record(step):
-            continue
-        reset_step_record(step)
-        invalidated_names.append(str(step.get("name", "")))
-    if not flow.save():
+    try:
+        for step in steps[index:end]:
+            if preserve_skipped and is_skipped_record(step):
+                continue
+            reset_step_record(step)
+            invalidated_names.append(str(step.get("name", "")))
+        saved = flow.save()
+    except Exception:
+        flow.workspace.flow.data = previous_data
+        raise
+    if not saved:
+        flow.workspace.flow.data = previous_data
         raise ValueError("failed to persist step invalidation; refusing to modify outputs")
     drop_inherited_steps(flow.workspace.directory, invalidated_names)
 
@@ -356,20 +394,27 @@ def _invalidate_selection(
     is persisted, the selected steps' responses are removed before any of
     their outputs are deleted.
     """
+    previous_data = deepcopy(flow.workspace.flow.data)
     steps = flow.workspace.flow.data.get("steps", [])
     root = Path(flow.workspace.directory)
     invalidated: set[str] = set()
     invalidated_names: list[str] = []
-    for index in range(first, len(steps)):
-        if preserve_skipped and is_skipped_record(steps[index]):
-            continue
-        directory = recorded_step_directory(steps[index])
-        if index > last and not _built_on(root / directory, invalidated):
-            continue
-        reset_step_record(steps[index])
-        invalidated.add(directory)
-        invalidated_names.append(str(steps[index].get("name", "")))
-    if not flow.save():
+    try:
+        for index in range(first, len(steps)):
+            if preserve_skipped and is_skipped_record(steps[index]):
+                continue
+            directory = recorded_step_directory(steps[index])
+            if index > last and not _built_on(root / directory, invalidated):
+                continue
+            reset_step_record(steps[index])
+            invalidated.add(directory)
+            invalidated_names.append(str(steps[index].get("name", "")))
+        saved = flow.save()
+    except Exception:
+        flow.workspace.flow.data = previous_data
+        raise
+    if not saved:
+        flow.workspace.flow.data = previous_data
         raise ValueError("failed to persist step invalidation; refusing to modify outputs")
     drop_inherited_steps(flow.workspace.directory, invalidated_names)
     for step in steps[first : last + 1]:

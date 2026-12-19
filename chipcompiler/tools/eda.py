@@ -314,6 +314,9 @@ def _run_step(
         child_termination_collector,
         deduplicate_child_terminations,
         get_active_attempt_id,
+        get_active_upstream_generations,
+        is_in_step_worker,
+        merge_upstream_generations,
     )
     from chipcompiler.tools.registry import load_tool_adapter
 
@@ -348,6 +351,19 @@ def _run_step(
 
     managed_runner = runner if runner is not None else ProcessManagedToolRunner()
 
+    # R10-08: Construct immutable authoritative upstream provenance BEFORE invoking any adapter
+    # (both built-in workspace adapters and generic SPI plugins).
+    raw_upstream = getattr(step, "upstream_generation_ids", {})
+    step_upstream = (
+        {str(k): str(v) for k, v in raw_upstream.items() if k and v}
+        if isinstance(raw_upstream, Mapping)
+        else {}
+    )
+    workspace_upstream = merge_upstream_generations(
+        get_active_upstream_generations(),
+        step_upstream,
+    )
+
     # 4. Execute through the loaded ToolAdapter instance WITHOUT mutating frozen `step`!
     run_ws_fn = getattr(adapter, "run_workspace_step", None)
     if callable(run_ws_fn):
@@ -359,18 +375,38 @@ def _run_step(
                 runner=managed_runner,
             )
         if isinstance(report, StepReport):
-            if collected_terms:
-                merged = tuple(
-                    deduplicate_child_terminations([*report.child_terminations, *collected_terms])
+            merged_upstream = merge_upstream_generations(
+                workspace_upstream,
+                report.upstream_generation_ids,
+            )
+            merged_terms = (
+                tuple(
+                    deduplicate_child_terminations(
+                        [*report.child_terminations, *collected_terms],
+                        attempt_id=attempt_id,
+                    )
                 )
-                return replace(report, child_terminations=merged)
+                if collected_terms or report.child_terminations
+                else report.child_terminations
+            )
+            if merged_terms != report.child_terminations or merged_upstream != dict(
+                report.upstream_generation_ids
+            ):
+                return replace(
+                    report,
+                    child_terminations=merged_terms,
+                    upstream_generation_ids=merged_upstream,
+                )
             return report
         return StepReport(
             step_id=step_id,
             attempt_id=attempt_id,
             tool_id=tool_id,
             status="ok" if report is True else "failed",
-            child_terminations=tuple(collected_terms),
+            child_terminations=tuple(
+                deduplicate_child_terminations(collected_terms, attempt_id=attempt_id)
+            ),
+            upstream_generation_ids=workspace_upstream,
         )
 
     # Generic SPI plugin path (Stage C external ToolAdapter plugins without legacy module wrapper):
@@ -387,12 +423,6 @@ def _run_step(
     gen_store = GenerationStore(step_dir, step_id)
     staging_dir = gen_store.prepare_staging(attempt_id)
     quarantine_dir = gen_store.quarantine_root / attempt_id
-    raw_upstream = getattr(step, "upstream_generation_ids", {})
-    workspace_upstream = (
-        {str(k): str(v) for k, v in raw_upstream.items() if k and v}
-        if isinstance(raw_upstream, Mapping)
-        else {}
-    )
     step_argv = getattr(step, "argv", None)
     if not step_argv and hasattr(step, "data"):
         step_argv = getattr(step.data, "argv", None)
@@ -405,7 +435,6 @@ def _run_step(
         "invocation_id": str(getattr(step, "invocation_id", "inv_01")),
         "argv": list(step_argv or ()),
     }
-    from chipcompiler.tools.protocol import is_in_step_worker, merge_upstream_generations
 
     prepared = adapter.prepare(request, {"upstream_generation_ids": dict(workspace_upstream)})
     prepared_upstream = prepared.metadata.get("upstream_generation_ids")

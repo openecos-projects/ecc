@@ -2,7 +2,7 @@ import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from chipcompiler.data.checklist import workspace_checklist_path
@@ -254,13 +254,12 @@ def invalidate_engineering_snapshot(
         )
         if invalidated_index < 0:
             raise EngineeringSnapshotError(f"Flow Step not found: {first_invalidated_step}")
+    from chipcompiler.data.flow.document import FlowStepEntry
+    from chipcompiler.data.flow.ledger import reset_step_record
+
     for step in steps[invalidated_index:]:
         if isinstance(step, dict):
-            step["state"] = "Unstart"
-            step["runtime"] = ""
-            step["peak memory (mb)"] = 0
-            step.pop("resource_observation", None)
-            step.pop("checklist_waiver", None)
+            reset_step_record(cast("FlowStepEntry", step))
     if isinstance(flow, dict) and STEP_RESULTS_DIGEST_FIELD in flow:
         # The copy describes the invalidated ledger, digest included.
         from chipcompiler.data.step.results import results_digest

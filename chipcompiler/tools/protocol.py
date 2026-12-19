@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, TypeVar, runtime_checkable
 
 from chipcompiler.data import Workspace, WorkspaceStepBase
 from chipcompiler.data.step_config_reads import ConfigRead
@@ -263,7 +263,34 @@ _ACTIVE_MANAGED_RUNNER: ContextVar[ManagedToolRunner | None] = ContextVar(
     "_ACTIVE_MANAGED_RUNNER", default=None
 )
 _ACTIVE_ATTEMPT_ID: ContextVar[str | None] = ContextVar("_ACTIVE_ATTEMPT_ID", default=None)
+_ACTIVE_UPSTREAM_GENERATIONS: ContextVar[Mapping[str, str] | None] = ContextVar(
+    "_ACTIVE_UPSTREAM_GENERATIONS", default=None
+)
 _IN_STEP_WORKER: ContextVar[bool] = ContextVar("_IN_STEP_WORKER", default=False)
+
+MAX_SAFE_INT = 9_007_199_254_740_991
+
+
+def is_valid_nonneg_safe_int(value: object) -> TypeGuard[int]:
+    """Strict non-negative JS safe integer validator shared across merging and D5 (R10-10)."""
+    return type(value) is int and 0 <= value <= MAX_SAFE_INT
+
+
+@contextmanager
+def active_upstream_generations(upstream: Mapping[str, str]) -> Iterator[None]:
+    """Bind immutable authoritative request upstream provenance for the active step attempt."""
+    snapshot = dict(upstream)
+    token = _ACTIVE_UPSTREAM_GENERATIONS.set(snapshot)
+    try:
+        yield
+    finally:
+        _ACTIVE_UPSTREAM_GENERATIONS.reset(token)
+
+
+def get_active_upstream_generations() -> dict[str, str]:
+    """Return a fresh copy of the active step's authoritative upstream provenance map."""
+    current = _ACTIVE_UPSTREAM_GENERATIONS.get()
+    return dict(current) if current is not None else {}
 
 
 @contextmanager
@@ -347,6 +374,102 @@ def _pick_stop_reason(cur_reason: object, cand_reason: object) -> str | None:
     return cur_s if cur_key <= cand_key else cand_s
 
 
+def stop_event_matches_scope(
+    ev: object,
+    *,
+    attempt_id: str | None = None,
+    invocation_id: str | None = None,
+) -> bool:
+    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (R10-09)."""
+    if not isinstance(ev, Mapping):
+        return False
+    ev_att = ev.get("attempt_id")
+    if attempt_id and isinstance(ev_att, str) and ev_att and ev_att != attempt_id:
+        return False
+    ev_inv = ev.get("invocation_id")
+    return not (invocation_id and isinstance(ev_inv, str) and ev_inv and ev_inv != invocation_id)
+
+
+def sanitize_termination_record(
+    raw_term: object,
+    *,
+    attempt_id: str | None = None,
+    expected_invocation_id: str | None = None,
+    allow_untagged_attempt: bool = False,
+) -> dict[str, Any] | None:
+    """Validate attempt & invocation identity (top-level + nested ``runtime_identity``), filter
+    foreign stop events, and clear dangling ``effective_stop_event_id`` references (R10-09/R10-10).
+    """
+    if not isinstance(raw_term, Mapping):
+        return None
+    top_att = raw_term.get("attempt_id")
+    rt = raw_term.get("runtime_identity")
+    rt_map = rt if isinstance(rt, Mapping) else None
+    rt_att = rt_map.get("attempt_id") if rt_map is not None else None
+    norm_top_att = top_att if isinstance(top_att, str) and top_att else None
+    norm_rt_att = rt_att if isinstance(rt_att, str) and rt_att else None
+    if norm_top_att is not None and norm_rt_att is not None and norm_top_att != norm_rt_att:
+        return None
+    resolved_att = norm_top_att or norm_rt_att
+    if attempt_id is not None:
+        if resolved_att is not None and resolved_att != attempt_id:
+            return None
+        if not allow_untagged_attempt and resolved_att != attempt_id:
+            return None
+        resolved_att = attempt_id
+
+    top_inv = raw_term.get("invocation_id")
+    rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
+    norm_top_inv = top_inv if isinstance(top_inv, str) and top_inv else None
+    norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
+    if norm_top_inv is not None and norm_rt_inv is not None and norm_top_inv != norm_rt_inv:
+        return None
+    resolved_inv = norm_top_inv or norm_rt_inv
+    if (
+        expected_invocation_id
+        and resolved_inv is not None
+        and resolved_inv != expected_invocation_id
+    ):
+        return None
+    effective_inv = resolved_inv or (expected_invocation_id or None)
+
+    cleaned: dict[str, Any] = dict(raw_term)
+    if resolved_att is not None:
+        cleaned["attempt_id"] = resolved_att
+    if effective_inv is not None:
+        cleaned["invocation_id"] = effective_inv
+
+    if "accepted_seq" in cleaned and not is_valid_nonneg_safe_int(cleaned["accepted_seq"]):
+        cleaned.pop("accepted_seq", None)
+
+    raw_stops = cleaned.get("stop_events")
+    foreign_ev_ids: set[str] = set()
+    kept_ev_ids: set[str] = set()
+    scoped_stops: list[dict[str, Any]] = []
+    if isinstance(raw_stops, list):
+        for ev in raw_stops:
+            if stop_event_matches_scope(ev, attempt_id=resolved_att, invocation_id=effective_inv):
+                ev_copy = dict(ev)
+                if "accepted_seq" in ev_copy and not is_valid_nonneg_safe_int(
+                    ev_copy["accepted_seq"]
+                ):
+                    ev_copy.pop("accepted_seq", None)
+                scoped_stops.append(ev_copy)
+                ev_id = ev_copy.get("event_id")
+                if isinstance(ev_id, str) and ev_id:
+                    kept_ev_ids.add(ev_id)
+            elif isinstance(ev, Mapping):
+                ev_id = ev.get("event_id")
+                if isinstance(ev_id, str) and ev_id:
+                    foreign_ev_ids.add(ev_id)
+        cleaned["stop_events"] = scoped_stops
+
+    raw_eff_id = cleaned.get("effective_stop_event_id")
+    if isinstance(raw_eff_id, str) and raw_eff_id and raw_eff_id not in kept_ev_ids:
+        cleaned["effective_stop_event_id"] = None
+    return cleaned
+
+
 def _merge_stop_events(
     existing_stops: Iterable[Any], new_stops: Iterable[Any]
 ) -> list[dict[str, Any]]:
@@ -359,6 +482,8 @@ def _merge_stop_events(
         if not ev_id:
             continue
         cand = dict(raw)
+        if "accepted_seq" in cand and not is_valid_nonneg_safe_int(cand["accepted_seq"]):
+            cand.pop("accepted_seq", None)
         if ev_id not in merged:
             merged[ev_id] = cand
             continue
@@ -367,16 +492,8 @@ def _merge_stop_events(
         cand_rank = _STOP_DISPATCH_RANK.get(str(cand.get("dispatch_state", "")), -1)
         raw_cur_seq = cur.get("accepted_seq")
         raw_cand_seq = cand.get("accepted_seq")
-        cur_seq: int | None = (
-            raw_cur_seq
-            if isinstance(raw_cur_seq, int) and not isinstance(raw_cur_seq, bool)
-            else None
-        )
-        cand_seq: int | None = (
-            raw_cand_seq
-            if isinstance(raw_cand_seq, int) and not isinstance(raw_cand_seq, bool)
-            else None
-        )
+        cur_seq: int | None = raw_cur_seq if is_valid_nonneg_safe_int(raw_cur_seq) else None
+        cand_seq: int | None = raw_cand_seq if is_valid_nonneg_safe_int(raw_cand_seq) else None
         winning_reason = _pick_stop_reason(cur.get("reason"), cand.get("reason"))
         if cand_rank > cur_rank:
             updated = {**cur, **cand}
@@ -412,10 +529,12 @@ def _merge_stop_events(
             updated["accepted_seq"] = cur_seq
         elif cand_seq is not None:
             updated["accepted_seq"] = cand_seq
+        else:
+            updated.pop("accepted_seq", None)
 
     def _stop_sort_key(ev: dict[str, Any]) -> tuple[int, str]:
         seq = ev.get("accepted_seq")
-        seq_key = seq if isinstance(seq, int) and not isinstance(seq, bool) else (1 << 31)
+        seq_key = seq if is_valid_nonneg_safe_int(seq) else (MAX_SAFE_INT + 1)
         return (seq_key, str(ev.get("event_id") or ""))
 
     return sorted(merged.values(), key=_stop_sort_key)
@@ -423,14 +542,20 @@ def _merge_stop_events(
 
 def deduplicate_child_terminations(
     entries: Iterable[Mapping[str, Any]],
+    *,
+    attempt_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Collapse duplicate child termination entries deterministically (order-independent)."""
+    """Sanitize and collapse duplicate child termination entries deterministically (R10-09)."""
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     ordered_keys: list[tuple[Any, ...]] = []
     for raw in entries:
-        if not isinstance(raw, Mapping):
+        item = sanitize_termination_record(
+            raw,
+            attempt_id=attempt_id,
+            allow_untagged_attempt=(attempt_id is None),
+        )
+        if item is None:
             continue
-        item = dict(raw)
         if isinstance(item.get("stop_events"), list):
             item["stop_events"] = _merge_stop_events((), item["stop_events"])
         if isinstance(item.get("domain_failure_code"), str) and item["domain_failure_code"]:
@@ -454,16 +579,8 @@ def deduplicate_child_terminations(
             )
             raw_cur_seq = existing.get("accepted_seq")
             raw_new_seq = item.get("accepted_seq")
-            cur_seq = (
-                raw_cur_seq
-                if isinstance(raw_cur_seq, int) and not isinstance(raw_cur_seq, bool)
-                else None
-            )
-            new_seq = (
-                raw_new_seq
-                if isinstance(raw_new_seq, int) and not isinstance(raw_new_seq, bool)
-                else None
-            )
+            cur_seq = raw_cur_seq if is_valid_nonneg_safe_int(raw_cur_seq) else None
+            new_seq = raw_new_seq if is_valid_nonneg_safe_int(raw_new_seq) else None
             if cur_seq is not None and new_seq is not None:
                 existing["accepted_seq"] = min(cur_seq, new_seq)
             elif new_seq is not None:
@@ -507,10 +624,9 @@ def deduplicate_child_terminations(
 @contextmanager
 def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
     """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep
-    (P0-15).
+    (P0-15 / R10-09).
 
-    Nested collectors propagate all recorded entries upward to any outer active collector
-    in ``finally`` (including when an exception unwinds), deduplicating by invocation identity.
+    Sanitizes against the active attempt before deduplicating and propagating upward.
     """
     parent = _ACTIVE_CHILD_TERMINATIONS.get()
     bucket: list[dict[str, Any]] = []
@@ -520,22 +636,24 @@ def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
     finally:
         _ACTIVE_CHILD_TERMINATIONS.reset(token)
         if parent is not None and bucket:
-            merged = deduplicate_child_terminations([*parent, *bucket])
+            active_att = _ACTIVE_ATTEMPT_ID.get()
+            merged = deduplicate_child_terminations([*parent, *bucket], attempt_id=active_att)
             parent[:] = merged
 
 
 def record_child_termination(entry: Mapping[str, Any]) -> None:
-    """Append one child waitpid fact into the active collector (if any); never mutates
-    WorkspaceStep.
-    """
+    """Sanitize and append one child waitpid fact into the active collector (R10-09)."""
     bucket = _ACTIVE_CHILD_TERMINATIONS.get()
     if bucket is not None:
-        item = dict(entry)
-        if not item.get("attempt_id"):
-            active_att = _ACTIVE_ATTEMPT_ID.get()
-            if active_att:
-                item["attempt_id"] = active_att
-        merged = deduplicate_child_terminations([*bucket, item])
+        active_att = _ACTIVE_ATTEMPT_ID.get()
+        cleaned = sanitize_termination_record(
+            entry,
+            attempt_id=active_att,
+            allow_untagged_attempt=True,
+        )
+        if cleaned is None:
+            return
+        merged = deduplicate_child_terminations([*bucket, cleaned], attempt_id=active_att)
         bucket[:] = merged
 
 

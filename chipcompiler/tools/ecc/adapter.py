@@ -94,6 +94,7 @@ class EccToolAdapter:
             child_termination_collector,
             deduplicate_child_terminations,
             get_active_attempt_id,
+            get_active_upstream_generations,
         )
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
@@ -101,6 +102,7 @@ class EccToolAdapter:
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
         )
+        expected_upstream = get_active_upstream_generations()
         explicit_argv = getattr(step, "argv", None)
         if explicit_argv:
             step_dir = Path(
@@ -113,7 +115,7 @@ class EccToolAdapter:
                     "step_id": step_id,
                     "argv": list(explicit_argv),
                 },
-                {"upstream_generation_ids": {}},
+                {"upstream_generation_ids": dict(expected_upstream)},
             )
             return self.execute(prepared, managed)
         build_step_config(workspace, step)
@@ -125,7 +127,10 @@ class EccToolAdapter:
             attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=tuple(deduplicate_child_terminations(collected_terms)),
+            child_terminations=tuple(
+                deduplicate_child_terminations(collected_terms, attempt_id=attempt_id)
+            ),
+            upstream_generation_ids=expected_upstream,
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:

@@ -240,7 +240,7 @@ def step_failure(
                 facts, actions, hint = applied
             else:
                 facts, actions, hint = {}, [], None
-        elif fatal_sig is not None and origin.code != fatal_sig[2]:
+        elif fatal_sig is not None:
             sig_num, sig_name, sig_code = fatal_sig
             failure.update(
                 kind=FailureKind.TOOL_CRASH.value,
@@ -250,8 +250,9 @@ def step_failure(
             facts = {
                 "signal_number": sig_num,
                 "signal_name": sig_name,
-                "suppressed_structured_code": origin.code,
             }
+            if origin.code and origin.code != sig_code:
+                facts["suppressed_structured_code"] = origin.code
             actions, hint = [], None
         elif use_authoritative_d5:
             applied = _apply_recognized_cause(preserve_suppressed=True)

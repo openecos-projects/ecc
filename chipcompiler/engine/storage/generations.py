@@ -52,6 +52,7 @@ from chipcompiler.data.step.generation_verify import (
     GenerationHead,
     checked_generation_dir,
     ensure_no_symlink_components,
+    ensure_subdir_nofollow,
     generation_store_lock,
     normalize_artifact_relpath,
     read_generation_head,
@@ -662,20 +663,12 @@ class GenerationStore:
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
         )
-        if self.staging_root.is_symlink():
-            raise GenerationCommitError(
-                "artifact.symlink_forbidden",
-                f"Staging root is a symlink: {self.staging_root}",
-                category="contract",
-            )
-        staging_dir = self.staging_root / safe_attempt_id
-        if staging_dir.is_symlink():
-            raise GenerationCommitError(
-                "artifact.symlink_forbidden",
-                f"Staging directory is a symlink: {staging_dir}",
-                category="contract",
-            )
-        staging_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir = ensure_subdir_nofollow(
+            self.step_dir,
+            (".staging", safe_attempt_id),
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
         if staging_dir.resolve().parent != self.staging_root.resolve():
             raise GenerationCommitError(
                 "artifact.path_traversal",
@@ -698,22 +691,13 @@ class GenerationStore:
             error_cls=GenerationCommitError,
             category="contract",
         )
-        if self.staging_root.is_symlink():
-            raise GenerationCommitError(
-                "artifact.symlink_forbidden",
-                f"Staging root is a symlink: {self.staging_root}",
-                category="contract",
-            )
-        path = (
-            self.staging_root
-            / safe_attempt_id
-            / "tools"
-            / safe_pass_id
-            / safe_invocation_id
-            / "tool-result.v1.json"
+        target_dir = ensure_subdir_nofollow(
+            self.step_dir,
+            (".staging", safe_attempt_id, "tools", safe_pass_id, safe_invocation_id),
+            error_cls=GenerationCommitError,
+            category="contract",
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
+        return target_dir / "tool-result.v1.json"
 
     def commit_generation(
         self,
@@ -1298,7 +1282,16 @@ class ArtifactResolver:
                     return False
             for item in manifest.files:
                 self._verify_entry_file(gen_dir, generation_id, item)
-        except (WorkspaceError, OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except (
+            WorkspaceError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+            json.JSONDecodeError,
+        ):
             return False
         return True
 

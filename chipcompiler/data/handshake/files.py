@@ -23,7 +23,7 @@ from chipcompiler.data.handshake.messages import (
 from chipcompiler.data.step import is_step_directory_name
 from chipcompiler.data.step.generation_verify import (
     read_generation_head,
-    verify_artifact_entry_file,
+    read_verified_artifact_bytes,
     verify_generation_head_and_manifest,
 )
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
@@ -78,25 +78,23 @@ def _load_verified_generation_response(
     expected_attempt_id: str | None = None,
     expected_manifest_sha256: str | None = None,
     expected_step: str | None = None,
-    require_committed: bool = False,
-) -> tuple[bool, StepResponse | None, str | None, str | None]:
-    """Read and cryptographically verify ``.generations/<head>/rsp.json`` without engine imports.
+) -> tuple[bool, StepResponse | None]:
+    """Load ``rsp.json`` from the step's verified committed Generation via ONE ``O_NOFOLLOW`` FD.
 
-    Returns ``(has_head, verified_response, valid_head_attempt_id, valid_head_step_id)``.
-    When ``has_head`` is True and the Head/manifest/response integrity check fails (or when
-    ``require_committed=True`` and Head or manifest ``rsp.json`` entry is absent), returns
-    ``(True, None, None, None)`` so callers fail closed instead of trusting an unverified mirror.
+    Returns ``(has_head, verified_response)``. When a Generation Head exists on disk (or is
+    corrupt/inconsistent, or lacks a manifest ``rsp.json`` entry), returns ``(True, None)`` so
+    callers fail closed instead of falling back to an unverified mutable mirror (R10-03).
     """
     try:
         head = read_generation_head(step_directory, expected_step_id=expected_step)
     except WorkspaceError:
-        return (True, None, None, None)
+        return (True, None)
     if head is None:
-        return (False, None, None, None)
+        return (False, None)
     if expected_attempt_id is not None and head.active_generation_id != expected_attempt_id:
-        return (True, None, None, None)
+        return (True, None)
     if expected_manifest_sha256 is not None and head.manifest_sha256 != expected_manifest_sha256:
-        return (True, None, None, None)
+        return (True, None)
 
     try:
         gen_dir, manifest = verify_generation_head_and_manifest(
@@ -105,33 +103,33 @@ def _load_verified_generation_response(
             expected_step_id=expected_step,
         )
     except WorkspaceError:
-        return (True, None, None, None)
+        return (True, None)
 
     rsp_entry = next(
         (item for item in manifest.files if item.relative_path == RSP_FILE),
         None,
     )
     if rsp_entry is None:
-        if require_committed:
-            return (True, None, None, None)
-        return (True, None, head.active_generation_id, head.step_id)
+        return (True, None)
 
     try:
-        rsp_path = verify_artifact_entry_file(gen_dir, head.active_generation_id, rsp_entry)
-        parsed = json.loads(rsp_path.read_bytes().decode("utf-8"))
+        rsp_path, rsp_bytes = read_verified_artifact_bytes(
+            gen_dir, head.active_generation_id, rsp_entry
+        )
+        parsed = json.loads(rsp_bytes.decode("utf-8"))
         table = _table(parsed, str(rsp_path))
         if table.get("schema_version") != SCHEMA_VERSION:
-            return (True, None, None, None)
+            return (True, None)
         response = _response_from_json(table)
     except (WorkspaceError, OSError, UnicodeDecodeError, ValueError, HandshakeError):
-        return (True, None, None, None)
+        return (True, None)
     if response.attempt_id != head.active_generation_id:
-        return (True, None, None, None)
+        return (True, None)
     if response.step != head.step_id:
-        return (True, None, None, None)
+        return (True, None)
     if expected_step is not None and response.step != expected_step:
-        return (True, None, None, None)
-    return (True, response, head.active_generation_id, head.step_id)
+        return (True, None)
+    return (True, response)
 
 
 def load_verified_response(
@@ -145,24 +143,21 @@ def load_verified_response(
 ) -> StepResponse | None:
     """Resolve a step's response, preferring verified immutable Generation storage (R8-03 / F03).
 
-    When ``require_committed=True``, requires a cryptographically verified Head, manifest,
-    manifest ``rsp.json`` entry, matching attempt ID, step identity, and digest — never falling
-    back to the mutable mirror file.
+    When a Generation Head exists or ``require_committed=True``, requires a cryptographically
+    verified Head, manifest, manifest ``rsp.json`` entry, matching attempt ID, step identity,
+    and digest — never falling back to the mutable mirror file.
     """
-    has_head, gen_response, valid_head_id, valid_head_step = _load_verified_generation_response(
+    has_head, gen_response = _load_verified_generation_response(
         step_directory,
         expected_attempt_id=expected_attempt_id,
         expected_manifest_sha256=expected_manifest_sha256,
         expected_step=expected_step,
-        require_committed=require_committed,
     )
     if gen_response is not None:
         if require_success and gen_response.status is not ResponseStatus.SUCCESS:
             return None
         return gen_response
-    if require_committed:
-        return None
-    if has_head and valid_head_id is None:
+    if require_committed or has_head:
         return None
 
     try:
@@ -170,10 +165,6 @@ def load_verified_response(
     except (HandshakeError, OSError, UnicodeDecodeError):
         return None
     if mirror_rsp is None:
-        return None
-    if valid_head_id is not None and mirror_rsp.attempt_id != valid_head_id:
-        return None
-    if valid_head_step is not None and mirror_rsp.step != valid_head_step:
         return None
     if expected_attempt_id is not None and mirror_rsp.attempt_id != expected_attempt_id:
         return None

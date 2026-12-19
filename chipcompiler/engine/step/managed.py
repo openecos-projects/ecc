@@ -584,6 +584,9 @@ class ProcessManagedToolRunner:
             env["ECOS_PASS_ID"] = spec.pass_id
         pass_fds: list[int] = [crash_w_fd]
         if spec.tool_result_path is not None:
+            from chipcompiler.data.step.generation_lock import open_dir_nofollow
+            from chipcompiler.diagnostics.model import WorkspaceError
+
             if spec.tool_result_path.name != "tool-result.v1.json":
                 os.close(crash_r_fd)
                 os.close(crash_w_fd)
@@ -592,19 +595,28 @@ class ProcessManagedToolRunner:
                     f"tool_result_path filename must be fixed 'tool-result.v1.json', "
                     f"got {spec.tool_result_path.name!r}",
                 )
-            spec.tool_result_path.parent.mkdir(parents=True, exist_ok=True)
             env.pop("ECOS_TOOL_RESULT_FILENAME", None)
+            result_parent = spec.tool_result_path.parent
             try:
-                result_dir_fd = os.open(
-                    str(spec.tool_result_path.parent),
-                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
-                )
-            except OSError as exc:
+                parts = result_parent.parts
+                if ".staging" in parts:
+                    stg_idx = parts.index(".staging")
+                    anchor = Path(*parts[:stg_idx]) if stg_idx > 0 else Path(".")
+                    rel_parts = parts[stg_idx:]
+                    result_dir_fd = open_dir_nofollow(anchor, rel_parts, create=True)
+                elif result_parent.is_relative_to(spec.cwd):
+                    rel_parts = result_parent.relative_to(spec.cwd).parts
+                    result_dir_fd = open_dir_nofollow(spec.cwd, rel_parts, create=True)
+                else:
+                    result_dir_fd = open_dir_nofollow(
+                        result_parent.parent, (result_parent.name,), create=True
+                    )
+            except (OSError, WorkspaceError) as exc:
                 os.close(crash_r_fd)
                 os.close(crash_w_fd)
                 raise ToolInvocationError(
                     "tool.result_dir_untrusted",
-                    f"Failed to open trusted dirfd for {spec.tool_result_path.parent}: {exc}",
+                    f"Failed to open trusted dirfd for {result_parent}: {exc}",
                 ) from exc
             env["ECOS_TOOL_RESULT_DIR_FD"] = str(result_dir_fd)
             env["ECOS_TOOL_RESULT_PATH"] = str(spec.tool_result_path)

@@ -110,9 +110,12 @@ def _run_sizer_pass(
         inv_id = (
             "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in label) or "sizer_pass"
         )
+        from chipcompiler.engine.storage.generations import GenerationStore
+
         step_root = Path(step.directory) if step.directory else Path(output_dir)
-        tool_result_path = (
-            step_root / ".staging" / attempt_id / "tools" / inv_id / inv_id / "tool-result.v1.json"
+        step_id = str(getattr(step, "name", "timing_optimization"))
+        tool_result_path = GenerationStore(step_root, step_id).tool_result_path(
+            attempt_id, inv_id, inv_id
         )
         spec = InvocationSpec(
             argv=tuple(cmd),
