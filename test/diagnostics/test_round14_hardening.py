@@ -118,6 +118,7 @@ def test_r13_01_gc_rejects_same_dir_generation_swap_during_claim(tmp_path: Path,
         if claimed and gen_id == "G1" and not swapped:
             swapped = True
             moved = tmp_path / "old_g1"
+            os.chmod(store.generations_root / "G1", 0o755)
             (store.generations_root / "G1").rename(moved)
             replacement.rename(store.generations_root / "G1")
         return claimed

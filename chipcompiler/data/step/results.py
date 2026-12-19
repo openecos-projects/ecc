@@ -364,10 +364,15 @@ def persist_step_results(
                 previous = _read_text(path)
                 if previous == text:
                     continue
-                # R15-06: Record rollback target BEFORE atomic write so a post-replace step-dir
-                # fsync failure always restores the replaced state.json.
+                # R15-06 / R16-04: Record rollback entry ONLY when os.replace actually occurred
+                # (either write succeeded or PostReplaceFsyncError fired after replace) so a
+                # pre-replace EIO never rewrites or unlinks an untouched committed state.json.
+                try:
+                    write_text_atomic(path, text)
+                except PostReplaceFsyncError:
+                    written.append((path, previous))
+                    raise
                 written.append((path, previous))
-                write_text_atomic(path, text)
     except Exception as exc:
         restore_errors = restore_step_results(written)
         if restore_errors:
@@ -413,7 +418,7 @@ def restore_step_results(written: Sequence[tuple[Path, str | None]]) -> list[tup
         try:
             if previous is None:
                 path.unlink(missing_ok=True)
-            else:
+            elif _read_text(path) != previous:
                 write_text_atomic(path, previous)
         except PostReplaceFsyncError as exc:
             errors.append((path, exc))

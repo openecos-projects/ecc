@@ -127,6 +127,7 @@ def save_ledger(flow) -> bool:
     if getattr(flow, "read_only", False):
         raise RuntimeError("flow ledger is read-only")
 
+    import json
     from pathlib import Path
 
     from chipcompiler.data.step.generation_verify import generation_store_lock
@@ -155,12 +156,28 @@ def save_ledger(flow) -> bool:
         steps = flow.data.get("steps", [])
         had_steps = "steps" in flow.data
         previous_steps = deepcopy(steps)
+        previous_flow_bytes: bytes | None = None
+        previous_disk_doc: dict[str, object] | None = None
+        if flow_path.is_file() and not flow_path.is_symlink():
+            try:
+                previous_flow_bytes = flow_path.read_bytes()
+                parsed_prev = json.loads(previous_flow_bytes.decode("utf-8"))
+                if isinstance(parsed_prev, dict):
+                    previous_disk_doc = parsed_prev
+            except (OSError, ValueError, UnicodeDecodeError):
+                previous_disk_doc = None
         # A malformed ledger may hold non-object steps; they carry no results.
         records = cast("list[FlowStepEntry]", [step for step in steps if isinstance(step, dict)])
         workspace_directory = ledger_workspace_directory(path)
         written: list = []
 
         def _restore_memory() -> None:
+            if previous_disk_doc is not None:
+                # R16-04: Synchronize in-memory flow.data with the authoritative on-disk ledger
+                # even when callers mutated flow.data directly before invoking save_ledger().
+                flow.data.clear()
+                flow.data.update(deepcopy(previous_disk_doc))
+                return
             for field in managed_fields:
                 if field in previous_document:
                     flow.data[field] = previous_document[field]
@@ -192,7 +209,6 @@ def save_ledger(flow) -> bool:
         # R12-05 / R14-F06 / R14-F07: Hold ALL canonical sorted step locks across the ENTIRE
         # transaction INCLUDING rollback so failed writes never restore state.json unlocked!
         with ExitStack() as gen_locks:
-            previous_flow_bytes: bytes | None = None
             try:
                 observed_heads: dict[str, HeadSnapshot | None] | None = None
                 if workspace_directory is not None:
@@ -211,8 +227,6 @@ def save_ledger(flow) -> bool:
                     assert observed_heads is not None
                     verify_observed_heads(workspace_directory, records, observed_heads)
                     flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
-                if flow_path.is_file() and not flow_path.is_symlink():
-                    previous_flow_bytes = flow_path.read_bytes()
                 consume_last_json_write_post_replace_error()
                 if json_write(path, deepcopy(flow.data)):
                     return True

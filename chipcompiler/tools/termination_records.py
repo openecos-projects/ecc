@@ -11,6 +11,24 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeGuard, cast
 
+from chipcompiler.tools.termination_canonical import (
+    _CONFIDENCE_RANK,
+    _TOOL_RESULT_STATUS_RANK,
+    normalize_confidence,
+)
+from chipcompiler.tools.termination_canonical import (
+    canonical_value_key as _canonical_value_key,
+)
+from chipcompiler.tools.termination_canonical import (
+    canonicalize_aux_mapping as _canonicalize_aux_mapping,
+)
+from chipcompiler.tools.termination_canonical import (
+    canonicalize_merged_record as _canonicalize_merged_record,
+)
+from chipcompiler.tools.termination_canonical import (
+    merge_aux_mapping as _merge_aux_mapping,
+)
+
 _ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "_ACTIVE_CHILD_TERMINATIONS", default=None
 )
@@ -28,14 +46,6 @@ _STOP_DISPATCH_RANK: dict[str, int] = {
     "blocked_remaining_steps": 2,
     "effective": 3,
 }
-_TOOL_RESULT_STATUS_RANK: dict[str, int] = {
-    "not_expected": 0,
-    "ok": 1,
-    "missing": 2,
-    "mismatch": 3,
-    "invalid": 4,
-}
-_CONFIDENCE_RANK: dict[str, int] = {"confirmed": 0, "likely": 1, "unknown": 2}
 _STOP_REASON_PRIORITY: dict[str, int] = {
     "host_protection": 30,
     "job_timeout": 40,
@@ -82,13 +92,6 @@ def in_step_worker() -> Iterator[None]:
 def is_in_step_worker() -> bool:
     """Return True when executing inside `run_step_worker()`."""
     return _IN_STEP_WORKER.get()
-
-
-def normalize_confidence(raw: object) -> str:
-    """Normalize optional/unknown confidence labels deterministically to canonical values."""
-    if isinstance(raw, str) and raw in _CONFIDENCE_RANK:
-        return raw
-    return "unknown"
 
 
 def merge_upstream_generations(*sources: Mapping[str, object] | None) -> dict[str, str]:
@@ -263,10 +266,16 @@ def sanitize_termination_record(
     cleaned: dict[str, Any] = dict(term_map)
     if resolved_att is not None:
         cleaned["attempt_id"] = resolved_att
+    else:
+        cleaned.pop("attempt_id", None)
     if effective_inv is not None:
         cleaned["invocation_id"] = effective_inv
+    else:
+        cleaned.pop("invocation_id", None)
     if effective_tool is not None:
         cleaned["tool_id"] = effective_tool
+    else:
+        cleaned.pop("tool_id", None)
 
     if "accepted_seq" in cleaned and not is_valid_nonneg_safe_int(cleaned["accepted_seq"]):
         cleaned.pop("accepted_seq", None)
@@ -329,6 +338,8 @@ def _merge_stop_events(
         cand = _canonicalize_aux_mapping(raw_map)
         if "accepted_seq" in cand and not is_valid_nonneg_safe_int(cand["accepted_seq"]):
             cand.pop("accepted_seq", None)
+        if "dispatch_state" in cand and str(cand["dispatch_state"]) not in _STOP_DISPATCH_RANK:
+            cand.pop("dispatch_state", None)
         if ev_id not in merged:
             merged[ev_id] = cand
             continue
@@ -531,119 +542,6 @@ def deduplicate_child_terminations(
                     existing[extra_k] = new_v
             by_key[key] = _canonicalize_merged_record(existing)
     return [by_key[k] for k in ordered_keys]
-
-
-def _canonical_value_key(value: Any) -> str:
-    import json
-
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def _canonicalize_aux_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
-    """Recursively strip ``None`` keys, empty nested dicts, and empty lists deterministically."""
-    out: dict[str, Any] = {}
-    for k in sorted(mapping.keys()):
-        v = mapping[k]
-        if v is None:
-            continue
-        if isinstance(v, Mapping):
-            nested = _canonicalize_aux_mapping(cast("Mapping[str, Any]", v))
-            if nested:
-                out[k] = nested
-            continue
-        if isinstance(v, list):
-            if not v:
-                continue
-            out[k] = [
-                _canonicalize_aux_mapping(cast("Mapping[str, Any]", elem))
-                if isinstance(elem, Mapping)
-                else elem
-                for elem in v
-            ]
-            continue
-        out[k] = v
-    return out
-
-
-def _canonicalize_merged_record(rec: Mapping[str, Any]) -> dict[str, Any]:
-    """Canonicalize absent, ``None``, and empty fields symmetrically for merge (R15-08)."""
-    out: dict[str, Any] = {}
-    raw_rc = rec.get("raw_returncode")
-    has_int_rc = type(raw_rc) is int
-    for k in sorted(rec.keys()):
-        v = rec[k]
-        if k == "timed_out":
-            continue
-        if k == "raw_returncode":
-            if has_int_rc:
-                out[k] = raw_rc
-            continue
-        if k == "signal_number":
-            if has_int_rc:
-                out[k] = v if (type(v) is int and v > 0) else None
-            continue
-        if k == "stop_events":
-            if isinstance(v, list) and v:
-                out[k] = [
-                    _canonicalize_aux_mapping(cast("Mapping[str, Any]", ev))
-                    if isinstance(ev, Mapping)
-                    else ev
-                    for ev in v
-                ]
-            continue
-        if k in {"tool_result_status", "domain_failure_code", "effective_stop_event_id"}:
-            if isinstance(v, str) and v:
-                out[k] = v
-            continue
-        if k == "domain_failure_confidence":
-            if isinstance(rec.get("domain_failure_code"), str) and rec.get("domain_failure_code"):
-                out[k] = normalize_confidence(v)
-            continue
-        if v is None:
-            continue
-        if isinstance(v, Mapping):
-            nested = _canonicalize_aux_mapping(cast("Mapping[str, Any]", v))
-            if nested:
-                out[k] = nested
-            continue
-        if isinstance(v, list):
-            if v:
-                out[k] = [
-                    _canonicalize_aux_mapping(cast("Mapping[str, Any]", elem))
-                    if isinstance(elem, Mapping)
-                    else elem
-                    for elem in v
-                ]
-            continue
-        out[k] = v
-    out["timed_out"] = rec.get("timed_out") is True
-    return dict(sorted(out.items()))
-
-
-def _merge_aux_mapping(
-    cur: Mapping[str, Any] | None, new: Mapping[str, Any] | None
-) -> dict[str, Any]:
-    cur_c = _canonicalize_aux_mapping(cur) if cur is not None else {}
-    new_c = _canonicalize_aux_mapping(new) if new is not None else {}
-    out: dict[str, Any] = {}
-    for k in sorted(set(cur_c.keys()) | set(new_c.keys())):
-        cv = cur_c.get(k)
-        nv = new_c.get(k)
-        if isinstance(cv, Mapping) and isinstance(nv, Mapping):
-            merged_sub = _merge_aux_mapping(
-                cast("Mapping[str, Any]", cv), cast("Mapping[str, Any]", nv)
-            )
-            if merged_sub:
-                out[k] = merged_sub
-        elif cv is None and nv is not None:
-            out[k] = nv
-        elif nv is None and cv is not None:
-            out[k] = cv
-        elif cv is not None and nv is not None:
-            out[k] = (
-                nv if (cv != nv and _canonical_value_key(nv) < _canonical_value_key(cv)) else cv
-            )
-    return out
 
 
 @contextmanager
