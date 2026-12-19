@@ -175,6 +175,74 @@ def load_verified_response(
     return mirror_rsp
 
 
+def link_requires_committed_verification(workspace_directory: Path, link: UpstreamResponse) -> bool:
+    """Whether *link* requires immutable Generation Head/manifest/response checks (R12-03)."""
+    if link.require_committed or link.manifest_sha256 is not None:
+        return True
+    step_directory = workspace_directory / link.step_directory
+    try:
+        return read_generation_head(step_directory) is not None
+    except WorkspaceError:
+        return True
+
+
+def resolve_verified_upstream_directory(
+    workspace_directory: Path,
+    link: UpstreamResponse,
+    *,
+    expected_step: str | None = None,
+    require_success: bool = True,
+) -> tuple[Path, StepResponse] | None:
+    """Verify *link* and return ``(artifact_root, response)`` bound to the verified generation.
+
+    When a committed Generation Head exists or ``link.require_committed`` / ``link.manifest_sha256``
+    is set, returns the immutable verified generation directory (NEVER the mutable step directory)
+    and fails closed (``None``) if Head, manifest, or ``rsp.json`` verification fails (R12-03).
+    """
+    step_directory = workspace_directory / link.step_directory
+    try:
+        head = read_generation_head(step_directory, expected_step_id=expected_step)
+    except WorkspaceError:
+        return None
+    if head is not None:
+        if link.attempt_id is not None and head.active_generation_id != link.attempt_id:
+            return None
+        if link.manifest_sha256 is not None and head.manifest_sha256 != link.manifest_sha256:
+            return None
+        try:
+            gen_dir, _manifest = verify_generation_head_and_manifest(
+                step_directory,
+                head,
+                expected_step_id=expected_step,
+            )
+        except WorkspaceError:
+            return None
+        rsp = load_verified_response(
+            step_directory,
+            expected_attempt_id=link.attempt_id,
+            expected_manifest_sha256=link.manifest_sha256,
+            expected_step=expected_step,
+            require_success=require_success,
+            require_committed=True,
+        )
+        if rsp is None:
+            return None
+        return (gen_dir, rsp)
+    if link.require_committed or link.manifest_sha256 is not None:
+        return None
+    rsp = load_verified_response(
+        step_directory,
+        expected_attempt_id=link.attempt_id,
+        expected_manifest_sha256=link.manifest_sha256,
+        expected_step=expected_step,
+        require_success=require_success,
+        require_committed=False,
+    )
+    if rsp is None:
+        return None
+    return (step_directory, rsp)
+
+
 def clear_response(step_directory: Path) -> None:
     """Remove a previous response so a crashed run cannot leave it behind."""
     (step_directory / RSP_FILE).unlink(missing_ok=True)

@@ -399,78 +399,79 @@ class EngineFlow(FlowWorkspace):
             return finished_state
 
         with ledger_lock(ledger):
-            _reset_unfinished_terminal_state(self, workspace_step, step_tag)
+            # R12-04: Capture rollback snapshot BEFORE _reset_unfinished_terminal_state() mutates
+            # an Incomplete/Invalid step record so failed retry persistence restores the original
+            # state, failure details, and resource_observation intact.
+            previous_flow_data = deepcopy(self.workspace.flow.data)
+            try:
+                _reset_unfinished_terminal_state(self, workspace_step, step_tag)
 
-            # set state ongoing
-            start_time = time.time()
-            timing_constraints = self.timing_constraint_facts()
-            flow_step = self.get_step(workspace_step.name, workspace_step.tool)
-            execution_marker = getattr(observer, "execution", None)
-            operation_marker = getattr(observer, "runtime_operation", None)
-            durable_run_id = (
-                execution_marker.get("run_id")
-                if isinstance(execution_marker, dict)
-                and isinstance(execution_marker.get("run_id"), str)
-                else (getattr(self.workspace, "_ecc_run_id", None) or os.environ.get("ECOS_RUN_ID"))
-            )
-            valid_durable_run_id = (
-                durable_run_id
-                if isinstance(durable_run_id, str)
-                and 0 < len(durable_run_id) <= 256
-                and durable_run_id == durable_run_id.strip()
-                else None
-            )
-            if isinstance(execution_marker, dict) or isinstance(operation_marker, dict):
-                if flow_step is None:
-                    raise RuntimeError(f"cannot persist runtime operation marker for {step_tag}")
-                previous_state = flow_step.get("state")
-                validate_transition(
-                    previous_state,
-                    StateEnum.Ongoing.value,
-                    workspace_step.name,
-                    workspace_step.tool,
-                )
-                previous_flow_data = deepcopy(self.workspace.flow.data)
-                info = flow_step.setdefault("info", {})
-                flow_step.pop("resource_observation", None)
-                if isinstance(execution_marker, dict):
-                    info["execution"] = {**execution_marker, "started_at": start_time}
-                elif isinstance(operation_marker, dict):
-                    info["runtime_operation"] = {
-                        **operation_marker,
-                        "started_at": start_time,
-                    }
-                if valid_durable_run_id is not None:
-                    self.workspace.flow.data["run_id"] = valid_durable_run_id
-                flow_step["state"] = StateEnum.Ongoing.value
-                try:
-                    saved = self.save()
-                except Exception:
-                    self.workspace.flow.data = previous_flow_data
-                    raise
-                if not saved:
-                    self.workspace.flow.data = previous_flow_data
-                    raise RuntimeError(f"failed to persist runtime operation marker for {step_tag}")
+                # set state ongoing
+                start_time = time.time()
+                timing_constraints = self.timing_constraint_facts()
                 flow_step = self.get_step(workspace_step.name, workspace_step.tool)
-            else:
-                previous_flow_data = deepcopy(self.workspace.flow.data)
-                if valid_durable_run_id is not None:
-                    self.workspace.flow.data["run_id"] = valid_durable_run_id
-                if flow_step is not None:
-                    try:
-                        saved = self.set_state(
+                execution_marker = getattr(observer, "execution", None)
+                operation_marker = getattr(observer, "runtime_operation", None)
+                durable_run_id = (
+                    execution_marker.get("run_id")
+                    if isinstance(execution_marker, dict)
+                    and isinstance(execution_marker.get("run_id"), str)
+                    else (
+                        getattr(self.workspace, "_ecc_run_id", None)
+                        or os.environ.get("ECOS_RUN_ID")
+                    )
+                )
+                valid_durable_run_id = (
+                    durable_run_id
+                    if isinstance(durable_run_id, str)
+                    and 0 < len(durable_run_id) <= 256
+                    and durable_run_id == durable_run_id.strip()
+                    else None
+                )
+                if isinstance(execution_marker, dict) or isinstance(operation_marker, dict):
+                    if flow_step is None:
+                        raise RuntimeError(
+                            f"cannot persist runtime operation marker for {step_tag}"
+                        )
+                    previous_state = flow_step.get("state")
+                    validate_transition(
+                        previous_state,
+                        StateEnum.Ongoing.value,
+                        workspace_step.name,
+                        workspace_step.tool,
+                    )
+                    info = flow_step.setdefault("info", {})
+                    flow_step.pop("resource_observation", None)
+                    if isinstance(execution_marker, dict):
+                        info["execution"] = {**execution_marker, "started_at": start_time}
+                    elif isinstance(operation_marker, dict):
+                        info["runtime_operation"] = {
+                            **operation_marker,
+                            "started_at": start_time,
+                        }
+                    if valid_durable_run_id is not None:
+                        self.workspace.flow.data["run_id"] = valid_durable_run_id
+                    flow_step["state"] = StateEnum.Ongoing.value
+                    if not self.save():
+                        raise RuntimeError(
+                            f"failed to persist runtime operation marker for {step_tag}"
+                        )
+                    flow_step = self.get_step(workspace_step.name, workspace_step.tool)
+                else:
+                    if valid_durable_run_id is not None:
+                        self.workspace.flow.data["run_id"] = valid_durable_run_id
+                    if flow_step is not None:
+                        if not self.set_state(
                             name=workspace_step.name,
                             tool=workspace_step.tool,
                             state=StateEnum.Ongoing,
-                        )
-                    except Exception:
-                        self.workspace.flow.data = previous_flow_data
-                        raise
-                    if not saved:
-                        self.workspace.flow.data = previous_flow_data
-                        raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
-                    flow_step = self.get_step(workspace_step.name, workspace_step.tool)
-            previous_step = deepcopy(flow_step) if flow_step is not None else None
+                        ):
+                            raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
+                        flow_step = self.get_step(workspace_step.name, workspace_step.tool)
+                previous_step = deepcopy(flow_step) if flow_step is not None else None
+            except Exception:
+                self.workspace.flow.data = previous_flow_data
+                raise
         notify_flow_observer(observer, "on_step_started", workspace_step)
 
         from chipcompiler.replay.completion import finalize as finalize_replay

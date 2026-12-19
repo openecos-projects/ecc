@@ -559,6 +559,9 @@ def _authoritative_request_upstream(
         links.append(request.design_source)
     links.extend(request.upstream.values())
 
+    from chipcompiler.data.handshake.files import link_requires_committed_verification
+    from chipcompiler.diagnostics.model import WorkspaceError
+
     authoritative: dict[str, str] = {}
     for link in links:
         if link is None or not link.attempt_id:
@@ -567,18 +570,39 @@ def _authoritative_request_upstream(
         step_name = dir_to_step.get(step_dir_name) or dir_to_step.get(
             unindexed_step_directory(step_dir_name)
         )
-        if not step_name:
+        if link_requires_committed_verification(request.workspace_directory, link):
             rsp = load_verified_response(
                 request.workspace_directory / step_dir_name,
                 expected_attempt_id=link.attempt_id,
                 expected_manifest_sha256=link.manifest_sha256,
                 require_success=True,
-                require_committed=link.require_committed,
+                require_committed=True,
+            )
+            if rsp is None:
+                raise WorkspaceError(
+                    "artifact.corrupt_or_stale",
+                    (
+                        f"Committed upstream link '{step_dir_name}@{link.attempt_id}' "
+                        "failed Head/manifest/response verification."
+                    ),
+                    category="concurrency",
+                )
+            if not step_name and rsp.step:
+                step_name = rsp.step
+        elif not step_name:
+            rsp = load_verified_response(
+                request.workspace_directory / step_dir_name,
+                expected_attempt_id=link.attempt_id,
+                expected_manifest_sha256=link.manifest_sha256,
+                require_success=True,
+                require_committed=False,
             )
             if rsp is not None and rsp.step:
                 step_name = rsp.step
             else:
                 step_name = unindexed_step_directory(step_dir_name)
+        if not step_name:
+            step_name = unindexed_step_directory(step_dir_name)
         authoritative = merge_upstream_generations(authoritative, {step_name: link.attempt_id})
     return authoritative
 
@@ -623,6 +647,7 @@ def _attach_d5_arbitration(
         _merge_stop_events,
         is_valid_nonneg_safe_int,
         normalize_confidence,
+        normalize_termination_exit,
     )
 
     obs = dict(resource_observation or {})
@@ -756,13 +781,9 @@ def _attach_d5_arbitration(
             > _TOOL_RESULT_STATUS_RANK.get(structured_tool_result_status or "", -1)
         ):
             structured_tool_result_status = tr_status
-        child_rc = term.get("raw_returncode")
-        if isinstance(child_rc, int) and not isinstance(child_rc, bool):
-            candidate_rcs.append(child_rc)
-        else:
-            child_sig = term.get("signal_number")
-            if isinstance(child_sig, int) and not isinstance(child_sig, bool) and child_sig > 0:
-                candidate_rcs.append(-child_sig)
+        term_rc, _ = normalize_termination_exit(term)
+        if term_rc is not None:
+            candidate_rcs.append(term_rc)
 
     for diag in diagnostics or ():
         if isinstance(diag, dict) and _diagnostic_matches_attempt(diag, attempt_id):
@@ -947,11 +968,12 @@ def run_step_worker(
         if isinstance(raw_init_upstream, Mapping)
         else {}
     )
-    authoritative_upstream = _authoritative_request_upstream(workspace, request)
+    authoritative_upstream: dict[str, str] = {}
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
             raise missing_upstream(request, missing)
+        authoritative_upstream = _authoritative_request_upstream(workspace, request)
         flow = flow_factory(workspace)
         workspace._runtime_flow_observer = _ResultFileObserver(result, flush)
 
@@ -963,6 +985,7 @@ def run_step_worker(
             raise initialization_error
 
         from chipcompiler.tools.protocol import (
+            _TOOL_RESULT_STATUS_RANK,
             StepReport,
             active_attempt_id,
             active_upstream_generations,
@@ -970,6 +993,7 @@ def run_step_worker(
             deduplicate_child_terminations,
             in_step_worker,
             is_valid_nonneg_safe_int,
+            normalize_termination_exit,
         )
         from chipcompiler.utility.log import capture_stdio_to_file
 
@@ -1048,17 +1072,34 @@ def run_step_worker(
                             trec["stop_events"] if isinstance(trec.get("stop_events"), list) else []
                         )
                         eff_id = trec.get("effective_stop_event_id")
+                        norm_rc, norm_sig = normalize_termination_exit(
+                            trec,
+                            raw_returncode=inv.raw_returncode,
+                            signal_number=inv.signal_number,
+                        )
+                        inv_tr = inv.tool_result_status
+                        trec_tr = trec.get("tool_result_status")
+                        eff_tr = (
+                            trec_tr
+                            if isinstance(trec_tr, str)
+                            and _TOOL_RESULT_STATUS_RANK.get(trec_tr, -1)
+                            > _TOOL_RESULT_STATUS_RANK.get(str(inv_tr or ""), -1)
+                            else inv_tr
+                        )
                         entry: dict[str, object] = {
                             "attempt_id": inv.attempt_id or request.attempt_id,
                             "invocation_id": inv.invocation_id,
                             "tool_id": inv.tool_id,
-                            "raw_returncode": inv.raw_returncode,
-                            "signal_number": inv.signal_number,
+                            "raw_returncode": norm_rc,
+                            "signal_number": norm_sig,
                             "timed_out": bool(inv.timed_out or trec.get("timed_out")),
                             "stop_events": scoped_trec_stops,
                             "effective_stop_event_id": eff_id,
-                            "tool_result_status": inv.tool_result_status,
+                            "tool_result_status": eff_tr,
                         }
+                        obs_exit = trec.get("observed_exit")
+                        if isinstance(obs_exit, Mapping):
+                            entry["observed_exit"] = dict(obs_exit)
                         if is_valid_nonneg_safe_int(trec.get("accepted_seq")):
                             entry["accepted_seq"] = trec["accepted_seq"]
                         if diag_code is not None:
@@ -1100,8 +1141,8 @@ def run_step_worker(
                     [*(result.get("child_terminations") or []), *scoped_collected],
                     attempt_id=request.attempt_id,
                 )
-        # R6-03 / F10 / R11-01 / R11-08: An already-established fatal native signal, timeout,
-        # effective stop, or invalid structured tool result MUST block publication BEFORE
+        # R6-03 / F10 / R11-01 / R11-08 / R12-01: An already-established fatal native signal,
+        # timeout, effective stop, or invalid structured tool result MUST block publication BEFORE
         # check_step_result and Generation commit even if child exited 0 or report status == "ok"!
         fatal_native_signals = {4, 6, 7, 8, 11}
         attempt_terms = [
@@ -1115,57 +1156,46 @@ def run_step_worker(
             )
             is not None
         ]
+        fatal_sigs: list[int] = []
         for term in attempt_terms:
-            obs_exit = term.get("observed_exit")
-            obs_map = obs_exit if isinstance(obs_exit, Mapping) else None
-            rc_candidates = (
-                term.get("raw_returncode"),
-                obs_map.get("raw_returncode") if obs_map is not None else None,
-            )
-            sig_candidates = (
-                term.get("signal_number"),
-                obs_map.get("signal_number") if obs_map is not None else None,
-            )
-            fatal_sig: int | None = None
-            for cand_sig in sig_candidates:
-                if type(cand_sig) is int and cand_sig in fatal_native_signals:
-                    fatal_sig = cand_sig
-                    break
-            if fatal_sig is None:
-                for cand_rc in rc_candidates:
-                    if type(cand_rc) is int and cand_rc < 0 and (-cand_rc) in fatal_native_signals:
-                        fatal_sig = -cand_rc
-                        break
-            if fatal_sig is not None:
-                ok = False
-                if not result.get("error"):
-                    result["error"] = (
-                        f"step {request.step} child terminated with fatal native signal {fatal_sig}"
-                    )
-                break
-            eff_stop = term.get("effective_stop_event_id")
-            has_stop = (term.get("timed_out") is True) or (
-                isinstance(eff_stop, str) and bool(eff_stop)
-            )
-            raw_term_stops = term.get("stop_events")
-            if not has_stop and isinstance(raw_term_stops, list):
-                has_stop = any(
-                    isinstance(ev, dict)
-                    and ev.get("dispatch_state") in {"sent", "effective", "blocked_remaining_steps"}
-                    for ev in raw_term_stops
+            norm_rc, norm_sig = normalize_termination_exit(term)
+            if norm_sig is not None and norm_sig in fatal_native_signals:
+                fatal_sigs.append(norm_sig)
+            elif norm_rc is not None and norm_rc < 0 and (-norm_rc) in fatal_native_signals:
+                fatal_sigs.append(-norm_rc)
+        if fatal_sigs:
+            ok = False
+            if not result.get("error"):
+                result["error"] = (
+                    f"step {request.step} child terminated with fatal native signal "
+                    f"{min(fatal_sigs)}"
                 )
-            if has_stop:
-                ok = False
-                if not result.get("error"):
-                    result["error"] = f"step {request.step} stopped or timed out"
-                break
-            if term.get("tool_result_status") in {"missing", "invalid", "mismatch"}:
-                ok = False
-                if not result.get("error"):
-                    result["error"] = (
-                        f"step {request.step} tool result status={term['tool_result_status']}"
+        else:
+            for term in attempt_terms:
+                eff_stop = term.get("effective_stop_event_id")
+                has_stop = (term.get("timed_out") is True) or (
+                    isinstance(eff_stop, str) and bool(eff_stop)
+                )
+                raw_term_stops = term.get("stop_events")
+                if not has_stop and isinstance(raw_term_stops, list):
+                    has_stop = any(
+                        isinstance(ev, dict)
+                        and ev.get("dispatch_state")
+                        in {"sent", "effective", "blocked_remaining_steps"}
+                        for ev in raw_term_stops
                     )
-                break
+                if has_stop:
+                    ok = False
+                    if not result.get("error"):
+                        result["error"] = f"step {request.step} stopped or timed out"
+                    break
+                if term.get("tool_result_status") in {"missing", "invalid", "mismatch"}:
+                    ok = False
+                    if not result.get("error"):
+                        result["error"] = (
+                            f"step {request.step} tool result status={term['tool_result_status']}"
+                        )
+                    break
         result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
         if ok and not outputs_complete:
@@ -1331,7 +1361,7 @@ def run_step_worker(
                             mode=0o444,
                             error_cls=GenerationCommitError,
                         )
-                subflow_file = step.subflow.path
+                subflow_file = getattr(getattr(step, "subflow", None), "path", None)
                 if subflow_file is not None:
                     subflow_path = Path(subflow_file)
                     try:

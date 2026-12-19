@@ -30,6 +30,7 @@ from chipcompiler.utility.file import write_text_atomic
 STATE_FILE: Final = "state.json"
 SCHEMA_VERSION: Final = 1
 POINTER_FIELDS: Final = ("active_generation_id", "manifest_sha256")
+HeadSnapshot = tuple[str, str, int]
 #: Ledger record fields that describe a step's runs rather than the flow plan.
 RESULT_FIELDS: Final = (
     "state",
@@ -76,18 +77,37 @@ def validate_generation_pointer(
     return cast("str", rec_gen), cast("str", rec_sha)
 
 
+def existing_step_generation_roots(
+    workspace_directory: Path,
+    records: Sequence[Mapping[str, object]],
+) -> list[Path]:
+    """Return existing step ``.generations`` paths in canonical sorted order for multi-step
+    deadlock-free lock acquisition across ``save_ledger`` (R12-05).
+    """
+    roots: set[Path] = set()
+    for record in records:
+        directory = _directory(record)
+        if directory is None:
+            continue
+        step_dir = workspace_directory / directory
+        if step_dir.is_dir():
+            roots.add(step_dir / ".generations")
+    return sorted(roots)
+
+
 def synchronize_step_generation_pointers(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
-) -> dict[str, tuple[str, str] | None]:
+) -> dict[str, HeadSnapshot | None]:
     """Validate and derive one authoritative generation pointer pair BEFORE ledger/state save.
 
     Ensures ``home/flow.json``, ``step_results_digest``, and every ``<step>/state.json`` see the
     exact same ``(active_generation_id, manifest_sha256)`` pair, rejects incomplete or fabricated
     pointers even when a step directory is absent, and returns the observed on-disk Head snapshot
-    so ``persist_step_results`` detects concurrent Head changes (R10-05 / R11-05).
+    including ``writer_generation`` so ``persist_step_results`` and final ledger commit detect
+    ANY concurrent Head change (R10-05 / R11-05 / R12-05).
     """
-    observed_heads: dict[str, tuple[str, str] | None] = {}
+    observed_heads: dict[str, HeadSnapshot | None] = {}
     for record in records:
         step_name = str(record.get("name") or "step")
         rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
@@ -108,7 +128,9 @@ def synchronize_step_generation_pointers(
         with generation_store_lock(step_dir / ".generations", create=False):
             head = read_generation_head(step_dir, expected_step_id=step_name)
             observed_heads[directory] = (
-                None if head is None else (head.active_generation_id, head.manifest_sha256)
+                None
+                if head is None
+                else (head.active_generation_id, head.manifest_sha256, head.writer_generation)
             )
             if head is None:
                 if rec_gen is not None:
@@ -164,11 +186,52 @@ def results_digest(records: Iterable[object]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def verify_observed_heads(
+    workspace_directory: Path,
+    records: Sequence[Mapping[str, object]],
+    expected_heads: Mapping[str, HeadSnapshot | None],
+) -> None:
+    """Re-verify every step's on-disk Head (including ``writer_generation``) right before final
+    ``home/flow.json`` persistence so earlier steps cannot advance before ledger commit (R12-05).
+    """
+    for record in records:
+        step_name = str(record.get("name") or "step")
+        directory = _directory(record)
+        if directory is None:
+            continue
+        step_dir = workspace_directory / directory
+        if not step_dir.is_dir():
+            if expected_heads.get(directory) is not None:
+                raise WorkspaceError(
+                    "workspace.revision_conflict",
+                    f"Step directory '{directory}' vanished before final ledger commit.",
+                    category="concurrency",
+                )
+            continue
+        with generation_store_lock(step_dir / ".generations", create=False):
+            head = read_generation_head(step_dir, expected_step_id=step_name)
+            observed: HeadSnapshot | None = (
+                None
+                if head is None
+                else (head.active_generation_id, head.manifest_sha256, head.writer_generation)
+            )
+            if expected_heads.get(directory) != observed:
+                raise WorkspaceError(
+                    "workspace.revision_conflict",
+                    (
+                        f"Concurrent generation Head change on '{step_name}' before "
+                        f"ledger commit: expected {expected_heads.get(directory)!r}, "
+                        f"observed {observed!r}."
+                    ),
+                    category="concurrency",
+                )
+
+
 def persist_step_results(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
     *,
-    expected_heads: Mapping[str, tuple[str, str] | None] | None = None,
+    expected_heads: Mapping[str, HeadSnapshot | None] | None = None,
 ) -> list[tuple[Path, str | None]]:
     """Write ``state.json`` into every existing step directory whose results changed.
 
@@ -200,8 +263,10 @@ def persist_step_results(
             path = step_dir / STATE_FILE
             with generation_store_lock(step_dir / ".generations", create=False):
                 head = read_generation_head(step_dir, expected_step_id=step_name)
-                observed = (
-                    None if head is None else (head.active_generation_id, head.manifest_sha256)
+                observed: HeadSnapshot | None = (
+                    None
+                    if head is None
+                    else (head.active_generation_id, head.manifest_sha256, head.writer_generation)
                 )
                 if expected_heads is not None:
                     if expected_heads.get(directory) != observed:
@@ -213,6 +278,12 @@ def persist_step_results(
                                 f"observed {observed!r}."
                             ),
                             category="concurrency",
+                        )
+                    if head is not None and (
+                        rec_gen is not None or record.get("state") == StateEnum.Success.value
+                    ):
+                        verify_generation_head_and_manifest(
+                            step_dir, head, expected_step_id=step_name
                         )
                     effective_record: Mapping[str, object] = record
                 elif head is not None:
