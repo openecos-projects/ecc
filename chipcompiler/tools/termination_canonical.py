@@ -12,9 +12,10 @@ from typing import Any, cast
 _TOOL_RESULT_STATUS_RANK: dict[str, int] = {
     "not_expected": 0,
     "ok": 1,
-    "missing": 2,
-    "mismatch": 3,
-    "invalid": 4,
+    "failed": 2,
+    "missing": 3,
+    "mismatch": 4,
+    "invalid": 5,
 }
 _CONFIDENCE_RANK: dict[str, int] = {"confirmed": 0, "likely": 1, "unknown": 2}
 

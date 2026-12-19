@@ -23,6 +23,7 @@ from chipcompiler.data.step.generation_lock import (
     _raise_dir_open_error,
     open_dir_nofollow,
     rmtree_in_dir_fd,
+    snapshot_tree_inodes,
     verify_dir_fd_identity,
 )
 from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
@@ -252,6 +253,10 @@ def commit_generation_locked(
         ) from exc
 
     staging_attempt_fd = -1
+    staging_root_st = os.fstat(staging_root_fd)
+    expected_staging_root_id = (staging_root_st.st_dev, staging_root_st.st_ino)
+    expected_staging_attempt_id: tuple[int, int] | None = None
+    staging_subtree_ids: dict[tuple[str, ...], tuple[int, int]] | None = None
     assembly = None
     assembly_published = False
     assembly_clean = True
@@ -274,6 +279,11 @@ def commit_generation_locked(
                 category="contract",
             )
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+        sa_st = os.fstat(staging_attempt_fd)
+        expected_staging_attempt_id = (sa_st.st_dev, sa_st.st_ino)
+        staging_subtree_ids = snapshot_tree_inodes(
+            staging_root_fd, attempt_id, error_cls=GenerationCommitError
+        )
 
         # Pass 1 (READ-ONLY full-tree validation — R8-01).
         root_manifest_real = staging_real / MANIFEST_NAME
@@ -420,31 +430,69 @@ def commit_generation_locked(
         )
 
     target_dir = store.generations_root / attempt_id
-    verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-    final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
-    if final_manifest.manifest_sha256 != sealed_manifest_sha256:
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            f"Published manifest digest diverged before Head write for '{attempt_id}'",
-            category="concurrency",
-        )
-    verify_published_generation_tree(
-        target_dir,
-        attempt_id,
-        final_manifest,
-        expected_manifest_id=expected_manifest_id,
-        expected_ctimes=expected_ctimes,
-    )
-    verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
 
-    # Step 5 (R13-03 / R14-F03): Durably protect BOTH candidate and prior active generations with
-    # COMMIT_UNCERTAIN markers BEFORE replacing Head.
+    # Step 5 (R13-03 / R14-F03 / R17-02): Persist COMMIT_UNCERTAIN markers FIRST, then perform
+    # final tree, root-inode, manifest, and ctime verification IMMEDIATELY before writing Head
+    # so no pre-Head tampering or same-parent rename window exists between verification and Head.
     prior_id = previous_active_generation_id or (
         current_head.active_generation_id if current_head is not None else None
     )
     store.pin_registry.mark_commit_uncertain(attempt_id)
     if prior_id and prior_id != attempt_id:
         store.pin_registry.mark_commit_uncertain(prior_id)
+
+    try:
+        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+        try:
+            pre_head_st = os.lstat(attempt_id, dir_fd=gen_fd)
+        except FileNotFoundError as exc:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published generation '{attempt_id}' vanished before Head write.",
+                category="concurrency",
+            ) from exc
+        if (
+            stat.S_ISLNK(pre_head_st.st_mode)
+            or not stat.S_ISDIR(pre_head_st.st_mode)
+            or (pre_head_st.st_dev, pre_head_st.st_ino) != expected_published_id
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published generation '{attempt_id}' identity changed before Head write.",
+                category="concurrency",
+            )
+        final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
+        if final_manifest.manifest_sha256 != sealed_manifest_sha256:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published manifest digest diverged before Head write for '{attempt_id}'",
+                category="concurrency",
+            )
+        verify_published_generation_tree(
+            target_dir,
+            attempt_id,
+            final_manifest,
+            expected_manifest_id=expected_manifest_id,
+            expected_ctimes=expected_ctimes,
+        )
+        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+        recheck_st = os.lstat(attempt_id, dir_fd=gen_fd)
+        if (
+            stat.S_ISLNK(recheck_st.st_mode)
+            or not stat.S_ISDIR(recheck_st.st_mode)
+            or (recheck_st.st_dev, recheck_st.st_ino) != expected_published_id
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published generation '{attempt_id}' moved right before Head write.",
+                category="concurrency",
+            )
+    except BaseException:
+        with suppress(OSError, WorkspaceError):
+            head_chk = store.read_head()
+            if head_chk is None or head_chk.active_generation_id != attempt_id:
+                store.pin_registry.clear_commit_uncertain(attempt_id)
+        raise
 
     head = GenerationHead(
         schema_version=1,
@@ -476,24 +524,37 @@ def commit_generation_locked(
     if prior_id and prior_id != attempt_id:
         store.pin_registry.retire_generation(prior_id)
 
-    # Best-effort removal of superseded mutable staging directory now that Head is durable.
-    with suppress(OSError, WorkspaceError):
-        sroot_fd = open_dir_nofollow(
-            store.staging_root.parent,
-            (store.staging_root.name,),
-            create=False,
-            error_cls=GenerationCommitError,
-            category="contract",
-        )
-        try:
-            rmtree_in_dir_fd(
-                sroot_fd,
-                attempt_id,
-                missing_ok=True,
+    # R17-03: Inode-bound best-effort removal of superseded mutable staging directory only when
+    # both staging root and staging attempt match their verified pre-seal identities.
+    if (
+        expected_staging_attempt_id is not None
+        and staging_subtree_ids is not None
+        and expected_staging_attempt_id != expected_published_id
+    ):
+        with suppress(OSError, WorkspaceError):
+            sroot_fd = open_dir_nofollow(
+                store.staging_root.parent,
+                (store.staging_root.name,),
+                create=False,
                 error_cls=GenerationCommitError,
+                category="contract",
             )
-        finally:
-            os.close(sroot_fd)
+            try:
+                cur_sroot_st = os.fstat(sroot_fd)
+                if (cur_sroot_st.st_dev, cur_sroot_st.st_ino) == expected_staging_root_id:
+                    rmtree_in_dir_fd(
+                        sroot_fd,
+                        attempt_id,
+                        expected_parent_path=store.staging_root,
+                        expected_target_id=expected_staging_attempt_id,
+                        expected_subtree_ids=staging_subtree_ids,
+                        forbidden_ids=frozenset({expected_published_id}),
+                        allow_chmod_readonly=False,
+                        missing_ok=True,
+                        error_cls=GenerationCommitError,
+                    )
+            finally:
+                os.close(sroot_fd)
 
     return CommitResult(
         generation_id=attempt_id,

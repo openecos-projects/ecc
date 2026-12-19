@@ -7,6 +7,7 @@ Re-exported by ``chipcompiler.engine.step.process`` for backwards API compatibil
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import cast
 
 
 def _diagnostic_matches_attempt(diag: Mapping[str, object], attempt_id: str) -> bool:
@@ -16,7 +17,7 @@ def _diagnostic_matches_attempt(diag: Mapping[str, object], attempt_id: str) -> 
         return False
     corr = diag.get("correlation")
     if isinstance(corr, Mapping):
-        corr_att = corr.get("attempt_id")
+        corr_att = cast("Mapping[str, object]", corr).get("attempt_id")
         if isinstance(corr_att, str) and corr_att and corr_att != attempt_id:
             return False
     return True
@@ -191,7 +192,7 @@ def _attach_d5_arbitration(
         tr_status = term.get("tool_result_status")
         if (
             isinstance(tr_status, str)
-            and tr_status in {"ok", "missing", "invalid", "mismatch"}
+            and tr_status in {"ok", "failed", "missing", "invalid", "mismatch"}
             and _TOOL_RESULT_STATUS_RANK.get(tr_status, -1)
             > _TOOL_RESULT_STATUS_RANK.get(structured_tool_result_status or "", -1)
         ):

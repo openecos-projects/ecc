@@ -70,14 +70,16 @@ def _read_json_nofollow(path: Path) -> object | None:
                 os.close(fd)
 
 
-def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | None:
-    """Return generation IDs referenced by committed ``home/flow.json`` or ``state.json``.
+def _ledger_referenced_generations(step_dir: Path, step_id: str) -> dict[str, set[str]] | None:
+    """Return ``generation_id -> claimed manifest_sha256 digests`` from ``home/flow.json`` and
+    ``state.json``.
 
     Reuses canonical ``ensure_supported_schema_version``, ``_validate_step_records``, and
-    ``_validate_step_states`` for ``home/flow.json`` and enforces exact integer schema version
-    and required fields on ``state.json``. Any anomaly returns ``None`` to suspend GC (R16-03).
+    ``_validate_step_states`` for ``home/flow.json`` and enforces exact integer schema version,
+    required fields, and 64-hex pointer digests on both files. Any anomaly returns ``None`` to
+    suspend GC (R16-03 / R17-05).
     """
-    refs: set[str] = set()
+    refs: dict[str, set[str]] = {}
     flow_path = step_dir.parent / "home" / "flow.json"
     if flow_path.is_symlink():
         return None
@@ -100,7 +102,7 @@ def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | N
             rec_dir = cast("str", rec["directory"])
             try:
                 validate_single_component(rec_dir, label="step directory")
-                gid, _sha = validate_generation_pointer(rec, step_name=name)
+                gid, sha = validate_generation_pointer(rec, step_name=name)
                 if gid is not None:
                     validate_single_component(
                         gid,
@@ -114,8 +116,8 @@ def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | N
                 return None
             if rec_dir != step_dir.name and name == step_id:
                 return None
-            if rec_dir == step_dir.name and gid is not None:
-                refs.add(gid)
+            if rec_dir == step_dir.name and gid is not None and sha is not None:
+                refs.setdefault(gid, set()).add(sha)
 
     state_path = step_dir / "state.json"
     if state_path.is_symlink():
@@ -138,7 +140,7 @@ def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | N
         if not isinstance(s_state, str) or s_state not in _STEP_STATES:
             return None
         try:
-            sgid, _ssha = validate_generation_pointer(sdoc, step_name=step_id)
+            sgid, ssha = validate_generation_pointer(sdoc, step_name=step_id)
             if sgid is not None:
                 validate_single_component(
                     sgid,
@@ -148,8 +150,8 @@ def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | N
                 )
         except WorkspaceError:
             return None
-        if sgid is not None:
-            refs.add(sgid)
+        if sgid is not None and ssha is not None:
+            refs.setdefault(sgid, set()).add(ssha)
     return refs
 
 
@@ -185,10 +187,12 @@ def _verify_protected_generation_snapshot(
     gen_id: str,
     step_id: str,
     expected_root_inode: tuple[int, int],
+    *,
+    expected_manifest_shas: AbstractSet[str] = frozenset(),
 ) -> set[tuple[int, int]] | None:
     """Verify protected generation has a valid manifest AND every declared manifest file matches
-    the live subtree snapshot, returning ALL protected inodes (manifest + live tree) or None
-    to suspend GC (R16-01).
+    the live subtree snapshot AND every ledger-claimed digest matches, returning ALL protected
+    inodes (manifest + live tree) or None to suspend GC (R16-01 / R17-05).
     """
     m_path = generations_root / gen_id / MANIFEST_NAME
     if m_path.is_symlink() or not m_path.is_file():
@@ -198,6 +202,8 @@ def _verify_protected_generation_snapshot(
     except WorkspaceError:
         return None
     if manifest.attempt_id != gen_id or manifest.step_id != step_id:
+        return None
+    if any(claimed != manifest.manifest_sha256 for claimed in expected_manifest_shas):
         return None
     try:
         p_subtree = snapshot_tree_inodes(gen_fd, gen_id, error_cls=GenerationCommitError)
@@ -403,11 +409,13 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
     if ledger_refs is None:
         return [], all_gen_ids
     protected = (
-        store.pin_registry.protected_generations() | ledger_refs | {head.active_generation_id}
+        store.pin_registry.protected_generations()
+        | set(ledger_refs.keys())
+        | {head.active_generation_id}
     )
 
-    # R15-01 / R16-01: EVERY protected generation (Head, pinned, ledger, uncertain) MUST exist
-    # under gen_fd with a valid manifest whose declared files & inodes match the live subtree.
+    # R15-01 / R16-01 / R17-05: EVERY protected generation MUST exist under gen_fd with a valid
+    # manifest whose digest matches any ledger pointer AND whose files/inodes match the live tree.
     protected_root_ids: dict[str, tuple[int, int]] = {}
     protected_inode_ids: set[tuple[int, int]] = set()
     for gen_id in sorted(protected):
@@ -415,7 +423,12 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
         if root_inode is None:
             return [], all_gen_ids
         p_inodes = _verify_protected_generation_snapshot(
-            gen_fd, store.generations_root, gen_id, store.step_id, root_inode
+            gen_fd,
+            store.generations_root,
+            gen_id,
+            store.step_id,
+            root_inode,
+            expected_manifest_shas=ledger_refs.get(gen_id, frozenset()),
         )
         if p_inodes is None:
             return [], all_gen_ids
@@ -493,6 +506,7 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
                     expected_subtree_ids=subtree_ids,
                     forbidden_ids=protected_inode_ids,
                     reject_shared_files=True,
+                    allow_chmod_readonly=True,
                     error_cls=GenerationCommitError,
                 )
                 quarantined = False

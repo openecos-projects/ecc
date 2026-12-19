@@ -71,6 +71,7 @@ def rmtree_in_dir_fd(
     forbidden_dir_ids: AbstractSet[tuple[int, int]] = frozenset(),
     forbidden_ids: AbstractSet[tuple[int, int]] = frozenset(),
     reject_shared_files: bool = False,
+    allow_chmod_readonly: bool = False,
     missing_ok: bool = False,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> None:
@@ -127,7 +128,7 @@ def rmtree_in_dir_fd(
                             f"Subdirectory '{'/'.join(rel)}' identity changed before deletion.",
                             category="concurrency",
                         )
-                    if (cst.st_mode & 0o200) == 0:
+                    if allow_chmod_readonly and (cst.st_mode & 0o200) == 0:
                         os.fchmod(child_fd, 0o700)
                     _clear_dir_fd(child_fd, rel)
                 finally:
@@ -187,7 +188,7 @@ def rmtree_in_dir_fd(
                 f"Target directory '{safe_name}' identity changed before deletion.",
                 category="concurrency",
             )
-        if (t_st.st_mode & 0o200) == 0:
+        if allow_chmod_readonly and (t_st.st_mode & 0o200) == 0:
             os.fchmod(target_fd, 0o700)
         _clear_dir_fd(target_fd, ())
     finally:

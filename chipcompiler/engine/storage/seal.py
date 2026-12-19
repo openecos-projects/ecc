@@ -9,6 +9,7 @@ cleanup is strictly ownership-bound and non-recursive on publish.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -29,6 +30,38 @@ from chipcompiler.data.step.generation_verify import (
     ArtifactManifest,
 )
 from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
+from chipcompiler.engine.storage.seal_cleanup import (
+    _open_rel_parent_fd,
+    cleanup_owned_assembly_contents,
+    cleanup_sealed_assembly,
+)
+
+__all__ = [
+    "SealedAssembly",
+    "build_sealed_assembly",
+    "cleanup_sealed_assembly",
+]
+
+_TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
+    {
+        errno.EOPNOTSUPP,
+        errno.EINVAL,
+        errno.ENOENT,
+        errno.EXDEV,
+        errno.ENOSYS,
+        errno.EACCES,
+        errno.EPERM,
+        errno.EISDIR,
+    }
+)
+
+
+def _unlink_if_inode(parent_fd: int, name: str, expected_inode: tuple[int, int]) -> None:
+    """Unlink *name* in *parent_fd* ONLY if it is a non-symlink matching *expected_inode*."""
+    with suppress(OSError):
+        st = os.lstat(name, dir_fd=parent_fd)
+        if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == expected_inode:
+            os.unlink(name, dir_fd=parent_fd)
 
 
 @dataclass(frozen=True)
@@ -115,14 +148,25 @@ def _try_seal_via_tmpfile(
     leaf: str,
     label: str,
 ) -> tuple[str, int, tuple[int, int], int] | None:
-    """Seal into an anonymous Linux ``O_TMPFILE`` inode (zero visible pathname until sealed)."""
+    """Seal into an anonymous Linux ``O_TMPFILE`` inode (zero visible pathname until sealed).
+
+    Falls back to the sibling-temp path ONLY on genuine unsupported-operation errnos (never
+    on ``EEXIST``/``EIO``/``ENOSPC``), and verifies inode ownership before every chmod or
+    error-cleanup unlink (R17-01).
+    """
     o_tmpfile = getattr(os, "O_TMPFILE", 0)
     if not o_tmpfile:
         return None
     try:
         tfd = os.open(".", o_tmpfile | os.O_WRONLY, 0o000, dir_fd=dst_parent_fd)
-    except OSError:
-        return None
+    except OSError as exc:
+        if exc.errno in _TMPFILE_UNSUPPORTED_ERRNOS:
+            return None
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Failed to allocate anonymous temp inode for '{label}': {exc}",
+            category="concurrency",
+        ) from exc
     linked = False
     try:
         digest, size_bytes, post_st = _stream_and_seal_fd(
@@ -132,6 +176,7 @@ def _try_seal_via_tmpfile(
             label=label,
             expect_nlink=0,
         )
+        expected_inode = (post_st.st_dev, post_st.st_ino)
         try:
             os.link(
                 f"/proc/self/fd/{tfd}",
@@ -140,39 +185,56 @@ def _try_seal_via_tmpfile(
                 follow_symlinks=True,
             )
             linked = True
-        except OSError:
-            if src_fd is not None:
-                os.lseek(src_fd, 0, os.SEEK_SET)
-            return None
+        except OSError as exc:
+            if exc.errno in _TMPFILE_UNSUPPORTED_ERRNOS:
+                if src_fd is not None:
+                    os.lseek(src_fd, 0, os.SEEK_SET)
+                return None
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Exclusive destination link failed for '{label}': {exc}",
+                category="concurrency",
+            ) from exc
     finally:
         os.close(tfd)
 
     try:
-        os.chmod(dst_parent_path / leaf, 0o444)
-        final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
+        pre_st = os.lstat(leaf, dir_fd=dst_parent_fd)
         if (
-            stat.S_ISLNK(final_st.st_mode)
-            or not stat.S_ISREG(final_st.st_mode)
-            or (final_st.st_dev, final_st.st_ino) != (post_st.st_dev, post_st.st_ino)
-            or final_st.st_nlink != 1
-            or (final_st.st_mode & 0o222) != 0
+            stat.S_ISLNK(pre_st.st_mode)
+            or not stat.S_ISREG(pre_st.st_mode)
+            or (pre_st.st_dev, pre_st.st_ino) != expected_inode
+            or pre_st.st_nlink != 1
+            or (pre_st.st_mode & 0o222) != 0
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
                 f"Sealed file '{label}' inode/mode diverged after link.",
                 category="concurrency",
             )
+        os.chmod(dst_parent_path / leaf, 0o444)
+        final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
+        if (
+            stat.S_ISLNK(final_st.st_mode)
+            or not stat.S_ISREG(final_st.st_mode)
+            or (final_st.st_dev, final_st.st_ino) != expected_inode
+            or final_st.st_nlink != 1
+            or (final_st.st_mode & 0o222) != 0
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Sealed file '{label}' inode/mode diverged after chmod.",
+                category="concurrency",
+            )
         os.fsync(dst_parent_fd)
-        return digest, size_bytes, (post_st.st_dev, post_st.st_ino), final_st.st_ctime_ns
+        return digest, size_bytes, expected_inode, final_st.st_ctime_ns
     except GenerationCommitError:
         if linked:
-            with suppress(OSError):
-                os.unlink(leaf, dir_fd=dst_parent_fd)
+            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise
     except OSError as exc:
         if linked:
-            with suppress(OSError):
-                os.unlink(leaf, dir_fd=dst_parent_fd)
+            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise GenerationCommitError(
             "workspace.revision_conflict",
             f"Failed to seal '{label}' read-only (0o444): {exc}",
@@ -189,7 +251,7 @@ def _seal_stream_to_private_inode(
     leaf: str,
     label: str,
 ) -> tuple[str, int, tuple[int, int], int]:
-    """Seal bytes onto an isolated ``0o000 -> 0o444`` inode and materialize at *leaf* (R16-02)."""
+    """Seal bytes onto an isolated ``0o000 -> 0o444`` inode and link exclusively at *leaf*."""
     tmpfile_res = _try_seal_via_tmpfile(
         src_fd=src_fd,
         raw_bytes=raw_bytes,
@@ -204,10 +266,14 @@ def _seal_stream_to_private_inode(
     tmp_name = f".seal.{leaf}.{uuid.uuid4().hex[:10]}"
     dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     dst_created = False
+    leaf_published = False
+    expected_inode: tuple[int, int] | None = None
     try:
         dst_fd = os.open(tmp_name, dst_flags, 0o000, dir_fd=dst_parent_fd)
         dst_created = True
         try:
+            b_st = os.fstat(dst_fd)
+            expected_inode = (b_st.st_dev, b_st.st_ino)
             digest, size_bytes, post_st = _stream_and_seal_fd(
                 dst_fd,
                 src_fd=src_fd,
@@ -215,40 +281,80 @@ def _seal_stream_to_private_inode(
                 label=label,
                 expect_nlink=1,
             )
+            expected_inode = (post_st.st_dev, post_st.st_ino)
         finally:
             os.close(dst_fd)
-        os.replace(tmp_name, leaf, src_dir_fd=dst_parent_fd, dst_dir_fd=dst_parent_fd)
-        dst_created = False
+        # R17-01: Exclusive link publication never overwrites an existing foreign destination file.
+        try:
+            os.link(tmp_name, leaf, src_dir_fd=dst_parent_fd, dst_dir_fd=dst_parent_fd)
+            leaf_published = True
+            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
+            dst_created = False
+        except OSError as link_exc:
+            if link_exc.errno not in {errno.EOPNOTSUPP, errno.ENOSYS}:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Exclusive destination link failed for '{label}': {link_exc}",
+                    category="concurrency",
+                ) from link_exc
+            try:
+                os.lstat(leaf, dir_fd=dst_parent_fd)
+            except FileNotFoundError:
+                pass
+            else:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Destination '{label}' already exists; refusing overwrite.",
+                    category="concurrency",
+                ) from link_exc
+            os.replace(tmp_name, leaf, src_dir_fd=dst_parent_fd, dst_dir_fd=dst_parent_fd)
+            dst_created = False
+            leaf_published = True
+        pre_st = os.lstat(leaf, dir_fd=dst_parent_fd)
+        if (
+            stat.S_ISLNK(pre_st.st_mode)
+            or not stat.S_ISREG(pre_st.st_mode)
+            or (pre_st.st_dev, pre_st.st_ino) != expected_inode
+            or pre_st.st_nlink != 1
+            or (pre_st.st_mode & 0o222) != 0
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Sealed file '{label}' inode/mode diverged after publish.",
+                category="concurrency",
+            )
         os.chmod(dst_parent_path / leaf, 0o444)
         final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
         if (
             stat.S_ISLNK(final_st.st_mode)
             or not stat.S_ISREG(final_st.st_mode)
-            or (final_st.st_dev, final_st.st_ino) != (post_st.st_dev, post_st.st_ino)
+            or (final_st.st_dev, final_st.st_ino) != expected_inode
             or final_st.st_nlink != 1
             or (final_st.st_mode & 0o222) != 0
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after replace.",
+                f"Sealed file '{label}' inode/mode diverged after chmod.",
                 category="concurrency",
             )
         os.fsync(dst_parent_fd)
     except GenerationCommitError:
-        if dst_created:
-            with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=dst_parent_fd)
+        if dst_created and expected_inode is not None:
+            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
+        if leaf_published and expected_inode is not None:
+            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise
     except OSError as exc:
-        if dst_created:
-            with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=dst_parent_fd)
+        if dst_created and expected_inode is not None:
+            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
+        if leaf_published and expected_inode is not None:
+            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise GenerationCommitError(
             "workspace.revision_conflict",
             f"Failed to seal '{label}' read-only (0o444): {exc}",
             category="concurrency",
         ) from exc
-    return digest, size_bytes, (post_st.st_dev, post_st.st_ino), final_st.st_ctime_ns
+    return digest, size_bytes, expected_inode, final_st.st_ctime_ns
 
 
 def _ensure_assembly_subdir(
@@ -279,128 +385,6 @@ def _ensure_assembly_subdir(
     except BaseException:
         os.close(cur_fd)
         raise
-
-
-def _cleanup_owned_assembly_contents(
-    gen_fd: int,
-    parent_name: str,
-    parent_inode: tuple[int, int],
-    attempt_id: str,
-    attempt_inode: tuple[int, int] | None,
-    created_files: Sequence[tuple[tuple[str, ...], tuple[int, int]]],
-    created_dirs: Sequence[tuple[tuple[str, ...], tuple[int, int]]],
-) -> None:
-    """Remove ONLY positively identified owned files and directories inside ``parent_name``
-    (R16-02). Never recursively deletes foreign entries moved into the wrapper.
-    """
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        pfd = os.open(parent_name, dir_flags, dir_fd=gen_fd)
-    except OSError:
-        return
-    try:
-        pst = os.fstat(pfd)
-        if (pst.st_dev, pst.st_ino) != parent_inode:
-            return
-        if attempt_inode is not None:
-            try:
-                afd = os.open(attempt_id, dir_flags, dir_fd=pfd)
-            except OSError:
-                afd = -1
-            if afd >= 0:
-                try:
-                    ast = os.fstat(afd)
-                    if (ast.st_dev, ast.st_ino) == attempt_inode:
-                        with suppress(OSError):
-                            os.fchmod(afd, 0o700)
-                        for d_parts, d_inode in created_dirs:
-                            _chmod_owned_rel_dir(afd, d_parts, d_inode, 0o700)
-                        for f_parts, f_inode in reversed(created_files):
-                            _unlink_owned_rel_file(afd, f_parts, f_inode)
-                        for d_parts, d_inode in reversed(created_dirs):
-                            _rmdir_owned_rel_dir(afd, d_parts, d_inode)
-                finally:
-                    os.close(afd)
-                with suppress(OSError):
-                    ast_now = os.lstat(attempt_id, dir_fd=pfd)
-                    if (
-                        not stat.S_ISLNK(ast_now.st_mode)
-                        and (
-                            ast_now.st_dev,
-                            ast_now.st_ino,
-                        )
-                        == attempt_inode
-                    ):
-                        os.rmdir(attempt_id, dir_fd=pfd)
-    finally:
-        os.close(pfd)
-    with suppress(OSError):
-        pst_now = os.lstat(parent_name, dir_fd=gen_fd)
-        if not stat.S_ISLNK(pst_now.st_mode) and (pst_now.st_dev, pst_now.st_ino) == parent_inode:
-            os.rmdir(parent_name, dir_fd=gen_fd)
-
-
-def _open_rel_parent_fd(root_fd: int, dir_parts: Sequence[str]) -> int | None:
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    cur_fd = os.dup(root_fd)
-    try:
-        for part in dir_parts:
-            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
-            os.close(cur_fd)
-            cur_fd = next_fd
-        return cur_fd
-    except OSError:
-        os.close(cur_fd)
-        return None
-
-
-def _chmod_owned_rel_dir(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int], mode: int
-) -> None:
-    dfd = _open_rel_parent_fd(root_fd, parts)
-    if dfd is None:
-        return
-    try:
-        st = os.fstat(dfd)
-        if (st.st_dev, st.st_ino) == expected_inode:
-            with suppress(OSError):
-                os.fchmod(dfd, mode)
-    finally:
-        os.close(dfd)
-
-
-def _unlink_owned_rel_file(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int]
-) -> None:
-    pfd = _open_rel_parent_fd(root_fd, parts[:-1])
-    if pfd is None:
-        return
-    try:
-        leaf = parts[-1]
-        st = os.lstat(leaf, dir_fd=pfd)
-        if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == expected_inode:
-            os.unlink(leaf, dir_fd=pfd)
-    except OSError:
-        pass
-    finally:
-        os.close(pfd)
-
-
-def _rmdir_owned_rel_dir(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int]
-) -> None:
-    pfd = _open_rel_parent_fd(root_fd, parts[:-1])
-    if pfd is None:
-        return
-    try:
-        leaf = parts[-1]
-        st = os.lstat(leaf, dir_fd=pfd)
-        if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == expected_inode:
-            os.rmdir(leaf, dir_fd=pfd)
-    except OSError:
-        pass
-    finally:
-        os.close(pfd)
 
 
 def build_sealed_assembly(
@@ -572,7 +556,7 @@ def build_sealed_assembly(
             with suppress(OSError):
                 os.close(parent_fd)
         if parent_created and parent_inode is not None:
-            _cleanup_owned_assembly_contents(
+            cleanup_owned_assembly_contents(
                 gen_fd,
                 parent_name,
                 parent_inode,
@@ -582,52 +566,3 @@ def build_sealed_assembly(
                 created_dirs,
             )
         raise
-
-
-def cleanup_sealed_assembly(
-    gen_fd: int,
-    assembly: SealedAssembly,
-    *,
-    published: bool,
-) -> bool:
-    """Clean up owned assembly wrapper safely (R16-02).
-
-    When *published* is True, performs ONLY a non-recursive ``os.rmdir`` on the verified wrapper
-    directory and returns False if unexpected foreign entries appeared inside it (never deleting
-    foreign entries!). When *published* is False, removes only positively identified owned files
-    and directories.
-    """
-    unexpected_foreign = False
-    if published:
-        try:
-            pst = os.fstat(assembly.parent_fd)
-            if (pst.st_dev, pst.st_ino) == assembly.parent_inode:
-                leftover = os.listdir(assembly.parent_fd)
-                if leftover:
-                    unexpected_foreign = True
-        except OSError:
-            pass
-    with suppress(OSError):
-        os.close(assembly.attempt_fd)
-    with suppress(OSError):
-        os.close(assembly.parent_fd)
-    if published:
-        if not unexpected_foreign:
-            with suppress(OSError):
-                pst_now = os.lstat(assembly.parent_name, dir_fd=gen_fd)
-                if (
-                    not stat.S_ISLNK(pst_now.st_mode)
-                    and (pst_now.st_dev, pst_now.st_ino) == assembly.parent_inode
-                ):
-                    os.rmdir(assembly.parent_name, dir_fd=gen_fd)
-        return not unexpected_foreign
-    _cleanup_owned_assembly_contents(
-        gen_fd,
-        assembly.parent_name,
-        assembly.parent_inode,
-        assembly.attempt_id,
-        assembly.attempt_id_inode,
-        assembly.created_files,
-        assembly.created_dirs,
-    )
-    return True

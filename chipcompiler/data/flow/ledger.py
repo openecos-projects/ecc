@@ -13,7 +13,6 @@ guard's allowlist.
 
 import logging
 import os
-import threading
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from typing import TYPE_CHECKING, cast
@@ -24,6 +23,15 @@ from chipcompiler.data.flow.document import (
     STEP_RESULTS_DIGEST_FIELD,
     FlowStepEntry,
     ledger_workspace_directory,
+)
+from chipcompiler.data.flow.ledger_support import (
+    _FLOW_LOCK_NAME,
+    _LOCKS,
+    _LOCKS_GUARD,
+    _lock_for,
+    _path_ledger_lock,
+    _reset_ledger_locks_after_fork,
+    snapshot_existing_flow_ledger,
 )
 from chipcompiler.data.flow.topology import stamp_flow_topology
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
@@ -64,45 +72,7 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     StateEnum.Skipped.value: set(),
 }
 
-_LOCKS: dict[tuple[int, str], threading.RLock] = {}
-_LOCKS_GUARD = threading.Lock()
-_FLOW_LOCK_NAME = ".flow.lock"
-
-
-def _reset_ledger_locks_after_fork() -> None:
-    global _LOCKS_GUARD, _LOCKS
-    _LOCKS_GUARD = threading.Lock()
-    _LOCKS = {}
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_ledger_locks_after_fork)
-
-
-def _lock_for(path) -> threading.RLock:
-    key = (os.getpid(), str(path))
-    with _LOCKS_GUARD:
-        lock = _LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _LOCKS[key] = lock
-        return lock
-
-
-@contextmanager
-def _path_ledger_lock(path):
-    """Hold BOTH in-process RLock and cross-process ``home/.flow.lock`` flock (R14-F06/F07)."""
-    from pathlib import Path
-
-    from chipcompiler.data.step.generation_lock import cross_process_file_lock
-
-    with _lock_for(path):
-        parent = Path(path).parent
-        if parent.is_dir() and not parent.is_symlink():
-            with cross_process_file_lock(parent, _FLOW_LOCK_NAME):
-                yield
-        else:
-            yield
+_ = (_FLOW_LOCK_NAME, _LOCKS, _LOCKS_GUARD, _lock_for, _reset_ledger_locks_after_fork)
 
 
 @contextmanager
@@ -127,7 +97,6 @@ def save_ledger(flow) -> bool:
     if getattr(flow, "read_only", False):
         raise RuntimeError("flow ledger is read-only")
 
-    import json
     from pathlib import Path
 
     from chipcompiler.data.step.generation_verify import generation_store_lock
@@ -156,16 +125,12 @@ def save_ledger(flow) -> bool:
         steps = flow.data.get("steps", [])
         had_steps = "steps" in flow.data
         previous_steps = deepcopy(steps)
-        previous_flow_bytes: bytes | None = None
-        previous_disk_doc: dict[str, object] | None = None
-        if flow_path.is_file() and not flow_path.is_symlink():
-            try:
-                previous_flow_bytes = flow_path.read_bytes()
-                parsed_prev = json.loads(previous_flow_bytes.decode("utf-8"))
-                if isinstance(parsed_prev, dict):
-                    previous_disk_doc = parsed_prev
-            except (OSError, ValueError, UnicodeDecodeError):
-                previous_disk_doc = None
+        snapshot = snapshot_existing_flow_ledger(flow_path)
+        if snapshot is None:
+            return False
+        flow_existed = snapshot.existed
+        previous_flow_bytes = snapshot.raw_bytes
+        previous_disk_doc = snapshot.parsed_doc
         # A malformed ledger may hold non-object steps; they carry no results.
         records = cast("list[FlowStepEntry]", [step for step in steps if isinstance(step, dict)])
         workspace_directory = ledger_workspace_directory(path)
@@ -245,11 +210,13 @@ def save_ledger(flow) -> bool:
                 flow_restore_err: OSError | None = None
                 flow_restored = False
                 try:
-                    if previous_flow_bytes is not None:
-                        write_bytes_atomic(flow_path, previous_flow_bytes)
+                    if flow_existed:
+                        if previous_flow_bytes is not None:
+                            write_bytes_atomic(flow_path, previous_flow_bytes)
+                            flow_restored = True
                     else:
                         flow_path.unlink(missing_ok=True)
-                    flow_restored = True
+                        flow_restored = True
                 except PostReplaceFsyncError as exc:
                     flow_restored = True
                     flow_restore_err = exc
