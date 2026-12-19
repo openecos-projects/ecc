@@ -254,7 +254,7 @@ def test_guard_resolves_import_aliases(tmp_path):
     assert _unexpected(_scan(tmp_path)) == [
         NativeCall(
             "external_tool.workspace_api",
-            "candidate",
+            "helper",
             "init_db_engine_for_workspace_step",
             5,
         )
