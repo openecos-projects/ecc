@@ -159,16 +159,24 @@ def test_f02_immutability_sealing_blocks_eperm_hardlink_and_retained_write_fd(
     write_staged_bytes_nofollow(stg2, ("out.v",), b"same")
     ext_file = tmp_path / "external_writable.v"
     ext_file.write_bytes(b"same")
-    real_rename = os.rename
+    import chipcompiler.engine.storage.commit as commit_mod
 
-    def _swap_hardlink(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        if src == "G2" and dst == "G2" and dst_dir_fd is not None:
+    real_publish = commit_mod.rename_dir_noreplace
+
+    def _swap_hardlink(src, dst, *, src_dir_fd, dst_dir_fd, attempt_id):
+        real_publish(
+            src,
+            dst,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            attempt_id=attempt_id,
+        )
+        if src == "G2" and dst == "G2":
             art = s_hl.generations_root / "G2" / "out.v"
             art.unlink()
             os.link(ext_file, art)
 
-    monkeypatch.setattr(os, "rename", _swap_hardlink)
+    monkeypatch.setattr(commit_mod, "rename_dir_noreplace", _swap_hardlink)
     with pytest.raises(GenerationCommitError) as hl_exc:
         s_hl.commit_generation("G2")
     assert hl_exc.value.code == "workspace.revision_conflict"

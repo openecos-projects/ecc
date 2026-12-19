@@ -31,9 +31,9 @@ from chipcompiler.data.step.generation_verify import (
 from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 from chipcompiler.engine.storage.seal_cleanup import (
     StagingFileSnapshot,
-    cleanup_empty_assembly_wrapper,
     cleanup_sealed_assembly,
     verify_src_fd_unchanged,
+    verify_staging_tree_consistent,
 )
 
 __all__ = [
@@ -150,6 +150,43 @@ def _stream_and_seal_fd(
         ) from exc
 
 
+def _finalize_sealed_leaf(
+    *,
+    dst_parent_fd: int,
+    leaf: str,
+    expected_inode: tuple[int, int],
+    digest: str,
+    size_bytes: int,
+    label: str,
+) -> tuple[str, int, tuple[int, int], int]:
+    """Verify sealed destination inode/mode/link count and fsync parent directory."""
+    try:
+        final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
+        if (
+            stat.S_ISLNK(final_st.st_mode)
+            or not stat.S_ISREG(final_st.st_mode)
+            or (final_st.st_dev, final_st.st_ino) != expected_inode
+            or final_st.st_nlink != 1
+            or (final_st.st_mode & 0o222) != 0
+            or (final_st.st_mode & 0o444) != 0o444
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Sealed file '{label}' inode/mode diverged after seal.",
+                category="concurrency",
+            )
+        os.fsync(dst_parent_fd)
+        return digest, size_bytes, expected_inode, final_st.st_ctime_ns
+    except GenerationCommitError:
+        raise
+    except OSError as exc:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Failed to finalize sealed '{label}': {exc}",
+            category="concurrency",
+        ) from exc
+
+
 def _try_seal_via_tmpfile(
     *,
     src_fd: int | None,
@@ -207,31 +244,14 @@ def _try_seal_via_tmpfile(
     finally:
         os.close(tfd)
 
-    try:
-        final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
-        if (
-            stat.S_ISLNK(final_st.st_mode)
-            or not stat.S_ISREG(final_st.st_mode)
-            or (final_st.st_dev, final_st.st_ino) != expected_inode
-            or final_st.st_nlink != 1
-            or (final_st.st_mode & 0o222) != 0
-            or (final_st.st_mode & 0o444) != 0o444
-        ):
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after link.",
-                category="concurrency",
-            )
-        os.fsync(dst_parent_fd)
-        return digest, size_bytes, expected_inode, final_st.st_ctime_ns
-    except GenerationCommitError:
-        raise
-    except OSError as exc:
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            f"Failed to finalize sealed '{label}': {exc}",
-            category="concurrency",
-        ) from exc
+    return _finalize_sealed_leaf(
+        dst_parent_fd=dst_parent_fd,
+        leaf=leaf,
+        expected_inode=expected_inode,
+        digest=digest,
+        size_bytes=size_bytes,
+        label=label,
+    )
 
 
 def _seal_stream_to_private_inode(
@@ -283,31 +303,14 @@ def _seal_stream_to_private_inode(
     finally:
         os.close(dst_fd)
 
-    try:
-        final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
-        if (
-            stat.S_ISLNK(final_st.st_mode)
-            or not stat.S_ISREG(final_st.st_mode)
-            or (final_st.st_dev, final_st.st_ino) != expected_inode
-            or final_st.st_nlink != 1
-            or (final_st.st_mode & 0o222) != 0
-            or (final_st.st_mode & 0o444) != 0o444
-        ):
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after seal.",
-                category="concurrency",
-            )
-        os.fsync(dst_parent_fd)
-        return digest, size_bytes, expected_inode, final_st.st_ctime_ns
-    except GenerationCommitError:
-        raise
-    except OSError as exc:
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            f"Failed to finalize sealed '{label}': {exc}",
-            category="concurrency",
-        ) from exc
+    return _finalize_sealed_leaf(
+        dst_parent_fd=dst_parent_fd,
+        leaf=leaf,
+        expected_inode=expected_inode,
+        digest=digest,
+        size_bytes=size_bytes,
+        label=label,
+    )
 
 
 def _open_verified_staging_parent_fd(
@@ -355,6 +358,31 @@ def _open_verified_staging_parent_fd(
         raise
 
 
+def _mkdir_and_open_empty_dir(
+    parent_fd: int,
+    name: str,
+    mode: int,
+    *,
+    label: str,
+) -> tuple[int, tuple[int, int]]:
+    """Create *name* exclusively, open via ``O_DIRECTORY | O_NOFOLLOW``, and verify empty."""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    os.mkdir(name, mode, dir_fd=parent_fd)
+    fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or os.listdir(fd):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Newly created assembly directory '{label}' failed ownership/emptiness check.",
+                category="concurrency",
+            )
+        return fd, (st.st_dev, st.st_ino)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _ensure_assembly_subdir(
     attempt_fd: int,
     parts: Sequence[str],
@@ -371,8 +399,9 @@ def _ensure_assembly_subdir(
             expected_inode = seen_dirs.get(prefix)
             if expected_inode is None:
                 try:
-                    os.mkdir(part, 0o755, dir_fd=cur_fd)
-                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                    next_fd, inode = _mkdir_and_open_empty_dir(
+                        cur_fd, part, 0o755, label="/".join(prefix)
+                    )
                 except OSError as exc:
                     raise GenerationCommitError(
                         "workspace.revision_conflict",
@@ -380,8 +409,6 @@ def _ensure_assembly_subdir(
                         f"'{'/'.join(prefix)}': {exc}",
                         category="concurrency",
                     ) from exc
-                st = os.fstat(next_fd)
-                inode = (st.st_dev, st.st_ino)
                 seen_dirs[prefix] = inode
                 created_dirs.append((prefix, inode))
             else:
@@ -461,10 +488,8 @@ def build_sealed_assembly(
     """Seal all validated artifacts and manifest inside an exclusive ``0o700`` private directory
     under locked ``gen_fd``, reading exclusively from verified ``staging_attempt_fd`` (R18-01/03).
     """
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     parent_name = f".seal.{uuid.uuid4().hex[:16]}"
-    parent_created = False
     parent_fd = -1
     parent_inode: tuple[int, int] | None = None
     attempt_fd = -1
@@ -484,17 +509,14 @@ def build_sealed_assembly(
                 category="concurrency",
             )
 
-        os.mkdir(parent_name, 0o700, dir_fd=gen_fd)
-        parent_created = True
-        parent_fd = os.open(parent_name, dir_flags, dir_fd=gen_fd)
+        parent_fd, parent_inode = _mkdir_and_open_empty_dir(
+            gen_fd, parent_name, 0o700, label=parent_name
+        )
         os.fchmod(parent_fd, 0o700)
-        pst = os.fstat(parent_fd)
-        parent_inode = (pst.st_dev, pst.st_ino)
 
-        os.mkdir(attempt_id, 0o755, dir_fd=parent_fd)
-        attempt_fd = os.open(attempt_id, dir_flags, dir_fd=parent_fd)
-        attempt_st = os.fstat(attempt_fd)
-        attempt_inode = (attempt_st.st_dev, attempt_st.st_ino)
+        attempt_fd, attempt_inode = _mkdir_and_open_empty_dir(
+            parent_fd, attempt_id, 0o755, label=attempt_id
+        )
 
         entries: list[ArtifactEntry] = []
         for rel in validated_rels:
@@ -571,6 +593,10 @@ def build_sealed_assembly(
             )
 
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+        # R20-06: Verify entire staging membership + file snapshots stayed invariant across seal.
+        verify_staging_tree_consistent(
+            staging_attempt_fd, staging_subtree_ids, staging_file_snapshots
+        )
 
         manifest = ArtifactManifest(
             schema_version=1,
@@ -624,12 +650,4 @@ def build_sealed_assembly(
         if parent_fd >= 0:
             with suppress(OSError):
                 os.close(parent_fd)
-        if parent_created and parent_inode is not None:
-            cleanup_empty_assembly_wrapper(
-                gen_fd,
-                parent_name,
-                parent_inode,
-                attempt_id,
-                attempt_inode,
-            )
         raise

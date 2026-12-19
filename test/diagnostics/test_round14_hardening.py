@@ -138,17 +138,19 @@ def test_r13_02_commit_rejects_late_artifact_mutation_at_rename_boundary(
     stg = store.prepare_staging("G3")
     write_staged_bytes_nofollow(stg, ("out.v",), b"good")
 
-    real_rename = os.rename
+    import chipcompiler.engine.storage.commit as commit_mod
 
-    def _tamper_on_rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        if src == "G3" and dst == "G3" and dst_dir_fd is not None:
+    real_publish = commit_mod.rename_dir_noreplace
+
+    def _tamper_on_publish(src, dst, **kw):
+        real_publish(src, dst, **kw)
+        if src == "G3" and dst == "G3":
             art = store.generations_root / "G3" / "out.v"
             os.chmod(art, 0o644)
             art.write_bytes(b"late")
             os.chmod(art, 0o444)
 
-    monkeypatch.setattr(os, "rename", _tamper_on_rename)
+    monkeypatch.setattr(commit_mod, "rename_dir_noreplace", _tamper_on_publish)
     with pytest.raises(GenerationCommitError) as exc:
         store.commit_generation("G3")
     assert exc.value.code == "workspace.revision_conflict"
