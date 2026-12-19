@@ -46,7 +46,7 @@ def test_workspace_queries_leave_persisted_files_unchanged(completed_source, led
         if ledger_state == "valid":
             assert result == 0
         else:
-            assert result in {0, 1}
+            assert result in {0, 1, 23}
         assert files() == before
         assert set(project.iterdir()) == sidecars
 

@@ -387,7 +387,12 @@ def _run_step(
     gen_store = GenerationStore(step_dir, step_id)
     staging_dir = gen_store.prepare_staging(attempt_id)
     quarantine_dir = gen_store.quarantine_root / attempt_id
-    upstream_ids = dict(getattr(step, "upstream_generation_ids", {}))
+    raw_upstream = getattr(step, "upstream_generation_ids", {})
+    workspace_upstream = (
+        {str(k): str(v) for k, v in raw_upstream.items() if k and v}
+        if isinstance(raw_upstream, Mapping)
+        else {}
+    )
     step_argv = getattr(step, "argv", None)
     if not step_argv and hasattr(step, "data"):
         step_argv = getattr(step.data, "argv", None)
@@ -402,11 +407,11 @@ def _run_step(
     }
     from chipcompiler.tools.protocol import is_in_step_worker, merge_upstream_generations
 
-    prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
+    prepared = adapter.prepare(request, {"upstream_generation_ids": dict(workspace_upstream)})
     prepared_upstream = prepared.metadata.get("upstream_generation_ids")
     report = adapter.execute(prepared, managed_runner)
     merged_upstream = merge_upstream_generations(
-        upstream_ids,
+        workspace_upstream,
         prepared_upstream if isinstance(prepared_upstream, Mapping) else None,
         report.upstream_generation_ids,
     )

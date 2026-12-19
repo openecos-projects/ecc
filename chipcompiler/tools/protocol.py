@@ -281,7 +281,12 @@ def is_in_step_worker() -> bool:
     return _IN_STEP_WORKER.get()
 
 
-_STOP_DISPATCH_RANK: dict[str, int] = {"not_sent": 0, "sent": 1, "effective": 2}
+_STOP_DISPATCH_RANK: dict[str, int] = {
+    "not_sent": 0,
+    "sent": 1,
+    "blocked_remaining_steps": 2,
+    "effective": 3,
+}
 _TOOL_RESULT_STATUS_RANK: dict[str, int] = {
     "not_expected": 0,
     "ok": 1,

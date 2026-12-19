@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import Final, cast
 
 from chipcompiler.data.step.directories import recorded_step_directory
+from chipcompiler.data.step.generation_verify import (
+    generation_store_lock,
+    read_generation_head,
+)
+from chipcompiler.data.types import StateEnum
+from chipcompiler.diagnostics.model import WorkspaceError
 from chipcompiler.utility.file import write_text_atomic
 
 STATE_FILE: Final = "state.json"
@@ -36,6 +42,7 @@ RESULT_FIELDS: Final = (
     "failure",
     "notices",
     "active_generation_id",
+    "manifest_sha256",
 )
 #: ``info`` entries that mark a run in progress.
 RUN_MARKERS: Final = ("execution", "runtime_operation")
@@ -69,8 +76,8 @@ def persist_step_results(
     """Write ``state.json`` into every existing step directory whose results changed.
 
     Returns each written file with its previous content (None when it did not
-    exist) so the caller can roll back. A failed write rolls back the files
-    already written and raises ``OSError``.
+    exist) so the caller can roll back. Any failure (``OSError``, ``WorkspaceError``,
+    etc.) rolls back every file already written before re-raising (F04 / F05).
     """
     written: list[tuple[Path, str | None]] = []
     try:
@@ -78,27 +85,54 @@ def persist_step_results(
             directory = _directory(record)
             if directory is None or not (workspace_directory / directory).is_dir():
                 continue
-            path = workspace_directory / directory / STATE_FILE
-            # P0-N04: Synchronize active_generation_id from authoritative GenerationStore head.json
-            # when present.
-            from chipcompiler.engine.storage.generations import GenerationStore
-
-            head = GenerationStore(
-                workspace_directory / directory, str(record.get("name") or "step")
-            ).read_head()
-            effective_record: Mapping[str, object] = (
-                {**record, "active_generation_id": head.active_generation_id}
-                if head is not None
-                and record.get("active_generation_id") != head.active_generation_id
-                else record
-            )
-            text = _state_text(effective_record)
-            previous = _read_text(path)
-            if previous == text:
-                continue
-            write_text_atomic(path, text)
-            written.append((path, previous))
-    except OSError:
+            step_dir = workspace_directory / directory
+            path = step_dir / STATE_FILE
+            step_name = str(record.get("name") or "step")
+            rec_gen = record.get("active_generation_id")
+            rec_sha = record.get("manifest_sha256")
+            has_rec_gen = isinstance(rec_gen, str) and bool(rec_gen)
+            has_rec_sha = isinstance(rec_sha, str) and bool(rec_sha)
+            if has_rec_gen != has_rec_sha:
+                raise WorkspaceError(
+                    "artifact.corrupt_or_stale",
+                    (
+                        f"Incomplete generation pointer on step '{step_name}': "
+                        "active_generation_id and manifest_sha256 must be persisted together."
+                    ),
+                    category="concurrency",
+                )
+            with generation_store_lock(step_dir / ".generations", create=False):
+                head = read_generation_head(step_dir, expected_step_id=step_name)
+                if head is not None:
+                    if has_rec_gen and (
+                        rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256
+                    ):
+                        raise WorkspaceError(
+                            "workspace.revision_conflict",
+                            (
+                                f"Step '{step_name}' ledger pointer "
+                                f"({rec_gen!r}, {rec_sha!r}) does not match authoritative Head "
+                                f"({head.active_generation_id!r}, {head.manifest_sha256!r})."
+                            ),
+                            category="concurrency",
+                        )
+                    if not has_rec_gen and record.get("state") == StateEnum.Success.value:
+                        effective_record: Mapping[str, object] = {
+                            **record,
+                            "active_generation_id": head.active_generation_id,
+                            "manifest_sha256": head.manifest_sha256,
+                        }
+                    else:
+                        effective_record = record
+                else:
+                    effective_record = record
+                text = _state_text(effective_record)
+                previous = _read_text(path)
+                if previous == text:
+                    continue
+                write_text_atomic(path, text)
+                written.append((path, previous))
+    except Exception:
         restore_step_results(written)
         raise
     return written

@@ -385,9 +385,42 @@ def commit_step_generation_pointer(
     generation_id: str,
     manifest_sha256: str,
 ) -> bool:
-    """Record the authoritative D2 immutable generation pointer on the step's ledger entry."""
-    if not generation_id or not manifest_sha256:
+    """Record the authoritative D2 immutable generation pointer on the step's ledger entry.
+
+    Validates ``(generation_id, manifest_sha256)`` as an indivisible pair against the current
+    on-disk Generation Head under coordinated ledger + generation-store locking (F04 / F05).
+    """
+    if (
+        not isinstance(generation_id, str)
+        or not generation_id
+        or not isinstance(manifest_sha256, str)
+        or not manifest_sha256
+    ):
         return False
+    from contextlib import nullcontext
+
+    from chipcompiler.data.step.directories import recorded_step_directory
+    from chipcompiler.data.step.generation_verify import (
+        HEAD_NAME,
+        generation_store_lock,
+        read_generation_head,
+        validate_single_component,
+        verify_generation_head_and_manifest,
+    )
+    from chipcompiler.diagnostics.model import WorkspaceError
+
+    try:
+        safe_gen_id = validate_single_component(
+            generation_id,
+            label="generation_id",
+            forbid_dot_prefix=True,
+            forbidden_names=(HEAD_NAME,),
+            max_length=128,
+            category="concurrency",
+        )
+    except WorkspaceError:
+        return False
+
     with ledger_lock(flow):
         steps = flow.data.get("steps", [])
         target = next(
@@ -396,13 +429,44 @@ def commit_step_generation_pointer(
         )
         if target is None:
             return False
+        workspace_directory = (
+            ledger_workspace_directory(flow.path) if flow.path is not None else None
+        )
+        step_dir = None
+        if workspace_directory is not None:
+            try:
+                step_dir = workspace_directory / recorded_step_directory(target)
+            except ValueError:
+                step_dir = None
+
+        store_ctx = (
+            generation_store_lock(step_dir / ".generations", create=False)
+            if step_dir is not None and step_dir.is_dir()
+            else nullcontext()
+        )
         previous_data = deepcopy(flow.data)
         try:
-            target["active_generation_id"] = generation_id
-            target["manifest_sha256"] = manifest_sha256
-            if not save_ledger(flow):
-                flow.data = previous_data
-                return False
+            with store_ctx:
+                if step_dir is not None and step_dir.is_dir():
+                    head = read_generation_head(step_dir, expected_step_id=step_name)
+                    if head is not None:
+                        verify_generation_head_and_manifest(
+                            step_dir,
+                            head,
+                            expected_step_id=step_name,
+                        )
+                        if (
+                            head.active_generation_id != safe_gen_id
+                            or head.manifest_sha256 != manifest_sha256
+                        ):
+                            return False
+                    elif (step_dir / ".generations").exists():
+                        return False
+                target["active_generation_id"] = safe_gen_id
+                target["manifest_sha256"] = manifest_sha256
+                if not save_ledger(flow):
+                    flow.data = previous_data
+                    return False
         except Exception:
             flow.data = previous_data
             raise

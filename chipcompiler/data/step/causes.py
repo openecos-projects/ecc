@@ -100,6 +100,27 @@ def recognize_cause(
         if isinstance(cand_rc, int) and not isinstance(cand_rc, bool):
             raw_rc = cand_rc
 
+    arb = (
+        resource_observation.get("arbitration")
+        if isinstance(resource_observation, Mapping)
+        else None
+    )
+    arb_primary_code = (
+        arb.get("primary_code")
+        if isinstance(arb, Mapping) and isinstance(arb.get("primary_code"), str)
+        else None
+    )
+    arb_conf = str(arb.get("confidence") or "") if isinstance(arb, Mapping) else ""
+
+    # ADR-D5 Level 2 Priority 10: Confirmed independent kernel/cgroup OOM kill ALWAYS outranks
+    # native signal heuristics and generic kill/error codes (F12).
+    oom_code, oom_conf, _ = classify_kill_oom(resource_observation)
+    if (oom_code == "resource.oom_killed" and oom_conf == "confirmed") or (
+        arb_primary_code == "resource.oom_killed" and arb_conf == "confirmed"
+    ):
+        return _killed(resource_observation, force_confirmed_oom=True)
+
+    # ADR-D5 Level 2 Priority 20: Confirmed independent native fatal signal.
     if fatal := confirmed_fatal_signal(message, raw_returncode=raw_rc):
         sig_num, sig_name, code = fatal
         facts: dict[str, object] = {"signal_number": sig_num, "signal_name": sig_name}
@@ -113,17 +134,12 @@ def recognize_cause(
             [],
             "confirmed",
         )
-    # R6-11: Honor authoritative D5 arbitration outcome (confirmed timeouts, OOM, protocol/contract
+    # R6-11: Honor authoritative D5 arbitration outcome (confirmed timeouts, protocol/contract
     # violations, and plugin domain codes) BEFORE falling back to generic signal-kill or log
     # regexes!
-    arb = (
-        resource_observation.get("arbitration")
-        if isinstance(resource_observation, Mapping)
-        else None
-    )
     if isinstance(arb, Mapping):
-        arb_code = arb.get("primary_code")
-        arb_conf = str(arb.get("confidence") or "confirmed")
+        arb_code = arb_primary_code
+        effective_arb_conf = str(arb.get("confidence") or "confirmed")
         if isinstance(arb_code, str) and arb_code:
             if arb_code in {
                 "resource.step_timeout",
@@ -140,7 +156,7 @@ def recognize_cause(
                     "Step execution exceeded its configured timeout limit.",
                     timeout_facts,
                     [],
-                    arb_conf,
+                    effective_arb_conf,
                 )
             if arb_code in {"tool.protocol_violation", "diagnostic.contract_invalid"}:
                 return Cause(
@@ -149,9 +165,9 @@ def recognize_cause(
                     f"Tool structured result failed contract verification ({arb_code}).",
                     {},
                     [],
-                    arb_conf,
+                    effective_arb_conf,
                 )
-            if arb_conf == "confirmed" and arb_code not in {
+            if effective_arb_conf == "confirmed" and arb_code not in {
                 "tool.unclassified_failure",
                 "step.killed",
                 "resource.oom_killed",
@@ -163,7 +179,7 @@ def recognize_cause(
                     message,
                     {},
                     [],
-                    arb_conf,
+                    effective_arb_conf,
                 )
     if was_killed(message, raw_returncode=raw_rc):
         return _killed(resource_observation)
@@ -448,16 +464,20 @@ def _memory_actions() -> list[RemediationAction]:
     ]
 
 
-def _killed(observation: Mapping[str, object] | None) -> Cause:
+def _killed(
+    observation: Mapping[str, object] | None,
+    *,
+    force_confirmed_oom: bool = False,
+) -> Cause:
     code, confidence, facts = classify_kill_oom(observation)
-    if code == "resource.oom_killed":
+    if code == "resource.oom_killed" or force_confirmed_oom:
         return Cause(
-            code,
+            "resource.oom_killed",
             FailureKind.TOOL_CRASH,
             f"The cgroup recorded an OOM kill: {_FREE_MEMORY}.",
             facts,
             _memory_actions(),
-            confidence,
+            "confirmed" if force_confirmed_oom else confidence,
         )
     return Cause(
         "step.killed",

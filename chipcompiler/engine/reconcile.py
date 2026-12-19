@@ -415,15 +415,30 @@ def _probe_workspace(
 
     if relation == "target_prefix":
         # The persisted flow already covers the target: no-op only when
-        # every step WITHIN the requested target range finished; an
-        # unfinished one resumes. Steps beyond the target are never the
-        # run's business.
+        # every step WITHIN the requested target range finished AND passes
+        # verified generation eligibility; an unfinished or corrupted step resumes (F06).
         from chipcompiler.data.types import FINISHED_STEP_STATES
+        from chipcompiler.engine.rerun import step_resume_eligible
 
         target_states = _target_step_states(flow_data, target)
+        all_finished = target_states <= FINISHED_STEP_STATES
+        if all_finished:
+            target_names = {name for name, _tool in target}
+            verified_gens: dict[str, str] = {}
+            for step in flow_data.get("steps", []):
+                if not isinstance(step, dict) or step.get("name") not in target_names:
+                    continue
+                eligible, gen_id = step_resume_eligible(
+                    workspace_dir, step, prior_generations=verified_gens
+                )
+                if not eligible:
+                    all_finished = False
+                    break
+                if gen_id is not None and isinstance(step.get("name"), str):
+                    verified_gens[step["name"]] = gen_id
         return (
             ReconcileResult(
-                outcome="no_op" if target_states <= FINISHED_STEP_STATES else "resume",
+                outcome="no_op" if all_finished else "resume",
                 persisted=_entry_names(persisted),
                 target=_entry_names(target),
             ),
@@ -431,11 +446,26 @@ def _probe_workspace(
         )
 
     from chipcompiler.data.types import FINISHED_STEP_STATES
+    from chipcompiler.engine.rerun import step_resume_eligible
 
     states = {
         str(step.get("state", "")) for step in flow_data.get("steps", []) if isinstance(step, dict)
     }
-    outcome = "no_op" if states <= FINISHED_STEP_STATES else "resume"
+    all_finished = states <= FINISHED_STEP_STATES
+    if all_finished:
+        verified_gens = {}
+        for step in flow_data.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            eligible, gen_id = step_resume_eligible(
+                workspace_dir, step, prior_generations=verified_gens
+            )
+            if not eligible:
+                all_finished = False
+                break
+            if gen_id is not None and isinstance(step.get("name"), str):
+                verified_gens[step["name"]] = gen_id
+    outcome = "no_op" if all_finished else "resume"
     return (
         ReconcileResult(
             outcome=outcome,
