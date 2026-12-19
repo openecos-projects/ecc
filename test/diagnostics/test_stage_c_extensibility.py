@@ -636,6 +636,16 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert ok_rsp is not None and ok_rsp.status is ResponseStatus.SUCCESS, ok_rsp
     assert ok_rsp.attempt_id == "att_demo_ok"
     assert (step_dir / ".generations" / "att_demo_ok" / "polished.def").is_file()
+    # F02: Verify centralized Worker commit preserved upstream_generation_ids provenance & resume eligibility!
+    from chipcompiler.engine.storage.generations import GenerationStore, evaluate_resume_eligibility
+
+    ok_store = GenerationStore(step_dir, "demo_via_polish")
+    resume_ok = evaluate_resume_eligibility(
+        ok_store,
+        expected_upstream_generations={"routing": "att_route_1"},
+        required_relative_paths=("polished.def",),
+    )
+    assert resume_ok.eligible is True, resume_ok
 
     worker_out = {
         "fail_status": "failed" if not fail_result.get("ok") else "ok",

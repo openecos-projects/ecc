@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -571,13 +571,27 @@ class GenerationStore:
                 f"Generation head '{self.head_path}' is missing a valid active_generation_id.",
                 category="concurrency",
             )
+        raw_step_id = data.get("step_id") if isinstance(data, dict) else None
+        if not isinstance(raw_step_id, str) or not raw_step_id.strip():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' is missing a valid step_id.",
+                category="concurrency",
+            )
+        raw_manifest_sha = data.get("manifest_sha256") if isinstance(data, dict) else None
+        if not isinstance(raw_manifest_sha, str) or not raw_manifest_sha.strip():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Generation head '{self.head_path}' is missing a valid manifest_sha256.",
+                category="concurrency",
+            )
         try:
             return GenerationHead(
                 schema_version=int(data.get("schema_version", 1)),
-                step_id=str(data.get("step_id", self.step_id)),
+                step_id=raw_step_id.strip(),
                 active_generation_id=active_id.strip(),
                 writer_generation=int(data.get("writer_generation", 1)),
-                manifest_sha256=str(data.get("manifest_sha256", "")),
+                manifest_sha256=raw_manifest_sha.strip(),
                 updated_at=float(data.get("updated_at", 0.0)),
             )
         except (TypeError, ValueError) as exc:
@@ -699,9 +713,11 @@ class GenerationStore:
                 category="engine_internal",
             )
 
-        # Step 1: Collect & fsync every data file inside staging (forbid symlinks escaping staging).
+        # Step 1: Collect & fsync every data file inside staging (forbid symlinks & hardlinks on ALL files,
+        # INCLUDING any pre-existing root or nested artifact-manifest.v1.json — F01 / R6-05!).
         entries: list[ArtifactEntry] = []
         staging_real = staging_dir.resolve()
+        root_manifest_real = staging_real / MANIFEST_NAME
         for file_path in sorted(staging_dir.rglob("*")):
             if file_path.is_symlink():
                 raise GenerationCommitError(
@@ -709,10 +725,8 @@ class GenerationStore:
                     f"Symlink forbidden inside immutable generation: {file_path}",
                     category="contract",
                 )
-            if not file_path.is_file() or file_path.name == MANIFEST_NAME:
+            if not file_path.is_file():
                 continue
-            rel = file_path.relative_to(staging_real).as_posix()
-            _fsync_file(file_path)
             st = file_path.stat()
             if st.st_nlink > 1:
                 raise GenerationCommitError(
@@ -720,6 +734,11 @@ class GenerationStore:
                     f"Staged artifact shares a mutable hardlink (nlink={st.st_nlink}): {file_path}",
                     category="contract",
                 )
+            if file_path.resolve() == root_manifest_real:
+                file_path.unlink()
+                continue
+            rel = file_path.relative_to(staging_real).as_posix()
+            _fsync_file(file_path)
             entries.append(
                 ArtifactEntry(
                     relative_path=rel,
@@ -730,7 +749,7 @@ class GenerationStore:
                 )
             )
 
-        # Step 2: Write and fsync artifact-manifest.v1.json inside staging.
+        # Step 2: Write and fsync artifact-manifest.v1.json inside staging using exclusive O_CREAT|O_EXCL.
         manifest = ArtifactManifest(
             schema_version=1,
             step_id=self.step_id,
@@ -743,8 +762,34 @@ class GenerationStore:
         manifest_bytes = (json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n").encode(
             "utf-8"
         )
-        manifest_path.write_bytes(manifest_bytes)
-        _fsync_file(manifest_path)
+        if manifest_path.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Manifest target is a symlink: {manifest_path}",
+                category="contract",
+            )
+        if manifest_path.exists():
+            if manifest_path.stat().st_nlink > 1:
+                raise GenerationCommitError(
+                    "artifact.shared_inode_forbidden",
+                    f"Manifest target shares a hardlink: {manifest_path}",
+                    category="contract",
+                )
+            manifest_path.unlink()
+        mfd = os.open(
+            manifest_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o644,
+        )
+        try:
+            with os.fdopen(mfd, "wb") as mfh:
+                mfh.write(manifest_bytes)
+                mfh.flush()
+                os.fsync(mfh.fileno())
+        except Exception:
+            with suppress(OSError):
+                manifest_path.unlink()
+            raise
 
         # Step 3: fsync staging directory itself.
         _fsync_dir(staging_dir)
@@ -1037,20 +1082,50 @@ class ArtifactResolver:
                     f"Manifest attempt_id '{manifest.attempt_id}' != generation '{generation_id}'.",
                     category="concurrency",
                 )
-        valid_paths = {f.relative_path for f in manifest.files}
+        by_path = {f.relative_path: f for f in manifest.files}
         normalized = Path(relative_path).as_posix().lstrip("./")
-        if normalized not in valid_paths:
+        entry = by_path.get(normalized)
+        if entry is None:
             raise WorkspaceError(
                 "artifact.missing",
                 f"Artifact '{relative_path}' is not part of generation '{generation_id}'.",
                 category="domain_gate",
             )
-        target = (gen_dir / normalized).resolve()
+        raw_target = gen_dir / normalized
+        if raw_target.is_symlink():
+            raise WorkspaceError(
+                "artifact.symlink_forbidden",
+                f"Resolved artifact is a symlink: {relative_path}",
+                category="auth_security",
+            )
+        target = raw_target.resolve()
         if not target.is_relative_to(gen_dir):
             raise WorkspaceError(
                 "artifact.path_traversal",
                 f"Artifact path escapes generation root: {relative_path}",
                 category="auth_security",
+            )
+        if not target.is_file():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{relative_path}' is missing on disk in generation '{generation_id}'.",
+                category="concurrency",
+            )
+        # F03 / R6-06: Verify artifact size and SHA-256 against the verified manifest entry!
+        try:
+            st = target.stat()
+            actual_sha = _sha256_file(target)
+        except OSError as exc:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{relative_path}' could not be read: {exc}",
+                category="concurrency",
+            ) from exc
+        if st.st_size != entry.size_bytes or actual_sha != entry.sha256:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{relative_path}' checksum mismatch in generation '{generation_id}'.",
+                category="concurrency",
             )
         return target
 

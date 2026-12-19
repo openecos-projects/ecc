@@ -139,17 +139,54 @@ def step_failure(
         if isinstance(cand_rc, int) and not isinstance(cand_rc, bool):
             raw_rc = cand_rc
 
+    arb = (
+        resource_observation.get("arbitration")
+        if isinstance(resource_observation, Mapping)
+        else None
+    )
+    arb_timeout_code = (
+        arb.get("primary_code")
+        if isinstance(arb, Mapping)
+        and arb.get("primary_code")
+        in {
+            "resource.step_timeout",
+            "resource.job_timeout",
+            "resource.wall_timeout",
+            "resource.startup_timeout",
+        }
+        else None
+    )
+
     if structured_error:
         origin = StructuredStepError.from_dict(structured_error)
-        # P0-14 / P0-15: Independent fatal native crash / OOM termination ALWAYS outranks structured tool error
-        # unless the structured error itself represents a confirmed native crash or OOM.
+        # P0-14 / P0-15 / F07: Independent fatal native crash ALWAYS outranks structured tool error,
+        # and an authoritative D5 confirmed timeout outranks a synthetic child `step.killed` crash!
         fatal_sig = confirmed_fatal_signal(message, raw_returncode=raw_rc)
         crash_or_killed = (
             failure.get("kind") == FailureKind.TOOL_CRASH.value
             or was_killed(message, raw_returncode=raw_rc)
             or fatal_sig is not None
         )
-        if crash_or_killed and origin.kind != FailureKind.TOOL_CRASH.value:
+        if fatal_sig is None and arb_timeout_code is not None:
+            cause = recognize_cause(
+                message,
+                lines or [],
+                leveled,
+                step_name=step_name,
+                workspace_dir=Path(workspace_dir),
+                step_dir=step_dir,
+                started_at=started_at,
+                no_clock=no_clock,
+                resource_observation=resource_observation,
+            )
+            if cause is not None:
+                failure.update(code=cause.code, confidence=cause.confidence)
+                if cause.kind is not None:
+                    failure["kind"] = cause.kind.value
+                facts, actions, hint = cause.facts, cause.actions, cause.hint
+            else:
+                facts, actions, hint = {}, [], None
+        elif crash_or_killed and origin.kind != FailureKind.TOOL_CRASH.value:
             if fatal_sig is not None:
                 sig_num, sig_name, sig_code = fatal_sig
                 failure.update(
@@ -157,7 +194,11 @@ def step_failure(
                     code=sig_code,
                     confidence="confirmed",
                 )
-                facts = {"signal_number": sig_num, "signal_name": sig_name, "suppressed_structured_code": origin.code}
+                facts = {
+                    "signal_number": sig_num,
+                    "signal_name": sig_name,
+                    "suppressed_structured_code": origin.code,
+                }
                 actions, hint = [], None
             else:
                 cause = recognize_cause(
@@ -180,7 +221,10 @@ def step_failure(
                     facts, actions, hint = {}, [], None
         else:
             failure.update(
-                kind=origin.kind, summary=origin.message, code=origin.code, confidence=origin.confidence
+                kind=origin.kind,
+                summary=origin.message,
+                code=origin.code,
+                confidence=origin.confidence,
             )
             if origin.substage:
                 failure["substage"] = origin.substage
