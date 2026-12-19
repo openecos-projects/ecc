@@ -86,6 +86,8 @@ def test_r15_01_gc_suspends_when_protected_generation_relocated_before_enumerati
             assert save_ledger(ws.flow) is True
 
     # Relocate protected S underneath retired D/sub BEFORE fresh GC enumeration
+    os.chmod(store.generations_root / "S", 0o755)
+    os.chmod(store.generations_root / "D", 0o755)
     (store.generations_root / "S").rename(store.generations_root / "D" / "sub")
 
     fresh_store = GenerationStore(step_dir, "synthesis")
@@ -118,6 +120,7 @@ def test_r15_01_gc_quarantine_blocks_pre_snapshot_active_artifact_substitution(
         claimed = orig_claim(gid)
         if claimed and gid == "D" and not injected:
             injected = True
+            os.chmod(store.generations_root / "D", 0o755)
             d_file = store.generations_root / "D" / "out.v"
             d_file.unlink()
             os.link(store.generations_root / "S" / "out.v", d_file)
@@ -152,6 +155,11 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
     real_fsync = seal_mod.os.fsync
 
     def _probe_open(path, flags, mode=0o777, *, dir_fd=None):
+        o_tmpfile = getattr(os, "O_TMPFILE", 0)
+        if o_tmpfile and (flags & o_tmpfile) == o_tmpfile:
+            # Force fallback path here to assert 0o000 sibling EACCES explicitly (O_TMPFILE
+            # anonymous isolation is tested separately in test_round17_hardening.py).
+            raise OSError(errno.EOPNOTSUPP, "test fallback")
         fd = real_open(path, flags, mode, dir_fd=dir_fd)
         if (
             isinstance(path, str)

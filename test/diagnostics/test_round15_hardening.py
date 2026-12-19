@@ -119,6 +119,9 @@ def test_f01_gc_rejects_nested_active_generation_swap(tmp_path: Path, monkeypatc
         claimed = orig_claim(gid)
         if claimed and gid == "G1" and not swapped:
             swapped = True
+            os.chmod(store.generations_root / "G1", 0o755)
+            os.chmod(store.generations_root / "G1" / "sub", 0o755)
+            os.chmod(store.generations_root / "G2", 0o755)
             (store.generations_root / "G1" / "sub").rename(tmp_path / "moved_sub")
             (store.generations_root / "G2").rename(store.generations_root / "G1" / "sub")
         return claimed
@@ -318,6 +321,9 @@ def test_f04_non_success_committed_pdn_preserves_require_committed_after_gen_rem
     )
     write_request(req)
     # Now remove PDN .generations and leave mutable output/power.ploc on disk!
+    for p in sorted((pdn_dir / ".generations").rglob("*")):
+        if p.is_dir():
+            p.chmod(0o755)
     for p in sorted((pdn_dir / ".generations").rglob("*"), reverse=True):
         if p.is_file():
             p.chmod(0o644)

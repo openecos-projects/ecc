@@ -491,9 +491,23 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="not active"):
         store.pin_registry.acquire_pin("att_A", reader_instance_id="viewer_2")
 
-    # Mark a 3rd generation C as COMMIT_UNCERTAIN -> GC must protect A (pinned), B (active), C
-    # (uncertain)
-    (store.generations_root / "att_C").mkdir(parents=True)
+    # Mark a 3rd generation C (with valid manifest) as COMMIT_UNCERTAIN -> GC must protect A
+    # (pinned), B (active), C (uncertain)
+    att_c_dir = store.generations_root / "att_C"
+    att_c_dir.mkdir(parents=True)
+    (att_c_dir / "artifact-manifest.v1.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "step_id": "routing",
+                "attempt_id": "att_C",
+                "writer_generation": 3,
+                "upstream_generation_ids": {},
+                "files": [],
+            }
+        ),
+        encoding="utf-8",
+    )
     store.pin_registry.mark_commit_uncertain("att_C")
 
     deleted, retained = store.collect_garbage()

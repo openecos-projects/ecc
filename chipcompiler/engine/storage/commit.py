@@ -31,6 +31,7 @@ from chipcompiler.data.step.generation_verify import (
     MANIFEST_NAME,
     ArtifactManifest,
     GenerationHead,
+    verify_artifact_entry_file,
 )
 from chipcompiler.diagnostics.model import WorkspaceError
 from chipcompiler.engine.storage.gc import (
@@ -41,7 +42,6 @@ from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 from chipcompiler.engine.storage.seal import (
     build_sealed_assembly,
     cleanup_sealed_assembly,
-    verify_published_generation_tree,
 )
 
 if TYPE_CHECKING:
@@ -61,6 +61,103 @@ class CommitResult:
     generation_dir: Path
     manifest: ArtifactManifest
     head: GenerationHead
+
+
+def verify_published_generation_tree(
+    target_dir: Path,
+    attempt_id: str,
+    final_manifest: ArtifactManifest,
+    *,
+    expected_manifest_id: tuple[int, int] | None = None,
+    expected_ctimes: Mapping[str, int] | None = None,
+) -> None:
+    """Verify every published dir (0o555), file, and manifest matches sealed invariants."""
+    root_st = target_dir.lstat()
+    if (
+        stat.S_ISLNK(root_st.st_mode)
+        or not stat.S_ISDIR(root_st.st_mode)
+        or (root_st.st_mode & 0o222) != 0
+    ):
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Published generation root '{attempt_id}' is not sealed read-only (0o555).",
+            category="concurrency",
+        )
+    expected_rels = {item.relative_path for item in final_manifest.files}
+    observed_rels: set[str] = set()
+    target_real = target_dir.resolve()
+    for entry_path in sorted(target_dir.rglob("*")):
+        if entry_path.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Symlink appeared in published generation '{attempt_id}': {entry_path}",
+                category="concurrency",
+            )
+        resolved = entry_path.resolve()
+        if not resolved.is_relative_to(target_real):
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Published entry escapes generation root '{attempt_id}': {entry_path}",
+                category="concurrency",
+            )
+        if entry_path.is_dir():
+            dst = entry_path.lstat()
+            if (dst.st_mode & 0o222) != 0:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Published subdirectory '{entry_path}' is writable in '{attempt_id}'.",
+                    category="concurrency",
+                )
+            continue
+        rel = resolved.relative_to(target_real).as_posix()
+        if rel == MANIFEST_NAME:
+            m_st = entry_path.lstat()
+            if (
+                not stat.S_ISREG(m_st.st_mode)
+                or m_st.st_nlink != 1
+                or (m_st.st_mode & 0o222) != 0
+                or (
+                    expected_manifest_id is not None
+                    and (m_st.st_dev, m_st.st_ino) != expected_manifest_id
+                )
+                or (
+                    expected_ctimes is not None
+                    and MANIFEST_NAME in expected_ctimes
+                    and m_st.st_ctime_ns != expected_ctimes[MANIFEST_NAME]
+                )
+            ):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Published manifest inode/mode/ctime violated immutability: '{attempt_id}'.",
+                    category="concurrency",
+                )
+            continue
+        if expected_ctimes is not None and rel in expected_ctimes:
+            f_st = entry_path.lstat()
+            if f_st.st_ctime_ns != expected_ctimes[rel]:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Published artifact '{rel}' metadata (ctime) mutated before Head write.",
+                    category="concurrency",
+                )
+        observed_rels.add(rel)
+
+    if observed_rels != expected_rels:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Published generation '{attempt_id}' file set diverged from sealed manifest.",
+            category="concurrency",
+        )
+    for item in final_manifest.files:
+        try:
+            verify_artifact_entry_file(target_dir, attempt_id, item, require_sealed_inode=True)
+        except WorkspaceError as exc:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published artifact '{item.relative_path}' failed post-rename integrity "
+                f"verification for '{attempt_id}': {exc}",
+                category="concurrency",
+            ) from exc
 
 
 def commit_generation_locked(
@@ -156,6 +253,8 @@ def commit_generation_locked(
 
     staging_attempt_fd = -1
     assembly = None
+    assembly_published = False
+    assembly_clean = True
     try:
         try:
             staging_attempt_fd = os.open(attempt_id, dir_flags, dir_fd=staging_root_fd)
@@ -230,6 +329,7 @@ def commit_generation_locked(
         expected_published_id = assembly.attempt_id_inode
         sealed_manifest_sha256 = assembly.manifest_sha256
         expected_manifest_id = assembly.manifest_inode
+        expected_ctimes = assembly.sealed_ctimes
 
         # Step 4: Atomic rename from private assembly into locked gen_fd + identity fencing.
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
@@ -261,9 +361,11 @@ def commit_generation_locked(
                 category="concurrency",
             )
         os.rename(attempt_id, attempt_id, src_dir_fd=assembly.parent_fd, dst_dir_fd=gen_fd)
+        assembly_published = True
         os.fsync(gen_fd)
 
-        # Step 4b (R12-02 / R13-02): Re-verify destination directory inode & sealed manifest digest.
+        # Step 4b (R12-02 / R13-02 / R16-01): Seal published root dir 0o555 + fsync, then
+        # re-verify destination directory inode & sealed manifest digest.
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
         try:
             dst_dir_fd = os.open(attempt_id, dir_flags, dir_fd=gen_fd)
@@ -284,6 +386,8 @@ def commit_generation_locked(
                     f"Published generation '{attempt_id}' inode mismatch after rename",
                     category="concurrency",
                 )
+            os.fchmod(dst_dir_fd, 0o555)
+            os.fsync(dst_dir_fd)
             pub_mfd = os.open(
                 MANIFEST_NAME,
                 os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
@@ -303,10 +407,17 @@ def commit_generation_locked(
             os.close(dst_dir_fd)
     finally:
         if assembly is not None:
-            cleanup_sealed_assembly(gen_fd, assembly)
+            assembly_clean = cleanup_sealed_assembly(gen_fd, assembly, published=assembly_published)
         if staging_attempt_fd >= 0:
             os.close(staging_attempt_fd)
         os.close(staging_root_fd)
+
+    if not assembly_clean:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Unexpected foreign entry appeared inside sealed assembly wrapper for '{attempt_id}'.",
+            category="concurrency",
+        )
 
     target_dir = store.generations_root / attempt_id
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
@@ -322,6 +433,7 @@ def commit_generation_locked(
         attempt_id,
         final_manifest,
         expected_manifest_id=expected_manifest_id,
+        expected_ctimes=expected_ctimes,
     )
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
 

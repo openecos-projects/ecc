@@ -408,7 +408,8 @@ def test_r11_04_and_r11_05_caller_rollback_concurrent_head_and_fabricated_pointe
     with pytest.raises(WorkspaceError) as exc_lone:
         save_ledger(flow.workspace.flow)
     assert exc_lone.value.code == "artifact.corrupt_or_stale"
-    _steps().pop()
+    # R16-04: Failed save_ledger automatically restored in-memory flow.data to committed disk state!
+    assert len(_steps()) == 1
 
     # R11-05 #3: Concurrent Head appearing between synchronize & persist raises revision_conflict!
     records = _steps()

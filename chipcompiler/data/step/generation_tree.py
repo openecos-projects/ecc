@@ -127,6 +127,8 @@ def rmtree_in_dir_fd(
                             f"Subdirectory '{'/'.join(rel)}' identity changed before deletion.",
                             category="concurrency",
                         )
+                    if (cst.st_mode & 0o200) == 0:
+                        os.fchmod(child_fd, 0o700)
                     _clear_dir_fd(child_fd, rel)
                 finally:
                     os.close(child_fd)
@@ -185,6 +187,8 @@ def rmtree_in_dir_fd(
                 f"Target directory '{safe_name}' identity changed before deletion.",
                 category="concurrency",
             )
+        if (t_st.st_mode & 0o200) == 0:
+            os.fchmod(target_fd, 0o700)
         _clear_dir_fd(target_fd, ())
     finally:
         os.close(target_fd)
