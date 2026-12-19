@@ -7,6 +7,7 @@ Strips redundant aliases (`ecc`, `build_commit`, `cli_contract`, `tools`) from
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from importlib import import_module, metadata
 
 UNKNOWN_VERSION = "unknown"
@@ -66,7 +67,7 @@ def root_version_line() -> str:
     return f"ecc {ecc_version()}"
 
 
-def version_text(payload: dict[str, object], tools: dict[str, str]) -> str:
+def version_text(payload: Mapping[str, object], tools: Mapping[str, str]) -> str:
     tool_lines = tuple(f"{name} {version}" for name, version in tools.items())
     return "\n".join(
         (

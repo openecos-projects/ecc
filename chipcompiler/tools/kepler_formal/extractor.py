@@ -64,7 +64,9 @@ class KeplerClassification:
     canonical_code: str | None
     reason: str
     execution_status: Literal["completed", "failed", "crashed"] = "completed"
-    domain_status: Literal["passed", "different", "inconclusive", "unverified", "unknown"] = "passed"
+    domain_status: Literal["passed", "different", "inconclusive", "unverified", "unknown"] = (
+        "passed"
+    )
     gate_status: Literal["pass", "fail", "unknown", "not_evaluated"] = "pass"
 
 
@@ -75,7 +77,8 @@ def classify_kepler_formal_output(
     argv: Sequence[str] = (),
     signal_number: int | None = None,
 ) -> KeplerClassification:
-    """Authoritative ECC-side classification of kepler-formal complete log + argv + exit code (P0-18 / P1-N07).
+    """Authoritative ECC-side classification of kepler-formal complete log + argv + exit code (P0-18
+    / P1-N07).
 
     Strictly separates execution outcome, formal proof verdict, and signoff gate status,
     and emits ONLY registered canonical codes from `eda-errors.v1.json`.
@@ -107,13 +110,17 @@ def classify_kepler_formal_output(
 
     # Upstream SEC convention: exit code 1 with partial proof marker -> PartiallyProved.
     if any(m in log_text for m in _PARTIAL_MARKERS) or (
-        returncode == 1 and "Verification:" in log_text and not any(m in log_text for m in _PROVEN_MARKERS)
+        returncode == 1
+        and "Verification:" in log_text
+        and not any(m in log_text for m in _PROVEN_MARKERS)
     ):
         return KeplerClassification(
             verdict="PartiallyProved",
             proven=False,
             canonical_code="formal.partially_proved",
-            reason="kepler-formal only partially proved equivalence (not full signoff equivalence).",
+            reason=(
+                "kepler-formal only partially proved equivalence (not full signoff equivalence)."
+            ),
             execution_status="completed",
             domain_status="inconclusive",
             gate_status="unknown",
@@ -126,7 +133,10 @@ def classify_kepler_formal_output(
             verdict="Inconclusive",
             proven=False,
             canonical_code="formal.inconclusive",
-            reason="kepler-formal returned an inconclusive verdict (did not produce a proof or counterexample).",
+            reason=(
+                "kepler-formal returned an inconclusive verdict "
+                "(did not produce a proof or counterexample)."
+            ),
             execution_status="completed",
             domain_status="inconclusive",
             gate_status="unknown",

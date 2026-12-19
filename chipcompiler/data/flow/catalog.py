@@ -68,20 +68,86 @@ def build_default_flow_catalog(
     """Build the runtime FlowCatalog dynamically from registered tool manifests + extensions."""
     overrides = provider_overrides or {}
     base_steps = [
-        FlowStepDescriptor("synthesis", "synthesis", "synthesis.rtl@1", overrides.get("synthesis", "yosys")),
-        FlowStepDescriptor("init_floorplan", "floorplan", "floorplan.init@1", overrides.get("init_floorplan", "ecc"), depends_on=("synthesis",)),
-        FlowStepDescriptor("macro_placement", "macro_placement", "placement.macro@1", overrides.get("macro_placement", "ecc"), depends_on=("init_floorplan",)),
-        FlowStepDescriptor("placement", "placement", "placement.global@1", overrides.get("placement", "dreamplace"), depends_on=("macro_placement",)),
-        FlowStepDescriptor("cts", "cts", "clock.tree@1", overrides.get("cts", "ecc"), depends_on=("placement",)),
-        FlowStepDescriptor("timing_optimization", "timing_optimization", "timing.repair@1", overrides.get("timing_optimization", "sizer"), depends_on=("cts",)),
-        FlowStepDescriptor("routing", "routing", "routing.detailed@1", overrides.get("routing", "ecc"), depends_on=("timing_optimization",)),
-        FlowStepDescriptor("filler", "filler", "physical.filler@1", overrides.get("filler", "ecc"), depends_on=("routing",)),
-        FlowStepDescriptor("rcx", "rcx", "extraction.parasitics@1", overrides.get("rcx", "ecc"), depends_on=("filler",)),
-        FlowStepDescriptor("sta", "sta", "timing.signoff@1", overrides.get("sta", "ecc"), depends_on=("rcx",)),
-        FlowStepDescriptor("drc", "drc", "verification.drc@1", overrides.get("drc", "ecc"), depends_on=("filler",)),
-        FlowStepDescriptor("lvs", "lvs", "verification.lvs@1", overrides.get("lvs", "ecc"), depends_on=("filler",)),
-        FlowStepDescriptor("post_route_lec", "lec", "verification.lec@1", overrides.get("post_route_lec", "kepler_formal"), optional=True, depends_on=("routing",)),
-        FlowStepDescriptor("gds_preview", "visualization", "layout.render@1", overrides.get("gds_preview", "klayout"), optional=True, depends_on=("filler",)),
+        FlowStepDescriptor(
+            "synthesis", "synthesis", "synthesis.rtl@1", overrides.get("synthesis", "yosys")
+        ),
+        FlowStepDescriptor(
+            "init_floorplan",
+            "floorplan",
+            "floorplan.init@1",
+            overrides.get("init_floorplan", "ecc"),
+            depends_on=("synthesis",),
+        ),
+        FlowStepDescriptor(
+            "macro_placement",
+            "macro_placement",
+            "placement.macro@1",
+            overrides.get("macro_placement", "ecc"),
+            depends_on=("init_floorplan",),
+        ),
+        FlowStepDescriptor(
+            "placement",
+            "placement",
+            "placement.global@1",
+            overrides.get("placement", "dreamplace"),
+            depends_on=("macro_placement",),
+        ),
+        FlowStepDescriptor(
+            "cts", "cts", "clock.tree@1", overrides.get("cts", "ecc"), depends_on=("placement",)
+        ),
+        FlowStepDescriptor(
+            "timing_optimization",
+            "timing_optimization",
+            "timing.repair@1",
+            overrides.get("timing_optimization", "sizer"),
+            depends_on=("cts",),
+        ),
+        FlowStepDescriptor(
+            "routing",
+            "routing",
+            "routing.detailed@1",
+            overrides.get("routing", "ecc"),
+            depends_on=("timing_optimization",),
+        ),
+        FlowStepDescriptor(
+            "filler",
+            "filler",
+            "physical.filler@1",
+            overrides.get("filler", "ecc"),
+            depends_on=("routing",),
+        ),
+        FlowStepDescriptor(
+            "rcx",
+            "rcx",
+            "extraction.parasitics@1",
+            overrides.get("rcx", "ecc"),
+            depends_on=("filler",),
+        ),
+        FlowStepDescriptor(
+            "sta", "sta", "timing.signoff@1", overrides.get("sta", "ecc"), depends_on=("rcx",)
+        ),
+        FlowStepDescriptor(
+            "drc", "drc", "verification.drc@1", overrides.get("drc", "ecc"), depends_on=("filler",)
+        ),
+        FlowStepDescriptor(
+            "lvs", "lvs", "verification.lvs@1", overrides.get("lvs", "ecc"), depends_on=("filler",)
+        ),
+        FlowStepDescriptor(
+            "post_route_lec",
+            "lec",
+            "verification.lec@1",
+            overrides.get("post_route_lec", "kepler_formal"),
+            optional=True,
+            depends_on=("routing",),
+        ),
+        FlowStepDescriptor(
+            "gds_preview",
+            "visualization",
+            "layout.render@1",
+            overrides.get("gds_preview", "klayout"),
+            optional=True,
+            depends_on=("filler",),
+        ),
     ]
     all_steps = tuple(base_steps) + tuple(extensions)
     return FlowCatalog(flow_name="rtl2gds", steps=all_steps)
@@ -95,7 +161,8 @@ def resolve_flow_plan(
     validate_providers: bool = False,
     extra_manifests: tuple[Any, ...] = (),
 ) -> ResolvedFlowPlan:
-    """Resolve an executable flow plan with full dependency validation & transitive skip closure (P1-N04).
+    """Resolve an executable flow plan with full dependency validation & transitive skip closure
+    (P1-N04).
 
     - Rejects duplicate step_ids, unknown depends_on targets, and dependency cycles.
     - Propagates skip/disabled-optional exclusion transitively so downstream steps whose
@@ -109,7 +176,9 @@ def resolve_flow_plan(
     decl_index: dict[str, int] = {}
     for idx, step in enumerate(catalog.steps):
         if step.step_id in by_id:
-            raise ValueError(f"Duplicate step_id '{step.step_id}' in flow catalog '{catalog.flow_name}'")
+            raise ValueError(
+                f"Duplicate step_id '{step.step_id}' in flow catalog '{catalog.flow_name}'"
+            )
         by_id[step.step_id] = step
         decl_index[step.step_id] = idx
 
@@ -117,7 +186,8 @@ def resolve_flow_plan(
         for dep in step.depends_on:
             if dep not in by_id:
                 raise ValueError(
-                    f"Step '{step.step_id}' declares unknown dependency '{dep}' in flow '{catalog.flow_name}'"
+                    f"Step '{step.step_id}' declares unknown dependency '{dep}' "
+                    f"in flow '{catalog.flow_name}'"
                 )
 
     # Topological sort & cycle detection (Kahn's algorithm with declaration-order priority)
@@ -140,7 +210,9 @@ def resolve_flow_plan(
 
     if len(topo_order) != len(catalog.steps):
         cyclic = sorted(set(by_id) - set(topo_order))
-        raise ValueError(f"Flow catalog '{catalog.flow_name}' contains a dependency cycle involving {cyclic}")
+        raise ValueError(
+            f"Flow catalog '{catalog.flow_name}' contains a dependency cycle involving {cyclic}"
+        )
 
     # Compute initial inactive set (explicitly skipped + non-enabled optional steps)
     # and propagate transitively to downstream dependents.
@@ -181,7 +253,8 @@ def resolve_flow_plan(
                 p.capability == step.capability for p in manifest.provides
             ):
                 raise ValueError(
-                    f"Tool '{step.tool_id}' does not provide required capability '{step.capability}' for step '{sid}'"
+                    f"Tool '{step.tool_id}' does not provide required capability "
+                    f"'{step.capability}' for step '{sid}'"
                 )
         required.append(sid)
         order.append(sid)

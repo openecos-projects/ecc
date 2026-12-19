@@ -9,8 +9,10 @@ def classify_kill_oom(
     """Classify a SIGKILL using three orthogonal isolation booleans (v3.0 §1.1):
 
     - ``process_tree_isolated``: process tree belongs exclusively to this attempt
-    - ``resource_domain_exclusive``: cgroup/container memory domain belongs exclusively to this attempt
-    - ``victim_identity_verified``: kernel/runtime explicitly identified this attempt's PID as the OOM victim
+    - ``resource_domain_exclusive``: cgroup/container memory domain belongs exclusively to this
+      attempt
+    - ``victim_identity_verified``: kernel/runtime explicitly identified this attempt's PID as the
+      OOM victim
 
     Only confirms ``resource.oom_killed`` when OOM evidence is positive AND
     (``resource_domain_exclusive`` OR ``victim_identity_verified``) AND
@@ -51,12 +53,18 @@ def classify_kill_oom(
     raw_oom_delta = observed.get("oom_kill_delta")
     oom_kill_delta = (
         raw_oom_delta
-        if isinstance(raw_oom_delta, int) and not isinstance(raw_oom_delta, bool) and raw_oom_delta >= 0
+        if isinstance(raw_oom_delta, int)
+        and not isinstance(raw_oom_delta, bool)
+        and raw_oom_delta >= 0
         else 0
     )
     has_oom_signal = (oom_kill_delta > 0) or (docker_oom_killed and resource_domain_exclusive)
 
-    if has_oom_signal and evidence_complete and (resource_domain_exclusive or victim_identity_verified):
+    if (
+        has_oom_signal
+        and evidence_complete
+        and (resource_domain_exclusive or victim_identity_verified)
+    ):
         return "resource.oom_killed", "confirmed", dict(facts)
 
     peak = facts.get("peak_rss_mb", 0)

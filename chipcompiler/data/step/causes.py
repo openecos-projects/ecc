@@ -114,7 +114,8 @@ def recognize_cause(
             "confirmed",
         )
     # R6-11: Honor authoritative D5 arbitration outcome (confirmed timeouts, OOM, protocol/contract
-    # violations, and plugin domain codes) BEFORE falling back to generic signal-kill or log regexes!
+    # violations, and plugin domain codes) BEFORE falling back to generic signal-kill or log
+    # regexes!
     arb = (
         resource_observation.get("arbitration")
         if isinstance(resource_observation, Mapping)
@@ -416,7 +417,8 @@ _FREE_MEMORY = "free memory, or run fewer steps at once ([flow] max_parallel_ste
 
 
 def _out_of_memory(evidence: _Evidence) -> Cause | None:
-    """Detect in-process memory allocation failure messages without misclassifying them as kernel OOM kills (P1-13).
+    """Detect in-process memory allocation failure messages without misclassifying them as kernel
+    OOM kills (P1-13).
 
     `resource.oom_killed` is reserved strictly for authoritative kernel/cgroup/Docker OOM evidence
     (handled by `_killed`). Plain log text like `std::bad_alloc` or `MemoryError` maps to

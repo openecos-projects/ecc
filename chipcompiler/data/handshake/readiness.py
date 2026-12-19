@@ -11,8 +11,8 @@ from typing import NamedTuple
 
 from chipcompiler.data import StepEnum, WorkspaceStep
 from chipcompiler.data.flow.plan import entry_design_states
-from chipcompiler.data.handshake.files import load_response
-from chipcompiler.data.handshake.messages import ResponseStatus, StepRequest
+from chipcompiler.data.handshake.files import load_verified_response
+from chipcompiler.data.handshake.messages import StepRequest
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
 
@@ -118,12 +118,12 @@ def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, .
     link = request.upstream.get(item)
     if link is None:
         return ()
-    response = load_response(request.workspace_directory / link.step_directory)
-    if (
-        response is None
-        or response.attempt_id != link.attempt_id
-        or response.status is not ResponseStatus.SUCCESS
-    ):
+    response = load_verified_response(
+        request.workspace_directory / link.step_directory,
+        expected_attempt_id=link.attempt_id,
+        require_success=True,
+    )
+    if response is None or response.attempt_id != link.attempt_id:
         return ()
     return response.outputs.get(item, ())
 
@@ -144,7 +144,10 @@ def input_design_states(request: StepRequest) -> frozenset[DesignState]:
     """
     source = request.design_source
     if source is not None:
-        response = load_response(request.workspace_directory / source.step_directory)
+        response = load_verified_response(
+            request.workspace_directory / source.step_directory,
+            expected_attempt_id=source.attempt_id,
+        )
         if response is not None and response.attempt_id == source.attempt_id:
             return response.design_states
         return frozenset()

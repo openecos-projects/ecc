@@ -240,9 +240,11 @@ class StepReport:
     findings: tuple[Finding, ...] = ()
     diagnostics: tuple[DiagnosticRecord, ...] = ()
     artifacts: tuple[str, ...] = ()
-    # Notice: tools can NEVER forge `gate="pass"` directly; kernel evaluates gate independently (SPI-09).
+    # Notice: tools can NEVER forge `gate="pass"` directly; kernel evaluates gate independently
+    # (SPI-09).
     claimed_gate: str | None = None
-    # Typed execution facts returned directly instead of mutating frozen WorkspaceStep objects (P0-N05 / P0-15).
+    # Typed execution facts returned directly instead of mutating frozen WorkspaceStep objects
+    # (P0-N05 / P0-15).
     child_terminations: tuple[Mapping[str, Any], ...] = ()
     committed_generation_id: str | None = None
     committed_generation_dir: Path | None = None
@@ -290,12 +292,60 @@ _TOOL_RESULT_STATUS_RANK: dict[str, int] = {
 
 
 _CONFIDENCE_RANK: dict[str, int] = {"confirmed": 0, "likely": 1, "unknown": 2}
+_STOP_REASON_PRIORITY: dict[str, int] = {
+    "host_protection": 30,
+    "job_timeout": 40,
+    "step_timeout": 41,
+    "startup_timeout": 42,
+    "user_cancel": 50,
+    "worker_shutdown": 70,
+}
+
+
+def normalize_confidence(raw: object) -> str:
+    """Normalize optional/unknown confidence labels deterministically to canonical values."""
+    if isinstance(raw, str) and raw in _CONFIDENCE_RANK:
+        return raw
+    return "unknown"
+
+
+def merge_upstream_generations(*sources: Mapping[str, object] | None) -> dict[str, str]:
+    """Merge upstream step->generation provenance maps and reject conflicting bindings (R8-02)."""
+    merged: dict[str, str] = {}
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        for raw_step, raw_gen in src.items():
+            step_key = str(raw_step).strip() if raw_step is not None else ""
+            gen_val = str(raw_gen).strip() if raw_gen is not None else ""
+            if not step_key or not gen_val:
+                continue
+            existing = merged.get(step_key)
+            if existing is not None and existing != gen_val:
+                raise ValueError(
+                    f"Conflicting upstream generation for step '{step_key}': "
+                    f"'{existing}' vs '{gen_val}'"
+                )
+            merged[step_key] = gen_val
+    return merged
+
+
+def _pick_stop_reason(cur_reason: object, cand_reason: object) -> str | None:
+    cur_s = cur_reason if isinstance(cur_reason, str) and cur_reason else None
+    cand_s = cand_reason if isinstance(cand_reason, str) and cand_reason else None
+    if cur_s is None:
+        return cand_s
+    if cand_s is None or cur_s == cand_s:
+        return cur_s
+    cur_key = (_STOP_REASON_PRIORITY.get(cur_s, 999), cur_s)
+    cand_key = (_STOP_REASON_PRIORITY.get(cand_s, 999), cand_s)
+    return cur_s if cur_key <= cand_key else cand_s
 
 
 def _merge_stop_events(
     existing_stops: Iterable[Any], new_stops: Iterable[Any]
 ) -> list[dict[str, Any]]:
-    """Merge stop events by event_id deterministically, upgrading dispatch_state monotonically and keeping min accepted_seq."""
+    """Merge stop events by event_id deterministically (order-independent seq & reason)."""
     merged: dict[str, dict[str, Any]] = {}
     for raw in (*existing_stops, *new_stops):
         if not isinstance(raw, Mapping):
@@ -310,23 +360,52 @@ def _merge_stop_events(
         cur = merged[ev_id]
         cur_rank = _STOP_DISPATCH_RANK.get(str(cur.get("dispatch_state", "")), -1)
         cand_rank = _STOP_DISPATCH_RANK.get(str(cand.get("dispatch_state", "")), -1)
-        cur_seq = cur.get("accepted_seq")
-        cand_seq = cand.get("accepted_seq")
-        valid_cur_seq = isinstance(cur_seq, int) and not isinstance(cur_seq, bool)
-        valid_cand_seq = isinstance(cand_seq, int) and not isinstance(cand_seq, bool)
+        raw_cur_seq = cur.get("accepted_seq")
+        raw_cand_seq = cand.get("accepted_seq")
+        cur_seq: int | None = (
+            raw_cur_seq
+            if isinstance(raw_cur_seq, int) and not isinstance(raw_cur_seq, bool)
+            else None
+        )
+        cand_seq: int | None = (
+            raw_cand_seq
+            if isinstance(raw_cand_seq, int) and not isinstance(raw_cand_seq, bool)
+            else None
+        )
+        winning_reason = _pick_stop_reason(cur.get("reason"), cand.get("reason"))
         if cand_rank > cur_rank:
             updated = {**cur, **cand}
             merged[ev_id] = updated
-        else:
+        elif cand_rank < cur_rank:
+            updated = dict(cur)
             for k, v in cand.items():
-                if cur.get(k) is None and v is not None:
-                    cur[k] = v
-            updated = cur
-        if valid_cur_seq and valid_cand_seq:
+                if updated.get(k) is None and v is not None:
+                    updated[k] = v
+            merged[ev_id] = updated
+        else:
+            updated = dict(cur)
+            for k in sorted(set(cur.keys()) | set(cand.keys())):
+                if k in {"accepted_seq", "reason", "dispatch_state", "event_id"}:
+                    continue
+                cv = cur.get(k)
+                nv = cand.get(k)
+                if (
+                    cv is None
+                    and nv is not None
+                    or cv is not None
+                    and nv is not None
+                    and cv != nv
+                    and str(nv) < str(cv)
+                ):
+                    updated[k] = nv
+            merged[ev_id] = updated
+        if winning_reason is not None:
+            updated["reason"] = winning_reason
+        if cur_seq is not None and cand_seq is not None:
             updated["accepted_seq"] = min(cur_seq, cand_seq)
-        elif valid_cur_seq:
+        elif cur_seq is not None:
             updated["accepted_seq"] = cur_seq
-        elif valid_cand_seq:
+        elif cand_seq is not None:
             updated["accepted_seq"] = cand_seq
 
     def _stop_sort_key(ev: dict[str, Any]) -> tuple[int, str]:
@@ -340,7 +419,7 @@ def _merge_stop_events(
 def deduplicate_child_terminations(
     entries: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Collapse duplicate child termination entries for the same invocation (merging stop_events & confidence deterministically)."""
+    """Collapse duplicate child termination entries deterministically (order-independent)."""
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     ordered_keys: list[tuple[Any, ...]] = []
     for raw in entries:
@@ -349,6 +428,10 @@ def deduplicate_child_terminations(
         item = dict(raw)
         if isinstance(item.get("stop_events"), list):
             item["stop_events"] = _merge_stop_events((), item["stop_events"])
+        if isinstance(item.get("domain_failure_code"), str) and item["domain_failure_code"]:
+            item["domain_failure_confidence"] = normalize_confidence(
+                item.get("domain_failure_confidence")
+            )
         key = (
             item.get("attempt_id"),
             item.get("invocation_id"),
@@ -364,32 +447,46 @@ def deduplicate_child_terminations(
             existing["timed_out"] = bool(existing.get("timed_out", False)) or bool(
                 item.get("timed_out", False)
             )
+            raw_cur_seq = existing.get("accepted_seq")
+            raw_new_seq = item.get("accepted_seq")
+            cur_seq = (
+                raw_cur_seq
+                if isinstance(raw_cur_seq, int) and not isinstance(raw_cur_seq, bool)
+                else None
+            )
+            new_seq = (
+                raw_new_seq
+                if isinstance(raw_new_seq, int) and not isinstance(raw_new_seq, bool)
+                else None
+            )
+            if cur_seq is not None and new_seq is not None:
+                existing["accepted_seq"] = min(cur_seq, new_seq)
+            elif new_seq is not None:
+                existing["accepted_seq"] = new_seq
+
+            cur_eff = existing.get("effective_stop_event_id")
+            new_eff = item.get("effective_stop_event_id")
             if (
-                existing.get("effective_stop_event_id") is None
-                and item.get("effective_stop_event_id") is not None
+                isinstance(new_eff, str)
+                and new_eff
+                and (not isinstance(cur_eff, str) or not cur_eff or new_eff < cur_eff)
             ):
-                existing["effective_stop_event_id"] = item["effective_stop_event_id"]
+                existing["effective_stop_event_id"] = new_eff
+
             # Order-independent domain failure selection (confirmed < likely < unknown, then code)
             cand_code = item.get("domain_failure_code")
             if isinstance(cand_code, str) and cand_code:
                 cur_code = existing.get("domain_failure_code")
-                cand_conf = str(item.get("domain_failure_confidence") or "unknown")
-                cur_conf = str(existing.get("domain_failure_confidence") or "unknown")
+                cand_conf = normalize_confidence(item.get("domain_failure_confidence"))
+                cur_conf = normalize_confidence(existing.get("domain_failure_confidence"))
                 if (
                     not isinstance(cur_code, str)
                     or not cur_code
-                    or (
-                        _CONFIDENCE_RANK.get(cand_conf, 2),
-                        cand_code,
-                    )
-                    < (
-                        _CONFIDENCE_RANK.get(cur_conf, 2),
-                        cur_code,
-                    )
+                    or (_CONFIDENCE_RANK[cand_conf], cand_code)
+                    < (_CONFIDENCE_RANK[cur_conf], cur_code)
                 ):
                     existing["domain_failure_code"] = cand_code
-                    if item.get("domain_failure_confidence") is not None:
-                        existing["domain_failure_confidence"] = item["domain_failure_confidence"]
+                    existing["domain_failure_confidence"] = cand_conf
             cur_tr = str(existing.get("tool_result_status") or "")
             new_tr = str(item.get("tool_result_status") or "")
             if _TOOL_RESULT_STATUS_RANK.get(new_tr, -1) > _TOOL_RESULT_STATUS_RANK.get(cur_tr, -1):
@@ -404,7 +501,8 @@ def deduplicate_child_terminations(
 
 @contextmanager
 def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
-    """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep (P0-15).
+    """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep
+    (P0-15).
 
     Nested collectors propagate all recorded entries upward to any outer active collector
     in ``finally`` (including when an exception unwinds), deduplicating by invocation identity.
@@ -422,7 +520,9 @@ def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
 
 
 def record_child_termination(entry: Mapping[str, Any]) -> None:
-    """Append one child waitpid fact into the active collector (if any); never mutates WorkspaceStep."""
+    """Append one child waitpid fact into the active collector (if any); never mutates
+    WorkspaceStep.
+    """
     bucket = _ACTIVE_CHILD_TERMINATIONS.get()
     if bucket is not None:
         item = dict(entry)
@@ -436,7 +536,7 @@ def record_child_termination(entry: Mapping[str, Any]) -> None:
 
 @contextmanager
 def active_managed_runner(runner: ManagedToolRunner | None) -> Iterator[ManagedToolRunner | None]:
-    """Bind the active SPI ManagedToolRunner for subprocess tool adapters in this execution scope."""
+    """Bind the active SPI ManagedToolRunner for subprocess adapters in this execution scope."""
     token = _ACTIVE_MANAGED_RUNNER.set(runner)
     try:
         yield runner
@@ -552,7 +652,9 @@ def normalize_finding_to_diagnostic(
     if context.local_rules and rule_entry is None:
         return build_diagnostic_record(
             code="tool.protocol_violation",
-            summary=f"Tool '{context.tool_id}' emitted unregistered local rule_id '{finding.rule_id}'.",
+            summary=(
+                f"Tool '{context.tool_id}' emitted unregistered local rule_id '{finding.rule_id}'."
+            ),
             scope="invocation",
             category="contract",
             severity="error",
@@ -628,13 +730,15 @@ def safe_run_extractor(
     registered_canonical_codes: frozenset[str] | None = None,
     termination_refs: Sequence[str] = (),
 ) -> tuple[DiagnosticRecord, ...]:
-    """Run a ToolDiagnosticExtractor safely; extractor exceptions never crash or override termination facts (SPI-14)."""
+    """Run a ToolDiagnosticExtractor safely without crashing or overriding terminations."""
     try:
         findings = extractor.extract(source, context)
     except Exception as exc:
         fallback = build_diagnostic_record(
             code="engine.extractor_failed",
-            summary=f"Diagnostic extractor for '{context.tool_id}' raised {type(exc).__name__}: {exc}",
+            summary=(
+                f"Diagnostic extractor for '{context.tool_id}' raised {type(exc).__name__}: {exc}"
+            ),
             scope="invocation",
             category="engine_internal",
             severity="warning",

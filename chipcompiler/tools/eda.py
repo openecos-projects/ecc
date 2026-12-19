@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -63,12 +63,12 @@ def create_step(
         )
 
     # check eda tool exist (supports both built-in tools and dynamic plugin manifests!)
-    load_kwargs: dict[str, object] = {
-        "check_dependency": checks_dependency(eda, requested=check_dependency),
-    }
-    if extra_manifests:
-        load_kwargs["extra_manifests"] = extra_manifests
-    eda_module = load_tool(eda, **load_kwargs)
+    dep_flag = checks_dependency(eda, requested=check_dependency)
+    eda_module = (
+        load_tool(eda, check_dependency=dep_flag, extra_manifests=extra_manifests)
+        if extra_manifests
+        else load_tool(eda, check_dependency=dep_flag)
+    )
     if eda_module is None or not hasattr(eda_module, "build_step"):
         return None
 
@@ -176,7 +176,7 @@ def run_step_report(
     replay_managed: bool = False,
     extra_manifests: tuple = (),
 ):
-    """Run a step with replay/display capture and return the authoritative typed StepReport (P0-N05 / P0-15)."""
+    """Run a step with replay/display capture and return a typed StepReport (P0-N05 / P0-15)."""
     from chipcompiler.tools.protocol import StepReport
 
     captured: list[StepReport] = []
@@ -266,7 +266,8 @@ def _install_native_crash_guard(ecc_module, *, tool_id: str = "") -> None:
     if ecc_module is None:
         if pipe_fd_env and tool_id == "ecc":
             raise RuntimeError(
-                "Supervisor set ECOS_CRASH_PIPE_FD for native in-process tool 'ecc' but ecc_module is None"
+                "Supervisor set ECOS_CRASH_PIPE_FD for native in-process tool 'ecc' "
+                "but ecc_module is None"
             )
         return
     install_fd_fn = getattr(ecc_module, "install_crash_handler_fd", None)
@@ -274,7 +275,8 @@ def _install_native_crash_guard(ecc_module, *, tool_id: str = "") -> None:
     if pipe_fd_env:
         if not callable(install_fd_fn):
             raise RuntimeError(
-                "Supervisor set ECOS_CRASH_PIPE_FD but ecc_module does not expose install_crash_handler_fd"
+                "Supervisor set ECOS_CRASH_PIPE_FD but ecc_module does not expose "
+                "install_crash_handler_fd"
             )
         disable_core = True
         ok = bool(install_fd_fn(int(pipe_fd_env), disable_core))
@@ -297,7 +299,8 @@ def _run_step(
     extra_manifests: tuple = (),
     runner=None,
 ):
-    """Run the given step through the authoritative SPI ToolAdapter + ManagedToolRunner chain (P0-N05, P0-15).
+    """Run the given step through the authoritative SPI ToolAdapter + ManagedToolRunner chain
+    (P0-N05, P0-15).
 
     ALWAYS returns a typed `StepReport` and NEVER mutates frozen `WorkspaceStep` objects.
     """
@@ -339,7 +342,8 @@ def _run_step(
     if step.directory:
         GenerationStore(Path(step.directory), step_id).ensure_write_safe()
 
-    # 3. Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-10, P1-N10).
+    # 3. Install ecc-tools native C++ crash handler & RLIMIT_CORE=0 in production worker (P1-10,
+    # P1-N10).
     _install_native_crash_guard(ecc_module, tool_id=tool_id)
 
     managed_runner = runner if runner is not None else ProcessManagedToolRunner()
@@ -396,19 +400,17 @@ def _run_step(
         "invocation_id": str(getattr(step, "invocation_id", "inv_01")),
         "argv": list(step_argv or ()),
     }
-    from chipcompiler.tools.protocol import is_in_step_worker
+    from chipcompiler.tools.protocol import is_in_step_worker, merge_upstream_generations
 
     prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
-    merged_upstream = {
-        **upstream_ids,
-        **(
-            dict(prepared.metadata["upstream_generation_ids"])
-            if isinstance(prepared.metadata.get("upstream_generation_ids"), dict)
-            else {}
-        ),
-    }
+    prepared_upstream = prepared.metadata.get("upstream_generation_ids")
     report = adapter.execute(prepared, managed_runner)
-    if merged_upstream and not report.upstream_generation_ids:
+    merged_upstream = merge_upstream_generations(
+        upstream_ids,
+        prepared_upstream if isinstance(prepared_upstream, Mapping) else None,
+        report.upstream_generation_ids,
+    )
+    if merged_upstream != dict(report.upstream_generation_ids):
         report = replace(report, upstream_generation_ids=merged_upstream)
     if report.status == "ok" and not is_in_step_worker():
         commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=merged_upstream)

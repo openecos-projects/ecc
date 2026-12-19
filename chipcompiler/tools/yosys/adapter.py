@@ -78,7 +78,9 @@ class YosysToolAdapter:
         ecc_module: Any = None,
         runner: ManagedToolRunner | None = None,
     ) -> StepReport:
-        """Production SPI entrypoint executing Yosys through prepare -> execute -> ManagedToolRunner (P0-N05)."""
+        """Production SPI entrypoint executing Yosys through prepare -> execute -> ManagedToolRunner
+        (P0-N05).
+        """
         import os
 
         import chipcompiler.tools.yosys.runner as yosys_runner

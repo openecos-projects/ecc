@@ -122,7 +122,8 @@ def run_klayout_batch(
                 log_text += "\n"
             log_text += completed.stderr
         log_file.write_text(log_text, encoding="utf-8")
-        # R6-03: An already-established timeout MUST fail closed even if KLayout caught SIGTERM and exited 0!
+        # R6-03: An already-established timeout MUST fail closed even if KLayout caught SIGTERM and
+        # exited 0!
         if inv_report.timed_out or term_rec.get("effective_stop_event_id"):
             raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout_text, stderr=stderr_text)
         return completed

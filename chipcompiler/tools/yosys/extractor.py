@@ -16,9 +16,17 @@ class YosysDiagnosticExtractor:
     def extract(self, source: Any, context: ExtractionContext) -> tuple[Finding, ...]:
         _ = context
         log_text = ""
-        if hasattr(source, "stderr_log_path") and isinstance(source.stderr_log_path, Path) and source.stderr_log_path.is_file():
+        if (
+            hasattr(source, "stderr_log_path")
+            and isinstance(source.stderr_log_path, Path)
+            and source.stderr_log_path.is_file()
+        ):
             log_text += source.stderr_log_path.read_text(encoding="utf-8", errors="replace")
-        if hasattr(source, "stdout_log_path") and isinstance(source.stdout_log_path, Path) and source.stdout_log_path.is_file():
+        if (
+            hasattr(source, "stdout_log_path")
+            and isinstance(source.stdout_log_path, Path)
+            and source.stdout_log_path.is_file()
+        ):
             log_text += "\n" + source.stdout_log_path.read_text(encoding="utf-8", errors="replace")
         elif isinstance(source, dict):
             log_text = str(source.get("log_text") or "")
@@ -47,16 +55,16 @@ class YosysDiagnosticExtractor:
                     severity="blocker",
                 )
             )
-        elif hasattr(source, "raw_returncode") and source.raw_returncode not in (None, 0):
+        elif (raw_rc := getattr(source, "raw_returncode", None)) not in (None, 0):
             findings.append(
                 Finding(
                     rule_id="yosys.nonzero_exit",
                     rule_version=1,
-                    summary=f"Yosys exited with non-zero code {source.raw_returncode}.",
+                    summary=f"Yosys exited with non-zero code {raw_rc}.",
                     canonical_code="tool.unclassified_failure",
                     substage="synthesis",
                     severity="blocker",
-                    facts={"returncode": source.raw_returncode},
+                    facts={"returncode": raw_rc},
                 )
             )
         return tuple(findings)

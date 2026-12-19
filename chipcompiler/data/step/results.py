@@ -79,13 +79,17 @@ def persist_step_results(
             if directory is None or not (workspace_directory / directory).is_dir():
                 continue
             path = workspace_directory / directory / STATE_FILE
-            # P0-N04: Synchronize active_generation_id from authoritative GenerationStore head.json when present.
+            # P0-N04: Synchronize active_generation_id from authoritative GenerationStore head.json
+            # when present.
             from chipcompiler.engine.storage.generations import GenerationStore
 
-            head = GenerationStore(workspace_directory / directory, str(record.get("name") or "step")).read_head()
+            head = GenerationStore(
+                workspace_directory / directory, str(record.get("name") or "step")
+            ).read_head()
             effective_record: Mapping[str, object] = (
                 {**record, "active_generation_id": head.active_generation_id}
-                if head is not None and record.get("active_generation_id") != head.active_generation_id
+                if head is not None
+                and record.get("active_generation_id") != head.active_generation_id
                 else record
             )
             text = _state_text(effective_record)

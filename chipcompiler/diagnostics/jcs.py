@@ -11,7 +11,6 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-
 MAX_SAFE_INTEGER = (1 << 53) - 1  # 9007199254740991
 
 

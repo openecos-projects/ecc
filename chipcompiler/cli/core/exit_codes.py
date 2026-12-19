@@ -46,7 +46,11 @@ def exit_code_for_arbitration(resolution: Mapping[str, Any] | Any) -> int:
 
     if job_status == "succeeded":
         return EXIT_SUCCESS
-    if job_status == "oom_killed" and primary_code == "resource.oom_killed" and confidence == "confirmed":
+    if (
+        job_status == "oom_killed"
+        and primary_code == "resource.oom_killed"
+        and confidence == "confirmed"
+    ):
         return EXIT_OOM_KILLED
     if primary_code in _FATAL_CRASH_CODES and confidence == "confirmed":
         return EXIT_TOOL_CRASH

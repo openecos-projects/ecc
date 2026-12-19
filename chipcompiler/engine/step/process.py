@@ -33,6 +33,7 @@ from chipcompiler.data.handshake import (
     clear_response,
     load_request,
     load_response,
+    load_verified_response,
     missing_design_data,
     write_request,
     write_response,
@@ -210,30 +211,32 @@ def execute_step_subprocess(
     if failure is None:
         failure = _worker_failure(step_tag, result, returncode, attempt_id)
     response = None
-    result_matches_attempt = isinstance(result, dict) and result.get("attempt_id") == attempt_id
-    if result_matches_attempt:
-        try:
-            response = load_response(request.directory)
-        except (HandshakeError, OSError) as exc:
-            if result.get("committed") is not True:
-                failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
-        if response is not None and response.attempt_id != attempt_id:
-            response = None
-        # R6-04 / F02: If the derived step-dir rsp.json mirror failed to write or read after the authoritative
-        # Generation Head committed, recover the committed rsp.json directly from `.generations/<id>/`!
-        if (
-            response is None
-            and result.get("committed") is True
-            and isinstance(result.get("active_generation_id"), str)
-            and result["active_generation_id"]
-        ):
-            gen_dir = request.directory / ".generations" / result["active_generation_id"]
-            with suppress(HandshakeError, OSError):
-                recovered = load_response(gen_dir)
-                if recovered is not None and recovered.attempt_id == attempt_id:
-                    response = recovered
+    result_dict = result if isinstance(result, dict) else None
+    result_matches_attempt = result_dict is not None and result_dict.get("attempt_id") == attempt_id
+    if result_matches_attempt and result_dict is not None:
+        if result_dict.get("committed") is True:
+            raw_sha = result_dict.get("manifest_sha256")
+            expected_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
+            response = load_verified_response(
+                request.directory,
+                expected_attempt_id=attempt_id,
+                expected_manifest_sha256=expected_sha,
+            )
+            if response is not None:
+                mirror_ok = False
+                with suppress(HandshakeError, OSError):
+                    mirror_rsp = load_response(request.directory)
+                    mirror_ok = mirror_rsp is not None and mirror_rsp.attempt_id == attempt_id
+                if not mirror_ok:
                     with suppress(OSError):
-                        write_response(request.directory, recovered)
+                        write_response(request.directory, response)
+        else:
+            try:
+                response = load_response(request.directory)
+            except (HandshakeError, OSError) as exc:
+                failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
+            if response is not None and response.attempt_id != attempt_id:
+                response = None
     if failure is None and response is None:
         failure = _Failure(
             FailureKind.ENGINE_ERROR,
@@ -279,37 +282,39 @@ def execute_step_subprocess(
                 FailureKind.ENGINE_ERROR,
                 f"{step_tag} worker parameters could not be reloaded: {exc}",
             )
-    child_terms = (
-        result.get("child_terminations")
-        if result_matches_attempt and isinstance(result.get("child_terminations"), list)
+    raw_child_terms = (
+        result_dict.get("child_terminations")
+        if result_matches_attempt and result_dict is not None
+        else None
+    )
+    child_terms = raw_child_terms if isinstance(raw_child_terms, list) else None
+    raw_diags = (
+        result_dict.get("diagnostics")
+        if result_matches_attempt and result_dict is not None
         else None
     )
     result_diags = (
         tuple(
             d
-            for d in result.get("diagnostics", ())
+            for d in raw_diags
             if isinstance(d, dict) and _diagnostic_matches_attempt(d, attempt_id)
         )
-        if result_matches_attempt and isinstance(result.get("diagnostics"), list)
+        if isinstance(raw_diags, list)
         else ()
     )
     step_committed = (
         failure is None
         and cancel_error is None
         and result_matches_attempt
-        and result.get("committed") is True
+        and result_dict is not None
+        and result_dict.get("committed") is True
     )
     pointer_degraded = False
     if (
         step_committed
-        and isinstance(result.get("active_generation_id"), str)
-        and result["active_generation_id"]
-        and isinstance(result.get("manifest_sha256"), str)
-        and result["manifest_sha256"]
+        and result_dict is not None
         and not getattr(workspace.flow, "read_only", False)
     ):
-        from chipcompiler.data.flow.ledger import commit_step_generation_pointer
-
         flow_steps = (
             workspace.flow.data.get("steps", [])
             if isinstance(getattr(workspace.flow, "data", None), dict)
@@ -318,19 +323,38 @@ def execute_step_subprocess(
         has_ledger_step = any(
             isinstance(s, dict) and s.get("name") == workspace_step.name for s in flow_steps
         )
-        pointer_ok = commit_step_generation_pointer(
-            workspace.flow,
-            workspace_step.name,
-            result["active_generation_id"],
-            result["manifest_sha256"],
-        )
-        if has_ledger_step and not pointer_ok:
-            pointer_degraded = True
-            failure = failure or _Failure(
-                FailureKind.ENGINE_ERROR,
-                f"{step_tag} failed to persist authoritative ledger generation pointer.",
-            )
-            step_committed = False
+        if has_ledger_step:
+            active_gen = result_dict.get("active_generation_id")
+            manifest_sha = result_dict.get("manifest_sha256")
+            if (
+                not isinstance(active_gen, str)
+                or not active_gen
+                or active_gen != attempt_id
+                or not isinstance(manifest_sha, str)
+                or not manifest_sha
+            ):
+                pointer_degraded = True
+                failure = failure or _Failure(
+                    FailureKind.ENGINE_ERROR,
+                    f"{step_tag} missing complete generation metadata for ledger pointer.",
+                )
+                step_committed = False
+            else:
+                from chipcompiler.data.flow.ledger import commit_step_generation_pointer
+
+                pointer_ok = commit_step_generation_pointer(
+                    workspace.flow,
+                    workspace_step.name,
+                    active_gen,
+                    manifest_sha,
+                )
+                if not pointer_ok:
+                    pointer_degraded = True
+                    failure = failure or _Failure(
+                        FailureKind.ENGINE_ERROR,
+                        f"{step_tag} failed to persist authoritative ledger generation pointer.",
+                    )
+                    step_committed = False
     resource_observation = _attach_d5_arbitration(
         resource_observation,
         attempt_id=attempt_id,
@@ -347,7 +371,8 @@ def execute_step_subprocess(
         response=response if cancel_error is None else None,
         publication_degraded=pointer_degraded
         or not result_matches_attempt
-        or result.get("publication_degraded") is not False,
+        or result_dict is None
+        or result_dict.get("publication_degraded") is not False,
         resource_observation=resource_observation,
         diagnostics=result_diags,
         arbitration=resource_observation.get("arbitration")
@@ -433,24 +458,76 @@ def _worker_failure(
     if result.get("committed") is not True:
         return _Failure(
             FailureKind.ENGINE_ERROR,
-            f"{step_tag} worker did not commit authoritative generation: {result.get('error') or 'commit_uncertain'}",
+            f"{step_tag} worker did not commit authoritative generation: "
+            f"{result.get('error') or 'commit_uncertain'}",
         )
     if returncode != 0:
         return exited
     return None
 
 
-def _diagnostic_matches_attempt(diag: dict[str, object], attempt_id: str) -> bool:
+def _diagnostic_matches_attempt(diag: Mapping[str, object], attempt_id: str) -> bool:
     """Reject any nested diagnostic bound to a foreign attempt_id (F05 / R6-01)."""
     top_att = diag.get("attempt_id")
     if isinstance(top_att, str) and top_att and top_att != attempt_id:
         return False
     corr = diag.get("correlation")
-    if isinstance(corr, dict):
+    if isinstance(corr, Mapping):
         corr_att = corr.get("attempt_id")
         if isinstance(corr_att, str) and corr_att and corr_att != attempt_id:
             return False
     return True
+
+
+def _stop_event_matches_attempt(ev: object, attempt_id: str) -> bool:
+    """Reject any stop event explicitly bound to a foreign attempt_id (R8-07)."""
+    if not isinstance(ev, Mapping):
+        return False
+    ev_att = ev.get("attempt_id")
+    return not (isinstance(ev_att, str) and ev_att and ev_att != attempt_id)
+
+
+def _write_staged_text_safe(target_path: Path, text: str) -> None:
+    """Write staged metadata onto a fresh independent inode; never overwrite hardlinks (R8-01)."""
+    from chipcompiler.engine.storage.generations import GenerationCommitError
+
+    if target_path.parent.is_symlink():
+        raise GenerationCommitError(
+            "artifact.symlink_forbidden",
+            f"Staging directory is a symlink: {target_path.parent}",
+            category="contract",
+        )
+    if target_path.is_symlink():
+        raise GenerationCommitError(
+            "artifact.symlink_forbidden",
+            f"Staged metadata target is a symlink: {target_path}",
+            category="contract",
+        )
+    if target_path.exists():
+        st = target_path.lstat()
+        if st.st_nlink > 1:
+            raise GenerationCommitError(
+                "artifact.shared_inode_forbidden",
+                f"Staged metadata shares a mutable hardlink (nlink={st.st_nlink}): {target_path}",
+                category="contract",
+            )
+    tmp_path = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}.{time.time_ns()}")
+    raw = text.encode("utf-8")
+    fd = os.open(
+        tmp_path,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o644,
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target_path)
+    except Exception:
+        with suppress(OSError):
+            tmp_path.unlink()
+        raise
 
 
 def _attach_d5_arbitration(
@@ -463,7 +540,8 @@ def _attach_d5_arbitration(
     child_terminations: list[dict] | None = None,
     diagnostics: tuple[dict[str, object], ...] | list[dict[str, object]] = (),
 ) -> dict:
-    """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05, P1-12, P0-15).
+    """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05, P1-12,
+    P0-15).
 
     Reads the exact canonical observation keys emitted by `resource_observation.py`
     (`oom_kill_delta`, `process_tree_isolated`, `resource_domain_exclusive`,
@@ -475,11 +553,12 @@ def _attach_d5_arbitration(
         _CONFIDENCE_RANK,
         _TOOL_RESULT_STATUS_RANK,
         _merge_stop_events,
+        normalize_confidence,
     )
 
     obs = dict(resource_observation or {})
-    # R6-01 / F06: Strictly isolate child termination records to THIS attempt_id and sort canonically
-    # so downstream aggregation is 100% independent of record ordering!
+    # R6-01 / F06: Isolate child termination records to THIS attempt_id and sort canonically
+    # so downstream aggregation is 100% independent of record ordering.
     scoped_terms: list[dict] = sorted(
         (
             dict(term)
@@ -509,56 +588,69 @@ def _attach_d5_arbitration(
         if cancelled
         else []
     )
-    domain_candidates: list[tuple[int, str, str | None]] = []
+    domain_candidates: list[tuple[int, str, str]] = []
     structured_tool_result_status: str | None = None
     candidate_rcs: list[int] = []
     if isinstance(returncode, int) and not isinstance(returncode, bool):
         candidate_rcs.append(returncode)
 
-    # Pass 1: Merge all explicit stop_events across all attempt-scoped terminations first so existing
-    # event_ids retain their authoritative accepted_seq regardless of child record ordering (F06 / R6-02).
+    # Pass 1: Merge all explicit stop_events across all attempt-scoped terminations first so
+    # existing event_ids keep their authoritative accepted_seq and reason regardless of order.
     for term in scoped_terms:
         raw_stops = term.get("stop_events")
         if isinstance(raw_stops, list):
-            stop_decisions = _merge_stop_events(stop_decisions, raw_stops)
+            scoped_stops = [ev for ev in raw_stops if _stop_event_matches_attempt(ev, attempt_id)]
+            stop_decisions = _merge_stop_events(stop_decisions, scoped_stops)
 
-    # Pass 2: Upgrade timed_out terminations monotonically WITHOUT mutating existing accepted_seq!
+    # Pass 2 (R8-08): Aggregate implicit timed_out sequences across ALL matching terms first,
+    # preserving any existing authoritative event reason and taking min accepted_seq.
+    implicit_timeout_min_seq: dict[str, int] = {}
     for term in scoped_terms:
         if term.get("timed_out") is True:
             inv_id = str(term.get("invocation_id") or "inv")
             ev_id = str(term.get("effective_stop_event_id") or f"stop_timeout_{inv_id}")
-            existing_ev = next((s for s in stop_decisions if s.get("event_id") == ev_id), None)
-            if existing_ev is not None and isinstance(existing_ev.get("accepted_seq"), int):
-                upgrade_seq = existing_ev["accepted_seq"]
-            else:
-                term_seq = term.get("accepted_seq")
-                upgrade_seq = (
-                    term_seq if isinstance(term_seq, int) and not isinstance(term_seq, bool) else 1
-                )
-            stop_decisions = _merge_stop_events(
-                stop_decisions,
-                [
-                    {
-                        "event_id": ev_id,
-                        "reason": "step_timeout",
-                        "accepted_seq": upgrade_seq,
-                        "dispatch_state": "effective",
-                    }
-                ],
+            term_seq = term.get("accepted_seq")
+            seq_val = (
+                term_seq if isinstance(term_seq, int) and not isinstance(term_seq, bool) else 1
             )
-        if isinstance(term.get("domain_failure_code"), str) and term["domain_failure_code"]:
-            cand_conf = (
-                term["domain_failure_confidence"]
-                if isinstance(term.get("domain_failure_confidence"), str)
-                else None
+            prev_seq = implicit_timeout_min_seq.get(ev_id)
+            implicit_timeout_min_seq[ev_id] = (
+                seq_val if prev_seq is None else min(prev_seq, seq_val)
             )
-            domain_candidates.append(
-                (
-                    _CONFIDENCE_RANK.get(cand_conf or "unknown", 2),
-                    term["domain_failure_code"],
-                    cand_conf,
-                )
-            )
+
+    for ev_id in sorted(implicit_timeout_min_seq):
+        min_term_seq = implicit_timeout_min_seq[ev_id]
+        existing_ev = next((s for s in stop_decisions if s.get("event_id") == ev_id), None)
+        raw_existing_seq = existing_ev.get("accepted_seq") if existing_ev is not None else None
+        existing_seq = (
+            raw_existing_seq
+            if isinstance(raw_existing_seq, int) and not isinstance(raw_existing_seq, bool)
+            else None
+        )
+        upgrade_seq = min(existing_seq, min_term_seq) if existing_seq is not None else min_term_seq
+        raw_existing_reason = existing_ev.get("reason") if existing_ev is not None else None
+        existing_reason = (
+            raw_existing_reason
+            if isinstance(raw_existing_reason, str) and raw_existing_reason
+            else "step_timeout"
+        )
+        stop_decisions = _merge_stop_events(
+            stop_decisions,
+            [
+                {
+                    "event_id": ev_id,
+                    "reason": existing_reason,
+                    "accepted_seq": upgrade_seq,
+                    "dispatch_state": "effective",
+                }
+            ],
+        )
+
+    for term in scoped_terms:
+        raw_code = term.get("domain_failure_code")
+        if isinstance(raw_code, str) and raw_code:
+            cand_conf = normalize_confidence(term.get("domain_failure_confidence"))
+            domain_candidates.append((_CONFIDENCE_RANK[cand_conf], raw_code, cand_conf))
         tr_status = term.get("tool_result_status")
         if (
             isinstance(tr_status, str)
@@ -576,28 +668,21 @@ def _attach_d5_arbitration(
                 candidate_rcs.append(-child_sig)
 
     for diag in diagnostics or ():
-        if (
-            isinstance(diag, dict)
-            and _diagnostic_matches_attempt(diag, attempt_id)
-            and isinstance(diag.get("code"), str)
-            and diag["code"]
-        ):
-            cand_conf = diag["confidence"] if isinstance(diag.get("confidence"), str) else None
-            domain_candidates.append(
-                (_CONFIDENCE_RANK.get(cand_conf or "unknown", 2), diag["code"], cand_conf)
-            )
+        if isinstance(diag, dict) and _diagnostic_matches_attempt(diag, attempt_id):
+            diag_code = diag.get("code")
+            if isinstance(diag_code, str) and diag_code:
+                cand_conf = normalize_confidence(diag.get("confidence"))
+                domain_candidates.append((_CONFIDENCE_RANK[cand_conf], diag_code, cand_conf))
 
     domain_failure_code: str | None = None
     domain_failure_confidence: str | None = None
     if domain_candidates:
         _, domain_failure_code, domain_failure_confidence = min(
-            domain_candidates, key=lambda item: (item[0], item[1])
+            domain_candidates, key=lambda item: (item[0], item[1], item[2])
         )
 
-    # R6-02: Order-independent deterministic precedence across ALL return codes / signals for this attempt!
-    # Fatal native crash signals (SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT/SIGSYS) strictly outrank
-    # SIGKILL/SIGTERM/non-zero exit codes regardless of child_terminations ordering!
-    fatal_native_signals = {4, 6, 7, 8, 11, 31}
+    # R6-02: Order-independent deterministic precedence across return codes / signals.
+    fatal_native_signals = {4, 6, 7, 8, 11}
 
     def _rc_rank(rc: int) -> tuple[int, int]:
         if rc < 0:
@@ -810,7 +895,8 @@ def run_step_worker(
                 **replay,
             )
             if isinstance(raw_outcome, StepReport):
-                # F05 / R6-01: Reject foreign-attempt StepReports and filter nested diagnostics by attempt_id!
+                # F05 / R6-01: Reject foreign-attempt StepReports and filter nested diagnostics by
+                # attempt_id!
                 if raw_outcome.attempt_id and raw_outcome.attempt_id != request.attempt_id:
                     ok = False
                     result["error"] = (
@@ -827,10 +913,10 @@ def run_step_worker(
                                 if k and v
                             }
                         )
-                    scoped_diags = [
-                        d
+                    scoped_diags: list[dict[str, object]] = [
+                        dict(d)
                         for d in raw_outcome.diagnostics
-                        if isinstance(d, dict)
+                        if isinstance(d, Mapping)
                         and _diagnostic_matches_attempt(d, request.attempt_id)
                     ]
                     primary_diag = scoped_diags[0] if scoped_diags else None
@@ -838,24 +924,54 @@ def run_step_worker(
                     diag_conf = (
                         primary_diag.get("confidence") if isinstance(primary_diag, dict) else None
                     )
-                    child_terms = []
+                    child_terms: list[dict[str, object]] = []
                     for inv in raw_outcome.invocations:
                         if inv.attempt_id and inv.attempt_id != request.attempt_id:
                             continue
-                        trec = (
+                        raw_trec = (
                             inv.termination_record
-                            if isinstance(inv.termination_record, dict)
+                            if isinstance(inv.termination_record, Mapping)
                             else {}
                         )
+                        trec_att = raw_trec.get("attempt_id")
+                        trec_inv = raw_trec.get("invocation_id")
+                        foreign_trec = (
+                            isinstance(trec_att, str)
+                            and bool(trec_att)
+                            and trec_att != request.attempt_id
+                        ) or (
+                            isinstance(trec_inv, str)
+                            and bool(trec_inv)
+                            and bool(inv.invocation_id)
+                            and trec_inv != inv.invocation_id
+                        )
+                        trec: Mapping[str, object] = {} if foreign_trec else raw_trec
+                        raw_trec_stops = trec.get("stop_events")
+                        foreign_ev_ids: set[str] = set()
+                        scoped_trec_stops: list[dict[str, object]] = []
+                        if isinstance(raw_trec_stops, list):
+                            for ev in raw_trec_stops:
+                                if _stop_event_matches_attempt(ev, request.attempt_id):
+                                    scoped_trec_stops.append(dict(ev))
+                                elif isinstance(ev, Mapping) and isinstance(
+                                    ev.get("event_id"), str
+                                ):
+                                    foreign_ev_ids.add(ev["event_id"])
+                        raw_eff_id = trec.get("effective_stop_event_id")
+                        eff_id = (
+                            None
+                            if isinstance(raw_eff_id, str) and raw_eff_id in foreign_ev_ids
+                            else raw_eff_id
+                        )
                         entry: dict[str, object] = {
-                            "attempt_id": inv.attempt_id,
+                            "attempt_id": inv.attempt_id or request.attempt_id,
                             "invocation_id": inv.invocation_id,
                             "tool_id": inv.tool_id,
                             "raw_returncode": inv.raw_returncode,
                             "signal_number": inv.signal_number,
                             "timed_out": inv.timed_out,
-                            "stop_events": list(trec.get("stop_events") or []),
-                            "effective_stop_event_id": trec.get("effective_stop_event_id"),
+                            "stop_events": scoped_trec_stops,
+                            "effective_stop_event_id": eff_id,
                             "tool_result_status": inv.tool_result_status,
                         }
                         if diag_code is not None:
@@ -863,11 +979,19 @@ def run_step_worker(
                         if diag_conf is not None:
                             entry["domain_failure_confidence"] = diag_conf
                         child_terms.append(entry)
-                    child_terms.extend(
-                        dict(t)
-                        for t in raw_outcome.child_terminations
-                        if isinstance(t, dict) and t.get("attempt_id") == request.attempt_id
-                    )
+                    for raw_term in raw_outcome.child_terminations:
+                        if (
+                            isinstance(raw_term, Mapping)
+                            and raw_term.get("attempt_id") == request.attempt_id
+                        ):
+                            term_copy = dict(raw_term)
+                            if isinstance(term_copy.get("stop_events"), list):
+                                term_copy["stop_events"] = [
+                                    ev
+                                    for ev in term_copy["stop_events"]
+                                    if _stop_event_matches_attempt(ev, request.attempt_id)
+                                ]
+                            child_terms.append(term_copy)
                     deduped = deduplicate_child_terminations(child_terms)
                     if deduped:
                         result["child_terminations"] = deduped
@@ -887,7 +1011,8 @@ def run_step_worker(
                     [*(result.get("child_terminations") or []), *scoped_collected]
                 )
         # R6-03: An already-established timeout / effective stop / invalid structured tool result
-        # MUST block publication BEFORE check_step_result and Generation commit even if child exited 0!
+        # MUST block publication BEFORE check_step_result and Generation commit even if child exited
+        # 0!
         attempt_terms = [
             t
             for t in (result.get("child_terminations") or ())
@@ -950,7 +1075,8 @@ def run_step_worker(
     # The tool has finalized its config: record the parameters that fed the step.
     write_step_parameter_evidence(workspace, step, request.directory)
 
-    # Render optional layout thumbnail BEFORE Generation commit so it is captured atomically inside the
+    # Render optional layout thumbnail BEFORE Generation commit so it is captured atomically inside
+    # the
     # immutable Generation whenever generated (P0-N04).
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
@@ -967,35 +1093,42 @@ def run_step_worker(
                 result["publication_degraded"] = True
                 workspace.logger.warning("[STEP] %s layout image was not generated", step.name)
 
-    # P0-N04 / P1-N09 / R6-04 / R6-05: Commit authoritative immutable Generation ONCE after ALL validation
-    # and optional rendering complete, enforcing strict inode independence & non-suppressed chmod(0o444).
+    # P0-N04 / P1-N09 / R6-04 / R6-05: Commit authoritative immutable Generation ONCE after ALL
+    # validation
+    # and optional rendering complete, enforcing strict inode independence & non-suppressed
+    # chmod(0o444).
     # Once Head commits, NEVER contradict it if the derived step-dir rsp.json mirror fails!
     if outputs_complete and step.directory:
         committed_pending_response: StepResponse | None = None
         try:
-            from chipcompiler.engine.storage.generations import ArtifactResolver, GenerationStore
+            from chipcompiler.engine.storage.generations import (
+                ArtifactResolver,
+                GenerationCommitError,
+                GenerationStore,
+            )
+            from chipcompiler.tools.protocol import merge_upstream_generations
 
             step_dir = Path(step.directory)
             pending_response = build_step_response(
                 request, step, succeeded=True, declared_spef=declared_spef
             )
             step_upstream = getattr(step, "upstream_generation_ids", None)
-            effective_upstream: dict[str, str] = {}
-            if isinstance(step_upstream, Mapping):
-                effective_upstream.update(
-                    {str(k): str(v) for k, v in step_upstream.items() if k and v}
-                )
-            effective_upstream.update(report_upstream_gen_ids)
+            effective_upstream = merge_upstream_generations(
+                step_upstream if isinstance(step_upstream, Mapping) else None,
+                report_upstream_gen_ids,
+            )
             if precommitted_gen_id is not None and precommitted_gen_id != payload["attempt_id"]:
                 raise RuntimeError(
-                    f"precommitted generation '{precommitted_gen_id}' does not match attempt_id '{payload['attempt_id']}'"
+                    f"precommitted generation '{precommitted_gen_id}' does not match "
+                    f"attempt_id '{payload['attempt_id']}'"
                 )
             if precommitted_gen_id == payload["attempt_id"]:
                 gen_store = GenerationStore(step_dir, str(step.name or "step"))
                 head = gen_store.read_head()
                 if head is None or head.active_generation_id != precommitted_gen_id:
                     raise RuntimeError(
-                        f"precommitted generation '{precommitted_gen_id}' missing from authoritative Head"
+                        f"precommitted generation '{precommitted_gen_id}' missing from "
+                        "authoritative Head"
                     )
                 ArtifactResolver(gen_store).verify_head_manifest(head)
                 result["active_generation_id"] = precommitted_gen_id
@@ -1005,8 +1138,7 @@ def run_step_worker(
             else:
                 gen_store = GenerationStore(step_dir, str(step.name or "step"))
                 staging_dir = gen_store.prepare_staging(payload["attempt_id"])
-                # R6-05: Always replace any pre-existing staged destination, copy to an independent
-                # inode, verify st_ino != src_ino & st_nlink == 1, and enforce chmod 0o444 (fail closed!).
+                # R8-01 / R6-05: Never overwrite hardlinks or symlinks inside staging!
                 out_dir = step_dir / "output"
                 if out_dir.is_dir():
                     staged_out = staging_dir / "output"
@@ -1016,7 +1148,19 @@ def run_step_worker(
                         rel = src_file.relative_to(out_dir)
                         dst = staged_out / rel
                         dst.parent.mkdir(parents=True, exist_ok=True)
-                        if dst.exists() or dst.is_symlink():
+                        if dst.is_symlink():
+                            raise GenerationCommitError(
+                                "artifact.symlink_forbidden",
+                                f"Staged output target is a symlink: {dst}",
+                                category="contract",
+                            )
+                        if dst.exists():
+                            if dst.lstat().st_nlink > 1:
+                                raise GenerationCommitError(
+                                    "artifact.shared_inode_forbidden",
+                                    f"Staged output target shares a hardlink: {dst}",
+                                    category="contract",
+                                )
                             dst.unlink()
                         shutil.copy2(src_file, dst)
                         src_st = os.stat(src_file)
@@ -1027,11 +1171,37 @@ def run_step_worker(
                 subflow_file = step_dir / "subflow.json"
                 if subflow_file.is_file():
                     dst_subflow = staging_dir / "subflow.json"
-                    if dst_subflow.exists() or dst_subflow.is_symlink():
+                    if dst_subflow.is_symlink():
+                        raise GenerationCommitError(
+                            "artifact.symlink_forbidden",
+                            f"Staged subflow target is a symlink: {dst_subflow}",
+                            category="contract",
+                        )
+                    if dst_subflow.exists():
+                        if dst_subflow.lstat().st_nlink > 1:
+                            raise GenerationCommitError(
+                                "artifact.shared_inode_forbidden",
+                                f"Staged subflow target shares a hardlink: {dst_subflow}",
+                                category="contract",
+                            )
                         dst_subflow.unlink()
                     shutil.copy2(subflow_file, dst_subflow)
+                staged_rsp = staging_dir / RSP_FILE
+                if staged_rsp.is_symlink():
+                    raise GenerationCommitError(
+                        "artifact.symlink_forbidden",
+                        f"Staged response target is a symlink: {staged_rsp}",
+                        category="contract",
+                    )
+                if staged_rsp.exists() and staged_rsp.lstat().st_nlink > 1:
+                    raise GenerationCommitError(
+                        "artifact.shared_inode_forbidden",
+                        f"Staged response target shares a hardlink: {staged_rsp}",
+                        category="contract",
+                    )
                 write_response(staging_dir, pending_response)
-                (staging_dir / "commit-pointer.json").write_text(
+                _write_staged_text_safe(
+                    staging_dir / "commit-pointer.json",
                     json.dumps(
                         {
                             "attempt_id": payload["attempt_id"],
@@ -1041,7 +1211,6 @@ def run_step_worker(
                         sort_keys=True,
                     )
                     + "\n",
-                    encoding="utf-8",
                 )
                 commit_res = gen_store.commit_generation(
                     payload["attempt_id"],

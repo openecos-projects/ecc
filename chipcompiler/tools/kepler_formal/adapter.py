@@ -76,7 +76,9 @@ class KeplerFormalToolAdapter:
         ecc_module: Any = None,
         runner: ManagedToolRunner | None = None,
     ) -> StepReport:
-        """Production SPI entrypoint executing a Kepler Formal workspace step via ManagedToolRunner (P0-N05)."""
+        """Production SPI entrypoint executing a Kepler Formal workspace step via ManagedToolRunner
+        (P0-N05).
+        """
         import os
 
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
@@ -99,7 +101,7 @@ class KeplerFormalToolAdapter:
             attempt_id=str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=deduplicate_child_terminations(collected_terms),
+            child_terminations=tuple(deduplicate_child_terminations(collected_terms)),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
@@ -156,8 +158,10 @@ class KeplerFormalToolAdapter:
                 argv=spec.argv,
                 signal_number=report.signal_number,
             )
-            # P1-N07: Only proven Equivalent (or explicit --dump-only Exported with non-proven gate) succeeds;
-            # Different / PartiallyProved / Inconclusive map to violated, never conflated with proven!
+            # P1-N07: Only proven Equivalent (or explicit --dump-only Exported with non-proven gate)
+            # succeeds;
+            # Different / PartiallyProved / Inconclusive map to violated, never conflated with
+            # proven!
             if cls.verdict in {"Equivalent", "Exported"}:
                 status = "ok"
             elif cls.verdict in {"Different", "PartiallyProved", "Inconclusive"}:

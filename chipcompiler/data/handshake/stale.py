@@ -12,8 +12,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data.handshake.files import HandshakeError, load_response
-from chipcompiler.data.handshake.messages import ResponseStatus, StepResponse, UpstreamResponse
+from chipcompiler.data.handshake.files import load_verified_response
+from chipcompiler.data.handshake.messages import StepResponse, UpstreamResponse
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,14 +72,8 @@ def stale_steps(
 
 
 def _current_response(step_directory: Path) -> StepResponse | None:
-    """The step's successful response; None when it has none or it is unreadable."""
-    try:
-        response = load_response(step_directory)
-    except HandshakeError:
-        return None
-    if response is None or response.status is not ResponseStatus.SUCCESS:
-        return None
-    return response
+    """The step's successful verified response; None when absent or corrupt."""
+    return load_verified_response(step_directory, require_success=True)
 
 
 def _accepted_links(response: StepResponse) -> tuple[UpstreamResponse, ...]:

@@ -301,7 +301,8 @@ class FlowWorkspace:
                         )
                         if has_staged_file:
                             return True
-                    # F02 / R6-04: Never let an earlier Head satisfy an empty current staging attempt!
+                    # F02 / R6-04: Never let an earlier Head satisfy an empty current staging
+                    # attempt!
                     head = store.read_head()
                     return head is not None and head.active_generation_id == active_att
                 return store.read_head() is not None

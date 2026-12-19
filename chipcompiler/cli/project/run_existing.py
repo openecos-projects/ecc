@@ -676,7 +676,9 @@ def _execute_existing_run(
                 None,
             )
             failure_info = failed_entry.get("failure") if isinstance(failed_entry, dict) else None
-            obs_info = failed_entry.get("resource_observation") if isinstance(failed_entry, dict) else None
+            obs_info = (
+                failed_entry.get("resource_observation") if isinstance(failed_entry, dict) else None
+            )
             if isinstance(obs_info, dict) and isinstance(obs_info.get("arbitration"), dict):
                 exit_code = exit_code_for_arbitration(obs_info["arbitration"])
             elif isinstance(failure_info, dict):

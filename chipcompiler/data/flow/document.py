@@ -74,6 +74,7 @@ class FlowDocument(TypedDict, total=False):
     options: dict
     step_results_digest: str
     topology: FlowTopology
+    run_id: str | None
 
 
 def load_flow_document(path: Path | None, *, validate_records: bool = True) -> FlowDocument:

@@ -134,5 +134,7 @@ def write_bundle(path: Path, report: dict, steps: list[dict], *, mode: str = "ex
         roots.insert(0, (str(workspace), "<workspace>"))
     serialized = json.dumps(_redact(payload, roots), indent=2) + "\n"
     if export_safe and contains_secret_or_sentinel(serialized):
-        raise RuntimeError("ExportSafe diagnostic bundle failed post-serialization secret verification")
+        raise RuntimeError(
+            "ExportSafe diagnostic bundle failed post-serialization secret verification"
+        )
     path.write_text(serialized, encoding="utf-8")

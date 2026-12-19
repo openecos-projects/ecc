@@ -71,7 +71,8 @@ EXPORT_SAFE_FORBIDDEN_DATA_TYPES = frozenset(
 )
 
 _SECRET_PATTERNS = (
-    # P0-N01: No leading \b on distinctive token prefixes so adjacent text like `v1ecc_pat_...` is ALWAYS caught!
+    # P0-N01: No leading \b on distinctive token prefixes so adjacent text like `v1ecc_pat_...` is
+    # ALWAYS caught!
     re.compile(r"(?:ecc|ecos)_(?:pat|tok|sk|pk)_[A-Za-z0-9_-]{8,}", re.I),
     re.compile(r"(?:ghp|gho|ghu|ghs|glpat)_[A-Za-z0-9_-]{8,}", re.I),
     re.compile(r"\b(?:sk|pk|tok|pat|ecos|ecc)_[A-Za-z0-9_-]{8,}", re.I),
@@ -79,7 +80,9 @@ _SECRET_PATTERNS = (
         r"(?:sk-[A-Za-z0-9_-]{12,}|glpat-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})"
     ),
     re.compile(
-        r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|OPENSSH PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY)-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
+        r"-----BEGIN [A-Z0-9 ]*"
+        r"(?:PRIVATE KEY|OPENSSH PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY)-----"
+        r"[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
         re.I,
     ),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.I),
@@ -89,7 +92,8 @@ _SECRET_PATTERNS = (
     ),
 )
 _INDEPENDENT_SECRET_SENTINEL = re.compile(
-    r"(?:ecc|ecos)_(?:pat|tok|sk|pk)_|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|glpat-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}",
+    r"(?:ecc|ecos)_(?:pat|tok|sk|pk)_|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|glpat-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}",
     re.I,
 )
 _IDENTITY_PATTERNS = (
@@ -104,7 +108,9 @@ _MEM_ADDR_PATTERN = re.compile(r"\b0x[0-9a-fA-F]{6,16}\b")
 
 
 def contains_secret_or_sentinel(text: str) -> bool:
-    """Return True if text matches any credential/secret pattern or independent sentinel (FI-72 / P0-N01)."""
+    """Return True if text matches any credential/secret pattern or independent sentinel (FI-72 /
+    P0-N01).
+    """
     return any(pattern.search(text) for pattern in _SECRET_PATTERNS) or bool(
         _INDEPENDENT_SECRET_SENTINEL.search(text)
     )
@@ -153,7 +159,11 @@ def _scrub_leaked_secrets_in_tree(value: Any, key_name: str | None = None) -> An
                 strip_memory_addresses=True,
                 strip_identities=True,
             )
-            return cleaned if cleaned is not None and not contains_secret_or_sentinel(cleaned) else "[REDACTED_SECRET]"
+            return (
+                cleaned
+                if cleaned is not None and not contains_secret_or_sentinel(cleaned)
+                else "[REDACTED_SECRET]"
+            )
         return value
     if isinstance(value, list):
         return [_scrub_leaked_secrets_in_tree(item) for item in value]
@@ -212,13 +222,15 @@ def project_diagnostic_for_audience(
         audience = "support_export"
     export_safe = audience == "support_export"
     purpose = AUDIENCE_PURPOSE[audience]
-    tags = record.get("privacy_tags") if isinstance(record.get("privacy_tags"), Mapping) else {}
+    raw_tags = record.get("privacy_tags")
+    tags: Mapping[str, Any] = raw_tags if isinstance(raw_tags, Mapping) else {}
     sensitivity = str(tags.get("sensitivity") or "confidential")
     data_types = [str(dt) for dt in (tags.get("data_types") or ["runtime"])]
-    allowed_purposes = set(str(p) for p in (tags.get("allowed_purposes") or []))
-    handling = set(str(h) for h in (tags.get("handling") or []))
+    allowed_purposes = {str(p) for p in (tags.get("allowed_purposes") or [])}
+    handling = {str(h) for h in (tags.get("handling") or [])}
 
-    producer = record.get("producer") if isinstance(record.get("producer"), Mapping) else {}
+    raw_producer = record.get("producer")
+    producer: Mapping[str, Any] = raw_producer if isinstance(raw_producer, Mapping) else {}
     is_tool_crash = record.get("category") == "tool_crash"
     is_experimental = producer.get("rule_maturity") == "experimental"
 
@@ -260,7 +272,9 @@ def project_diagnostic_for_audience(
             or f"[Redacted summary for {code}]"
         )
 
-    def _redact_meta_required(val: Any, fallback: str, max_len: int, *, omit_when_sensitive: bool = False) -> str:
+    def _redact_meta_required(
+        val: Any, fallback: str, max_len: int, *, omit_when_sensitive: bool = False
+    ) -> str:
         if omit_when_sensitive and must_omit:
             return fallback[:max_len]
         if not isinstance(val, str) or not val:
@@ -276,7 +290,9 @@ def project_diagnostic_for_audience(
             return fallback[:max_len]
         return cleaned[:max_len]
 
-    def _redact_meta_optional(val: Any, max_len: int, *, omit_when_sensitive: bool = False) -> str | None:
+    def _redact_meta_optional(
+        val: Any, max_len: int, *, omit_when_sensitive: bool = False
+    ) -> str | None:
         if val is None:
             return None
         if omit_when_sensitive and must_omit:
@@ -294,11 +310,14 @@ def project_diagnostic_for_audience(
             return None
         return cleaned[:max_len]
 
-    raw_corr = record.get("correlation") if isinstance(record.get("correlation"), Mapping) else {}
+    raw_corr_obj = record.get("correlation")
+    raw_corr: Mapping[str, Any] = raw_corr_obj if isinstance(raw_corr_obj, Mapping) else {}
     if export_safe:
         raw_trace = raw_corr.get("trace_id")
         correlation: dict[str, Any] = {
-            "trace_id": raw_trace if isinstance(raw_trace, str) and _TRACE_ID_RE.match(raw_trace) else None,
+            "trace_id": raw_trace
+            if isinstance(raw_trace, str) and _TRACE_ID_RE.match(raw_trace)
+            else None,
             "step_id": None if must_omit else _redact_meta_optional(raw_corr.get("step_id"), 128),
         }
     else:
@@ -323,7 +342,8 @@ def project_diagnostic_for_audience(
             else:
                 correlation[k] = v
 
-    raw_evidence = record.get("evidence") if isinstance(record.get("evidence"), list) else []
+    raw_evidence_obj = record.get("evidence")
+    raw_evidence: list[Any] = raw_evidence_obj if isinstance(raw_evidence_obj, list) else []
     evidence: list[dict[str, Any]] = []
     if not must_omit:
         for item in raw_evidence:
@@ -332,6 +352,7 @@ def project_diagnostic_for_audience(
             item_type = item.get("type")
             if export_safe:
                 if item_type in {"metric", "checklist"}:
+
                     def _safe_ev_val(v: Any) -> Any:
                         if isinstance(v, str):
                             return safe_redact_text(
@@ -370,7 +391,8 @@ def project_diagnostic_for_audience(
                             copied[text_field] = redacted
                 evidence.append(copied)
 
-    raw_actions = record.get("actions") if isinstance(record.get("actions"), list) else []
+    raw_actions_obj = record.get("actions")
+    raw_actions: list[Any] = raw_actions_obj if isinstance(raw_actions_obj, list) else []
     actions: list[dict[str, Any]] = []
     if audience not in {"support_export", "benchmark"}:
         for action in raw_actions:
@@ -380,16 +402,13 @@ def project_diagnostic_for_audience(
                 continue
             copied_action = dict(action)
             if isinstance(copied_action.get("label_fallback"), str):
-                copied_action["label_fallback"] = (
-                    safe_redact_text(
-                        copied_action["label_fallback"],
-                        strip_paths=strip_paths,
-                        strip_memory_addresses=export_safe,
-                        strip_identities=export_safe,
-                        custom_redactor=custom_redactor,
-                    )
-                    or str(copied_action.get("id") or "action")
-                )
+                copied_action["label_fallback"] = safe_redact_text(
+                    copied_action["label_fallback"],
+                    strip_paths=strip_paths,
+                    strip_memory_addresses=export_safe,
+                    strip_identities=export_safe,
+                    custom_redactor=custom_redactor,
+                ) or str(copied_action.get("id") or "action")
             for ak in ("ui_target", "rerun_from_step"):
                 if isinstance(copied_action.get(ak), str):
                     copied_action[ak] = _redact_meta_optional(copied_action[ak], 128)
@@ -407,12 +426,16 @@ def project_diagnostic_for_audience(
     )
 
     # P0-N01: Build strictly from empty whitelist dict — NEVER preserve unknown extra keys!
-    # All string metadata fields (including producer.tool_version & substage) are redacted AND obey omit/sensitivity!
-    raw_outcome = record.get("outcome") if isinstance(record.get("outcome"), Mapping) else {}
-    raw_relations = record.get("relations") if isinstance(record.get("relations"), list) else []
-    raw_terms = (
-        record.get("termination_refs") if isinstance(record.get("termination_refs"), list) else []
-    )
+    # All string metadata fields (including producer.tool_version & substage) are redacted AND obey
+    # omit/sensitivity!
+    raw_outcome_obj = record.get("outcome")
+    raw_outcome: Mapping[str, Any] = raw_outcome_obj if isinstance(raw_outcome_obj, Mapping) else {}
+    raw_relations_obj = record.get("relations")
+    raw_relations: list[Any] = raw_relations_obj if isinstance(raw_relations_obj, list) else []
+    raw_terms_obj = record.get("termination_refs")
+    raw_terms: list[Any] = raw_terms_obj if isinstance(raw_terms_obj, list) else []
+    raw_facts_obj = record.get("facts")
+    raw_facts: Mapping[str, Any] = raw_facts_obj if isinstance(raw_facts_obj, Mapping) else {}
     safe_terms: list[str] = []
     if not export_safe and not must_omit:
         for term in raw_terms:
@@ -465,7 +488,7 @@ def project_diagnostic_for_audience(
             {}
             if must_omit
             else _sanitize_facts(
-                record.get("facts") if isinstance(record.get("facts"), Mapping) else {},
+                raw_facts,
                 audience,
                 custom_redactor,
             )
@@ -503,7 +526,8 @@ def project_diagnostic_for_audience(
             cleaned_list = [
                 c
                 for item in record[opt_list_key]
-                if isinstance(item, str) and (c := _redact_meta_optional(item, 128, omit_when_sensitive=True))
+                if isinstance(item, str)
+                and (c := _redact_meta_optional(item, 128, omit_when_sensitive=True))
             ]
             projected[opt_list_key] = cleaned_list
     return _assert_no_leaked_secrets(projected)

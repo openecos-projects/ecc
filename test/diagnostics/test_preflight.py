@@ -41,16 +41,26 @@ def test_snapshot_changes(project, inspect_project, set_flow):
     rc, report = inspect_project("workspace", "check")
     assert rc == 0
     [drift] = report["diagnostics"]
-    assert drift["facts"] == {"changed_files": ["gcd.v"], "removed_files": [], "added_files": []}
+    assert drift["facts"] == {
+        "changed_files": "gcd.v",
+        "removed_files": "",
+        "added_files": "",
+        "changed_count": 1,
+        "removed_count": 0,
+        "added_count": 0,
+    }
     assert [a["id"] for a in drift["actions"]] == ["refresh_workspace", "create_new_workspace"]
     (project / "rtl/new.v").touch()
     toml = project / "ecc.toml"
     toml.write_text(toml.read_text().replace("rtl/gcd.v", "rtl/new.v"))
     _, report = inspect_project("workspace", "check")
     assert report["diagnostics"][0]["facts"] == {
-        "changed_files": [],
-        "removed_files": ["gcd.v"],
-        "added_files": ["new.v"],
+        "changed_files": "",
+        "removed_files": "gcd.v",
+        "added_files": "new.v",
+        "changed_count": 0,
+        "removed_count": 1,
+        "added_count": 1,
     }
 
 
@@ -121,17 +131,24 @@ def test_single_to_multiple_rtl_reports_only_added_source(project, set_flow, ins
     assert rc == 0
     [drift] = report["diagnostics"]
     assert drift["facts"] == {
-        "changed_files": [],
-        "added_files": ["rtl/extra.sv"],
-        "removed_files": [],
+        "changed_files": "",
+        "added_files": "rtl/extra.sv",
+        "removed_files": "",
+        "changed_count": 0,
+        "added_count": 1,
+        "removed_count": 0,
     }
 
 
 def test_real_yosys_elaboration_uses_frozen_design(project, set_flow, inspect_project):
     from chipcompiler.tools.yosys.utility import get_yosys_command
 
-    if not get_yosys_command():
+    yosys_cmd = get_yosys_command()
+    if not yosys_cmd:
         pytest.skip("Yosys is unavailable")
+    probe = subprocess.run([*yosys_cmd, "-V"], capture_output=True, check=False)
+    if probe.returncode != 0:
+        pytest.skip("Yosys executable is not runnable in this environment")
     set_flow(["synthesis"])
     assert inspect_project("workspace", "check", "--mode", "deep")[0] == 0
     (project / "source/origin/gcd.v").write_text("module gcd; missing_submodule inst(); endmodule")

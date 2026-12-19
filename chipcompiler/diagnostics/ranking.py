@@ -106,7 +106,8 @@ def rank_diagnostics(
     def sort_key(record: Mapping[str, Any]) -> tuple[Any, ...]:
         occ_id = str(record.get("occurrence_id") or "")
         code = str(record.get("code") or "")
-        corr = record.get("correlation") if isinstance(record.get("correlation"), Mapping) else {}
+        raw_corr = record.get("correlation")
+        corr: Mapping[str, Any] = raw_corr if isinstance(raw_corr, Mapping) else {}
         step = str(record.get("cause_step") or corr.get("step_id") or "")
         topo_idx = topology.get(step, 10**9)
         return (

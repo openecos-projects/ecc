@@ -373,11 +373,14 @@ def test_sizer_runner_marks_subflow_incomplete_when_tool_is_signal_terminated(
     )
 
     import pytest
+
     from chipcompiler.diagnostics.model import StepDiagnosticError
 
-    with caplog.at_level(logging.ERROR, logger=sizer_runner.__name__):
-        with pytest.raises(StepDiagnosticError) as exc_info:
-            sizer_runner.run_step(workspace, step)
+    with (
+        caplog.at_level(logging.ERROR, logger=sizer_runner.__name__),
+        pytest.raises(StepDiagnosticError) as exc_info,
+    ):
+        sizer_runner.run_step(workspace, step)
     assert exc_info.value.error.code == "tool.abort"
 
     assert _subflow_states(step)["run sizer"] == StateEnum.Imcomplete.value

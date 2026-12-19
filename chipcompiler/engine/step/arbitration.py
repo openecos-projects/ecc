@@ -119,7 +119,9 @@ def _validate_arbitration_inputs(
     committed_results: Mapping[str, Any],
     resource_evidence: Mapping[str, Any],
 ) -> None:
-    """Strict input validation shared identically with `@ecos/error-core/src/arbitration.ts` (P1-N02)."""
+    """Strict input validation shared identically with `@ecos/error-core/src/arbitration.ts`
+    (P1-N02).
+    """
     _require_non_negative_int(resource_evidence, "oom_kill_delta", "resource_evidence")
     for bkey in (
         "docker_oom_killed",
@@ -133,7 +135,8 @@ def _validate_arbitration_inputs(
     for bkey in ("all_required_committed", "current_step_committed"):
         _require_bool(committed_results, bkey, "committed_results")
 
-    # P1-N02: Explicitly require raw_returncode, signal_number, and alive keys (matching TS arbitration.ts 100%).
+    # P1-N02: Explicitly require raw_returncode, signal_number, and alive keys (matching TS
+    # arbitration.ts 100%).
     if "raw_returncode" not in execution_facts:
         raise ValueError("Missing required execution_facts.raw_returncode")
     raw_rc = execution_facts["raw_returncode"]

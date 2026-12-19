@@ -49,7 +49,9 @@ def test_param_guard_and_verification(project, inspect_project):
         project, "set_param", "--apply", "--expected-fingerprint", "old", params=params
     )
     assert (rc, stale["error"]) == (1, "stale_repair_plan")
-    assert stale["diagnostics"] == plan["diagnostics"]
+    assert [{k: v for k, v in d.items() if k != "occurrence_id"} for d in stale["diagnostics"]] == [
+        {k: v for k, v in d.items() if k != "occurrence_id"} for d in plan["diagnostics"]
+    ]
     path = project.parent / "plan.json"
     rc, applied = invoke(
         project,

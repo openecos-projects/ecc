@@ -125,14 +125,15 @@ class EccToolAdapter:
             attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=deduplicate_child_terminations(collected_terms),
+            child_terminations=tuple(deduplicate_child_terminations(collected_terms)),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
         invocations = []
         diagnostics = []
         attempt_id = str(step.metadata.get("attempt_id", "att_0"))
-        # P0-N05: Required execution tools MUST reject empty invocation_specs rather than succeeding vacuously!
+        # P0-N05: Required execution tools MUST reject empty invocation_specs rather than succeeding
+        # vacuously!
         if not step.invocation_specs:
             return StepReport(
                 step_id=step.step_id,

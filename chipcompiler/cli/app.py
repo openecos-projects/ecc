@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Sequence
-from typing import Annotated
+from collections.abc import Mapping, Sequence
+from typing import Annotated, Literal
 
 import click
 import typer
@@ -105,7 +105,9 @@ def capabilities_cmd(
     if json_output:
         typer.echo(json.dumps(payload))
     else:
-        typer.echo(f"ECC capabilities ({len(payload['tools'])} tools, {len(payload['flows'])} flows)")
+        typer.echo(
+            f"ECC capabilities ({len(payload['tools'])} tools, {len(payload['flows'])} flows)"
+        )
         for tool in payload["tools"]:
             typer.echo(f"  - {tool['tool_id']} ({tool['kind']}): {', '.join(tool['capabilities'])}")
 
@@ -113,11 +115,21 @@ def capabilities_cmd(
 def repro_cmd(
     attempt_id: Annotated[str, typer.Argument(help="Target attempt_id to reproduce")],
     *,
-    workspace: Annotated[str | None, typer.Option("--workspace", "-w", help="Workspace directory")] = None,
-    invocation: Annotated[str | None, typer.Option("--invocation", help="Specific invocation_id")] = None,
-    out: Annotated[str | None, typer.Option("--out", help="Isolated sandbox output directory")] = None,
-    dry_run: Annotated[bool, typer.Option("--dry-run", help="Inspect repro-manifest without executing")] = False,
-    json_output: Annotated[bool, typer.Option("--json", help="Emit structured JSON result")] = False,
+    workspace: Annotated[
+        str | None, typer.Option("--workspace", "-w", help="Workspace directory")
+    ] = None,
+    invocation: Annotated[
+        str | None, typer.Option("--invocation", help="Specific invocation_id")
+    ] = None,
+    out: Annotated[
+        str | None, typer.Option("--out", help="Isolated sandbox output directory")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Inspect repro-manifest without executing")
+    ] = False,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Emit structured JSON result")
+    ] = False,
 ) -> None:
     from pathlib import Path
 
@@ -125,12 +137,19 @@ def repro_cmd(
 
     ws_path = Path(workspace or ".").resolve()
     out_path = Path(out).resolve() if out else None
-    result = run_repro(ws_path, attempt_id, invocation_id=invocation, out_dir=out_path, dry_run=dry_run)
+    result = run_repro(
+        ws_path, attempt_id, invocation_id=invocation, out_dir=out_path, dry_run=dry_run
+    )
     if json_output:
         typer.echo(json.dumps(result))
     else:
-        typer.echo(f"Repro {result['status']}: attempt={attempt_id} sandbox={result.get('sandbox_dir')}")
-    if result["status"] not in {"ok", "dry_run", "passed", "reproduced"} or result.get("workspace_mutated") is True:
+        typer.echo(
+            f"Repro {result['status']}: attempt={attempt_id} sandbox={result.get('sandbox_dir')}"
+        )
+    if (
+        result["status"] not in {"ok", "dry_run", "passed", "reproduced"}
+        or result.get("workspace_mutated") is True
+    ):
         raise typer.Exit(code=int(result.get("exit_code", EXIT_ERROR)))
 
 
@@ -145,8 +164,13 @@ register_doctor_commands(app)
 register_check_update_command(app)
 register_fe_command(app)
 app.command("area-estimate")(area_estimate)
-app.command("capabilities", help="Show discovered tool adapters, capabilities, and flow catalog")(capabilities_cmd)
-app.command("repro", help="Deterministically reproduce a quarantined attempt invocation in an isolated sandbox")(repro_cmd)
+app.command("capabilities", help="Show discovered tool adapters, capabilities, and flow catalog")(
+    capabilities_cmd
+)
+app.command(
+    "repro",
+    help="Deterministically reproduce a quarantined attempt invocation in an isolated sandbox",
+)(repro_cmd)
 app.add_typer(param_app, name="param")
 app.add_typer(flow_app, name="flow")
 app.add_typer(edit_app, name="edit")
@@ -164,7 +188,7 @@ app.add_typer(explore_app, name="explore")
 app.add_typer(diagnose_app, name="diagnose")
 
 
-def _emit_boundary_error(envelope: dict, *, want_json: bool) -> None:
+def _emit_boundary_error(envelope: Mapping[str, object], *, want_json: bool) -> None:
     projected = project_ecos_error_for_audience(envelope, "cli_user")
     if want_json:
         typer.echo(json.dumps({"ecos_error": projected}))
@@ -190,9 +214,19 @@ def invoke_typer_app(argv: Sequence[str]) -> int:
         return 1
 
     click_mod = getattr(typer, "_click", click)
-    exit_exc_types = (click.exceptions.Exit, getattr(click_mod.exceptions, "Exit", click.exceptions.Exit), typer.Exit)
-    usage_exc_types = (click.UsageError, getattr(click_mod.exceptions, "UsageError", click.UsageError))
-    click_exc_types = (click.ClickException, getattr(click_mod.exceptions, "ClickException", click.ClickException))
+    exit_exc_types = (
+        click.exceptions.Exit,
+        getattr(click_mod.exceptions, "Exit", click.exceptions.Exit),
+        typer.Exit,
+    )
+    usage_exc_types = (
+        click.UsageError,
+        getattr(click_mod.exceptions, "UsageError", click.UsageError),
+    )
+    click_exc_types = (
+        click.ClickException,
+        getattr(click_mod.exceptions, "ClickException", click.ClickException),
+    )
 
     try:
         # Single CLI Boundary Guard: disable standalone_mode so Click/Typer exceptions
@@ -233,11 +267,17 @@ def invoke_typer_app(argv: Sequence[str]) -> int:
         _emit_boundary_error(exc.to_ecos_error(), want_json=want_json)
         return exc.exit_code
     except StepDiagnosticError as exc:
+        raw_conf = exc.error.confidence
+        conf: Literal["confirmed", "likely", "unknown"] = (
+            "likely"
+            if raw_conf == "likely"
+            else ("unknown" if raw_conf == "unknown" else "confirmed")
+        )
         diag = build_diagnostic_record(
             code=exc.error.code,
             summary=exc.error.message,
             scope="step",
-            confidence=exc.error.confidence if exc.error.confidence in {"confirmed", "likely", "unknown"} else "confirmed",
+            confidence=conf,
             substage=exc.error.substage or None,
             facts=exc.error.facts,
             actions=exc.error.actions,

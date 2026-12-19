@@ -26,7 +26,10 @@ class DreamPlaceDiagnosticExtractor:
                     canonical_code="tool.gpu_runtime_failed",
                     substage=phase,
                     severity="error",
-                    facts={"phase": phase, "solver_started": bool(payload.get("solver_started", False))},
+                    facts={
+                        "phase": phase,
+                        "solver_started": bool(payload.get("solver_started", False)),
+                    },
                 ),
             )
         if exc_type == "PlacementInfeasible":

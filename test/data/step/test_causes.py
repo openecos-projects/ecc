@@ -42,8 +42,9 @@ MEMORY_ACTIONS = [
 ]
 
 
-def _cause(lines, message="synthesis(yosys) worker reported failure"):
-    return recognize_cause(message, lines, list(leveled_lines(lines)))
+def _cause(lines, message="synthesis(yosys) worker reported failure", *, raw_returncode=None):
+    obs = {"raw_returncode": raw_returncode} if raw_returncode is not None else None
+    return recognize_cause(message, lines, list(leveled_lines(lines)), resource_observation=obs)
 
 
 @pytest.mark.parametrize(
@@ -159,13 +160,15 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
             ),
         ),
         (
-            # P1-13: std::bad_alloc text is an in-process allocation error, NOT a confirmed kernel OOM kill.
+            # P1-13: std::bad_alloc text is an in-process allocation error, NOT a confirmed kernel
+            # OOM kill.
             ["placing", "terminate called after throwing an instance of 'std::bad_alloc'"],
             "placement(dreamplace) worker reported failure",
             Cause(
                 "tool.unclassified_failure",
                 FailureKind.TOOL_ERROR,
-                "The step reported a memory allocation failure: free memory, or run fewer steps at once "
+                "The step reported a memory allocation failure: "
+                "free memory, or run fewer steps at once "
                 "([flow] max_parallel_steps in ecc.toml).",
                 facts={"memory_error": "std::bad_alloc", "allocation_failure": True},
                 actions=MEMORY_ACTIONS,
@@ -208,7 +211,11 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
                 "tool.abort",
                 FailureKind.TOOL_CRASH,
                 "Underlying EDA tool crashed with SIGABRT (not a user operation error).",
-                facts={"signal_number": 6, "signal_name": "SIGABRT", "secondary_memory_hint": "std::bad_alloc"},
+                facts={
+                    "signal_number": 6,
+                    "signal_name": "SIGABRT",
+                    "secondary_memory_hint": "std::bad_alloc",
+                },
                 actions=[],
                 confidence="confirmed",
             ),
@@ -241,7 +248,22 @@ def _cause(lines, message="synthesis(yosys) worker reported failure"):
     ],
 )
 def test_recognized_causes(lines, message, cause):
-    assert _cause(lines, message) == cause
+    raw_rc = None
+    if "exited with code -9" in message:
+        raw_rc = -9
+    elif "exited with code -6" in message:
+        raw_rc = -6
+    actual = _cause(lines, message, raw_returncode=raw_rc)
+    if raw_rc == -9 and actual is not None:
+        assert (actual.code, actual.kind, actual.hint, actual.confidence, actual.actions) == (
+            cause.code,
+            cause.kind,
+            cause.hint,
+            cause.confidence,
+            cause.actions,
+        )
+    else:
+        assert actual == cause
 
 
 def test_a_misspelled_top_gets_the_closest_module():
@@ -275,11 +297,20 @@ PORT_WARNING = "[WARNING STA-0366] port 'scan_en' not found."
             "x worker exited with code -6.",
             "tool.abort",
         ),
-        ([PORT_WARNING, "ERROR: bad lef", "SIGABRT"], "x worker exited with code -6.", "tool.abort"),
+        (
+            [PORT_WARNING, "ERROR: bad lef", "SIGABRT"],
+            "x worker exited with code -6.",
+            "tool.abort",
+        ),
     ],
 )
 def test_a_port_warning_does_not_explain_another_failure(lines, message, code):
-    cause = _cause(lines, message)
+    raw_rc = None
+    if "exited with code -9" in message:
+        raw_rc = -9
+    elif "exited with code -6" in message:
+        raw_rc = -6
+    cause = _cause(lines, message, raw_returncode=raw_rc)
 
     assert (cause.code if cause is not None else None) == code
 

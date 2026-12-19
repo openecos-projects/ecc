@@ -118,13 +118,30 @@ def save_ledger(flow) -> bool:
         # A malformed ledger may hold non-object steps; they carry no results.
         records = cast("list[FlowStepEntry]", [step for step in steps if isinstance(step, dict)])
         workspace_directory = ledger_workspace_directory(path)
-        reset = (
-            [] if workspace_directory is None else _reset_stale_steps(workspace_directory, records)
-        )
-        flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
-        stamp_flow_topology(flow.data)
+        reset: list[tuple[FlowStepEntry, FlowStepEntry]] = []
         written: list = []
+
+        def _rollback() -> None:
+            restore_step_results(written)
+            for field in managed_fields:
+                if field in previous_document:
+                    flow.data[field] = previous_document[field]
+                else:
+                    flow.data.pop(field, None)
+            for record, previous in reset:
+                for index, step in enumerate(steps):
+                    if step is record:
+                        steps[index] = previous
+                        break
+
         try:
+            reset = (
+                []
+                if workspace_directory is None
+                else _reset_stale_steps(workspace_directory, records)
+            )
+            flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
+            stamp_flow_topology(flow.data)
             if workspace_directory is not None:
                 written = persist_step_results(workspace_directory, records)
                 flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
@@ -132,15 +149,13 @@ def save_ledger(flow) -> bool:
                 return True
         except OSError:
             logger.exception("Failed to write the step results of %s", path)
+            _rollback()
+            return False
+        except Exception:
+            _rollback()
+            raise
         # Keep memory and disk describing the same document.
-        restore_step_results(written)
-        for field in managed_fields:
-            if field in previous_document:
-                flow.data[field] = previous_document[field]
-            else:
-                flow.data.pop(field, None)
-        for record, previous in reset:
-            steps[next(index for index, step in enumerate(steps) if step is record)] = previous
+        _rollback()
         return False
 
 
@@ -370,19 +385,25 @@ def commit_step_generation_pointer(
     generation_id: str,
     manifest_sha256: str,
 ) -> bool:
-    """Record the authoritative D2 immutable generation pointer on the step's ledger entry (P0-N04)."""
-    steps = flow.data.get("steps", [])
-    target = next(
-        (step for step in steps if isinstance(step, dict) and step.get("name") == step_name),
-        None,
-    )
-    if target is None:
+    """Record the authoritative D2 immutable generation pointer on the step's ledger entry."""
+    if not generation_id or not manifest_sha256:
         return False
     with ledger_lock(flow):
-        previous_data = deepcopy(flow.data)
-        target["active_generation_id"] = generation_id
-        target["manifest_sha256"] = manifest_sha256
-        if not save_ledger(flow):
-            flow.data = previous_data
+        steps = flow.data.get("steps", [])
+        target = next(
+            (step for step in steps if isinstance(step, dict) and step.get("name") == step_name),
+            None,
+        )
+        if target is None:
             return False
+        previous_data = deepcopy(flow.data)
+        try:
+            target["active_generation_id"] = generation_id
+            target["manifest_sha256"] = manifest_sha256
+            if not save_ledger(flow):
+                flow.data = previous_data
+                return False
+        except Exception:
+            flow.data = previous_data
+            raise
         return True

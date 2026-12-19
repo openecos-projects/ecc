@@ -15,7 +15,7 @@ from chipcompiler.data.types import (
     default_flow_step_category,
 )
 
-from ..schema_versions import FLOW_JSON, SCHEMA_VERSION_FIELD, SUPPORTED_SCHEMA_VERSIONS
+from ..schema_versions import FLOW_JSON, SUPPORTED_SCHEMA_VERSIONS
 from .document import FlowDocument, FlowStepEntry
 
 #: The schema_version written into home/flow.json ledgers.
@@ -114,8 +114,8 @@ def build_dynamic_flow_data(
         [(step.name, step.tool, StateEnum.Unstart) for step in plan.steps if step.enabled],
         lec_engine,
     )
-    flow_doc: dict[str, object] = {
-        SCHEMA_VERSION_FIELD: FLOW_JSON_SCHEMA_VERSION,
+    flow_doc: FlowDocument = {
+        "schema_version": FLOW_JSON_SCHEMA_VERSION,
         "steps": [
             _flow_step_template(
                 str(name),

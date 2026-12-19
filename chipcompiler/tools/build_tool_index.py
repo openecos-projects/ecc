@@ -40,8 +40,12 @@ def _validate_against_schema(data: dict[str, Any], manifest_path: Path) -> None:
     validator = Draft202012Validator(schema)
     errs = sorted(validator.iter_errors(data), key=lambda e: list(e.path))
     if errs:
-        formatted = "; ".join(f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}" for e in errs)
-        raise ValueError(f"{manifest_path} failed tool-manifest.v1.schema.json validation: {formatted}")
+        formatted = "; ".join(
+            f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}" for e in errs
+        )
+        raise ValueError(
+            f"{manifest_path} failed tool-manifest.v1.schema.json validation: {formatted}"
+        )
 
 
 def build_tool_index(tools_dir: Path = TOOLS_DIR) -> dict[str, Any]:
@@ -63,7 +67,9 @@ def build_tool_index(tools_dir: Path = TOOLS_DIR) -> dict[str, Any]:
         _validate_entrypoint(data.get("entry"), field="entry", tool_id=tool_id)
         provides_clean: list[dict[str, Any]] = []
         for prov in data.get("provides", []):
-            _validate_entrypoint(prov.get("extractor"), field="provides[].extractor", tool_id=tool_id)
+            _validate_entrypoint(
+                prov.get("extractor"), field="provides[].extractor", tool_id=tool_id
+            )
             _validate_entrypoint(prov.get("fallback"), field="provides[].fallback", tool_id=tool_id)
             clean_prov: dict[str, Any] = {
                 "capability": str(prov["capability"]),

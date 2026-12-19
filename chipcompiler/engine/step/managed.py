@@ -3,14 +3,17 @@
 Guarantees (P0-15, P0-20, P1-11, P1-N05, P1-N06):
 - Independent process group (start_new_session=True) + external waitpid ownership.
 - Verified RLIMIT_CORE=0 (real getrlimit/setrlimit check, fail-closed core_pattern probe).
-- Supervisor pre-opened non-blocking pipe FD (`ECOS_CRASH_PIPE_FD`) for async-signal-safe crash capture.
+- Supervisor pre-opened non-blocking pipe FD (`ECOS_CRASH_PIPE_FD`) for async-signal-safe crash
+  capture.
 - Unbounded stdout/stderr log files (eliminates 64 KiB / 32 MiB truncation).
 - Control-channel-first persistence of TerminationRecord before signaling caller.
 - Ordered SIGTERM -> grace -> SIGKILL -> wait/reap cleanup respecting nested budgets
   (tool_cleanup < worker_cleanup < ecc_cleanup < container_cleanup).
-- Full JSON Schema + 3-layer identity (attempt_id/invocation_id/tool_id) + artifact SHA-256 validation
+- Full JSON Schema + 3-layer identity (attempt_id/invocation_id/tool_id) + artifact SHA-256
+  validation
   of `tool-result.v1.json`.
-- Real tool binary SHA-256 hashing for `repro-manifest.v1.json` capture under `.quarantine/<attempt_id>/repro/`.
+- Real tool binary SHA-256 hashing for `repro-manifest.v1.json` capture under
+  `.quarantine/<attempt_id>/repro/`.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,7 +42,9 @@ from chipcompiler.diagnostics.model import ToolInvocationError
 # Matches `ecos-studio/ecc/contracts/native/CrashSignalHandler.hpp` 48-byte RawCrashRecord layout
 _RAW_CRASH_MAGIC = 0x45434F53  # 'ECOS'
 _RAW_CRASH_STRUCT = struct.Struct("<IIiiIIQQq")
-_TOOL_RESULT_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "contracts" / "tool-result.v1.schema.json"
+_TOOL_RESULT_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[3] / "contracts" / "tool-result.v1.schema.json"
+)
 _CACHED_TOOL_RESULT_VALIDATOR: Any = None
 
 _SIGNAL_NAMES: dict[int, str] = {
@@ -61,7 +67,11 @@ class CleanupBudget:
 
     def validate(self) -> None:
         if not (
-            0 < self.tool_grace_sec < self.worker_grace_sec < self.ecc_grace_sec < self.container_grace_sec
+            0
+            < self.tool_grace_sec
+            < self.worker_grace_sec
+            < self.ecc_grace_sec
+            < self.container_grace_sec
         ):
             raise ValueError(
                 "Cleanup budgets must strictly satisfy tool < worker < ecc < container"
@@ -82,7 +92,7 @@ def inspect_core_dump_policy(
     core_pattern_text: str | None = None,
     rlimit_core: tuple[int, int] | None = None,
 ) -> CoreDumpPolicyStatus:
-    """Verify real RLIMIT_CORE=0 and fail-closed Linux /proc/sys/kernel/core_pattern check (P1-11)."""
+    """Verify real RLIMIT_CORE=0 and fail-closed Linux core_pattern check (P1-11)."""
     if rlimit_core is None:
         try:
             soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
@@ -95,7 +105,9 @@ def inspect_core_dump_policy(
     pattern_unreadable = False
     if core_pattern_text is None:
         try:
-            core_pattern_text = Path("/proc/sys/kernel/core_pattern").read_text(encoding="utf-8").strip()
+            core_pattern_text = (
+                Path("/proc/sys/kernel/core_pattern").read_text(encoding="utf-8").strip()
+            )
         except OSError:
             core_pattern_text = ""
             pattern_unreadable = True
@@ -103,14 +115,20 @@ def inspect_core_dump_policy(
     pipe_collector = core_pattern_text.startswith("|")
     warnings: list[str] = []
     if pattern_unreadable:
-        warnings.append("Unable to read /proc/sys/kernel/core_pattern; host core dump collector unverified.")
+        warnings.append(
+            "Unable to read /proc/sys/kernel/core_pattern; host core dump collector unverified."
+        )
     if pipe_collector:
         warnings.append(
-            f"Linux pipe core_pattern detected ({core_pattern_text}); kernel may still stream dumps "
+            f"Linux pipe core_pattern detected ({core_pattern_text}); "
+            "kernel may still stream dumps "
             "to host collector unless container/host dump collector is disabled."
         )
     if not rlimit_zero:
-        warnings.append(f"RLIMIT_CORE is not zero (soft={soft}, hard={hard}); child preexec must enforce (0, 0).")
+        warnings.append(
+            f"RLIMIT_CORE is not zero (soft={soft}, hard={hard}); "
+            "child preexec must enforce (0, 0)."
+        )
 
     safe = (not pattern_unreadable) and (not pipe_collector)
     return CoreDumpPolicyStatus(
@@ -208,7 +226,8 @@ class InvocationReport:
 
     def __bool__(self) -> bool:
         raise TypeError(
-            "InvocationReport forbids implicit truthiness (SPI-05); inspect explicit status/termination fields."
+            "InvocationReport forbids implicit truthiness (SPI-05); "
+            "inspect explicit status/termination fields."
         )
 
 
@@ -217,7 +236,7 @@ _PR_SET_DUMPABLE = 4
 
 
 def _enforce_pr_set_dumpable_zero() -> bool:
-    """Enforce Linux PR_SET_DUMPABLE=0 so even host pipe core collectors (systemd-coredump) cannot dump core (P1-11)."""
+    """Enforce Linux PR_SET_DUMPABLE=0 so host pipe core collectors cannot dump core (P1-11)."""
     if not sys.platform.startswith("linux"):
         return False
     try:
@@ -242,7 +261,9 @@ def _child_preexec_setup() -> None:
         if sys.platform.startswith("linux") and not _enforce_pr_set_dumpable_zero():
             raise RuntimeError("PR_SET_DUMPABLE=0 verification failed")
     except Exception as exc:
-        raise RuntimeError(f"Failed to enforce RLIMIT_CORE=0 / PR_SET_DUMPABLE=0 in child preexec: {exc}") from exc
+        raise RuntimeError(
+            f"Failed to enforce RLIMIT_CORE=0 / PR_SET_DUMPABLE=0 in child preexec: {exc}"
+        ) from exc
 
 
 def _redact_argv(argv: Sequence[str], cwd: Path) -> list[str]:
@@ -268,7 +289,7 @@ def _hash_file_sha256(path: Path) -> str:
 
 
 def compute_tool_binary_sha256(executable: str, cwd: Path | None = None) -> str:
-    """Hash actual resolved binary file bytes (NOT argv path string!) for repro-manifest (P1-N06)."""
+    """Hash actual resolved binary file bytes (not argv path string) for repro-manifest."""
     candidate = Path(executable)
     if not candidate.is_absolute():
         if cwd is not None and (cwd / candidate).is_file():
@@ -279,7 +300,7 @@ def compute_tool_binary_sha256(executable: str, cwd: Path | None = None) -> str:
                 candidate = Path(found)
     if candidate.is_file():
         return _hash_file_sha256(candidate.resolve())
-    return hashlib.sha256(f"unresolved:{executable}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"unresolved:{executable}".encode()).hexdigest()
 
 
 def _get_tool_result_validator() -> Any:
@@ -315,7 +336,15 @@ _ALLOWED_TOOL_RESULT_KEYS = frozenset(
     }
 )
 _REQUIRED_TOOL_RESULT_KEYS = frozenset(
-    {"schema_version", "attempt_id", "invocation_id", "tool_id", "status", "observations", "artifacts"}
+    {
+        "schema_version",
+        "attempt_id",
+        "invocation_id",
+        "tool_id",
+        "status",
+        "observations",
+        "artifacts",
+    }
 )
 _ALLOWED_OBS_KEYS = frozenset(
     {"rule_id", "rule_version", "substage", "iteration", "severity", "summary", "facts", "evidence"}
@@ -325,7 +354,8 @@ _ALLOWED_ART_KEYS = frozenset({"role", "rel_path", "sha256"})
 
 
 def _validate_tool_result_structure(data: dict[str, Any]) -> bool:
-    """Zero-dependency pure-Python structural validator mirroring tool-result.v1.schema.json (P1-N05).
+    """Zero-dependency pure-Python structural validator mirroring tool-result.v1.schema.json
+    (P1-N05).
 
     Ensures strict Schema enforcement even in environments without `jsonschema` installed!
     """
@@ -344,20 +374,34 @@ def _validate_tool_result_structure(data: dict[str, Any]) -> bool:
         return False
     if data.get("status") not in {"ok", "failed", "infeasible", "violated", "unsupported"}:
         return False
-    if "tool_version" in data and (not isinstance(data["tool_version"], str) or len(data["tool_version"]) > 128):
+    if "tool_version" in data and (
+        not isinstance(data["tool_version"], str) or len(data["tool_version"]) > 128
+    ):
         return False
-    if "pass_id" in data and data["pass_id"] is not None:
-        if not isinstance(data["pass_id"], str) or len(data["pass_id"]) > 128:
-            return False
-    if "backend" in data and data["backend"] is not None:
-        if not isinstance(data["backend"], str) or len(data["backend"]) > 64:
-            return False
-    if "phase" in data and data["phase"] is not None:
-        if not isinstance(data["phase"], str) or len(data["phase"]) > 64:
-            return False
-    if "solver_started" in data and data["solver_started"] is not None:
-        if not isinstance(data["solver_started"], bool):
-            return False
+    if (
+        "pass_id" in data
+        and data["pass_id"] is not None
+        and (not isinstance(data["pass_id"], str) or len(data["pass_id"]) > 128)
+    ):
+        return False
+    if (
+        "backend" in data
+        and data["backend"] is not None
+        and (not isinstance(data["backend"], str) or len(data["backend"]) > 64)
+    ):
+        return False
+    if (
+        "phase" in data
+        and data["phase"] is not None
+        and (not isinstance(data["phase"], str) or len(data["phase"]) > 64)
+    ):
+        return False
+    if (
+        "solver_started" in data
+        and data["solver_started"] is not None
+        and not isinstance(data["solver_started"], bool)
+    ):
+        return False
 
     obs_list = data.get("observations")
     if not isinstance(obs_list, list) or len(obs_list) > 64:
@@ -426,7 +470,7 @@ def _validate_tool_result_file(
     expected_pass_id: str | None = None,
     artifact_root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Validate tool-result.v1.json against frozen Schema + 3-layer identity + pass binding + artifact digests (P1-N05)."""
+    """Validate tool-result.v1.json against Schema, identity, pass binding, and digests (P1-N05)."""
     if not path.is_file():
         return None, "missing"
     try:
@@ -436,7 +480,8 @@ def _validate_tool_result_file(
     if not isinstance(data, dict) or not _validate_tool_result_structure(data):
         return None, "invalid"
 
-    # 1. Status must strictly match tool-result.v1.schema.json enum (includes 'unsupported', excludes 'inconclusive')
+    # 1. Status must strictly match tool-result.v1.schema.json enum (includes 'unsupported',
+    # excludes 'inconclusive')
     status = str(data.get("status") or "")
 
     # 2. Validate against frozen Draft202012 JSON Schema when jsonschema is also available
@@ -444,7 +489,8 @@ def _validate_tool_result_file(
     if validator is not None and any(validator.iter_errors(data)):
         return None, "invalid"
 
-    # 3. Verify 3-layer invocation identity + pass_id binding (prevents accepting stale files from earlier runs!)
+    # 3. Verify 3-layer invocation identity + pass_id binding (prevents accepting stale files from
+    # earlier runs!)
     if expected_attempt_id is not None and data.get("attempt_id") != expected_attempt_id:
         return None, "invalid"
     if expected_invocation_id is not None and data.get("invocation_id") != expected_invocation_id:
@@ -472,9 +518,12 @@ def _validate_tool_result_file(
             if not art_file.is_file():
                 return None, "invalid"
             expected_sha = art.get("sha256")
-            if isinstance(expected_sha, str) and expected_sha:
-                if _hash_file_sha256(art_file) != expected_sha:
-                    return None, "invalid"
+            if (
+                isinstance(expected_sha, str)
+                and expected_sha
+                and _hash_file_sha256(art_file) != expected_sha
+            ):
+                return None, "invalid"
 
     return data, "ok" if status == "ok" else "failed"
 
@@ -514,7 +563,8 @@ class ProcessManagedToolRunner:
         if strict_core and not core_policy.safe:
             raise ToolInvocationError(
                 "runtime.unsafe_core_dump_policy",
-                core_policy.warning or "Host core dump collector policy is unsafe for managed tool execution",
+                core_policy.warning
+                or "Host core dump collector policy is unsafe for managed tool execution",
             )
 
         # Pre-open non-blocking supervisor crash pipe FD (P0-20)
@@ -522,7 +572,8 @@ class ProcessManagedToolRunner:
         os.set_blocking(crash_r_fd, False)
         os.set_blocking(crash_w_fd, False)
 
-        # P0-21: Pre-open trusted staging directory FD for fixed `tool-result.v1.json` (fail-closed; no env filename override!).
+        # P0-21: Pre-open trusted staging directory FD for fixed `tool-result.v1.json` (fail-closed;
+        # no env filename override!).
         result_dir_fd = -1
         env = dict(os.environ) if spec.inherit_env else {}
         env.update(spec.env)
@@ -538,7 +589,8 @@ class ProcessManagedToolRunner:
                 os.close(crash_w_fd)
                 raise ToolInvocationError(
                     "tool.invalid_result_filename",
-                    f"tool_result_path filename must be fixed 'tool-result.v1.json', got {spec.tool_result_path.name!r}",
+                    f"tool_result_path filename must be fixed 'tool-result.v1.json', "
+                    f"got {spec.tool_result_path.name!r}",
                 )
             spec.tool_result_path.parent.mkdir(parents=True, exist_ok=True)
             env.pop("ECOS_TOOL_RESULT_FILENAME", None)
@@ -558,7 +610,8 @@ class ProcessManagedToolRunner:
             env["ECOS_TOOL_RESULT_PATH"] = str(spec.tool_result_path)
             pass_fds.append(result_dir_fd)
 
-        # P1-N08: Snapshot real cgroup memory.events before spawn so resource_events is evidence-backed (not hardcoded []).
+        # P1-N08: Snapshot real cgroup memory.events before spawn so resource_events is
+        # evidence-backed (not hardcoded []).
         def _read_self_cgroup_oom_kills() -> tuple[str | None, int | None]:
             try:
                 cg_raw = Path("/proc/self/cgroup").read_text(encoding="utf-8")
@@ -618,23 +671,17 @@ class ProcessManagedToolRunner:
                             "dispatch_state": "sent",
                         }
                     )
-                    try:
+                    with suppress(ProcessLookupError):
                         os.killpg(pgid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
                     try:
                         raw_rc = proc.wait(timeout=spec.cleanup_budget.tool_grace_sec)
                     except subprocess.TimeoutExpired:
-                        try:
+                        with suppress(ProcessLookupError):
                             os.killpg(pgid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
                         raw_rc = proc.wait()
                 finally:
-                    try:
+                    with suppress(ProcessLookupError):
                         os.killpg(pgid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
             # Drain non-blocking crash pipe after child exit
             try:
                 crash_pipe_bytes = os.read(crash_r_fd, 4096)
@@ -650,7 +697,9 @@ class ProcessManagedToolRunner:
         duration = time.monotonic() - started
         signal_number = -raw_rc if raw_rc < 0 else None
         signal_name = _SIGNAL_NAMES.get(signal_number) if signal_number is not None else None
-        raw_crash = decode_raw_crash_bytes(crash_pipe_bytes) or decode_raw_crash_record(crash_raw_path)
+        raw_crash = decode_raw_crash_bytes(crash_pipe_bytes) or decode_raw_crash_record(
+            crash_raw_path
+        )
 
         cg_after_path, oom_after = _read_self_cgroup_oom_kills()
         resource_events: list[dict[str, Any]] = []
@@ -715,7 +764,8 @@ class ProcessManagedToolRunner:
             term_record["raw_crash_fact"] = raw_crash
         _write_json_atomic(termination_path, term_record)
 
-        # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass binding + artifact digests (P1-N05)
+        # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass binding
+        # + artifact digests (P1-N05)
         tool_result: dict[str, Any] | None = None
         if spec.expects_tool_result_json and spec.tool_result_path is not None:
             tool_result, tool_result_status = _validate_tool_result_file(
@@ -729,12 +779,11 @@ class ProcessManagedToolRunner:
         else:
             tool_result_status = "not_expected"
 
-        # Auto-capture repro-manifest.v1.json on failure / crash / timeout (strictly under repro/, NOT replay/)
+        # Auto-capture repro-manifest.v1.json on failure / crash / timeout (strictly under repro/,
+        # NOT replay/)
         repro_path: Path | None = None
         should_capture_repro = (
-            raw_rc != 0
-            or timed_out
-            or tool_result_status in {"failed", "invalid", "missing"}
+            raw_rc != 0 or timed_out or tool_result_status in {"failed", "invalid", "missing"}
         )
         if should_capture_repro and spec.quarantine_dir is not None:
             repro_dir = spec.quarantine_dir / "repro"
@@ -757,7 +806,12 @@ class ProcessManagedToolRunner:
                 "schema_version": 1,
                 "attempt_id": spec.attempt_id,
                 "invocation_id": spec.invocation_id,
-                "occurrence_id": f"diag_{hashlib.sha256(f'{spec.attempt_id}:{spec.invocation_id}'.encode()).hexdigest()[:12]}",
+                "occurrence_id": (
+                    "diag_"
+                    + hashlib.sha256(
+                        f"{spec.attempt_id}:{spec.invocation_id}".encode()
+                    ).hexdigest()[:12]
+                ),
                 "fingerprint": fp,
                 "runtime_identity": {
                     "step_id": spec.step_id,
@@ -774,7 +828,9 @@ class ProcessManagedToolRunner:
                 "inputs": {
                     "upstream_generation_ids": dict(spec.upstream_generation_ids),
                     "input_manifest_sha256": hashlib.sha256(
-                        json.dumps(dict(spec.upstream_generation_ids), sort_keys=True).encode("utf-8")
+                        json.dumps(dict(spec.upstream_generation_ids), sort_keys=True).encode(
+                            "utf-8"
+                        )
                     ).hexdigest(),
                     "effective_config_ref": "repro/effective_config.json",
                     "env_whitelist": env_whitelist,
