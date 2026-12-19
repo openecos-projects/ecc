@@ -495,14 +495,10 @@ def _stop_event_matches_attempt(
     *,
     invocation_id: str | None = None,
 ) -> bool:
-    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (F10)."""
-    if not isinstance(ev, Mapping):
-        return False
-    ev_att = ev.get("attempt_id")
-    if isinstance(ev_att, str) and ev_att and ev_att != attempt_id:
-        return False
-    ev_inv = ev.get("invocation_id")
-    return not (invocation_id and isinstance(ev_inv, str) and ev_inv and ev_inv != invocation_id)
+    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (R10-09)."""
+    from chipcompiler.tools.protocol import stop_event_matches_scope
+
+    return stop_event_matches_scope(ev, attempt_id=attempt_id, invocation_id=invocation_id)
 
 
 def _sanitize_termination_record(
@@ -512,74 +508,77 @@ def _sanitize_termination_record(
     expected_invocation_id: str | None = None,
     allow_untagged_attempt: bool = False,
 ) -> dict[str, object] | None:
-    """Validate attempt & invocation identity (top-level + nested ``runtime_identity``), filter
-    foreign stop events, and clear dangling ``effective_stop_event_id`` references (F10).
-    """
-    if not isinstance(raw_term, Mapping):
-        return None
-    top_att = raw_term.get("attempt_id")
-    rt = raw_term.get("runtime_identity")
-    rt_map = rt if isinstance(rt, Mapping) else None
-    rt_att = rt_map.get("attempt_id") if rt_map is not None else None
+    """Delegate to the single canonical termination sanitizer in ``tools.protocol`` (R10-09)."""
+    from chipcompiler.tools.protocol import sanitize_termination_record
 
-    if isinstance(top_att, str) and top_att and top_att != attempt_id:
-        return None
-    if isinstance(rt_att, str) and rt_att and rt_att != attempt_id:
-        return None
-    has_matching_att = (top_att == attempt_id) or (rt_att == attempt_id)
-    if not allow_untagged_attempt and not has_matching_att:
-        return None
+    return sanitize_termination_record(
+        raw_term,
+        attempt_id=attempt_id,
+        expected_invocation_id=expected_invocation_id,
+        allow_untagged_attempt=allow_untagged_attempt,
+    )
 
-    top_inv = raw_term.get("invocation_id")
-    rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
-    norm_top_inv = top_inv if isinstance(top_inv, str) and top_inv else None
-    norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
-    if norm_top_inv is not None and norm_rt_inv is not None and norm_top_inv != norm_rt_inv:
-        return None
-    resolved_inv = norm_top_inv or norm_rt_inv
-    if (
-        expected_invocation_id
-        and resolved_inv is not None
-        and resolved_inv != expected_invocation_id
-    ):
-        return None
 
-    cleaned: dict[str, object] = dict(raw_term)
-    cleaned["attempt_id"] = attempt_id
-    if resolved_inv is not None and not norm_top_inv:
-        cleaned["invocation_id"] = resolved_inv
+def _authoritative_request_upstream(
+    workspace: Workspace,
+    request: StepRequest,
+) -> dict[str, str]:
+    """Derive immutable expected upstream provenance from accepted ``req.json`` links (R10-08)."""
+    from chipcompiler.data.step import (
+        STEP_DIRECTORIES,
+        recorded_step_directory,
+        unindexed_step_directory,
+    )
+    from chipcompiler.tools.protocol import merge_upstream_generations
 
-    raw_stops = cleaned.get("stop_events")
-    foreign_ev_ids: set[str] = set()
-    kept_ev_ids: set[str] = set()
-    scoped_stops: list[dict[str, object]] = []
-    has_nonempty_raw_stops = False
-    if isinstance(raw_stops, list):
-        has_nonempty_raw_stops = len(raw_stops) > 0
-        for ev in raw_stops:
-            if _stop_event_matches_attempt(ev, attempt_id, invocation_id=resolved_inv):
-                ev_copy = dict(ev)
-                scoped_stops.append(ev_copy)
-                ev_id = ev_copy.get("event_id")
-                if isinstance(ev_id, str) and ev_id:
-                    kept_ev_ids.add(ev_id)
-            elif isinstance(ev, Mapping):
-                ev_id = ev.get("event_id")
-                if isinstance(ev_id, str) and ev_id:
-                    foreign_ev_ids.add(ev_id)
-        cleaned["stop_events"] = scoped_stops
+    dir_to_step: dict[str, str] = {
+        directory: step_name for step_name, directory in STEP_DIRECTORIES.items()
+    }
+    flow_obj = getattr(workspace, "flow", None)
+    steps_attr = getattr(flow_obj, "steps", None)
+    raw_steps = steps_attr() if callable(steps_attr) else steps_attr
+    flow_data = getattr(flow_obj, "data", None)
+    if not raw_steps and isinstance(flow_data, Mapping):
+        raw_steps = flow_data.get("steps", ())
+    flow_steps = raw_steps if isinstance(raw_steps, (list, tuple)) else ()
+    for record in flow_steps:
+        if not isinstance(record, Mapping):
+            continue
+        rec_name = record.get("name")
+        if not isinstance(rec_name, str) or not rec_name:
+            continue
+        try:
+            rec_dir = recorded_step_directory(record)
+        except ValueError:
+            continue
+        dir_to_step[rec_dir] = rec_name
+        dir_to_step[unindexed_step_directory(rec_dir)] = rec_name
 
-    raw_eff_id = cleaned.get("effective_stop_event_id")
-    if (
-        isinstance(raw_eff_id, str)
-        and raw_eff_id
-        and (
-            raw_eff_id in foreign_ev_ids
-            or (has_nonempty_raw_stops and raw_eff_id not in kept_ev_ids)
+    links = []
+    if request.design_source is not None:
+        links.append(request.design_source)
+    links.extend(request.upstream.values())
+
+    authoritative: dict[str, str] = {}
+    for link in links:
+        if link is None or not link.attempt_id:
+            continue
+        step_dir_name = link.step_directory
+        step_name = dir_to_step.get(step_dir_name) or dir_to_step.get(
+            unindexed_step_directory(step_dir_name)
         )
-    ):
-        cleaned["effective_stop_event_id"] = None
-    return cleaned
+        if not step_name:
+            rsp = load_verified_response(
+                request.workspace_directory / step_dir_name,
+                expected_attempt_id=link.attempt_id,
+                require_success=True,
+            )
+            if rsp is not None and rsp.step:
+                step_name = rsp.step
+            else:
+                step_name = unindexed_step_directory(step_dir_name)
+        authoritative = merge_upstream_generations(authoritative, {step_name: link.attempt_id})
+    return authoritative
 
 
 def _write_staged_text_safe(target_path: Path, text: str) -> None:
@@ -618,7 +617,9 @@ def _attach_d5_arbitration(
     from chipcompiler.tools.protocol import (
         _CONFIDENCE_RANK,
         _TOOL_RESULT_STATUS_RANK,
+        MAX_SAFE_INT,
         _merge_stop_events,
+        is_valid_nonneg_safe_int,
         normalize_confidence,
     )
 
@@ -667,10 +668,10 @@ def _attach_d5_arbitration(
         if isinstance(raw_stops, list):
             stop_decisions = _merge_stop_events(stop_decisions, raw_stops)
 
-    # Pass 2 (F11): Aggregate ONLY explicitly valid accepted_seq ints for implicit timed_out
-    # terminations. Preserve an existing event's authoritative sequence when the termination
-    # omits accepted_seq; assign a fallback sequence strictly after known sequences ONLY for
-    # genuinely new events with no sequence evidence anywhere.
+    # Pass 2 (F11 / R10-10): Aggregate ONLY explicitly valid safe accepted_seq ints for implicit
+    # timed_out terminations. Preserve an existing event's authoritative sequence when the
+    # termination omits accepted_seq; assign a saturated safe fallback sequence strictly after
+    # known sequences ONLY for genuinely new events with no sequence evidence anywhere.
     implicit_timeout_ids: set[str] = set()
     implicit_timeout_explicit_seq: dict[str, int] = {}
     for term in scoped_terms:
@@ -679,7 +680,8 @@ def _attach_d5_arbitration(
             ev_id = str(term.get("effective_stop_event_id") or f"stop_timeout_{inv_id}")
             implicit_timeout_ids.add(ev_id)
             term_seq = term.get("accepted_seq")
-            if isinstance(term_seq, int) and not isinstance(term_seq, bool) and term_seq >= 0:
+            if is_valid_nonneg_safe_int(term_seq):
+                assert isinstance(term_seq, int)
                 prev_seq = implicit_timeout_explicit_seq.get(ev_id)
                 implicit_timeout_explicit_seq[ev_id] = (
                     term_seq if prev_seq is None else min(prev_seq, term_seq)
@@ -688,8 +690,10 @@ def _attach_d5_arbitration(
     max_known_seq = 0
     for ev in stop_decisions:
         ev_seq = ev.get("accepted_seq")
-        if isinstance(ev_seq, int) and not isinstance(ev_seq, bool) and ev_seq > max_known_seq:
-            max_known_seq = ev_seq
+        if is_valid_nonneg_safe_int(ev_seq):
+            assert isinstance(ev_seq, int)
+            if ev_seq > max_known_seq:
+                max_known_seq = ev_seq
     for seq_val in implicit_timeout_explicit_seq.values():
         if seq_val > max_known_seq:
             max_known_seq = seq_val
@@ -698,12 +702,8 @@ def _attach_d5_arbitration(
         explicit_term_seq = implicit_timeout_explicit_seq.get(ev_id)
         existing_ev = next((s for s in stop_decisions if s.get("event_id") == ev_id), None)
         raw_existing_seq = existing_ev.get("accepted_seq") if existing_ev is not None else None
-        existing_seq = (
-            raw_existing_seq
-            if isinstance(raw_existing_seq, int)
-            and not isinstance(raw_existing_seq, bool)
-            and raw_existing_seq >= 0
-            else None
+        existing_seq: int | None = (
+            raw_existing_seq if is_valid_nonneg_safe_int(raw_existing_seq) else None
         )
         if existing_seq is not None and explicit_term_seq is not None:
             upgrade_seq = min(existing_seq, explicit_term_seq)
@@ -712,7 +712,8 @@ def _attach_d5_arbitration(
         elif explicit_term_seq is not None:
             upgrade_seq = explicit_term_seq
         else:
-            max_known_seq += 1
+            if max_known_seq < MAX_SAFE_INT:
+                max_known_seq += 1
             upgrade_seq = max_known_seq
         raw_existing_reason = existing_ev.get("reason") if existing_ev is not None else None
         existing_reason = (
@@ -731,6 +732,14 @@ def _attach_d5_arbitration(
                 }
             ],
         )
+
+    # Guarantee every stop decision passed to D5 arbitration carries a valid safe accepted_seq
+    # even if an upstream event omitted accepted_seq or had an out-of-range value stripped.
+    for ev in sorted(stop_decisions, key=lambda s: str(s.get("event_id") or "")):
+        if not is_valid_nonneg_safe_int(ev.get("accepted_seq")):
+            if max_known_seq < MAX_SAFE_INT:
+                max_known_seq += 1
+            ev["accepted_seq"] = max_known_seq
 
     for term in scoped_terms:
         raw_code = term.get("domain_failure_code")
@@ -936,6 +945,7 @@ def run_step_worker(
         if isinstance(raw_init_upstream, Mapping)
         else {}
     )
+    authoritative_upstream = _authoritative_request_upstream(workspace, request)
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
@@ -953,9 +963,11 @@ def run_step_worker(
         from chipcompiler.tools.protocol import (
             StepReport,
             active_attempt_id,
+            active_upstream_generations,
             child_termination_collector,
             deduplicate_child_terminations,
             in_step_worker,
+            is_valid_nonneg_safe_int,
         )
         from chipcompiler.utility.log import capture_stdio_to_file
 
@@ -964,6 +976,7 @@ def run_step_worker(
             capture_stdio_to_file(step.log.file),
             in_step_worker(),
             active_attempt_id(request.attempt_id),
+            active_upstream_generations(authoritative_upstream),
             child_termination_collector() as collected_terms,
         ):
             engine = flow.engine_db.engine
@@ -1039,11 +1052,13 @@ def run_step_worker(
                             "tool_id": inv.tool_id,
                             "raw_returncode": inv.raw_returncode,
                             "signal_number": inv.signal_number,
-                            "timed_out": inv.timed_out,
+                            "timed_out": bool(inv.timed_out or trec.get("timed_out")),
                             "stop_events": scoped_trec_stops,
                             "effective_stop_event_id": eff_id,
                             "tool_result_status": inv.tool_result_status,
                         }
+                        if is_valid_nonneg_safe_int(trec.get("accepted_seq")):
+                            entry["accepted_seq"] = trec["accepted_seq"]
                         if diag_code is not None:
                             entry["domain_failure_code"] = diag_code
                         if diag_conf is not None:
@@ -1056,7 +1071,9 @@ def run_step_worker(
                         )
                         if clean_term is not None:
                             child_terms.append(clean_term)
-                    deduped = deduplicate_child_terminations(child_terms)
+                    deduped = deduplicate_child_terminations(
+                        child_terms, attempt_id=request.attempt_id
+                    )
                     if deduped:
                         result["child_terminations"] = deduped
                     result["step_report_status"] = raw_outcome.status
@@ -1078,7 +1095,8 @@ def run_step_worker(
             ]
             if scoped_collected:
                 result["child_terminations"] = deduplicate_child_terminations(
-                    [*(result.get("child_terminations") or []), *scoped_collected]
+                    [*(result.get("child_terminations") or []), *scoped_collected],
+                    attempt_id=request.attempt_id,
                 )
         # R6-03 / F10: An already-established timeout / effective stop / invalid structured tool
         # result MUST block publication BEFORE check_step_result and Generation commit even if
@@ -1139,7 +1157,8 @@ def run_step_worker(
             ]
             if scoped_collected:
                 result["child_terminations"] = deduplicate_child_terminations(
-                    [*(result.get("child_terminations") or []), *scoped_collected]
+                    [*(result.get("child_terminations") or []), *scoped_collected],
+                    attempt_id=request.attempt_id,
                 )
         result["committed"] = False
         # Downstream steps must see this attempt failed, not a missing answer.
@@ -1203,6 +1222,7 @@ def run_step_worker(
             )
             step_upstream = getattr(step, "upstream_generation_ids", None)
             effective_upstream = merge_upstream_generations(
+                authoritative_upstream,
                 initial_step_upstream,
                 step_upstream if isinstance(step_upstream, Mapping) else None,
                 report_upstream_gen_ids,
@@ -1250,15 +1270,29 @@ def run_step_worker(
                             mode=0o444,
                             error_cls=GenerationCommitError,
                         )
-                subflow_file = step_dir / "subflow.json"
-                if subflow_file.is_file() and not subflow_file.is_symlink():
-                    copy_file_to_staging_nofollow(
-                        staging_dir,
-                        ("subflow.json",),
-                        subflow_file,
-                        mode=0o644,
-                        error_cls=GenerationCommitError,
-                    )
+                subflow_file = step.subflow.path
+                if subflow_file is not None:
+                    subflow_path = Path(subflow_file)
+                    try:
+                        subflow_rel = subflow_path.relative_to(step_dir)
+                    except ValueError:
+                        subflow_rel = None
+                    if (
+                        subflow_rel is not None
+                        and subflow_rel.parts
+                        and not any(
+                            (step_dir / Path(*subflow_rel.parts[:idx])).is_symlink()
+                            for idx in range(1, len(subflow_rel.parts) + 1)
+                        )
+                        and subflow_path.is_file()
+                    ):
+                        copy_file_to_staging_nofollow(
+                            staging_dir,
+                            subflow_rel.parts,
+                            subflow_path,
+                            mode=0o644,
+                            error_cls=GenerationCommitError,
+                        )
                 write_staged_bytes_nofollow(
                     staging_dir,
                     (RSP_FILE,),

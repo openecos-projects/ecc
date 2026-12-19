@@ -1,0 +1,196 @@
+"""Directory-descriptor (``dir_fd`` + ``O_NOFOLLOW``) safe staging write & copy helpers (R10-01).
+
+Lives in ``chipcompiler.data`` with ZERO imports from ``chipcompiler.engine``, ``cli``,
+``project``, or ``analysis``.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import stat
+import uuid
+from collections.abc import Sequence
+from contextlib import suppress
+from pathlib import Path
+
+from chipcompiler.data.step.generation_lock import open_dir_nofollow, validate_single_component
+from chipcompiler.diagnostics.model import WorkspaceError
+
+
+def _check_existing_leaf_in_dir_fd(
+    parent_fd: int,
+    leaf: str,
+    *,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+) -> None:
+    try:
+        st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise error_cls(
+            "artifact.symlink_forbidden",
+            f"Staged target is a symlink: {leaf}",
+            category="contract",
+        )
+    if not stat.S_ISREG(st.st_mode):
+        raise error_cls(
+            "artifact.unsupported_file_type",
+            f"Staged target is not a regular file: {leaf}",
+            category="contract",
+        )
+    if st.st_nlink > 1:
+        raise error_cls(
+            "artifact.shared_inode_forbidden",
+            f"Staged target shares a mutable hardlink (nlink={st.st_nlink}): {leaf}",
+            category="contract",
+        )
+
+
+def write_staged_bytes_nofollow(
+    staging_dir: Path,
+    relative_parts: Sequence[str],
+    raw_bytes: bytes,
+    *,
+    mode: int = 0o644,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+) -> None:
+    """Write *raw_bytes* into *staging_dir* using ``dir_fd`` + ``O_NOFOLLOW`` + exclusive temp."""
+    if not relative_parts:
+        raise error_cls(
+            "artifact.path_traversal",
+            "Staged target relative path must not be empty.",
+            category="contract",
+        )
+    leaf = validate_single_component(
+        relative_parts[-1],
+        label="staged filename",
+        error_cls=error_cls,
+        category="contract",
+    )
+    parent_fd = open_dir_nofollow(
+        staging_dir,
+        relative_parts[:-1],
+        create=True,
+        error_cls=error_cls,
+        category="contract",
+    )
+    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        wfd = os.open(tmp_name, flags, mode, dir_fd=parent_fd)
+        try:
+            view = memoryview(raw_bytes)
+            written = 0
+            while written < len(raw_bytes):
+                n = os.write(wfd, view[written:])
+                if n <= 0:
+                    raise OSError("short write while staging artifact")
+                written += n
+            os.fchmod(wfd, mode)
+            os.fsync(wfd)
+            dst_st = os.fstat(wfd)
+            if dst_st.st_nlink != 1:
+                raise error_cls(
+                    "artifact.shared_inode_forbidden",
+                    f"Staged artifact shares mutable inode: {leaf}",
+                    category="contract",
+                )
+        except Exception:
+            os.close(wfd)
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            raise
+        os.close(wfd)
+        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+        os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def copy_file_to_staging_nofollow(
+    staging_dir: Path,
+    relative_parts: Sequence[str],
+    src_file: Path,
+    *,
+    mode: int = 0o444,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+) -> None:
+    """Copy *src_file* into *staging_dir* with strict parent/leaf ``O_NOFOLLOW`` isolation."""
+    if not relative_parts:
+        raise error_cls(
+            "artifact.path_traversal",
+            "Staged target relative path must not be empty.",
+            category="contract",
+        )
+    leaf = validate_single_component(
+        relative_parts[-1],
+        label="staged filename",
+        error_cls=error_cls,
+        category="contract",
+    )
+    parent_fd = open_dir_nofollow(
+        staging_dir,
+        relative_parts[:-1],
+        create=True,
+        error_cls=error_cls,
+        category="contract",
+    )
+    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+        src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            rfd = os.open(str(src_file), src_flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise error_cls(
+                    "artifact.symlink_forbidden",
+                    f"Source file is a symlink: {src_file}",
+                    category="contract",
+                ) from exc
+            raise
+        try:
+            src_st = os.fstat(rfd)
+            if not stat.S_ISREG(src_st.st_mode):
+                raise error_cls(
+                    "artifact.unsupported_file_type",
+                    f"Source artifact is not a regular file: {src_file}",
+                    category="contract",
+                )
+            wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            wfd = os.open(tmp_name, wflags, 0o600, dir_fd=parent_fd)
+            try:
+                while chunk := os.read(rfd, 1024 * 1024):
+                    view = memoryview(chunk)
+                    written = 0
+                    while written < len(chunk):
+                        n = os.write(wfd, view[written:])
+                        if n <= 0:
+                            raise OSError("short write while staging artifact copy")
+                        written += n
+                os.fchmod(wfd, mode)
+                os.fsync(wfd)
+                dst_st = os.fstat(wfd)
+                if dst_st.st_ino == src_st.st_ino or dst_st.st_nlink != 1:
+                    raise error_cls(
+                        "artifact.shared_inode_forbidden",
+                        f"Staged output shares mutable inode: {leaf}",
+                        category="contract",
+                    )
+            except Exception:
+                os.close(wfd)
+                with suppress(OSError):
+                    os.unlink(tmp_name, dir_fd=parent_fd)
+                raise
+            os.close(wfd)
+        finally:
+            os.close(rfd)
+        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+        os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)

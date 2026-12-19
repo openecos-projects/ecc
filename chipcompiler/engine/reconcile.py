@@ -69,6 +69,38 @@ def _entry_names(entries: list[tuple[str, str]]) -> tuple[str, ...]:
     return tuple(name for name, _tool in entries)
 
 
+def _all_steps_finished_and_eligible(
+    workspace_dir: Path,
+    flow_data: dict,
+    target: list[tuple[str, str]] | None = None,
+) -> bool:
+    """Single dependency-aware finished + generation-integrity check for reconcile (R10-06)."""
+    from chipcompiler.data.types import FINISHED_STEP_STATES
+    from chipcompiler.engine.rerun import evaluate_steps_resume_eligibility
+
+    steps = [step for step in flow_data.get("steps", []) if isinstance(step, dict)]
+    if target is not None:
+        target_states = _target_step_states(flow_data, target)
+        if not (target_states <= FINISHED_STEP_STATES):
+            return False
+        target_names = {name for name, _tool in target}
+        end_index = 0
+        for idx, step in enumerate(steps):
+            if step.get("name") in target_names:
+                end_index = idx + 1
+        eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps, end_index=end_index)
+        return all(
+            eligible
+            for step, (eligible, _gen_id) in zip(steps[:end_index], eligibility, strict=True)
+            if step.get("name") in target_names
+        )
+    states = {str(step.get("state", "")) for step in steps}
+    if not (states <= FINISHED_STEP_STATES):
+        return False
+    eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps)
+    return all(eligible for eligible, _gen_id in eligibility)
+
+
 def _target_step_states(flow_data: dict, target: list[tuple[str, str]]) -> set[str]:
     """States of the ledger steps the target names, matched by step name.
 
@@ -416,26 +448,8 @@ def _probe_workspace(
     if relation == "target_prefix":
         # The persisted flow already covers the target: no-op only when
         # every step WITHIN the requested target range finished AND passes
-        # verified generation eligibility; an unfinished or corrupted step resumes (F06).
-        from chipcompiler.data.types import FINISHED_STEP_STATES
-        from chipcompiler.engine.rerun import step_resume_eligible
-
-        target_states = _target_step_states(flow_data, target)
-        all_finished = target_states <= FINISHED_STEP_STATES
-        if all_finished:
-            target_names = {name for name, _tool in target}
-            verified_gens: dict[str, str] = {}
-            for step in flow_data.get("steps", []):
-                if not isinstance(step, dict) or step.get("name") not in target_names:
-                    continue
-                eligible, gen_id = step_resume_eligible(
-                    workspace_dir, step, prior_generations=verified_gens
-                )
-                if not eligible:
-                    all_finished = False
-                    break
-                if gen_id is not None and isinstance(step.get("name"), str):
-                    verified_gens[step["name"]] = gen_id
+        # verified dependency-aware generation eligibility (F06 / R10-06).
+        all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data, target)
         return (
             ReconcileResult(
                 outcome="no_op" if all_finished else "resume",
@@ -445,26 +459,7 @@ def _probe_workspace(
             {},
         )
 
-    from chipcompiler.data.types import FINISHED_STEP_STATES
-    from chipcompiler.engine.rerun import step_resume_eligible
-
-    states = {
-        str(step.get("state", "")) for step in flow_data.get("steps", []) if isinstance(step, dict)
-    }
-    all_finished = states <= FINISHED_STEP_STATES
-    if all_finished:
-        verified_gens = {}
-        for step in flow_data.get("steps", []):
-            if not isinstance(step, dict):
-                continue
-            eligible, gen_id = step_resume_eligible(
-                workspace_dir, step, prior_generations=verified_gens
-            )
-            if not eligible:
-                all_finished = False
-                break
-            if gen_id is not None and isinstance(step.get("name"), str):
-                verified_gens[step["name"]] = gen_id
+    all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data)
     outcome = "no_op" if all_finished else "resume"
     return (
         ReconcileResult(
@@ -623,22 +618,16 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         )
 
     if outcome is None:
-        from chipcompiler.data.types import FINISHED_STEP_STATES
-
+        flow_data = _persisted_flow_data(workspace_dir)
         if relation == "target_prefix":
             # The persisted flow already covers the target: no-op only
-            # when every step within the requested target range finished.
-            flow_data = _persisted_flow_data(workspace_dir)
-            target_states = _target_step_states(flow_data, target)
-            outcome = "no_op" if target_states <= FINISHED_STEP_STATES else "resume"
+            # when every step within the requested target range finished AND passes
+            # verified dependency-aware generation eligibility (R10-06).
+            all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data, target)
+            outcome = "no_op" if all_finished else "resume"
         else:
-            flow_data = _persisted_flow_data(workspace_dir)
-            states = {
-                str(step.get("state", ""))
-                for step in flow_data.get("steps", [])
-                if isinstance(step, dict)
-            }
-            outcome = "repaired" if states <= FINISHED_STEP_STATES else "resume"
+            all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data)
+            outcome = "repaired" if all_finished else "resume"
 
     return ReconcileResult(
         outcome=outcome,

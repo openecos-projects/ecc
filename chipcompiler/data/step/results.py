@@ -21,6 +21,7 @@ from chipcompiler.data.step.directories import recorded_step_directory
 from chipcompiler.data.step.generation_verify import (
     generation_store_lock,
     read_generation_head,
+    verify_generation_head_and_manifest,
 )
 from chipcompiler.data.types import StateEnum
 from chipcompiler.diagnostics.model import WorkspaceError
@@ -28,6 +29,7 @@ from chipcompiler.utility.file import write_text_atomic
 
 STATE_FILE: Final = "state.json"
 SCHEMA_VERSION: Final = 1
+POINTER_FIELDS: Final = ("active_generation_id", "manifest_sha256")
 #: Ledger record fields that describe a step's runs rather than the flow plan.
 RESULT_FIELDS: Final = (
     "state",
@@ -46,6 +48,71 @@ RESULT_FIELDS: Final = (
 )
 #: ``info`` entries that mark a run in progress.
 RUN_MARKERS: Final = ("execution", "runtime_operation")
+
+
+def validate_generation_pointer(
+    record: Mapping[str, object],
+    *,
+    step_name: str = "step",
+) -> tuple[str | None, str | None]:
+    """Validate ``(active_generation_id, manifest_sha256)`` as an indivisible pair (R10-05)."""
+    has_gen_key = "active_generation_id" in record
+    has_sha_key = "manifest_sha256" in record
+    if not has_gen_key and not has_sha_key:
+        return None, None
+    rec_gen = record.get("active_generation_id")
+    rec_sha = record.get("manifest_sha256")
+    valid_gen = isinstance(rec_gen, str) and bool(rec_gen.strip())
+    valid_sha = isinstance(rec_sha, str) and bool(rec_sha.strip())
+    if has_gen_key != has_sha_key or not valid_gen or not valid_sha:
+        raise WorkspaceError(
+            "artifact.corrupt_or_stale",
+            (
+                f"Incomplete generation pointer on step '{step_name}': "
+                "active_generation_id and manifest_sha256 must be persisted together."
+            ),
+            category="concurrency",
+        )
+    return cast("str", rec_gen), cast("str", rec_sha)
+
+
+def synchronize_step_generation_pointers(
+    workspace_directory: Path,
+    records: Sequence[Mapping[str, object]],
+) -> None:
+    """Validate and derive one authoritative generation pointer pair BEFORE ledger/state save.
+
+    Ensures ``home/flow.json``, ``step_results_digest``, and every ``<step>/state.json`` see the
+    exact same ``(active_generation_id, manifest_sha256)`` pair (R10-05).
+    """
+    for record in records:
+        directory = _directory(record)
+        if directory is None or not (workspace_directory / directory).is_dir():
+            continue
+        step_dir = workspace_directory / directory
+        step_name = str(record.get("name") or "step")
+        rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
+        with generation_store_lock(step_dir / ".generations", create=False):
+            head = read_generation_head(step_dir, expected_step_id=step_name)
+            if head is None:
+                continue
+            if rec_gen is not None:
+                if rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256:
+                    raise WorkspaceError(
+                        "workspace.revision_conflict",
+                        (
+                            f"Step '{step_name}' ledger pointer "
+                            f"({rec_gen!r}, {rec_sha!r}) does not match authoritative Head "
+                            f"({head.active_generation_id!r}, {head.manifest_sha256!r})."
+                        ),
+                        category="concurrency",
+                    )
+            elif record.get("state") == StateEnum.Success.value:
+                verify_generation_head_and_manifest(step_dir, head, expected_step_id=step_name)
+                if isinstance(record, MutableMapping):
+                    mutable = cast("MutableMapping[str, object]", record)
+                    mutable["active_generation_id"] = head.active_generation_id
+                    mutable["manifest_sha256"] = head.manifest_sha256
 
 
 def step_results(record: Mapping[str, object]) -> dict[str, object]:
@@ -88,23 +155,11 @@ def persist_step_results(
             step_dir = workspace_directory / directory
             path = step_dir / STATE_FILE
             step_name = str(record.get("name") or "step")
-            rec_gen = record.get("active_generation_id")
-            rec_sha = record.get("manifest_sha256")
-            has_rec_gen = isinstance(rec_gen, str) and bool(rec_gen)
-            has_rec_sha = isinstance(rec_sha, str) and bool(rec_sha)
-            if has_rec_gen != has_rec_sha:
-                raise WorkspaceError(
-                    "artifact.corrupt_or_stale",
-                    (
-                        f"Incomplete generation pointer on step '{step_name}': "
-                        "active_generation_id and manifest_sha256 must be persisted together."
-                    ),
-                    category="concurrency",
-                )
+            rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
             with generation_store_lock(step_dir / ".generations", create=False):
                 head = read_generation_head(step_dir, expected_step_id=step_name)
                 if head is not None:
-                    if has_rec_gen and (
+                    if rec_gen is not None and (
                         rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256
                     ):
                         raise WorkspaceError(
@@ -116,7 +171,10 @@ def persist_step_results(
                             ),
                             category="concurrency",
                         )
-                    if not has_rec_gen and record.get("state") == StateEnum.Success.value:
+                    if rec_gen is None and record.get("state") == StateEnum.Success.value:
+                        verify_generation_head_and_manifest(
+                            step_dir, head, expected_step_id=step_name
+                        )
                         effective_record: Mapping[str, object] = {
                             **record,
                             "active_generation_id": head.active_generation_id,
@@ -178,10 +236,26 @@ def apply_step_results(
 def replace_step_results(record: dict[str, object], stored: Mapping[str, object]) -> None:
     """Replace only run data, preserving the flow plan and declared inputs."""
     for field in RESULT_FIELDS:
+        if field in POINTER_FIELDS:
+            continue
         if field in stored:
             record[field] = stored[field]
         else:
             record.pop(field, None)
+    # R10-05: Replace or clear (active_generation_id, manifest_sha256) strictly as one pair.
+    stored_gen = stored.get("active_generation_id")
+    stored_sha = stored.get("manifest_sha256")
+    if (
+        isinstance(stored_gen, str)
+        and bool(stored_gen.strip())
+        and isinstance(stored_sha, str)
+        and bool(stored_sha.strip())
+    ):
+        record["active_generation_id"] = stored_gen
+        record["manifest_sha256"] = stored_sha
+    else:
+        record.pop("active_generation_id", None)
+        record.pop("manifest_sha256", None)
     markers = stored.get("run_markers")
     present: Mapping[str, object] = (
         cast("Mapping[str, object]", markers) if isinstance(markers, Mapping) else {}
@@ -236,4 +310,11 @@ def _load(path: Path) -> Mapping[str, object] | None:
     if not isinstance(parsed, dict):
         return None
     stored = cast("dict[str, object]", parsed)
-    return stored if stored.get("schema_version") == SCHEMA_VERSION else None
+    if stored.get("schema_version") != SCHEMA_VERSION:
+        return None
+    # R10-05: Reject state.json carrying an incomplete or malformed generation pointer pair.
+    try:
+        validate_generation_pointer(stored, step_name=str(stored.get("step") or path.parent.name))
+    except WorkspaceError:
+        return None
+    return stored

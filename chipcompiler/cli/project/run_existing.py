@@ -509,10 +509,12 @@ def _execute_existing_run(
                 flow_ok = True
                 failed_step = None
                 ran_steps: tuple[str, ...] = ()
+                selected: list[str] = []
+                executed_any = False
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
                 )
-                # F06: Re-read the ledger and verify generation resume eligibility BEFORE
+                # F06 / R10-06: Re-read the ledger and verify generation resume eligibility BEFORE
                 # accepting a no-op decision so a corrupted committed prefix is re-executed.
                 engine_flow.load()
                 if command_input.only is not None:
@@ -535,6 +537,7 @@ def _execute_existing_run(
                         selected = selected_step_names(engine_flow)
 
                 if result.outcome != "no_op" or explicit_selector or selected:
+                    executed_any = bool(selected)
                     from chipcompiler.cli.project.run_preflight import (
                         build_run_preflight,
                         preflight_failure,
@@ -651,8 +654,11 @@ def _execute_existing_run(
                     json_output=ctx.output_mode is OutputMode.JSON,
                 )
             )
-        if result.outcome == "no_op" and not (
-            command_input.only is not None or command_input.from_step is not None
+        if (
+            result.outcome == "no_op"
+            and not explicit_selector
+            and not executed_any
+            and not ran_steps
         ):
             record["no_op"] = True
         if result.appended:
