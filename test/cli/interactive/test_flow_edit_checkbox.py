@@ -155,9 +155,9 @@ def test_the_legend_and_key_hint_follow_the_value():
         "↑/↓ move · space toggle · i insert LEC · ←/→ parallel steps · enter save · q cancel"
         in output
     )
-    assert "┐…┘ same number = can run in parallel, up to 4 at once" in output
-    assert "┐…┘ same number = can run in parallel, up to 2 at once" in output
-    assert "┐…┘ same number = independent steps; run one at a time (max_parallel_steps = 1)" in (
+    assert "+...+ same number = can run in parallel, up to 4 at once" in output
+    assert "+...+ same number = can run in parallel, up to 2 at once" in output
+    assert "+...+ same number = independent steps; run one at a time (max_parallel_steps = 1)" in (
         output
     )
 
@@ -170,7 +170,7 @@ def test_the_value_is_shown_when_no_stage_has_parallel_steps():
     assert result == EditedSelection(DEFAULT_SKIP_STEPS, (), 3)
     assert "max_parallel_steps = 4" in output
     assert "max_parallel_steps = 3" in output
-    assert "┐…┘" not in output
+    assert "+...+" not in output
 
 
 def test_interrupt_cancels():

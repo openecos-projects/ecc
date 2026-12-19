@@ -312,10 +312,10 @@ class RunProgressRenderer:
         if skipped:
             line = style(f"- {step} ({tool}) skipped {runtime}", DIM, self._color)
         elif success:
-            line = style(f"✓ {step} ({tool}) {runtime}", GREEN, self._color)
+            line = style(f"+ {step} ({tool}) {runtime}", GREEN, self._color)
         else:
             sym, label, tint = (
-                ("!", f"{status} (advisory)", YELLOW) if advisory else ("✗", status, RED)
+                ("!", f"{status} (advisory)", YELLOW) if advisory else ("x", status, RED)
             )
             styled_sym = style(sym, tint, self._color)
             styled_label = style(label, tint, self._color)
@@ -333,7 +333,7 @@ class RunProgressRenderer:
     def stage(self, text):
         """A finished stage inside the running step (``--verbose``)."""
         self.clear()
-        self._stream.write(style(f"  · {text}", DIM, self._color) + "\n")
+        self._stream.write(style(f"  - {text}", DIM, self._color) + "\n")
         self._stream.flush()
 
 

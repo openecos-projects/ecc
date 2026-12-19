@@ -465,7 +465,7 @@ class TestRunProgressRenderer:
             success=True,
         )
         output = "".join(buf.written)
-        assert "✓ synthesis (yosys) 0:00:06\n" in output
+        assert "+ synthesis (yosys) 0:00:06\n" in output
         assert "  log: output/synth.log\n" in output
         assert "  inspect: ecc log synthesis --errors\n" in output
 
@@ -482,7 +482,7 @@ class TestRunProgressRenderer:
             success=False,
         )
         output = "".join(buf.written)
-        assert "✗ placement (dreamplace) incomplete 0:00:00\n" in output
+        assert "x placement (dreamplace) incomplete 0:00:00\n" in output
         assert "  log: \n" in output
         assert "  inspect: ecc log placement --errors\n" in output
 
@@ -501,8 +501,8 @@ class TestRunProgressRenderer:
         )
         output = "".join(buf.written)
         assert "- postroutelec (kepler_formal) skipped 0:00:00\n" in output
-        assert "✓ postroutelec" not in output
-        assert "✗ postroutelec" not in output
+        assert "+ postroutelec" not in output
+        assert "x postroutelec" not in output
 
     def test_finish_step_clears_transient_to_clean_line(self):
         buf = FakeTTYStderr(isatty_value=True)
@@ -511,7 +511,7 @@ class TestRunProgressRenderer:
         r.finish_step("synthesis", "yosys", "success", "0:00:06", "log", "cmd", success=True)
         output = "".join(buf.written)
         # The final clear before the summary must move to a clean line
-        assert "\r\x1b[K\n✓ synthesis" in output
+        assert "\r\x1b[K\n+ synthesis" in output
 
     def test_finish_step_non_success_clears_transient_to_clean_line(self):
         buf = FakeTTYStderr(isatty_value=True)
@@ -519,7 +519,7 @@ class TestRunProgressRenderer:
         r.running("transient log")
         r.finish_step("placement", "dreamplace", "incomplete", "0:00:00", "", "cmd", success=False)
         output = "".join(buf.written)
-        assert "\r\x1b[K\n✗ placement" in output
+        assert "\r\x1b[K\nx placement" in output
 
     def test_running_with_color(self):
         buf = FakeTTYStderr(isatty_value=True)
@@ -734,7 +734,7 @@ class TestFreshRunProgress:
         result = run_fresh_with_progress(flow, _make_ctx(), None, buf)
         assert result is True
         output = "".join(buf.written)
-        assert "✓ synthesis (yosys)" in output
+        assert "+ synthesis (yosys)" in output
         assert "status=success" not in output
 
     def test_summary_includes_inspect_detail_line(self):
@@ -835,7 +835,7 @@ class TestFreshRunProgress:
         result = run_fresh_with_progress(flow, _make_ctx(), None, buf)
         assert result is True
         output = "".join(buf.written)
-        synth_summary = output.find("✓ synthesis")
+        synth_summary = output.find("+ synthesis")
         fp_header = output.find("> floorplan")
         between = output[synth_summary:fp_header]
         assert "\n\n" in between
@@ -856,7 +856,7 @@ class TestFreshRunProgress:
         result = run_fresh_with_progress(flow, _make_ctx(), None, buf)
         assert result is False
         plain = _strip_ansi("".join(buf.written))
-        assert "✗ floorplan (ecc)" in plain
+        assert "x floorplan (ecc)" in plain
         assert "incomplete" in plain
 
     def test_transient_line_shows_log_content(self, tmp_path):
@@ -880,7 +880,7 @@ class TestFreshRunProgress:
         assert "Synthesizing module top" in plain
 
         log_pos = plain.find("Synthesizing module top")
-        summary_pos = plain.find("✓ synthesis")
+        summary_pos = plain.find("+ synthesis")
         assert log_pos >= 0
         assert summary_pos >= 0
         assert log_pos < summary_pos
@@ -930,7 +930,7 @@ class TestFreshRunProgress:
         assert result is True
         assert "> placement (dreamplace)\n" in terminal
         assert "Plotting array maps: 57%" in terminal
-        assert "✓ placement (dreamplace)" in terminal
+        assert "+ placement (dreamplace)" in terminal
         assert "after progress stdout" in captured.out
         assert "after progress stderr" in captured.err
 
@@ -938,7 +938,7 @@ class TestFreshRunProgress:
         assert "Plotting array maps: 57%" in step_log
         assert "> placement (dreamplace)" not in step_log
         assert "log: waiting for log..." not in step_log
-        assert "✓ placement (dreamplace)" not in step_log
+        assert "+ placement (dreamplace)" not in step_log
         assert "after progress stdout" not in step_log
         assert "after progress stderr" not in step_log
 
@@ -1175,7 +1175,7 @@ class TestFailureContextIntegration:
         assert result is False
         plain = _strip_ansi("".join(buf.written))
         assert (
-            "✗ synthesis (yosys) incomplete 0:00:00\n"
+            "x synthesis (yosys) incomplete 0:00:00\n"
             "  log: synth.log\n"
             "  inspect: ecc log synthesis --project myproj\n"
             "  reason: Error: something failed (tool_error)\n"
@@ -1334,7 +1334,7 @@ class TestRunWithStepProgress:
         plain = _strip_ansi("".join(output.written))
         assert "[run] test1 workspace=" in plain
         assert "> synthesis (yosys)" in plain
-        assert "✓ synthesis (yosys) 0:00:03" in plain
+        assert "+ synthesis (yosys) 0:00:03" in plain
         assert "  inspect: ecc log synthesis --project myproj --workspace test1" in plain
         assert delegate.calls == [
             ("execution_started", "rerun", ("synthesis",)),
@@ -1358,7 +1358,7 @@ class TestRunWithStepProgress:
         run_with_step_progress(runner, flow, _make_ctx(), "myproj", stderr=output)
 
         plain = _strip_ansi("".join(output.written))
-        assert "✗ synthesis (yosys) incomplete 0:00:03" in plain
+        assert "x synthesis (yosys) incomplete 0:00:03" in plain
 
     def test_plain_mode_invokes_runner_without_progress_sink(self, tmp_path):
         flow, _step = self._flow(tmp_path)
@@ -1432,8 +1432,12 @@ class TestRunProgressEventSinkInterleaving:
         sink.on_subflow_stage(drc, {"name": "run drc", "state": "Ongoing"})
         sink.on_subflow_stage(drc, {"name": "run drc", "state": "Success", "runtime": "0:1:5"})
 
-        stages = [line for line in _strip_ansi("".join(stream.written)).splitlines() if "·" in line]
-        assert stages == (["  · run drc success 0:01:05"] if verbose else [])
+        stages = [
+            line
+            for line in _strip_ansi("".join(stream.written)).splitlines()
+            if line.startswith("  - ")
+        ]
+        assert stages == (["  - run drc success 0:01:05"] if verbose else [])
         assert monitors[-1] == ("monitor", "drc")
 
     def test_live_log_follows_most_recent_running_step(self, tmp_path, monitors):
@@ -1459,8 +1463,8 @@ class TestRunProgressEventSinkInterleaving:
         plain = _strip_ansi("".join(stream.written))
         assert plain.count("> drc (ecc)\n") == 1
         assert plain.count("> lvs (ecc)\n") == 1
-        assert "✓ drc (ecc) 0:00:07\n" in plain
-        assert "✓ lvs (ecc) 0:01:02\n" in plain
+        assert "+ drc (ecc) 0:00:07\n" in plain
+        assert "+ lvs (ecc) 0:01:02\n" in plain
 
     def test_live_log_returns_to_earlier_step_when_latest_completes(self, tmp_path, monitors):
         sink, _stream = self._sink(tmp_path)
@@ -1493,9 +1497,9 @@ class TestRunProgressEventSinkInterleaving:
         sink.on_step_completed(drc, StateEnum.Imcomplete)
 
         plain = _strip_ansi("".join(stream.written))
-        assert "✗ drc (ecc) incomplete 0:00:07\n" in plain
+        assert "x drc (ecc) incomplete 0:00:07\n" in plain
         assert "  reason: Error: violations found (tool_error)\n" in plain
-        assert "lvs (ecc)" not in plain.split("✗ drc")[1]
+        assert "lvs (ecc)" not in plain.split("x drc")[1]
         assert monitors[-1] == ("monitor", "lvs")
 
     def test_a_restarted_forked_monitor_never_runs_into_the_next_completion(
@@ -1518,10 +1522,10 @@ class TestRunProgressEventSinkInterleaving:
         sink.on_step_completed(drc, StateEnum.Success)
 
         written = stream.written
-        completion = next(i for i, text in enumerate(written) if text.startswith("✓ drc"))
+        completion = next(i for i, text in enumerate(written) if text.startswith("+ drc"))
         assert (written[completion - 2 : completion], written[completion]) == (
             ["\r\x1b[K  log: tail of drc", "\r\x1b[K\n"],
-            "✓ drc (ecc) 0:00:07\n",
+            "+ drc (ecc) 0:00:07\n",
         )
 
     def test_delegate_still_sees_every_event(self, tmp_path, monitors):

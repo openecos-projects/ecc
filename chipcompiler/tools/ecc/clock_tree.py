@@ -109,14 +109,14 @@ def _select_typ_liberty(sta_config: Path) -> tuple[list[str], str, float]:
     ):
         raise ClockTreeCaptureError(
             f"STA config {sta_config} must contain a {FILLER_LIBERTY_CORNER}/{FILLER_RC_CORNER} "
-            f"Liberty at {FILLER_TEMPERATURE_C:g}°C"
+            f"Liberty at {FILLER_TEMPERATURE_C:g}C"
         )
     paths = entry.get("path", [])
     if isinstance(paths, str):
         paths = [paths]
     if not isinstance(paths, list) or not paths:
         raise ClockTreeCaptureError(
-            f"STA {FILLER_LIBERTY_CORNER} Liberty at {FILLER_TEMPERATURE_C:g}°C has no paths"
+            f"STA {FILLER_LIBERTY_CORNER} Liberty at {FILLER_TEMPERATURE_C:g}C has no paths"
         )
     missing = [path for path in paths if not isinstance(path, str) or not Path(path).is_file()]
     if missing:
@@ -141,7 +141,7 @@ def _select_typical_spef(output_dir: Path, temperature_c: float) -> Path:
     if len(matches) != 1:
         raise ClockTreeCaptureError(
             f"RCX output {spef_dir} must contain exactly one {FILLER_RC_CORNER} "
-            f"{temperature_c:g}°C SPEF; found {[path.name for path in matches]}"
+            f"{temperature_c:g}C SPEF; found {[path.name for path in matches]}"
         )
     spef = matches[0]
     if not spef.is_file() or spef.stat().st_size <= 0:
@@ -167,7 +167,7 @@ def _prepare_rcx_config(workspace, clock_tree_dir: Path, *, native=None) -> tupl
         and any(float(t) == FILLER_TEMPERATURE_C for t in corner.get("temperature", [25]))
     ]
     if len(typical) != 1:
-        raise ClockTreeCaptureError("RCX must provide TYPICAL at 25°C")
+        raise ClockTreeCaptureError("RCX must provide TYPICAL at 25C")
     corner = typical[0]
     corner["temperature"] = [FILLER_TEMPERATURE_C]
     if isinstance(corner.get("spef_file"), list):
@@ -298,7 +298,7 @@ def _capture_graph(workspace, ecc_module, clock_tree_dir: Path) -> dict:
     diagnostics = list(graph.get("diagnostics", []))
     diagnostics.append(
         f"filler clock timing source: RC={FILLER_RC_CORNER}, Liberty={liberty_corner}, "
-        f"temperature={temperature_c:g}°C, SPEF={spef_path.name}"
+        f"temperature={temperature_c:g}C, SPEF={spef_path.name}"
     )
     graph.update(
         {

@@ -20,7 +20,7 @@ def is_eda_exist() -> bool:
 
         return True
     except ImportError as e:
-        LOGGER.error("dreamplace: import failed — %s", e)
+        LOGGER.error("dreamplace: import failed - %s", e)
         return False
     except Exception:
         LOGGER.error("dreamplace: unexpected error during import", exc_info=True)

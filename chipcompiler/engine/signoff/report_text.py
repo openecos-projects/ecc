@@ -9,7 +9,7 @@ so CLI and GUI render byte-identical reports from the same
 from chipcompiler.engine.signoff.report import DesignReportData
 
 WIDTH = 78
-_PLACEHOLDER = "—"
+_PLACEHOLDER = "-"
 
 
 def _pad_right(text: str, width: int) -> str:
@@ -62,7 +62,7 @@ def format_text_report(
 ) -> str:
     lines: list[str] = []
 
-    lines.append(_title_bar("ECOS STUDIO — DESIGN SUMMARY REPORT"))
+    lines.append(_title_bar("ECOS STUDIO - DESIGN SUMMARY REPORT"))
     lines.append(f"Design Name        : {data.design.design_name}")
     pdk_commit_short = f"@{data.design.pdk_commit[:8]}" if data.design.pdk_commit else None
     pdk_suffix = (
@@ -84,11 +84,11 @@ def format_text_report(
     physical = data.physical
     lines.append(_section_header("1. PHYSICAL & AREA METRICS"))
     lines.append(_separator("-"))
-    die_value = _fmt(physical.die_area_um2, "um²")
+    die_value = _fmt(physical.die_area_um2, "um^2")
     if physical.die_area_mm2 is not None:
-        die_value += f" ({_fmt(physical.die_area_mm2, 'mm²', 4)})"
+        die_value += f" ({_fmt(physical.die_area_mm2, 'mm^2', 4)})"
     lines.append(_row("Die Area", die_value, "Physical boundary"))
-    lines.append(_row("Core Area", _fmt(physical.core_area_um2, "um²"), "Placement boundary"))
+    lines.append(_row("Core Area", _fmt(physical.core_area_um2, "um^2"), "Placement boundary"))
     lines.append(
         _row(
             "Core Utilization",
@@ -121,13 +121,13 @@ def format_text_report(
         )
     )
     lines.append(
-        _row("Standard Cell Area", _fmt(physical.std_cell_area_um2, "um²"), "Total stdcell area")
+        _row("Standard Cell Area", _fmt(physical.std_cell_area_um2, "um^2"), "Total stdcell area")
     )
     if physical.macro_count is not None and physical.macro_count > 0:
         lines.append(
             _row(
                 "Macro Count / Area",
-                f"{_fmt(physical.macro_count)} macros / {_fmt(physical.macro_area_um2, 'um²')}",
+                f"{_fmt(physical.macro_count)} macros / {_fmt(physical.macro_area_um2, 'um^2')}",
                 "Hard macros",
             )
         )
@@ -223,7 +223,7 @@ def format_text_report(
             else f"{clock.clock_total_buffers}"
         )
         area_str = (
-            f" ({_fmt(clock.clock_buffer_area_um2, 'um²')})"
+            f" ({_fmt(clock.clock_buffer_area_um2, 'um^2')})"
             if clock.clock_buffer_area_um2 is not None
             else ""
         )

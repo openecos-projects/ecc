@@ -3134,7 +3134,7 @@ def _drc_rule_layer_hotspot_records(step: WorkspaceStep) -> list[dict]:
                 "kind": "drc_rule_layer",
                 "severity": "critical",
                 "metric_id": f"drc:{raw_rule}:{raw_layer}",
-                "display_name": f"{display_rule} · {raw_layer}",
+                "display_name": f"{display_rule} - {raw_layer}",
                 "value": value,
                 "unit": "count",
                 "category": "clock_robustness_dfm",

@@ -522,9 +522,9 @@ def _render_detail_section(records, section: str) -> None:
                 for c in record["checks"]
             )
             mark = "BLOCK" if record["blocking"] else record["state"]
-            print(f"    [{mark}] {record['gate']} — {checks}")
+            print(f"    [{mark}] {record['gate']} - {checks}")
         elif kind == "item":
-            print(f"    [{record['state']}] {record['title']} — {record['summary']}")
+            print(f"    [{record['state']}] {record['title']} - {record['summary']}")
             for path in record["evidence"][:3]:
                 print(f"        evidence: {path}")
 

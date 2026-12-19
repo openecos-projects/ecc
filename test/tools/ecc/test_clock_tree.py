@@ -55,7 +55,7 @@ def test_select_typ_liberty_does_not_take_the_first_corner(tmp_path):
 def test_select_typ_liberty_rejects_temperature_mismatch(tmp_path):
     config, _liberty = _sta_config(tmp_path, typ_temperature=0)
 
-    with pytest.raises(ClockTreeCaptureError, match="TYP/TYPICAL Liberty at 25°C"):
+    with pytest.raises(ClockTreeCaptureError, match="TYP/TYPICAL Liberty at 25C"):
         _select_typ_liberty(config)
 
 
