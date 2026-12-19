@@ -21,7 +21,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.flow.check import step_provides
 from chipcompiler.data.flow.policy import FlowInputResolver
-from chipcompiler.data.handshake.files import load_response
+from chipcompiler.data.handshake.files import load_verified_response
 from chipcompiler.data.handshake.messages import (
     DesignFiles,
     StepInputs,
@@ -163,23 +163,5 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     directory = recorded_step_directory(record)
     if record.get("state") != StateEnum.Success.value:
         return UpstreamResponse(directory, None)
-    step_dir = workspace_directory / directory
-    response = None
-    try:
-        response = load_response(step_dir)
-    except OSError:
-        response = None
-    if response is None:
-        from chipcompiler.engine.storage.generations import GenerationStore
-
-        step_name = str(record.get("name") or "step")
-        try:
-            store = GenerationStore(step_dir, step_name)
-            head = store.read_head()
-            if head is not None:
-                gen_rsp = load_response(store.generations_root / head.active_generation_id)
-                if gen_rsp is not None and gen_rsp.attempt_id == head.active_generation_id:
-                    response = gen_rsp
-        except Exception:
-            response = None
+    response = load_verified_response(workspace_directory / directory)
     return UpstreamResponse(directory, None if response is None else response.attempt_id)

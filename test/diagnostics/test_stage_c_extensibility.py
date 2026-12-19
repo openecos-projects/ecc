@@ -5,13 +5,17 @@ Proves that a brand-new standalone EDA router plugin package (`demo_router`) wit
   - real `build_tool_index()` compilation into a temporary `tool-index.v1.json`
   - real `adapter.py` + `extractor.py` + local `diagnostic-rules.v1.json`
   - dynamic loading through production `load_tool_adapter()`
-  - real child process execution through production `ProcessManagedToolRunner` (both failure AND success paths)
+  - real child process execution through production `ProcessManagedToolRunner` (both failure AND
+    success paths)
   - authoritative ADR-D2 `GenerationStore.commit_generation()` on success
   - authoritative ADR-D5 `resolve_attempt_outcome()` + ADR-D6 `rank_diagnostics()`
-  - strict `Draft202012Validator` validation of emitted `DiagnosticRecord v2` (including `layout_marker` + safe `open_step_log` action)
+  - strict `Draft202012Validator` validation of emitted `DiagnosticRecord v2` (including
+    `layout_marker` + safe `open_step_log` action)
   - real 4D ExportSafe privacy projection in BOTH Python & TypeScript
-  - real `@ecos/error-core` decode/rank/project AND real `@ecos/error-ui` Vue `<DiagnosticCard>` + `<EvidenceList>` DOM rendering in BOTH `web_user` and `studio_user` audiences
-  - real `ecc-benchmark-suite` dynamic plan evaluation across BOTH enabled-step success AND enabled-step failure paths + exit 24 zero-retry
+  - real `@ecos/error-core` decode/rank/project AND real `@ecos/error-ui` Vue `<DiagnosticCard>` +
+    `<EvidenceList>` DOM rendering in BOTH `web_user` and `studio_user` audiences
+  - real `ecc-benchmark-suite` dynamic plan evaluation across BOTH enabled-step success AND
+    enabled-step failure paths + exit 24 zero-retry
   - automated proof of ZERO core-repository file modifications during plugin execution!
 """
 
@@ -98,7 +102,16 @@ def build_step(
 ) -> DemoRouterStep:
     import json
 
-    _ = (workspace, input_def, input_verilog, input_db, output_def, output_verilog, output_gds, input_gds)
+    _ = (
+        workspace,
+        input_def,
+        input_verilog,
+        input_db,
+        output_def,
+        output_verilog,
+        output_gds,
+        input_gds,
+    )
     step_dir = Path(step_directory) if step_directory else Path(".")
     log_dir = step_dir / "log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -113,7 +126,9 @@ def build_step(
         log=LogPaths(dir=log_dir, file=log_dir / f"{step_name}.log"),
         attempt_id=str(kwargs.get("attempt_id", cfg.get("attempt_id", "att_demo"))),
         invocation_id=str(kwargs.get("invocation_id", cfg.get("invocation_id", "inv_01"))),
-        upstream_generation_ids=dict(kwargs.get("upstream_generation_ids", cfg.get("upstream_generation_ids", {}))),
+        upstream_generation_ids=dict(
+            kwargs.get("upstream_generation_ids", cfg.get("upstream_generation_ids", {}))
+        ),
         argv=tuple(kwargs.get("argv", cfg.get("argv", ()))),
     )
 
@@ -133,7 +148,8 @@ def run_step(workspace: Any, step: WorkspaceStepBase, ecc_module: Any = None) ->
         encoding="utf-8",
     )
 
-    # 1. Local plugin diagnostic-rules.v1.json (mapped to canonical code in frozen eda-errors.v1.json)
+    # 1. Local plugin diagnostic-rules.v1.json (mapped to canonical code in frozen
+    # eda-errors.v1.json)
     rules_path = pkg_dir / "diagnostic-rules.v1.json"
     rules_path.write_text(
         json.dumps(
@@ -247,7 +263,8 @@ class DemoRouterExtractor:
         encoding="utf-8",
     )
 
-    # 4. Real ToolAdapter loaded by production load_tool_adapter() and executed via ProcessManagedToolRunner
+    # 4. Real ToolAdapter loaded by production load_tool_adapter() and executed via
+    # ProcessManagedToolRunner
     (pkg_dir / "adapter.py").write_text(
         """from __future__ import annotations
 
@@ -296,7 +313,9 @@ class DemoRouterAdapter:
             tool_version="1.0.0",
             attempt_id=attempt_id,
             invocation_id=str(request.get("invocation_id", "inv_01")),
-            quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+            quarantine_dir=(
+                Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None
+            ),
             upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
         )
         return PreparedStep(
@@ -358,7 +377,9 @@ class DemoRouterAdapter:
 
 
 def _validate_draft202012(schema_path: Path, instance: Any) -> list[str]:
-    """Validate *instance* against *schema_path* using real Draft202012Validator (in-process or via ecos-agent venv)."""
+    """Validate *instance* against *schema_path* using real Draft202012Validator (in-process or via
+    ecos-agent venv).
+    """
     try:
         from jsonschema import Draft202012Validator
 
@@ -376,10 +397,12 @@ def _validate_draft202012(schema_path: Path, instance: Any) -> list[str]:
         ]
         py313 = next((p for p in py_candidates if p and p.is_file()), None)
         assert py313 is not None and site_pkgs.is_dir(), (
-            "Neither in-process jsonschema nor Python 3.13 + ecos-agent jsonschema available for Draft202012Validator"
+            "Neither in-process jsonschema nor Python 3.13 + ecos-agent jsonschema "
+            "available for Draft202012Validator"
         )
         code = (
-            "import json, sys; from pathlib import Path; from jsonschema import Draft202012Validator; "
+            "import json, sys; from pathlib import Path; "
+            "from jsonschema import Draft202012Validator; "
             "schema = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); "
             "inst = json.loads(sys.stdin.read()); "
             "errs = [f\"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}\" "
@@ -419,7 +442,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()
     }
 
-    # 1. Materialize real standalone plugin directory + validate tool.toml against frozen tool-manifest.v1.schema.json
+    # 1. Materialize real standalone plugin directory + validate tool.toml against frozen
+    # tool-manifest.v1.schema.json
     plugin_root = tmp_path / "plugins"
     pkg_dir = _write_demo_router_plugin(plugin_root)
     raw_manifest = tomllib.loads((pkg_dir / "tool.toml").read_text(encoding="utf-8"))
@@ -516,7 +540,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             sys.executable,
             "-c",
             "import json, pathlib, sys; "
-            "pathlib.Path('markers.json').write_text(json.dumps({'layer': 'M3', 'rule': 'VIA.M3_M4.BLOCKED'})); "
+            "pathlib.Path('markers.json').write_text("
+            "json.dumps({'layer': 'M3', 'rule': 'VIA.M3_M4.BLOCKED'})); "
             "sys.stderr.write('ERROR: VIA_STACK_BLOCKED at (120.5, 240.0)\\n'); sys.exit(1)",
         ],
     }
@@ -527,7 +552,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         "argv": [
             sys.executable,
             "-c",
-            "import pathlib; pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
+            "import pathlib; "
+            "pathlib.Path('polished.def').write_text('VERSION 5.8 ; END DESIGN\\n')",
         ],
     }
 
@@ -596,7 +622,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
         res_json = json.loads(res_path.read_text(encoding="utf-8"))
-        # Temporarily set ECOS_TOOL_PLUGIN_MANIFESTS in parent process to validate rsp.json via load_response
+        # Temporarily set ECOS_TOOL_PLUGIN_MANIFESTS in parent process to validate rsp.json via
+        # load_response
         prev_env = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS")
         os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = str(pkg_dir / "tool.toml")
         try:
@@ -625,10 +652,12 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     term_record = json.loads(term_files[0].read_text(encoding="utf-8"))
     diag = fail_result["diagnostics"][0]
 
-    # 4b. Real Worker SUCCESS path (rc=0 -> ok=True, committed=True, rsp.json=success, immutable Generation)
+    # 4b. Real Worker SUCCESS path (rc=0 -> ok=True, committed=True, rsp.json=success, immutable
+    # Generation)
     ok_proc, ok_result, ok_rsp = _run_real_worker(ok_cfg)
     assert ok_proc.returncode == 0, (
-        f"Expected worker exit 0, got {ok_proc.returncode}:\nSTDOUT:\n{ok_proc.stdout}\nSTDERR:\n{ok_proc.stderr}"
+        f"Expected worker exit 0, got {ok_proc.returncode}:\n"
+        f"STDOUT:\n{ok_proc.stdout}\nSTDERR:\n{ok_proc.stderr}"
     )
     assert ok_result.get("ok") is True, ok_result
     assert ok_result.get("committed") is True, ok_result
@@ -636,7 +665,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert ok_rsp is not None and ok_rsp.status is ResponseStatus.SUCCESS, ok_rsp
     assert ok_rsp.attempt_id == "att_demo_ok"
     assert (step_dir / ".generations" / "att_demo_ok" / "polished.def").is_file()
-    # F02: Verify centralized Worker commit preserved upstream_generation_ids provenance & resume eligibility!
+    # F02: Verify centralized Worker commit preserved upstream_generation_ids provenance & resume
+    # eligibility!
     from chipcompiler.engine.storage.generations import GenerationStore, evaluate_resume_eligibility
 
     ok_store = GenerationStore(step_dir, "demo_via_polish")
@@ -656,7 +686,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         "ok_generation_id": ok_result.get("active_generation_id"),
     }
 
-    # Verify production `_attach_d5_arbitration` fed directly by REAL Worker `fail_result["child_terminations"]`
+    # Verify production `_attach_d5_arbitration` fed directly by REAL Worker
+    # `fail_result["child_terminations"]`
     d5_attached = _attach_d5_arbitration(
         {},
         attempt_id="att_demo_fail",
@@ -669,7 +700,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         d5_attached
     )
 
-    # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json + registered canonical code!
+    # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json +
+    # registered canonical code!
     diag_errors = _validate_draft202012(DIAGNOSTIC_V2_SCHEMA_PATH, diag)
     assert diag_errors == [], (
         f"Stage C DiagnosticRecord violated diagnostic.v2.schema.json: {diag_errors}"
@@ -683,7 +715,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert diag["evidence"][0]["type"] == "layout_marker"
     assert diag["actions"][0]["id"] == "open_step_log"
 
-    # 6. Authoritative D5 arbitration driven by REAL TerminationRecord fields (NOT fabricated constants!) + D6 ranking
+    # 6. Authoritative D5 arbitration driven by REAL TerminationRecord fields (NOT fabricated
+    # constants!) + D6 ranking
     obs = term_record["observed_exit"]
     oom_delta = sum(
         int(ev.get("oom_kill_delta", 0)) for ev in (term_record.get("resource_events") or [])
@@ -715,24 +748,28 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     ranked = rank_diagnostics([diag])
     assert ranked.primary is not None and ranked.primary["code"] == diag["code"]
 
-    # 7. ExportSafe 4D privacy projection strips ecc_pat_ & host paths identically in Python & TypeScript!
+    # 7. ExportSafe 4D privacy projection strips ecc_pat_ & host paths identically in Python &
+    # TypeScript!
     export_safe = project_diagnostic_for_audience(diag, "support_export")
     serialized = json.dumps(export_safe)
     assert "/nfs/private/tenant" not in serialized
     assert "ecc_pat_" not in serialized
     assert export_safe["code"] == diag["code"]
 
-    # 8. TypeScript `@ecos/error-core` + real Vue `@ecos/error-ui` rendering for BOTH Web and Studio!
+    # 8. TypeScript `@ecos/error-core` + real Vue `@ecos/error-ui` rendering for BOTH Web and
+    # Studio!
     ts_check = (
         "import { decodeDiagnosticInput, rankDiagnostics, projectDiagnosticForAudience } "
         "from './packages/error-core/dist/index.js';"
         "const raw = JSON.parse(process.argv[1]);"
         "const decoded = decodeDiagnosticInput(raw);"
-        "if (decoded.status !== 'native' || !decoded.record) { console.error(decoded); process.exit(2); }"
+        "if (decoded.status !== 'native' || !decoded.record) "
+        "{ console.error(decoded); process.exit(2); }"
         "const ranked = rankDiagnostics([decoded.record]);"
         "const primary = ranked.primary;"
         "const safe = projectDiagnosticForAudience(primary, 'support_export');"
-        "console.log(JSON.stringify({ code: primary.code, evidenceType: primary.evidence[0]?.type, safe }));"
+        "console.log(JSON.stringify("
+        "{ code: primary.code, evidenceType: primary.evidence[0]?.type, safe }));"
     )
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", ts_check, json.dumps(diag)],
@@ -749,7 +786,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "/nfs/private/tenant" not in json.dumps(ts_out["safe"])
 
     # True Chained Stage C App Consumers (GPT §9.3):
-    # 8a. Web HTTP `translateApiError` writes REAL HTTP JSON response -> assert diagnostic/evidence/actions preserved!
+    # 8a. Web HTTP `translateApiError` writes REAL HTTP JSON response -> assert
+    # diagnostic/evidence/actions preserved!
     http_out_path = tmp_path / "stage_c_http_response.json"
     http_env = {
         **os.environ,
@@ -782,7 +820,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert len(http_body["diagnostic"]["actions"]) > 0
     assert "ecc_pat_" not in json.dumps(http_body)
 
-    # 8b. Chain THAT EXACT REAL HTTP RESPONSE JSON directly into Vue <DiagnosticCard> + <EvidenceList>!
+    # 8b. Chain THAT EXACT REAL HTTP RESPONSE JSON directly into Vue <DiagnosticCard> +
+    # <EvidenceList>!
     vue_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
     vue_proc = subprocess.run(
         ["./node_modules/.bin/vitest", "run", "packages/error-ui/src/errorUi.test.ts"],
@@ -796,7 +835,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         f"Chained HTTP -> Vue @ecos/error-ui Stage C failed:\n{vue_proc.stdout}\n{vue_proc.stderr}"
     )
 
-    # 8c. Studio Desktop REAL Electron IPC `serializeIpcError` path chained from THAT SAME HTTP response!
+    # 8c. Studio Desktop REAL Electron IPC `serializeIpcError` path chained from THAT SAME HTTP
+    # response!
     studio_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
     studio_proc = subprocess.run(
         ["../../node_modules/.bin/vitest", "run", "electron/services/stageBDesktop.test.ts"],
@@ -810,13 +850,14 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         f"Studio Desktop Stage C consumer failed:\n{studio_proc.stdout}\n{studio_proc.stderr}"
     )
 
-    # 8d. Real ecos-agent playbook routing consumer chained directly from THAT SAME HTTP response diagnostic!
+    # 8d. Real ecos-agent playbook routing consumer chained directly from THAT SAME HTTP response
+    # diagnostic!
     agent_src = REPOS_ROOT / "ecos-agent" / "src"
     assert agent_src.is_dir()
     sys.path.insert(0, str(agent_src))
     try:
-        from ecos_agent.adapters.ecc_backend.diagnostics import (
-            failure_record as agent_failure_record,  # type: ignore
+        from ecos_agent.adapters.ecc_backend.diagnostics import (  # type: ignore[import-not-found]
+            failure_record as agent_failure_record,
         )
 
         agent_rec = agent_failure_record({"failure": http_body["diagnostic"]})
@@ -825,7 +866,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     finally:
         sys.path.remove(str(agent_src))
 
-    # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan driven directly by REAL fresh-worker outputs!
+    # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan driven directly by REAL
+    # fresh-worker outputs!
     bench_root = REPOS_ROOT / "ecc-benchmark-suite"
     assert bench_root.is_dir(), "ecc-benchmark-suite required for Stage C E2E verification"
     sys.path.insert(0, str(bench_root))
@@ -842,7 +884,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             "drc_count": 0,
             "lvs_count": 0,
         }
-        # 9a. Enabled plugin step succeeds (driven by real ok_report exit code & status!) -> harden_success
+        # 9a. Enabled plugin step succeeds (driven by real ok_report exit code & status!) ->
+        # harden_success
         ok_step_state = "Success" if worker_out["ok_status"] == "ok" else "Imcomplete"
         steps_ok = [
             {"name": s, "state": ok_step_state if s == worker_out["fail_step_id"] else "Success"}
@@ -871,7 +914,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             == "harden_success"
         )
 
-        # 9b. Enabled plugin step fails (driven by real fail_report exit code, step_id & diagnostic summary!) -> flow_failed!
+        # 9b. Enabled plugin step fails (driven by real fail_report exit code, step_id & diagnostic
+        # summary!) -> flow_failed!
         fail_step_state = "Imcomplete" if worker_out["fail_status"] != "ok" else "Success"
         steps_fail = [
             {"name": s, "state": fail_step_state if s == worker_out["fail_step_id"] else "Success"}
@@ -925,7 +969,8 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     # (b) ZERO production source files anywhere in core/consumer repos reference `demo_router`!
     after_status = {repo: _git_status_porcelain(repo) for repo in before_status}
     assert after_status == before_status, (
-        f"Stage C plugin execution unexpectedly mutated core repos: before={before_status} after={after_status}"
+        f"Stage C plugin execution unexpectedly mutated core repos: "
+        f"before={before_status} after={after_status}"
     )
     for src_root in (
         ECC_ROOT / "chipcompiler",
@@ -955,5 +1000,6 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             f"git grep failed with rc={grep_proc.returncode} in {src_root}: {grep_proc.stderr}"
         )
         assert grep_proc.stdout.strip() == "", (
-            f"Core/consumer source {src_root} must NOT hardcode Stage C plugin demo_router: {grep_proc.stdout}"
+            f"Core/consumer source {src_root} must NOT hardcode Stage C plugin "
+            f"demo_router: {grep_proc.stdout}"
         )

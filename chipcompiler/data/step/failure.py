@@ -127,27 +127,32 @@ def step_failure(
     lines = read_log_lines(log_file, log_since)
     leveled = list(leveled_lines(lines or []))
     errors = log_errors(leveled, len(lines or []))
-    if lines is not None and log_file is not None:
-        failure["log"] = _relative(Path(log_file), Path(workspace_dir))
-        _add_log_evidence(failure, kind, lines, leveled, errors)
-
-    from chipcompiler.data.step.causes import recognize_cause
-
     raw_rc: int | None = None
     if isinstance(resource_observation, Mapping):
         cand_rc = resource_observation.get("raw_returncode")
         if isinstance(cand_rc, int) and not isinstance(cand_rc, bool):
             raw_rc = cand_rc
 
+    if lines is not None and log_file is not None:
+        failure["log"] = _relative(Path(log_file), Path(workspace_dir))
+        _add_log_evidence(failure, kind, lines, leveled, errors, raw_returncode=raw_rc)
+
+    from chipcompiler.data.step.causes import recognize_cause
+
     arb = (
         resource_observation.get("arbitration")
         if isinstance(resource_observation, Mapping)
         else None
     )
-    arb_timeout_code = (
+    arb_primary_code = (
         arb.get("primary_code")
-        if isinstance(arb, Mapping)
-        and arb.get("primary_code")
+        if isinstance(arb, Mapping) and isinstance(arb.get("primary_code"), str)
+        else None
+    )
+    arb_conf = str(arb.get("confidence") or "") if isinstance(arb, Mapping) else ""
+    arb_timeout_code = (
+        arb_primary_code
+        if arb_primary_code
         in {
             "resource.step_timeout",
             "resource.job_timeout",
@@ -156,18 +161,43 @@ def step_failure(
         }
         else None
     )
+    arb_authoritative_code = (
+        arb_primary_code
+        if arb_primary_code
+        and (
+            arb_timeout_code is not None
+            or arb_primary_code in {"tool.protocol_violation", "diagnostic.contract_invalid"}
+            or (
+                arb_conf == "confirmed"
+                and arb_primary_code
+                not in {
+                    "tool.unclassified_failure",
+                    "step.killed",
+                    "resource.oom_killed",
+                    "resource.out_of_memory",
+                }
+            )
+        )
+        else None
+    )
 
     if structured_error:
         origin = StructuredStepError.from_dict(structured_error)
-        # P0-14 / P0-15 / F07: Independent fatal native crash ALWAYS outranks structured tool error,
-        # and an authoritative D5 confirmed timeout outranks a synthetic child `step.killed` crash!
+        # P0-14 / P0-15 / R8-09: Independent fatal native crash ALWAYS outranks structured tool
+        # error, and authoritative D5 timeout / contract / confirmed domain codes outrank
+        # synthetic generic crash origins (`step.killed` / `tool.unclassified_failure`).
         fatal_sig = confirmed_fatal_signal(message, raw_returncode=raw_rc)
         crash_or_killed = (
             failure.get("kind") == FailureKind.TOOL_CRASH.value
             or was_killed(message, raw_returncode=raw_rc)
             or fatal_sig is not None
         )
-        if fatal_sig is None and arb_timeout_code is not None:
+        is_generic_origin = origin.code in {"step.killed", "tool.unclassified_failure"}
+        use_authoritative_d5 = fatal_sig is None and (
+            arb_timeout_code is not None
+            or (arb_authoritative_code is not None and is_generic_origin)
+        )
+        if use_authoritative_d5:
             cause = recognize_cause(
                 message,
                 lines or [],
@@ -358,6 +388,8 @@ def _add_log_evidence(
     lines: list[str],
     leveled: list[LeveledLine],
     errors: LogErrors,
+    *,
+    raw_returncode: int | None = None,
 ) -> None:
     """The summary and evidence lines of the step log."""
     if not errors.closing:
@@ -376,7 +408,7 @@ def _add_log_evidence(
     crash = next((line for line in errors.closing if line.level is LineLevel.CRASH), None)
     if crash is not None and kind in (FailureKind.TOOL_ERROR, FailureKind.OUTPUTS_MISSING):
         failure["kind"] = FailureKind.TOOL_CRASH.value
-    raw_rc = failure.get("raw_returncode")
+    raw_rc = raw_returncode if raw_returncode is not None else failure.get("raw_returncode")
     if crash is not None and not was_killed(failure["message"], raw_returncode=raw_rc):
         certain = True
     else:
@@ -429,7 +461,8 @@ def confirmed_fatal_signal(
     *,
     raw_returncode: int | None = None,
 ) -> tuple[int, str, str] | None:
-    """Return (signal_number, signal_name, canonical_code) ONLY from independent wait-status (P0-14).
+    """Return (signal_number, signal_name, canonical_code) ONLY from independent wait-status
+    (P0-14).
 
     Arbitrary log/message text (such as `hello exited with code -4` or `signal=SIGILL`)
     WITHOUT an authoritative negative wait-status `raw_returncode` can NEVER confirm a native crash!
@@ -441,7 +474,9 @@ def confirmed_fatal_signal(
 
 
 def was_killed(message: str, *, raw_returncode: int | None = None) -> bool:
-    """Whether independent wait-status confirmed that the process was killed by SIGKILL (-9) (P0-14)."""
+    """Whether independent wait-status confirmed that the process was killed by SIGKILL (-9)
+    (P0-14).
+    """
     _ = message
     if isinstance(raw_returncode, int) and not isinstance(raw_returncode, bool):
         return raw_returncode == -9

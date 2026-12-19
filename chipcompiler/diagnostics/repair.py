@@ -159,13 +159,19 @@ def _plan(
         plan.warnings.extend(
             f"User-modified derived config: {p}" for p in modified_derived_configs(ctx.run_dir)
         )
-        plan.changes.extend(
-            {"target": p, "scope": "workspace", "change": change}
-            for d in diagnostics
-            if d["code"] == "workspace.snapshot_drifted"
-            for change, paths in d["facts"].items()
-            for p in paths
-        )
+        for d in diagnostics:
+            if d["code"] != "workspace.snapshot_drifted":
+                continue
+            for change in ("changed_files", "added_files", "removed_files"):
+                raw_paths = d["facts"].get(change)
+                if isinstance(raw_paths, str):
+                    paths = [p for p in raw_paths.split(",") if p]
+                elif isinstance(raw_paths, list):
+                    paths = [str(p) for p in raw_paths if p]
+                else:
+                    paths = []
+                for p in paths:
+                    plan.changes.append({"target": p, "scope": "workspace", "change": change})
     elif action == "rerun_step":
         if not requested:
             raise ValueError("rerun_step requires step")

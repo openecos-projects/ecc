@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .jcs import compute_diagnostic_fingerprint, compute_security_digest_jcs
 
@@ -52,6 +52,7 @@ class RemediationAction(TypedDict):
     allowed_knobs: NotRequired[list[str]]
     rerun_from_step: NotRequired[str | None]
     prefer_fork: NotRequired[bool]
+    cli_command: NotRequired[str | None]
     params: NotRequired[dict[str, object]]
 
 
@@ -224,7 +225,19 @@ def infer_category(code: str) -> str:
         return "auth_security"
     if code.startswith("quota."):
         return "quota"
-    if code.startswith(("synthesis.", "placement.", "routing.", "sta.", "drc.", "lvs.", "formal.", "macro.", "checklist.")):
+    if code.startswith(
+        (
+            "synthesis.",
+            "placement.",
+            "routing.",
+            "sta.",
+            "drc.",
+            "lvs.",
+            "formal.",
+            "macro.",
+            "checklist.",
+        )
+    ):
         return "domain_gate"
     if code.startswith(("input.", "source.", "config.", "param.", "pdk.", "project.")):
         return "validation"
@@ -388,7 +401,7 @@ def build_diagnostic_record(
             "rule_version": max(1, int(rule_version)),
             "rule_maturity": rule_maturity,
         },
-        "correlation": dict(correlation) if correlation else {},
+        "correlation": cast(DiagnosticCorrelation, dict(correlation)) if correlation else {},
         "outcome": resolved_outcome,
         "termination_refs": list(termination_refs or []),
         "relations": list(relations or []),
@@ -504,7 +517,12 @@ class EccError(RuntimeError):
         exit_code: int = 1,
         retryable: bool = False,
         retry_mode: Literal[
-            "never", "transient", "after_reset", "with_changes", "with_resources", "reconcile_remote"
+            "never",
+            "transient",
+            "after_reset",
+            "with_changes",
+            "with_resources",
+            "reconcile_remote",
         ] = "never",
         details: Mapping[str, object] | None = None,
     ) -> None:
@@ -514,7 +532,14 @@ class EccError(RuntimeError):
         self.category = category or infer_category(code)
         self.exit_code = exit_code
         self.retryable = retryable
-        self.retry_mode = retry_mode
+        self.retry_mode: Literal[
+            "never",
+            "transient",
+            "after_reset",
+            "with_changes",
+            "with_resources",
+            "reconcile_remote",
+        ] = retry_mode
         self.details = dict(details) if details else {}
 
     def to_ecos_error(
@@ -613,9 +638,7 @@ class StructuredStepError:
             raise ValueError("invalid structured_error.actions")
         term_refs = data.get("termination_refs")
         refs_tuple = (
-            tuple(str(r) for r in term_refs)
-            if isinstance(term_refs, (list, tuple))
-            else ()
+            tuple(str(r) for r in term_refs) if isinstance(term_refs, (list, tuple)) else ()
         )
         return cls(
             code,

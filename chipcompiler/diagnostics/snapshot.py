@@ -125,9 +125,12 @@ def check_snapshot(
                 step=step,
                 actions=actions,
                 facts={
-                    "changed_files": changed,
-                    "added_files": added,
-                    "removed_files": sorted(removed),
+                    "changed_files": ",".join(changed),
+                    "added_files": ",".join(added),
+                    "removed_files": ",".join(sorted(removed)),
+                    "changed_count": len(changed),
+                    "added_count": len(added),
+                    "removed_count": len(removed),
                 },
             ),
         )

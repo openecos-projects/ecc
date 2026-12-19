@@ -395,7 +395,9 @@ def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
         return None
     from chipcompiler.cli.core.records import legacy_workspace_error_record
 
-    return CommandResult.err([legacy_workspace_error_record()], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
+    return CommandResult.err(
+        [legacy_workspace_error_record()], exit_code=EXIT_CONTRACT_INCOMPATIBLE
+    )
 
 
 def _busy_error_code(command: str, render_key: str | None, command_input: CommandInput) -> str:

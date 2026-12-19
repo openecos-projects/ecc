@@ -27,9 +27,19 @@ from chipcompiler.engine.step.managed import (
     compute_tool_binary_sha256,
 )
 
-_REPRO_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "contracts" / "repro-manifest.v1.schema.json"
+_REPRO_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[3] / "contracts" / "repro-manifest.v1.schema.json"
+)
 _REQUIRED_REPRO_KEYS = frozenset(
-    {"schema_version", "attempt_id", "invocation_id", "fingerprint", "runtime_identity", "inputs", "invocation_template"}
+    {
+        "schema_version",
+        "attempt_id",
+        "invocation_id",
+        "fingerprint",
+        "runtime_identity",
+        "inputs",
+        "invocation_template",
+    }
 )
 _REQUIRED_RUNTIME_KEYS = frozenset(
     {"step_id", "step_kind", "capability", "tool_id", "tool_version", "tool_artifact_sha256"}
@@ -37,7 +47,18 @@ _REQUIRED_RUNTIME_KEYS = frozenset(
 
 
 _LOCKED_ENV_KEYS = frozenset(
-    {"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "PWD", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"}
+    {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "PWD",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+    }
 )
 
 
@@ -53,7 +74,7 @@ def _snapshot_workspace_state(workspace_dir: Path) -> str:
             st = p.lstat()
             if p.is_symlink():
                 target = os.readlink(p)
-                h.update(f"L:{rel}:{st.st_mode}:{target}\n".encode("utf-8"))
+                h.update(f"L:{rel}:{st.st_mode}:{target}\n".encode())
             elif p.is_file():
                 fh = hashlib.sha256()
                 with p.open("rb") as fp:
@@ -62,23 +83,28 @@ def _snapshot_workspace_state(workspace_dir: Path) -> str:
                         if not chunk:
                             break
                         fh.update(chunk)
-                h.update(f"F:{rel}:{st.st_mode}:{st.st_size}:{fh.hexdigest()}\n".encode("utf-8"))
+                h.update(f"F:{rel}:{st.st_mode}:{st.st_size}:{fh.hexdigest()}\n".encode())
             else:
-                h.update(f"D:{rel}:{st.st_mode}\n".encode("utf-8"))
+                h.update(f"D:{rel}:{st.st_mode}\n".encode())
         except OSError:
             continue
     return h.hexdigest()
 
 
 def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
-    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest.get("schema_version") != 1:
+    if (
+        not isinstance(manifest, dict)
+        or type(manifest.get("schema_version")) is not int
+        or manifest.get("schema_version") != 1
+    ):
         raise WorkspaceError(
             "contract.incompatible_schema",
             f"Unsupported repro manifest schema_version={manifest.get('schema_version')!r}.",
             category="contract",
             exit_code=23,
         )
-    # P1-05 / P1-N06: Enforce full zero-dependency structural validation even when jsonschema is absent!
+    # P1-05 / P1-N06: Enforce full zero-dependency structural validation even when jsonschema is
+    # absent!
     missing = _REQUIRED_REPRO_KEYS - set(manifest.keys())
     if missing:
         raise WorkspaceError(
@@ -120,7 +146,8 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
     ):
         raise WorkspaceError(
             "contract.incompatible_schema",
-            "repro-manifest.v1.json invocation_template.argv_redacted must be a non-empty list of strings.",
+            "repro-manifest.v1.json invocation_template.argv_redacted "
+            "must be a non-empty list of strings.",
             category="contract",
             exit_code=23,
         )
@@ -140,7 +167,8 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
         except ImportError:
             pass
 
-    # Verify input_manifest_sha256 matches upstream_generation_ids AND validate any declared input file digests!
+    # Verify input_manifest_sha256 matches upstream_generation_ids AND validate any declared input
+    # file digests!
     inputs = manifest.get("inputs")
     if not isinstance(inputs, dict):
         raise WorkspaceError(
@@ -159,7 +187,8 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
     ):
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
-            "repro-manifest inputs must carry upstream_generation_ids and 64-hex input_manifest_sha256.",
+            "repro-manifest inputs must carry upstream_generation_ids "
+            "and 64-hex input_manifest_sha256.",
             category="contract",
             exit_code=23,
         )
@@ -174,13 +203,21 @@ def _validate_repro_manifest(manifest: dict[str, Any]) -> None:
 
 
 def _verify_declared_input_files(workspace_dir: Path, inputs: dict[str, Any]) -> None:
-    """Verify actual content SHA-256 of any declared input files in `inputs.files` / `inputs.input_files` (P1-05)."""
+    """Verify actual content SHA-256 of any declared input files in `inputs.files` /
+    `inputs.input_files` (P1-05).
+    """
     ws_resolved = workspace_dir.resolve()
-    declared = inputs.get("files") if isinstance(inputs.get("files"), dict) else inputs.get("input_files")
+    declared = (
+        inputs.get("files") if isinstance(inputs.get("files"), dict) else inputs.get("input_files")
+    )
     if not isinstance(declared, dict):
         return
     for rel_str, expected_sha in declared.items():
-        if not isinstance(rel_str, str) or not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        if (
+            not isinstance(rel_str, str)
+            or not isinstance(expected_sha, str)
+            or len(expected_sha) != 64
+        ):
             raise WorkspaceError(
                 "artifact.corrupt_or_stale",
                 f"Invalid input file digest entry in repro manifest: {rel_str!r}",
@@ -205,7 +242,8 @@ def _verify_declared_input_files(workspace_dir: Path, inputs: dict[str, Any]) ->
         if actual_sha != expected_sha.lower():
             raise WorkspaceError(
                 "artifact.corrupt_or_stale",
-                f"Declared repro input file digest mismatch for '{rel_str}': expected={expected_sha}, actual={actual_sha}",
+                f"Declared repro input file digest mismatch for '{rel_str}': "
+                f"expected={expected_sha}, actual={actual_sha}",
                 category="contract",
                 exit_code=23,
             )
@@ -222,7 +260,8 @@ def _validate_and_expand_token(
     ws_resolved: Path,
     sb_resolved: Path,
 ) -> str:
-    """Expand `<cwd>` and reject any normalized path targeting original workspace or escaping sandbox (P1-N06)."""
+    """Expand `<cwd>` and reject paths targeting workspace or escaping sandbox (P1-N06)."""
+
     def _check_part(raw_part: str, expanded_part: str) -> None:
         if is_executable:
             return
@@ -249,13 +288,17 @@ def _validate_and_expand_token(
         if _is_path_inside(normalized, ws_resolved):
             raise WorkspaceError(
                 "repro.sandbox_not_isolated",
-                f"Normalized repro argv path '{normalized}' targets original workspace '{ws_resolved}'",
+                f"Normalized repro argv path '{normalized}' "
+                f"targets original workspace '{ws_resolved}'",
                 category="validation",
             )
-        if (had_cwd or ".." in raw_part.split("/") or not p.is_absolute()) and not _is_path_inside(normalized, sb_resolved):
+        if (had_cwd or ".." in raw_part.split("/") or not p.is_absolute()) and not _is_path_inside(
+            normalized, sb_resolved
+        ):
             raise WorkspaceError(
                 "repro.sandbox_not_isolated",
-                f"Normalized repro argv path '{normalized}' escapes isolated sandbox '{sb_resolved}'",
+                f"Normalized repro argv path '{normalized}' "
+                f"escapes isolated sandbox '{sb_resolved}'",
                 category="validation",
             )
 
@@ -276,7 +319,9 @@ def find_repro_manifest(
     invocation_id: str | None = None,
 ) -> Path | None:
     """Locate repro-manifest.v1.json for *attempt_id* across step quarantine directories."""
-    candidates = sorted(workspace_dir.glob(f"*/.quarantine/{attempt_id}/repro/repro-manifest.v1.json"))
+    candidates = sorted(
+        workspace_dir.glob(f"*/.quarantine/{attempt_id}/repro/repro-manifest.v1.json")
+    )
     direct = workspace_dir / ".quarantine" / attempt_id / "repro" / "repro-manifest.v1.json"
     if direct.is_file():
         candidates.insert(0, direct)
@@ -298,7 +343,8 @@ def _assert_sandbox_isolated(workspace_dir: Path, sandbox_dir: Path) -> None:
     if sb_resolved == ws_resolved or ws_resolved in sb_resolved.parents:
         raise WorkspaceError(
             "repro.sandbox_not_isolated",
-            f"Repro sandbox directory '{sb_resolved}' must be strictly outside workspace '{ws_resolved}'.",
+            f"Repro sandbox directory '{sb_resolved}' "
+            f"must be strictly outside workspace '{ws_resolved}'.",
             category="validation",
         )
 
@@ -326,14 +372,16 @@ def run_repro(
     if str(manifest["attempt_id"]) != str(attempt_id):
         raise WorkspaceError(
             "repro.identity_mismatch",
-            f"Requested attempt_id='{attempt_id}' does not match manifest attempt_id='{manifest['attempt_id']}'.",
+            f"Requested attempt_id='{attempt_id}' "
+            f"does not match manifest attempt_id='{manifest['attempt_id']}'.",
             category="contract",
             exit_code=23,
         )
     if invocation_id is not None and str(manifest["invocation_id"]) != str(invocation_id):
         raise WorkspaceError(
             "repro.identity_mismatch",
-            f"Requested invocation_id='{invocation_id}' does not match manifest invocation_id='{manifest['invocation_id']}'.",
+            f"Requested invocation_id='{invocation_id}' "
+            f"does not match manifest invocation_id='{manifest['invocation_id']}'.",
             category="contract",
             exit_code=23,
         )
@@ -389,7 +437,8 @@ def run_repro(
         encoding="utf-8",
     )
 
-    # Materialize sandbox-scoped argv and verify EVERY normalized path stays isolated from live workspace (P1-N06).
+    # Materialize sandbox-scoped argv and verify EVERY normalized path stays isolated from live
+    # workspace (P1-N06).
     ws_resolved = workspace_dir.resolve()
     sb_resolved = sandbox_dir.resolve()
     resolved_argv = tuple(
@@ -402,8 +451,10 @@ def run_repro(
         for idx, tok in enumerate(argv_template)
     )
 
-    # P1-N06: Build sanitized minimal environment where controlled sandbox vars ALWAYS take precedence
-    # over manifest env_whitelist (env_whitelist can NEVER overwrite HOME/TMPDIR/PATH or reference workspace!).
+    # P1-N06: Build sanitized minimal environment where controlled sandbox vars ALWAYS take
+    # precedence
+    # over manifest env_whitelist (env_whitelist can NEVER overwrite HOME/TMPDIR/PATH or reference
+    # workspace!).
     ws_str = str(ws_resolved)
     filtered_whitelist: dict[str, str] = {}
     for k, v in dict((manifest.get("inputs") or {}).get("env_whitelist") or {}).items():
@@ -412,7 +463,8 @@ def run_repro(
         if key_str.upper() in _LOCKED_ENV_KEYS:
             raise WorkspaceError(
                 "repro.sandbox_not_isolated",
-                f"Repro env_whitelist is forbidden from overriding controlled environment key '{key_str}'.",
+                f"Repro env_whitelist is forbidden from overriding "
+                f"controlled environment key '{key_str}'.",
                 category="validation",
             )
         if ws_str and ws_str in val_str:
@@ -450,7 +502,9 @@ def run_repro(
             inherit_env=False,
             log_dir=sandbox_dir / "logs",
             quarantine_dir=sandbox_dir / ".quarantine",
-            upstream_generation_ids=dict((manifest.get("inputs") or {}).get("upstream_generation_ids") or {}),
+            upstream_generation_ids=dict(
+                (manifest.get("inputs") or {}).get("upstream_generation_ids") or {}
+            ),
             backend=str(runtime_id.get("backend") or "cpu"),
             seed=int(runtime_id.get("seed", 0)),
             threads=int(runtime_id.get("threads", 1)),

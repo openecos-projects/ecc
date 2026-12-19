@@ -32,15 +32,19 @@ class SizerDiagnosticExtractor:
             rule_id = str(obs.get("rule_id") or "")
             if not rule_id:
                 continue
+            raw_facts = obs.get("facts")
+            facts_map: Mapping[str, Any] = raw_facts if isinstance(raw_facts, Mapping) else {}
             findings.append(
                 Finding(
                     rule_id=rule_id,
                     rule_version=int(obs.get("rule_version") or 1),
                     summary=str(obs.get("summary") or f"Sizer reported {rule_id}"),
-                    canonical_code=str(obs["canonical_code"]) if obs.get("canonical_code") else None,
+                    canonical_code=(
+                        str(obs["canonical_code"]) if obs.get("canonical_code") else None
+                    ),
                     substage=str(obs["substage"]) if obs.get("substage") else None,
                     severity=obs.get("severity", "error"),  # type: ignore[arg-type]
-                    facts=obs.get("facts") if isinstance(obs.get("facts"), Mapping) else {},
+                    facts=facts_map,
                 )
             )
         return tuple(findings)

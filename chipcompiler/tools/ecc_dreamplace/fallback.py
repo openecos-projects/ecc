@@ -57,7 +57,10 @@ class DreamPlaceFallbackPolicy:
 
         return FallbackProposal(
             target_backend="cpu",
-            reason="Verified pre-solver CUDA/GPU initialization failure; 1-time CPU fallback authorized.",
+            reason=(
+                "Verified pre-solver CUDA/GPU initialization failure; "
+                "1-time CPU fallback authorized."
+            ),
             slot_key=(failure.root_execution_id, failure.step_id, "gpu_to_cpu"),
             preserved_impact="degraded",
         )

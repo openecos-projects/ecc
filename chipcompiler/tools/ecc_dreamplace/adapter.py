@@ -1,4 +1,6 @@
-"""First-party ecc-dreamplace ToolAdapter wired to 9-predicate persistent CAS GPU->CPU fallback (P1-N08)."""
+"""First-party ecc-dreamplace ToolAdapter wired to 9-predicate persistent CAS GPU->CPU fallback
+(P1-N08).
+"""
 
 from __future__ import annotations
 
@@ -98,7 +100,9 @@ class DreamPlaceToolAdapter:
         ecc_module: Any = None,
         runner: ManagedToolRunner | None = None,
     ) -> StepReport:
-        """Production SPI entrypoint executing a DreamPlace workspace step via this adapter (P0-N05)."""
+        """Production SPI entrypoint executing a DreamPlace workspace step via this adapter
+        (P0-N05).
+        """
         import os
 
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
@@ -140,7 +144,7 @@ class DreamPlaceToolAdapter:
             attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=deduplicate_child_terminations(collected_terms),
+            child_terminations=tuple(deduplicate_child_terminations(collected_terms)),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
@@ -198,11 +202,8 @@ class DreamPlaceToolAdapter:
                     if isinstance(report.termination_record, Mapping)
                     else {}
                 )
-                res_events = (
-                    term.get("resource_events")
-                    if isinstance(term.get("resource_events"), list)
-                    else []
-                )
+                raw_res_events = term.get("resource_events")
+                res_events: list[Any] = raw_res_events if isinstance(raw_res_events, list) else []
                 kernel_oom_killed = any(
                     isinstance(ev, Mapping)
                     and (ev.get("oom_killed") is True or ev.get("kind") == "oom_kill")
@@ -251,7 +252,8 @@ class DreamPlaceToolAdapter:
                     new_attempt_id=new_attempt_id,
                     original_failure_attempt_id=attempt_id,
                 ):
-                    # P1-N08: CPU fallback MUST run in a brand-new isolated Attempt staging directory,
+                    # P1-N08: CPU fallback MUST run in a brand-new isolated Attempt staging
+                    # directory,
                     # NEVER reusing the failed GPU attempt's staging directory!
                     cpu_staging = step.staging_dir.parent / new_attempt_id
                     cpu_staging.mkdir(parents=True, exist_ok=True)

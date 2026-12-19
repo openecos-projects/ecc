@@ -76,7 +76,6 @@ def create_cli_project(tmp_path, name="gcd", pdk_root=None, freq=100.0):
     project_dir.mkdir(exist_ok=True)
     (project_dir / "rtl").mkdir(exist_ok=True)
     (project_dir / "constraints").mkdir(exist_ok=True)
-    (project_dir / "runs").mkdir(exist_ok=True)
 
     rtl_file = project_dir / "rtl" / "gcd.v"
     rtl_file.write_text("module gcd(input clk); endmodule\n")

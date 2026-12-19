@@ -3,7 +3,8 @@
 Reads trusted `tool-index.v1.json` generated at build time from packaged
 `chipcompiler/tools/*/tool.toml` manifests:
 - `load_tool_adapter()` raises typed `ToolLoadError` (never returns None — SPI-04).
-- Rejects any untrusted entrypoint outside `chipcompiler.tools.` (`tool.untrusted_entrypoint` — SPI-17).
+- Rejects any untrusted entrypoint outside `chipcompiler.tools.` (`tool.untrusted_entrypoint` —
+  SPI-17).
 - Supports dynamic capability resolution across multiple engine providers (SPI-01 / SPI-02).
 - Supports version-bound `ToolDiagnosticExtractor` selection (SPI-03 / SPI-16).
 """
@@ -90,7 +91,8 @@ def _load_index_raw(index_path: Path = TOOL_INDEX_PATH) -> list[ToolManifest]:
 
 
 def _load_env_plugin_manifests() -> list[ToolManifest]:
-    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS (SPI-04).
+    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS
+    (SPI-04).
 
     Automatically registers each valid plugin's package root (`<tool.toml>.parent.parent`) onto
     `chipcompiler.tools.__path__` so a fresh Worker process with ONLY `ECOS_TOOL_PLUGIN_MANIFESTS`
@@ -120,7 +122,7 @@ def list_tool_manifests(
     index_path: Path = TOOL_INDEX_PATH,
     extra_manifests: tuple[ToolManifest, ...] = (),
 ) -> tuple[ToolManifest, ...]:
-    """Return all registered tool manifests from build-time index + env/explicit plugin manifests."""
+    """Return all registered tool manifests from build-time index and plugin manifests."""
     merged: dict[str, ToolManifest] = {}
     for m in _load_index_raw(index_path):
         merged[m.tool_id] = m
@@ -158,7 +160,9 @@ def resolve_capability_providers(
 
 
 def _assert_trusted_entrypoint(tool_id: str, entrypoint: str) -> tuple[str, str]:
-    """Verify entrypoint belongs strictly to trusted packaged `chipcompiler.tools.` namespace (SPI-17)."""
+    """Verify entrypoint belongs strictly to trusted packaged `chipcompiler.tools.` namespace
+    (SPI-17).
+    """
     if ":" not in entrypoint:
         raise ToolLoadError(
             tool_id,
@@ -175,7 +179,8 @@ def _assert_trusted_entrypoint(tool_id: str, entrypoint: str) -> tuple[str, str]
     ):
         raise ToolLoadError(
             tool_id,
-            f"Refused untrusted tool entrypoint '{entrypoint}' outside '{TRUSTED_ENTRYPOINT_PREFIX}'",
+            f"Refused untrusted tool entrypoint '{entrypoint}' "
+            f"outside '{TRUSTED_ENTRYPOINT_PREFIX}'",
             code="tool.untrusted_entrypoint",
         )
     return mod_name, attr_name
@@ -246,7 +251,9 @@ def resolve_extractor_for_version(
     *,
     default: ToolDiagnosticExtractor | None = None,
 ) -> ToolDiagnosticExtractor | None:
-    """Select version-bound extractor matching *tool_version* without cross-version pollution (SPI-03/16)."""
+    """Select version-bound extractor matching *tool_version* without cross-version pollution
+    (SPI-03/16).
+    """
     for pattern, extractor in extractors_by_pattern.items():
         if pattern != "*" and fnmatch.fnmatch(tool_version, pattern):
             return extractor
@@ -306,7 +313,9 @@ def _module_identity(
     if isinstance(name, str) and name.strip():
         manifest = get_tool_manifest(name.strip(), extra_manifests=extra_manifests)
         if manifest is not None:
-            mod_name, _attr = _assert_trusted_entrypoint(manifest.tool_id, manifest.adapter_entrypoint)
+            mod_name, _attr = _assert_trusted_entrypoint(
+                manifest.tool_id, manifest.adapter_entrypoint
+            )
             parts = mod_name.split(".")
             # e.g. chipcompiler.tools.<pkg>.adapter -> <pkg>
             if len(parts) >= 3 and parts[0] == "chipcompiler" and parts[1] == "tools":

@@ -1,4 +1,5 @@
-"""ADR-D2 Pure Immutable Generation Storage, Persistent Head CAS, NFS Probe, Cross-Process ReaderPin & Reachability GC.
+"""ADR-D2 Pure Immutable Generation Storage, Persistent Head CAS, NFS Probe, Cross-Process ReaderPin
+& Reachability GC.
 
 Storage layout per step directory:
   <step_dir>/
@@ -65,7 +66,7 @@ def _cross_process_store_lock(generations_root: Path | None) -> Iterator[None]:
         return
     generations_root.mkdir(parents=True, exist_ok=True)
     lock_path = (generations_root / STORE_LOCK_NAME).resolve()
-    depths: dict[Path, int] = getattr(_THREAD_FLOCK_DEPTH, "depths", None)
+    depths: dict[Path, int] | None = getattr(_THREAD_FLOCK_DEPTH, "depths", None)
     if depths is None:
         depths = {}
         _THREAD_FLOCK_DEPTH.depths = depths
@@ -111,7 +112,7 @@ def probe_nfs_lock_capability(
     proc_mounts_text: str | None = None,
     has_distributed_mutex: bool = False,
 ) -> NfsCapabilityReport:
-    """Inspect mount options for *path* and fail-closed on unverified mounts or nolock NFS (P0-N04)."""
+    """Inspect mount options for *path* and fail closed on unverified or nolock NFS (P0-N04)."""
     resolved = str(path.resolve())
     if proc_mounts_text is None:
         try:
@@ -156,7 +157,9 @@ def probe_nfs_lock_capability(
             mount_point=None,
             mount_options=(),
             has_cross_host_flock=False,
-            reason=f"No mount entry matched '{resolved}'; refusing unverified shared-storage writes.",
+            reason=(
+                f"No mount entry matched '{resolved}'; refusing unverified shared-storage writes."
+            ),
         )
 
     mount_point, fs_type, options = best_match
@@ -180,7 +183,8 @@ def probe_nfs_lock_capability(
             mount_options=options,
             has_cross_host_flock=False,
             reason=(
-                f"NFS mount '{mount_point}' uses unsupported lock mode ({','.join(sorted(opt_set & {'nolock', 'local_lock=all', 'local_lock=flock'}))}) "
+                f"NFS mount '{mount_point}' uses unsupported lock mode "
+                f"({','.join(sorted(opt_set & {'nolock', 'local_lock=all', 'local_lock=flock'}))}) "
                 "without an external distributed mutex or single-writer proxy."
             ),
         )
@@ -229,6 +233,53 @@ def _write_json_durable(path: Path, payload: Mapping[str, Any]) -> None:
     os.close(fd)
     os.replace(tmp, path)
     _fsync_dir(path.parent)
+
+
+def _normalize_artifact_relpath(relative_path: str) -> str:
+    """Normalize a relative artifact path while preserving dot-prefixed filenames (R8-05)."""
+    raw = relative_path.replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if not raw or raw.startswith("/"):
+        raise WorkspaceError(
+            "artifact.path_traversal",
+            f"Artifact path must be relative and non-empty: {relative_path!r}",
+            category="auth_security",
+        )
+    parts = [part for part in raw.split("/") if part and part != "."]
+    if not parts or any(part == ".." for part in parts):
+        raise WorkspaceError(
+            "artifact.path_traversal",
+            f"Artifact path escapes generation root: {relative_path!r}",
+            category="auth_security",
+        )
+    return "/".join(parts)
+
+
+def _ensure_no_symlink_components(
+    root: Path,
+    rel_posix: str,
+    *,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+    category: str = "auth_security",
+) -> Path:
+    """Reject symlinks on root or any intermediate/leaf component along rel_posix."""
+    if root.is_symlink():
+        raise error_cls(
+            "artifact.symlink_forbidden",
+            f"Generation root is a symlink: {root}",
+            category=category,
+        )
+    cur = root
+    for part in rel_posix.split("/"):
+        cur = cur / part
+        if cur.is_symlink():
+            raise error_cls(
+                "artifact.symlink_forbidden",
+                f"Symlink forbidden in artifact path: {rel_posix}",
+                category=category,
+            )
+    return cur
 
 
 def _sha256_file(file_path: Path) -> str:
@@ -326,7 +377,9 @@ class ReaderPin:
 
 
 class ReaderPinRegistry:
-    """Atomic mutex + persistent on-disk pin/uncertain mirror coordinating ReaderPin and GC (P0-N04)."""
+    """Atomic mutex + persistent on-disk pin/uncertain mirror coordinating ReaderPin and GC
+    (P0-N04).
+    """
 
     def __init__(self, generations_root: Path | None = None) -> None:
         self._lock = threading.RLock()
@@ -405,7 +458,8 @@ class ReaderPinRegistry:
             if not is_active:
                 raise WorkspaceError(
                     "workspace.snapshot_expired",
-                    f"Generation '{generation_id}' is not active (state={state!r}, head={disk_head!r}); rebind to active Head.",
+                    f"Generation '{generation_id}' is not active "
+                    f"(state={state!r}, head={disk_head!r}); rebind to active Head.",
                     category="concurrency",
                 )
             pin = ReaderPin(
@@ -478,7 +532,7 @@ class ReaderPinRegistry:
             return True
 
     def protected_generations(self) -> set[str]:
-        """Return the 3 protected generation classes across BOTH memory and persistent disk state."""
+        """Return the 3 protected generation classes across memory and disk state."""
         with self._lock:
             protected: set[str] = set()
             disk_head = self._disk_active_head()
@@ -630,7 +684,19 @@ class GenerationStore:
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
         )
+        if self.staging_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging root is a symlink: {self.staging_root}",
+                category="contract",
+            )
         staging_dir = self.staging_root / attempt_id
+        if staging_dir.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging directory is a symlink: {staging_dir}",
+                category="contract",
+            )
         staging_dir.mkdir(parents=True, exist_ok=True)
         return staging_dir
 
@@ -656,7 +722,7 @@ class GenerationStore:
         proc_mounts_text: str | None = None,
         has_distributed_mutex: bool = False,
     ) -> CommitResult:
-        """Execute ADR-D2 5-step durable commit with cross-process flock Head CAS fencing (P0-N04)."""
+        """Execute ADR-D2 5-step durable commit with cross-process flock Head CAS (P0-N04)."""
         self.ensure_write_safe(
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
@@ -701,43 +767,93 @@ class GenerationStore:
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Fenced stale writer_generation={writer_generation} <= current={current_head.writer_generation}.",
+                f"Fenced stale writer_generation={writer_generation} "
+                f"<= current={current_head.writer_generation}.",
                 category="concurrency",
             )
 
+        if self.staging_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging root is a symlink: {self.staging_root}",
+                category="contract",
+            )
         staging_dir = self.staging_root / attempt_id
+        if staging_dir.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging directory is a symlink: {staging_dir}",
+                category="contract",
+            )
         if not staging_dir.is_dir():
             raise GenerationCommitError(
                 "artifact.staging_missing",
                 f"Staging directory missing for attempt '{attempt_id}'",
                 category="engine_internal",
             )
-
-        # Step 1: Collect & fsync every data file inside staging (forbid symlinks & hardlinks on ALL files,
-        # INCLUDING any pre-existing root or nested artifact-manifest.v1.json — F01 / R6-05!).
-        entries: list[ArtifactEntry] = []
+        staging_root_real = self.staging_root.resolve()
         staging_real = staging_dir.resolve()
+        if staging_real.parent != staging_root_real:
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging directory escapes staging root: {staging_dir}",
+                category="contract",
+            )
+        if self.generations_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Generations root is a symlink: {self.generations_root}",
+                category="contract",
+            )
+
+        # Pass 1 (READ-ONLY full-tree validation — R8-01): Validate ALL directories and files
+        # (including root and nested artifact-manifest.v1.json) BEFORE unlinking or mutating!
         root_manifest_real = staging_real / MANIFEST_NAME
-        for file_path in sorted(staging_dir.rglob("*")):
-            if file_path.is_symlink():
+        preexisting_root_manifest: Path | None = None
+        validated_files: list[tuple[Path, str, os.stat_result]] = []
+        for entry_path in sorted(staging_dir.rglob("*")):
+            if entry_path.is_symlink():
                 raise GenerationCommitError(
                     "artifact.symlink_forbidden",
-                    f"Symlink forbidden inside immutable generation: {file_path}",
+                    f"Symlink forbidden inside immutable generation: {entry_path}",
                     category="contract",
                 )
-            if not file_path.is_file():
+            resolved_entry = entry_path.resolve()
+            if not resolved_entry.is_relative_to(staging_real):
+                raise GenerationCommitError(
+                    "artifact.symlink_forbidden",
+                    f"Staged entry escapes staging root: {entry_path}",
+                    category="contract",
+                )
+            if entry_path.is_dir():
                 continue
-            st = file_path.stat()
+            if not entry_path.is_file():
+                raise GenerationCommitError(
+                    "artifact.unsupported_file_type",
+                    f"Non-regular file forbidden inside immutable generation: {entry_path}",
+                    category="contract",
+                )
+            st = entry_path.lstat()
             if st.st_nlink > 1:
                 raise GenerationCommitError(
                     "artifact.shared_inode_forbidden",
-                    f"Staged artifact shares a mutable hardlink (nlink={st.st_nlink}): {file_path}",
+                    f"Staged artifact shares a mutable hardlink "
+                    f"(nlink={st.st_nlink}): {entry_path}",
                     category="contract",
                 )
-            if file_path.resolve() == root_manifest_real:
-                file_path.unlink()
+            if resolved_entry == root_manifest_real:
+                preexisting_root_manifest = entry_path
                 continue
-            rel = file_path.relative_to(staging_real).as_posix()
+            rel = resolved_entry.relative_to(staging_real).as_posix()
+            validated_files.append((entry_path, rel, st))
+
+        # Pass 2: Only AFTER complete read-only validation succeeds, remove any single-link
+        # pre-existing root manifest, fsync/hash files, and create manifest exclusively.
+        if preexisting_root_manifest is not None:
+            preexisting_root_manifest.unlink()
+
+        entries: list[ArtifactEntry] = []
+        for file_path, rel, st in validated_files:
             _fsync_file(file_path)
             entries.append(
                 ArtifactEntry(
@@ -749,7 +865,7 @@ class GenerationStore:
                 )
             )
 
-        # Step 2: Write and fsync artifact-manifest.v1.json inside staging using exclusive O_CREAT|O_EXCL.
+        # Step 2: Write and fsync artifact-manifest.v1.json inside staging via O_CREAT|O_EXCL.
         manifest = ArtifactManifest(
             schema_version=1,
             step_id=self.step_id,
@@ -769,13 +885,11 @@ class GenerationStore:
                 category="contract",
             )
         if manifest_path.exists():
-            if manifest_path.stat().st_nlink > 1:
-                raise GenerationCommitError(
-                    "artifact.shared_inode_forbidden",
-                    f"Manifest target shares a hardlink: {manifest_path}",
-                    category="contract",
-                )
-            manifest_path.unlink()
+            raise GenerationCommitError(
+                "artifact.manifest_exists",
+                f"Unexpected pre-existing manifest after validation: {manifest_path}",
+                category="contract",
+            )
         mfd = os.open(
             manifest_path,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
@@ -794,10 +908,10 @@ class GenerationStore:
         # Step 3: fsync staging directory itself.
         _fsync_dir(staging_dir)
 
-        # Step 4: Atomic same-filesystem rename to .generations/<attempt_id> + fsync .generations dir.
+        # Step 4: Atomic same-filesystem rename to .generations/<attempt_id> + fsync .generations.
         self.generations_root.mkdir(parents=True, exist_ok=True)
         target_dir = self.generations_root / attempt_id
-        if target_dir.exists():
+        if target_dir.exists() or target_dir.is_symlink():
             raise GenerationCommitError(
                 "artifact.generation_exists",
                 f"Generation '{attempt_id}' already exists; generations are immutable.",
@@ -808,7 +922,8 @@ class GenerationStore:
 
         final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
 
-        # Step 5: Persist authoritative Head atomically to `.generations/head.json` & retire prior Head.
+        # Step 5: Persist authoritative Head atomically to `.generations/head.json` & retire prior
+        # Head.
         head = GenerationHead(
             schema_version=1,
             step_id=self.step_id,
@@ -843,7 +958,9 @@ class GenerationStore:
         )
 
     def quarantine_staging(self, attempt_id: str) -> Path:
-        """Isolate failed attempt's bounded diagnostics/repro metadata without polluting active Head."""
+        """Isolate failed attempt's bounded diagnostics/repro metadata without polluting active
+        Head.
+        """
         q_dir = self.quarantine_root / attempt_id
         q_dir.mkdir(parents=True, exist_ok=True)
         staging_dir = self.staging_root / attempt_id
@@ -858,7 +975,9 @@ class GenerationStore:
         return q_dir
 
     def collect_garbage(self) -> tuple[list[str], list[str]]:
-        """3-class reachability GC across memory & persistent disk pin/head/uncertain state under cross-process lock."""
+        """3-class reachability GC across memory & persistent disk pin/head/uncertain state under
+        cross-process lock.
+        """
         if not self.generations_root.is_dir():
             return [], []
 
@@ -894,7 +1013,7 @@ class GenerationStore:
     def pin_active_generation(
         self, reader_instance_id: str
     ) -> Iterator[tuple[GenerationHead, Path] | None]:
-        """Hold a real cross-process ReaderPin on active Generation Head for the duration of artifact reads (P0-N04)."""
+        """Hold a cross-process ReaderPin on active Generation Head during artifact reads."""
         head = self.read_head()
         if head is None:
             yield None
@@ -945,7 +1064,8 @@ def pin_step_generation(
     *,
     reader_instance_id: str | None = None,
 ) -> Iterator[PinnedStepSnapshot]:
-    """Hold ONE cross-process ReaderPin on a single verified Generation across multiple artifact reads (R6-06).
+    """Hold ONE cross-process ReaderPin on a single verified Generation across multiple artifact
+    reads (R6-06).
 
     Prevents Head updates mid-signoff from mixing artifacts across two generations, and verifies
     the Generation manifest against Head (attempt_id, step_id, manifest_sha256) up front.
@@ -960,7 +1080,8 @@ def pin_step_generation(
         reader_instance_id=reader_instance_id or f"pin:{os.getpid()}",
     )
     try:
-        # Verify manifest identity & digest immediately against pinned Head before any artifact lookup!
+        # Verify manifest identity & digest immediately against pinned Head before any artifact
+        # lookup!
         resolver = ArtifactResolver(store)
         resolver.verify_head_manifest(head)
         yield PinnedStepSnapshot(step_dir, store, head=head)
@@ -993,7 +1114,8 @@ def resolve_step_artifact(
     *,
     reader_instance_id: str | None = None,
 ) -> Path:
-    """Resolve a step artifact through active Generation Head (fail-closed when Head exists — P0-N04).
+    """Resolve a step artifact through active Generation Head (fail-closed when Head exists —
+    P0-N04).
 
     Prefer ``pin_step_artifact()`` whenever the caller reads the returned path so the cross-process
     ReaderPin stays held across the entire read/copy operation.
@@ -1004,6 +1126,12 @@ def resolve_step_artifact(
         step_id,
         reader_instance_id=reader_instance_id or f"resolve:{os.getpid()}",
     ) as resolved:
+        if resolved is None:
+            raise WorkspaceError(
+                "artifact.missing",
+                f"Required artifact '{relative_path}' could not be resolved.",
+                category="domain_gate",
+            )
         return resolved
 
 
@@ -1013,10 +1141,39 @@ class ArtifactResolver:
     def __init__(self, store: GenerationStore) -> None:
         self._store = store
 
+    def _checked_generation_dir(self, generation_id: str) -> Path:
+        if self._store.generations_root.is_symlink():
+            raise WorkspaceError(
+                "artifact.symlink_forbidden",
+                f"Generations root is a symlink: {self._store.generations_root}",
+                category="auth_security",
+            )
+        raw_gen_dir = self._store.generations_root / generation_id
+        if raw_gen_dir.is_symlink():
+            raise WorkspaceError(
+                "artifact.symlink_forbidden",
+                f"Generation directory is a symlink: {generation_id}",
+                category="auth_security",
+            )
+        gen_dir = raw_gen_dir.resolve()
+        if not gen_dir.is_relative_to(self._store.generations_root.resolve()):
+            raise WorkspaceError(
+                "artifact.path_traversal",
+                f"Generation path escapes generations root: {generation_id}",
+                category="auth_security",
+            )
+        return gen_dir
+
     def verify_head_manifest(self, head: GenerationHead) -> ArtifactManifest:
         """Load and strictly verify that a Generation manifest matches its pinned Head (R6-06)."""
-        gen_dir = (self._store.generations_root / head.active_generation_id).resolve()
+        gen_dir = self._checked_generation_dir(head.active_generation_id)
         manifest_path = gen_dir / MANIFEST_NAME
+        if manifest_path.is_symlink():
+            raise WorkspaceError(
+                "artifact.symlink_forbidden",
+                f"Generation '{head.active_generation_id}' manifest is a symlink.",
+                category="auth_security",
+            )
         if not manifest_path.is_file():
             raise WorkspaceError(
                 "workspace.snapshot_expired",
@@ -1034,7 +1191,10 @@ class ArtifactResolver:
         if manifest.attempt_id != head.active_generation_id:
             raise WorkspaceError(
                 "artifact.corrupt_or_stale",
-                f"Manifest attempt_id '{manifest.attempt_id}' != head '{head.active_generation_id}'.",
+                (
+                    f"Manifest attempt_id '{manifest.attempt_id}' "
+                    f"!= head '{head.active_generation_id}'."
+                ),
                 category="concurrency",
             )
         if not head.step_id or manifest.step_id != head.step_id:
@@ -1057,6 +1217,39 @@ class ArtifactResolver:
             )
         return manifest
 
+    def _verify_entry_file(self, gen_dir: Path, generation_id: str, entry: ArtifactEntry) -> Path:
+        normalized = _normalize_artifact_relpath(entry.relative_path)
+        raw_target = _ensure_no_symlink_components(gen_dir, normalized)
+        target = raw_target.resolve()
+        if not target.is_relative_to(gen_dir):
+            raise WorkspaceError(
+                "artifact.path_traversal",
+                f"Artifact path escapes generation root: {entry.relative_path}",
+                category="auth_security",
+            )
+        if not target.is_file():
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{entry.relative_path}' is missing on disk in '{generation_id}'.",
+                category="concurrency",
+            )
+        try:
+            st = raw_target.lstat()
+            actual_sha = _sha256_file(target)
+        except OSError as exc:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{entry.relative_path}' could not be read: {exc}",
+                category="concurrency",
+            ) from exc
+        if st.st_size != entry.size_bytes or actual_sha != entry.sha256:
+            raise WorkspaceError(
+                "artifact.corrupt_or_stale",
+                f"Artifact '{entry.relative_path}' checksum mismatch in '{generation_id}'.",
+                category="concurrency",
+            )
+        return target
+
     def resolve(
         self,
         generation_id: str,
@@ -1064,11 +1257,27 @@ class ArtifactResolver:
         *,
         expected_head: GenerationHead | None = None,
     ) -> Path:
-        gen_dir = (self._store.generations_root / generation_id).resolve()
         if expected_head is not None:
+            if generation_id != expected_head.active_generation_id:
+                raise WorkspaceError(
+                    "artifact.corrupt_or_stale",
+                    (
+                        f"Requested generation '{generation_id}' does not match "
+                        f"expected head '{expected_head.active_generation_id}'."
+                    ),
+                    category="concurrency",
+                )
             manifest = self.verify_head_manifest(expected_head)
+            gen_dir = self._checked_generation_dir(expected_head.active_generation_id)
         else:
+            gen_dir = self._checked_generation_dir(generation_id)
             manifest_path = gen_dir / MANIFEST_NAME
+            if manifest_path.is_symlink():
+                raise WorkspaceError(
+                    "artifact.symlink_forbidden",
+                    f"Generation '{generation_id}' manifest is a symlink.",
+                    category="auth_security",
+                )
             if not manifest_path.is_file():
                 raise WorkspaceError(
                     "workspace.snapshot_expired",
@@ -1083,7 +1292,7 @@ class ArtifactResolver:
                     category="concurrency",
                 )
         by_path = {f.relative_path: f for f in manifest.files}
-        normalized = Path(relative_path).as_posix().lstrip("./")
+        normalized = _normalize_artifact_relpath(relative_path)
         entry = by_path.get(normalized)
         if entry is None:
             raise WorkspaceError(
@@ -1091,56 +1300,32 @@ class ArtifactResolver:
                 f"Artifact '{relative_path}' is not part of generation '{generation_id}'.",
                 category="domain_gate",
             )
-        raw_target = gen_dir / normalized
-        if raw_target.is_symlink():
-            raise WorkspaceError(
-                "artifact.symlink_forbidden",
-                f"Resolved artifact is a symlink: {relative_path}",
-                category="auth_security",
-            )
-        target = raw_target.resolve()
-        if not target.is_relative_to(gen_dir):
-            raise WorkspaceError(
-                "artifact.path_traversal",
-                f"Artifact path escapes generation root: {relative_path}",
-                category="auth_security",
-            )
-        if not target.is_file():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{relative_path}' is missing on disk in generation '{generation_id}'.",
-                category="concurrency",
-            )
-        # F03 / R6-06: Verify artifact size and SHA-256 against the verified manifest entry!
-        try:
-            st = target.stat()
-            actual_sha = _sha256_file(target)
-        except OSError as exc:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{relative_path}' could not be read: {exc}",
-                category="concurrency",
-            ) from exc
-        if st.st_size != entry.size_bytes or actual_sha != entry.sha256:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{relative_path}' checksum mismatch in generation '{generation_id}'.",
-                category="concurrency",
-            )
-        return target
+        return self._verify_entry_file(gen_dir, generation_id, entry)
 
-    def verify_integrity(self, generation_id: str) -> bool:
-        gen_dir = self._store.generations_root / generation_id
-        manifest_path = gen_dir / MANIFEST_NAME
-        if not manifest_path.is_file():
+    def verify_integrity(
+        self,
+        generation_id: str,
+        *,
+        expected_head: GenerationHead | None = None,
+    ) -> bool:
+        try:
+            if expected_head is not None:
+                if generation_id != expected_head.active_generation_id:
+                    return False
+                manifest = self.verify_head_manifest(expected_head)
+                gen_dir = self._checked_generation_dir(expected_head.active_generation_id)
+            else:
+                gen_dir = self._checked_generation_dir(generation_id)
+                manifest_path = gen_dir / MANIFEST_NAME
+                if manifest_path.is_symlink() or not manifest_path.is_file():
+                    return False
+                manifest = ArtifactManifest.from_file(manifest_path)
+                if manifest.attempt_id != generation_id:
+                    return False
+            for item in manifest.files:
+                self._verify_entry_file(gen_dir, generation_id, item)
+        except (WorkspaceError, OSError, ValueError, KeyError, json.JSONDecodeError):
             return False
-        manifest = ArtifactManifest.from_file(manifest_path)
-        for item in manifest.files:
-            file_path = gen_dir / item.relative_path
-            if not file_path.is_file():
-                return False
-            if _sha256_file(file_path) != item.sha256:
-                return False
         return True
 
 
@@ -1158,20 +1343,30 @@ def evaluate_resume_eligibility(
     expected_upstream_generations: Mapping[str, str] | None = None,
     required_relative_paths: Iterable[str] = (),
 ) -> ResumeDecision:
-    """Unified resume eligibility check over persistent Head and immutable generation manifests."""
-    gen_id = active_generation_id
-    if gen_id is None:
+    """Unified resume eligibility check over verified Head and immutable generation manifests."""
+    try:
         head = store.read_head()
-        gen_id = head.active_generation_id if head is not None else None
-    if not gen_id:
-        return ResumeDecision(eligible=False, reason="no_active_generation")
-    gen_dir = store.generations_root / gen_id
-    manifest_path = gen_dir / MANIFEST_NAME
-    if not manifest_path.is_file():
+    except WorkspaceError:
         return ResumeDecision(
-            eligible=False, reason="manifest_missing", active_generation_id=gen_id
+            eligible=False,
+            reason="head_corrupt",
+            active_generation_id=active_generation_id,
         )
-    manifest = ArtifactManifest.from_file(manifest_path)
+    if head is None:
+        return ResumeDecision(eligible=False, reason="no_active_generation")
+    if active_generation_id is not None and head.active_generation_id != active_generation_id:
+        return ResumeDecision(
+            eligible=False,
+            reason="head_generation_mismatch",
+            active_generation_id=active_generation_id,
+        )
+    gen_id = head.active_generation_id
+    resolver = ArtifactResolver(store)
+    try:
+        manifest = resolver.verify_head_manifest(head)
+    except WorkspaceError as exc:
+        reason = "manifest_missing" if exc.code == "workspace.snapshot_expired" else "head_corrupt"
+        return ResumeDecision(eligible=False, reason=reason, active_generation_id=gen_id)
     if expected_upstream_generations:
         for step, expected_gen in expected_upstream_generations.items():
             if manifest.upstream_generation_ids.get(step) != expected_gen:
@@ -1182,14 +1377,21 @@ def evaluate_resume_eligibility(
                 )
     present = {f.relative_path for f in manifest.files}
     for req in required_relative_paths:
-        if req not in present:
+        try:
+            norm_req = _normalize_artifact_relpath(req)
+        except WorkspaceError:
+            return ResumeDecision(
+                eligible=False,
+                reason=f"invalid_required_artifact:{req}",
+                active_generation_id=gen_id,
+            )
+        if norm_req not in present:
             return ResumeDecision(
                 eligible=False,
                 reason=f"missing_required_artifact:{req}",
                 active_generation_id=gen_id,
             )
-    resolver = ArtifactResolver(store)
-    if not resolver.verify_integrity(gen_id):
+    if not resolver.verify_integrity(gen_id, expected_head=head):
         return ResumeDecision(
             eligible=False, reason="artifact_checksum_mismatch", active_generation_id=gen_id
         )

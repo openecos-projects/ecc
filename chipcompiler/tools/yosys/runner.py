@@ -43,7 +43,8 @@ def _scan_verilog_netlist(
 ) -> tuple[bool, bool, bool, bool, str | None]:
     """Full-stream Verilog lexical scanner for netlist completeness verification (P1-14 / R6-14).
 
-    Handles escaped identifiers (`\\foo.endmodule `, `\\foo.module `, `\\a//b `) BEFORE comment/string
+    Handles escaped identifiers (`\\foo.endmodule `, `\\foo.module `, `\\a//b `) BEFORE
+    comment/string
     scanning, treats `[A-Za-z0-9_$]` as identifier characters (`foo$endmodule`), carries pending
     `module` declarations across newlines (`module\\ntop;`), tracks all open modules so truncated
     trailing modules (`module top; endmodule module another;`) fail, and validates terminal lexer
@@ -186,7 +187,8 @@ def _scan_verilog_netlist(
             i += 1
         if in_escaped_ident:
             # Escaped identifier ended at EOF without trailing whitespace on this line
-            # (only flush at EOF below if stream ends; if line ended with \n, space above flushed it).
+            # (only flush at EOF below if stream ends; if line ended with \n, space above flushed
+            # it).
             pass
     _flush_ident()
     if in_escaped_ident:
@@ -202,7 +204,7 @@ def _scan_verilog_netlist(
 
 
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
-    """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14 / R6-14)."""
+    """Return an error if *netlist* is empty, unreadable, truncated, or lacks the top module."""
     top = workspace.design.top_module or workspace.design.name
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
@@ -365,7 +367,8 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         golden_exists = not golden_path or os.path.exists(golden_path)
         sim_exists = not sim_path or os.path.exists(sim_path)
         if os.path.exists(step.output.verilog or "") and golden_exists and sim_exists:
-            # P1-14: Verify structural integrity (top module + matching endmodule + full gzip stream) across ALL declared outputs!
+            # P1-14: Verify structural integrity (top module + matching endmodule + full gzip
+            # stream) across ALL declared outputs!
             for label, target_netlist in (
                 ("main netlist", step.output.verilog or ""),
                 ("golden netlist", golden_path),

@@ -68,7 +68,7 @@ class SizerSubFlow(SubFlow):
         return self.workspace_step.subflow.steps
 
     def _invalidate_owner_and_suffix(self, *, on_locked_commit=None) -> bool:
-        """Delegate step + downstream invalidation and subflow persistence to the authoritative ledger lock."""
+        """Delegate step invalidation and subflow persistence to the authoritative ledger lock."""
         return invalidate_step_and_suffix(
             self.workspace.flow,
             self.workspace_step.name,

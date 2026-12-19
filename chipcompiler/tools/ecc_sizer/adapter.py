@@ -86,7 +86,9 @@ class SizerToolAdapter:
         ecc_module: Any = None,
         runner: ManagedToolRunner | None = None,
     ) -> StepReport:
-        """Production SPI entrypoint executing an ecc-sizer workspace step via ManagedToolRunner (P0-N05)."""
+        """Production SPI entrypoint executing an ecc-sizer workspace step via ManagedToolRunner
+        (P0-N05).
+        """
         import os
 
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner

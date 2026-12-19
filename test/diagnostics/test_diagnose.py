@@ -60,8 +60,17 @@ def test_aggregate_and_bundle(project, tmp_path, set_flow, inspect_project):
     )
     bundle = tmp_path / "evidence.json"
     args = ("--workspace", "source", "--bundle", str(bundle))
+
+    def _strip_occurrence_ids(obj):
+        if isinstance(obj, dict):
+            return {k: _strip_occurrence_ids(v) for k, v in obj.items() if k != "occurrence_id"}
+        if isinstance(obj, list):
+            return [_strip_occurrence_ids(item) for item in obj]
+        return obj
+
     rc, report = inspect_project("diagnose", *args)
-    assert inspect_project("diagnose", "run", *args) == (rc, report)
+    rc_run, report_run = inspect_project("diagnose", "run", *args)
+    assert (rc_run, _strip_occurrence_ids(report_run)) == (rc, _strip_occurrence_ids(report))
     assert report["root_cause"]["code"] == "macro.manual_placement_required"
     assert report["root_cause"]["blocked_steps"] == ["post_floorplan"]
     assert report["recovery_start_step"] == "macro_placement"
@@ -71,9 +80,13 @@ def test_aggregate_and_bundle(project, tmp_path, set_flow, inspect_project):
     assert "project.missing-directory" in codes
     assert report["actions"][0]["id"] == "open_macro_editor"
     exported = json.loads(bundle.read_text())
+    assert exported["bundle_mode"] == "ExportSafe"
     assert exported["plan"] and exported["versions"]
-    assert exported["parameters"]["synthesis"][0]["value"] == 4
-    assert exported["log_excerpts"]["post_floorplan"] == ["<redacted>", "Placement check failed."]
+    assert exported["redaction_report"]["coverage"]["parameters"] == "keys_only"
+    assert exported["redaction_report"]["coverage"]["raw_logs"] == "excluded"
+    assert exported["parameters"]["synthesis"][0]["param"] == "threads"
+    assert "value" not in exported["parameters"]["synthesis"][0]
+    assert "log_excerpts" not in exported
     assert all(secret not in bundle.read_text() for secret in ("private_bus", "private-key"))
     assert str(project) not in bundle.read_text()
     assert (project / "rtl/gcd.v").read_text().strip() not in bundle.read_text()
@@ -154,10 +167,7 @@ def test_diagnose_retroactively_classifies_utilization_overflow(project, set_flo
     assert root["facts"]["limit_pct"] == 99.0
     action = report["actions"][0]
     assert action["id"] == "fork_candidate"
-    assert action["params"] == {
-        "from_step": "pre_floorplan",
-        "params": {"floorplan.core_util": 0.58},
-    }
+    assert action["params"] == {"from_step": "pre_floorplan"}
 
 
 def test_diagnose_surfaces_non_blocking_checklist_attention(project, set_flow, inspect_project):

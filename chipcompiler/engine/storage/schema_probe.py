@@ -55,13 +55,18 @@ def probe_workspace_schema_readonly(
         )
 
     # Legacy state.json from pre-Alpha v1/v2 workspace
-    if (workspace_dir / "state.json").is_file() and not (workspace_dir / "home" / "flow.json").is_file():
+    if (workspace_dir / "state.json").is_file() and not (
+        workspace_dir / "home" / "flow.json"
+    ).is_file():
         return SchemaProbeReport(
             compatible=False,
             detected_flow_schema=1,
             has_legacy_state_json=True,
             has_legacy_runs_dir=False,
-            reason="Legacy workspace state.json detected without canonical home/flow.json (schema_version=3).",
+            reason=(
+                "Legacy workspace state.json detected without canonical home/flow.json "
+                "(schema_version=3)."
+            ),
         )
 
     flow_path = workspace_dir / "home" / "flow.json"
@@ -101,7 +106,8 @@ def probe_workspace_schema_readonly(
                 has_legacy_runs_dir=False,
                 reason=(
                     f"Workspace schema_version={schema_ver} is incompatible with ECC "
-                    f"(requires schema_version={WORKSPACE_SCHEMA_VERSION}); recreate workspace from RTL/config."
+                    f"(requires schema_version={WORKSPACE_SCHEMA_VERSION}); "
+                    "recreate workspace from RTL/config."
                 ),
             )
         return SchemaProbeReport(

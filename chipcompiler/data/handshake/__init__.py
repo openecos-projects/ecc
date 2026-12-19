@@ -15,6 +15,7 @@ from chipcompiler.data.handshake.files import (
     clear_response,
     load_request,
     load_response,
+    load_verified_response,
     write_request,
     write_response,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "input_design_states",
     "load_request",
     "load_response",
+    "load_verified_response",
     "missing_design_data",
     "analysis_available",
     "parasitics_source",

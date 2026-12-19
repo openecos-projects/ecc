@@ -327,6 +327,4 @@ def _summarize(result: dict, records: list[DiagnosticRecord]) -> None:
         notices=[d for d in diagnostics if d["severity"] == "info"],
     )
     if not result["next_actions"]:
-        result["next_actions"] = list(
-            dict.fromkeys(a["label_fallback"] for a in actions)
-        )
+        result["next_actions"] = list(dict.fromkeys(a["label_fallback"] for a in actions))

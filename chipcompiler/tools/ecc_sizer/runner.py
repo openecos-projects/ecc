@@ -185,7 +185,8 @@ def _run_sizer_pass(
             stderr=subprocess.STDOUT,
             check=False,
         )
-        # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate frozen EccStep!).
+        # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate
+        # frozen EccStep!).
         record_child_termination(
             {
                 "attempt_id": get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID"),

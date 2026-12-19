@@ -54,13 +54,15 @@ def test_python_d5_arbitration_golden_and_permutations(case: dict) -> None:
 
 
 def test_cross_language_python_vs_ts_d5_and_jcs_parity() -> None:
-    """SPI-18: Verify byte-for-byte identical D5 & JCS outputs between Python ECC and TS @ecos/error-core."""
+    """SPI-18: Verify byte-for-byte identical D5 & JCS outputs between Python ECC and TS
+    @ecos/error-core.
+    """
     assert ERROR_CORE_DIST.is_file(), f"Missing built @ecos/error-core dist at {ERROR_CORE_DIST}"
 
     cases = _load_golden_cases()
     jcs_samples = [
         {"b": 2, "a": -0.0, "nested": {"y": True, "x": "ECOS 中文 🚀"}},
-        [1, 0, -0.0, 3.14159, True, False, None, "quote\"slash\\nl\n"],
+        [1, 0, -0.0, 3.14159, True, False, None, 'quote"slash\\nl\n'],
         {"€": 1, "a": 2, "Z": 3, "a_1": 4},
         # P1-N01 RFC 8785 ES2015 boundary floats
         1e-6,
@@ -223,7 +225,10 @@ def test_ranking_and_privacy_projection() -> None:
         "producer": {"rule_maturity": "canonical"},
         "correlation": {"attempt_id": "att_1", "step_id": "placement"},
         "relations": [],
-        "summary": "Failed at /nfs/home/secret/top.v with token=sk_live_secret_12345678 and ecc_pat_deadbeef12345678",
+        "summary": (
+            "Failed at /nfs/home/secret/top.v with token=sk_live_secret_12345678 "
+            "and ecc_pat_deadbeef12345678"
+        ),
         "facts": {"observed_util_bp": 10344, "api_token": "secret12345"},
         "evidence": [
             {"type": "log", "artifact_ref": "step://p/log", "line": 1, "text": "raw stderr"},

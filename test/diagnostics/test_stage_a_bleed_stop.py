@@ -8,7 +8,9 @@ from chipcompiler.tools.yosys import runner as yosys_runner
 
 
 def test_yosys_nonzero_exit_rejected_even_if_netlist_exists(tmp_path, monkeypatch):
-    """FI-16: Yosys writes a syntactically plausible netlist then exits non-zero -> MUST return False."""
+    """FI-16: Yosys writes a syntactically plausible netlist then exits non-zero -> MUST return
+    False.
+    """
     rtl_in = tmp_path / "top.v"
     rtl_in.write_text("module top(input clk); endmodule\n", encoding="utf-8")
     verilog_out = tmp_path / "out.v"
@@ -47,7 +49,7 @@ def test_yosys_nonzero_exit_rejected_even_if_netlist_exists(tmp_path, monkeypatc
         design=SimpleNamespace(top="top", input_filelist=""),
     )
 
-    ok = yosys_runner.run_step(workspace, step)
+    ok = yosys_runner.run_step(workspace, step)  # type: ignore[arg-type]
     assert ok is False
     assert subflow_states and subflow_states[-1][0] == "run yosys"
 

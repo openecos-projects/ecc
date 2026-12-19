@@ -8,11 +8,16 @@ from chipcompiler.utility.tool_log import LogMark, read_log_lines
 LOG = "01_synthesis_yosys/log/synthesis.log"
 
 
-def _failure(tmp_path, *lines: str, kind=FailureKind.TOOL_ERROR, message="worker failed"):
+def _failure(
+    tmp_path, *lines: str, kind=FailureKind.TOOL_ERROR, message="worker failed", raw_returncode=None
+):
     log = tmp_path / LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return step_failure(kind, message, log_file=log, workspace_dir=tmp_path)
+    obs = {"raw_returncode": raw_returncode} if raw_returncode is not None else None
+    return step_failure(
+        kind, message, log_file=log, workspace_dir=tmp_path, resource_observation=obs
+    )
 
 
 def test_the_reason_is_the_first_of_the_last_errors(tmp_path):
@@ -93,7 +98,15 @@ def test_a_message_the_log_repeats_is_not_the_reason(tmp_path):
     ],
 )
 def test_an_uncertain_reason_is_called_possible(tmp_path, kind, message):
-    failure = _failure(tmp_path, "[ERROR DPL-0036] failed", "done", kind=kind, message=message)
+    raw_rc = -9 if "code -9" in message else None
+    failure = _failure(
+        tmp_path,
+        "[ERROR DPL-0036] failed",
+        "done",
+        kind=kind,
+        message=message,
+        raw_returncode=raw_rc,
+    )
 
     assert failure["summary"] == f"{message} Possible reason: [ERROR DPL-0036] failed"
 
