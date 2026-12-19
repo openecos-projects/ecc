@@ -102,6 +102,7 @@ def _run_sizer_pass(
     cmd = get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)]
     active_runner = get_active_managed_runner()
     managed_tool_result_ok = True
+    managed_timed_out = False
     if active_runner is not None:
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
@@ -154,6 +155,13 @@ def _run_sizer_pass(
         term_rec = (
             inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
         )
+        managed_timed_out = bool(inv_report.timed_out) or any(
+            isinstance(ev, dict)
+            and ev.get("reason")
+            in {"step_timeout", "job_timeout", "wall_timeout", "startup_timeout"}
+            and ev.get("dispatch_state") in {"sent", "effective"}
+            for ev in (term_rec.get("stop_events") or ())
+        )
         record_child_termination(
             {
                 "attempt_id": inv_report.attempt_id,
@@ -199,7 +207,14 @@ def _run_sizer_pass(
             8: "tool.floating_point_exception",
             4: "tool.illegal_instruction",
         }
-        code = sig_code_map.get(signum, "step.killed")
+        if managed_timed_out and signum not in sig_code_map:
+            code = "resource.step_timeout"
+            err_kind = FailureKind.TOOL_ERROR.value
+            conf = "confirmed"
+        else:
+            code = sig_code_map.get(signum, "step.killed")
+            err_kind = FailureKind.TOOL_CRASH.value
+            conf = "confirmed" if signum in sig_code_map else "unknown"
         reason = _termination_reason(result.returncode)
         logger.error(
             "%s crashed for step %s: %s, fatal_log_line=%r",
@@ -212,9 +227,9 @@ def _run_sizer_pass(
             StructuredStepError(
                 code=code,
                 message=f"{label} terminated with {reason}",
-                kind=FailureKind.TOOL_CRASH.value,
+                kind=err_kind,
                 substage=label,
-                confidence="confirmed" if signum in sig_code_map else "unknown",
+                confidence=conf,
                 facts={
                     "raw_returncode": result.returncode,
                     "signal_number": signum,

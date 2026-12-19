@@ -246,6 +246,7 @@ class StepReport:
     child_terminations: tuple[Mapping[str, Any], ...] = ()
     committed_generation_id: str | None = None
     committed_generation_dir: Path | None = None
+    upstream_generation_ids: Mapping[str, str] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         raise TypeError(
@@ -288,12 +289,14 @@ _TOOL_RESULT_STATUS_RANK: dict[str, int] = {
 }
 
 
+_CONFIDENCE_RANK: dict[str, int] = {"confirmed": 0, "likely": 1, "unknown": 2}
+
+
 def _merge_stop_events(
     existing_stops: Iterable[Any], new_stops: Iterable[Any]
 ) -> list[dict[str, Any]]:
-    """Merge stop events by event_id, monotonically upgrading dispatch_state (not_sent < sent < effective)."""
+    """Merge stop events by event_id deterministically, upgrading dispatch_state monotonically and keeping min accepted_seq."""
     merged: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
     for raw in (*existing_stops, *new_stops):
         if not isinstance(raw, Mapping):
             continue
@@ -303,26 +306,41 @@ def _merge_stop_events(
         cand = dict(raw)
         if ev_id not in merged:
             merged[ev_id] = cand
-            order.append(ev_id)
             continue
         cur = merged[ev_id]
         cur_rank = _STOP_DISPATCH_RANK.get(str(cur.get("dispatch_state", "")), -1)
         cand_rank = _STOP_DISPATCH_RANK.get(str(cand.get("dispatch_state", "")), -1)
+        cur_seq = cur.get("accepted_seq")
+        cand_seq = cand.get("accepted_seq")
+        valid_cur_seq = isinstance(cur_seq, int) and not isinstance(cur_seq, bool)
+        valid_cand_seq = isinstance(cand_seq, int) and not isinstance(cand_seq, bool)
         if cand_rank > cur_rank:
-            # Upgrade dispatch_state and preserve any additional non-null metadata.
             updated = {**cur, **cand}
             merged[ev_id] = updated
         else:
             for k, v in cand.items():
                 if cur.get(k) is None and v is not None:
                     cur[k] = v
-    return [merged[eid] for eid in order]
+            updated = cur
+        if valid_cur_seq and valid_cand_seq:
+            updated["accepted_seq"] = min(cur_seq, cand_seq)
+        elif valid_cur_seq:
+            updated["accepted_seq"] = cur_seq
+        elif valid_cand_seq:
+            updated["accepted_seq"] = cand_seq
+
+    def _stop_sort_key(ev: dict[str, Any]) -> tuple[int, str]:
+        seq = ev.get("accepted_seq")
+        seq_key = seq if isinstance(seq, int) and not isinstance(seq, bool) else (1 << 31)
+        return (seq_key, str(ev.get("event_id") or ""))
+
+    return sorted(merged.values(), key=_stop_sort_key)
 
 
 def deduplicate_child_terminations(
     entries: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Collapse duplicate child termination entries for the same invocation (merging stop_events monotonically)."""
+    """Collapse duplicate child termination entries for the same invocation (merging stop_events & confidence deterministically)."""
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     ordered_keys: list[tuple[Any, ...]] = []
     for raw in entries:
@@ -346,13 +364,32 @@ def deduplicate_child_terminations(
             existing["timed_out"] = bool(existing.get("timed_out", False)) or bool(
                 item.get("timed_out", False)
             )
-            for field in (
-                "effective_stop_event_id",
-                "domain_failure_code",
-                "domain_failure_confidence",
+            if (
+                existing.get("effective_stop_event_id") is None
+                and item.get("effective_stop_event_id") is not None
             ):
-                if existing.get(field) is None and item.get(field) is not None:
-                    existing[field] = item[field]
+                existing["effective_stop_event_id"] = item["effective_stop_event_id"]
+            # Order-independent domain failure selection (confirmed < likely < unknown, then code)
+            cand_code = item.get("domain_failure_code")
+            if isinstance(cand_code, str) and cand_code:
+                cur_code = existing.get("domain_failure_code")
+                cand_conf = str(item.get("domain_failure_confidence") or "unknown")
+                cur_conf = str(existing.get("domain_failure_confidence") or "unknown")
+                if (
+                    not isinstance(cur_code, str)
+                    or not cur_code
+                    or (
+                        _CONFIDENCE_RANK.get(cand_conf, 2),
+                        cand_code,
+                    )
+                    < (
+                        _CONFIDENCE_RANK.get(cur_conf, 2),
+                        cur_code,
+                    )
+                ):
+                    existing["domain_failure_code"] = cand_code
+                    if item.get("domain_failure_confidence") is not None:
+                        existing["domain_failure_confidence"] = item["domain_failure_confidence"]
             cur_tr = str(existing.get("tool_result_status") or "")
             new_tr = str(item.get("tool_result_status") or "")
             if _TOOL_RESULT_STATUS_RANK.get(new_tr, -1) > _TOOL_RESULT_STATUS_RANK.get(cur_tr, -1):

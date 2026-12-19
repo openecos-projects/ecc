@@ -150,6 +150,20 @@ def recognize_cause(
                     [],
                     arb_conf,
                 )
+            if arb_conf == "confirmed" and arb_code not in {
+                "tool.unclassified_failure",
+                "step.killed",
+                "resource.oom_killed",
+                "resource.out_of_memory",
+            }:
+                return Cause(
+                    arb_code,
+                    FailureKind.TOOL_ERROR,
+                    message,
+                    {},
+                    [],
+                    arb_conf,
+                )
     if was_killed(message, raw_returncode=raw_rc):
         return _killed(resource_observation)
     if step_name:

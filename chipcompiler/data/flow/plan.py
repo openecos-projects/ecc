@@ -174,12 +174,16 @@ def plan_flow(
     if start is not None and start in skipped:
         raise ValueError(f"{start!r} starts the flow range and cannot be skipped")
     steps = _with_inserted(_chain_steps(chain[first : last + 1], skipped), inserted)
+    step_tools = {name: tool for name, tool in chain}
+    for step in steps:
+        step_tools[step.name] = step.tool
     enabled = [step.name for step in steps if step.enabled]
     return FlowPlan(
         steps=steps,
-        available=_available_before(names, enabled[0]),
+        available=_available_before(names, enabled[0], tools=step_tools),
         violations=tuple(
-            _with_fixes(violation, steps, names) for violation in _check(enabled, names)
+            _with_fixes(violation, steps, names, tools=step_tools)
+            for violation in _check(enabled, names, tools=step_tools)
         ),
     )
 
@@ -224,8 +228,17 @@ def _with_inserted(
     return tuple(result)
 
 
-def _available_before(chain_names: Sequence[str], entry: str) -> frozenset[DesignData]:
-    return design_data_after(chain_names[: chain_names.index(entry)], available=_CHAIN_INPUT)
+def _available_before(
+    chain_names: Sequence[str],
+    entry: str,
+    *,
+    tools: dict[str, str] | None = None,
+) -> frozenset[DesignData]:
+    return design_data_after(
+        chain_names[: chain_names.index(entry)],
+        available=_CHAIN_INPUT,
+        tools=tools,
+    )
 
 
 def entry_design_states(entry: str) -> frozenset[DesignState]:
@@ -244,12 +257,25 @@ def entry_design_states(entry: str) -> frozenset[DesignState]:
     )
 
 
-def _check(enabled: Sequence[str], chain_names: Sequence[str]) -> tuple[FlowViolation, ...]:
-    return check_flow(enabled, available=_available_before(chain_names, enabled[0]))
+def _check(
+    enabled: Sequence[str],
+    chain_names: Sequence[str],
+    *,
+    tools: dict[str, str] | None = None,
+) -> tuple[FlowViolation, ...]:
+    return check_flow(
+        enabled,
+        available=_available_before(chain_names, enabled[0], tools=tools),
+        tools=tools,
+    )
 
 
 def _with_fixes(
-    violation: FlowViolation, steps: Sequence[PlannedStep], chain_names: Sequence[str]
+    violation: FlowViolation,
+    steps: Sequence[PlannedStep],
+    chain_names: Sequence[str],
+    *,
+    tools: dict[str, str] | None = None,
 ) -> PlanViolation:
     position = next(index for index, step in enumerate(steps) if step.name == violation.step)
     fixes: list[str] = []
@@ -260,7 +286,7 @@ def _with_fixes(
         remaining = next(
             (
                 item.missing
-                for item in _check(trial, chain_names)
+                for item in _check(trial, chain_names, tools=tools)
                 if item.step == violation.step and item.severity is violation.severity
             ),
             frozenset[DesignData](),

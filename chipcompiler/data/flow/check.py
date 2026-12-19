@@ -4,7 +4,7 @@ Each step adds the design data it provides, and its placement legality decides
 whether the placement is legal afterwards; nothing else is ever taken away.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -26,7 +26,10 @@ class FlowViolation:
 
 
 def check_flow(
-    steps: Iterable[str], *, available: Iterable[DesignData]
+    steps: Iterable[str],
+    *,
+    available: Iterable[DesignData],
+    tools: Mapping[str, str] | None = None,
 ) -> tuple[FlowViolation, ...]:
     """Every violation along *steps*, in flow order.
 
@@ -37,12 +40,13 @@ def check_flow(
     present: set[DesignData] = set(available)
     violations: list[FlowViolation] = []
     for step in steps:
-        policy = flow_step_policy(step)
+        step_tool = tools.get(step) if tools is not None else None
+        policy = flow_step_policy(step, tool=step_tool)
         if missing := policy.requires - present:
             violations.append(FlowViolation(step, Severity.ERROR, missing))
         if missing_optional := policy.uses - present:
             violations.append(FlowViolation(step, Severity.WARNING, missing_optional))
-        _advance(step, present)
+        _advance(step, present, tool=step_tool)
     return tuple(violations)
 
 
@@ -55,7 +59,11 @@ def step_provides(step: str, item: DesignData, *, tool: str | None = None) -> bo
 
 
 def design_data_after(
-    steps: Iterable[str], *, available: Iterable[DesignData], tool: str | None = None
+    steps: Iterable[str],
+    *,
+    available: Iterable[DesignData],
+    tool: str | None = None,
+    tools: Mapping[str, str] | None = None,
 ) -> frozenset[DesignData]:
     """The design data present after running *steps* in order from *available*.
 
@@ -64,7 +72,8 @@ def design_data_after(
     """
     present: set[DesignData] = set(available)
     for step in steps:
-        _advance(step, present, tool=tool)
+        step_tool = tools.get(step, tool) if tools is not None else tool
+        _advance(step, present, tool=step_tool)
     return frozenset(present)
 
 

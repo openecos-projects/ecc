@@ -639,6 +639,12 @@ class ToolResultWriter {
   static bool PublishFromEnv(const ToolResultPayload& payload,
                              std::string& error_out,
                              bool allow_overwrite = false) {
+    // F10 / R6-10: Reject empty ECOS_ATTEMPT_ID even when ECOS_TOOL_RESULT_DIR_FD is open and valid!
+    const char* attempt_env = std::getenv("ECOS_ATTEMPT_ID");
+    if (attempt_env != nullptr && attempt_env[0] == '\0') {
+      error_out = "ECOS_ATTEMPT_ID is set but empty";
+      return false;
+    }
     const char* dir_fd_env = std::getenv("ECOS_TOOL_RESULT_DIR_FD");
     if (dir_fd_env != nullptr) {
       if (dir_fd_env[0] == '\0') {
@@ -654,7 +660,6 @@ class ToolResultWriter {
       return PublishToDirFd(
           static_cast<int>(parsed_fd), "tool-result.v1.json", payload, error_out, allow_overwrite);
     }
-    const char* attempt_env = std::getenv("ECOS_ATTEMPT_ID");
     if (attempt_env != nullptr) {
       error_out = "ECOS_TOOL_RESULT_DIR_FD is required for managed invocations (ECOS_ATTEMPT_ID set)";
       return false;

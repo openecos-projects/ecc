@@ -399,9 +399,19 @@ def _run_step(
     from chipcompiler.tools.protocol import is_in_step_worker
 
     prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
+    merged_upstream = {
+        **upstream_ids,
+        **(
+            dict(prepared.metadata["upstream_generation_ids"])
+            if isinstance(prepared.metadata.get("upstream_generation_ids"), dict)
+            else {}
+        ),
+    }
     report = adapter.execute(prepared, managed_runner)
+    if merged_upstream and not report.upstream_generation_ids:
+        report = replace(report, upstream_generation_ids=merged_upstream)
     if report.status == "ok" and not is_in_step_worker():
-        commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=upstream_ids)
+        commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=merged_upstream)
         return replace(
             report,
             committed_generation_id=commit.generation_id,

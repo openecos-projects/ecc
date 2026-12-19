@@ -157,9 +157,29 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     Success, its response describes a replaced or failed run and is linked
     unanswered. A step then fails closed on the data the link would have
     provided (``missing_design_data``) instead of reading stale outputs.
+    Falls back to the committed Generation's immutable ``rsp.json`` if the
+    derived step-directory mirror is missing or unreadable (F02 / R6-04).
     """
     directory = recorded_step_directory(record)
     if record.get("state") != StateEnum.Success.value:
         return UpstreamResponse(directory, None)
-    response = load_response(workspace_directory / directory)
+    step_dir = workspace_directory / directory
+    response = None
+    try:
+        response = load_response(step_dir)
+    except OSError:
+        response = None
+    if response is None:
+        from chipcompiler.engine.storage.generations import GenerationStore
+
+        step_name = str(record.get("name") or "step")
+        try:
+            store = GenerationStore(step_dir, step_name)
+            head = store.read_head()
+            if head is not None:
+                gen_rsp = load_response(store.generations_root / head.active_generation_id)
+                if gen_rsp is not None and gen_rsp.attempt_id == head.active_generation_id:
+                    response = gen_rsp
+        except Exception:
+            response = None
     return UpstreamResponse(directory, None if response is None else response.attempt_id)
