@@ -230,15 +230,19 @@ def test_f04_and_f05_ledger_memory_rollback_paired_pointers_and_snapshot_reset(t
     assert state_doc["manifest_sha256"] == commit_b.head.manifest_sha256
     assert flow_doc["step_results_digest"] == results_digest(flow_doc["steps"])
 
-    # R10-05 #1: Removing manifest_sha256 from state.json -> reload rejects incomplete state.json
+    # R10-05 #1 / R11-13: Removing manifest_sha256 from state.json -> reload genuinely loads
+    # state.json (digest matches reloaded ledger!) and rejects the incomplete pointer record!
     del state_doc["manifest_sha256"]
+    state_doc["runtime"] = "0:9:99"
     (step1_dir / "state.json").write_text(json.dumps(state_doc), encoding="utf-8")
     reloaded = json.loads((ws / "home" / "flow.json").read_text(encoding="utf-8"))
     del reloaded["steps"][0]["active_generation_id"]
     del reloaded["steps"][0]["manifest_sha256"]
+    reloaded["step_results_digest"] = results_digest(reloaded["steps"])
     apply_step_results(reloaded, ws, digest_field="step_results_digest")
     assert "active_generation_id" not in reloaded["steps"][0]
     assert "manifest_sha256" not in reloaded["steps"][0]
+    assert reloaded["steps"][0]["runtime"] != "0:9:99"
 
     # R10-05 #4: Snapshot invalidation clears BOTH active_generation_id AND manifest_sha256!
     snap_ws = Workspace(directory=ws, design=OriginDesign(name="gcd", top_module="gcd"))

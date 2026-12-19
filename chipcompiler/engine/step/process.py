@@ -571,7 +571,9 @@ def _authoritative_request_upstream(
             rsp = load_verified_response(
                 request.workspace_directory / step_dir_name,
                 expected_attempt_id=link.attempt_id,
+                expected_manifest_sha256=link.manifest_sha256,
                 require_success=True,
+                require_committed=link.require_committed,
             )
             if rsp is not None and rsp.step:
                 step_name = rsp.step
@@ -1098,9 +1100,10 @@ def run_step_worker(
                     [*(result.get("child_terminations") or []), *scoped_collected],
                     attempt_id=request.attempt_id,
                 )
-        # R6-03 / F10: An already-established timeout / effective stop / invalid structured tool
-        # result MUST block publication BEFORE check_step_result and Generation commit even if
-        # child exited 0!
+        # R6-03 / F10 / R11-01 / R11-08: An already-established fatal native signal, timeout,
+        # effective stop, or invalid structured tool result MUST block publication BEFORE
+        # check_step_result and Generation commit even if child exited 0 or report status == "ok"!
+        fatal_native_signals = {4, 6, 7, 8, 11}
         attempt_terms = [
             clean
             for t in (result.get("child_terminations") or ())
@@ -1113,7 +1116,37 @@ def run_step_worker(
             is not None
         ]
         for term in attempt_terms:
-            has_stop = bool(term.get("timed_out")) or bool(term.get("effective_stop_event_id"))
+            obs_exit = term.get("observed_exit")
+            obs_map = obs_exit if isinstance(obs_exit, Mapping) else None
+            rc_candidates = (
+                term.get("raw_returncode"),
+                obs_map.get("raw_returncode") if obs_map is not None else None,
+            )
+            sig_candidates = (
+                term.get("signal_number"),
+                obs_map.get("signal_number") if obs_map is not None else None,
+            )
+            fatal_sig: int | None = None
+            for cand_sig in sig_candidates:
+                if type(cand_sig) is int and cand_sig in fatal_native_signals:
+                    fatal_sig = cand_sig
+                    break
+            if fatal_sig is None:
+                for cand_rc in rc_candidates:
+                    if type(cand_rc) is int and cand_rc < 0 and (-cand_rc) in fatal_native_signals:
+                        fatal_sig = -cand_rc
+                        break
+            if fatal_sig is not None:
+                ok = False
+                if not result.get("error"):
+                    result["error"] = (
+                        f"step {request.step} child terminated with fatal native signal {fatal_sig}"
+                    )
+                break
+            eff_stop = term.get("effective_stop_event_id")
+            has_stop = (term.get("timed_out") is True) or (
+                isinstance(eff_stop, str) and bool(eff_stop)
+            )
             raw_term_stops = term.get("stop_events")
             if not has_stop and isinstance(raw_term_stops, list):
                 has_stop = any(
@@ -1247,10 +1280,38 @@ def run_step_worker(
                         f"{dict(verified_manifest.upstream_generation_ids)!r} does not match "
                         f"expected {effective_upstream!r}"
                     )
+                # R11-07: Validate the precommitted generation's immutable rsp.json links against
+                # the accepted StepRequest so a precommitted response cannot contradict its manifest
+                # or accepted request!
+                precommitted_rsp = load_verified_response(
+                    step_dir,
+                    expected_attempt_id=precommitted_gen_id,
+                    expected_manifest_sha256=head.manifest_sha256,
+                    expected_step=request.step,
+                    require_success=True,
+                    require_committed=True,
+                )
+                if precommitted_rsp is None:
+                    raise RuntimeError(
+                        f"precommitted generation '{precommitted_gen_id}' missing verified "
+                        f"successful {RSP_FILE}"
+                    )
+                if (
+                    precommitted_rsp.tool != request.tool
+                    or precommitted_rsp.design_source != request.design_source
+                    or dict(precommitted_rsp.upstream) != dict(request.upstream)
+                ):
+                    raise RuntimeError(
+                        f"precommitted generation '{precommitted_gen_id}' {RSP_FILE} provenance "
+                        f"(design_source={precommitted_rsp.design_source!r}, "
+                        f"upstream={dict(precommitted_rsp.upstream)!r}) does not match accepted "
+                        f"request (design_source={request.design_source!r}, "
+                        f"upstream={dict(request.upstream)!r})"
+                    )
                 result["active_generation_id"] = precommitted_gen_id
                 result["manifest_sha256"] = head.manifest_sha256
                 result["committed"] = True
-                committed_pending_response = pending_response
+                committed_pending_response = precommitted_rsp
             else:
                 gen_store = GenerationStore(step_dir, str(step.name or "step"))
                 staging_dir = gen_store.prepare_staging(payload["attempt_id"])

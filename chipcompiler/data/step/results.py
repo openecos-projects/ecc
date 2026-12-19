@@ -79,22 +79,47 @@ def validate_generation_pointer(
 def synchronize_step_generation_pointers(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
-) -> None:
+) -> dict[str, tuple[str, str] | None]:
     """Validate and derive one authoritative generation pointer pair BEFORE ledger/state save.
 
     Ensures ``home/flow.json``, ``step_results_digest``, and every ``<step>/state.json`` see the
-    exact same ``(active_generation_id, manifest_sha256)`` pair (R10-05).
+    exact same ``(active_generation_id, manifest_sha256)`` pair, rejects incomplete or fabricated
+    pointers even when a step directory is absent, and returns the observed on-disk Head snapshot
+    so ``persist_step_results`` detects concurrent Head changes (R10-05 / R11-05).
     """
+    observed_heads: dict[str, tuple[str, str] | None] = {}
     for record in records:
-        directory = _directory(record)
-        if directory is None or not (workspace_directory / directory).is_dir():
-            continue
-        step_dir = workspace_directory / directory
         step_name = str(record.get("name") or "step")
         rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
+        directory = _directory(record)
+        step_dir = (workspace_directory / directory) if directory is not None else None
+        if step_dir is None or not step_dir.is_dir():
+            if rec_gen is not None:
+                raise WorkspaceError(
+                    "workspace.revision_conflict",
+                    (
+                        f"Step '{step_name}' claims generation pointer ({rec_gen!r}) "
+                        "without an existing step directory or committed Head."
+                    ),
+                    category="concurrency",
+                )
+            continue
+        assert directory is not None
         with generation_store_lock(step_dir / ".generations", create=False):
             head = read_generation_head(step_dir, expected_step_id=step_name)
+            observed_heads[directory] = (
+                None if head is None else (head.active_generation_id, head.manifest_sha256)
+            )
             if head is None:
+                if rec_gen is not None:
+                    raise WorkspaceError(
+                        "workspace.revision_conflict",
+                        (
+                            f"Step '{step_name}' claims generation pointer ({rec_gen!r}) "
+                            "without an authoritative committed Head."
+                        ),
+                        category="concurrency",
+                    )
                 continue
             if rec_gen is not None:
                 if rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256:
@@ -107,12 +132,14 @@ def synchronize_step_generation_pointers(
                         ),
                         category="concurrency",
                     )
+                verify_generation_head_and_manifest(step_dir, head, expected_step_id=step_name)
             elif record.get("state") == StateEnum.Success.value:
                 verify_generation_head_and_manifest(step_dir, head, expected_step_id=step_name)
                 if isinstance(record, MutableMapping):
                     mutable = cast("MutableMapping[str, object]", record)
                     mutable["active_generation_id"] = head.active_generation_id
                     mutable["manifest_sha256"] = head.manifest_sha256
+    return observed_heads
 
 
 def step_results(record: Mapping[str, object]) -> dict[str, object]:
@@ -138,27 +165,57 @@ def results_digest(records: Iterable[object]) -> str:
 
 
 def persist_step_results(
-    workspace_directory: Path, records: Sequence[Mapping[str, object]]
+    workspace_directory: Path,
+    records: Sequence[Mapping[str, object]],
+    *,
+    expected_heads: Mapping[str, tuple[str, str] | None] | None = None,
 ) -> list[tuple[Path, str | None]]:
     """Write ``state.json`` into every existing step directory whose results changed.
 
     Returns each written file with its previous content (None when it did not
     exist) so the caller can roll back. Any failure (``OSError``, ``WorkspaceError``,
-    etc.) rolls back every file already written before re-raising (F04 / F05).
+    etc.) rolls back every file already written before re-raising (F04 / F05 / R11-05).
+    When *expected_heads* is provided (from :func:`synchronize_step_generation_pointers`),
+    persists the exact already-synchronized record and fails closed if any step's on-disk
+    Head changed concurrently between synchronization and persistence.
     """
     written: list[tuple[Path, str | None]] = []
     try:
         for record in records:
+            step_name = str(record.get("name") or "step")
+            rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
             directory = _directory(record)
             if directory is None or not (workspace_directory / directory).is_dir():
+                if rec_gen is not None:
+                    raise WorkspaceError(
+                        "workspace.revision_conflict",
+                        (
+                            f"Step '{step_name}' claims generation pointer ({rec_gen!r}) "
+                            "without an existing step directory or committed Head."
+                        ),
+                        category="concurrency",
+                    )
                 continue
             step_dir = workspace_directory / directory
             path = step_dir / STATE_FILE
-            step_name = str(record.get("name") or "step")
-            rec_gen, rec_sha = validate_generation_pointer(record, step_name=step_name)
             with generation_store_lock(step_dir / ".generations", create=False):
                 head = read_generation_head(step_dir, expected_step_id=step_name)
-                if head is not None:
+                observed = (
+                    None if head is None else (head.active_generation_id, head.manifest_sha256)
+                )
+                if expected_heads is not None:
+                    if expected_heads.get(directory) != observed:
+                        raise WorkspaceError(
+                            "workspace.revision_conflict",
+                            (
+                                f"Concurrent generation Head change on '{step_name}' during "
+                                f"ledger save: expected {expected_heads.get(directory)!r}, "
+                                f"observed {observed!r}."
+                            ),
+                            category="concurrency",
+                        )
+                    effective_record: Mapping[str, object] = record
+                elif head is not None:
                     if rec_gen is not None and (
                         rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256
                     ):
@@ -171,11 +228,16 @@ def persist_step_results(
                             ),
                             category="concurrency",
                         )
-                    if rec_gen is None and record.get("state") == StateEnum.Success.value:
+                    if rec_gen is not None:
                         verify_generation_head_and_manifest(
                             step_dir, head, expected_step_id=step_name
                         )
-                        effective_record: Mapping[str, object] = {
+                        effective_record = record
+                    elif record.get("state") == StateEnum.Success.value:
+                        verify_generation_head_and_manifest(
+                            step_dir, head, expected_step_id=step_name
+                        )
+                        effective_record = {
                             **record,
                             "active_generation_id": head.active_generation_id,
                             "manifest_sha256": head.manifest_sha256,
@@ -183,6 +245,15 @@ def persist_step_results(
                     else:
                         effective_record = record
                 else:
+                    if rec_gen is not None:
+                        raise WorkspaceError(
+                            "workspace.revision_conflict",
+                            (
+                                f"Step '{step_name}' claims generation pointer ({rec_gen!r}) "
+                                "without an authoritative committed Head."
+                            ),
+                            category="concurrency",
+                        )
                     effective_record = record
                 text = _state_text(effective_record)
                 previous = _read_text(path)

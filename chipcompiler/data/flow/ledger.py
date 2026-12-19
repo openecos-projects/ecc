@@ -140,13 +140,16 @@ def save_ledger(flow) -> bool:
                 flow.data.pop("steps", None)
 
         try:
+            observed_heads: dict[str, tuple[str, str] | None] | None = None
             if workspace_directory is not None:
                 _reset_stale_steps(workspace_directory, records)
-                synchronize_step_generation_pointers(workspace_directory, records)
+                observed_heads = synchronize_step_generation_pointers(workspace_directory, records)
             flow.data[SCHEMA_VERSION_FIELD] = FLOW_JSON_SCHEMA_VERSION
             stamp_flow_topology(flow.data)
             if workspace_directory is not None:
-                written = persist_step_results(workspace_directory, records)
+                written = persist_step_results(
+                    workspace_directory, records, expected_heads=observed_heads
+                )
                 flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
             if json_write(path, deepcopy(flow.data)):
                 return True
@@ -388,13 +391,22 @@ def invalidate_step_and_suffix(
             return False
         if on_locked_commit is not None:
             try:
-                on_locked_commit()
+                commit_ok = on_locked_commit()
             except Exception:
                 flow.data = previous_data
                 save_ledger(flow)
                 if log is not None:
                     log.error(
                         "Failed to commit subflow state for %s; rolled back ledger", step_name
+                    )
+                return False
+            if commit_ok is False:
+                flow.data = previous_data
+                save_ledger(flow)
+                if log is not None:
+                    log.error(
+                        "Subflow commit callback returned False for %s; rolled back ledger",
+                        step_name,
                     )
                 return False
         return True

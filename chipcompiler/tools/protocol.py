@@ -380,14 +380,32 @@ def stop_event_matches_scope(
     attempt_id: str | None = None,
     invocation_id: str | None = None,
 ) -> bool:
-    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (R10-09)."""
+    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id,
+    checking both top-level fields and nested ``runtime_identity`` (R10-09 / R11-08).
+    """
     if not isinstance(ev, Mapping):
         return False
+    rt = ev.get("runtime_identity")
+    rt_map = rt if isinstance(rt, Mapping) else None
+
     ev_att = ev.get("attempt_id")
-    if attempt_id and isinstance(ev_att, str) and ev_att and ev_att != attempt_id:
+    rt_att = rt_map.get("attempt_id") if rt_map is not None else None
+    norm_ev_att = ev_att if isinstance(ev_att, str) and ev_att else None
+    norm_rt_att = rt_att if isinstance(rt_att, str) and rt_att else None
+    if norm_ev_att is not None and norm_rt_att is not None and norm_ev_att != norm_rt_att:
         return False
+    resolved_att = norm_ev_att or norm_rt_att
+    if attempt_id and resolved_att is not None and resolved_att != attempt_id:
+        return False
+
     ev_inv = ev.get("invocation_id")
-    return not (invocation_id and isinstance(ev_inv, str) and ev_inv and ev_inv != invocation_id)
+    rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
+    norm_ev_inv = ev_inv if isinstance(ev_inv, str) and ev_inv else None
+    norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
+    if norm_ev_inv is not None and norm_rt_inv is not None and norm_ev_inv != norm_rt_inv:
+        return False
+    resolved_inv = norm_ev_inv or norm_rt_inv
+    return not (invocation_id and resolved_inv is not None and resolved_inv != invocation_id)
 
 
 def sanitize_termination_record(
@@ -464,9 +482,12 @@ def sanitize_termination_record(
                     foreign_ev_ids.add(ev_id)
         cleaned["stop_events"] = scoped_stops
 
-    raw_eff_id = cleaned.get("effective_stop_event_id")
-    if isinstance(raw_eff_id, str) and raw_eff_id and raw_eff_id not in kept_ev_ids:
-        cleaned["effective_stop_event_id"] = None
+    if "timed_out" in cleaned:
+        cleaned["timed_out"] = cleaned.get("timed_out") is True
+    if "effective_stop_event_id" in cleaned:
+        raw_eff_id = cleaned.get("effective_stop_event_id")
+        if not (isinstance(raw_eff_id, str) and raw_eff_id and raw_eff_id in kept_ev_ids):
+            cleaned["effective_stop_event_id"] = None
     return cleaned
 
 

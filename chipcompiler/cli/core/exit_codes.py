@@ -57,3 +57,31 @@ def exit_code_for_arbitration(resolution: Mapping[str, Any] | Any) -> int:
     if job_status == "timeout":
         return EXIT_TIMEOUT
     return EXIT_ERROR
+
+
+def resolve_flow_failure_exit_code(
+    flow_data: Mapping[str, Any] | None,
+    failed_step: str | None,
+) -> int:
+    """Project authoritative ECC CLI exit code from D5 arbitration / failure facts (P0-N05)."""
+    step_records = (flow_data or {}).get("steps", [])
+    failed_entry = next(
+        (s for s in step_records if isinstance(s, Mapping) and s.get("name") == failed_step),
+        None,
+    )
+    failure_info = failed_entry.get("failure") if isinstance(failed_entry, Mapping) else None
+    obs_info = (
+        failed_entry.get("resource_observation") if isinstance(failed_entry, Mapping) else None
+    )
+    if isinstance(obs_info, Mapping) and isinstance(obs_info.get("arbitration"), Mapping):
+        return exit_code_for_arbitration(obs_info["arbitration"])
+    if isinstance(failure_info, Mapping):
+        f_code = str(failure_info.get("code") or "")
+        f_kind = str(failure_info.get("kind") or "")
+        if f_code == "resource.oom_killed":
+            return EXIT_OOM_KILLED
+        if f_code in {"resource.step_timeout", "runtime.timeout"}:
+            return EXIT_TIMEOUT
+        if f_kind == "tool_crash" or f_code in _FATAL_CRASH_CODES:
+            return EXIT_TOOL_CRASH
+    return EXIT_ERROR

@@ -430,11 +430,9 @@ class EngineFlow(FlowWorkspace):
                     workspace_step.name,
                     workspace_step.tool,
                 )
-                previous_info = dict(flow_step.get("info", {}))
-                had_root_run_id = "run_id" in self.workspace.flow.data
-                previous_root_run_id = self.workspace.flow.data.get("run_id")
+                previous_flow_data = deepcopy(self.workspace.flow.data)
                 info = flow_step.setdefault("info", {})
-                previous_resources = flow_step.pop("resource_observation", None)
+                flow_step.pop("resource_observation", None)
                 if isinstance(execution_marker, dict):
                     info["execution"] = {**execution_marker, "started_at": start_time}
                 elif isinstance(operation_marker, dict):
@@ -445,25 +443,33 @@ class EngineFlow(FlowWorkspace):
                 if valid_durable_run_id is not None:
                     self.workspace.flow.data["run_id"] = valid_durable_run_id
                 flow_step["state"] = StateEnum.Ongoing.value
-                if not self.save():
-                    flow_step["state"] = previous_state
-                    flow_step["info"] = previous_info
-                    if had_root_run_id:
-                        self.workspace.flow.data["run_id"] = previous_root_run_id
-                    else:
-                        self.workspace.flow.data.pop("run_id", None)
-                    if previous_resources is not None:
-                        flow_step["resource_observation"] = previous_resources
+                try:
+                    saved = self.save()
+                except Exception:
+                    self.workspace.flow.data = previous_flow_data
+                    raise
+                if not saved:
+                    self.workspace.flow.data = previous_flow_data
                     raise RuntimeError(f"failed to persist runtime operation marker for {step_tag}")
+                flow_step = self.get_step(workspace_step.name, workspace_step.tool)
             else:
+                previous_flow_data = deepcopy(self.workspace.flow.data)
                 if valid_durable_run_id is not None:
                     self.workspace.flow.data["run_id"] = valid_durable_run_id
-                if flow_step is not None and not self.set_state(
-                    name=workspace_step.name,
-                    tool=workspace_step.tool,
-                    state=StateEnum.Ongoing,
-                ):
-                    raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
+                if flow_step is not None:
+                    try:
+                        saved = self.set_state(
+                            name=workspace_step.name,
+                            tool=workspace_step.tool,
+                            state=StateEnum.Ongoing,
+                        )
+                    except Exception:
+                        self.workspace.flow.data = previous_flow_data
+                        raise
+                    if not saved:
+                        self.workspace.flow.data = previous_flow_data
+                        raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
+                    flow_step = self.get_step(workspace_step.name, workspace_step.tool)
             previous_step = deepcopy(flow_step) if flow_step is not None else None
         notify_flow_observer(observer, "on_step_started", workspace_step)
 

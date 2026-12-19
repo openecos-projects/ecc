@@ -137,8 +137,12 @@ def evaluate_steps_resume_eligibility(
         )
         results.append((eligible, gen_id))
         step_name = step.get("name")
-        if isinstance(step_name, str) and step_name and not is_skipped_record(step):
-            prior_generations[step_name] = gen_id if eligible else None
+        if isinstance(step_name, str) and step_name:
+            # R11-06: Record skipped steps as None so downstream manifests built on a prior run
+            # of a now-skipped step (e.g. diff_opt:oldopt) fail dependency validation!
+            prior_generations[step_name] = (
+                None if is_skipped_record(step) else (gen_id if eligible else None)
+            )
     return results
 
 

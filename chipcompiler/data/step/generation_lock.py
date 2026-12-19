@@ -140,6 +140,37 @@ def _raise_dir_open_error(
     raise exc
 
 
+def verify_dir_fd_identity(
+    dir_fd: int,
+    expected_path: Path,
+    *,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+    category: str = "concurrency",
+) -> None:
+    """Fence against directory replacement between lock acquisition and mutation (R11-02)."""
+    fd_st = os.fstat(dir_fd)
+    try:
+        path_st = os.lstat(expected_path)
+    except FileNotFoundError as exc:
+        raise error_cls(
+            "workspace.revision_conflict",
+            f"Locked directory vanished before mutation: {expected_path}",
+            category=category,
+        ) from exc
+    if stat.S_ISLNK(path_st.st_mode):
+        raise error_cls(
+            "artifact.symlink_forbidden",
+            f"Locked directory was replaced with a symlink: {expected_path}",
+            category="auth_security",
+        )
+    if (path_st.st_dev, path_st.st_ino) != (fd_st.st_dev, fd_st.st_ino):
+        raise error_cls(
+            "workspace.revision_conflict",
+            f"Directory identity changed while lock was held: {expected_path}",
+            category=category,
+        )
+
+
 def open_dir_nofollow(
     base_dir: Path,
     parts: Sequence[str] = (),
@@ -148,28 +179,58 @@ def open_dir_nofollow(
     error_cls: type[WorkspaceError] = WorkspaceError,
     category: str = "contract",
 ) -> int:
-    """Walk/create every directory component under *base_dir* via ``dir_fd`` + ``O_NOFOLLOW``."""
+    """Walk/create every directory component in *base_dir* and *parts* via ``dir_fd`` +
+    ``O_NOFOLLOW`` so neither embedded base symlinks nor intermediate symlinks are ever followed
+    (R10-01 / R11-02).
+    """
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    if base_dir.is_symlink():
-        raise error_cls(
-            "artifact.symlink_forbidden",
-            f"Base directory is a symlink: {base_dir}",
-            category=category,
-        )
-    if create and not base_dir.exists():
-        base_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        cur_fd = os.open(str(base_dir), dir_flags)
-    except OSError as exc:
-        _raise_dir_open_error(
-            exc,
-            str(base_dir),
-            path_for_lstat=base_dir,
-            error_cls=error_cls,
-            category=category,
-        )
+    raw_parts = base_dir.parts
+    if base_dir.is_absolute():
+        root_anchor = base_dir.anchor or "/"
+        base_comps = [p for p in raw_parts[1:] if p not in ("", ".")]
+        cur_fd = os.open(root_anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    else:
+        base_comps = [p for p in raw_parts if p not in ("", ".")]
+        cur_fd = os.open(".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
 
     try:
+        for comp in base_comps:
+            if comp == "..":
+                raise error_cls(
+                    "artifact.path_traversal",
+                    f"Path traversal forbidden in base directory: {base_dir}",
+                    category=category,
+                )
+            try:
+                next_fd = os.open(comp, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with suppress(FileExistsError):
+                    os.mkdir(comp, 0o755, dir_fd=cur_fd)
+                try:
+                    next_fd = os.open(comp, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    _raise_dir_open_error(
+                        exc,
+                        comp,
+                        path_for_lstat=comp,
+                        dir_fd=cur_fd,
+                        error_cls=error_cls,
+                        category=category,
+                    )
+            except OSError as exc:
+                _raise_dir_open_error(
+                    exc,
+                    comp,
+                    path_for_lstat=comp,
+                    dir_fd=cur_fd,
+                    error_cls=error_cls,
+                    category=category,
+                )
+            os.close(cur_fd)
+            cur_fd = next_fd
+
         for part in parts:
             safe_part = validate_single_component(
                 part,
@@ -234,14 +295,15 @@ def generation_store_lock(
     *,
     create: bool = True,
     error_cls: type[WorkspaceError] = WorkspaceError,
-) -> Iterator[None]:
+) -> Iterator[int | None]:
     """Reentrant-safe cross-process POSIX flock opened relative to a validated ``dir_fd`` (R10-01).
 
-    Always acquires the store lock as the OUTERMOST generation lock (before any in-process
-    ``ReaderPinRegistry._lock``) to eliminate circular lock-order inversion (F07).
+    Keeps the validated ``gen_fd`` open for the entire locked critical section and yields it so
+    callers can execute ``dir_fd``-anchored mutations and identity fencing without re-resolving
+    the ``.generations`` pathname (R11-02).
     """
     if generations_root is None:
-        yield
+        yield None
         return
     if generations_root.is_symlink():
         raise error_cls(
@@ -250,7 +312,7 @@ def generation_store_lock(
             category="contract",
         )
     if not create and not generations_root.exists():
-        yield
+        yield None
         return
     try:
         gen_fd = open_dir_nofollow(
@@ -262,43 +324,46 @@ def generation_store_lock(
         )
     except FileNotFoundError:
         if not create:
-            yield
+            yield None
             return
         raise
-    try:
-        gen_st = os.fstat(gen_fd)
-        lock_key = (gen_st.st_dev, gen_st.st_ino)
-        depths: dict[tuple[int, int], int] | None = getattr(_THREAD_FLOCK_DEPTH, "depths", None)
-        if depths is None:
-            depths = {}
-            _THREAD_FLOCK_DEPTH.depths = depths
-        depth = depths.get(lock_key, 0)
-        if depth > 0:
-            depths[lock_key] = depth + 1
-            try:
-                yield
-            finally:
-                depths[lock_key] = depth
-            return
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            lock_fd = os.open(STORE_LOCK_NAME, flags, 0o600, dir_fd=gen_fd)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise error_cls(
-                    "artifact.symlink_forbidden",
-                    f"Generation store lock is a symlink: {generations_root / STORE_LOCK_NAME}",
-                    category="contract",
-                ) from exc
-            raise
-    finally:
+    gen_st = os.fstat(gen_fd)
+    lock_key = (gen_st.st_dev, gen_st.st_ino)
+    depths: dict[tuple[int, int], tuple[int, int]] | None = getattr(
+        _THREAD_FLOCK_DEPTH, "depths", None
+    )
+    if depths is None:
+        depths = {}
+        _THREAD_FLOCK_DEPTH.depths = depths
+    existing = depths.get(lock_key)
+    if existing is not None:
+        depth, active_fd = existing
         os.close(gen_fd)
+        depths[lock_key] = (depth + 1, active_fd)
+        try:
+            yield active_fd
+        finally:
+            depths[lock_key] = (depth, active_fd)
+        return
+
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        lock_fd = os.open(STORE_LOCK_NAME, flags, 0o600, dir_fd=gen_fd)
+    except OSError as exc:
+        os.close(gen_fd)
+        if exc.errno == errno.ELOOP:
+            raise error_cls(
+                "artifact.symlink_forbidden",
+                f"Generation store lock is a symlink: {generations_root / STORE_LOCK_NAME}",
+                category="contract",
+            ) from exc
+        raise
 
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        depths[lock_key] = 1
+        depths[lock_key] = (1, gen_fd)
         try:
-            yield
+            yield gen_fd
         finally:
             depths.pop(lock_key, None)
     finally:
@@ -306,3 +371,4 @@ def generation_store_lock(
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
         finally:
             os.close(lock_fd)
+            os.close(gen_fd)

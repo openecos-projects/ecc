@@ -559,13 +559,17 @@ def verify_generation_head_and_manifest(
     return gen_dir, manifest
 
 
-def read_verified_artifact_bytes(
+def _verify_artifact_fd(
     gen_dir: Path,
     generation_id: str,
     entry: ArtifactEntry,
+    *,
+    collect_bytes: bool,
 ) -> tuple[Path, bytes]:
-    """Open, read, and hash *entry* through ONE ``O_NOFOLLOW`` descriptor, returning verified
-    bytes.
+    """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
+
+    Buffers file contents ONLY when ``collect_bytes=True`` (e.g., handshake ``rsp.json``);
+    digest-only verification streams in constant memory (R11-11).
     """
     normalized = normalize_artifact_relpath(entry.relative_path)
     parts = normalized.split("/")
@@ -618,7 +622,8 @@ def read_verified_artifact_bytes(
             if total > entry.size_bytes:
                 break
             hasher.update(chunk)
-            chunks.append(chunk)
+            if collect_bytes:
+                chunks.append(chunk)
     except OSError as exc:
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
@@ -645,10 +650,21 @@ def read_verified_artifact_bytes(
             f"Artifact path escapes generation root: {entry.relative_path}",
             category="auth_security",
         )
-    return target, b"".join(chunks)
+    return target, (b"".join(chunks) if collect_bytes else b"")
+
+
+def read_verified_artifact_bytes(
+    gen_dir: Path,
+    generation_id: str,
+    entry: ArtifactEntry,
+) -> tuple[Path, bytes]:
+    """Open, read, and hash *entry* through ONE ``O_NOFOLLOW`` descriptor, returning verified
+    bytes.
+    """
+    return _verify_artifact_fd(gen_dir, generation_id, entry, collect_bytes=True)
 
 
 def verify_artifact_entry_file(gen_dir: Path, generation_id: str, entry: ArtifactEntry) -> Path:
-    """Verify no symlinks, containment inside *gen_dir*, exact size, and SHA-256 digest."""
-    target, _raw = read_verified_artifact_bytes(gen_dir, generation_id, entry)
+    """Verify no symlinks, containment inside *gen_dir*, exact size, and SHA-256 in O(1) memory."""
+    target, _ = _verify_artifact_fd(gen_dir, generation_id, entry, collect_bytes=False)
     return target

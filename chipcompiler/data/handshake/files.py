@@ -219,7 +219,15 @@ def _design_json(design: DesignFiles) -> dict[str, object]:
 
 
 def _link_json(source: UpstreamResponse) -> dict[str, object]:
-    return {"step_directory": source.step_directory, "attempt_id": source.attempt_id}
+    data: dict[str, object] = {
+        "step_directory": source.step_directory,
+        "attempt_id": source.attempt_id,
+    }
+    if source.manifest_sha256 is not None:
+        data["manifest_sha256"] = source.manifest_sha256
+    if source.require_committed:
+        data["require_committed"] = True
+    return data
 
 
 def _optional_link_json(source: UpstreamResponse | None) -> dict[str, object] | None:
@@ -368,7 +376,26 @@ def _link(value: object, key: str) -> UpstreamResponse:
     attempt_id = _field(data, "attempt_id")
     if attempt_id is not None and (not isinstance(attempt_id, str) or not attempt_id):
         raise HandshakeError(f"'{key}.attempt_id' must be a non-empty string or null")
-    return UpstreamResponse(step_directory=_step_directory(data), attempt_id=attempt_id)
+    raw_sha = data.get("manifest_sha256")
+    manifest_sha256: str | None = None
+    if raw_sha is not None:
+        if not isinstance(raw_sha, str) or not raw_sha:
+            raise HandshakeError(f"'{key}.manifest_sha256' must be a non-empty string or null")
+        if attempt_id is None:
+            raise HandshakeError(
+                f"'{key}.manifest_sha256' cannot be set when '{key}.attempt_id' is null"
+            )
+        manifest_sha256 = raw_sha
+    raw_req = data.get("require_committed", False)
+    if not isinstance(raw_req, bool):
+        raise HandshakeError(f"'{key}.require_committed' must be true or false")
+    require_committed = bool(raw_req or manifest_sha256 is not None)
+    return UpstreamResponse(
+        step_directory=_step_directory(data),
+        attempt_id=attempt_id,
+        manifest_sha256=manifest_sha256,
+        require_committed=require_committed,
+    )
 
 
 def _optional_link(data: Mapping[str, object], key: str) -> UpstreamResponse | None:

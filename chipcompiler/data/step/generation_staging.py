@@ -7,14 +7,19 @@ Lives in ``chipcompiler.data`` with ZERO imports from ``chipcompiler.engine``, `
 from __future__ import annotations
 
 import errno
+import json
 import os
 import stat
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.data.step.generation_lock import open_dir_nofollow, validate_single_component
+from chipcompiler.data.step.generation_lock import (
+    open_dir_nofollow,
+    validate_single_component,
+    verify_dir_fd_identity,
+)
 from chipcompiler.diagnostics.model import WorkspaceError
 
 
@@ -194,3 +199,50 @@ def copy_file_to_staging_nofollow(
         os.fsync(parent_fd)
     finally:
         os.close(parent_fd)
+
+
+def write_json_in_dir_fd(
+    dir_fd: int,
+    filename: str,
+    payload: Mapping[str, object],
+    *,
+    expected_dir_path: Path | None = None,
+    mode: int = 0o644,
+    error_cls: type[WorkspaceError] = WorkspaceError,
+) -> None:
+    """Atomically write a JSON file directly inside an already-locked ``dir_fd`` (R11-02)."""
+    safe_name = validate_single_component(
+        filename,
+        label="json filename",
+        error_cls=error_cls,
+        category="contract",
+    )
+    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp_name = f".{safe_name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    wfd = os.open(tmp_name, flags, mode, dir_fd=dir_fd)
+    try:
+        view = memoryview(raw)
+        written = 0
+        while written < len(raw):
+            n = os.write(wfd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting json in dir_fd")
+            written += n
+        os.fchmod(wfd, mode)
+        os.fsync(wfd)
+    except Exception:
+        os.close(wfd)
+        with suppress(OSError):
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        raise
+    os.close(wfd)
+    if expected_dir_path is not None:
+        try:
+            verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
+        except Exception:
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            raise
+    os.replace(tmp_name, safe_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    os.fsync(dir_fd)

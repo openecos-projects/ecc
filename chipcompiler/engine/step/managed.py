@@ -469,13 +469,59 @@ def _validate_tool_result_file(
     expected_tool_id: str | None = None,
     expected_pass_id: str | None = None,
     artifact_root: Path | None = None,
+    result_dir_fd: int | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Validate tool-result.v1.json against Schema, identity, pass binding, and digests (P1-N05)."""
-    if not path.is_file():
-        return None, "missing"
+    """Validate tool-result.v1.json via trusted ``dir_fd`` + ``O_NOFOLLOW`` against Schema,
+    identity, pass binding, and digests (P1-N05 / R11-02).
+    """
+    import stat
+
+    from chipcompiler.data.step.generation_lock import open_dir_nofollow, verify_dir_fd_identity
+    from chipcompiler.diagnostics.model import WorkspaceError
+
+    own_dir_fd = False
+    active_dir_fd = result_dir_fd
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        if active_dir_fd is not None and active_dir_fd >= 0:
+            try:
+                verify_dir_fd_identity(active_dir_fd, path.parent)
+            except (OSError, WorkspaceError):
+                return None, "invalid"
+        else:
+            try:
+                active_dir_fd = open_dir_nofollow(path.parent, (), create=False)
+                own_dir_fd = True
+            except FileNotFoundError:
+                return None, "missing"
+            except (OSError, WorkspaceError):
+                return None, "invalid"
+
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            rfd = os.open(path.name, open_flags, dir_fd=active_dir_fd)
+        except FileNotFoundError:
+            return None, "missing"
+        except OSError:
+            return None, "invalid"
+        try:
+            st = os.fstat(rfd)
+            if not stat.S_ISREG(st.st_mode):
+                return None, "invalid"
+            chunks: list[bytes] = []
+            while chunk := os.read(rfd, 1024 * 1024):
+                chunks.append(chunk)
+            raw_text = b"".join(chunks).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None, "invalid"
+        finally:
+            os.close(rfd)
+    finally:
+        if own_dir_fd and active_dir_fd is not None and active_dir_fd >= 0:
+            os.close(active_dir_fd)
+
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
         return None, "invalid"
     if not isinstance(data, dict) or not _validate_tool_result_structure(data):
         return None, "invalid"
@@ -664,12 +710,11 @@ class ProcessManagedToolRunner:
                     pass_fds=tuple(pass_fds),
                     preexec_fn=_child_preexec_setup,
                 )
-                # Parent closes its copy of write end and trusted dir fd immediately after spawn
+                # Parent closes its copy of write end immediately after spawn, while retaining
+                # result_dir_fd so post-exit tool-result validation reads ONLY the original trusted
+                # directory inode and rejects post-spawn parent replacement (R11-02).
                 os.close(crash_w_fd)
                 crash_w_fd = -1
-                if result_dir_fd >= 0:
-                    os.close(result_dir_fd)
-                    result_dir_fd = -1
                 pgid = proc.pid
                 try:
                     raw_rc = proc.wait(timeout=spec.timeout_sec)
@@ -699,11 +744,14 @@ class ProcessManagedToolRunner:
                 crash_pipe_bytes = os.read(crash_r_fd, 4096)
             except BlockingIOError:
                 crash_pipe_bytes = b""
+        except BaseException:
+            if result_dir_fd >= 0:
+                os.close(result_dir_fd)
+                result_dir_fd = -1
+            raise
         finally:
             if crash_w_fd >= 0:
                 os.close(crash_w_fd)
-            if result_dir_fd >= 0:
-                os.close(result_dir_fd)
             os.close(crash_r_fd)
 
         duration = time.monotonic() - started
@@ -777,19 +825,25 @@ class ProcessManagedToolRunner:
         _write_json_atomic(termination_path, term_record)
 
         # Validate structured tool-result.v1.json with full schema + 3-layer identity + pass binding
-        # + artifact digests (P1-N05)
+        # + artifact digests via the pre-opened trusted result_dir_fd (P1-N05 / R11-02).
         tool_result: dict[str, Any] | None = None
-        if spec.expects_tool_result_json and spec.tool_result_path is not None:
-            tool_result, tool_result_status = _validate_tool_result_file(
-                spec.tool_result_path,
-                expected_attempt_id=spec.attempt_id,
-                expected_invocation_id=spec.invocation_id,
-                expected_tool_id=spec.tool_id,
-                expected_pass_id=spec.pass_id,
-                artifact_root=spec.cwd,
-            )
-        else:
-            tool_result_status = "not_expected"
+        try:
+            if spec.expects_tool_result_json and spec.tool_result_path is not None:
+                tool_result, tool_result_status = _validate_tool_result_file(
+                    spec.tool_result_path,
+                    expected_attempt_id=spec.attempt_id,
+                    expected_invocation_id=spec.invocation_id,
+                    expected_tool_id=spec.tool_id,
+                    expected_pass_id=spec.pass_id,
+                    artifact_root=spec.cwd,
+                    result_dir_fd=result_dir_fd if result_dir_fd >= 0 else None,
+                )
+            else:
+                tool_result_status = "not_expected"
+        finally:
+            if result_dir_fd >= 0:
+                os.close(result_dir_fd)
+                result_dir_fd = -1
 
         # Auto-capture repro-manifest.v1.json on failure / crash / timeout (strictly under repro/,
         # NOT replay/)
