@@ -138,6 +138,7 @@ def step_failure(
         _add_log_evidence(failure, kind, lines, leveled, errors, raw_returncode=raw_rc)
 
     from chipcompiler.data.step.causes import recognize_cause
+    from chipcompiler.diagnostics.pressure import classify_kill_oom
 
     arb = (
         resource_observation.get("arbitration")
@@ -183,21 +184,35 @@ def step_failure(
 
     if structured_error:
         origin = StructuredStepError.from_dict(structured_error)
-        # P0-14 / P0-15 / R8-09: Independent fatal native crash ALWAYS outranks structured tool
-        # error, and authoritative D5 timeout / contract / confirmed domain codes outrank
-        # synthetic generic crash origins (`step.killed` / `tool.unclassified_failure`).
+        # P0-14 / P0-15 / R8-09 / F12: Confirmed independent OOM and native fatal signals ALWAYS
+        # outrank generic or conflicting structured errors (even when origin.kind == "tool_crash"),
+        # and authoritative D5 timeout / contract / confirmed domain codes outrank generic crash
+        # origins (`step.killed` / `tool.unclassified_failure`).
+        oom_code, oom_conf, _ = classify_kill_oom(resource_observation)
+        confirmed_oom = (oom_code == "resource.oom_killed" and oom_conf == "confirmed") or (
+            arb_primary_code == "resource.oom_killed" and arb_conf == "confirmed"
+        )
         fatal_sig = confirmed_fatal_signal(message, raw_returncode=raw_rc)
         crash_or_killed = (
             failure.get("kind") == FailureKind.TOOL_CRASH.value
             or was_killed(message, raw_returncode=raw_rc)
             or fatal_sig is not None
+            or confirmed_oom
         )
         is_generic_origin = origin.code in {"step.killed", "tool.unclassified_failure"}
-        use_authoritative_d5 = fatal_sig is None and (
-            arb_timeout_code is not None
-            or (arb_authoritative_code is not None and is_generic_origin)
+        use_authoritative_d5 = (
+            not confirmed_oom
+            and fatal_sig is None
+            and (
+                arb_timeout_code is not None
+                or (arb_authoritative_code is not None and is_generic_origin)
+            )
         )
-        if use_authoritative_d5:
+
+        def _apply_recognized_cause(
+            *,
+            preserve_suppressed: bool = True,
+        ) -> tuple[dict[str, object], list[RemediationAction], str | None] | None:
             cause = recognize_cause(
                 message,
                 lines or [],
@@ -209,46 +224,57 @@ def step_failure(
                 no_clock=no_clock,
                 resource_observation=resource_observation,
             )
-            if cause is not None:
-                failure.update(code=cause.code, confidence=cause.confidence)
-                if cause.kind is not None:
-                    failure["kind"] = cause.kind.value
-                facts, actions, hint = cause.facts, cause.actions, cause.hint
+            if cause is None:
+                return None
+            failure.update(code=cause.code, confidence=cause.confidence)
+            if cause.kind is not None:
+                failure["kind"] = cause.kind.value
+            merged_facts = dict(cause.facts)
+            if preserve_suppressed and origin.code and origin.code != cause.code:
+                merged_facts.setdefault("suppressed_structured_code", origin.code)
+            return merged_facts, cause.actions, cause.hint
+
+        if confirmed_oom:
+            applied = _apply_recognized_cause(preserve_suppressed=True)
+            if applied is not None:
+                facts, actions, hint = applied
             else:
                 facts, actions, hint = {}, [], None
-        elif crash_or_killed and origin.kind != FailureKind.TOOL_CRASH.value:
-            if fatal_sig is not None:
-                sig_num, sig_name, sig_code = fatal_sig
-                failure.update(
-                    kind=FailureKind.TOOL_CRASH.value,
-                    code=sig_code,
-                    confidence="confirmed",
-                )
-                facts = {
-                    "signal_number": sig_num,
-                    "signal_name": sig_name,
-                    "suppressed_structured_code": origin.code,
-                }
-                actions, hint = [], None
+        elif fatal_sig is not None and origin.code != fatal_sig[2]:
+            sig_num, sig_name, sig_code = fatal_sig
+            failure.update(
+                kind=FailureKind.TOOL_CRASH.value,
+                code=sig_code,
+                confidence="confirmed",
+            )
+            facts = {
+                "signal_number": sig_num,
+                "signal_name": sig_name,
+                "suppressed_structured_code": origin.code,
+            }
+            actions, hint = [], None
+        elif use_authoritative_d5:
+            applied = _apply_recognized_cause(preserve_suppressed=True)
+            if applied is not None:
+                facts, actions, hint = applied
             else:
-                cause = recognize_cause(
-                    message,
-                    lines or [],
-                    leveled,
-                    step_name=step_name,
-                    workspace_dir=Path(workspace_dir),
-                    step_dir=step_dir,
-                    started_at=started_at,
-                    no_clock=no_clock,
-                    resource_observation=resource_observation,
+                facts, actions, hint = {}, [], None
+        elif crash_or_killed and (origin.kind != FailureKind.TOOL_CRASH.value or is_generic_origin):
+            applied = _apply_recognized_cause(preserve_suppressed=True)
+            if applied is not None:
+                facts, actions, hint = applied
+            elif origin.kind == FailureKind.TOOL_CRASH.value:
+                failure.update(
+                    kind=origin.kind,
+                    summary=origin.message,
+                    code=origin.code,
+                    confidence=origin.confidence,
                 )
-                if cause is not None:
-                    failure.update(code=cause.code, confidence=cause.confidence)
-                    if cause.kind is not None:
-                        failure["kind"] = cause.kind.value
-                    facts, actions, hint = cause.facts, cause.actions, cause.hint
-                else:
-                    facts, actions, hint = {}, [], None
+                if origin.substage:
+                    failure["substage"] = origin.substage
+                facts, actions, hint = origin.facts, origin.actions, origin.hint
+            else:
+                facts, actions, hint = {}, [], None
         else:
             failure.update(
                 kind=origin.kind,

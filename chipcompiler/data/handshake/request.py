@@ -163,5 +163,11 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     directory = recorded_step_directory(record)
     if record.get("state") != StateEnum.Success.value:
         return UpstreamResponse(directory, None)
-    response = load_verified_response(workspace_directory / directory)
+    raw_step = record.get("name")
+    expected_step = raw_step if isinstance(raw_step, str) and raw_step else None
+    response = load_verified_response(
+        workspace_directory / directory,
+        expected_step=expected_step,
+        require_success=True,
+    )
     return UpstreamResponse(directory, None if response is None else response.attempt_id)

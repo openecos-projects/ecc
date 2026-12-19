@@ -1,5 +1,6 @@
 """Read-only repair plans and guarded execution through the workspace transactions."""
 
+import json
 import shlex
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -164,12 +165,18 @@ def _plan(
                 continue
             for change in ("changed_files", "added_files", "removed_files"):
                 raw_paths = d["facts"].get(change)
-                if isinstance(raw_paths, str):
-                    paths = [p for p in raw_paths.split(",") if p]
+                paths: list[str] = []
+                if isinstance(raw_paths, str) and raw_paths:
+                    try:
+                        decoded = json.loads(raw_paths)
+                    except ValueError:
+                        decoded = None
+                    if isinstance(decoded, list):
+                        paths = [str(p) for p in decoded if isinstance(p, str) and p]
+                    else:
+                        paths = [p for p in raw_paths.split(",") if p]
                 elif isinstance(raw_paths, list):
                     paths = [str(p) for p in raw_paths if p]
-                else:
-                    paths = []
                 for p in paths:
                     plan.changes.append({"target": p, "scope": "workspace", "change": change})
     elif action == "rerun_step":

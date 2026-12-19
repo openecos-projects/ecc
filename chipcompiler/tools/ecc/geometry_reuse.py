@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
-from chipcompiler.data.handshake.files import load_request, load_response
+from chipcompiler.data.handshake.files import load_request, load_verified_response
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
@@ -77,7 +77,12 @@ def accepted_design(
             or output.resolve() != workspace.directory.resolve() / root.name / "output"
         ):
             return None
-        response = load_response(root)
+        response = load_verified_response(
+            root,
+            expected_attempt_id=link.attempt_id,
+            expected_step=StepEnum.FILLER.value if filler_only else None,
+            require_success=True,
+        )
         if (
             response is None
             or response.status != ResponseStatus.SUCCESS

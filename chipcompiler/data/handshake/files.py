@@ -6,7 +6,6 @@ exchange data through these two files rather than through the shared flow
 ledger. Both are validated strictly on read and replaced atomically on write.
 """
 
-import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -22,8 +21,13 @@ from chipcompiler.data.handshake.messages import (
     UpstreamResponse,
 )
 from chipcompiler.data.step import is_step_directory_name
+from chipcompiler.data.step.generation_verify import (
+    read_generation_head,
+    verify_artifact_entry_file,
+    verify_generation_head_and_manifest,
+)
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
-from chipcompiler.diagnostics.model import StructuredStepError
+from chipcompiler.diagnostics.model import StructuredStepError, WorkspaceError
 from chipcompiler.utility.file import write_text_atomic
 
 REQ_FILE: Final = "req.json"
@@ -50,10 +54,15 @@ def load_request(step_directory: Path) -> StepRequest:
     return _request_from_json(data)
 
 
+def serialize_response(response: StepResponse) -> str:
+    """Serialize *response* to its canonical JSON text representation."""
+    return _dumps(_response_json(response))
+
+
 def write_response(step_directory: Path, response: StepResponse) -> Path:
     path = step_directory / RSP_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, _dumps(_response_json(response)))
+    write_text_atomic(path, serialize_response(response))
     return path
 
 
@@ -68,116 +77,61 @@ def _load_verified_generation_response(
     *,
     expected_attempt_id: str | None = None,
     expected_manifest_sha256: str | None = None,
-) -> tuple[bool, StepResponse | None, str | None]:
-    """Read and cryptographically verify `.generations/<head>/rsp.json` without engine imports.
+    expected_step: str | None = None,
+    require_committed: bool = False,
+) -> tuple[bool, StepResponse | None, str | None, str | None]:
+    """Read and cryptographically verify ``.generations/<head>/rsp.json`` without engine imports.
 
-    Returns ``(has_head, verified_response, active_generation_id)``.
-    When ``has_head`` is True and the Head/manifest/response integrity check fails, returns
-    ``(True, None, None)`` so callers fail closed instead of trusting an unverified mirror.
-    When Head & manifest are valid but ``rsp.json`` is not in the manifest, returns
-    ``(True, None, active_generation_id)`` so callers may accept a matching mirror response.
+    Returns ``(has_head, verified_response, valid_head_attempt_id, valid_head_step_id)``.
+    When ``has_head`` is True and the Head/manifest/response integrity check fails (or when
+    ``require_committed=True`` and Head or manifest ``rsp.json`` entry is absent), returns
+    ``(True, None, None, None)`` so callers fail closed instead of trusting an unverified mirror.
     """
-    gen_root = step_directory / ".generations"
-    if gen_root.is_symlink():
-        return (True, None, None)
-    head_path = gen_root / "head.json"
-    if not head_path.exists() and not head_path.is_symlink():
-        return (False, None, None)
-    if head_path.is_symlink() or not head_path.is_file():
-        return (True, None, None)
     try:
-        head_raw = json.loads(head_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return (True, None, None)
-    if not isinstance(head_raw, dict):
-        return (True, None, None)
-    active_id = head_raw.get("active_generation_id")
-    head_step = head_raw.get("step_id")
-    head_sha = head_raw.get("manifest_sha256")
-    if (
-        not isinstance(active_id, str)
-        or not active_id.strip()
-        or not isinstance(head_step, str)
-        or not head_step.strip()
-        or not isinstance(head_sha, str)
-        or not head_sha.strip()
-    ):
-        return (True, None, None)
-    active_id = active_id.strip()
-    head_step = head_step.strip()
-    head_sha = head_sha.strip()
-    if expected_attempt_id is not None and active_id != expected_attempt_id:
-        return (True, None, None)
-    if expected_manifest_sha256 is not None and head_sha != expected_manifest_sha256:
-        return (True, None, None)
+        head = read_generation_head(step_directory, expected_step_id=expected_step)
+    except WorkspaceError:
+        return (True, None, None, None)
+    if head is None:
+        return (False, None, None, None)
+    if expected_attempt_id is not None and head.active_generation_id != expected_attempt_id:
+        return (True, None, None, None)
+    if expected_manifest_sha256 is not None and head.manifest_sha256 != expected_manifest_sha256:
+        return (True, None, None, None)
 
-    gen_dir_raw = gen_root / active_id
-    if gen_dir_raw.is_symlink() or not gen_dir_raw.is_dir():
-        return (True, None, None)
-    gen_root_real = gen_root.resolve()
-    gen_dir = gen_dir_raw.resolve()
-    if not gen_dir.is_relative_to(gen_root_real):
-        return (True, None, None)
-
-    manifest_path = gen_dir / "artifact-manifest.v1.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return (True, None, None)
     try:
-        manifest_bytes = manifest_path.read_bytes()
-        if hashlib.sha256(manifest_bytes).hexdigest() != head_sha:
-            return (True, None, None)
-        manifest_raw = json.loads(manifest_bytes.decode("utf-8"))
-    except (OSError, ValueError):
-        return (True, None, None)
-    if (
-        not isinstance(manifest_raw, dict)
-        or manifest_raw.get("attempt_id") != active_id
-        or manifest_raw.get("step_id") != head_step
-    ):
-        return (True, None, None)
+        gen_dir, manifest = verify_generation_head_and_manifest(
+            step_directory,
+            head,
+            expected_step_id=expected_step,
+        )
+    except WorkspaceError:
+        return (True, None, None, None)
 
-    files = manifest_raw.get("files")
-    if not isinstance(files, list):
-        return (True, None, None)
     rsp_entry = next(
-        (
-            item
-            for item in files
-            if isinstance(item, dict) and item.get("relative_path") == RSP_FILE
-        ),
+        (item for item in manifest.files if item.relative_path == RSP_FILE),
         None,
     )
     if rsp_entry is None:
-        return (True, None, active_id)
+        if require_committed:
+            return (True, None, None, None)
+        return (True, None, head.active_generation_id, head.step_id)
 
-    expected_size = rsp_entry.get("size_bytes")
-    expected_sha = rsp_entry.get("sha256")
-    if (
-        not isinstance(expected_size, int)
-        or isinstance(expected_size, bool)
-        or not isinstance(expected_sha, str)
-        or not expected_sha
-    ):
-        return (True, None, None)
-
-    rsp_path = gen_dir / RSP_FILE
-    if rsp_path.is_symlink() or not rsp_path.is_file():
-        return (True, None, None)
     try:
-        st = rsp_path.lstat()
-        rsp_bytes = rsp_path.read_bytes()
-        if st.st_size != expected_size or hashlib.sha256(rsp_bytes).hexdigest() != expected_sha:
-            return (True, None, None)
-        parsed = json.loads(rsp_bytes.decode("utf-8"))
+        rsp_path = verify_artifact_entry_file(gen_dir, head.active_generation_id, rsp_entry)
+        parsed = json.loads(rsp_path.read_bytes().decode("utf-8"))
         table = _table(parsed, str(rsp_path))
         if table.get("schema_version") != SCHEMA_VERSION:
-            return (True, None, None)
+            return (True, None, None, None)
         response = _response_from_json(table)
-    except (OSError, ValueError, HandshakeError):
-        return (True, None, None)
-    if response.attempt_id != active_id:
-        return (True, None, None)
-    return (True, response, active_id)
+    except (WorkspaceError, OSError, UnicodeDecodeError, ValueError, HandshakeError):
+        return (True, None, None, None)
+    if response.attempt_id != head.active_generation_id:
+        return (True, None, None, None)
+    if response.step != head.step_id:
+        return (True, None, None, None)
+    if expected_step is not None and response.step != expected_step:
+        return (True, None, None, None)
+    return (True, response, head.active_generation_id, head.step_id)
 
 
 def load_verified_response(
@@ -185,35 +139,45 @@ def load_verified_response(
     *,
     expected_attempt_id: str | None = None,
     expected_manifest_sha256: str | None = None,
+    expected_step: str | None = None,
     require_success: bool = False,
+    require_committed: bool = False,
 ) -> StepResponse | None:
-    """Resolve a step's response, preferring verified immutable Generation storage (R8-03).
+    """Resolve a step's response, preferring verified immutable Generation storage (R8-03 / F03).
 
-    Used across linkage, readiness, stale detection, and parent worker recovery so missing
-    or unreadable step-directory ``rsp.json`` mirrors transparently recover from the
-    cryptographically verified ``.generations/<head>/rsp.json`` artifact.
+    When ``require_committed=True``, requires a cryptographically verified Head, manifest,
+    manifest ``rsp.json`` entry, matching attempt ID, step identity, and digest — never falling
+    back to the mutable mirror file.
     """
-    has_head, gen_response, valid_head_id = _load_verified_generation_response(
+    has_head, gen_response, valid_head_id, valid_head_step = _load_verified_generation_response(
         step_directory,
         expected_attempt_id=expected_attempt_id,
         expected_manifest_sha256=expected_manifest_sha256,
+        expected_step=expected_step,
+        require_committed=require_committed,
     )
     if gen_response is not None:
         if require_success and gen_response.status is not ResponseStatus.SUCCESS:
             return None
         return gen_response
+    if require_committed:
+        return None
     if has_head and valid_head_id is None:
         return None
 
     try:
         mirror_rsp = load_response(step_directory)
-    except (HandshakeError, OSError):
+    except (HandshakeError, OSError, UnicodeDecodeError):
         return None
     if mirror_rsp is None:
         return None
     if valid_head_id is not None and mirror_rsp.attempt_id != valid_head_id:
         return None
+    if valid_head_step is not None and mirror_rsp.step != valid_head_step:
+        return None
     if expected_attempt_id is not None and mirror_rsp.attempt_id != expected_attempt_id:
+        return None
+    if expected_step is not None and mirror_rsp.step != expected_step:
         return None
     if require_success and mirror_rsp.status is not ResponseStatus.SUCCESS:
         return None
@@ -237,6 +201,8 @@ def _load(path: Path) -> Mapping[str, object] | None:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise HandshakeError(f"{path} is not valid UTF-8: {exc}") from None
     try:
         parsed: object = json.loads(text)
     except ValueError as exc:

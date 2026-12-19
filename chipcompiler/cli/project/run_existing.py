@@ -512,30 +512,29 @@ def _execute_existing_run(
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
                 )
-                if result.outcome != "no_op" or explicit_selector:
-                    # Re-read the ledger: reconcile may have appended suffix steps
-                    # after load_workspace populated the in-memory copy.
-                    engine_flow.load()
-
-                    if command_input.only is not None:
-                        selected = selected_step_names(
-                            engine_flow,
-                            only=command_input.only,
-                            force=command_input.force,
-                        )
-                    elif command_input.from_step is not None:
-                        selected = selected_step_names(
-                            engine_flow,
-                            from_step=command_input.from_step,
-                            through=command_input.to_step,
-                        )
+                # F06: Re-read the ledger and verify generation resume eligibility BEFORE
+                # accepting a no-op decision so a corrupted committed prefix is re-executed.
+                engine_flow.load()
+                if command_input.only is not None:
+                    selected = selected_step_names(
+                        engine_flow,
+                        only=command_input.only,
+                        force=command_input.force,
+                    )
+                elif command_input.from_step is not None:
+                    selected = selected_step_names(
+                        engine_flow,
+                        from_step=command_input.from_step,
+                        through=command_input.to_step,
+                    )
+                else:
+                    through = result.target[-1] if result.target else None
+                    if through is not None:
+                        selected = bounded_resume_names(engine_flow, through)
                     else:
-                        through = result.target[-1] if result.target else None
-                        if through is not None:
-                            selected = bounded_resume_names(engine_flow, through)
-                        else:
-                            selected = selected_step_names(engine_flow)
+                        selected = selected_step_names(engine_flow)
 
+                if result.outcome != "no_op" or explicit_selector or selected:
                     from chipcompiler.cli.project.run_preflight import (
                         build_run_preflight,
                         preflight_failure,

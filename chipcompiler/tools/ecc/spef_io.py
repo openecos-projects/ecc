@@ -34,14 +34,14 @@ def find_spef_files(directory: Path, *, accepted: tuple[Path, ...] = ()) -> list
 
 
 def published_spefs(directory: Path) -> list[Path]:
-    """Use the successful response to disambiguate mixed-format workspaces."""
-    from chipcompiler.data.handshake import ResponseStatus, load_response
+    """Use the verified successful response to disambiguate mixed-format workspaces (F17)."""
+    from chipcompiler.data.handshake import ResponseStatus, load_verified_response
     from chipcompiler.data.types import AnalysisData
 
     try:
         return find_spef_files(directory)
     except ValueError:
-        response = load_response(directory.parent)
+        response = load_verified_response(directory.parent, require_success=True)
         if response is None or response.status != ResponseStatus.SUCCESS:
             raise
         accepted = response.outputs.get(AnalysisData.PARASITICS)

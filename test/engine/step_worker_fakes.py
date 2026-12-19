@@ -101,7 +101,7 @@ class FakePopen:
 
 
 def publish_response(result_path, *, parasitics=(), status=ResponseStatus.SUCCESS):
-    """Write the rsp.json the worker publishes for the request the parent wrote."""
+    """Write the rsp.json (and commit a matching Generation when committed=True)."""
     from chipcompiler.data.handshake import (
         DesignFiles,
         StepResponse,
@@ -109,24 +109,33 @@ def publish_response(result_path, *, parasitics=(), status=ResponseStatus.SUCCES
         write_response,
     )
     from chipcompiler.data.types import AnalysisData
+    from chipcompiler.engine.storage.generations import GenerationStore
 
     (request_path,) = result_path.parent.parent.glob("*/req.json")
     request = load_request(request_path.parent)
-    write_response(
-        request.directory,
-        StepResponse(
-            step=request.step,
-            tool=request.tool,
-            attempt_id=request.attempt_id,
-            status=status,
-            design=DesignFiles(),
-            design_states=frozenset(),
-            outputs={AnalysisData.PARASITICS: tuple(parasitics)} if parasitics else {},
-            design_source=request.design_source,
-            upstream=request.upstream,
-            warnings=frozenset(),
-        ),
+    response = StepResponse(
+        step=request.step,
+        tool=request.tool,
+        attempt_id=request.attempt_id,
+        status=status,
+        design=DesignFiles(),
+        design_states=frozenset(),
+        outputs={AnalysisData.PARASITICS: tuple(parasitics)} if parasitics else {},
+        design_source=request.design_source,
+        upstream=request.upstream,
+        warnings=frozenset(),
     )
+    write_response(request.directory, response)
+    if result_path.is_file():
+        payload = json.loads(result_path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict) and payload.get("committed") is True:
+            store = GenerationStore(request.directory, request.step)
+            stg = store.prepare_staging(request.attempt_id)
+            write_response(stg, response)
+            commit = store.commit_generation(request.attempt_id)
+            payload["active_generation_id"] = commit.generation_id
+            payload["manifest_sha256"] = commit.head.manifest_sha256
+            result_path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def spawn_with_result(

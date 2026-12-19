@@ -42,9 +42,9 @@ def test_snapshot_changes(project, inspect_project, set_flow):
     assert rc == 0
     [drift] = report["diagnostics"]
     assert drift["facts"] == {
-        "changed_files": "gcd.v",
-        "removed_files": "",
-        "added_files": "",
+        "changed_files": '["gcd.v"]',
+        "removed_files": "[]",
+        "added_files": "[]",
         "changed_count": 1,
         "removed_count": 0,
         "added_count": 0,
@@ -55,9 +55,9 @@ def test_snapshot_changes(project, inspect_project, set_flow):
     toml.write_text(toml.read_text().replace("rtl/gcd.v", "rtl/new.v"))
     _, report = inspect_project("workspace", "check")
     assert report["diagnostics"][0]["facts"] == {
-        "changed_files": "",
-        "removed_files": "gcd.v",
-        "added_files": "new.v",
+        "changed_files": "[]",
+        "removed_files": '["gcd.v"]',
+        "added_files": '["new.v"]',
         "changed_count": 0,
         "removed_count": 1,
         "added_count": 1,
@@ -122,7 +122,7 @@ def test_check_reports_held_lock_and_corrupt_derived_config(project, set_flow, i
     assert {d["code"] for d in report["diagnostics"]} >= {"workspace_busy", "config"}
 
 
-def test_single_to_multiple_rtl_reports_only_added_source(project, set_flow, inspect_project):
+def test_single_to_multiple_rtl_reports_only_added_source(project, inspect_project, set_flow):
     set_flow(["synthesis"])
     (project / "rtl/extra.sv").write_text("module extra; endmodule")
     toml = project / "ecc.toml"
@@ -131,13 +131,32 @@ def test_single_to_multiple_rtl_reports_only_added_source(project, set_flow, ins
     assert rc == 0
     [drift] = report["diagnostics"]
     assert drift["facts"] == {
-        "changed_files": "",
-        "added_files": "rtl/extra.sv",
-        "removed_files": "",
+        "changed_files": "[]",
+        "added_files": '["rtl/extra.sv"]',
+        "removed_files": "[]",
         "changed_count": 0,
         "added_count": 1,
         "removed_count": 0,
     }
+
+
+def test_snapshot_filename_with_comma_roundtrips_unambiguously(project, inspect_project, set_flow):
+    import json
+
+    set_flow(["synthesis"])
+    comma_rtl = project / "rtl/alu,rev2.v"
+    comma_rtl.write_text("module alu; endmodule")
+    toml = project / "ecc.toml"
+    toml.write_text(toml.read_text().replace('["rtl/gcd.v"]', '["rtl/gcd.v", "rtl/alu,rev2.v"]'))
+    rc, report = inspect_project("workspace", "check")
+    assert rc == 0
+    [drift] = report["diagnostics"]
+    assert drift["facts"]["added_count"] == 1
+    assert json.loads(drift["facts"]["added_files"]) == ["rtl/alu,rev2.v"]
+    rc, refresh = inspect_project("workspace", "repair", "source", "--action", "refresh_workspace")
+    assert rc == 0
+    added_targets = [c["target"] for c in refresh["changes"] if c["change"] == "added_files"]
+    assert added_targets == ["rtl/alu,rev2.v"]
 
 
 def test_real_yosys_elaboration_uses_frozen_design(project, set_flow, inspect_project):

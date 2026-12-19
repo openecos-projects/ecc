@@ -3,7 +3,6 @@
 import json
 import logging
 import os
-import shutil
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -216,26 +215,37 @@ def execute_step_subprocess(
     if result_matches_attempt and result_dict is not None:
         if result_dict.get("committed") is True:
             raw_sha = result_dict.get("manifest_sha256")
+            raw_gen = result_dict.get("active_generation_id")
             expected_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
-            response = load_verified_response(
-                request.directory,
-                expected_attempt_id=attempt_id,
-                expected_manifest_sha256=expected_sha,
-            )
+            expected_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
+            if expected_sha is not None and expected_gen == attempt_id:
+                response = load_verified_response(
+                    request.directory,
+                    expected_attempt_id=attempt_id,
+                    expected_manifest_sha256=expected_sha,
+                    expected_step=request.step,
+                    require_committed=True,
+                )
             if response is not None:
                 mirror_ok = False
-                with suppress(HandshakeError, OSError):
+                with suppress(HandshakeError, OSError, UnicodeDecodeError):
                     mirror_rsp = load_response(request.directory)
-                    mirror_ok = mirror_rsp is not None and mirror_rsp.attempt_id == attempt_id
+                    mirror_ok = (
+                        mirror_rsp is not None
+                        and mirror_rsp.attempt_id == attempt_id
+                        and mirror_rsp.step == request.step
+                    )
                 if not mirror_ok:
                     with suppress(OSError):
                         write_response(request.directory, response)
         else:
             try:
                 response = load_response(request.directory)
-            except (HandshakeError, OSError) as exc:
+            except (HandshakeError, OSError, UnicodeDecodeError) as exc:
                 failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
-            if response is not None and response.attempt_id != attempt_id:
+            if response is not None and (
+                response.attempt_id != attempt_id or response.step != request.step
+            ):
                 response = None
     if failure is None and response is None:
         failure = _Failure(
@@ -479,55 +489,111 @@ def _diagnostic_matches_attempt(diag: Mapping[str, object], attempt_id: str) -> 
     return True
 
 
-def _stop_event_matches_attempt(ev: object, attempt_id: str) -> bool:
-    """Reject any stop event explicitly bound to a foreign attempt_id (R8-07)."""
+def _stop_event_matches_attempt(
+    ev: object,
+    attempt_id: str,
+    *,
+    invocation_id: str | None = None,
+) -> bool:
+    """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (F10)."""
     if not isinstance(ev, Mapping):
         return False
     ev_att = ev.get("attempt_id")
-    return not (isinstance(ev_att, str) and ev_att and ev_att != attempt_id)
+    if isinstance(ev_att, str) and ev_att and ev_att != attempt_id:
+        return False
+    ev_inv = ev.get("invocation_id")
+    return not (invocation_id and isinstance(ev_inv, str) and ev_inv and ev_inv != invocation_id)
+
+
+def _sanitize_termination_record(
+    raw_term: object,
+    *,
+    attempt_id: str,
+    expected_invocation_id: str | None = None,
+    allow_untagged_attempt: bool = False,
+) -> dict[str, object] | None:
+    """Validate attempt & invocation identity (top-level + nested ``runtime_identity``), filter
+    foreign stop events, and clear dangling ``effective_stop_event_id`` references (F10).
+    """
+    if not isinstance(raw_term, Mapping):
+        return None
+    top_att = raw_term.get("attempt_id")
+    rt = raw_term.get("runtime_identity")
+    rt_map = rt if isinstance(rt, Mapping) else None
+    rt_att = rt_map.get("attempt_id") if rt_map is not None else None
+
+    if isinstance(top_att, str) and top_att and top_att != attempt_id:
+        return None
+    if isinstance(rt_att, str) and rt_att and rt_att != attempt_id:
+        return None
+    has_matching_att = (top_att == attempt_id) or (rt_att == attempt_id)
+    if not allow_untagged_attempt and not has_matching_att:
+        return None
+
+    top_inv = raw_term.get("invocation_id")
+    rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
+    norm_top_inv = top_inv if isinstance(top_inv, str) and top_inv else None
+    norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
+    if norm_top_inv is not None and norm_rt_inv is not None and norm_top_inv != norm_rt_inv:
+        return None
+    resolved_inv = norm_top_inv or norm_rt_inv
+    if (
+        expected_invocation_id
+        and resolved_inv is not None
+        and resolved_inv != expected_invocation_id
+    ):
+        return None
+
+    cleaned: dict[str, object] = dict(raw_term)
+    cleaned["attempt_id"] = attempt_id
+    if resolved_inv is not None and not norm_top_inv:
+        cleaned["invocation_id"] = resolved_inv
+
+    raw_stops = cleaned.get("stop_events")
+    foreign_ev_ids: set[str] = set()
+    kept_ev_ids: set[str] = set()
+    scoped_stops: list[dict[str, object]] = []
+    has_nonempty_raw_stops = False
+    if isinstance(raw_stops, list):
+        has_nonempty_raw_stops = len(raw_stops) > 0
+        for ev in raw_stops:
+            if _stop_event_matches_attempt(ev, attempt_id, invocation_id=resolved_inv):
+                ev_copy = dict(ev)
+                scoped_stops.append(ev_copy)
+                ev_id = ev_copy.get("event_id")
+                if isinstance(ev_id, str) and ev_id:
+                    kept_ev_ids.add(ev_id)
+            elif isinstance(ev, Mapping):
+                ev_id = ev.get("event_id")
+                if isinstance(ev_id, str) and ev_id:
+                    foreign_ev_ids.add(ev_id)
+        cleaned["stop_events"] = scoped_stops
+
+    raw_eff_id = cleaned.get("effective_stop_event_id")
+    if (
+        isinstance(raw_eff_id, str)
+        and raw_eff_id
+        and (
+            raw_eff_id in foreign_ev_ids
+            or (has_nonempty_raw_stops and raw_eff_id not in kept_ev_ids)
+        )
+    ):
+        cleaned["effective_stop_event_id"] = None
+    return cleaned
 
 
 def _write_staged_text_safe(target_path: Path, text: str) -> None:
-    """Write staged metadata onto a fresh independent inode; never overwrite hardlinks (R8-01)."""
+    """Write staged metadata onto a fresh independent inode using ``dir_fd`` + ``O_NOFOLLOW``."""
+    from chipcompiler.data.step.generation_verify import write_staged_bytes_nofollow
     from chipcompiler.engine.storage.generations import GenerationCommitError
 
-    if target_path.parent.is_symlink():
-        raise GenerationCommitError(
-            "artifact.symlink_forbidden",
-            f"Staging directory is a symlink: {target_path.parent}",
-            category="contract",
-        )
-    if target_path.is_symlink():
-        raise GenerationCommitError(
-            "artifact.symlink_forbidden",
-            f"Staged metadata target is a symlink: {target_path}",
-            category="contract",
-        )
-    if target_path.exists():
-        st = target_path.lstat()
-        if st.st_nlink > 1:
-            raise GenerationCommitError(
-                "artifact.shared_inode_forbidden",
-                f"Staged metadata shares a mutable hardlink (nlink={st.st_nlink}): {target_path}",
-                category="contract",
-            )
-    tmp_path = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}.{time.time_ns()}")
-    raw = text.encode("utf-8")
-    fd = os.open(
-        tmp_path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-        0o644,
+    write_staged_bytes_nofollow(
+        target_path.parent,
+        (target_path.name,),
+        text.encode("utf-8"),
+        mode=0o644,
+        error_cls=GenerationCommitError,
     )
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, target_path)
-    except Exception:
-        with suppress(OSError):
-            tmp_path.unlink()
-        raise
 
 
 def _attach_d5_arbitration(
@@ -557,14 +623,14 @@ def _attach_d5_arbitration(
     )
 
     obs = dict(resource_observation or {})
-    # R6-01 / F06: Isolate child termination records to THIS attempt_id and sort canonically
-    # so downstream aggregation is 100% independent of record ordering.
-    scoped_terms: list[dict] = sorted(
-        (
-            dict(term)
-            for term in (child_terminations or ())
-            if isinstance(term, dict) and term.get("attempt_id") == attempt_id
-        ),
+    # R6-01 / F10: Normalize and isolate ALL child termination records through ONE sanitizer.
+    sanitized_terms: list[dict[str, object]] = []
+    for raw_term in child_terminations or ():
+        clean_term = _sanitize_termination_record(raw_term, attempt_id=attempt_id)
+        if clean_term is not None:
+            sanitized_terms.append(clean_term)
+    scoped_terms: list[dict[str, object]] = sorted(
+        sanitized_terms,
         key=lambda t: (
             str(t.get("invocation_id") or ""),
             str(t.get("tool_id") or ""),
@@ -599,35 +665,55 @@ def _attach_d5_arbitration(
     for term in scoped_terms:
         raw_stops = term.get("stop_events")
         if isinstance(raw_stops, list):
-            scoped_stops = [ev for ev in raw_stops if _stop_event_matches_attempt(ev, attempt_id)]
-            stop_decisions = _merge_stop_events(stop_decisions, scoped_stops)
+            stop_decisions = _merge_stop_events(stop_decisions, raw_stops)
 
-    # Pass 2 (R8-08): Aggregate implicit timed_out sequences across ALL matching terms first,
-    # preserving any existing authoritative event reason and taking min accepted_seq.
-    implicit_timeout_min_seq: dict[str, int] = {}
+    # Pass 2 (F11): Aggregate ONLY explicitly valid accepted_seq ints for implicit timed_out
+    # terminations. Preserve an existing event's authoritative sequence when the termination
+    # omits accepted_seq; assign a fallback sequence strictly after known sequences ONLY for
+    # genuinely new events with no sequence evidence anywhere.
+    implicit_timeout_ids: set[str] = set()
+    implicit_timeout_explicit_seq: dict[str, int] = {}
     for term in scoped_terms:
         if term.get("timed_out") is True:
             inv_id = str(term.get("invocation_id") or "inv")
             ev_id = str(term.get("effective_stop_event_id") or f"stop_timeout_{inv_id}")
+            implicit_timeout_ids.add(ev_id)
             term_seq = term.get("accepted_seq")
-            seq_val = (
-                term_seq if isinstance(term_seq, int) and not isinstance(term_seq, bool) else 1
-            )
-            prev_seq = implicit_timeout_min_seq.get(ev_id)
-            implicit_timeout_min_seq[ev_id] = (
-                seq_val if prev_seq is None else min(prev_seq, seq_val)
-            )
+            if isinstance(term_seq, int) and not isinstance(term_seq, bool) and term_seq >= 0:
+                prev_seq = implicit_timeout_explicit_seq.get(ev_id)
+                implicit_timeout_explicit_seq[ev_id] = (
+                    term_seq if prev_seq is None else min(prev_seq, term_seq)
+                )
 
-    for ev_id in sorted(implicit_timeout_min_seq):
-        min_term_seq = implicit_timeout_min_seq[ev_id]
+    max_known_seq = 0
+    for ev in stop_decisions:
+        ev_seq = ev.get("accepted_seq")
+        if isinstance(ev_seq, int) and not isinstance(ev_seq, bool) and ev_seq > max_known_seq:
+            max_known_seq = ev_seq
+    for seq_val in implicit_timeout_explicit_seq.values():
+        if seq_val > max_known_seq:
+            max_known_seq = seq_val
+
+    for ev_id in sorted(implicit_timeout_ids):
+        explicit_term_seq = implicit_timeout_explicit_seq.get(ev_id)
         existing_ev = next((s for s in stop_decisions if s.get("event_id") == ev_id), None)
         raw_existing_seq = existing_ev.get("accepted_seq") if existing_ev is not None else None
         existing_seq = (
             raw_existing_seq
-            if isinstance(raw_existing_seq, int) and not isinstance(raw_existing_seq, bool)
+            if isinstance(raw_existing_seq, int)
+            and not isinstance(raw_existing_seq, bool)
+            and raw_existing_seq >= 0
             else None
         )
-        upgrade_seq = min(existing_seq, min_term_seq) if existing_seq is not None else min_term_seq
+        if existing_seq is not None and explicit_term_seq is not None:
+            upgrade_seq = min(existing_seq, explicit_term_seq)
+        elif existing_seq is not None:
+            upgrade_seq = existing_seq
+        elif explicit_term_seq is not None:
+            upgrade_seq = explicit_term_seq
+        else:
+            max_known_seq += 1
+            upgrade_seq = max_known_seq
         raw_existing_reason = existing_ev.get("reason") if existing_ev is not None else None
         existing_reason = (
             raw_existing_reason
@@ -844,6 +930,12 @@ def run_step_worker(
     collected_terms: list[dict] = []
     precommitted_gen_id: str | None = None
     report_upstream_gen_ids: dict[str, str] = {}
+    raw_init_upstream = getattr(step, "upstream_generation_ids", None)
+    initial_step_upstream: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
+        if isinstance(raw_init_upstream, Mapping)
+        else {}
+    )
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
     try:
         if missing := missing_design_data(request, step, declared_spef=declared_spef):
@@ -928,41 +1020,19 @@ def run_step_worker(
                     for inv in raw_outcome.invocations:
                         if inv.attempt_id and inv.attempt_id != request.attempt_id:
                             continue
-                        raw_trec = (
-                            inv.termination_record
-                            if isinstance(inv.termination_record, Mapping)
-                            else {}
+                        trec = (
+                            _sanitize_termination_record(
+                                inv.termination_record,
+                                attempt_id=request.attempt_id,
+                                expected_invocation_id=inv.invocation_id or None,
+                                allow_untagged_attempt=True,
+                            )
+                            or {}
                         )
-                        trec_att = raw_trec.get("attempt_id")
-                        trec_inv = raw_trec.get("invocation_id")
-                        foreign_trec = (
-                            isinstance(trec_att, str)
-                            and bool(trec_att)
-                            and trec_att != request.attempt_id
-                        ) or (
-                            isinstance(trec_inv, str)
-                            and bool(trec_inv)
-                            and bool(inv.invocation_id)
-                            and trec_inv != inv.invocation_id
+                        scoped_trec_stops = (
+                            trec["stop_events"] if isinstance(trec.get("stop_events"), list) else []
                         )
-                        trec: Mapping[str, object] = {} if foreign_trec else raw_trec
-                        raw_trec_stops = trec.get("stop_events")
-                        foreign_ev_ids: set[str] = set()
-                        scoped_trec_stops: list[dict[str, object]] = []
-                        if isinstance(raw_trec_stops, list):
-                            for ev in raw_trec_stops:
-                                if _stop_event_matches_attempt(ev, request.attempt_id):
-                                    scoped_trec_stops.append(dict(ev))
-                                elif isinstance(ev, Mapping) and isinstance(
-                                    ev.get("event_id"), str
-                                ):
-                                    foreign_ev_ids.add(ev["event_id"])
-                        raw_eff_id = trec.get("effective_stop_event_id")
-                        eff_id = (
-                            None
-                            if isinstance(raw_eff_id, str) and raw_eff_id in foreign_ev_ids
-                            else raw_eff_id
-                        )
+                        eff_id = trec.get("effective_stop_event_id")
                         entry: dict[str, object] = {
                             "attempt_id": inv.attempt_id or request.attempt_id,
                             "invocation_id": inv.invocation_id,
@@ -980,18 +1050,12 @@ def run_step_worker(
                             entry["domain_failure_confidence"] = diag_conf
                         child_terms.append(entry)
                     for raw_term in raw_outcome.child_terminations:
-                        if (
-                            isinstance(raw_term, Mapping)
-                            and raw_term.get("attempt_id") == request.attempt_id
-                        ):
-                            term_copy = dict(raw_term)
-                            if isinstance(term_copy.get("stop_events"), list):
-                                term_copy["stop_events"] = [
-                                    ev
-                                    for ev in term_copy["stop_events"]
-                                    if _stop_event_matches_attempt(ev, request.attempt_id)
-                                ]
-                            child_terms.append(term_copy)
+                        clean_term = _sanitize_termination_record(
+                            raw_term,
+                            attempt_id=request.attempt_id,
+                        )
+                        if clean_term is not None:
+                            child_terms.append(clean_term)
                     deduped = deduplicate_child_terminations(child_terms)
                     if deduped:
                         result["child_terminations"] = deduped
@@ -1002,28 +1066,42 @@ def run_step_worker(
                 ok = raw_outcome is True
         if collected_terms:
             scoped_collected = [
-                t
+                clean
                 for t in collected_terms
-                if isinstance(t, dict) and t.get("attempt_id") == request.attempt_id
+                if (
+                    clean := _sanitize_termination_record(
+                        t,
+                        attempt_id=request.attempt_id,
+                    )
+                )
+                is not None
             ]
             if scoped_collected:
                 result["child_terminations"] = deduplicate_child_terminations(
                     [*(result.get("child_terminations") or []), *scoped_collected]
                 )
-        # R6-03: An already-established timeout / effective stop / invalid structured tool result
-        # MUST block publication BEFORE check_step_result and Generation commit even if child exited
-        # 0!
+        # R6-03 / F10: An already-established timeout / effective stop / invalid structured tool
+        # result MUST block publication BEFORE check_step_result and Generation commit even if
+        # child exited 0!
         attempt_terms = [
-            t
+            clean
             for t in (result.get("child_terminations") or ())
-            if isinstance(t, dict) and t.get("attempt_id") == request.attempt_id
+            if (
+                clean := _sanitize_termination_record(
+                    t,
+                    attempt_id=request.attempt_id,
+                )
+            )
+            is not None
         ]
         for term in attempt_terms:
             has_stop = bool(term.get("timed_out")) or bool(term.get("effective_stop_event_id"))
-            if not has_stop and isinstance(term.get("stop_events"), list):
+            raw_term_stops = term.get("stop_events")
+            if not has_stop and isinstance(raw_term_stops, list):
                 has_stop = any(
-                    isinstance(ev, dict) and ev.get("dispatch_state") in {"sent", "effective"}
-                    for ev in term["stop_events"]
+                    isinstance(ev, dict)
+                    and ev.get("dispatch_state") in {"sent", "effective", "blocked_remaining_steps"}
+                    for ev in raw_term_stops
                 )
             if has_stop:
                 ok = False
@@ -1044,14 +1122,20 @@ def run_step_worker(
             if not result.get("error"):
                 result["error"] = f"step {request.step} outputs incomplete"
     except (Exception, SystemExit) as exc:
-        # Persist any child termination wait-status captured before raising (P0-15).
+        # Persist any child termination wait-status captured before raising (P0-15 / F10).
         if collected_terms:
             from chipcompiler.tools.protocol import deduplicate_child_terminations
 
             scoped_collected = [
-                t
+                clean
                 for t in collected_terms
-                if isinstance(t, dict) and t.get("attempt_id") == request.attempt_id
+                if (
+                    clean := _sanitize_termination_record(
+                        t,
+                        attempt_id=request.attempt_id,
+                    )
+                )
+                is not None
             ]
             if scoped_collected:
                 result["child_terminations"] = deduplicate_child_terminations(
@@ -1101,6 +1185,11 @@ def run_step_worker(
     if outputs_complete and step.directory:
         committed_pending_response: StepResponse | None = None
         try:
+            from chipcompiler.data.handshake.files import serialize_response
+            from chipcompiler.data.step.generation_verify import (
+                copy_file_to_staging_nofollow,
+                write_staged_bytes_nofollow,
+            )
             from chipcompiler.engine.storage.generations import (
                 ArtifactResolver,
                 GenerationCommitError,
@@ -1114,6 +1203,7 @@ def run_step_worker(
             )
             step_upstream = getattr(step, "upstream_generation_ids", None)
             effective_upstream = merge_upstream_generations(
+                initial_step_upstream,
                 step_upstream if isinstance(step_upstream, Mapping) else None,
                 report_upstream_gen_ids,
             )
@@ -1130,7 +1220,13 @@ def run_step_worker(
                         f"precommitted generation '{precommitted_gen_id}' missing from "
                         "authoritative Head"
                     )
-                ArtifactResolver(gen_store).verify_head_manifest(head)
+                verified_manifest = ArtifactResolver(gen_store).verify_head_manifest(head)
+                if dict(verified_manifest.upstream_generation_ids) != effective_upstream:
+                    raise RuntimeError(
+                        f"precommitted generation '{precommitted_gen_id}' upstream provenance "
+                        f"{dict(verified_manifest.upstream_generation_ids)!r} does not match "
+                        f"expected {effective_upstream!r}"
+                    )
                 result["active_generation_id"] = precommitted_gen_id
                 result["manifest_sha256"] = head.manifest_sha256
                 result["committed"] = True
@@ -1138,79 +1234,54 @@ def run_step_worker(
             else:
                 gen_store = GenerationStore(step_dir, str(step.name or "step"))
                 staging_dir = gen_store.prepare_staging(payload["attempt_id"])
-                # R8-01 / R6-05: Never overwrite hardlinks or symlinks inside staging!
+                # F01 / R8-01: Walk every parent dir component and create/copy every staged file
+                # using dir_fd + O_NOFOLLOW + O_CREAT|O_EXCL so parent or leaf symlinks can NEVER
+                # mutate or unlink artifacts inside an older immutable Generation!
                 out_dir = step_dir / "output"
-                if out_dir.is_dir():
-                    staged_out = staging_dir / "output"
-                    for src_file in out_dir.rglob("*"):
+                if out_dir.is_dir() and not out_dir.is_symlink():
+                    for src_file in sorted(out_dir.rglob("*")):
                         if not src_file.is_file() or src_file.is_symlink():
                             continue
                         rel = src_file.relative_to(out_dir)
-                        dst = staged_out / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        if dst.is_symlink():
-                            raise GenerationCommitError(
-                                "artifact.symlink_forbidden",
-                                f"Staged output target is a symlink: {dst}",
-                                category="contract",
-                            )
-                        if dst.exists():
-                            if dst.lstat().st_nlink > 1:
-                                raise GenerationCommitError(
-                                    "artifact.shared_inode_forbidden",
-                                    f"Staged output target shares a hardlink: {dst}",
-                                    category="contract",
-                                )
-                            dst.unlink()
-                        shutil.copy2(src_file, dst)
-                        src_st = os.stat(src_file)
-                        dst_st = os.stat(dst)
-                        if dst_st.st_ino == src_st.st_ino or dst_st.st_nlink != 1:
-                            raise OSError(f"staged output shares mutable inode: {dst}")
-                        os.chmod(dst, 0o444)
-                subflow_file = step_dir / "subflow.json"
-                if subflow_file.is_file():
-                    dst_subflow = staging_dir / "subflow.json"
-                    if dst_subflow.is_symlink():
-                        raise GenerationCommitError(
-                            "artifact.symlink_forbidden",
-                            f"Staged subflow target is a symlink: {dst_subflow}",
-                            category="contract",
+                        copy_file_to_staging_nofollow(
+                            staging_dir,
+                            ("output", *rel.parts),
+                            src_file,
+                            mode=0o444,
+                            error_cls=GenerationCommitError,
                         )
-                    if dst_subflow.exists():
-                        if dst_subflow.lstat().st_nlink > 1:
-                            raise GenerationCommitError(
-                                "artifact.shared_inode_forbidden",
-                                f"Staged subflow target shares a hardlink: {dst_subflow}",
-                                category="contract",
-                            )
-                        dst_subflow.unlink()
-                    shutil.copy2(subflow_file, dst_subflow)
-                staged_rsp = staging_dir / RSP_FILE
-                if staged_rsp.is_symlink():
-                    raise GenerationCommitError(
-                        "artifact.symlink_forbidden",
-                        f"Staged response target is a symlink: {staged_rsp}",
-                        category="contract",
+                subflow_file = step_dir / "subflow.json"
+                if subflow_file.is_file() and not subflow_file.is_symlink():
+                    copy_file_to_staging_nofollow(
+                        staging_dir,
+                        ("subflow.json",),
+                        subflow_file,
+                        mode=0o644,
+                        error_cls=GenerationCommitError,
                     )
-                if staged_rsp.exists() and staged_rsp.lstat().st_nlink > 1:
-                    raise GenerationCommitError(
-                        "artifact.shared_inode_forbidden",
-                        f"Staged response target shares a hardlink: {staged_rsp}",
-                        category="contract",
-                    )
-                write_response(staging_dir, pending_response)
-                _write_staged_text_safe(
-                    staging_dir / "commit-pointer.json",
-                    json.dumps(
-                        {
-                            "attempt_id": payload["attempt_id"],
-                            "step": str(step.name or "step"),
-                            "tool": str(step.tool or ""),
-                        },
-                        sort_keys=True,
-                    )
-                    + "\n",
+                write_staged_bytes_nofollow(
+                    staging_dir,
+                    (RSP_FILE,),
+                    serialize_response(pending_response).encode("utf-8"),
+                    mode=0o644,
+                    error_cls=GenerationCommitError,
+                )
+                write_staged_bytes_nofollow(
+                    staging_dir,
+                    ("commit-pointer.json",),
+                    (
+                        json.dumps(
+                            {
+                                "attempt_id": payload["attempt_id"],
+                                "step": str(step.name or "step"),
+                                "tool": str(step.tool or ""),
+                            },
+                            sort_keys=True,
+                        )
+                        + "\n"
+                    ).encode("utf-8"),
+                    mode=0o644,
+                    error_cls=GenerationCommitError,
                 )
                 commit_res = gen_store.commit_generation(
                     payload["attempt_id"],

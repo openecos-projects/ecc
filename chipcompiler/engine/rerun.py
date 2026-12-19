@@ -9,7 +9,7 @@ waves, stays in ``EngineFlow.run_steps``.
 """
 
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -23,13 +23,20 @@ from chipcompiler.data import (
 from chipcompiler.data.flow.ledger import reset_step_record
 from chipcompiler.data.flow.policy import is_skipped_record
 from chipcompiler.data.handshake import (
-    HandshakeError,
     ResponseStatus,
     clear_response,
-    load_response,
+    load_verified_response,
 )
 from chipcompiler.data.step import recorded_step_directory
-from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist
+from chipcompiler.data.step.generation_verify import (
+    read_generation_head,
+    verify_generation_head_and_manifest,
+)
+from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.engine.storage.generations import (
+    GenerationStore,
+    evaluate_resume_eligibility,
+)
 from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.utility.path import optional_path, path_is_within
 
@@ -44,6 +51,63 @@ class StepRunResult(NamedTuple):
     failed_step_error: str | None = None
 
 
+def step_resume_eligible(
+    workspace_directory: Path,
+    step: Mapping[str, object],
+    *,
+    prior_generations: Mapping[str, str] | None = None,
+) -> tuple[bool, str | None]:
+    """Return ``(eligible, verified_generation_id)`` for one persisted ledger step (F06).
+
+    Pure-read: checks both ledger state and, whenever generation storage or a ledger generation
+    pointer is present, full ``evaluate_resume_eligibility()`` checksum/manifest/provenance
+    verification.
+    """
+    if not is_finished_step_state(step.get("state")):
+        return False, None
+    if is_skipped_record(step):
+        return True, None
+    try:
+        directory = recorded_step_directory(step)
+    except ValueError:
+        return True, None
+    step_dir = workspace_directory / directory
+    gen_root = step_dir / ".generations"
+    raw_gen = step.get("active_generation_id")
+    raw_sha = step.get("manifest_sha256")
+    rec_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
+    rec_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
+    has_generation_state = (
+        gen_root.exists() or gen_root.is_symlink() or rec_gen is not None or rec_sha is not None
+    )
+    if not has_generation_state:
+        return True, None
+    step_name = str(step.get("name") or "step")
+    store = GenerationStore(step_dir, step_name)
+    decision = evaluate_resume_eligibility(
+        store,
+        active_generation_id=rec_gen,
+        expected_manifest_sha256=rec_sha,
+    )
+    if not decision.eligible or decision.active_generation_id is None:
+        return False, None
+    if prior_generations:
+        try:
+            head = read_generation_head(step_dir, expected_step_id=step_name)
+            if head is None:
+                return False, None
+            _gen_dir, manifest = verify_generation_head_and_manifest(
+                step_dir, head, expected_step_id=step_name
+            )
+        except WorkspaceError:
+            return False, None
+        for upstream_step, upstream_gen in manifest.upstream_generation_ids.items():
+            expected_prior = prior_generations.get(upstream_step)
+            if expected_prior is not None and upstream_gen != expected_prior:
+                return False, None
+    return True, decision.active_generation_id
+
+
 def selected_step_names(
     flow: "EngineFlow",
     *,
@@ -54,10 +118,13 @@ def selected_step_names(
 ) -> list[str]:
     """Resolve a run selector to the persisted step names it would execute."""
     steps = flow.workspace.flow.data.get("steps", [])
+    workspace_dir = Path(flow.workspace.directory)
     if only is not None:
         index = _require_step_index(flow, only)
-        if not force and is_finished_step_state(steps[index].get("state")):
-            return []
+        if not force:
+            eligible, _gen_id = step_resume_eligible(workspace_dir, steps[index])
+            if eligible:
+                return []
         return [steps[index]["name"]]
     if from_step is not None:
         first = _require_step_index(flow, from_step)
@@ -66,9 +133,17 @@ def selected_step_names(
             raise ValueError(f"step '{through}' is before '{from_step}'")
         return [step["name"] for step in steps[first : last + 1]]
     last = _through_index(flow, through) + 1 if through is not None else len(steps)
+    verified_gens: dict[str, str] = {}
     for index, step in enumerate(steps[:last]):
-        if not is_finished_step_state(step.get("state")):
+        eligible, gen_id = step_resume_eligible(
+            workspace_dir,
+            step,
+            prior_generations=verified_gens,
+        )
+        if not eligible:
             return [row["name"] for row in steps[index:last] if not is_skipped_record(row)]
+        if gen_id is not None and isinstance(step.get("name"), str):
+            verified_gens[step["name"]] = gen_id
     return []
 
 
@@ -163,11 +238,13 @@ def run_only(
     force: bool = False,
     event_sink=None,
 ) -> StepRunResult:
-    """Run exactly one persisted step; a finished step is re-run only with force."""
+    """Run exactly one persisted step; a verified finished step is re-run only with force."""
     steps = flow.workspace.flow.data.get("steps", [])
     index = _require_step_index(flow, name)
-    if not force and is_finished_step_state(steps[index].get("state")):
-        return StepRunResult(ok=True, executed=())
+    if not force:
+        eligible, _gen_id = step_resume_eligible(Path(flow.workspace.directory), steps[index])
+        if eligible:
+            return StepRunResult(ok=True, executed=())
     _require_steps_available(flow, index)
     workspace_step = flow.get_workspace_step(steps[index]["name"])
     if workspace_step is None:
@@ -303,10 +380,7 @@ def _invalidate_selection(
 
 def _built_on(step_directory: Path, invalidated: set[str]) -> bool:
     """Whether the step may have read anything from the *invalidated* step directories."""
-    try:
-        response = load_response(step_directory)
-    except HandshakeError:
-        return True
+    response = load_verified_response(step_directory, require_success=True)
     if response is None or response.status is not ResponseStatus.SUCCESS:
         return True
     links = list(response.upstream.values())

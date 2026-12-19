@@ -32,8 +32,6 @@ Enforces (P0-N04):
 
 from __future__ import annotations
 
-import fcntl
-import hashlib
 import json
 import os
 import shutil
@@ -46,55 +44,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.step.generation_verify import (
+    HEAD_NAME,
+    MANIFEST_NAME,
+    ArtifactEntry,
+    ArtifactManifest,
+    GenerationHead,
+    checked_generation_dir,
+    ensure_no_symlink_components,
+    generation_store_lock,
+    normalize_artifact_relpath,
+    read_generation_head,
+    sha256_file,
+    validate_single_component,
+    verify_artifact_entry_file,
+    verify_generation_head_and_manifest,
+)
 from chipcompiler.diagnostics.model import WorkspaceError
 
-MANIFEST_NAME = "artifact-manifest.v1.json"
-HEAD_NAME = "head.json"
 PINS_DIR_NAME = ".pins"
 UNCERTAIN_DIR_NAME = ".uncertain"
-STORE_LOCK_NAME = ".store.lock"
-
-
-_THREAD_FLOCK_DEPTH = threading.local()
-
-
-@contextmanager
-def _cross_process_store_lock(generations_root: Path | None) -> Iterator[None]:
-    """Reentrant-safe cross-process POSIX flock around Head CAS, ReaderPin, and GC (P0-N04)."""
-    if generations_root is None:
-        yield
-        return
-    generations_root.mkdir(parents=True, exist_ok=True)
-    lock_path = (generations_root / STORE_LOCK_NAME).resolve()
-    depths: dict[Path, int] | None = getattr(_THREAD_FLOCK_DEPTH, "depths", None)
-    if depths is None:
-        depths = {}
-        _THREAD_FLOCK_DEPTH.depths = depths
-    depth = depths.get(lock_path, 0)
-    if depth > 0:
-        depths[lock_path] = depth + 1
-        try:
-            yield
-        finally:
-            depths[lock_path] = depth
-        return
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        depths[lock_path] = 1
-        try:
-            yield
-        finally:
-            depths.pop(lock_path, None)
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
 
 
 class GenerationCommitError(WorkspaceError):
     """Raised when an immutable generation commit or NFS probe fails."""
+
+
+@contextmanager
+def _cross_process_store_lock(
+    generations_root: Path | None,
+    *,
+    create: bool = True,
+) -> Iterator[None]:
+    """Reentrant-safe cross-process POSIX flock around Head CAS, ReaderPin, and GC (P0-N04)."""
+    with generation_store_lock(
+        generations_root,
+        create=create,
+        error_cls=GenerationCommitError,
+    ):
+        yield
 
 
 @dataclass(frozen=True)
@@ -237,23 +225,7 @@ def _write_json_durable(path: Path, payload: Mapping[str, Any]) -> None:
 
 def _normalize_artifact_relpath(relative_path: str) -> str:
     """Normalize a relative artifact path while preserving dot-prefixed filenames (R8-05)."""
-    raw = relative_path.replace("\\", "/")
-    while raw.startswith("./"):
-        raw = raw[2:]
-    if not raw or raw.startswith("/"):
-        raise WorkspaceError(
-            "artifact.path_traversal",
-            f"Artifact path must be relative and non-empty: {relative_path!r}",
-            category="auth_security",
-        )
-    parts = [part for part in raw.split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        raise WorkspaceError(
-            "artifact.path_traversal",
-            f"Artifact path escapes generation root: {relative_path!r}",
-            category="auth_security",
-        )
-    return "/".join(parts)
+    return normalize_artifact_relpath(relative_path)
 
 
 def _ensure_no_symlink_components(
@@ -264,105 +236,34 @@ def _ensure_no_symlink_components(
     category: str = "auth_security",
 ) -> Path:
     """Reject symlinks on root or any intermediate/leaf component along rel_posix."""
-    if root.is_symlink():
-        raise error_cls(
-            "artifact.symlink_forbidden",
-            f"Generation root is a symlink: {root}",
-            category=category,
-        )
-    cur = root
-    for part in rel_posix.split("/"):
-        cur = cur / part
-        if cur.is_symlink():
-            raise error_cls(
-                "artifact.symlink_forbidden",
-                f"Symlink forbidden in artifact path: {rel_posix}",
-                category=category,
-            )
-    return cur
+    return ensure_no_symlink_components(
+        root,
+        rel_posix,
+        error_cls=error_cls,
+        category=category,
+    )
 
 
 def _sha256_file(file_path: Path) -> str:
-    h = hashlib.sha256()
-    with file_path.open("rb") as fh:
-        while chunk := fh.read(1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest()
+    return sha256_file(file_path)
 
 
-@dataclass(frozen=True)
-class ArtifactEntry:
-    relative_path: str
-    sha256: str
-    size_bytes: int
-    dev: int
-    ino: int
-
-
-@dataclass(frozen=True)
-class ArtifactManifest:
-    schema_version: int
-    step_id: str
-    attempt_id: str
-    writer_generation: int
-    upstream_generation_ids: dict[str, str]
-    files: tuple[ArtifactEntry, ...]
-    manifest_sha256: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "step_id": self.step_id,
-            "attempt_id": self.attempt_id,
-            "writer_generation": self.writer_generation,
-            "upstream_generation_ids": dict(self.upstream_generation_ids),
-            "files": [
-                {
-                    "relative_path": f.relative_path,
-                    "sha256": f.sha256,
-                    "size_bytes": f.size_bytes,
-                    "dev": f.dev,
-                    "ino": f.ino,
-                }
-                for f in self.files
-            ],
-        }
-
-    @classmethod
-    def from_file(cls, manifest_path: Path) -> ArtifactManifest:
-        raw_bytes = manifest_path.read_bytes()
-        data = json.loads(raw_bytes.decode("utf-8"))
-        entries = tuple(
-            ArtifactEntry(
-                relative_path=str(item["relative_path"]),
-                sha256=str(item["sha256"]),
-                size_bytes=int(item["size_bytes"]),
-                dev=int(item.get("dev", 0)),
-                ino=int(item.get("ino", 0)),
-            )
-            for item in data.get("files", [])
-        )
-        return cls(
-            schema_version=int(data["schema_version"]),
-            step_id=str(data["step_id"]),
-            attempt_id=str(data["attempt_id"]),
-            writer_generation=int(data.get("writer_generation", 1)),
-            upstream_generation_ids={
-                str(k): str(v) for k, v in data.get("upstream_generation_ids", {}).items()
-            },
-            files=entries,
-            manifest_sha256=hashlib.sha256(raw_bytes).hexdigest(),
-        )
-
-
-@dataclass(frozen=True)
-class GenerationHead:
-    schema_version: int
-    step_id: str
-    active_generation_id: str
-    writer_generation: int
-    manifest_sha256: str
-    updated_at: float
+def _validate_generation_id(
+    value: object,
+    *,
+    label: str = "attempt_id",
+    error_cls: type[WorkspaceError] = GenerationCommitError,
+    category: str = "contract",
+) -> str:
+    return validate_single_component(
+        value,
+        label=label,
+        forbid_dot_prefix=True,
+        forbidden_names=(HEAD_NAME,),
+        max_length=128,
+        error_cls=error_cls,
+        category=category,
+    )
 
 
 @dataclass(frozen=True)
@@ -391,54 +292,116 @@ class ReaderPinRegistry:
         with self._lock:
             self._generations_root = generations_root
 
+    def _get_generations_root(self) -> Path | None:
+        with self._lock:
+            return self._generations_root
+
     def _pins_dir(self, generation_id: str) -> Path | None:
         if self._generations_root is None:
             return None
-        return self._generations_root / PINS_DIR_NAME / generation_id
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        return self._generations_root / PINS_DIR_NAME / safe_id
 
     def _uncertain_path(self, generation_id: str) -> Path | None:
         if self._generations_root is None:
             return None
-        return self._generations_root / UNCERTAIN_DIR_NAME / f"{generation_id}.json"
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        return self._generations_root / UNCERTAIN_DIR_NAME / f"{safe_id}.json"
 
     def _has_disk_pins(self, generation_id: str) -> bool:
         pdir = self._pins_dir(generation_id)
-        if pdir is None or not pdir.is_dir():
+        if pdir is None or pdir.is_symlink() or not pdir.is_dir():
             return False
-        return any(p.suffix == ".json" for p in pdir.iterdir() if p.is_file())
+        return any(
+            p.suffix == ".json" for p in pdir.iterdir() if p.is_file() and not p.is_symlink()
+        )
+
+    def _existing_disk_generations(self) -> list[str]:
+        if (
+            self._generations_root is None
+            or self._generations_root.is_symlink()
+            or not self._generations_root.is_dir()
+        ):
+            return []
+        return [
+            entry.name
+            for entry in sorted(self._generations_root.iterdir())
+            if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+        ]
+
+    def _disk_active_head_status(self) -> tuple[str, str | None]:
+        """Inspect persistent Head reachability: returns ``('absent'|'valid'|'corrupt', gen_id)``.
+
+        Fails closed (``'corrupt'``) on unreadable, malformed, symlinked, or manifest-inconsistent
+        Heads so GC never deletes recoverable generations (F02).
+        """
+        if self._generations_root is None:
+            return ("absent", None)
+        if self._generations_root.is_symlink():
+            return ("corrupt", None)
+        try:
+            head = read_generation_head(self._generations_root.parent)
+        except WorkspaceError:
+            return ("corrupt", None)
+        if head is None:
+            return ("absent", None)
+        try:
+            verify_generation_head_and_manifest(self._generations_root.parent, head)
+        except WorkspaceError:
+            return ("corrupt", None)
+        return ("valid", head.active_generation_id)
 
     def _disk_active_head(self) -> str | None:
-        if self._generations_root is None:
-            return None
-        head_path = self._generations_root / HEAD_NAME
-        if not head_path.is_file():
-            return None
-        try:
-            data = json.loads(head_path.read_text(encoding="utf-8"))
-            val = data.get("active_generation_id")
-            return str(val) if isinstance(val, str) and val else None
-        except (OSError, json.JSONDecodeError):
-            return None
+        status, active_id = self._disk_active_head_status()
+        return active_id if status == "valid" else None
 
     def mark_active(self, generation_id: str) -> None:
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
         with self._lock:
-            self._states[generation_id] = "active"
-            self._pins.setdefault(generation_id, {})
+            self._states[safe_id] = "active"
+            self._pins.setdefault(safe_id, {})
 
     def mark_commit_uncertain(self, generation_id: str) -> None:
-        with self._lock, _cross_process_store_lock(self._generations_root):
-            self._states[generation_id] = "commit_uncertain"
-            upath = self._uncertain_path(generation_id)
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=True), self._lock:
+            self._states[safe_id] = "commit_uncertain"
+            upath = self._uncertain_path(safe_id)
             if upath is not None:
-                _write_json_durable(
-                    upath, {"generation_id": generation_id, "marked_at": time.time()}
-                )
+                _write_json_durable(upath, {"generation_id": safe_id, "marked_at": time.time()})
 
     def clear_commit_uncertain(self, generation_id: str) -> None:
-        with self._lock, _cross_process_store_lock(self._generations_root):
-            if self._states.get(generation_id) == "commit_uncertain":
-                self._states.pop(generation_id, None)
-            upath = self._uncertain_path(generation_id)
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
+            if self._states.get(safe_id) == "commit_uncertain":
+                self._states.pop(safe_id, None)
+            upath = self._uncertain_path(safe_id)
             if upath is not None:
                 upath.unlink(missing_ok=True)
 
@@ -451,33 +414,46 @@ class ReaderPinRegistry:
         boot_id: str = "boot_0",
         process_start_id: str = "proc_0",
     ) -> ReaderPin:
-        with self._lock, _cross_process_store_lock(self._generations_root):
-            state = self._states.get(generation_id)
-            disk_head = self._disk_active_head()
-            is_active = state == "active" or (state is None and disk_head == generation_id)
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=True), self._lock:
+            state = self._states.get(safe_id)
+            head_status, disk_head = self._disk_active_head_status()
+            if head_status == "corrupt":
+                raise WorkspaceError(
+                    "artifact.corrupt_or_stale",
+                    f"Generation head is corrupt; refusing ReaderPin for '{safe_id}'.",
+                    category="concurrency",
+                )
+            is_active = state == "active" or (state is None and disk_head == safe_id)
             if not is_active:
                 raise WorkspaceError(
                     "workspace.snapshot_expired",
-                    f"Generation '{generation_id}' is not active "
+                    f"Generation '{safe_id}' is not active "
                     f"(state={state!r}, head={disk_head!r}); rebind to active Head.",
                     category="concurrency",
                 )
             pin = ReaderPin(
                 pin_id=f"pin_{uuid.uuid4().hex[:12]}",
-                generation_id=generation_id,
+                generation_id=safe_id,
                 reader_instance_id=reader_instance_id,
                 host_id=host_id,
                 boot_id=boot_id,
                 process_start_id=process_start_id,
             )
-            self._pins.setdefault(generation_id, {})[pin.pin_id] = pin
-            pdir = self._pins_dir(generation_id)
+            self._pins.setdefault(safe_id, {})[pin.pin_id] = pin
+            pdir = self._pins_dir(safe_id)
             if pdir is not None:
                 _write_json_durable(
                     pdir / f"{pin.pin_id}.json",
                     {
                         "pin_id": pin.pin_id,
-                        "generation_id": generation_id,
+                        "generation_id": safe_id,
                         "reader_instance_id": reader_instance_id,
                         "host_id": host_id,
                         "boot_id": boot_id,
@@ -488,7 +464,8 @@ class ReaderPinRegistry:
             return pin
 
     def release_pin(self, pin: ReaderPin) -> None:
-        with self._lock, _cross_process_store_lock(self._generations_root):
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
             gen_pins = self._pins.get(pin.generation_id)
             if gen_pins:
                 gen_pins.pop(pin.pin_id, None)
@@ -498,72 +475,123 @@ class ReaderPinRegistry:
 
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""
-        with self._lock, _cross_process_store_lock(self._generations_root):
-            if (
-                self._states.get(generation_id) == "active"
-                or self._disk_active_head() != generation_id
-            ):
-                self._states[generation_id] = "retiring"
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
+            head_status, disk_head = self._disk_active_head_status()
+            if head_status == "corrupt":
+                return
+            if self._states.get(safe_id) == "active" or disk_head != safe_id:
+                self._states[safe_id] = "retiring"
 
     def active_pin_count(self, generation_id: str) -> int:
-        with self._lock:
-            mem_count = len(self._pins.get(generation_id, {}))
-            pdir = self._pins_dir(generation_id)
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
+            mem_count = len(self._pins.get(safe_id, {}))
+            pdir = self._pins_dir(safe_id)
             disk_count = (
-                sum(1 for p in pdir.iterdir() if p.is_file() and p.suffix == ".json")
-                if pdir is not None and pdir.is_dir()
+                sum(
+                    1
+                    for p in pdir.iterdir()
+                    if p.is_file() and not p.is_symlink() and p.suffix == ".json"
+                )
+                if pdir is not None and not pdir.is_symlink() and pdir.is_dir()
                 else 0
             )
             return max(mem_count, disk_count)
 
     def try_claim_for_deletion(self, generation_id: str) -> bool:
-        """Atomically CAS retiring -> deleting ONLY when live memory + disk pin count == 0."""
-        with self._lock:
-            if self._disk_active_head() == generation_id:
+        """Atomically CAS retiring -> deleting ONLY when authoritative Head & pin checks pass."""
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
+            if self._generations_root is not None:
+                head_status, disk_head = self._disk_active_head_status()
+                # F02: Suspend destructive GC unless authoritative Head reachability is proven!
+                if head_status != "valid" or disk_head == safe_id:
+                    return False
+            if self._states.get(safe_id) not in {"retiring", None}:
                 return False
-            if self._states.get(generation_id) not in {"retiring", None}:
+            if self._pins.get(safe_id) or self._has_disk_pins(safe_id):
                 return False
-            if self._pins.get(generation_id) or self._has_disk_pins(generation_id):
+            upath = self._uncertain_path(safe_id)
+            if upath is not None and (upath.is_file() or upath.is_symlink()):
                 return False
-            upath = self._uncertain_path(generation_id)
-            if upath is not None and upath.is_file():
-                return False
-            self._states[generation_id] = "deleting"
+            self._states[safe_id] = "deleting"
             return True
 
     def protected_generations(self) -> set[str]:
         """Return the 3 protected generation classes across memory and disk state."""
-        with self._lock:
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
             protected: set[str] = set()
-            disk_head = self._disk_active_head()
-            if disk_head is not None:
-                protected.add(disk_head)
+            if self._generations_root is not None:
+                head_status, disk_head = self._disk_active_head_status()
+                if head_status == "valid" and disk_head is not None:
+                    protected.add(disk_head)
+                else:
+                    # F02: Authoritative Head missing/corrupt/inconsistent -> protect ALL on-disk
+                    # generations until recovery establishes reachability.
+                    protected.update(self._existing_disk_generations())
             for gen_id, state in self._states.items():
                 if state in {"active", "commit_uncertain"} or (
                     state == "retiring" and (self._pins.get(gen_id) or self._has_disk_pins(gen_id))
                 ):
                     protected.add(gen_id)
-            if self._generations_root is not None:
+            if (
+                self._generations_root is not None
+                and not self._generations_root.is_symlink()
+                and self._generations_root.is_dir()
+            ):
                 pins_root = self._generations_root / PINS_DIR_NAME
-                if pins_root.is_dir():
+                if not pins_root.is_symlink() and pins_root.is_dir():
                     for gdir in pins_root.iterdir():
-                        if gdir.is_dir() and any(
-                            p.suffix == ".json" for p in gdir.iterdir() if p.is_file()
+                        if (
+                            not gdir.is_symlink()
+                            and gdir.is_dir()
+                            and any(
+                                p.suffix == ".json"
+                                for p in gdir.iterdir()
+                                if p.is_file() and not p.is_symlink()
+                            )
                         ):
                             protected.add(gdir.name)
                 uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
-                if uncertain_root.is_dir():
+                if not uncertain_root.is_symlink() and uncertain_root.is_dir():
                     for ufile in uncertain_root.iterdir():
-                        if ufile.is_file() and ufile.suffix == ".json":
+                        if not ufile.is_symlink() and ufile.is_file() and ufile.suffix == ".json":
                             protected.add(ufile.stem)
             return protected
 
     def finalize_deleted(self, generation_id: str) -> None:
-        with self._lock:
-            self._states.pop(generation_id, None)
-            self._pins.pop(generation_id, None)
-            pdir = self._pins_dir(generation_id)
-            if pdir is not None and pdir.is_dir():
+        safe_id = _validate_generation_id(
+            generation_id,
+            label="generation_id",
+            error_cls=WorkspaceError,
+            category="auth_security",
+        )
+        gen_root = self._get_generations_root()
+        with _cross_process_store_lock(gen_root, create=False), self._lock:
+            self._states.pop(safe_id, None)
+            self._pins.pop(safe_id, None)
+            pdir = self._pins_dir(safe_id)
+            if pdir is not None and not pdir.is_symlink() and pdir.is_dir():
                 shutil.rmtree(pdir, ignore_errors=True)
 
 
@@ -599,61 +627,10 @@ class GenerationStore:
 
         Returns ``None`` ONLY when ``.generations/head.json`` does not exist.
         When ``head.json`` exists but is unreadable, malformed JSON, a symlink, or
-        missing a valid non-empty ``active_generation_id``, raises ``WorkspaceError``
-        so callers fail closed instead of falling back to legacy output paths (P0-N04).
+        missing valid required fields, raises ``WorkspaceError`` so callers fail closed
+        instead of falling back to legacy output paths (P0-N04).
         """
-        if not self.head_path.exists() and not self.head_path.is_symlink():
-            return None
-        if self.head_path.is_symlink() or not self.head_path.is_file():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' is not a regular file.",
-                category="concurrency",
-            )
-        try:
-            data = json.loads(self.head_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' is corrupt or unreadable: {exc}",
-                category="concurrency",
-            ) from exc
-        active_id = data.get("active_generation_id") if isinstance(data, dict) else None
-        if not isinstance(active_id, str) or not active_id.strip():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' is missing a valid active_generation_id.",
-                category="concurrency",
-            )
-        raw_step_id = data.get("step_id") if isinstance(data, dict) else None
-        if not isinstance(raw_step_id, str) or not raw_step_id.strip():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' is missing a valid step_id.",
-                category="concurrency",
-            )
-        raw_manifest_sha = data.get("manifest_sha256") if isinstance(data, dict) else None
-        if not isinstance(raw_manifest_sha, str) or not raw_manifest_sha.strip():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' is missing a valid manifest_sha256.",
-                category="concurrency",
-            )
-        try:
-            return GenerationHead(
-                schema_version=int(data.get("schema_version", 1)),
-                step_id=raw_step_id.strip(),
-                active_generation_id=active_id.strip(),
-                writer_generation=int(data.get("writer_generation", 1)),
-                manifest_sha256=raw_manifest_sha.strip(),
-                updated_at=float(data.get("updated_at", 0.0)),
-            )
-        except (TypeError, ValueError) as exc:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation head '{self.head_path}' has invalid field types: {exc}",
-                category="concurrency",
-            ) from exc
+        return read_generation_head(self.step_dir)
 
     def ensure_write_safe(
         self,
@@ -680,6 +657,7 @@ class GenerationStore:
         proc_mounts_text: str | None = None,
         has_distributed_mutex: bool = False,
     ) -> Path:
+        safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
         self.ensure_write_safe(
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
@@ -690,7 +668,7 @@ class GenerationStore:
                 f"Staging root is a symlink: {self.staging_root}",
                 category="contract",
             )
-        staging_dir = self.staging_root / attempt_id
+        staging_dir = self.staging_root / safe_attempt_id
         if staging_dir.is_symlink():
             raise GenerationCommitError(
                 "artifact.symlink_forbidden",
@@ -698,15 +676,40 @@ class GenerationStore:
                 category="contract",
             )
         staging_dir.mkdir(parents=True, exist_ok=True)
+        if staging_dir.resolve().parent != self.staging_root.resolve():
+            raise GenerationCommitError(
+                "artifact.path_traversal",
+                f"Staging directory escapes staging root: {staging_dir}",
+                category="contract",
+            )
         return staging_dir
 
     def tool_result_path(self, attempt_id: str, pass_id: str, invocation_id: str) -> Path:
+        safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
+        safe_pass_id = validate_single_component(
+            pass_id,
+            label="pass_id",
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
+        safe_invocation_id = validate_single_component(
+            invocation_id,
+            label="invocation_id",
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
+        if self.staging_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging root is a symlink: {self.staging_root}",
+                category="contract",
+            )
         path = (
             self.staging_root
-            / attempt_id
+            / safe_attempt_id
             / "tools"
-            / pass_id
-            / invocation_id
+            / safe_pass_id
+            / safe_invocation_id
             / "tool-result.v1.json"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -723,13 +726,31 @@ class GenerationStore:
         has_distributed_mutex: bool = False,
     ) -> CommitResult:
         """Execute ADR-D2 5-step durable commit with cross-process flock Head CAS (P0-N04)."""
+        safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
+        if previous_active_generation_id is not None:
+            _validate_generation_id(
+                previous_active_generation_id, label="previous_active_generation_id"
+            )
         self.ensure_write_safe(
             proc_mounts_text=proc_mounts_text,
             has_distributed_mutex=has_distributed_mutex,
         )
+        # F01: Validate roots BEFORE acquiring cross-process store lock!
+        if self.staging_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Staging root is a symlink: {self.staging_root}",
+                category="contract",
+            )
+        if self.generations_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Generations root is a symlink: {self.generations_root}",
+                category="contract",
+            )
         with _cross_process_store_lock(self.generations_root):
             return self._commit_generation_locked(
-                attempt_id,
+                safe_attempt_id,
                 writer_generation=writer_generation,
                 upstream_generation_ids=upstream_generation_ids,
                 previous_active_generation_id=previous_active_generation_id,
@@ -961,12 +982,19 @@ class GenerationStore:
         """Isolate failed attempt's bounded diagnostics/repro metadata without polluting active
         Head.
         """
-        q_dir = self.quarantine_root / attempt_id
+        safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
+        if self.quarantine_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Quarantine root is a symlink: {self.quarantine_root}",
+                category="contract",
+            )
+        q_dir = self.quarantine_root / safe_attempt_id
         q_dir.mkdir(parents=True, exist_ok=True)
-        staging_dir = self.staging_root / attempt_id
-        if staging_dir.is_dir():
+        staging_dir = self.staging_root / safe_attempt_id
+        if not staging_dir.is_symlink() and staging_dir.is_dir():
             tools_src = staging_dir / "tools"
-            if tools_src.is_dir():
+            if not tools_src.is_symlink() and tools_src.is_dir():
                 tools_dst = q_dir / "tools"
                 if tools_dst.exists():
                     shutil.rmtree(tools_dst)
@@ -977,25 +1005,59 @@ class GenerationStore:
     def collect_garbage(self) -> tuple[list[str], list[str]]:
         """3-class reachability GC across memory & persistent disk pin/head/uncertain state under
         cross-process lock.
+
+        Fails closed (suspending destructive GC and preserving all on-disk generations) whenever
+        authoritative Head reachability cannot be verified (F02).
         """
+        if self.generations_root.is_symlink():
+            raise GenerationCommitError(
+                "artifact.symlink_forbidden",
+                f"Generations root is a symlink: {self.generations_root}",
+                category="contract",
+            )
         if not self.generations_root.is_dir():
             return [], []
 
-        with _cross_process_store_lock(self.generations_root):
+        with _cross_process_store_lock(self.generations_root, create=False):
+            existing_dirs = [
+                entry
+                for entry in sorted(self.generations_root.iterdir())
+                if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+            ]
+            all_gen_ids = [entry.name for entry in existing_dirs]
+            if not existing_dirs:
+                return [], []
+
+            # F02: Establish authoritative Head + manifest reachability BEFORE deleting anything.
+            try:
+                head = self.read_head()
+                if head is None:
+                    return [], all_gen_ids
+                verify_generation_head_and_manifest(
+                    self.step_dir,
+                    head,
+                    expected_step_id=self.step_id,
+                )
+            except WorkspaceError:
+                return [], all_gen_ids
+
             protected = self.pin_registry.protected_generations()
             protected_inodes: set[tuple[int, int]] = set()
             for gen_id in protected:
                 m_path = self.generations_root / gen_id / MANIFEST_NAME
-                if m_path.is_file():
-                    manifest = ArtifactManifest.from_file(m_path)
-                    for entry in manifest.files:
-                        protected_inodes.add((entry.dev, entry.ino))
+                if m_path.is_symlink():
+                    return [], all_gen_ids
+                if m_path.exists():
+                    try:
+                        manifest = ArtifactManifest.from_file(m_path)
+                    except WorkspaceError:
+                        return [], all_gen_ids
+                    for item in manifest.files:
+                        protected_inodes.add((item.dev, item.ino))
 
             deleted: list[str] = []
             retained: list[str] = []
-            for entry in sorted(self.generations_root.iterdir()):
-                if not entry.is_dir() or entry.name.startswith("."):
-                    continue
+            for entry in existing_dirs:
                 gen_id = entry.name
                 if gen_id in protected:
                     retained.append(gen_id)
@@ -1142,113 +1204,19 @@ class ArtifactResolver:
         self._store = store
 
     def _checked_generation_dir(self, generation_id: str) -> Path:
-        if self._store.generations_root.is_symlink():
-            raise WorkspaceError(
-                "artifact.symlink_forbidden",
-                f"Generations root is a symlink: {self._store.generations_root}",
-                category="auth_security",
-            )
-        raw_gen_dir = self._store.generations_root / generation_id
-        if raw_gen_dir.is_symlink():
-            raise WorkspaceError(
-                "artifact.symlink_forbidden",
-                f"Generation directory is a symlink: {generation_id}",
-                category="auth_security",
-            )
-        gen_dir = raw_gen_dir.resolve()
-        if not gen_dir.is_relative_to(self._store.generations_root.resolve()):
-            raise WorkspaceError(
-                "artifact.path_traversal",
-                f"Generation path escapes generations root: {generation_id}",
-                category="auth_security",
-            )
-        return gen_dir
+        return checked_generation_dir(self._store.generations_root, generation_id)
 
     def verify_head_manifest(self, head: GenerationHead) -> ArtifactManifest:
         """Load and strictly verify that a Generation manifest matches its pinned Head (R6-06)."""
-        gen_dir = self._checked_generation_dir(head.active_generation_id)
-        manifest_path = gen_dir / MANIFEST_NAME
-        if manifest_path.is_symlink():
-            raise WorkspaceError(
-                "artifact.symlink_forbidden",
-                f"Generation '{head.active_generation_id}' manifest is a symlink.",
-                category="auth_security",
-            )
-        if not manifest_path.is_file():
-            raise WorkspaceError(
-                "workspace.snapshot_expired",
-                f"Generation '{head.active_generation_id}' manifest not found.",
-                category="concurrency",
-            )
-        try:
-            manifest = ArtifactManifest.from_file(manifest_path)
-        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Generation '{head.active_generation_id}' manifest is corrupt: {exc}",
-                category="concurrency",
-            ) from exc
-        if manifest.attempt_id != head.active_generation_id:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                (
-                    f"Manifest attempt_id '{manifest.attempt_id}' "
-                    f"!= head '{head.active_generation_id}'."
-                ),
-                category="concurrency",
-            )
-        if not head.step_id or manifest.step_id != head.step_id:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Manifest step_id '{manifest.step_id}' != head '{head.step_id}'.",
-                category="concurrency",
-            )
-        if self._store.step_id != "step" and head.step_id != self._store.step_id:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Head step_id '{head.step_id}' != expected step '{self._store.step_id}'.",
-                category="concurrency",
-            )
-        if not head.manifest_sha256 or manifest.manifest_sha256 != head.manifest_sha256:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Manifest digest mismatch for generation '{head.active_generation_id}'.",
-                category="concurrency",
-            )
+        _gen_dir, manifest = verify_generation_head_and_manifest(
+            self._store.step_dir,
+            head,
+            expected_step_id=self._store.step_id,
+        )
         return manifest
 
     def _verify_entry_file(self, gen_dir: Path, generation_id: str, entry: ArtifactEntry) -> Path:
-        normalized = _normalize_artifact_relpath(entry.relative_path)
-        raw_target = _ensure_no_symlink_components(gen_dir, normalized)
-        target = raw_target.resolve()
-        if not target.is_relative_to(gen_dir):
-            raise WorkspaceError(
-                "artifact.path_traversal",
-                f"Artifact path escapes generation root: {entry.relative_path}",
-                category="auth_security",
-            )
-        if not target.is_file():
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{entry.relative_path}' is missing on disk in '{generation_id}'.",
-                category="concurrency",
-            )
-        try:
-            st = raw_target.lstat()
-            actual_sha = _sha256_file(target)
-        except OSError as exc:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{entry.relative_path}' could not be read: {exc}",
-                category="concurrency",
-            ) from exc
-        if st.st_size != entry.size_bytes or actual_sha != entry.sha256:
-            raise WorkspaceError(
-                "artifact.corrupt_or_stale",
-                f"Artifact '{entry.relative_path}' checksum mismatch in '{generation_id}'.",
-                category="concurrency",
-            )
-        return target
+        return verify_artifact_entry_file(gen_dir, generation_id, entry)
 
     def resolve(
         self,
@@ -1267,8 +1235,11 @@ class ArtifactResolver:
                     ),
                     category="concurrency",
                 )
-            manifest = self.verify_head_manifest(expected_head)
-            gen_dir = self._checked_generation_dir(expected_head.active_generation_id)
+            gen_dir, manifest = verify_generation_head_and_manifest(
+                self._store.step_dir,
+                expected_head,
+                expected_step_id=self._store.step_id,
+            )
         else:
             gen_dir = self._checked_generation_dir(generation_id)
             manifest_path = gen_dir / MANIFEST_NAME
@@ -1312,8 +1283,11 @@ class ArtifactResolver:
             if expected_head is not None:
                 if generation_id != expected_head.active_generation_id:
                     return False
-                manifest = self.verify_head_manifest(expected_head)
-                gen_dir = self._checked_generation_dir(expected_head.active_generation_id)
+                gen_dir, manifest = verify_generation_head_and_manifest(
+                    self._store.step_dir,
+                    expected_head,
+                    expected_step_id=self._store.step_id,
+                )
             else:
                 gen_dir = self._checked_generation_dir(generation_id)
                 manifest_path = gen_dir / MANIFEST_NAME
@@ -1324,7 +1298,7 @@ class ArtifactResolver:
                     return False
             for item in manifest.files:
                 self._verify_entry_file(gen_dir, generation_id, item)
-        except (WorkspaceError, OSError, ValueError, KeyError, json.JSONDecodeError):
+        except (WorkspaceError, OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             return False
         return True
 
@@ -1340,6 +1314,7 @@ def evaluate_resume_eligibility(
     store: GenerationStore,
     *,
     active_generation_id: str | None = None,
+    expected_manifest_sha256: str | None = None,
     expected_upstream_generations: Mapping[str, str] | None = None,
     required_relative_paths: Iterable[str] = (),
 ) -> ResumeDecision:
@@ -1360,12 +1335,20 @@ def evaluate_resume_eligibility(
             reason="head_generation_mismatch",
             active_generation_id=active_generation_id,
         )
+    if expected_manifest_sha256 is not None and head.manifest_sha256 != expected_manifest_sha256:
+        return ResumeDecision(
+            eligible=False,
+            reason="head_manifest_digest_mismatch",
+            active_generation_id=head.active_generation_id,
+        )
     gen_id = head.active_generation_id
     resolver = ArtifactResolver(store)
     try:
         manifest = resolver.verify_head_manifest(head)
     except WorkspaceError as exc:
-        reason = "manifest_missing" if exc.code == "workspace.snapshot_expired" else "head_corrupt"
+        reason = (
+            "manifest_missing" if exc.code == "workspace.snapshot_expired" else "manifest_corrupt"
+        )
         return ResumeDecision(eligible=False, reason=reason, active_generation_id=gen_id)
     if expected_upstream_generations:
         for step, expected_gen in expected_upstream_generations.items():

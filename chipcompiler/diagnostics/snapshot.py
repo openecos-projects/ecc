@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import shlex
 from pathlib import Path
 
@@ -125,9 +126,9 @@ def check_snapshot(
                 step=step,
                 actions=actions,
                 facts={
-                    "changed_files": ",".join(changed),
-                    "added_files": ",".join(added),
-                    "removed_files": ",".join(sorted(removed)),
+                    "changed_files": json.dumps(changed),
+                    "added_files": json.dumps(added),
+                    "removed_files": json.dumps(sorted(removed)),
                     "changed_count": len(changed),
                     "added_count": len(added),
                     "removed_count": len(removed),
