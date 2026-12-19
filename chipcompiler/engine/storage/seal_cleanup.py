@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
@@ -15,14 +15,25 @@ if TYPE_CHECKING:
     from chipcompiler.engine.storage.seal import SealedAssembly
 
 
-def _open_rel_parent_fd(root_fd: int, dir_parts: Sequence[str]) -> int | None:
+def _open_rel_parent_fd(
+    root_fd: int,
+    dir_parts: Sequence[str],
+    expected_dir_inodes: Mapping[tuple[str, ...], tuple[int, int]] | None = None,
+) -> int | None:
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     cur_fd = os.dup(root_fd)
+    prefix: tuple[str, ...] = ()
     try:
         for part in dir_parts:
+            prefix = (*prefix, part)
             next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
             os.close(cur_fd)
             cur_fd = next_fd
+            if expected_dir_inodes is not None:
+                st = os.fstat(cur_fd)
+                if expected_dir_inodes.get(prefix) != (st.st_dev, st.st_ino):
+                    os.close(cur_fd)
+                    return None
         return cur_fd
     except OSError:
         os.close(cur_fd)
@@ -30,9 +41,13 @@ def _open_rel_parent_fd(root_fd: int, dir_parts: Sequence[str]) -> int | None:
 
 
 def _chmod_owned_rel_dir(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int], mode: int
+    root_fd: int,
+    parts: Sequence[str],
+    expected_inode: tuple[int, int],
+    mode: int,
+    expected_dir_inodes: Mapping[tuple[str, ...], tuple[int, int]],
 ) -> None:
-    dfd = _open_rel_parent_fd(root_fd, parts)
+    dfd = _open_rel_parent_fd(root_fd, parts, expected_dir_inodes)
     if dfd is None:
         return
     try:
@@ -45,9 +60,12 @@ def _chmod_owned_rel_dir(
 
 
 def _unlink_owned_rel_file(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int]
+    root_fd: int,
+    parts: Sequence[str],
+    expected_inode: tuple[int, int],
+    expected_dir_inodes: Mapping[tuple[str, ...], tuple[int, int]],
 ) -> None:
-    pfd = _open_rel_parent_fd(root_fd, parts[:-1])
+    pfd = _open_rel_parent_fd(root_fd, parts[:-1], expected_dir_inodes)
     if pfd is None:
         return
     try:
@@ -62,9 +80,12 @@ def _unlink_owned_rel_file(
 
 
 def _rmdir_owned_rel_dir(
-    root_fd: int, parts: Sequence[str], expected_inode: tuple[int, int]
+    root_fd: int,
+    parts: Sequence[str],
+    expected_inode: tuple[int, int],
+    expected_dir_inodes: Mapping[tuple[str, ...], tuple[int, int]],
 ) -> None:
-    pfd = _open_rel_parent_fd(root_fd, parts[:-1])
+    pfd = _open_rel_parent_fd(root_fd, parts[:-1], expected_dir_inodes)
     if pfd is None:
         return
     try:
@@ -89,6 +110,7 @@ def cleanup_owned_assembly_contents(
 ) -> None:
     """Remove ONLY positively identified owned files and directories inside ``parent_name``."""
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_inode_map = dict(created_dirs)
     try:
         pfd = os.open(parent_name, dir_flags, dir_fd=gen_fd)
     except OSError:
@@ -109,11 +131,11 @@ def cleanup_owned_assembly_contents(
                         with suppress(OSError):
                             os.fchmod(afd, 0o700)
                         for d_parts, d_inode in created_dirs:
-                            _chmod_owned_rel_dir(afd, d_parts, d_inode, 0o700)
+                            _chmod_owned_rel_dir(afd, d_parts, d_inode, 0o700, dir_inode_map)
                         for f_parts, f_inode in reversed(created_files):
-                            _unlink_owned_rel_file(afd, f_parts, f_inode)
+                            _unlink_owned_rel_file(afd, f_parts, f_inode, dir_inode_map)
                         for d_parts, d_inode in reversed(created_dirs):
-                            _rmdir_owned_rel_dir(afd, d_parts, d_inode)
+                            _rmdir_owned_rel_dir(afd, d_parts, d_inode, dir_inode_map)
                 finally:
                     os.close(afd)
                 with suppress(OSError):

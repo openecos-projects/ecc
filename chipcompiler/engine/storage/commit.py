@@ -22,8 +22,6 @@ from typing import TYPE_CHECKING
 from chipcompiler.data.step.generation_lock import (
     _raise_dir_open_error,
     open_dir_nofollow,
-    rmtree_in_dir_fd,
-    snapshot_tree_inodes,
     verify_dir_fd_identity,
 )
 from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
@@ -161,6 +159,125 @@ def verify_published_generation_tree(
             ) from exc
 
 
+def _scan_verified_staging_tree(
+    staging_attempt_fd: int,
+) -> tuple[dict[tuple[str, ...], tuple[int, int]], list[str]]:
+    """Walk and validate the entire staging attempt strictly via ``staging_attempt_fd`` (R18-03)."""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    root_st = os.fstat(staging_attempt_fd)
+    subtree_ids: dict[tuple[str, ...], tuple[int, int]] = {(): (root_st.st_dev, root_st.st_ino)}
+    validated_rels: list[str] = []
+
+    def _walk(cur_fd: int, prefix: tuple[str, ...]) -> None:
+        for name in sorted(os.listdir(cur_fd)):
+            rel_tuple = (*prefix, name)
+            rel_str = "/".join(rel_tuple)
+            try:
+                lst = os.lstat(name, dir_fd=cur_fd)
+            except OSError as exc:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staged entry '{rel_str}' vanished during validation: {exc}",
+                    category="concurrency",
+                ) from exc
+            if stat.S_ISLNK(lst.st_mode):
+                raise GenerationCommitError(
+                    "artifact.symlink_forbidden",
+                    f"Symlink forbidden inside immutable generation: {rel_str}",
+                    category="contract",
+                )
+            if stat.S_ISDIR(lst.st_mode):
+                try:
+                    child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    _raise_dir_open_error(
+                        exc,
+                        rel_str,
+                        path_for_lstat=name,
+                        dir_fd=cur_fd,
+                        error_cls=GenerationCommitError,
+                        category="contract",
+                    )
+                try:
+                    cst = os.fstat(child_fd)
+                    if (cst.st_dev, cst.st_ino) != (lst.st_dev, lst.st_ino):
+                        raise GenerationCommitError(
+                            "workspace.revision_conflict",
+                            f"Staged directory '{rel_str}' identity changed during validation.",
+                            category="concurrency",
+                        )
+                    subtree_ids[rel_tuple] = (cst.st_dev, cst.st_ino)
+                    _walk(child_fd, rel_tuple)
+                finally:
+                    os.close(child_fd)
+                continue
+            if not stat.S_ISREG(lst.st_mode):
+                raise GenerationCommitError(
+                    "artifact.unsupported_file_type",
+                    f"Non-regular file forbidden inside immutable generation: {rel_str}",
+                    category="contract",
+                )
+            if lst.st_nlink > 1:
+                raise GenerationCommitError(
+                    "artifact.shared_inode_forbidden",
+                    f"Staged artifact shares a mutable hardlink (nlink={lst.st_nlink}): {rel_str}",
+                    category="contract",
+                )
+            subtree_ids[rel_tuple] = (lst.st_dev, lst.st_ino)
+            if rel_tuple == (MANIFEST_NAME,):
+                continue
+            validated_rels.append(rel_str)
+
+    _walk(staging_attempt_fd, ())
+    return subtree_ids, validated_rels
+
+
+def _reconcile_diverged_head(
+    store: GenerationStore,
+    gen_fd: int,
+    *,
+    attempt_id: str,
+    published_head: GenerationHead,
+    written_head_inode: tuple[int, int] | None,
+    previous_head: GenerationHead | None,
+) -> None:
+    """Safely reconcile ``head.json`` if generation identity diverged during Head persistence."""
+    with suppress(OSError, WorkspaceError):
+        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+        observed = store.read_head()
+        if (
+            observed is None
+            or observed.active_generation_id != attempt_id
+            or observed.writer_generation != published_head.writer_generation
+            or observed.manifest_sha256 != published_head.manifest_sha256
+        ):
+            return
+        if previous_head is not None:
+            prior_id = previous_head.active_generation_id
+            prior_manifest_path = store.generations_root / prior_id / MANIFEST_NAME
+            prior_manifest = ArtifactManifest.from_file(prior_manifest_path)
+            if prior_manifest.manifest_sha256 == previous_head.manifest_sha256:
+                write_json_in_dir_fd(
+                    gen_fd,
+                    HEAD_NAME,
+                    {
+                        "schema_version": previous_head.schema_version,
+                        "step_id": previous_head.step_id,
+                        "active_generation_id": previous_head.active_generation_id,
+                        "writer_generation": previous_head.writer_generation,
+                        "manifest_sha256": previous_head.manifest_sha256,
+                        "updated_at": previous_head.updated_at,
+                    },
+                    expected_dir_path=store.generations_root,
+                    error_cls=GenerationCommitError,
+                )
+        elif written_head_inode is not None:
+            hst = os.lstat(HEAD_NAME, dir_fd=gen_fd)
+            if not stat.S_ISLNK(hst.st_mode) and (hst.st_dev, hst.st_ino) == written_head_inode:
+                os.unlink(HEAD_NAME, dir_fd=gen_fd)
+                os.fsync(gen_fd)
+
+
 def commit_generation_locked(
     store: GenerationStore,
     attempt_id: str,
@@ -253,8 +370,6 @@ def commit_generation_locked(
         ) from exc
 
     staging_attempt_fd = -1
-    staging_root_st = os.fstat(staging_root_fd)
-    expected_staging_root_id = (staging_root_st.st_dev, staging_root_st.st_ino)
     expected_staging_attempt_id: tuple[int, int] | None = None
     staging_subtree_ids: dict[tuple[str, ...], tuple[int, int]] | None = None
     assembly = None
@@ -281,55 +396,21 @@ def commit_generation_locked(
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
         sa_st = os.fstat(staging_attempt_fd)
         expected_staging_attempt_id = (sa_st.st_dev, sa_st.st_ino)
-        staging_subtree_ids = snapshot_tree_inodes(
-            staging_root_fd, attempt_id, error_cls=GenerationCommitError
-        )
 
-        # Pass 1 (READ-ONLY full-tree validation — R8-01).
-        root_manifest_real = staging_real / MANIFEST_NAME
-        validated_rels: list[str] = []
-        for entry_path in sorted(staging_dir.rglob("*")):
-            if entry_path.is_symlink():
-                raise GenerationCommitError(
-                    "artifact.symlink_forbidden",
-                    f"Symlink forbidden inside immutable generation: {entry_path}",
-                    category="contract",
-                )
-            resolved_entry = entry_path.resolve()
-            if not resolved_entry.is_relative_to(staging_real):
-                raise GenerationCommitError(
-                    "artifact.symlink_forbidden",
-                    f"Staged entry escapes staging root: {entry_path}",
-                    category="contract",
-                )
-            if entry_path.is_dir():
-                continue
-            if not entry_path.is_file():
-                raise GenerationCommitError(
-                    "artifact.unsupported_file_type",
-                    f"Non-regular file forbidden inside immutable generation: {entry_path}",
-                    category="contract",
-                )
-            st = entry_path.lstat()
-            if st.st_nlink > 1:
-                raise GenerationCommitError(
-                    "artifact.shared_inode_forbidden",
-                    f"Staged artifact shares a mutable hardlink "
-                    f"(nlink={st.st_nlink}): {entry_path}",
-                    category="contract",
-                )
-            if resolved_entry == root_manifest_real:
-                continue
-            validated_rels.append(resolved_entry.relative_to(staging_real).as_posix())
-
+        # Pass 1 (READ-ONLY descriptor-bound full-tree validation & inode capture — R8-01 / R18-03).
+        staging_subtree_ids, validated_rels = _scan_verified_staging_tree(staging_attempt_fd)
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
 
-        # Pass 2 (R14-F02 / R15-02): Copy-on-seal into an exclusive 0o700 private assembly tree
-        # under locked gen_fd using 0o000 birth mode -> fchmod(0o444) -> fsync(fd).
+        # Pass 2 (R14-F02 / R15-02 / R18-01 / R18-03): Copy-on-seal into an exclusive 0o700
+        # private assembly tree under locked gen_fd, reading strictly via staging_attempt_fd.
+        assert expected_staging_attempt_id is not None and staging_subtree_ids is not None
         assembly = build_sealed_assembly(
             gen_fd=gen_fd,
             generations_root=store.generations_root,
             staging_dir=staging_dir,
+            staging_attempt_fd=staging_attempt_fd,
+            expected_staging_attempt_id=expected_staging_attempt_id,
+            staging_subtree_ids=staging_subtree_ids,
             step_id=store.step_id,
             attempt_id=attempt_id,
             writer_generation=next_writer_gen,
@@ -441,7 +522,7 @@ def commit_generation_locked(
     if prior_id and prior_id != attempt_id:
         store.pin_registry.mark_commit_uncertain(prior_id)
 
-    try:
+    def _verify_generation_ready_for_head() -> ArtifactManifest:
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
         try:
             pre_head_st = os.lstat(attempt_id, dir_fd=gen_fd)
@@ -461,8 +542,8 @@ def commit_generation_locked(
                 f"Published generation '{attempt_id}' identity changed before Head write.",
                 category="concurrency",
             )
-        final_manifest = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
-        if final_manifest.manifest_sha256 != sealed_manifest_sha256:
+        manifest_now = ArtifactManifest.from_file(target_dir / MANIFEST_NAME)
+        if manifest_now.manifest_sha256 != sealed_manifest_sha256:
             raise GenerationCommitError(
                 "workspace.revision_conflict",
                 f"Published manifest digest diverged before Head write for '{attempt_id}'",
@@ -471,7 +552,7 @@ def commit_generation_locked(
         verify_published_generation_tree(
             target_dir,
             attempt_id,
-            final_manifest,
+            manifest_now,
             expected_manifest_id=expected_manifest_id,
             expected_ctimes=expected_ctimes,
         )
@@ -487,12 +568,7 @@ def commit_generation_locked(
                 f"Published generation '{attempt_id}' moved right before Head write.",
                 category="concurrency",
             )
-    except BaseException:
-        with suppress(OSError, WorkspaceError):
-            head_chk = store.read_head()
-            if head_chk is None or head_chk.active_generation_id != attempt_id:
-                store.pin_registry.clear_commit_uncertain(attempt_id)
-        raise
+        return manifest_now
 
     head = GenerationHead(
         schema_version=1,
@@ -502,20 +578,70 @@ def commit_generation_locked(
         manifest_sha256=sealed_manifest_sha256,
         updated_at=time.time(),
     )
-    write_json_in_dir_fd(
-        gen_fd,
-        HEAD_NAME,
-        {
-            "schema_version": head.schema_version,
-            "step_id": head.step_id,
-            "active_generation_id": head.active_generation_id,
-            "writer_generation": head.writer_generation,
-            "manifest_sha256": head.manifest_sha256,
-            "updated_at": head.updated_at,
-        },
-        expected_dir_path=store.generations_root,
-        error_cls=GenerationCommitError,
-    )
+    final_manifest_box: list[ArtifactManifest] = []
+
+    def _pre_replace_head_fence() -> None:
+        final_manifest_box.clear()
+        final_manifest_box.append(_verify_generation_ready_for_head())
+
+    written_head_inode: tuple[int, int] | None = None
+    try:
+        final_manifest_box.append(_verify_generation_ready_for_head())
+        written_head_inode = write_json_in_dir_fd(
+            gen_fd,
+            HEAD_NAME,
+            {
+                "schema_version": head.schema_version,
+                "step_id": head.step_id,
+                "active_generation_id": head.active_generation_id,
+                "writer_generation": head.writer_generation,
+                "manifest_sha256": head.manifest_sha256,
+                "updated_at": head.updated_at,
+            },
+            expected_dir_path=store.generations_root,
+            pre_replace_check=_pre_replace_head_fence,
+            error_cls=GenerationCommitError,
+        )
+    except BaseException:
+        with suppress(OSError, WorkspaceError):
+            head_chk = store.read_head()
+            if head_chk is None or head_chk.active_generation_id != attempt_id:
+                store.pin_registry.clear_commit_uncertain(attempt_id)
+        raise
+
+    # R18-02: Post-replace identity check — if generation vanished or changed during Head
+    # replacement/fsync, reconcile Head safely, preserve BOTH uncertain markers, and fail loudly.
+    try:
+        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+        post_head_st = os.lstat(attempt_id, dir_fd=gen_fd)
+        if (
+            stat.S_ISLNK(post_head_st.st_mode)
+            or not stat.S_ISDIR(post_head_st.st_mode)
+            or (post_head_st.st_dev, post_head_st.st_ino) != expected_published_id
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Published generation '{attempt_id}' identity diverged during Head persistence.",
+                category="concurrency",
+            )
+    except (OSError, WorkspaceError) as exc:
+        _reconcile_diverged_head(
+            store,
+            gen_fd,
+            attempt_id=attempt_id,
+            published_head=head,
+            written_head_inode=written_head_inode,
+            previous_head=current_head,
+        )
+        if isinstance(exc, GenerationCommitError):
+            raise
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Published generation '{attempt_id}' vanished during Head persistence.",
+            category="concurrency",
+        ) from exc
+
+    final_manifest = final_manifest_box[-1]
     if not keep_uncertain_for_ledger:
         store.pin_registry.clear_commit_uncertain(attempt_id)
         if prior_id and prior_id != attempt_id:
@@ -524,38 +650,8 @@ def commit_generation_locked(
     if prior_id and prior_id != attempt_id:
         store.pin_registry.retire_generation(prior_id)
 
-    # R17-03: Inode-bound best-effort removal of superseded mutable staging directory only when
-    # both staging root and staging attempt match their verified pre-seal identities.
-    if (
-        expected_staging_attempt_id is not None
-        and staging_subtree_ids is not None
-        and expected_staging_attempt_id != expected_published_id
-    ):
-        with suppress(OSError, WorkspaceError):
-            sroot_fd = open_dir_nofollow(
-                store.staging_root.parent,
-                (store.staging_root.name,),
-                create=False,
-                error_cls=GenerationCommitError,
-                category="contract",
-            )
-            try:
-                cur_sroot_st = os.fstat(sroot_fd)
-                if (cur_sroot_st.st_dev, cur_sroot_st.st_ino) == expected_staging_root_id:
-                    rmtree_in_dir_fd(
-                        sroot_fd,
-                        attempt_id,
-                        expected_parent_path=store.staging_root,
-                        expected_target_id=expected_staging_attempt_id,
-                        expected_subtree_ids=staging_subtree_ids,
-                        forbidden_ids=frozenset({expected_published_id}),
-                        allow_chmod_readonly=False,
-                        missing_ok=True,
-                        error_cls=GenerationCommitError,
-                    )
-            finally:
-                os.close(sroot_fd)
-
+    # R18-03: Mutable staging directories may still have open descriptors held by external tools;
+    # retain staging contents untouched rather than running speculative recursive unlinks post-Head.
     return CommitResult(
         generation_id=attempt_id,
         generation_dir=target_dir,

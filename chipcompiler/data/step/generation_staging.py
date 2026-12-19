@@ -11,7 +11,7 @@ import json
 import os
 import stat
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
@@ -201,16 +201,50 @@ def copy_file_to_staging_nofollow(
         os.close(parent_fd)
 
 
+_TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
+    {
+        errno.EOPNOTSUPP,
+        errno.EINVAL,
+        errno.ENOENT,
+        errno.EXDEV,
+        errno.ENOSYS,
+        errno.EACCES,
+        errno.EPERM,
+        errno.EISDIR,
+    }
+)
+
+
+def _write_all_fchmod_fsync(fd: int, raw: bytes, mode: int) -> tuple[int, int]:
+    view = memoryview(raw)
+    written = 0
+    while written < len(raw):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write while persisting json in dir_fd")
+        written += n
+    os.fchmod(fd, mode)
+    os.fsync(fd)
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino)
+
+
 def write_json_in_dir_fd(
     dir_fd: int,
     filename: str,
     payload: Mapping[str, object],
     *,
     expected_dir_path: Path | None = None,
+    pre_replace_check: Callable[[], None] | None = None,
     mode: int = 0o644,
     error_cls: type[WorkspaceError] = WorkspaceError,
-) -> None:
-    """Atomically write a JSON file directly inside an already-locked ``dir_fd`` (R11-02)."""
+) -> tuple[int, int]:
+    """Atomically write a JSON file directly inside an already-locked ``dir_fd`` (R11-02/R18-02).
+
+    Prefers anonymous Linux ``O_TMPFILE`` so ``fsync`` and ``pre_replace_check`` complete with zero
+    directory entries and zero error-path ``os.unlink`` calls; falls back to exclusive ``O_CREAT |
+    O_EXCL | O_NOFOLLOW`` when ``O_TMPFILE`` is unavailable. Returns the persisted ``(dev, ino)``.
+    """
     safe_name = validate_single_component(
         filename,
         label="json filename",
@@ -219,30 +253,68 @@ def write_json_in_dir_fd(
     )
     raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     tmp_name = f".{safe_name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+
+    o_tmpfile = getattr(os, "O_TMPFILE", 0)
+    if o_tmpfile:
+        tfd = -1
+        try:
+            tfd = os.open(".", o_tmpfile | os.O_WRONLY, mode, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno not in _TMPFILE_UNSUPPORTED_ERRNOS:
+                raise
+            tfd = -1
+        if tfd >= 0:
+            linked = False
+            try:
+                tmp_inode = _write_all_fchmod_fsync(tfd, raw, mode)
+                if expected_dir_path is not None:
+                    verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
+                if pre_replace_check is not None:
+                    pre_replace_check()
+                try:
+                    os.link(
+                        f"/proc/self/fd/{tfd}",
+                        tmp_name,
+                        dst_dir_fd=dir_fd,
+                        follow_symlinks=True,
+                    )
+                    linked = True
+                except OSError as exc:
+                    if exc.errno not in _TMPFILE_UNSUPPORTED_ERRNOS:
+                        raise
+            finally:
+                os.close(tfd)
+            if linked:
+                os.replace(tmp_name, safe_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                os.fsync(dir_fd)
+                return tmp_inode
+
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     wfd = os.open(tmp_name, flags, mode, dir_fd=dir_fd)
+    tmp_st = os.fstat(wfd)
+    tmp_inode = (tmp_st.st_dev, tmp_st.st_ino)
+
+    def _cleanup_owned_tmp() -> None:
+        with suppress(OSError):
+            st = os.lstat(tmp_name, dir_fd=dir_fd)
+            if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == tmp_inode:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+
     try:
-        view = memoryview(raw)
-        written = 0
-        while written < len(raw):
-            n = os.write(wfd, view[written:])
-            if n <= 0:
-                raise OSError("short write while persisting json in dir_fd")
-            written += n
-        os.fchmod(wfd, mode)
-        os.fsync(wfd)
+        tmp_inode = _write_all_fchmod_fsync(wfd, raw, mode)
     except Exception:
         os.close(wfd)
-        with suppress(OSError):
-            os.unlink(tmp_name, dir_fd=dir_fd)
+        _cleanup_owned_tmp()
         raise
     os.close(wfd)
-    if expected_dir_path is not None:
-        try:
+    try:
+        if expected_dir_path is not None:
             verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
-        except Exception:
-            with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=dir_fd)
-            raise
+        if pre_replace_check is not None:
+            pre_replace_check()
+    except Exception:
+        _cleanup_owned_tmp()
+        raise
     os.replace(tmp_name, safe_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     os.fsync(dir_fd)
+    return tmp_inode
