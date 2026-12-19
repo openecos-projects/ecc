@@ -361,7 +361,12 @@ def get_eda_instance(
 
 
 def run_sta_without_spef(
-    workspace: Workspace, step: WorkspaceStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace,
+    step: WorkspaceStep,
+    ecc_module: ECCToolsModule | None = None,
+    *,
+    output_sdf: bool = True,
+    max_paths: int | None = None,
 ) -> bool:
     """Generate a netlist-level STA report after synthesis.
 
@@ -432,15 +437,19 @@ def run_sta_without_spef(
         sdc_path = step_tcl_path(workspace, step)
         assert sdc_path is not None  # The source constraint was validated above.
 
-        ecc_module.run_timing(
+        # The reporter and structured path writer have independent limits.
+        run_timing = ecc_module.run_timing
+        if max_paths is not None:
+            run_timing = partial(run_timing, max_paths_per_analysis=max_paths)
+        run_timing(
             config=sta_config,
             work_dir=work_dir,
             report_dir=report_dir,
             feature_dir=feature_dir,
             lib_paths=liberty_paths,
             sdc_path=sdc_path,
-            output_sdf=True,
-            max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
+            output_sdf=output_sdf,
+            max_paths=max_paths or workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
     except Exception as exc:
