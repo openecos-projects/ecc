@@ -293,12 +293,12 @@ def test_emir_save_failure_is_not_success(emir_case):
 
 def test_emir_publishes_native_reports_after_save(emir_case):
     workspace, step, _module, _save_data = emir_case
-    write_native_emir_reports(step, "ir.rpt", "gcd.em.worst", "nested/res_network.rpt")
+    write_native_emir_reports(step, "ir.rpt", "em.rpt", "nested/res_network.rpt")
 
     assert runner.run_step(workspace, step, _module) is True
 
     assert (step.report.dir / "ir.rpt").read_text() == "ir.rpt"
-    assert (step.report.dir / "gcd.em.worst").read_text() == "gcd.em.worst"
+    assert (step.report.dir / "em.rpt").read_text() == "em.rpt"
     assert (step.report.dir / "nested" / "res_network.rpt").read_text() == "nested/res_network.rpt"
     assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
         ("load data", "Success"),
@@ -407,44 +407,17 @@ def test_emir_reads_the_power_analysis_a_derived_workspace_inherited(emir_case, 
     )
 
 
-def test_emir_publishes_spatial_result_only_after_new_geometry_is_saved(emir_case):
-    workspace, step, module, save_data = emir_case
-    payload = {
-        "schema": "ecos.emir.ir.v1",
-        "coordinate_unit": "dbu",
-        "dbu_per_micron": 1000,
-        "views": [],
-    }
-
-    def analyze():
-        path = step.data.steps[StepEnum.EMIR.value] / "emir_reporter/ir_drop.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assert json_write(path, payload)
-        return True
-
-    def save(**_kwargs):
-        step.output.geometry_manifest.parent.mkdir(parents=True, exist_ok=True)
-        step.output.geometry_manifest.write_text("dbu_per_micron=1000\n")
-        return True
-
-    module.run_emir.side_effect = analyze
-    save_data.side_effect = save
-    assert runner.run_step(workspace, step, module) is True
-    published = json_read(step.output.geometry_manifest.parent / "ir/ir_drop.json")
-    assert published.pop("geometry_manifest_sha256")
-    assert published == payload
-    assert json_read(step.report.dir / "ir_drop.json") == payload
-
-
 @pytest.mark.parametrize("success", [True, False])
-def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case, success):
+def test_emir_discards_stale_display_assets_before_analysis(emir_case, success):
     workspace, step, module, _save_data = emir_case
     step.output.geometry_manifest = None
-    write_native_emir_reports(step, "ir_drop.json")
+    write_native_emir_reports(step, "ir-vdd.gdisplay", "em-current.gdisplay", "partial.tmp")
     reporter = step.data.steps[StepEnum.EMIR.value] / "emir_reporter"
 
     def analyze():
-        assert not (reporter / "ir_drop.json").exists()
+        assert not (reporter / "ir-vdd.gdisplay").exists()
+        assert not (reporter / "em-current.gdisplay").exists()
+        assert not (reporter / "partial.tmp").exists()
         return success
 
     module.run_emir.side_effect = analyze
@@ -452,16 +425,14 @@ def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case,
     module.run_emir.assert_called_once_with()
 
 
-def test_emir_failed_rerun_removes_previous_spatial_result(emir_case):
+def test_emir_failed_rerun_removes_previous_display_assets(emir_case):
     workspace, step, module, _save_data = emir_case
-    target = step.output.geometry_manifest.parent / "ir/ir_drop.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("stale")
-    write_native_emir_reports(step, "ir_drop.json")
+    write_native_emir_reports(step, "ir-vdd.gdisplay", "em-current.gdisplay")
     module.init_emir.return_value = False
     assert runner.run_step(workspace, step, module) is False
-    assert not target.exists()
-    assert not (step.data.steps[StepEnum.EMIR.value] / "emir_reporter/ir_drop.json").exists()
+    reporter = step.data.steps[StepEnum.EMIR.value] / "emir_reporter"
+    assert not (reporter / "ir-vdd.gdisplay").exists()
+    assert not (reporter / "em-current.gdisplay").exists()
 
 
 def test_emir_technology_placeholder_is_detected(tmp_path):
@@ -650,7 +621,7 @@ def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_pa
     assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))
 
 
-def test_publish_emir_reports_removes_stale_legacy_and_window_artifacts(tmp_path):
+def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
     from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
 
     data_dir = tmp_path / "data"
@@ -661,11 +632,9 @@ def test_publish_emir_reports_removes_stale_legacy_and_window_artifacts(tmp_path
 
     report_dir = tmp_path / "report"
     report_dir.mkdir()
-    (report_dir / "gcd.ir.worst").write_text("0.50 1.0 VDD (0,0) MET1\n")
     (report_dir / "ir_windows.tsv").write_text("stale window\n")
 
     publish_emir_reports(data_dir, report_dir)
 
     assert (report_dir / "ir.rpt").is_file()
-    assert not (report_dir / "gcd.ir.worst").exists()
     assert not (report_dir / "ir_windows.tsv").exists()

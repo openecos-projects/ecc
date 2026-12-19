@@ -165,23 +165,39 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
     assert source.read_text() == frozen
 
 
-def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
+def test_failed_emir_uses_only_fresh_display_through_workspace_alias(tmp_path):
+    import struct
+
     from chipcompiler.replay.diagnostics import require_evidence
+    from chipcompiler.replay.results import collect_results
+    from chipcompiler.tools.geometry_display import HEADER
 
     alias = tmp_path / "alias"
     alias.symlink_to(tmp_path)
-    step = SimpleNamespace(name="emir", directory=alias / "step")
-    report = step.directory / "data/emir/emir_reporter/ir_drop.json"
-    report.parent.mkdir(parents=True)
-    report.write_text(json.dumps({"views": [{"kind": "ir", "items": [], "label": "VDD"}]}))
-    attempt = alias / "attempt"
-    result = collect_analysis(step, attempt, report.stat().st_mtime_ns)
-    require_evidence(step.name, attempt, result)
-    view = json.loads((attempt / result["analysis"]).read_text())["views"][0]
-    assert view["source"]["report"] == "data/emir/emir_reporter/ir_drop.json"
-    assert (
-        collect_analysis(step, attempt, report.stat().st_mtime_ns + 1)["analysis_view_count"] == 0
+    step_dir = alias / "step"
+    manifest = step_dir / "output/geometry/geometry.manifest"
+    asset = manifest.parent / "display/0000.gdisplay"
+    asset.parent.mkdir(parents=True)
+    info = json.dumps(
+        {"kind": "ir", "key": "ir:vdd", "label": "VDD", "dbu_per_micron": 1000}
+    ).encode()
+    body = struct.pack("<IIiiiid", 0, 0, 0, 0, 10, 10, 0.99)
+    asset.write_bytes(HEADER.pack(b"ECOSDSP1", 1, 1, len(info), 32, 1, 0) + info + body)
+    manifest.write_text(
+        "schema_version=1\ndbu_per_micron=1000\ndisplay.0000=display/0000.gdisplay\n"
     )
+    step = EccStep(
+        name="emir",
+        directory=step_dir,
+        output=EccOutput(geometry_manifest=manifest),
+    )
+    attempt = alias / "attempt"
+    stamp = manifest.stat().st_mtime_ns
+    result = collect_results(step, attempt, stamp, alias)
+    require_evidence(step.name, attempt, result)
+    assert result["analysis_view_count"] == 1
+    assert json.loads((attempt / result["analysis"]).read_text())["geometry_display"] is True
+    assert collect_analysis(step, attempt, stamp + 1) == {}
 
 
 def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
