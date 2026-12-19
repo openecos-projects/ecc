@@ -62,9 +62,13 @@ class DreamPlaceToolAdapter:
                     seed=int(request.get("seed", 0)),
                     expects_tool_result_json=bool(request.get("expects_tool_result_json", False)),
                     tool_result_path=(
-                        Path(str(request["tool_result_path"])) if request.get("tool_result_path") else None
+                        Path(str(request["tool_result_path"]))
+                        if request.get("tool_result_path")
+                        else None
                     ),
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
             )
@@ -80,7 +84,9 @@ class DreamPlaceToolAdapter:
                 "root_execution_id": str(request.get("root_execution_id", attempt_id)),
                 "cas_state_dir": str(request.get("cas_state_dir", staging_dir / ".cas")),
                 "cpu_fallback_argv": cpu_fallback_argv,
-                "budget_and_deadline_available": bool(request.get("budget_and_deadline_available", True)),
+                "budget_and_deadline_available": bool(
+                    request.get("budget_and_deadline_available", True)
+                ),
             },
         )
 
@@ -107,10 +113,14 @@ class DreamPlaceToolAdapter:
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
         step_id = str(getattr(step, "name", "place"))
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        attempt_id = str(
+            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
+        )
         explicit_argv = getattr(step, "argv", None)
         if explicit_argv:
-            step_dir = Path(str(getattr(step, "directory", None) or getattr(workspace, "directory", ".")))
+            step_dir = Path(
+                str(getattr(step, "directory", None) or getattr(workspace, "directory", "."))
+            )
             prepared = self.prepare(
                 {
                     "staging_dir": str(step_dir),
@@ -150,7 +160,9 @@ class DreamPlaceToolAdapter:
         status = "ok"
         active_attempt_id = attempt_id
         root_exec_id = str(step.metadata.get("root_execution_id", attempt_id))
-        cas_store = PersistentFallbackSlotStore(Path(str(step.metadata.get("cas_state_dir", step.staging_dir / ".cas"))))
+        cas_store = PersistentFallbackSlotStore(
+            Path(str(step.metadata.get("cas_state_dir", step.staging_dir / ".cas")))
+        )
         cpu_fallback_argv = tuple(step.metadata.get("cpu_fallback_argv") or ())
         budget_ok = bool(step.metadata.get("budget_and_deadline_available", True))
 
@@ -181,13 +193,24 @@ class DreamPlaceToolAdapter:
             if report.raw_returncode != 0:
                 # Evaluate strict 9-predicate persistent CAS GPU->CPU fallback (P1-N08)
                 tr = report.tool_result if isinstance(report.tool_result, Mapping) else {}
-                term = report.termination_record if isinstance(report.termination_record, Mapping) else {}
-                res_events = term.get("resource_events") if isinstance(term.get("resource_events"), list) else []
+                term = (
+                    report.termination_record
+                    if isinstance(report.termination_record, Mapping)
+                    else {}
+                )
+                res_events = (
+                    term.get("resource_events")
+                    if isinstance(term.get("resource_events"), list)
+                    else []
+                )
                 kernel_oom_killed = any(
-                    isinstance(ev, Mapping) and (ev.get("oom_killed") is True or ev.get("kind") == "oom_kill")
+                    isinstance(ev, Mapping)
+                    and (ev.get("oom_killed") is True or ev.get("kind") == "oom_kill")
                     for ev in res_events
                 ) or bool(term.get("kernel_oom_killed", False))
-                available_backends_raw = step.metadata.get("available_backends") or getattr(self.manifest, "backends", ("cpu",))
+                available_backends_raw = step.metadata.get("available_backends") or getattr(
+                    self.manifest, "backends", ("cpu",)
+                )
                 available_backends = tuple(str(b) for b in available_backends_raw)
                 gpu_init_diag = any(d.get("code") == "tool.gpu_runtime_failed" for d in extracted)
                 typed_gpu_failure = gpu_init_diag or (
@@ -197,7 +220,9 @@ class DreamPlaceToolAdapter:
                         for o in (tr.get("observations") or [])
                     )
                 )
-                phase = str(tr.get("phase") or ("gpu_initialization" if gpu_init_diag else "placement"))
+                phase = str(
+                    tr.get("phase") or ("gpu_initialization" if gpu_init_diag else "placement")
+                )
                 solver_started = bool(tr.get("solver_started", False))
                 slot_key = (root_exec_id, step.step_id, "gpu_to_cpu")
 
@@ -231,7 +256,11 @@ class DreamPlaceToolAdapter:
                     cpu_staging = step.staging_dir.parent / new_attempt_id
                     cpu_staging.mkdir(parents=True, exist_ok=True)
                     cpu_tool_result = (
-                        cpu_staging / "tools" / (spec.pass_id or "main") / f"{spec.invocation_id}_cpu" / "tool-result.v1.json"
+                        cpu_staging
+                        / "tools"
+                        / (spec.pass_id or "main")
+                        / f"{spec.invocation_id}_cpu"
+                        / "tool-result.v1.json"
                         if spec.tool_result_path is not None
                         else None
                     )

@@ -209,13 +209,30 @@ def execute_step_subprocess(
     if failure is None:
         failure = _worker_failure(step_tag, result, returncode, attempt_id)
     response = None
-    if isinstance(result, dict) and result.get("attempt_id") == attempt_id:
+    result_matches_attempt = isinstance(result, dict) and result.get("attempt_id") == attempt_id
+    if result_matches_attempt:
         try:
             response = load_response(request.directory)
         except HandshakeError as exc:
-            failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
+            if result.get("committed") is not True:
+                failure = failure or _Failure(FailureKind.ENGINE_ERROR, f"{step_tag} {exc}")
         if response is not None and response.attempt_id != attempt_id:
             response = None
+        # R6-04: If the derived step-dir rsp.json mirror failed to write after the authoritative
+        # Generation Head committed, recover the committed rsp.json directly from `.generations/<id>/`!
+        if (
+            response is None
+            and result.get("committed") is True
+            and isinstance(result.get("active_generation_id"), str)
+            and result["active_generation_id"]
+        ):
+            gen_dir = request.directory / ".generations" / result["active_generation_id"]
+            with suppress(HandshakeError, OSError):
+                recovered = load_response(gen_dir)
+                if recovered is not None and recovered.attempt_id == attempt_id:
+                    response = recovered
+                    with suppress(OSError):
+                        write_response(request.directory, recovered)
     if failure is None and response is None:
         failure = _Failure(
             FailureKind.ENGINE_ERROR,
@@ -261,28 +278,59 @@ def execute_step_subprocess(
                 FailureKind.ENGINE_ERROR,
                 f"{step_tag} worker parameters could not be reloaded: {exc}",
             )
-    child_terms = result.get("child_terminations") if isinstance(result, dict) else None
+    child_terms = (
+        result.get("child_terminations")
+        if result_matches_attempt and isinstance(result.get("child_terminations"), list)
+        else None
+    )
+    result_diags = (
+        tuple(d for d in result.get("diagnostics", ()) if isinstance(d, dict))
+        if result_matches_attempt and isinstance(result.get("diagnostics"), list)
+        else ()
+    )
     step_committed = (
         failure is None
         and cancel_error is None
-        and isinstance(result, dict)
+        and result_matches_attempt
         and result.get("committed") is True
     )
+    if (
+        step_committed
+        and isinstance(result.get("active_generation_id"), str)
+        and result["active_generation_id"]
+        and isinstance(result.get("manifest_sha256"), str)
+        and result["manifest_sha256"]
+        and not getattr(workspace.flow, "read_only", False)
+    ):
+        from chipcompiler.data.flow.ledger import commit_step_generation_pointer
+
+        commit_step_generation_pointer(
+            workspace.flow,
+            workspace_step.name,
+            result["active_generation_id"],
+            result["manifest_sha256"],
+        )
     resource_observation = _attach_d5_arbitration(
         resource_observation,
         attempt_id=attempt_id,
         returncode=returncode,
         step_committed=step_committed,
         cancelled=(cancel_error is not None),
-        child_terminations=child_terms if isinstance(child_terms, list) else None,
+        child_terminations=child_terms,
+        diagnostics=result_diags,
     )
     return _result(
         start_time,
         peak_memory_mb - start_memory_mb,
         failure=failure,
         response=response if cancel_error is None else None,
-        publication_degraded=not result or result.get("publication_degraded") is not False,
+        publication_degraded=not result_matches_attempt
+        or result.get("publication_degraded") is not False,
         resource_observation=resource_observation,
+        diagnostics=result_diags,
+        arbitration=resource_observation.get("arbitration")
+        if isinstance(resource_observation, dict)
+        else None,
     )
 
 
@@ -378,6 +426,7 @@ def _attach_d5_arbitration(
     step_committed: bool,
     cancelled: bool = False,
     child_terminations: list[dict] | None = None,
+    diagnostics: tuple[dict[str, object], ...] | list[dict[str, object]] = (),
 ) -> dict:
     """Compute authoritative ADR-D5 arbitration outcome for a step worker execution (P0-N05, P1-12, P0-15).
 
@@ -387,67 +436,117 @@ def _attach_d5_arbitration(
     per-invocation child wait-status when an inner tool crashed or was signalled.
     """
     from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
+    from chipcompiler.tools.protocol import _TOOL_RESULT_STATUS_RANK, _merge_stop_events
 
     obs = dict(resource_observation or {})
-    effective_rc = returncode
-    # P0-15: Prefer an independent negative signal wait-status recorded for a child invocation
-    # when the outer Python worker caught it and exited with a non-negative status.
-    # Also restore confirmed stop_events (e.g. step_timeout) and domain failure codes from child invocations!
+    # R6-01: Strictly isolate child termination records to THIS attempt_id!
+    # Any record with a missing or foreign attempt_id is rejected before arbitration.
+    scoped_terms: list[dict] = [
+        dict(term)
+        for term in (child_terminations or ())
+        if isinstance(term, dict) and term.get("attempt_id") == attempt_id
+    ]
+
     stop_decisions: list[dict] = (
-        [{"event_id": f"stop_cancel_{attempt_id}", "reason": "user_cancel", "accepted_seq": 1, "dispatch_state": "sent"}]
+        [
+            {
+                "event_id": f"stop_cancel_{attempt_id}",
+                "reason": "user_cancel",
+                "accepted_seq": 1,
+                "dispatch_state": "sent",
+            }
+        ]
         if cancelled
         else []
     )
-    seen_stop_ids = {s["event_id"] for s in stop_decisions}
+    domain_candidates: list[tuple[int, str, str | None]] = []
+    structured_tool_result_status: str | None = None
+    candidate_rcs: list[int] = []
+    if isinstance(returncode, int) and not isinstance(returncode, bool):
+        candidate_rcs.append(returncode)
+
+    for term in scoped_terms:
+        raw_stops = term.get("stop_events")
+        if isinstance(raw_stops, list):
+            stop_decisions = _merge_stop_events(stop_decisions, raw_stops)
+        if term.get("timed_out") is True:
+            inv_id = str(term.get("invocation_id") or "inv")
+            ev_id = str(term.get("effective_stop_event_id") or f"stop_timeout_{inv_id}")
+            stop_decisions = _merge_stop_events(
+                stop_decisions,
+                [
+                    {
+                        "event_id": ev_id,
+                        "reason": "step_timeout",
+                        "accepted_seq": len(stop_decisions) + 1,
+                        "dispatch_state": "effective",
+                    }
+                ],
+            )
+        if isinstance(term.get("domain_failure_code"), str) and term["domain_failure_code"]:
+            cand_conf = (
+                term["domain_failure_confidence"]
+                if isinstance(term.get("domain_failure_confidence"), str)
+                else None
+            )
+            domain_candidates.append(
+                (0 if cand_conf == "confirmed" else 1, term["domain_failure_code"], cand_conf)
+            )
+        tr_status = term.get("tool_result_status")
+        if (
+            isinstance(tr_status, str)
+            and tr_status in {"ok", "missing", "invalid", "mismatch"}
+            and _TOOL_RESULT_STATUS_RANK.get(tr_status, -1)
+            > _TOOL_RESULT_STATUS_RANK.get(structured_tool_result_status or "", -1)
+        ):
+            structured_tool_result_status = tr_status
+        child_rc = term.get("raw_returncode")
+        if isinstance(child_rc, int) and not isinstance(child_rc, bool):
+            candidate_rcs.append(child_rc)
+        else:
+            child_sig = term.get("signal_number")
+            if isinstance(child_sig, int) and not isinstance(child_sig, bool) and child_sig > 0:
+                candidate_rcs.append(-child_sig)
+
+    for diag in diagnostics or ():
+        if isinstance(diag, dict) and isinstance(diag.get("code"), str) and diag["code"]:
+            cand_conf = diag["confidence"] if isinstance(diag.get("confidence"), str) else None
+            domain_candidates.append(
+                (0 if cand_conf == "confirmed" else 1, diag["code"], cand_conf)
+            )
+
     domain_failure_code: str | None = None
     domain_failure_confidence: str | None = None
-    if child_terminations:
-        for term in child_terminations:
-            if not isinstance(term, dict):
-                continue
-            raw_stops = term.get("stop_events")
-            if isinstance(raw_stops, list):
-                for ev in raw_stops:
-                    if isinstance(ev, dict):
-                        ev_id = str(ev.get("event_id") or "")
-                        if ev_id and ev_id not in seen_stop_ids:
-                            stop_decisions.append(dict(ev))
-                            seen_stop_ids.add(ev_id)
-            if term.get("timed_out") is True and not any(
-                str(s.get("reason", "")) == "step_timeout" for s in stop_decisions
-            ):
-                inv_id = str(term.get("invocation_id") or "inv")
-                ev_id = str(term.get("effective_stop_event_id") or f"stop_timeout_{inv_id}")
-                if ev_id not in seen_stop_ids:
-                    stop_decisions.append(
-                        {
-                            "event_id": ev_id,
-                            "reason": "step_timeout",
-                            "accepted_seq": len(stop_decisions) + 1,
-                            "dispatch_state": "sent",
-                        }
-                    )
-                    seen_stop_ids.add(ev_id)
-            if domain_failure_code is None and isinstance(term.get("domain_failure_code"), str):
-                domain_failure_code = term["domain_failure_code"]
-                if isinstance(term.get("domain_failure_confidence"), str):
-                    domain_failure_confidence = term["domain_failure_confidence"]
-        if effective_rc is None or effective_rc >= 0:
-            for term in reversed(child_terminations):
-                if not isinstance(term, dict):
-                    continue
-                child_rc = term.get("raw_returncode")
-                if isinstance(child_rc, int) and not isinstance(child_rc, bool) and child_rc < 0:
-                    effective_rc = child_rc
-                    break
+    if domain_candidates:
+        _, domain_failure_code, domain_failure_confidence = min(
+            domain_candidates, key=lambda item: (item[0], item[1])
+        )
 
+    # R6-02: Order-independent deterministic precedence across ALL return codes / signals for this attempt!
+    # Fatal native crash signals (SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT/SIGSYS) strictly outrank
+    # SIGKILL/SIGTERM/non-zero exit codes regardless of child_terminations ordering!
+    fatal_native_signals = {4, 6, 7, 8, 11, 31}
+
+    def _rc_rank(rc: int) -> tuple[int, int]:
+        if rc < 0:
+            sig = -rc
+            if sig in fatal_native_signals:
+                return (0, sig)
+            return (1, sig)
+        if rc != 0:
+            return (2, rc)
+        return (3, 0)
+
+    effective_rc = min(candidate_rcs, key=_rc_rank) if candidate_rcs else returncode
     sig_num = -effective_rc if isinstance(effective_rc, int) and effective_rc < 0 else None
     raw_delta = obs.get("oom_kill_delta")
     if raw_delta is None and "cgroup_oom_kill_delta" in obs:
         raw_delta = obs.get("cgroup_oom_kill_delta")
     oom_delta = (
         raw_delta
-        if isinstance(raw_delta, int) and not isinstance(raw_delta, bool) and 0 <= raw_delta <= 9007199254740991
+        if isinstance(raw_delta, int)
+        and not isinstance(raw_delta, bool)
+        and 0 <= raw_delta <= 9007199254740991
         else 0
     )
     exclusive = bool(
@@ -471,6 +570,8 @@ def _attach_d5_arbitration(
         exec_facts["domain_failure_code"] = domain_failure_code
     if domain_failure_confidence is not None:
         exec_facts["domain_failure_confidence"] = domain_failure_confidence
+    if structured_tool_result_status is not None:
+        exec_facts["structured_tool_result_status"] = structured_tool_result_status
     arb = resolve_attempt_outcome(
         exec_facts,
         stop_decisions,
@@ -490,8 +591,8 @@ def _attach_d5_arbitration(
     obs["arbitration"] = arb.to_dict()
     obs["raw_returncode"] = effective_rc
     obs["signal_number"] = sig_num
-    if child_terminations:
-        obs["child_terminations"] = list(child_terminations)
+    if scoped_terms:
+        obs["child_terminations"] = scoped_terms
     return obs
 
 
@@ -503,6 +604,8 @@ def _result(
     resource_observation: dict | None = None,
     response: StepResponse | None = None,
     publication_degraded: bool = True,
+    diagnostics: tuple[dict[str, object], ...] = (),
+    arbitration: dict[str, object] | None = None,
 ) -> StepExecutionResult:
     peak_memory_mb = 0 if peak_memory_mb < 0 else round(peak_memory_mb, 3)
     elapsed = time.time() - start_time
@@ -516,6 +619,8 @@ def _result(
         peak_memory_mb=peak_memory_mb,
         runtime=f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}",
         resource_observation=resource_observation,
+        diagnostics=diagnostics,
+        arbitration=arbitration,
     )
 
 
@@ -600,12 +705,14 @@ def run_step_worker(
             active_attempt_id,
             child_termination_collector,
             deduplicate_child_terminations,
+            in_step_worker,
         )
         from chipcompiler.utility.log import capture_stdio_to_file
 
         os.environ["ECOS_ATTEMPT_ID"] = request.attempt_id
         with (
             capture_stdio_to_file(step.log.file),
+            in_step_worker(),
             active_attempt_id(request.attempt_id),
             child_termination_collector() as collected_terms,
         ):
@@ -634,10 +741,14 @@ def run_step_worker(
                 precommitted_gen_id = raw_outcome.committed_generation_id
                 primary_diag = raw_outcome.diagnostics[0] if raw_outcome.diagnostics else None
                 diag_code = primary_diag.get("code") if isinstance(primary_diag, dict) else None
-                diag_conf = primary_diag.get("confidence") if isinstance(primary_diag, dict) else None
+                diag_conf = (
+                    primary_diag.get("confidence") if isinstance(primary_diag, dict) else None
+                )
                 child_terms = []
                 for inv in raw_outcome.invocations:
-                    trec = inv.termination_record if isinstance(inv.termination_record, dict) else {}
+                    trec = (
+                        inv.termination_record if isinstance(inv.termination_record, dict) else {}
+                    )
                     entry: dict[str, object] = {
                         "attempt_id": inv.attempt_id,
                         "invocation_id": inv.invocation_id,
@@ -667,6 +778,32 @@ def run_step_worker(
             result["child_terminations"] = deduplicate_child_terminations(
                 [*(result.get("child_terminations") or []), *collected_terms]
             )
+        # R6-03: An already-established timeout / effective stop / invalid structured tool result
+        # MUST block publication BEFORE check_step_result and Generation commit even if child exited 0!
+        attempt_terms = [
+            t
+            for t in (result.get("child_terminations") or ())
+            if isinstance(t, dict) and t.get("attempt_id") == request.attempt_id
+        ]
+        for term in attempt_terms:
+            has_stop = bool(term.get("timed_out")) or bool(term.get("effective_stop_event_id"))
+            if not has_stop and isinstance(term.get("stop_events"), list):
+                has_stop = any(
+                    isinstance(ev, dict) and ev.get("dispatch_state") in {"sent", "effective"}
+                    for ev in term["stop_events"]
+                )
+            if has_stop:
+                ok = False
+                if not result.get("error"):
+                    result["error"] = f"step {request.step} stopped or timed out"
+                break
+            if term.get("tool_result_status") in {"missing", "invalid", "mismatch"}:
+                ok = False
+                if not result.get("error"):
+                    result["error"] = (
+                        f"step {request.step} tool result status={term['tool_result_status']}"
+                    )
+                break
         result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
         if ok and not outputs_complete:
@@ -716,9 +853,11 @@ def run_step_worker(
                 result["publication_degraded"] = True
                 workspace.logger.warning("[STEP] %s layout image was not generated", step.name)
 
-    # P0-N04 / P1-N09: Commit authoritative immutable Generation FIRST (with independent read-only copies,
-    # NEVER shared mutable hardlinks!) BEFORE publishing final successful rsp.json or ok=True!
+    # P0-N04 / P1-N09 / R6-04 / R6-05: Commit authoritative immutable Generation ONCE after ALL validation
+    # and optional rendering complete, enforcing strict inode independence & non-suppressed chmod(0o444).
+    # Once Head commits, NEVER contradict it if the derived step-dir rsp.json mirror fails!
     if outputs_complete and step.directory:
+        committed_pending_response: StepResponse | None = None
         try:
             from chipcompiler.engine.storage.generations import GenerationStore
 
@@ -727,15 +866,18 @@ def run_step_worker(
                 request, step, succeeded=True, declared_spef=declared_spef
             )
             if precommitted_gen_id == payload["attempt_id"]:
-                # Generic SPI plugin path already committed this immutable Generation cleanly.
+                gen_store = GenerationStore(step_dir, str(step.name or "step"))
+                head = gen_store.read_head()
                 result["active_generation_id"] = precommitted_gen_id
+                if head is not None:
+                    result["manifest_sha256"] = head.manifest_sha256
                 result["committed"] = True
-                write_response(request.directory, pending_response)
+                committed_pending_response = pending_response
             else:
                 gen_store = GenerationStore(step_dir, str(step.name or "step"))
                 staging_dir = gen_store.prepare_staging(payload["attempt_id"])
-                # P0-N04: Copy real step output files into independent read-only inodes inside Generation
-                # (NEVER os.link mutable output/ files which would allow in-place post-commit pollution!).
+                # R6-05: Always replace any pre-existing staged destination, copy to an independent
+                # inode, verify st_ino != src_ino & st_nlink == 1, and enforce chmod 0o444 (fail closed!).
                 out_dir = step_dir / "output"
                 if out_dir.is_dir():
                     staged_out = staging_dir / "output"
@@ -745,13 +887,20 @@ def run_step_worker(
                         rel = src_file.relative_to(out_dir)
                         dst = staged_out / rel
                         dst.parent.mkdir(parents=True, exist_ok=True)
-                        if not dst.exists():
-                            shutil.copy2(src_file, dst)
-                            with suppress(OSError):
-                                os.chmod(dst, 0o444)
+                        if dst.exists() or dst.is_symlink():
+                            dst.unlink()
+                        shutil.copy2(src_file, dst)
+                        src_st = os.stat(src_file)
+                        dst_st = os.stat(dst)
+                        if dst_st.st_ino == src_st.st_ino or dst_st.st_nlink != 1:
+                            raise OSError(f"staged output shares mutable inode: {dst}")
+                        os.chmod(dst, 0o444)
                 subflow_file = step_dir / "subflow.json"
                 if subflow_file.is_file():
-                    shutil.copy2(subflow_file, staging_dir / "subflow.json")
+                    dst_subflow = staging_dir / "subflow.json"
+                    if dst_subflow.exists() or dst_subflow.is_symlink():
+                        dst_subflow.unlink()
+                    shutil.copy2(subflow_file, dst_subflow)
                 write_response(staging_dir, pending_response)
                 (staging_dir / "commit-pointer.json").write_text(
                     json.dumps(
@@ -767,23 +916,44 @@ def run_step_worker(
                 )
                 commit_res = gen_store.commit_generation(payload["attempt_id"])
                 result["active_generation_id"] = commit_res.generation_id
+                result["manifest_sha256"] = commit_res.head.manifest_sha256
                 result["committed"] = True
-                write_response(request.directory, pending_response)
+                committed_pending_response = pending_response
         except Exception as commit_exc:
-            # Fail closed on generation commit error (P0-N04): NEVER return ok=True or publish succeeded rsp.json!
+            # Fail closed BEFORE Head commit: NEVER return ok=True or publish succeeded rsp.json!
             ok = False
             outputs_complete = False
             result["committed"] = False
             result["error"] = f"generation commit failed for step {request.step}: {commit_exc}"
-            write_response(
-                request.directory,
-                build_step_response(request, step, succeeded=False, declared_spef=declared_spef),
-            )
+            with suppress(OSError):
+                write_response(
+                    request.directory,
+                    build_step_response(
+                        request, step, succeeded=False, declared_spef=declared_spef
+                    ),
+                )
+        if committed_pending_response is not None:
+            # R6-04: Head is ALREADY durably committed (with staged rsp.json inside Generation).
+            # Mirror to step_dir/rsp.json; if this derived mirror write fails, degrade publication
+            # WITHOUT flipping committed=False or overwriting rsp.json with FAILED!
+            try:
+                write_response(request.directory, committed_pending_response)
+            except OSError as mirror_exc:
+                result["publication_degraded"] = True
+                workspace.logger.warning(
+                    "[STEP] %s committed generation %s but failed to mirror %s: %s",
+                    step.name,
+                    result.get("active_generation_id"),
+                    RSP_FILE,
+                    mirror_exc,
+                )
     else:
         result["committed"] = bool(outputs_complete)
         write_response(
             request.directory,
-            build_step_response(request, step, succeeded=outputs_complete, declared_spef=declared_spef),
+            build_step_response(
+                request, step, succeeded=outputs_complete, declared_spef=declared_spef
+            ),
         )
     if not ok and not result.get("error"):
         result["error"] = f"step {request.step} reported failure"

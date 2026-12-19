@@ -49,7 +49,9 @@ class KLayoutToolAdapter:
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 ),
             )

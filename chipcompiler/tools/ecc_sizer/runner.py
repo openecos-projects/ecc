@@ -41,12 +41,7 @@ logger = logging.getLogger(__name__)
 def _has_staging_outputs(step: EccStep) -> bool:
     def_p = Path(sizer_staging_def(step))
     v_p = Path(sizer_staging_verilog(step))
-    return (
-        def_p.is_file()
-        and def_p.stat().st_size > 0
-        and v_p.is_file()
-        and v_p.stat().st_size > 0
-    )
+    return def_p.is_file() and def_p.stat().st_size > 0 and v_p.is_file() and v_p.stat().st_size > 0
 
 
 # Native crash banners glibc/libstdc++ write to the inherited stderr before
@@ -108,10 +103,16 @@ def _run_sizer_pass(
     active_runner = get_active_managed_runner()
     managed_tool_result_ok = True
     if active_runner is not None:
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
-        inv_id = "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in label) or "sizer_pass"
+        attempt_id = str(
+            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
+        )
+        inv_id = (
+            "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in label) or "sizer_pass"
+        )
         step_root = Path(step.directory) if step.directory else Path(output_dir)
-        tool_result_path = step_root / ".staging" / attempt_id / "tools" / inv_id / "tool-result.v1.json"
+        tool_result_path = (
+            step_root / ".staging" / attempt_id / "tools" / inv_id / inv_id / "tool-result.v1.json"
+        )
         spec = InvocationSpec(
             argv=tuple(cmd),
             cwd=Path(output_dir),
@@ -150,14 +151,18 @@ def _run_sizer_pass(
         )
         result = subprocess.CompletedProcess(cmd, raw_rc)
         managed_tool_result_ok = inv_report.tool_result_status == "ok"
-        term_rec = inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
+        term_rec = (
+            inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
+        )
         record_child_termination(
             {
                 "attempt_id": inv_report.attempt_id,
                 "invocation_id": inv_report.invocation_id,
                 "tool_id": "sizer",
                 "raw_returncode": raw_rc,
-                "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
+                "signal_number": inv_report.signal_number
+                if inv_report.signal_number is not None
+                else (-raw_rc if raw_rc < 0 else None),
                 "timed_out": inv_report.timed_out,
                 "stop_events": list(term_rec.get("stop_events") or []),
                 "effective_stop_event_id": term_rec.get("effective_stop_event_id"),

@@ -107,7 +107,9 @@ def _require_non_negative_int(mapping: Mapping[str, Any], key: str, context: str
         raise ValueError(f"{context}.{key} is required and must be a non-negative safe integer")
     val = mapping[key]
     if type(val) is not int or val < 0 or val > _MAX_SAFE_INT:
-        raise ValueError(f"{context}.{key} must be a non-negative safe integer (0..{_MAX_SAFE_INT}), got {val!r}")
+        raise ValueError(
+            f"{context}.{key} must be a non-negative safe integer (0..{_MAX_SAFE_INT}), got {val!r}"
+        )
     return val
 
 
@@ -141,7 +143,9 @@ def _validate_arbitration_inputs(
         raise ValueError("Missing required execution_facts.signal_number")
     sig = execution_facts["signal_number"]
     if sig is not None and (type(sig) is not int or sig <= 0 or sig > _MAX_SAFE_INT):
-        raise ValueError(f"execution_facts.signal_number must be positive safe int or None, got {sig!r}")
+        raise ValueError(
+            f"execution_facts.signal_number must be positive safe int or None, got {sig!r}"
+        )
     if "alive" not in execution_facts:
         raise ValueError("Missing required execution_facts.alive")
     alive = execution_facts["alive"]
@@ -158,9 +162,9 @@ def _confirmed_oom(resource: Mapping[str, Any]) -> bool:
         return False
     if not _require_bool(resource, "evidence_complete", "resource_evidence"):
         return False
-    return _require_bool(resource, "resource_domain_exclusive", "resource_evidence") or _require_bool(
-        resource, "victim_identity_verified", "resource_evidence"
-    )
+    return _require_bool(
+        resource, "resource_domain_exclusive", "resource_evidence"
+    ) or _require_bool(resource, "victim_identity_verified", "resource_evidence")
 
 
 def _is_effective_stop(stop: Mapping[str, Any]) -> bool:
@@ -418,7 +422,7 @@ def resolve_attempt_outcome(
             release_write_lock_allowed=True,
         )
 
-    if structured_status == "invalid":
+    if structured_status in {"invalid", "mismatch"}:
         return ArbitrationResolution(
             job_status="failed",
             step_execution="failed",

@@ -10,6 +10,8 @@ from chipcompiler.data import (
     ToolName,
     Workspace,
     WorkspaceStep,
+)
+from chipcompiler.data import (
     log_workspace_step as log_workspace_step,
 )
 from chipcompiler.data.types import SkippableStepEnum, inserted_step_kind
@@ -228,7 +230,9 @@ def run_step_with_capture(
         workspace, step, attempt_id=replay_attempt, managed_by_parent=replay_managed
     ) as outcome:
         raw_res = run_tool(workspace, step, ecc_module)
-        outcome["ok"] = (raw_res.status == "ok") if isinstance(raw_res, StepReport) else (raw_res is True)
+        outcome["ok"] = (
+            (raw_res.status == "ok") if isinstance(raw_res, StepReport) else (raw_res is True)
+        )
         if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
             from chipcompiler.data.flow.options import geometry_snapshot_requested
 
@@ -272,13 +276,15 @@ def _install_native_crash_guard(ecc_module, *, tool_id: str = "") -> None:
             raise RuntimeError(
                 "Supervisor set ECOS_CRASH_PIPE_FD but ecc_module does not expose install_crash_handler_fd"
             )
-        ok = bool(install_fd_fn(int(pipe_fd_env), True))
+        disable_core = True
+        ok = bool(install_fd_fn(int(pipe_fd_env), disable_core))
         if not ok:
             raise RuntimeError(f"ecc-tools install_crash_handler_fd({pipe_fd_env}) returned False")
         return
     if not callable(install_fn):
         raise RuntimeError("ecc_module does not expose install_crash_handler (fail-closed P1-10)")
-    ok = bool(install_fn("", True))
+    disable_core = True
+    ok = bool(install_fn("", disable_core))
     if not ok:
         raise RuntimeError("ecc-tools install_crash_handler() returned False")
 
@@ -351,9 +357,7 @@ def _run_step(
         if isinstance(report, StepReport):
             if collected_terms:
                 merged = tuple(
-                    deduplicate_child_terminations(
-                        [*report.child_terminations, *collected_terms]
-                    )
+                    deduplicate_child_terminations([*report.child_terminations, *collected_terms])
                 )
                 return replace(report, child_terminations=merged)
             return report
@@ -369,8 +373,12 @@ def _run_step(
     if check_dep:
         probe_res = adapter.probe(ProbeContext(workspace_dir=Path(workspace.directory)))
         if not probe_res.available:
-            logger.error("SPI tool adapter probe unavailable for %s: %s", step.tool, probe_res.reason)
-            return StepReport(step_id=step_id, attempt_id=attempt_id, tool_id=tool_id, status="failed")
+            logger.error(
+                "SPI tool adapter probe unavailable for %s: %s", step.tool, probe_res.reason
+            )
+            return StepReport(
+                step_id=step_id, attempt_id=attempt_id, tool_id=tool_id, status="failed"
+            )
     step_dir = Path(step.directory) if step.directory else Path(workspace.directory) / step_id
     gen_store = GenerationStore(step_dir, step_id)
     staging_dir = gen_store.prepare_staging(attempt_id)
@@ -388,9 +396,11 @@ def _run_step(
         "invocation_id": str(getattr(step, "invocation_id", "inv_01")),
         "argv": list(step_argv or ()),
     }
+    from chipcompiler.tools.protocol import is_in_step_worker
+
     prepared = adapter.prepare(request, {"upstream_generation_ids": upstream_ids})
     report = adapter.execute(prepared, managed_runner)
-    if report.status == "ok":
+    if report.status == "ok" and not is_in_step_worker():
         commit = gen_store.commit_generation(attempt_id, upstream_generation_ids=upstream_ids)
         return replace(
             report,

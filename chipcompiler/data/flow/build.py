@@ -6,6 +6,7 @@ selection, plus an optional declared skip policy) into the initial
 (reconcile, config validation) slices from. Pure computation: no IO.
 """
 
+import os
 from collections.abc import Mapping
 
 from chipcompiler.data.step import new_step_directory
@@ -113,7 +114,7 @@ def build_dynamic_flow_data(
         [(step.name, step.tool, StateEnum.Unstart) for step in plan.steps if step.enabled],
         lec_engine,
     )
-    return {
+    flow_doc: dict[str, object] = {
         SCHEMA_VERSION_FIELD: FLOW_JSON_SCHEMA_VERSION,
         "steps": [
             _flow_step_template(
@@ -125,6 +126,14 @@ def build_dynamic_flow_data(
             for index, (name, tool, state) in enumerate(selected, start=1)
         ],
     }
+    env_run_id = os.environ.get("ECOS_RUN_ID")
+    if (
+        isinstance(env_run_id, str)
+        and 0 < len(env_run_id) <= 256
+        and env_run_id == env_run_id.strip()
+    ):
+        flow_doc["run_id"] = env_run_id
+    return flow_doc
 
 
 def _selected_dynamic_flow_step_names(

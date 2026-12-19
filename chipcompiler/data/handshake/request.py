@@ -127,14 +127,21 @@ def upstream_responses(
     step provides are declared by the project and are left out.
     """
     earlier = records[:index]
-    policy = flow_step_policy(str(records[index].get("name", "")))
+    policy = flow_step_policy(
+        str(records[index].get("name", "")),
+        tool=str(records[index].get("tool", "") or "") or None,
+    )
     upstream: dict[DesignData, UpstreamResponse] = {}
     for item in sorted(policy.requires | policy.uses):
         provider = next(
             (
                 record
                 for record in reversed(earlier)
-                if step_provides(str(record.get("name", "")), item)
+                if step_provides(
+                    str(record.get("name", "")),
+                    item,
+                    tool=str(record.get("tool", "") or "") or None,
+                )
             ),
             None,
         )

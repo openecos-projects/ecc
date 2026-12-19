@@ -46,9 +46,9 @@ def check_flow(
     return tuple(violations)
 
 
-def step_provides(step: str, item: DesignData) -> bool:
+def step_provides(step: str, item: DesignData, *, tool: str | None = None) -> bool:
     """Whether running *step* makes *item* present; ``LEGAL`` follows its legality."""
-    policy = flow_step_policy(step)
+    policy = flow_step_policy(step, tool=tool)
     if item is DesignState.LEGAL:
         return policy.legality is PlacementLegality.LEGALIZED
     return item in policy.provides

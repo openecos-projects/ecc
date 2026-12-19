@@ -12,6 +12,7 @@ guard's allowlist.
 """
 
 import logging
+import os
 import threading
 from contextlib import contextmanager
 from copy import deepcopy
@@ -234,6 +235,8 @@ def set_flow_state(
             old_state = step.get("state")
             validate_transition(old_state, state_value, name, tool)
             previous_step = deepcopy(step)
+            had_root_run_id = "run_id" in flow.data
+            previous_root_run_id = flow.data.get("run_id")
             step["state"] = state_value
             if state_value in {StateEnum.Ongoing.value, StateEnum.Unstart.value}:
                 step.pop("resource_observation", None)
@@ -250,8 +253,20 @@ def set_flow_state(
                 step["notices"] = notices
             else:
                 step.pop("notices", None)
-            if clear_runtime_operation:
-                info = step.get("info", {})
+            info = step.get("info", {})
+            exec_marker = info.get("execution") if isinstance(info, dict) else None
+            durable_run_id = (
+                exec_marker.get("run_id")
+                if isinstance(exec_marker, dict) and isinstance(exec_marker.get("run_id"), str)
+                else os.environ.get("ECOS_RUN_ID")
+            )
+            if (
+                isinstance(durable_run_id, str)
+                and 0 < len(durable_run_id) <= 256
+                and durable_run_id == durable_run_id.strip()
+            ):
+                flow.data["run_id"] = durable_run_id
+            if clear_runtime_operation and isinstance(info, dict):
                 info.pop("runtime_operation", None)
                 info.pop("execution", None)
 
@@ -259,6 +274,10 @@ def set_flow_state(
                 return True
             if not write():
                 steps[index] = previous_step
+                if had_root_run_id:
+                    flow.data["run_id"] = previous_root_run_id
+                else:
+                    flow.data.pop("run_id", None)
                 logger.error(
                     "Failed to persist flow state for %s/%s (state=%s)",
                     name,
@@ -302,9 +321,7 @@ def invalidate_step_and_suffix(
         (
             index
             for index, step in enumerate(steps)
-            if isinstance(step, dict)
-            and step.get("name") == step_name
-            and step.get("tool") == tool
+            if isinstance(step, dict) and step.get("name") == step_name and step.get("tool") == tool
         ),
         None,
     )
@@ -314,7 +331,9 @@ def invalidate_step_and_suffix(
                 on_locked_commit()
             return True
         if log is not None:
-            log.error("Cannot invalidate unknown step '%s' (tool='%s') in flow ledger", step_name, tool)
+            log.error(
+                "Cannot invalidate unknown step '%s' (tool='%s') in flow ledger", step_name, tool
+            )
         return False
     with ledger_lock(flow):
         previous_data = deepcopy(flow.data)
@@ -338,7 +357,9 @@ def invalidate_step_and_suffix(
                 flow.data = previous_data
                 save_ledger(flow)
                 if log is not None:
-                    log.error("Failed to commit subflow state for %s; rolled back ledger", step_name)
+                    log.error(
+                        "Failed to commit subflow state for %s; rolled back ledger", step_name
+                    )
                 return False
         return True
 

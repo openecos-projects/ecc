@@ -24,6 +24,8 @@ class StepExecutionResult:
     substage: str | None = None
     structured_error: dict[str, object] | None = None
     publication_degraded: bool = False
+    diagnostics: tuple[dict[str, object], ...] = ()
+    arbitration: dict[str, object] | None = None
 
 
 def _execute_in_worker(

@@ -57,8 +57,14 @@ class SizerToolAdapter:
                     invocation_id=inv_id,
                     pass_id=pass_id,
                     expects_tool_result_json=True,
-                    tool_result_path=staging_dir / "tools" / pass_id / inv_id / "tool-result.v1.json",
-                    quarantine_dir=Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None,
+                    tool_result_path=staging_dir
+                    / "tools"
+                    / pass_id
+                    / inv_id
+                    / "tool-result.v1.json",
+                    quarantine_dir=Path(str(request["quarantine_dir"]))
+                    if request.get("quarantine_dir")
+                    else None,
                     upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
                 )
             )
@@ -96,7 +102,11 @@ class SizerToolAdapter:
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         managed = runner if runner is not None else ProcessManagedToolRunner()
-        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{getattr(step, 'name', 'timing_optimization')}")
+        attempt_id = str(
+            get_active_attempt_id()
+            or os.environ.get("ECOS_ATTEMPT_ID")
+            or f"att_{getattr(step, 'name', 'timing_optimization')}"
+        )
         with active_managed_runner(managed), child_termination_collector() as collected_terms:
             ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(

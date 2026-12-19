@@ -33,8 +33,6 @@ from chipcompiler.data.flow.catalog import (
 )
 from chipcompiler.data.handshake import (
     ResponseStatus,
-    StepInputs,
-    StepRequest,
     clear_response,
     load_response,
     write_request,
@@ -186,7 +184,7 @@ def run_step(workspace: Any, step: WorkspaceStepBase, ecc_module: Any = None) ->
 
     # 3. Real Extractor emitting schema-compliant Findings with layout_marker + safe action
     (pkg_dir / "extractor.py").write_text(
-        '''from __future__ import annotations
+        """from __future__ import annotations
 
 import json
 from pathlib import Path
@@ -245,13 +243,13 @@ class DemoRouterExtractor:
                 ),
             ),
         )
-''',
+""",
         encoding="utf-8",
     )
 
     # 4. Real ToolAdapter loaded by production load_tool_adapter() and executed via ProcessManagedToolRunner
     (pkg_dir / "adapter.py").write_text(
-        '''from __future__ import annotations
+        """from __future__ import annotations
 
 import json
 from collections.abc import Mapping
@@ -352,7 +350,7 @@ class DemoRouterAdapter:
             invocations=tuple(invocations),
             diagnostics=tuple(diagnostics),
         )
-''',
+""",
         encoding="utf-8",
     )
 
@@ -417,7 +415,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         REPOS_ROOT / "ecos-studio",
         REPOS_ROOT / "ecc-benchmark-suite",
     ]
-    before_status = {repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()}
+    before_status = {
+        repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()
+    }
 
     # 1. Materialize real standalone plugin directory + validate tool.toml against frozen tool-manifest.v1.schema.json
     plugin_root = tmp_path / "plugins"
@@ -441,7 +441,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "demo_router" in compiled_index["manifest_digests"]
     demo_entry = next(t for t in compiled_index["tools"] if t["tool_id"] == "demo_router")
     plugin_manifest = ToolManifest.from_dict(demo_entry)
-    assert any(m.tool_id == "demo_router" for m in list_tool_manifests(extra_manifests=(plugin_manifest,)))
+    assert any(
+        m.tool_id == "demo_router" for m in list_tool_manifests(extra_manifests=(plugin_manifest,))
+    )
 
     # 3. Declare optional step purely through FlowCatalog extension & verify provider binding
     catalog = build_default_flow_catalog(
@@ -456,7 +458,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             ),
         )
     )
-    plan_default = resolve_flow_plan(catalog, validate_providers=True, extra_manifests=(plugin_manifest,))
+    plan_default = resolve_flow_plan(
+        catalog, validate_providers=True, extra_manifests=(plugin_manifest,)
+    )
     assert "demo_via_polish" in plan_default.optional_steps
     plan_enabled = resolve_flow_plan(
         catalog,
@@ -483,19 +487,20 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         )
     )
     (ws_dir / "home" / "db.json").write_text(json.dumps({"INPUT": {}}), encoding="utf-8")
+    flow_records = [
+        {
+            "name": "demo_via_polish",
+            "tool": "demo_router",
+            "category": "pnr",
+            "directory": "12_demo_via_polish",
+            "state": "Unstart",
+        }
+    ]
     (ws_dir / "home" / "flow.json").write_text(
         json.dumps(
             {
                 "schema_version": 3,
-                "steps": [
-                    {
-                        "name": "demo_via_polish",
-                        "tool": "demo_router",
-                        "category": "pnr",
-                        "directory": "12_demo_via_polish",
-                        "state": "Unstart",
-                    }
-                ],
+                "steps": flow_records,
             }
         ),
         encoding="utf-8",
@@ -528,20 +533,43 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
 
     fresh_env = {**os.environ, "ECOS_TOOL_PLUGIN_MANIFESTS": str(pkg_dir / "tool.toml")}
 
-    def _run_real_worker(cfg: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], Any]:
+    def _run_real_worker(
+        cfg: dict[str, Any],
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], Any]:
+        import chipcompiler.data as data_api
+        from chipcompiler.data.handshake.request import build_step_request, upstream_responses
+        from chipcompiler.tools import create_step
+
         (step_dir / "demo_router_config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        req = StepRequest(
-            workspace_directory=ws_dir,
-            step="demo_via_polish",
-            tool="demo_router",
-            step_directory=step_dir.name,
-            attempt_id=cfg["attempt_id"],
-            inputs=StepInputs(),
-            design_source=None,
-            upstream={},
-            final_step=False,
-            layout_image=False,
-        )
+        prev_env = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS")
+        os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = str(pkg_dir / "tool.toml")
+        try:
+            ws_obj = data_api.load_workspace(directory=ws_dir, read_only=True)
+            assert ws_obj is not None
+            demo_step = create_step(
+                workspace=ws_obj,
+                step="demo_via_polish",
+                eda="demo_router",
+                input_def=None,
+                input_verilog=None,
+                step_directory=step_dir,
+                initialize_config=False,
+            )
+            assert demo_step is not None
+            # R6-08 / R6-18: Exercise REAL production parent request builder & upstream_responses!
+            assert upstream_responses(ws_dir, flow_records, 0) == {}
+            req = build_step_request(
+                ws_dir,
+                flow_records,
+                demo_step,
+                attempt_id=cfg["attempt_id"],
+                layout_image=False,
+            )
+        finally:
+            if prev_env is None:
+                os.environ.pop("ECOS_TOOL_PLUGIN_MANIFESTS", None)
+            else:
+                os.environ["ECOS_TOOL_PLUGIN_MANIFESTS"] = prev_env
         clear_response(step_dir)
         write_request(req)
         res_path = step_dir / "log" / f"worker_result_{cfg['attempt_id']}.json"
@@ -582,7 +610,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
 
     # 4a. Real Worker FAILURE path (rc=1 -> ok=False, committed=False, rsp.json=failed)
     fail_proc, fail_result, fail_rsp = _run_real_worker(fail_cfg)
-    assert fail_proc.returncode == 1, f"Expected worker exit 1, got {fail_proc.returncode}:\n{fail_proc.stderr}"
+    assert fail_proc.returncode == 1, (
+        f"Expected worker exit 1, got {fail_proc.returncode}:\n{fail_proc.stderr}"
+    )
     assert fail_result.get("ok") is False, fail_result
     assert fail_result.get("committed") is False, fail_result
     assert fail_rsp is not None and fail_rsp.status is ResponseStatus.FAILED, fail_rsp
@@ -625,21 +655,29 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         child_terminations=fail_result["child_terminations"],
     )
     assert d5_attached["arbitration"]["job_status"] == "failed", d5_attached
-    assert d5_attached["arbitration"]["primary_code"] == "routing.congestion_infeasible", d5_attached
+    assert d5_attached["arbitration"]["primary_code"] == "routing.congestion_infeasible", (
+        d5_attached
+    )
 
     # 5. Strictly validate emitted DiagnosticRecord v2 against frozen diagnostic.v2.schema.json + registered canonical code!
     diag_errors = _validate_draft202012(DIAGNOSTIC_V2_SCHEMA_PATH, diag)
-    assert diag_errors == [], f"Stage C DiagnosticRecord violated diagnostic.v2.schema.json: {diag_errors}"
+    assert diag_errors == [], (
+        f"Stage C DiagnosticRecord violated diagnostic.v2.schema.json: {diag_errors}"
+    )
 
     eda_codes = set(json.loads(EDA_ERRORS_SLICE_PATH.read_text(encoding="utf-8"))["codes"].keys())
-    assert diag["code"] in eda_codes, f"Emitted code {diag['code']!r} must be registered in eda-errors.v1.json"
+    assert diag["code"] in eda_codes, (
+        f"Emitted code {diag['code']!r} must be registered in eda-errors.v1.json"
+    )
     assert diag["producer"]["rule_id"] == "demo_router.via_stack_blocked"
     assert diag["evidence"][0]["type"] == "layout_marker"
     assert diag["actions"][0]["id"] == "open_step_log"
 
     # 6. Authoritative D5 arbitration driven by REAL TerminationRecord fields (NOT fabricated constants!) + D6 ranking
     obs = term_record["observed_exit"]
-    oom_delta = sum(int(ev.get("oom_kill_delta", 0)) for ev in (term_record.get("resource_events") or []))
+    oom_delta = sum(
+        int(ev.get("oom_kill_delta", 0)) for ev in (term_record.get("resource_events") or [])
+    )
     arb = resolve_attempt_outcome(
         execution_facts={
             "attempt_id": term_record["attempt_id"],
@@ -716,12 +754,18 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert http_proc.returncode == 0, f"Web HTTP Stage C failed:\n{http_proc.stdout}\n{http_proc.stderr}"
+    assert http_proc.returncode == 0, (
+        f"Web HTTP Stage C failed:\n{http_proc.stdout}\n{http_proc.stderr}"
+    )
     assert http_out_path.is_file(), "Web HTTP Stage C did not emit response JSON!"
     http_body = json.loads(http_out_path.read_text(encoding="utf-8"))
-    envelope_schema_path = REPOS_ROOT / "ecos-installer" / "contracts" / "core" / "error-envelope.v1.schema.json"
+    envelope_schema_path = (
+        REPOS_ROOT / "ecos-installer" / "contracts" / "core" / "error-envelope.v1.schema.json"
+    )
     env_errors = _validate_draft202012(envelope_schema_path, http_body["ecos_error"])
-    assert env_errors == [], f"Web HTTP ecos_error violated error-envelope.v1.schema.json: {env_errors}"
+    assert env_errors == [], (
+        f"Web HTTP ecos_error violated error-envelope.v1.schema.json: {env_errors}"
+    )
     assert http_body["ecos_error"]["diagnostic"]["code"] == diag["code"]
     assert http_body["diagnostic"]["code"] == diag["code"]
     assert len(http_body["diagnostic"]["evidence"]) > 0
@@ -738,7 +782,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert vue_proc.returncode == 0, f"Chained HTTP -> Vue @ecos/error-ui Stage C failed:\n{vue_proc.stdout}\n{vue_proc.stderr}"
+    assert vue_proc.returncode == 0, (
+        f"Chained HTTP -> Vue @ecos/error-ui Stage C failed:\n{vue_proc.stdout}\n{vue_proc.stderr}"
+    )
 
     # 8c. Studio Desktop REAL Electron IPC `serializeIpcError` path chained from THAT SAME HTTP response!
     studio_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
@@ -801,7 +847,9 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
                     "step_failures": [],
                     "errors": [],
                     "required_steps": list(plan_enabled.required_steps),
-                    "systemd_result": "success" if worker_out["ok_returncode"] == 0 else "exit-code",
+                    "systemd_result": "success"
+                    if worker_out["ok_returncode"] == 0
+                    else "exit-code",
                 },
                 quality=base_q,
                 blockers=set(),
@@ -836,7 +884,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
             artifacts={"out.gds": 100, "out.lef": 100, "out.lib": 100},
             cts={"cts.rpt": 10},
         )
-        assert fail_outcome != "harden_success"
+        assert fail_outcome == "flow_failed"
 
         # 9c. Exit 24 (native crash) triggers ZERO blind retries
         assert (
@@ -878,7 +926,16 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
         REPOS_ROOT / "ecc-benchmark-suite" / "framework",
     ):
         grep_proc = subprocess.run(
-            ["git", "grep", "-l", "demo_router", "--", str(src_root), ":(exclude)*.test.ts", ":(exclude)*_test.py"],
+            [
+                "git",
+                "grep",
+                "-l",
+                "demo_router",
+                "--",
+                str(src_root),
+                ":(exclude)*.test.ts",
+                ":(exclude)*_test.py",
+            ],
             cwd=str(src_root),
             capture_output=True,
             text=True,
