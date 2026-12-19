@@ -13,6 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+class PostReplaceFsyncError(OSError):
+    """Raised when ``os.replace`` succeeded but parent-directory ``fsync`` failed (R15-06)."""
+
+
 def write_bytes_atomic(path: str | Path, data: bytes) -> None:
     """Replace the file at `path` with `data` via a sibling temp file + os.replace."""
     directory = os.path.dirname(os.path.abspath(path))
@@ -33,12 +37,16 @@ def write_bytes_atomic(path: str | Path, data: bytes) -> None:
     except BaseException:
         os.unlink(tmp_path)
         raise
-    # R14-F09: Durably fsync parent directory after atomic rename.
-    dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    # R14-F09 / R15-06: Durably fsync parent directory after atomic rename; signal post-replace
+    # durability failure explicitly via PostReplaceFsyncError so callers reconcile projections.
     try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
+        dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError as exc:
+        raise PostReplaceFsyncError(exc.errno, exc.strerror or str(exc), str(path)) from exc
 
 
 def write_text_atomic(path: str | Path, text: str) -> None:

@@ -127,6 +127,8 @@ def save_ledger(flow) -> bool:
     if getattr(flow, "read_only", False):
         raise RuntimeError("flow ledger is read-only")
 
+    from pathlib import Path
+
     from chipcompiler.data.step.generation_verify import generation_store_lock
     from chipcompiler.data.step.results import (
         HeadSnapshot,
@@ -138,10 +140,13 @@ def save_ledger(flow) -> bool:
         verify_observed_heads,
     )
     from chipcompiler.utility import json_write
+    from chipcompiler.utility.file import PostReplaceFsyncError, write_bytes_atomic
+    from chipcompiler.utility.json import consume_last_json_write_post_replace_error
 
     path = flow.path
     if path is None:
         return False
+    flow_path = Path(path)
     with _path_ledger_lock(path):
         managed_fields = (SCHEMA_VERSION_FIELD, STEP_RESULTS_DIGEST_FIELD, FLOW_TOPOLOGY_FIELD)
         previous_document = {
@@ -155,8 +160,7 @@ def save_ledger(flow) -> bool:
         workspace_directory = ledger_workspace_directory(path)
         written: list = []
 
-        def _rollback() -> None:
-            restore_errors = restore_step_results(written)
+        def _restore_memory() -> None:
             for field in managed_fields:
                 if field in previous_document:
                     flow.data[field] = previous_document[field]
@@ -170,6 +174,10 @@ def save_ledger(flow) -> bool:
                     flow.data["steps"] = previous_steps
             else:
                 flow.data.pop("steps", None)
+
+        def _rollback() -> None:
+            restore_errors = restore_step_results(written)
+            _restore_memory()
             if restore_errors:
                 failed_paths = ", ".join(str(p) for p, _ in restore_errors)
                 raise WorkspaceError(
@@ -184,6 +192,7 @@ def save_ledger(flow) -> bool:
         # R12-05 / R14-F06 / R14-F07: Hold ALL canonical sorted step locks across the ENTIRE
         # transaction INCLUDING rollback so failed writes never restore state.json unlocked!
         with ExitStack() as gen_locks:
+            previous_flow_bytes: bytes | None = None
             try:
                 observed_heads: dict[str, HeadSnapshot | None] | None = None
                 if workspace_directory is not None:
@@ -202,6 +211,9 @@ def save_ledger(flow) -> bool:
                     assert observed_heads is not None
                     verify_observed_heads(workspace_directory, records, observed_heads)
                     flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
+                if flow_path.is_file() and not flow_path.is_symlink():
+                    previous_flow_bytes = flow_path.read_bytes()
+                consume_last_json_write_post_replace_error()
                 if json_write(path, deepcopy(flow.data)):
                     return True
             except OSError:
@@ -211,6 +223,43 @@ def save_ledger(flow) -> bool:
             except Exception:
                 _rollback()
                 raise
+
+            # R15-06: Distinguish post-replace directory fsync failure (uncertain commit) from
+            # pre-replace failure so raw flow.json and step state.json are reconciled together.
+            post_replace_err = consume_last_json_write_post_replace_error()
+            if post_replace_err is not None:
+                flow_restore_err: OSError | None = None
+                flow_restored = False
+                try:
+                    if previous_flow_bytes is not None:
+                        write_bytes_atomic(flow_path, previous_flow_bytes)
+                    else:
+                        flow_path.unlink(missing_ok=True)
+                    flow_restored = True
+                except PostReplaceFsyncError as exc:
+                    flow_restored = True
+                    flow_restore_err = exc
+                except OSError as exc:
+                    flow_restore_err = exc
+                state_restore_errors = restore_step_results(written)
+                _restore_memory()
+                raise WorkspaceError(
+                    "workspace.revision_conflict",
+                    (
+                        f"Ledger directory fsync failed after replacing {flow_path} "
+                        f"({post_replace_err}); reconciled persisted projections, commit "
+                        "durability is uncertain."
+                    ),
+                    category="concurrency",
+                    details={
+                        "commit_uncertain": True,
+                        "stage": "flow_ledger_fsync",
+                        "flow_restored": flow_restored,
+                        "flow_restore_fsync_failed": flow_restore_err is not None,
+                        "state_restore_failed": bool(state_restore_errors),
+                    },
+                ) from post_replace_err
+
             # Keep memory and disk describing the same document while still holding all locks.
             _rollback()
             return False
@@ -543,11 +592,11 @@ def commit_step_generation_pointer(
                 step_dir = None
 
         previous_data = deepcopy(flow.data)
-        try:
-            # R13-07: Acquire ALL existing step generation locks in the exact same canonical
-            # sorted order used by save_ledger() BEFORE validating the target step's Head or
-            # entering save_ledger(), preventing cross-process AB/BA flock deadlocks.
-            with ExitStack() as gen_locks:
+        # R13-07 / R15-04: Acquire ALL step generation locks in canonical sorted order across
+        # commit AND best-effort marker cleanup, but separate durable commit rollback from
+        # post-commit maintenance so cleanup I/O failures NEVER revert committed memory!
+        with ExitStack() as gen_locks:
+            try:
                 if workspace_directory is not None:
                     for gen_root in existing_step_generation_roots(workspace_directory, records):
                         gen_locks.enter_context(generation_store_lock(gen_root, create=False))
@@ -574,17 +623,26 @@ def commit_step_generation_pointer(
                 if not save_ledger(flow):
                     flow.data = previous_data
                     return False
-                # R14-F03: Ledger pointer now durably matches Head; clear .uncertain markers.
-                if step_dir is not None:
+            except Exception:
+                flow.data = previous_data
+                raise
+
+            # R14-F03 / R15-04: Durable commit succeeded; clear .uncertain markers strictly as
+            # best-effort maintenance without touching committed flow.data on failure.
+            if step_dir is not None:
+                try:
                     _clear_step_uncertain_markers(step_dir / ".generations")
-        except Exception:
-            flow.data = previous_data
-            raise
+                except OSError as exc:
+                    logger.warning(
+                        "Best-effort uncertainty marker cleanup failed for %s: %s",
+                        step_dir,
+                        exc,
+                    )
         return True
 
 
 def _clear_step_uncertain_markers(generations_root) -> None:
-    """Best-effort cleanup of ``.generations/.uncertain/*.json`` after ledger commit (R14-F03)."""
+    """Best-effort cleanup of ``.generations/.uncertain/*.json`` after commit (R14-F03/R15-04)."""
     from contextlib import suppress
 
     from chipcompiler.data.step.generation_lock import open_dir_nofollow
@@ -597,7 +655,12 @@ def _clear_step_uncertain_markers(generations_root) -> None:
     except (FileNotFoundError, WorkspaceError, OSError):
         return
     try:
-        for name in os.listdir(u_fd):
+        try:
+            entries = os.listdir(u_fd)
+        except OSError as exc:
+            logger.warning("Unable to enumerate uncertainty markers under %s: %s", uncertain, exc)
+            return
+        for name in entries:
             if name.endswith(".json"):
                 with suppress(OSError):
                     os.unlink(name, dir_fd=u_fd)
