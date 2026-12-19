@@ -476,12 +476,13 @@ def test_r22_01_128_char_and_multibyte_generation_ids_bounded_temp_names(tmp_pat
         assert head is not None and head.active_generation_id == gen_id
         assert evaluate_resume_eligibility(store).eligible is True
 
-    # 124-char multibyte ID (248 UTF-8 bytes > 240-byte cap) is rejected upfront
+    # 124-char multibyte ID (248 UTF-8 bytes > 240-byte cap) & lone surrogates rejected cleanly
     step_bad = tmp_path / "01_syn_r2201_bad"
     store_bad = GenerationStore(step_bad, "synthesis")
-    with pytest.raises(GenerationCommitError) as exc:
-        store_bad.prepare_staging("é" * 124)
-    assert exc.value.code == "artifact.path_traversal"
+    for bad_id in ("é" * 124, "\ud800"):
+        with pytest.raises(GenerationCommitError) as exc:
+            store_bad.prepare_staging(bad_id)
+        assert exc.value.code == "artifact.path_traversal"
 
 
 def test_r22_02_symlinked_per_gen_pin_dir_blocks_gc_and_release_checks_regular(tmp_path: Path):
