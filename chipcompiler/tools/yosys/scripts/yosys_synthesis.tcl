@@ -708,9 +708,14 @@ proc write_verilog_safe {target_path} {
 }
 
 if {$estimating} {
-  # Keep original vector port boundaries and skip all netlist exports.
+  # Keep original vector port boundaries for area and port accounting.
   tee -q -o $synth_stat_json stat -json {*}$liberty_args
   write_json mapped.json
+  if {[info exists timing_estimate]} {
+    splitnets -format _ -ports
+    opt_clean -purge
+    write_verilog_safe $final_netlist_file
+  }
   return
 }
 

@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data import Workspace
+from chipcompiler.data import Workspace, YosysStep
 from chipcompiler.tools.yosys import builder, utility
 from chipcompiler.utility.path import require_path
 
@@ -68,22 +68,30 @@ def _admit(work: Path, result: Mapping, library: Library, limits: Limits) -> boo
     return not stop
 
 
-def synthesize(workspace: Workspace, library: Library, limits: Limits) -> Mapping:
+def synthesize(
+    workspace: Workspace, library: Library, limits: Limits, *, timing: bool = False
+) -> tuple[Mapping, YosysStep]:
     work = workspace.directory
     result = Mapping(workspace.design.top_module)
     command, env = utility.get_yosys_runtime()
     if not command:
         raise ValueError(utility.get_yosys_not_found_error())
-    result.version = utility.get_yosys_version_string(command, env)
     step = builder.build_step(
-        workspace, "synthesis", None, workspace.design.origin_verilog, step_directory=work
+        workspace,
+        "synthesis",
+        None,
+        workspace.design.origin_verilog,
+        output_verilog=work / "mapped.v" if timing else None,
+        step_directory=work,
     )
     builder.build_step_space(step)
     work = builder.stage_scripts(step)
     config = builder.generate_global_var_tcl(workspace, step, area_estimate=True)
+    if timing:
+        config += "\nset timing_estimate 1\n"
     (work / "global_var.tcl").write_text(config)
     env.pop("ECC_REPLAY_CAPTURE_DIR", None)
-    args = [*command, "-Q", "-T", "-q", "-l", "yosys.log", "-c", "yosys_synthesis.tcl"]
+    args = [*command, "-T", "-q", "-l", "yosys.log", "-c", "yosys_synthesis.tcl"]
     with (
         utility.yosys_temp_env(env) as runtime,
         subprocess.Popen(
@@ -108,17 +116,23 @@ def synthesize(workspace: Workspace, library: Library, limits: Limits) -> Mappin
             process.stdin.write("map\n" if admit else "stop\n")
             process.stdin.flush()
         code = process.wait()
-    if code:
-        _diagnose(result, (work / "yosys.log").read_text(errors="replace"), code, last)
-        return result
-    if result.status == "unmapped_memory":
-        return result
-    result.modules = json.loads((work / "mapped.json").read_bytes())["modules"]
-    result.stats = json.loads(require_path(step.feature.stat, "synthesis statistics").read_bytes())
     with (work / "yosys.log").open(errors="replace") as log:
+        # The banner gives provenance without a second Yosys invocation (-V).
+        for line in log:
+            if line.lstrip().startswith("Yosys "):
+                result.version = utility.extract_yosys_version_token(line)
+                break
+        if code:
+            log.seek(0)
+            _diagnose(result, log.read(), code, last)
+            return result, step
+        if result.status == "unmapped_memory":
+            return result, step
         for line in log:
             match = re.search(r"ABC: .*Delay\s*=\s*([\d.]+)\s*ps", line)
             if match:
                 result.delay_ps = max(result.delay_ps or 0, float(match[1]))
+    result.modules = json.loads((work / "mapped.json").read_bytes())["modules"]
+    result.stats = json.loads(require_path(step.feature.stat, "synthesis statistics").read_bytes())
     result.status = "complete"
-    return result
+    return result, step

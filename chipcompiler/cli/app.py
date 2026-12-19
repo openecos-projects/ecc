@@ -36,6 +36,7 @@ from chipcompiler.cli.commands.project import register_project_commands
 from chipcompiler.cli.commands.project_config import project_app
 from chipcompiler.cli.commands.report import report_app
 from chipcompiler.cli.commands.signoff import signoff_app
+from chipcompiler.cli.commands.timing import timing_estimate
 from chipcompiler.cli.commands.workspace import workspace_app
 from chipcompiler.cli.core.apps import create_app
 from chipcompiler.cli.core.exit_codes import (
@@ -164,6 +165,7 @@ register_doctor_commands(app)
 register_check_update_command(app)
 register_fe_command(app)
 app.command("area-estimate")(area_estimate)
+app.command("timing-estimate")(timing_estimate)
 app.command("capabilities", help="Show discovered tool adapters, capabilities, and flow catalog")(
     capabilities_cmd
 )
