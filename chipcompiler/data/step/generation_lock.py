@@ -372,6 +372,7 @@ def cross_process_file_lock(
     lock_st = os.fstat(lock_fd)
     lock_key = (lock_st.st_dev, lock_st.st_ino)
     depths = _current_thread_depths()
+    owner_pid = os.getpid()
     existing = depths.get(lock_key)
     if existing is not None:
         depth, active_fd = existing
@@ -381,7 +382,8 @@ def cross_process_file_lock(
         try:
             yield
         finally:
-            depths[lock_key] = (depth, active_fd)
+            if os.getpid() == owner_pid:
+                depths[lock_key] = (depth, active_fd)
         return
     inode_lock = _inode_rlock(lock_key)
     inode_lock.acquire()
@@ -391,10 +393,14 @@ def cross_process_file_lock(
         try:
             yield
         finally:
-            depths.pop(lock_key, None)
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            # R15-05: A forked child unwinding an inherited context MUST NOT call LOCK_UN on the
+            # shared open-file description (closing its duplicate FD preserves parent's flock).
+            if os.getpid() == owner_pid:
+                depths.pop(lock_key, None)
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
     finally:
-        inode_lock.release()
+        if os.getpid() == owner_pid:
+            inode_lock.release()
         os.close(lock_fd)
         os.close(dir_fd)
 
@@ -518,6 +524,7 @@ def generation_store_lock(
                 raise
             return None
 
+    owner_pid = os.getpid()
     existing = depths.get(lock_key)
     if existing is not None:
         depth, active_gen_fd = existing
@@ -529,7 +536,8 @@ def generation_store_lock(
         try:
             yield yielded_fd
         finally:
-            depths[lock_key] = (depth, active_gen_fd)
+            if os.getpid() == owner_pid:
+                depths[lock_key] = (depth, active_gen_fd)
             if inner_gen_fd is not None:
                 os.close(inner_gen_fd)
         return
@@ -545,12 +553,16 @@ def generation_store_lock(
             try:
                 yield gen_fd
             finally:
-                depths.pop(lock_key, None)
+                if os.getpid() == owner_pid:
+                    depths.pop(lock_key, None)
         finally:
             if gen_fd is not None:
                 os.close(gen_fd)
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            # R15-05: Never unlock the parent's shared kernel flock when a forked child unwinds.
+            if os.getpid() == owner_pid:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
     finally:
-        inode_lock.release()
+        if os.getpid() == owner_pid:
+            inode_lock.release()
         os.close(lock_fd)
         os.close(parent_fd)

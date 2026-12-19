@@ -25,7 +25,7 @@ from chipcompiler.data.step.generation_verify import (
 )
 from chipcompiler.data.types import StateEnum
 from chipcompiler.diagnostics.model import WorkspaceError
-from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.file import PostReplaceFsyncError, write_text_atomic
 
 STATE_FILE: Final = "state.json"
 SCHEMA_VERSION: Final = 1
@@ -364,8 +364,10 @@ def persist_step_results(
                 previous = _read_text(path)
                 if previous == text:
                     continue
-                write_text_atomic(path, text)
+                # R15-06: Record rollback target BEFORE atomic write so a post-replace step-dir
+                # fsync failure always restores the replaced state.json.
                 written.append((path, previous))
+                write_text_atomic(path, text)
     except Exception as exc:
         restore_errors = restore_step_results(written)
         if restore_errors:
@@ -374,9 +376,24 @@ def persist_step_results(
                 "workspace.revision_conflict",
                 (
                     "Failed to restore per-step state files after step result write failure "
-                    f"({failed_paths})."
+                    f"({failed_paths}); commit durability is uncertain."
                 ),
                 category="concurrency",
+                details={"commit_uncertain": True, "stage": "step_state_rollback"},
+            ) from exc
+        if isinstance(exc, PostReplaceFsyncError):
+            raise WorkspaceError(
+                "workspace.revision_conflict",
+                (
+                    f"Step directory fsync failed after replacing state.json ({exc}); "
+                    "rolled back per-step projections, commit durability was uncertain."
+                ),
+                category="concurrency",
+                details={
+                    "commit_uncertain": True,
+                    "stage": "step_state_fsync",
+                    "rolled_back": True,
+                },
             ) from exc
         raise
     return written
@@ -385,9 +402,11 @@ def persist_step_results(
 def restore_step_results(written: Sequence[tuple[Path, str | None]]) -> list[tuple[Path, OSError]]:
     """Put back the files :func:`persist_step_results` replaced; return any unrecoverable errors.
 
-    If writing back a previous ``state.json`` fails (e.g. ``ENOSPC``), immediately unlink the
-    uncommitted ``state.json`` so a stale per-step projection can NEVER resurrect uncommitted
-    state over the committed ``home/flow.json`` on reload (R13-06).
+    If writing back a previous ``state.json`` fails before replace (e.g. ``ENOSPC``), immediately
+    unlink the uncommitted ``state.json`` so a stale per-step projection can NEVER resurrect
+    uncommitted state over the committed ``home/flow.json`` on reload (R13-06). If only the
+    post-replace directory ``fsync`` fails (``PostReplaceFsyncError``), preserve the restored
+    previous content on disk while surfacing the durability error (R15-06).
     """
     errors: list[tuple[Path, OSError]] = []
     for path, previous in reversed(written):
@@ -396,6 +415,8 @@ def restore_step_results(written: Sequence[tuple[Path, str | None]]) -> list[tup
                 path.unlink(missing_ok=True)
             else:
                 write_text_atomic(path, previous)
+        except PostReplaceFsyncError as exc:
+            errors.append((path, exc))
         except OSError as exc:
             with suppress(OSError):
                 path.unlink(missing_ok=True)

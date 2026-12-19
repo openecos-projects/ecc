@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import zlib
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
@@ -14,8 +15,17 @@ from pathlib import Path
 from typing import Any, overload
 
 from .compressed_io import atomic_gzip, open_text_maybe_gzip
+from .file import PostReplaceFsyncError
 
 logger = logging.getLogger(__name__)
+_LAST_JSON_WRITE_POST_REPLACE_ERROR = threading.local()
+
+
+def consume_last_json_write_post_replace_error() -> OSError | None:
+    """Return and clear any post-replace directory ``fsync`` error from ``json_write`` (R15-06)."""
+    err: OSError | None = getattr(_LAST_JSON_WRITE_POST_REPLACE_ERROR, "error", None)
+    _LAST_JSON_WRITE_POST_REPLACE_ERROR.error = None
+    return err
 
 
 def _load_json(path: Path) -> object:
@@ -90,6 +100,7 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
     """
     Write a dictionary to a JSON file.
     """
+    _LAST_JSON_WRITE_POST_REPLACE_ERROR.error = None
     if data is None:
         data = {}
 
@@ -121,12 +132,21 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
                 tmp_path.chmod(existing_mode)
             tmp_path.replace(target_path)
             tmp_path = None
-            # R14-F09: Durably fsync parent directory after atomic rename (e.g. home/flow.json).
-            dir_fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            # R14-F09 / R15-06: Durably fsync parent directory after atomic rename; record any
+            # post-replace durability error so transactional callers reconcile both projections.
             try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+                dir_fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError as fsync_exc:
+                _LAST_JSON_WRITE_POST_REPLACE_ERROR.error = PostReplaceFsyncError(
+                    fsync_exc.errno,
+                    fsync_exc.strerror or str(fsync_exc),
+                    str(target_path),
+                )
+                raise
         return True
     except Exception:
         logger.error("Failed to write JSON file: %s", path, exc_info=True)

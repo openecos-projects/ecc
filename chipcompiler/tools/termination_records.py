@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 _ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "_ACTIVE_CHILD_TERMINATIONS", default=None
@@ -135,10 +135,11 @@ def stop_event_matches_scope(
     """
     if not isinstance(ev, Mapping):
         return False
-    rt = ev.get("runtime_identity")
-    rt_map = rt if isinstance(rt, Mapping) else None
+    ev_map = cast("Mapping[str, Any]", ev)
+    rt = ev_map.get("runtime_identity")
+    rt_map = cast("Mapping[str, Any]", rt) if isinstance(rt, Mapping) else None
 
-    ev_att = ev.get("attempt_id")
+    ev_att = ev_map.get("attempt_id")
     rt_att = rt_map.get("attempt_id") if rt_map is not None else None
     norm_ev_att = ev_att if isinstance(ev_att, str) and ev_att else None
     norm_rt_att = rt_att if isinstance(rt_att, str) and rt_att else None
@@ -148,7 +149,7 @@ def stop_event_matches_scope(
     if attempt_id and resolved_att is not None and resolved_att != attempt_id:
         return False
 
-    ev_inv = ev.get("invocation_id")
+    ev_inv = ev_map.get("invocation_id")
     rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
     norm_ev_inv = ev_inv if isinstance(ev_inv, str) and ev_inv else None
     norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
@@ -218,9 +219,10 @@ def sanitize_termination_record(
     """
     if not isinstance(raw_term, Mapping):
         return None
-    top_att = raw_term.get("attempt_id")
-    rt = raw_term.get("runtime_identity")
-    rt_map = rt if isinstance(rt, Mapping) else None
+    term_map = cast("Mapping[str, Any]", raw_term)
+    top_att = term_map.get("attempt_id")
+    rt = term_map.get("runtime_identity")
+    rt_map = cast("Mapping[str, Any]", rt) if isinstance(rt, Mapping) else None
     rt_att = rt_map.get("attempt_id") if rt_map is not None else None
     norm_top_att = top_att if isinstance(top_att, str) and top_att else None
     norm_rt_att = rt_att if isinstance(rt_att, str) and rt_att else None
@@ -234,7 +236,7 @@ def sanitize_termination_record(
             return None
         resolved_att = attempt_id
 
-    top_inv = raw_term.get("invocation_id")
+    top_inv = term_map.get("invocation_id")
     rt_inv = rt_map.get("invocation_id") if rt_map is not None else None
     norm_top_inv = top_inv if isinstance(top_inv, str) and top_inv else None
     norm_rt_inv = rt_inv if isinstance(rt_inv, str) and rt_inv else None
@@ -250,7 +252,7 @@ def sanitize_termination_record(
     effective_inv = resolved_inv or (expected_invocation_id or None)
 
     # R14-F11: Promote nested runtime_identity.tool_id to top-level tool_id and reject mismatches.
-    top_tool = raw_term.get("tool_id")
+    top_tool = term_map.get("tool_id")
     rt_tool = rt_map.get("tool_id") if rt_map is not None else None
     norm_top_tool = top_tool if isinstance(top_tool, str) and top_tool else None
     norm_rt_tool = rt_tool if isinstance(rt_tool, str) and rt_tool else None
@@ -258,7 +260,7 @@ def sanitize_termination_record(
         return None
     effective_tool = norm_top_tool or norm_rt_tool
 
-    cleaned: dict[str, Any] = dict(raw_term)
+    cleaned: dict[str, Any] = dict(term_map)
     if resolved_att is not None:
         cleaned["attempt_id"] = resolved_att
     if effective_inv is not None:
@@ -320,10 +322,11 @@ def _merge_stop_events(
     for raw in (*existing_stops, *new_stops):
         if not isinstance(raw, Mapping):
             continue
-        ev_id = str(raw.get("event_id") or "")
+        raw_map = cast("Mapping[str, Any]", raw)
+        ev_id = str(raw_map.get("event_id") or "")
         if not ev_id:
             continue
-        cand = dict(raw)
+        cand = _canonicalize_aux_mapping(raw_map)
         if "accepted_seq" in cand and not is_valid_nonneg_safe_int(cand["accepted_seq"]):
             cand.pop("accepted_seq", None)
         if ev_id not in merged:
@@ -338,30 +341,15 @@ def _merge_stop_events(
         cand_seq: int | None = raw_cand_seq if is_valid_nonneg_safe_int(raw_cand_seq) else None
         winning_reason = _pick_stop_reason(cur.get("reason"), cand.get("reason"))
         if cand_rank > cur_rank:
-            updated = {**cur, **cand}
+            updated = _merge_aux_mapping(cur, cand)
+            updated["dispatch_state"] = cand.get("dispatch_state")
             merged[ev_id] = updated
         elif cand_rank < cur_rank:
-            updated = dict(cur)
-            for k, v in cand.items():
-                if updated.get(k) is None and v is not None:
-                    updated[k] = v
+            updated = _merge_aux_mapping(cur, cand)
+            updated["dispatch_state"] = cur.get("dispatch_state")
             merged[ev_id] = updated
         else:
-            updated = dict(cur)
-            for k in sorted(set(cur.keys()) | set(cand.keys())):
-                if k in {"accepted_seq", "reason", "dispatch_state", "event_id"}:
-                    continue
-                cv = cur.get(k)
-                nv = cand.get(k)
-                if (
-                    cv is None
-                    and nv is not None
-                    or cv is not None
-                    and nv is not None
-                    and cv != nv
-                    and str(nv) < str(cv)
-                ):
-                    updated[k] = nv
+            updated = _merge_aux_mapping(cur, cand)
             merged[ev_id] = updated
         if winning_reason is not None:
             updated["reason"] = winning_reason
@@ -373,6 +361,7 @@ def _merge_stop_events(
             updated["accepted_seq"] = cand_seq
         else:
             updated.pop("accepted_seq", None)
+        merged[ev_id] = _canonicalize_aux_mapping(updated)
 
     def _stop_sort_key(ev: dict[str, Any]) -> tuple[int, str]:
         seq = ev.get("accepted_seq")
@@ -387,11 +376,11 @@ def deduplicate_child_terminations(
     *,
     attempt_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Sanitize and deterministically merge duplicate child termination entries (R10-09 / R13-13).
+    """Sanitize and deterministically merge duplicate child termination entries (R13-13 / R15-08).
 
     Entries carrying a non-empty ``invocation_id`` share one identity key
     ``("inv", attempt_id, invocation_id, tool_id)`` so partial and nested representations of the
-    same invocation collapse into ONE order-independent record carrying the canonical exit facts.
+    same invocation collapse into ONE order-independent canonical record.
     """
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     ordered_keys: list[tuple[Any, ...]] = []
@@ -409,6 +398,7 @@ def deduplicate_child_terminations(
             item["domain_failure_confidence"] = normalize_confidence(
                 item.get("domain_failure_confidence")
             )
+        item = _canonicalize_merged_record(item)
         inv_id = item.get("invocation_id")
         if isinstance(inv_id, str) and inv_id:
             key: tuple[Any, ...] = ("inv", item.get("attempt_id"), inv_id, item.get("tool_id"))
@@ -488,16 +478,21 @@ def deduplicate_child_terminations(
                 )
                 if merged_rc is not None:
                     merged_obs["raw_returncode"] = merged_rc
-                    merged_obs["signal_number"] = merged_sig
-                existing["observed_exit"] = merged_obs
+                    if merged_sig is not None:
+                        merged_obs["signal_number"] = merged_sig
+                    else:
+                        merged_obs.pop("signal_number", None)
+                if merged_obs:
+                    existing["observed_exit"] = merged_obs
+                else:
+                    existing.pop("observed_exit", None)
             new_stops = item.get("stop_events")
             if isinstance(new_stops, list) and new_stops:
                 existing["stop_events"] = _merge_stop_events(
                     existing.get("stop_events") or (), new_stops
                 )
-            # R14-F11: Commutative merge for all auxiliary fields (evidence_complete,
-            # runtime_identity, raw_crash_fact, etc.): non-None beats None/missing, False beats
-            # True on evidence_complete, and remaining ties break deterministically by JCS JSON.
+            # R14-F11 / R15-08: Commutative merge for all auxiliary fields after symmetric
+            # canonicalization of absent/null/empty representations.
             _managed_keys = {
                 "attempt_id",
                 "invocation_id",
@@ -522,7 +517,11 @@ def deduplicate_child_terminations(
                     elif cur_v is True or new_v is True:
                         existing[extra_k] = True
                 elif isinstance(cur_v, Mapping) and isinstance(new_v, Mapping):
-                    existing[extra_k] = _merge_aux_mapping(cur_v, new_v)
+                    merged_map = _merge_aux_mapping(cur_v, new_v)
+                    if merged_map:
+                        existing[extra_k] = merged_map
+                    else:
+                        existing.pop(extra_k, None)
                 elif (cur_v is None and new_v is not None) or (
                     cur_v is not None
                     and new_v is not None
@@ -530,6 +529,7 @@ def deduplicate_child_terminations(
                     and _canonical_value_key(new_v) < _canonical_value_key(cur_v)
                 ):
                     existing[extra_k] = new_v
+            by_key[key] = _canonicalize_merged_record(existing)
     return [by_key[k] for k in ordered_keys]
 
 
@@ -539,22 +539,110 @@ def _canonical_value_key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _canonicalize_aux_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively strip ``None`` keys, empty nested dicts, and empty lists deterministically."""
+    out: dict[str, Any] = {}
+    for k in sorted(mapping.keys()):
+        v = mapping[k]
+        if v is None:
+            continue
+        if isinstance(v, Mapping):
+            nested = _canonicalize_aux_mapping(cast("Mapping[str, Any]", v))
+            if nested:
+                out[k] = nested
+            continue
+        if isinstance(v, list):
+            if not v:
+                continue
+            out[k] = [
+                _canonicalize_aux_mapping(cast("Mapping[str, Any]", elem))
+                if isinstance(elem, Mapping)
+                else elem
+                for elem in v
+            ]
+            continue
+        out[k] = v
+    return out
+
+
+def _canonicalize_merged_record(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """Canonicalize absent, ``None``, and empty fields symmetrically for merge (R15-08)."""
+    out: dict[str, Any] = {}
+    raw_rc = rec.get("raw_returncode")
+    has_int_rc = type(raw_rc) is int
+    for k in sorted(rec.keys()):
+        v = rec[k]
+        if k == "timed_out":
+            continue
+        if k == "raw_returncode":
+            if has_int_rc:
+                out[k] = raw_rc
+            continue
+        if k == "signal_number":
+            if has_int_rc:
+                out[k] = v if (type(v) is int and v > 0) else None
+            continue
+        if k == "stop_events":
+            if isinstance(v, list) and v:
+                out[k] = [
+                    _canonicalize_aux_mapping(cast("Mapping[str, Any]", ev))
+                    if isinstance(ev, Mapping)
+                    else ev
+                    for ev in v
+                ]
+            continue
+        if k in {"tool_result_status", "domain_failure_code", "effective_stop_event_id"}:
+            if isinstance(v, str) and v:
+                out[k] = v
+            continue
+        if k == "domain_failure_confidence":
+            if isinstance(rec.get("domain_failure_code"), str) and rec.get("domain_failure_code"):
+                out[k] = normalize_confidence(v)
+            continue
+        if v is None:
+            continue
+        if isinstance(v, Mapping):
+            nested = _canonicalize_aux_mapping(cast("Mapping[str, Any]", v))
+            if nested:
+                out[k] = nested
+            continue
+        if isinstance(v, list):
+            if v:
+                out[k] = [
+                    _canonicalize_aux_mapping(cast("Mapping[str, Any]", elem))
+                    if isinstance(elem, Mapping)
+                    else elem
+                    for elem in v
+                ]
+            continue
+        out[k] = v
+    out["timed_out"] = rec.get("timed_out") is True
+    return dict(sorted(out.items()))
+
+
 def _merge_aux_mapping(
     cur: Mapping[str, Any] | None, new: Mapping[str, Any] | None
 ) -> dict[str, Any]:
-    out: dict[str, Any] = dict(cur) if cur is not None else {}
-    if new is None:
-        return out
-    for k in sorted(new.keys()):
-        nv = new[k]
-        cv = out.get(k)
-        if (cv is None and nv is not None) or (
-            cv is not None
-            and nv is not None
-            and cv != nv
-            and _canonical_value_key(nv) < _canonical_value_key(cv)
-        ):
+    cur_c = _canonicalize_aux_mapping(cur) if cur is not None else {}
+    new_c = _canonicalize_aux_mapping(new) if new is not None else {}
+    out: dict[str, Any] = {}
+    for k in sorted(set(cur_c.keys()) | set(new_c.keys())):
+        cv = cur_c.get(k)
+        nv = new_c.get(k)
+        if isinstance(cv, Mapping) and isinstance(nv, Mapping):
+            merged_sub = _merge_aux_mapping(
+                cast("Mapping[str, Any]", cv), cast("Mapping[str, Any]", nv)
+            )
+            if merged_sub:
+                out[k] = merged_sub
+        elif cv is None and nv is not None:
             out[k] = nv
+        elif nv is None and cv is not None:
+            out[k] = cv
+        elif cv is not None and nv is not None:
+            out[k] = (
+                nv if (cv != nv and _canonical_value_key(nv) < _canonical_value_key(cv)) else cv
+            )
     return out
 
 

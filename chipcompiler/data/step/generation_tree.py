@@ -69,11 +69,13 @@ def rmtree_in_dir_fd(
     expected_target_id: tuple[int, int] | None = None,
     expected_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]] | None = None,
     forbidden_dir_ids: AbstractSet[tuple[int, int]] = frozenset(),
+    forbidden_ids: AbstractSet[tuple[int, int]] = frozenset(),
+    reject_shared_files: bool = False,
     missing_ok: bool = False,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> None:
     """Recursively delete directory *name* strictly inside *parent_fd* without following symlinks
-    or re-resolving pathnames (R12-02 / R13-01 / R14-F01).
+    or re-resolving pathnames (R12-02 / R13-01 / R14-F01 / R15-01).
     """
     from chipcompiler.data.step.generation_lock import (
         _raise_dir_open_error,
@@ -81,6 +83,7 @@ def rmtree_in_dir_fd(
         verify_dir_fd_identity,
     )
 
+    all_forbidden_ids = forbidden_dir_ids | forbidden_ids
     safe_name = validate_single_component(
         name,
         label="directory entry",
@@ -116,7 +119,7 @@ def rmtree_in_dir_fd(
                 try:
                     cst = os.fstat(child_fd)
                     cid = (cst.st_dev, cst.st_ino)
-                    if cid in forbidden_dir_ids or (
+                    if cid in all_forbidden_ids or (
                         expected_subtree_ids is not None and expected_subtree_ids.get(rel) != cid
                     ):
                         raise error_cls(
@@ -141,7 +144,11 @@ def rmtree_in_dir_fd(
                     os.rmdir(child_name, dir_fd=dir_fd)
             else:
                 fid = (st.st_dev, st.st_ino)
-                if expected_subtree_ids is not None and expected_subtree_ids.get(rel) != fid:
+                if (
+                    fid in all_forbidden_ids
+                    or (expected_subtree_ids is not None and expected_subtree_ids.get(rel) != fid)
+                    or (reject_shared_files and stat.S_ISREG(st.st_mode) and st.st_nlink > 1)
+                ):
                     raise error_cls(
                         "workspace.revision_conflict",
                         f"Entry '{'/'.join(rel)}' identity changed before unlink.",
@@ -168,14 +175,16 @@ def rmtree_in_dir_fd(
     try:
         if expected_parent_path is not None:
             verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
-        if expected_target_id is not None:
-            t_st = os.fstat(target_fd)
-            if (t_st.st_dev, t_st.st_ino) != expected_target_id:
-                raise error_cls(
-                    "workspace.revision_conflict",
-                    f"Target directory '{safe_name}' identity changed before deletion.",
-                    category="concurrency",
-                )
+        t_st = os.fstat(target_fd)
+        tid = (t_st.st_dev, t_st.st_ino)
+        if tid in all_forbidden_ids or (
+            expected_target_id is not None and tid != expected_target_id
+        ):
+            raise error_cls(
+                "workspace.revision_conflict",
+                f"Target directory '{safe_name}' identity changed before deletion.",
+                category="concurrency",
+            )
         _clear_dir_fd(target_fd, ())
     finally:
         os.close(target_fd)
