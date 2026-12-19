@@ -572,7 +572,11 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
         assert os.environ["ECC_REPLAY_OFFSET_NS"] == "30"
 
     module = SimpleNamespace(
-        init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
+        install_crash_handler=lambda *_: True,
+        init_config=init,
+        load_data=lambda *_: True,
+        run_timing=timing,
+        close=lambda: None,
     )
     monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
     context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}

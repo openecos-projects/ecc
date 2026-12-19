@@ -211,6 +211,17 @@ def _run_sealring_script(
         raise RuntimeError(f"{script_path.name} {failure} (log: {log_path})")
 
 
+def _verify_finished_gds(path: Path, expected: str) -> None:
+    layout = db.Layout()
+    try:
+        layout.read(str(path))
+        if not any(cell.name == expected for cell in layout.top_cells()):
+            raise ValueError(f"chip_finish: top cell {expected!r} not found in output GDS {path}")
+    except Exception:
+        step_io.discard(path)
+        raise
+
+
 def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
     """Execute the post-harden ``chip_finish`` KLayout step.
 
@@ -224,6 +235,11 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
         step_io.step_options(workspace, step.name), "force_sealring", default=False
     )
     shifted_gds = files.data_dir / f"{cell_name}_bondpad_shifted.gds"
+    for target in (files.output_gds, files.feature_json, shifted_gds):
+        if target.resolve() == input_gds.resolve() or (
+            target.exists() and target.samefile(input_gds)
+        ):
+            raise ValueError(f"{step.name}: output path must differ from input GDS: {target}")
     step_io.discard(files.output_gds, files.feature_json, shifted_gds)
 
     layout = db.Layout()
@@ -248,6 +264,7 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
 
     if not io_ring_present and not force_sealring:
         shutil.copy2(input_gds, files.output_gds)
+        _verify_finished_gds(files.output_gds, cell_name)
         inner_list = [round(die_um[0], 6), round(die_um[1], 6)]
         step_io.write_step_json(
             workspace,
@@ -310,6 +327,7 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
         top_cell_name=cell_name,
         log_path=files.log,
     )
+    _verify_finished_gds(files.output_gds, cell_name)
 
     step_io.write_step_json(
         workspace,

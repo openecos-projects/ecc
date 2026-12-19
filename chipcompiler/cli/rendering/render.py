@@ -1,9 +1,30 @@
+import codecs
 import json
 import math
 import os
 import sys
 
 from chipcompiler.cli.core.types import CommandResult, OutputMode
+
+
+def _utf8(target) -> bool:
+    return codecs.lookup(getattr(target, "encoding", None) or "utf-8").name == "utf-8"
+
+
+def stream_text(text: str, file=None) -> str:
+    target = file or sys.stdout
+    if _utf8(target):
+        return text
+    text = text.replace("µm²", "um^2").replace("μm²", "um^2")
+    return text.encode(target.encoding, "backslashreplace").decode(target.encoding)
+
+
+class _TextWriter:
+    def __init__(self, target):
+        self.target = target
+
+    def write(self, text: str) -> int:
+        return self.target.write(stream_text(text, self.target))
 
 
 def render_text(records: tuple[dict, ...], file=None) -> None:
@@ -19,7 +40,7 @@ def render_text(records: tuple[dict, ...], file=None) -> None:
                 parts.append(f'{display_key}="{escaped}"')
             else:
                 parts.append(f"{display_key}={value}")
-        print(" ".join(parts), file=target)
+        print(stream_text(" ".join(parts), target), file=target)
 
 
 def render_plain(records: tuple[dict, ...], file=None) -> None:
@@ -30,7 +51,7 @@ def render_plain(records: tuple[dict, ...], file=None) -> None:
             if value is None:
                 continue
             parts.append(f"{key}={_plain_value(value)}")
-        print(" ".join(parts), file=target)
+        print(stream_text(" ".join(parts), target), file=target)
 
 
 def _json_value(value):
@@ -99,17 +120,26 @@ def render_markdown(text: str, file=None, *, color: bool, pager: bool = False) -
 def render_result(
     result: CommandResult, mode: OutputMode, file=None, command=None, *, color=True
 ) -> None:
+    target = file or sys.stdout
     if mode == OutputMode.JSON:
         print(
             json.dumps(
-                _json_value(list(result.records)), ensure_ascii=False, indent=2, allow_nan=False
+                _json_value(list(result.records)),
+                ensure_ascii=not _utf8(target),
+                indent=2,
+                allow_nan=False,
             ),
             file=file or sys.stdout,
         )
     elif mode == OutputMode.PLAIN:
         render_plain(result.records, file=file)
     elif mode == OutputMode.TEXT:
-        _render_pretty(result, file=file, command=command, color=color)
+        _render_pretty(
+            result,
+            file=target if _utf8(target) else _TextWriter(target),
+            command=command,
+            color=color,
+        )
     else:
         render_text(result.records, file=file)
 

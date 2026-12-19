@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.engine.step.managed import InvocationSpec
+from chipcompiler.tools.klayout_tool.cli import active_klayout_step, step_capability
 from chipcompiler.tools.klayout_tool.extractor import KLayoutDiagnosticExtractor
 from chipcompiler.tools.protocol import (
     ExtractionContext,
@@ -43,8 +44,8 @@ class KLayoutToolAdapter:
                     argv=argv,
                     cwd=staging_dir,
                     step_id=step_id,
-                    step_kind="visualization",
-                    capability="layout.render@1",
+                    step_kind=step_id,
+                    capability=step_capability(step_id),
                     tool_id=self.manifest.tool_id,
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
@@ -57,8 +58,8 @@ class KLayoutToolAdapter:
             )
         return PreparedStep(
             step_id=step_id,
-            step_kind="visualization",
-            capability="layout.render@1",
+            step_kind=step_id,
+            capability=step_capability(step_id),
             tool_id=self.manifest.tool_id,
             staging_dir=staging_dir,
             invocation_specs=specs,
@@ -86,15 +87,22 @@ class KLayoutToolAdapter:
             child_termination_collector,
             deduplicate_child_terminations,
             get_active_attempt_id,
+            get_active_upstream_generations,
         )
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         managed = runner if runner is not None else ProcessManagedToolRunner()
-        with active_managed_runner(managed), child_termination_collector() as collected_terms:
+        step_id = str(getattr(step, "name", "gds_preview"))
+        with (
+            active_klayout_step(step_id),
+            active_managed_runner(managed),
+            child_termination_collector() as collected_terms,
+        ):
             ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
-            step_id=str(getattr(step, "name", "gds_preview")),
+            step_id=step_id,
+            upstream_generation_ids=get_active_upstream_generations(),
             attempt_id=str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",

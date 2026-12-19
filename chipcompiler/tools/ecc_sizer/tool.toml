@@ -7,7 +7,7 @@ entry = "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter"
 deferred = true
 skip_dependency_check = true
 db_lifetime = "per_step"
-local_rules_path = "diagnostics/diagnostic-rules.v1.json"
+local_rules_path = "diagnostic-rules.v1.json"
 
 [[provides]]
 capability = "timing.repair"

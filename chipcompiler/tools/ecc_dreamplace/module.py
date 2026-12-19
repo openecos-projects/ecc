@@ -265,6 +265,35 @@ class DreamplaceModule:
                     root_logger.addHandler(handler)
 
     def _run(self, *, mode: DreamplaceRunMode) -> bool:
+        from dreamplace.exceptions import GpuInitFailure, NumericalDivergence, PlacementInfeasible
+
+        try:
+            return self._execute(mode=mode)
+        except (GpuInitFailure, PlacementInfeasible, NumericalDivergence) as exc:
+            from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+
+            if isinstance(exc, GpuInitFailure):
+                code = "tool.gpu_runtime_failed"
+            elif isinstance(exc, PlacementInfeasible):
+                code = "placement.area_or_density_infeasible"
+            else:
+                code = "placement.numerical_divergence"
+            raise StepDiagnosticError(
+                StructuredStepError(
+                    code=code,
+                    message=str(exc) or exc.rule_id,
+                    kind="tool_error",
+                    substage=exc.phase,
+                    facts={
+                        **exc.facts,
+                        "rule_id": exc.rule_id,
+                        "phase": exc.phase,
+                        "solver_started": exc.solver_started,
+                    },
+                )
+            ) from exc
+
+    def _execute(self, *, mode: DreamplaceRunMode) -> bool:
         from dreamplace.Params import Params
         from dreamplace.Placer import PlacementEngine
 

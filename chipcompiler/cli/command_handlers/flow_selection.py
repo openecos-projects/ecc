@@ -279,6 +279,18 @@ def _checked_plan(
     )
 
 
+def _flow_fields(cfg: "ProjectConfig") -> tuple[object, ...]:
+    return (
+        cfg.flow_preset,
+        cfg.flow_lec_engine,
+        cfg.flow_skip_steps,
+        cfg.flow_insert_steps,
+        cfg.flow_max_parallel_steps,
+        cfg.flow_no_clock,
+        cfg.flow_klayout_signoff,
+    )
+
+
 def _write(
     ctx: CommandContext,
     cfg: "ProjectConfig",
@@ -291,6 +303,7 @@ def _write(
     confirm: Confirm | None,
 ) -> CommandResult:
     """Ask *confirm* (None: ``--yes``), then write *plan* of *chosen* to ecc.toml [flow]."""
+    from chipcompiler.cli.project.config import load_project_config_in_dir
     from chipcompiler.cli.project.flow_selection import write_flow_selection
 
     config_path = os.path.join(ctx.project_dir, CONFIG_FILENAME)
@@ -308,7 +321,17 @@ def _write(
         return _cancelled()
     # The selection was planned from an earlier ecc.toml; write it under the
     # project lock so the read-modify-write cannot clobber a concurrent edit.
-    with manifest_lock(ctx.project_dir):
+    with manifest_lock(ctx.project_dir) as root_fd:
+        try:
+            fresh = load_project_config_in_dir(config_path, root_fd)
+        except (OSError, UnicodeDecodeError) as exc:
+            return _invalid_selection(ValueError(f"Cannot re-read ecc.toml: {exc}"))
+        if not fresh.flow_preset or _flow_fields(fresh) != _flow_fields(ctx.config or cfg):
+            return _invalid_selection(
+                ValueError(
+                    "The flow in ecc.toml changed during selection. Run ecc flow edit again."
+                )
+            )
         write_flow_selection(
             config_path,
             preset=cfg.flow_preset,

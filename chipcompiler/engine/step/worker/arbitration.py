@@ -198,6 +198,10 @@ def _attach_d5_arbitration(
         ):
             structured_tool_result_status = tr_status
         term_rc, _ = normalize_termination_exit(term)
+        # Retain cleanup signals for inspection without attributing a sibling's
+        # forced shutdown to the initiating corner.
+        if term.get("sibling_cancelled") is True and term_rc in (-15, -9):
+            continue
         if term_rc is not None:
             candidate_rcs.append(term_rc)
 

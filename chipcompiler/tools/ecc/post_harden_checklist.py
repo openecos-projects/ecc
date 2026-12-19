@@ -21,6 +21,8 @@ from chipcompiler.data import (
     WorkspaceStep,
 )
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.engine.storage.generations import PinnedStepSnapshot, pin_step_generation
 from chipcompiler.utility import JsonReadError, json_read_strict
 
 #: (gate_id, title, report_payload_key, artifact_kind) per post-harden checker step.
@@ -90,7 +92,70 @@ def _resolve_report_path(step_dir: Path, raw: object) -> Path | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     candidate = Path(raw)
-    return candidate if candidate.is_absolute() else step_dir / candidate
+    if (
+        candidate.is_absolute()
+        or ".." in candidate.parts
+        or not candidate.parts
+        or "\\" in raw
+        or "\x00" in raw
+    ):
+        return None
+    path = step_dir
+    for part in candidate.parts:
+        path = path / part
+        if path.is_symlink():
+            return None
+    return path
+
+
+def stage_post_harden_evidence(step_dir: Path, step_name: str, staging: Path) -> None:
+    """Commit the summary and exactly the report files that summary references."""
+    from chipcompiler.data.step.generation_verify import copy_file_to_staging_nofollow
+
+    def stage(raw: object, folder: str, extension: str) -> Path:
+        path = _resolve_report_path(step_dir, raw)
+        if (
+            path is None
+            or path.parent != step_dir / folder
+            or path.suffix != extension
+            or not path.is_file()
+            or not path.stat().st_size
+        ):
+            raise ValueError(f"Invalid {step_name} evidence path: {raw!r}")
+        relative = path.relative_to(step_dir)
+        copy_file_to_staging_nofollow(staging, relative.parts, path)
+        return staging / relative
+
+    summary = stage(f"feature/{step_name}.step.json", "feature", ".json")
+    payload = json_read_strict(summary)
+    if not isinstance(payload, dict):
+        raise ValueError(f"Malformed {step_name} summary")
+    if step_name in POST_HARDEN_CHECKER_SPECS:
+        _, _, key, kind = POST_HARDEN_CHECKER_SPECS[step_name]
+        stage(payload.get(key), "report", f".{kind}")
+        if "report_summary" in payload:
+            stage(payload["report_summary"], "report", ".rpt")
+    else:
+        gds = _resolve_report_path(staging, payload.get("output_gds"))
+        if (
+            gds is None
+            or gds.parent != staging / "output"
+            or not gds.is_file()
+            or not gds.stat().st_size
+        ):
+            raise ValueError(f"Missing staged output GDS for {step_name}")
+
+
+def _evidence_path(snapshot: PinnedStepSnapshot, step_dir: Path, raw: object) -> Path | None:
+    if not isinstance(raw, str):
+        return None
+    root = step_dir
+    if snapshot.head is not None:
+        root = step_dir / ".generations" / snapshot.head.active_generation_id
+    path = _resolve_report_path(root, raw)
+    if path is None:
+        return None
+    return snapshot.resolve(path.relative_to(root).as_posix(), required=False)
 
 
 def _load_step_summary(summary_path: Path) -> tuple[dict | None, str | None]:
@@ -112,12 +177,15 @@ def _count(value: object) -> int | None:
     return value
 
 
-def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path) -> list[dict]:
-    gate_id, title, report_key, artifact_kind = POST_HARDEN_CHECKER_SPECS[step_name]
-    summary_path = step_dir / "feature" / f"{step_name}.step.json"
-    summary_rel = _rel_path(workspace, summary_path)
-    payload, error = _load_step_summary(summary_path)
-
+def _evaluate_checker_step(
+    workspace: Workspace,
+    step_name: str,
+    summary_rel: str,
+    payload: dict | None,
+    report_path: Path | None,
+    error: str | None,
+) -> list[dict]:
+    gate_id, title, _, artifact_kind = POST_HARDEN_CHECKER_SPECS[step_name]
     if error is not None or payload is None:
         return [
             _record(
@@ -142,7 +210,6 @@ def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path)
             ),
         ]
 
-    report_path = _resolve_report_path(step_dir, payload.get(report_key))
     report_exists = bool(
         report_path is not None and report_path.is_file() and report_path.stat().st_size > 0
     )
@@ -244,22 +311,13 @@ def _evaluate_checker_step(workspace: Workspace, step_name: str, step_dir: Path)
     ]
 
 
-def _evaluate_gds_step(workspace: Workspace, step_name: str, step_dir: Path) -> list[dict]:
-    summary_path = step_dir / "feature" / f"{step_name}.step.json"
-    summary_rel = _rel_path(workspace, summary_path)
-    payload, error = _load_step_summary(summary_path)
-    design = getattr(getattr(workspace, "design", None), "name", "") or ""
-    gds_path: Path | None = None
-    if payload is not None:
-        gds_path = _resolve_report_path(step_dir, payload.get("output_gds"))
-    if gds_path is None and design:
-        for candidate in (
-            step_dir / "output" / f"{design}_{step_name}.gds",
-            step_dir / "output" / f"{design}.gds",
-        ):
-            if candidate.is_file():
-                gds_path = candidate
-                break
+def _evaluate_gds_step(
+    workspace: Workspace,
+    step_name: str,
+    summary_rel: str,
+    gds_path: Path | None,
+    error: str | None,
+) -> list[dict]:
     gds_ok = bool(gds_path is not None and gds_path.is_file() and gds_path.stat().st_size > 0)
     ok = error is None and gds_ok
     return [
@@ -285,8 +343,68 @@ def post_harden_step_checklist_items(workspace: Workspace, step: WorkspaceStep) 
     step_dir = (
         Path(step.directory) if step.directory else StepDirectories.of(workspace).path(step.name)
     )
-    if step.name in POST_HARDEN_CHECKER_SPECS:
-        return _evaluate_checker_step(workspace, step.name, step_dir)
-    if step.name in POST_HARDEN_GDS_STEPS:
-        return _evaluate_gds_step(workspace, step.name, step_dir)
-    return []
+    name = step.name
+    checker = POST_HARDEN_CHECKER_SPECS.get(name)
+    if checker is None and name not in POST_HARDEN_GDS_STEPS:
+        return []
+    summary = f"feature/{name}.step.json"
+    summary_rel = _rel_path(workspace, step_dir / summary)
+    try:
+        with pin_step_generation(step_dir, name) as snapshot:
+            entry = workspace.flow.get_step(name) or {}
+            if snapshot.head is None:
+                if (
+                    (step_dir / ".generations").exists()
+                    or "active_generation_id" in entry
+                    or "manifest_sha256" in entry
+                ):
+                    raise ValueError("Missing committed signoff generation")
+            elif (
+                entry.get("active_generation_id", snapshot.head.active_generation_id)
+                != snapshot.head.active_generation_id
+                or entry.get("manifest_sha256", snapshot.head.manifest_sha256)
+                != snapshot.head.manifest_sha256
+            ):
+                raise ValueError("Signoff generation differs from the accepted ledger entry")
+            path = _evidence_path(snapshot, step_dir, summary)
+            if path is None:
+                raise ValueError(f"Missing post-harden summary: {name}.step.json")
+            summary_rel = _rel_path(workspace, path)
+            payload, error = _load_step_summary(path)
+            key = checker[2] if checker else "output_gds"
+            artifact = _evidence_path(snapshot, step_dir, (payload or {}).get(key))
+            if checker:
+                if payload is not None and "report_summary" in payload:
+                    report = _evidence_path(snapshot, step_dir, payload["report_summary"])
+                    if (
+                        report is None
+                        or report.parent != path.parent.parent / "report"
+                        or report.suffix != ".rpt"
+                        or not report.is_file()
+                        or not report.stat().st_size
+                    ):
+                        raise ValueError("Invalid signoff summary report")
+                if artifact is not None and (
+                    artifact.suffix != f".{checker[3]}"
+                    or artifact.parent != path.parent.parent / "report"
+                ):
+                    artifact = None
+                return _evaluate_checker_step(
+                    workspace, name, summary_rel, payload, artifact, error
+                )
+            if payload is not None and key not in payload and snapshot.head is None:
+                design = workspace.design.name
+                for file in (f"{design}_{name}.gds", f"{design}.gds"):
+                    candidate = _evidence_path(snapshot, step_dir, f"output/{file}")
+                    if candidate is not None and candidate.is_file():
+                        artifact = candidate
+                        break
+            if artifact is not None and (
+                artifact.parent != path.parent.parent / "output" or artifact.suffix != ".gds"
+            ):
+                artifact = None
+            return _evaluate_gds_step(workspace, name, summary_rel, artifact, error)
+    except (OSError, WorkspaceError, ValueError) as exc:
+        if checker:
+            return _evaluate_checker_step(workspace, name, summary_rel, None, None, str(exc))
+        return _evaluate_gds_step(workspace, name, summary_rel, None, str(exc))

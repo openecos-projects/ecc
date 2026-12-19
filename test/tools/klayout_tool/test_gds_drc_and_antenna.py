@@ -327,7 +327,7 @@ def test_the_top_cell_is_the_top_module_not_the_design_name(monkeypatch, tmp_pat
     captured: dict = {}
     monkeypatch.setattr(
         "chipcompiler.tools.klayout_tool.step_io.run_klayout_batch",
-        _fake_batch_runner(_CLEAN_LYRDB, captured=captured),
+        _fake_batch_runner(_CLEAN_LYRDB.replace("gcd", "gcd_top"), captured=captured),
     )
 
     assert run_gds_drc(workspace, step) is True

@@ -27,7 +27,7 @@ def _normalize_category(raw: str | None) -> str:
     return text or "<uncategorized>"
 
 
-def parse_lyrdb(path: Path | str) -> LyrdbReport:
+def parse_lyrdb(path: Path | str, *, expected_top: str | None = None) -> LyrdbReport:
     """Parse a KLayout ``.lyrdb`` XML file and return violation counts by rule.
 
     Raises ``ValueError`` if the file does not exist, is empty, is not valid
@@ -52,19 +52,24 @@ def parse_lyrdb(path: Path | str) -> LyrdbReport:
         )
 
     description = (root.findtext("description") or "").strip()
+    if len(root.findall("top-cell")) > 1:
+        raise ValueError(f"malformed lyrdb in {report_path}: multiple top-cell elements")
     cell_name = (root.findtext("top-cell") or "").strip()
+    if expected_top is not None and root.find("top-cell") is not None and cell_name != expected_top:
+        raise ValueError(f"lyrdb top-cell {cell_name!r} does not match expected {expected_top!r}")
     if not cell_name:
         first_cell = root.find("cells/cell/name")
         cell_name = (first_cell.text or "").strip() if first_cell is not None else ""
 
     by_category: dict[str, int] = {}
     total = 0
-    items_elem = root.find("items")
-    if items_elem is not None:
-        for item in items_elem.findall("item"):
-            category = _normalize_category(item.findtext("category"))
-            by_category[category] = by_category.get(category, 0) + 1
-            total += 1
+    containers = root.findall("items")
+    if len(containers) != 1:
+        raise ValueError(f"malformed lyrdb in {report_path}: expected one <items> element")
+    for item in containers[0].findall("item"):
+        category = _normalize_category(item.findtext("category"))
+        by_category[category] = by_category.get(category, 0) + 1
+        total += 1
 
     return LyrdbReport(
         total_violations=total,

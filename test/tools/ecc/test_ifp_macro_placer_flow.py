@@ -21,6 +21,8 @@ PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
 @pytest.fixture
 def native(monkeypatch):
     module = Mock(spec=ecc.ECCToolsModule)
+    monkeypatch.delenv("ECOS_CRASH_PIPE_FD", raising=False)
+    module.get_ecc.return_value.install_crash_handler.return_value = True
     module.run_macro_placement.return_value = True
     module.tcl_save.side_effect = lambda path: path.write_text("placeInstance ram 1 2 R0\n")
     monkeypatch.setattr(runner, "save_data", Mock(return_value=True))
@@ -93,7 +95,7 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
 
     def assert_static_post():
         native.init_fp.reset_mock()
-        assert eda._run_step(workspace, post, native)
+        assert eda._run_step(workspace, post, native).status == "ok"
         native.init_fp.assert_called_once_with(config=str(shared))
         assert json_read(shared)["macro_placer"] == static | {"file_path": str(tcl)}
 
@@ -101,7 +103,7 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
 
     macro = eda.create_step(workspace, "macro_placement", "ecc", None, None)
     assert macro is not None
-    assert eda._run_step(workspace, macro, native)
+    assert eda._run_step(workspace, macro, native).status == "ok"
     native.tcl_save.assert_called_once_with(tcl)
     tcl.write_text("placeInstance ram 3 4 R0\n")
     assert_static_post()
@@ -110,6 +112,9 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
         "placements": [{"instance": "ram", "x": 5, "y": 6, "orientation": "R0"}]
     }
     refresh_workspace_config(workspace)
-    assert eda._run_step(workspace, macro, native)
+    assert eda._run_step(workspace, macro, native).status == "ok"
     native.run_macro_placement.assert_called_once_with()
     assert_static_post()
+    guard = native.get_ecc.return_value.install_crash_handler
+    guard.assert_called_once()
+    assert guard.call_args.args == ("", True)

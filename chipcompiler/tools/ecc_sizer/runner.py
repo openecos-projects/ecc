@@ -87,6 +87,8 @@ def _run_sizer_pass(
     output_dir: str | Path,
     log_path: str | Path,
     label: str,
+    pass_id: str,
+    invocation_id: str,
 ) -> bool:
     """Run one Sizer pass and require it to produce fresh staging outputs."""
     from chipcompiler.replay.capture import anchor_native_capture
@@ -103,19 +105,17 @@ def _run_sizer_pass(
     active_runner = get_active_managed_runner()
     managed_tool_result_ok = True
     managed_timed_out = False
+    invalid_result = False
     if active_runner is not None:
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
-        )
-        inv_id = (
-            "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in label) or "sizer_pass"
         )
         from chipcompiler.engine.storage.generations import GenerationStore
 
         step_root = Path(step.directory) if step.directory else Path(output_dir)
         step_id = str(getattr(step, "name", "timing_optimization"))
         tool_result_path = GenerationStore(step_root, step_id).tool_result_path(
-            attempt_id, inv_id, inv_id
+            attempt_id, pass_id, invocation_id
         )
         spec = InvocationSpec(
             argv=tuple(cmd),
@@ -126,11 +126,11 @@ def _run_sizer_pass(
             tool_id="sizer",
             tool_version="0.1.0-alpha",
             attempt_id=attempt_id,
-            invocation_id=inv_id,
-            pass_id=inv_id,
+            invocation_id=invocation_id,
+            pass_id=pass_id,
             expects_tool_result_json=True,
             tool_result_path=tool_result_path,
-            log_dir=Path(log_path).parent if log_path else Path(output_dir),
+            log_dir=(Path(log_path).parent if log_path else Path(output_dir)) / invocation_id,
         )
         inv_report = active_runner.invoke(spec)
         if log_path:
@@ -155,6 +155,7 @@ def _run_sizer_pass(
         )
         result = subprocess.CompletedProcess(cmd, raw_rc)
         managed_tool_result_ok = inv_report.tool_result_status == "ok"
+        invalid_result = inv_report.tool_result_status not in {"ok", "failed"}
         term_rec = (
             inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
         )
@@ -193,7 +194,7 @@ def _run_sizer_pass(
         record_child_termination(
             {
                 "attempt_id": get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID"),
-                "invocation_id": label,
+                "invocation_id": invocation_id,
                 "tool_id": "sizer",
                 "raw_returncode": result.returncode,
                 "signal_number": (-result.returncode if result.returncode < 0 else None),
@@ -239,6 +240,18 @@ def _run_sizer_pass(
                     "signal_number": signum,
                     "pass": label,
                 },
+            )
+        )
+    if managed_timed_out or invalid_result:
+        from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+
+        reason = "timeout" if managed_timed_out else "missing or invalid tool result"
+        raise StepDiagnosticError(
+            StructuredStepError(
+                code="resource.step_timeout" if managed_timed_out else "tool.protocol_violation",
+                kind="tool_error",
+                message=f"{label} failed: {reason}",
+                substage=invocation_id,
             )
         )
     if result.returncode != 0 or not managed_tool_result_ok or not _has_staging_outputs(step):
@@ -390,7 +403,7 @@ def _run_hold_with_drv_recovery(
 ) -> bool:
     log_path = step.log.file or ""
 
-    def run_hold() -> bool:
+    def run_hold(invocation_id: str) -> bool:
         _delete_pass_outputs(step)
         reports.mark_hold_start()
         return _run_sizer_pass(
@@ -400,9 +413,11 @@ def _run_hold_with_drv_recovery(
             output_dir=reports.directory,
             log_path=log_path,
             label="Sizer FF hold repair",
+            pass_id="hold",
+            invocation_id=invocation_id,
         )
 
-    if not run_hold():
+    if not run_hold("hold_initial"):
         return False
     after_dp = parse_opensta_drv_summary(
         log_path, start_offset=reports.log_offset, section="Initial"
@@ -421,15 +436,17 @@ def _run_hold_with_drv_recovery(
             output_dir=reports.directory,
             log_path=log_path,
             label="Sizer post-DP DRV repair",
+            pass_id="drv",
+            invocation_id="drv_post_dp",
         ):
             return False
         reports.collect_slew(update_before=False)
         shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
         shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
-        if not run_hold():
+        if not run_hold("hold_after_drv"):
             return False
 
-    _try_pre_dp_hold(reports, before_dp, run_hold)
+    _try_pre_dp_hold(reports, before_dp, lambda: run_hold("hold_pre_dp"))
     return True
 
 
@@ -503,6 +520,8 @@ def run_step(
             output_dir=output_dir,
             log_path=log_path,
             label="Sizer",
+            pass_id="setup",
+            invocation_id="preplace" if is_preplace else "setup",
         )
     except Exception:
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)

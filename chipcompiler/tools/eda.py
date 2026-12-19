@@ -256,39 +256,9 @@ def run_step_with_capture(
 
 
 def _install_native_crash_guard(ecc_module, *, tool_id: str = "") -> None:
-    """Install ecc-tools C++ async-signal-safe crash handler fail-closed (P1-10, P1-N10).
+    from .ecc.native_guard import install_native_crash_guard
 
-    - When the supervisor supplies `ECOS_CRASH_PIPE_FD` for an in-process native tool (`ecc`),
-      a missing `ecc_module` or missing/failing `install_crash_handler_fd` MUST fail closed.
-    - Whenever `ecc_module` is provided, it MUST expose a working crash handler installer.
-    """
-    pipe_fd_env = os.environ.get("ECOS_CRASH_PIPE_FD", "").strip()
-    if ecc_module is None:
-        if pipe_fd_env and tool_id == "ecc":
-            raise RuntimeError(
-                "Supervisor set ECOS_CRASH_PIPE_FD for native in-process tool 'ecc' "
-                "but ecc_module is None"
-            )
-        return
-    install_fd_fn = getattr(ecc_module, "install_crash_handler_fd", None)
-    install_fn = getattr(ecc_module, "install_crash_handler", None)
-    if pipe_fd_env:
-        if not callable(install_fd_fn):
-            raise RuntimeError(
-                "Supervisor set ECOS_CRASH_PIPE_FD but ecc_module does not expose "
-                "install_crash_handler_fd"
-            )
-        disable_core = True
-        ok = bool(install_fd_fn(int(pipe_fd_env), disable_core))
-        if not ok:
-            raise RuntimeError(f"ecc-tools install_crash_handler_fd({pipe_fd_env}) returned False")
-        return
-    if not callable(install_fn):
-        raise RuntimeError("ecc_module does not expose install_crash_handler (fail-closed P1-10)")
-    disable_core = True
-    ok = bool(install_fn("", disable_core))
-    if not ok:
-        raise RuntimeError("ecc-tools install_crash_handler() returned False")
+    install_native_crash_guard(ecc_module, tool_id=tool_id)
 
 
 def _run_step(

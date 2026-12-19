@@ -19,12 +19,9 @@ from chipcompiler.tools.ecc.corner_runner import (
     isolated_corner_module,
     run_corner_processes,
 )
-from chipcompiler.tools.ecc.sta_artifacts import (
-    copy_sta_artifact,
-    record_sta_published_corners,
-    run_sta_attempt,
-    sta_signoff_item_corners,
-)
+from chipcompiler.tools.ecc.corner_supervisor import Corner
+from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_outputs
+from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.utility.path import MissingPathError, require_path
 
 
@@ -63,6 +60,7 @@ def _run_corner(db_config, snapshot, job, log_path):
     with isolated_corner_module(
         db_config, snapshot, job["work_dir"], job["feature_dir"], log_path
     ) as module:
+        job.pop("supervision", None)
         context = job.pop("replay_context")
         run_timing_corner(module, context, **job)
 
@@ -112,18 +110,25 @@ class _ParallelTiming:
         tasks = []
         for index, original in enumerate(self.jobs):
             root = self.root / str(index)
-            job = dict(
+            context = original["replay_context"]
+            task: dict = dict(
                 original,
+                supervision=Corner(
+                    "sta",
+                    str(original["corner"]),
+                    str(context.get("rc_corner", "")),
+                    str(context.get("temperature_c", "")),
+                ),
                 work_dir=root / "work",
                 report_dir=root / "report",
                 feature_dir=root / "feature",
             )
             for key in ("work_dir", "report_dir", "feature_dir"):
-                job[key].mkdir(parents=True)
+                task[key].mkdir(parents=True)
             log_path = (
                 require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
             )
-            tasks.append((self.workspace.config.get("db", ""), snapshot, job, log_path))
+            tasks.append((self.workspace.config.get("db", ""), snapshot, task, log_path))
         run_corner_processes(
             _run_corner, tasks, self.workers, lambda: check_cancelled(self.workspace)
         )
