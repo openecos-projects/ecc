@@ -11,133 +11,34 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from chipcompiler.data import LEC_STEP_TOOLS, EccOutput, Workspace, WorkspaceStep
+from chipcompiler.data import LEC_STEP_TOOLS, POST_HARDEN_STEPS, EccOutput, Workspace, WorkspaceStep
 from chipcompiler.data.handshake import (
     REQ_FILE,
     RSP_FILE,
     StepRequest,
     StepResponse,
-    link_requires_committed_verification,
     load_request,
     load_verified_response,
     write_response,
 )
-from chipcompiler.diagnostics.model import StepDiagnosticError, WorkspaceError
+from chipcompiler.diagnostics.model import StepDiagnosticError
 from chipcompiler.diagnostics.origin import missing_upstream
 from chipcompiler.engine import worker
+from chipcompiler.engine.step.input_bindings import (
+    _authoritative_request_upstream,
+    bind_design_inputs,
+)
 from chipcompiler.engine.step.worker.arbitration import (
     _diagnostic_matches_attempt,
     _sanitize_termination_record,
 )
 
 RESULT_SCHEMA_VERSION = 1
-
-
-def _authoritative_request_upstream(
-    workspace: Workspace,
-    request: StepRequest,
-) -> dict[str, str]:
-    """Derive immutable expected upstream provenance from accepted ``req.json`` links.
-
-    Enforces Head/manifest/response verification for EVERY committed or unanswered-committed
-    upstream link even when the step directory already appears in the ledger mapping (R12-03 /
-    R13-04).
-    """
-    from chipcompiler.data.step import (
-        STEP_DIRECTORIES,
-        recorded_step_directory,
-        unindexed_step_directory,
-    )
-    from chipcompiler.tools.protocol import merge_upstream_generations
-
-    dir_to_step: dict[str, str] = {
-        directory: step_name for step_name, directory in STEP_DIRECTORIES.items()
-    }
-    flow_obj = getattr(workspace, "flow", None)
-    steps_attr = getattr(flow_obj, "steps", None)
-    raw_steps = steps_attr() if callable(steps_attr) else steps_attr
-    flow_data = getattr(flow_obj, "data", None)
-    if not raw_steps and isinstance(flow_data, Mapping):
-        raw_steps = flow_data.get("steps", ())
-    flow_steps = raw_steps if isinstance(raw_steps, (list, tuple)) else ()
-    for record in flow_steps:
-        if not isinstance(record, Mapping):
-            continue
-        rec_name = record.get("name")
-        if not isinstance(rec_name, str) or not rec_name:
-            continue
-        try:
-            rec_dir = recorded_step_directory(record)
-        except ValueError:
-            continue
-        dir_to_step[rec_dir] = rec_name
-        dir_to_step[unindexed_step_directory(rec_dir)] = rec_name
-
-    links = []
-    if request.design_source is not None:
-        links.append(request.design_source)
-    links.extend(request.upstream.values())
-
-    authoritative: dict[str, str] = {}
-    for link in links:
-        if link is None:
-            continue
-        step_dir_name = link.step_directory
-        needs_committed = link_requires_committed_verification(request.workspace_directory, link)
-        if not link.attempt_id:
-            if needs_committed:
-                raise WorkspaceError(
-                    "artifact.corrupt_or_stale",
-                    (
-                        f"Committed upstream link '{step_dir_name}' is unanswered "
-                        "(missing accepted attempt_id)."
-                    ),
-                    category="concurrency",
-                )
-            continue
-        step_name = dir_to_step.get(step_dir_name) or dir_to_step.get(
-            unindexed_step_directory(step_dir_name)
-        )
-        if needs_committed:
-            rsp = load_verified_response(
-                request.workspace_directory / step_dir_name,
-                expected_attempt_id=link.attempt_id,
-                expected_manifest_sha256=link.manifest_sha256,
-                require_success=True,
-                require_committed=True,
-            )
-            if rsp is None:
-                raise WorkspaceError(
-                    "artifact.corrupt_or_stale",
-                    (
-                        f"Committed upstream link '{step_dir_name}@{link.attempt_id}' "
-                        "failed Head/manifest/response verification."
-                    ),
-                    category="concurrency",
-                )
-            if not step_name and rsp.step:
-                step_name = rsp.step
-        elif not step_name:
-            rsp = load_verified_response(
-                request.workspace_directory / step_dir_name,
-                expected_attempt_id=link.attempt_id,
-                expected_manifest_sha256=link.manifest_sha256,
-                require_success=True,
-                require_committed=False,
-            )
-            if rsp is not None and rsp.step:
-                step_name = rsp.step
-            else:
-                step_name = unindexed_step_directory(step_dir_name)
-        if not step_name:
-            step_name = unindexed_step_directory(step_dir_name)
-        authoritative = merge_upstream_generations(authoritative, {step_name: link.attempt_id})
-    return authoritative
 
 
 def _write_staged_text_safe(target_path: Path, text: str) -> None:
@@ -213,32 +114,28 @@ def run_step_worker(
         raise RuntimeError("load workspace failed")
     workspace.flow.read_only = True
     workspace._runtime_publication_degraded = False
-    step = proc_mod._build_requested_step(workspace, request)
+    pins = ExitStack()
+    step = None
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
     collected_terms: list[dict] = []
     precommitted_gen_id: str | None = None
     report_upstream_gen_ids: dict[str, str] = {}
-    raw_init_upstream = getattr(step, "upstream_generation_ids", None)
-    initial_step_upstream: dict[str, str] = (
-        {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
-        if isinstance(raw_init_upstream, Mapping)
-        else {}
-    )
     authoritative_upstream: dict[str, str] = {}
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
     try:
+        request = bind_design_inputs(request, pins)
+        step = proc_mod._build_requested_step(workspace, request)
+        raw_init_upstream = getattr(step, "upstream_generation_ids", None)
+        initial_step_upstream: dict[str, str] = (
+            {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
+            if isinstance(raw_init_upstream, Mapping)
+            else {}
+        )
         if missing := proc_mod.missing_design_data(request, step, declared_spef=declared_spef):
             raise missing_upstream(request, missing)
         authoritative_upstream = _authoritative_request_upstream(workspace, request)
         flow = flow_factory(workspace)
         workspace._runtime_flow_observer = _ResultFileObserver(result, flush)
-
-        flow.init_db_engine_for_step(step)
-        if flow.engine_db is None:
-            raise RuntimeError("ECC engine was not initialized")
-        initialization_error = getattr(flow.engine_db, "initialization_error", None)
-        if initialization_error is not None:
-            raise initialization_error
 
         from chipcompiler.tools.protocol import (
             _TOOL_RESULT_STATUS_RANK,
@@ -261,6 +158,13 @@ def run_step_worker(
             active_upstream_generations(authoritative_upstream),
             child_termination_collector() as collected_terms,
         ):
+            flow.init_db_engine_for_step(step)
+            if flow.engine_db is None:
+                raise RuntimeError("ECC engine was not initialized")
+            initialization_error = getattr(flow.engine_db, "initialization_error", None)
+            if initialization_error is not None:
+                raise initialization_error
+
             engine = flow.engine_db.engine
             replay_attempt = payload.get("replay_attempt")
             if replay_attempt is not None and (
@@ -444,6 +348,8 @@ def run_step_worker(
             if not result.get("error"):
                 result["error"] = f"step {request.step} outputs incomplete"
     except (Exception, SystemExit) as exc:
+        if step is None:
+            raise
         if collected_terms:
             from chipcompiler.tools.protocol import deduplicate_child_terminations
 
@@ -474,6 +380,7 @@ def run_step_worker(
             os.environ.pop("ECOS_ATTEMPT_ID", None)
         else:
             os.environ["ECOS_ATTEMPT_ID"] = prev_attempt_env
+        pins.close()
 
     proc_mod.write_step_parameter_evidence(workspace, step, request.directory)
 
@@ -583,6 +490,12 @@ def run_step_worker(
                             mode=0o444,
                             error_cls=GenerationCommitError,
                         )
+                if step.name in POST_HARDEN_STEPS:
+                    from chipcompiler.tools.ecc.post_harden_checklist import (
+                        stage_post_harden_evidence,
+                    )
+
+                    stage_post_harden_evidence(step_dir, step.name, staging_dir)
                 subflow_file = getattr(getattr(step, "subflow", None), "path", None)
                 if subflow_file is not None:
                     subflow_path = Path(subflow_file)

@@ -697,6 +697,15 @@ def _verify_native_bondpads(
         sorted(candidate_schemes)[0],
     )
     return scheme, counts
+def _verify_finished_gds(path: Path, expected: str) -> None:
+    layout = db.Layout()
+    try:
+        layout.read(str(path))
+        if not any(cell.name == expected for cell in layout.top_cells()):
+            raise ValueError(f"chip_finish: top cell {expected!r} not found in output GDS {path}")
+    except Exception:
+        step_io.discard(path)
+        raise
 
 
 def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
@@ -712,6 +721,11 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
         step_io.step_options(workspace, step.name), "force_sealring", default=False
     )
     shifted_gds = files.data_dir / f"{cell_name}_bondpad_shifted.gds"
+    for target in (files.output_gds, files.feature_json, shifted_gds):
+        if target.resolve() == input_gds.resolve() or (
+            target.exists() and target.samefile(input_gds)
+        ):
+            raise ValueError(f"{step.name}: output path must differ from input GDS: {target}")
     step_io.discard(files.output_gds, files.feature_json, shifted_gds)
 
     layout = db.Layout()
@@ -757,6 +771,7 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
                 "but no IO pad ring instances were found in input GDS"
             )
         shutil.copy2(input_gds, files.output_gds)
+        _verify_finished_gds(files.output_gds, cell_name)
         inner_list = [round(die_um[0], 6), round(die_um[1], 6)]
         step_io.write_step_json(
             workspace,
@@ -835,6 +850,7 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
         top_cell_name=cell_name,
         log_path=files.log,
     )
+    _verify_finished_gds(files.output_gds, cell_name)
 
     step_io.write_step_json(
         workspace,

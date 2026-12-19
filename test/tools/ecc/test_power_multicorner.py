@@ -415,6 +415,7 @@ def test_discard_power_artifacts_clears_per_corner_trees_but_keeps_other_files(t
 def _worker_module(monkeypatch, *, run_ok: bool) -> list[str]:
     events: list[str] = []
     module = SimpleNamespace(
+        install_crash_handler=lambda *_: True,
         init_config=lambda *_: events.append("init_config"),
         load_data=lambda *_: True,
         init_pw=lambda **kwargs: events.append(f"init_pw:{kwargs['output_dir']}") or True,

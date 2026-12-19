@@ -11,13 +11,18 @@ KLayout could not pair the cells and compared the whole design flat.
 """
 
 import json
+import math
 import re
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from chipcompiler.data import SkippableStepEnum, StateEnum, Workspace
+from chipcompiler.data.handshake import UpstreamResponse
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.engine.step.input_bindings import pin_accepted_source
 from chipcompiler.tools.ecc.gds_merge import MASTER_PREFIX
 from chipcompiler.tools.klayout_tool.def_text import (
     extract_def_section,
@@ -204,30 +209,88 @@ def chip_finish_origin_shift(workspace: Workspace, input_gds: Path) -> tuple[flo
         return (0.0, 0.0)
     directories = StepDirectories.of(workspace)
     finish_dir = directories.path(finish)
-    produced_by_finish = _is_inside(input_gds, finish_dir / "output")
-    produced_by_fill = (
-        fill in names
-        and names.index(fill) > names.index(finish)
-        and _is_inside(input_gds, directories.path(fill) / "output")
-    )
-    if not (produced_by_finish or produced_by_fill):
-        return (0.0, 0.0)
+    fill_dir = directories.path(fill)
+    snapshot = None
+    with ExitStack() as pins:
+        try:
+            if _is_inside(input_gds, finish_dir / ".generations"):
+                producer = finish_dir
+            elif fill in names and _is_inside(input_gds, fill_dir / ".generations"):
+                producer = fill_dir
+            else:
+                producer = None
+            if producer is not None:
+                relative = input_gds.resolve().relative_to((producer / ".generations").resolve())
+                if len(relative.parts) < 3 or relative.parts[1] != "output":
+                    raise ValueError(f"Unexpected committed GDS path {input_gds}")
+                link = UpstreamResponse(producer.name, relative.parts[0], require_committed=True)
+                snapshot, response = pin_accepted_source(producer.parent, link, pins)
+                artifact = Path(*relative.parts[1:])
+                if (
+                    response.design.gds != producer / artifact
+                    or snapshot.resolve(artifact.as_posix()) != input_gds.resolve()
+                ):
+                    raise ValueError(f"GDS does not match its accepted producer: {input_gds}")
+                if producer == fill_dir:
+                    source = response.design_source
+                    if source is None or source.step_directory != finish_dir.name:
+                        return (0.0, 0.0)
+                    snapshot, response = pin_accepted_source(finish_dir.parent, source, pins)
+                if response.step != finish:
+                    raise ValueError("Unexpected chip_finish producer")
+                summary = snapshot.resolve(f"feature/{finish}.step.json")
+                if summary is None:
+                    raise ValueError("Missing committed chip_finish summary")
+            else:
+                from_finish = _is_inside(input_gds, finish_dir / "output")
+                from_fill = (
+                    fill in names
+                    and names.index(fill) > names.index(finish)
+                    and _is_inside(input_gds, fill_dir / "output")
+                )
+                if not (from_finish or from_fill):
+                    return (0.0, 0.0)
+                if (finish_dir / ".generations").exists() or (
+                    from_fill and (fill_dir / ".generations").exists()
+                ):
+                    raise ValueError("Cannot bind a mutable GDS to a committed origin shift")
+                summary = finish_dir / "feature" / f"{finish}.step.json"
+            entry = workspace.flow.get_step(finish)
+            if entry is None or entry.get("state") != StateEnum.Success.value:
+                raise ValueError(
+                    f"{finish} did not succeed in this flow; its origin shift is unverified"
+                )
+            if (
+                snapshot is not None
+                and snapshot.head is not None
+                and (
+                    entry.get("active_generation_id", snapshot.head.active_generation_id)
+                    != snapshot.head.active_generation_id
+                    or entry.get("manifest_sha256", snapshot.head.manifest_sha256)
+                    != snapshot.head.manifest_sha256
+                )
+            ):
+                raise ValueError("Unaccepted chip_finish generation")
+            return _read_shift(summary)
+        except WorkspaceError as exc:
+            raise ValueError(f"Unverified chip_finish origin shift: {exc}") from exc
 
-    entry = workspace.flow.get_step(finish)
-    if entry is None or entry.get("state") != StateEnum.Success.value:
-        raise ValueError(f"{finish} did not succeed in this flow; its origin shift is unverified")
-    summary_path = finish_dir / "feature" / f"{finish}.step.json"
+
+def _read_shift(summary_path: Path) -> tuple[float, float]:
     try:
         payload = json.loads(summary_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"unreadable {finish} summary {summary_path}: {exc}") from exc
-    raw = payload.get("origin_shift_um")
+        raise ValueError(f"unreadable chip_finish summary {summary_path}: {exc}") from exc
+    raw = payload.get("origin_shift_um") if isinstance(payload, dict) else None
     if not (
         isinstance(raw, list)
         and len(raw) == 2
-        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in raw)
+        and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in raw
+        )
     ):
-        raise ValueError(f"{finish} summary has no valid origin_shift_um: {summary_path}")
+        raise ValueError(f"chip_finish summary has no valid origin_shift_um: {summary_path}")
     return (float(raw[0]), float(raw[1]))
 
 

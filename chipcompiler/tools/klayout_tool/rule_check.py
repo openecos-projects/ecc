@@ -72,7 +72,7 @@ def run_rule_check(
         files.log,
         timeout_s,
     )
-    report = parse_lyrdb(lyrdb)
+    report = parse_lyrdb(lyrdb, expected_top=cell)
     summary.write_text(
         format_lyrdb_summary(
             title=title, cell=cell, gds=gds, deck=deck, lyrdb=lyrdb, report=report

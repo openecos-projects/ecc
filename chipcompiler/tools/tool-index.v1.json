@@ -1,10 +1,10 @@
 {
   "manifest_digests": {
     "dreamplace": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
-    "ecc": "e1f44851584b5d550ef1722e2e628892379db0f88a838fbf547071a9dfc92567",
+    "ecc": "598ea845c36d008c94c700becc91c7169c2dedf9d7cfce65c2cb30d735a3a50f",
     "kepler_formal": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
-    "klayout": "87a7b8f334f92d93204ddab74391294ffcbdaaa506770bd0989b17afabcf8a18",
-    "sizer": "95a4519a44f0b931746a5c641a564cc649666301236c2378064620f64d20bd1e",
+    "klayout": "d509c78bd4bf4d49f2a680ac4f951b12c07f9dd7572f53d171c97f128cdc9103",
+    "sizer": "72efe5ad10e9a3ba73f0ca6884bcfbc20d6fd3fd7f948271c4b268c2d8e93e9a",
     "yosys": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426"
   },
   "schema_version": 1,
@@ -79,6 +79,20 @@
           "major": 1,
           "result_protocol": "native_exception",
           "transport": "native"
+        },
+        {
+          "capability": "power.analysis",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "parallel_exec"
+        },
+        {
+          "capability": "power.emir",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
         }
       ],
       "schema_version": 1,
@@ -116,7 +130,7 @@
       "deferred": true,
       "distribution": "ecc_sizer",
       "entry": "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter",
-      "local_rules_path": "diagnostics/diagnostic-rules.v1.json",
+      "local_rules_path": "diagnostic-rules.v1.json",
       "ownership": "first_party",
       "provides": [
         {
@@ -161,6 +175,48 @@
       "provides": [
         {
           "capability": "layout.render",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "layout.chip_finish",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "layout.dummy_fill",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_drc",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.density",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_antenna",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_lvs",
           "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
           "major": 1,
           "result_protocol": "adapter_log",

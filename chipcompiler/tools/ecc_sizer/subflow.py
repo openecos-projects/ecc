@@ -2,7 +2,7 @@ from copy import deepcopy
 from enum import Enum
 
 from chipcompiler.data import StateEnum, StepEnum
-from chipcompiler.data.flow.ledger import invalidate_step_and_suffix
+from chipcompiler.data.flow.ledger import invalidate_step_and_suffix, ledger_lock
 from chipcompiler.tools.subflow import SubFlow, stage_template
 
 
@@ -48,9 +48,8 @@ class SizerSubFlow(SubFlow):
 
         The ledger is authoritative, so it is committed first: a failed ledger
         write aborts the rebuild and leaves both the workspace step and
-        ``subflow.json`` untouched. A failed ``subflow.json`` write after a
-        committed ledger reset is the conservative state (downstream steps
-        rerun) and is reported by the writer.
+        ``subflow.json`` untouched. Roll back existing ledgers on stage write
+        failure. A new workspace has no prior ledger to restore.
         """
         if self._current_stage_names() != list(self.stages()):
             if self.workspace.flow.read_only:
@@ -60,7 +59,7 @@ class SizerSubFlow(SubFlow):
             previous_stages = deepcopy(list(self.workspace_step.subflow.steps or []))
             self.workspace_step.subflow.steps = [stage_template(name) for name in self.stages()]
             try:
-                invalidated = self._invalidate_owner_and_suffix(on_locked_commit=self.save)
+                invalidated = self._invalidate_owner_and_suffix()
             except Exception:
                 self.workspace_step.subflow.steps = previous_stages
                 raise
@@ -73,15 +72,29 @@ class SizerSubFlow(SubFlow):
         self.save()
         return self.workspace_step.subflow.steps
 
-    def _invalidate_owner_and_suffix(self, *, on_locked_commit=None) -> bool:
-        """Delegate step invalidation and subflow persistence to the authoritative ledger lock."""
-        return invalidate_step_and_suffix(
-            self.workspace.flow,
-            self.workspace_step.name,
-            self.workspace_step.tool,
-            log=getattr(self.workspace, "logger", None),
-            on_locked_commit=on_locked_commit,
-        )
+    def _invalidate_owner_and_suffix(self) -> bool:
+        """Keep a first-time ledger reset even if the derived stage file cannot be created."""
+        flow = self.workspace.flow
+        with ledger_lock(flow):
+            creating = flow.path is not None and not flow.path.exists()
+
+            def persist_stages() -> bool:
+                saved = self.save()
+                if not saved and creating:
+                    self.workspace.logger.error(
+                        "Could not initialize %s stages, retaining the new ledger reset",
+                        self.workspace_step.name,
+                    )
+                    return True
+                return saved
+
+            return invalidate_step_and_suffix(
+                flow,
+                self.workspace_step.name,
+                self.workspace_step.tool,
+                log=getattr(self.workspace, "logger", None),
+                on_locked_commit=persist_stages,
+            )
 
     def reset_stages(self) -> list[dict]:
         if self._current_stage_names() != list(self.stages()):

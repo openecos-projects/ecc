@@ -53,6 +53,17 @@ class EngineDB:
         if eda_module is None:
             return False
 
+        from chipcompiler.tools.protocol import is_in_step_worker
+
+        if is_in_step_worker():
+            # The wrapper constructor imports this same singleton. Protect all
+            # initialization, including init_config, before handing it to iDB.
+            from importlib import import_module
+
+            from chipcompiler.tools.ecc.native_guard import install_native_crash_guard
+
+            install_native_crash_guard(import_module("ecc_tools_bin.ecc_py"), tool_id="ecc")
+
         from chipcompiler.tools.ecc import create_db_engine
         from chipcompiler.tools.ecc.runner import EccDesignReadError
 

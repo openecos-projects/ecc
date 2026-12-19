@@ -57,11 +57,15 @@ def timing_estimate(
     if json_output:
         typer.echo(json.dumps(result, indent=2))
     else:
+        from chipcompiler.cli.rendering.render import stream_text
+
         area = result["areaMeasurement"]["mappedStdCellAreaUm2"]
         wns = (result["postSynthSta"] or {}).get("setupWnsNs")
         typer.echo(
-            f"{result['status']}  {area} µm²  setup WNS {wns} ns  "
-            f"{output / 'timing_measurement.json'}"
+            stream_text(
+                f"{result['status']}  {area} µm²  setup WNS {wns} ns  "
+                f"{output / 'timing_measurement.json'}"
+            )
         )
     if result["status"] in ("failed", "resource_limit", "sta_failed"):
         raise typer.Exit(1)

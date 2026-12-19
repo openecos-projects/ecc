@@ -14,3 +14,45 @@ major = 1
 transport = "exec"
 result_protocol = "adapter_log"
 extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "layout.chip_finish"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "layout.dummy_fill"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.gds_drc"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.density"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.gds_antenna"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"
+
+[[provides]]
+capability = "verification.gds_lvs"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor"

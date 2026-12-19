@@ -41,7 +41,9 @@ def area_estimate(
     if json_output:
         typer.echo(json.dumps(result, indent=2))
     else:
+        from chipcompiler.cli.rendering.render import stream_text
+
         area = result["mappedStdCellAreaUm2"]
-        typer.echo(f"{result['status']}  {area} µm²  {output / 'measurement.json'}")
+        typer.echo(stream_text(f"{result['status']}  {area} µm²  {output / 'measurement.json'}"))
     if result["status"] in ("failed", "resource_limit"):
         raise typer.Exit(1)

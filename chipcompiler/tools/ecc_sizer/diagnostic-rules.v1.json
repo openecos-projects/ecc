@@ -7,19 +7,19 @@
       "rule_maturity": "canonical"
     },
     "sizer.missing_input": {
-      "canonical_code": "input.missing_file",
+      "canonical_code": "artifact.missing",
       "rule_maturity": "canonical"
     },
     "sizer.def_write_failed": {
-      "canonical_code": "artifact.write_failed",
+      "canonical_code": "artifact.corrupt_or_stale",
       "rule_maturity": "canonical"
     },
     "sizer.verilog_write_failed": {
-      "canonical_code": "artifact.write_failed",
+      "canonical_code": "artifact.corrupt_or_stale",
       "rule_maturity": "canonical"
     },
     "hold.no_legal_buffer": {
-      "canonical_code": "sta.hold_repair_infeasible",
+      "canonical_code": "timing.hold_violated",
       "rule_maturity": "experimental"
     },
     "sizer.unhandled_cpp_exception": {

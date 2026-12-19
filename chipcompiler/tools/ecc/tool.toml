@@ -70,3 +70,17 @@ major = 1
 transport = "native"
 result_protocol = "native_exception"
 extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "power.analysis"
+major = 1
+transport = "parallel_exec"
+result_protocol = "tool-result.v1"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"
+
+[[provides]]
+capability = "power.emir"
+major = 1
+transport = "native"
+result_protocol = "native_exception"
+extractor = "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor"

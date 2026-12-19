@@ -16,6 +16,7 @@ from chipcompiler.tools.ecc.corner_runner import (
     isolated_corner_module,
     run_corner_processes,
 )
+from chipcompiler.tools.ecc.corner_supervisor import Corner
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.metrics import build_metrics_power
 from chipcompiler.tools.ecc.module import ECCToolsModule
@@ -176,7 +177,7 @@ def _corner_job(
     for directory in (work_dir, feature_dir, log_path.parent):
         directory.mkdir(parents=True, exist_ok=True)
     job = {
-        "corner_label": _corner_label(item),
+        "supervision": Corner("power", str(corner), str(rc), str(item["temperature"])),
         "work_dir": work_dir,
         "feature_dir": feature_dir,
         "output_dir": data_dir,
