@@ -12,8 +12,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.cli.core.version_info import WORKSPACE_SCHEMA_VERSION
 from chipcompiler.diagnostics.model import ContractError
+from chipcompiler.utility.version import WORKSPACE_SCHEMA_VERSION
 
 SUPPORTED_FLOW_SCHEMA_VERSIONS = frozenset({WORKSPACE_SCHEMA_VERSION})
 

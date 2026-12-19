@@ -1,12 +1,15 @@
 """Shared EngineFlow completion hooks."""
 
 import logging
+import os
+import time
+from copy import deepcopy
 from pathlib import Path
 from typing import Literal
 
 from chipcompiler.data import StateEnum
 from chipcompiler.data.flow.document import ChecklistStatus
-from chipcompiler.data.flow.ledger import reset_step_record
+from chipcompiler.data.flow.ledger import reset_step_record, validate_transition
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +112,76 @@ def reset_unfinished_terminal_state(flow, workspace_step, step_tag) -> None:
             persisted,
         )
         reset_step_record(old_step)
+
+
+def persist_step_ongoing_start(flow, workspace_step, step_tag: str, observer):
+    """Atomically transition a step to Ongoing under ``ledger_lock`` with full retry rollback.
+
+    Captures ``previous_flow_data`` BEFORE resetting ``Incomplete``/``Invalid`` states so any
+    persistence ``False`` or exception restores the original record verbatim (R12-04).
+    Returns ``(start_time, timing_constraints, previous_step)``.
+    """
+    previous_flow_data = deepcopy(flow.workspace.flow.data)
+    try:
+        reset_unfinished_terminal_state(flow, workspace_step, step_tag)
+        start_time = time.time()
+        timing_constraints = flow.timing_constraint_facts()
+        flow_step = flow.get_step(workspace_step.name, workspace_step.tool)
+        execution_marker = getattr(observer, "execution", None)
+        operation_marker = getattr(observer, "runtime_operation", None)
+        durable_run_id = (
+            execution_marker.get("run_id")
+            if isinstance(execution_marker, dict)
+            and isinstance(execution_marker.get("run_id"), str)
+            else (getattr(flow.workspace, "_ecc_run_id", None) or os.environ.get("ECOS_RUN_ID"))
+        )
+        valid_durable_run_id = (
+            durable_run_id
+            if isinstance(durable_run_id, str)
+            and 0 < len(durable_run_id) <= 256
+            and durable_run_id == durable_run_id.strip()
+            else None
+        )
+        if isinstance(execution_marker, dict) or isinstance(operation_marker, dict):
+            if flow_step is None:
+                raise RuntimeError(f"cannot persist runtime operation marker for {step_tag}")
+            validate_transition(
+                flow_step.get("state"),
+                StateEnum.Ongoing.value,
+                workspace_step.name,
+                workspace_step.tool,
+            )
+            info = flow_step.setdefault("info", {})
+            flow_step.pop("resource_observation", None)
+            if isinstance(execution_marker, dict):
+                info["execution"] = {**execution_marker, "started_at": start_time}
+            elif isinstance(operation_marker, dict):
+                info["runtime_operation"] = {**operation_marker, "started_at": start_time}
+            if valid_durable_run_id is not None:
+                flow.workspace.flow.data["run_id"] = valid_durable_run_id
+            flow_step["state"] = StateEnum.Ongoing.value
+            if not flow.save():
+                raise RuntimeError(f"failed to persist runtime operation marker for {step_tag}")
+            flow_step = flow.get_step(workspace_step.name, workspace_step.tool)
+        else:
+            if valid_durable_run_id is not None:
+                flow.workspace.flow.data["run_id"] = valid_durable_run_id
+            if flow_step is not None:
+                if not flow.set_state(
+                    name=workspace_step.name,
+                    tool=workspace_step.tool,
+                    state=StateEnum.Ongoing,
+                ):
+                    raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
+                flow_step = flow.get_step(workspace_step.name, workspace_step.tool)
+        return (
+            start_time,
+            timing_constraints,
+            deepcopy(flow_step) if flow_step is not None else None,
+        )
+    except Exception:
+        flow.workspace.flow.data = previous_flow_data
+        raise
 
 
 def finalize_interrupted_subflow(workspace_step, runtime, peak_memory_mb) -> list[dict]:

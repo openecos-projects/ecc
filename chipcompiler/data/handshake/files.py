@@ -24,6 +24,7 @@ from chipcompiler.data.step import is_step_directory_name
 from chipcompiler.data.step.generation_verify import (
     read_generation_head,
     read_verified_artifact_bytes,
+    verify_artifact_entry_file,
     verify_generation_head_and_manifest,
 )
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
@@ -176,10 +177,13 @@ def load_verified_response(
 
 
 def link_requires_committed_verification(workspace_directory: Path, link: UpstreamResponse) -> bool:
-    """Whether *link* requires immutable Generation Head/manifest/response checks (R12-03)."""
+    """Whether *link* requires immutable Generation Head/manifest/response checks (R13-04)."""
     if link.require_committed or link.manifest_sha256 is not None:
         return True
     step_directory = workspace_directory / link.step_directory
+    gen_root = step_directory / ".generations"
+    if gen_root.exists() or gen_root.is_symlink():
+        return True
     try:
         return read_generation_head(step_directory) is not None
     except WorkspaceError:
@@ -195,17 +199,18 @@ def resolve_verified_upstream_directory(
 ) -> tuple[Path, StepResponse] | None:
     """Verify *link* and return ``(artifact_root, response)`` bound to the verified generation.
 
-    When a committed Generation Head exists or ``link.require_committed`` / ``link.manifest_sha256``
-    is set, returns the immutable verified generation directory (NEVER the mutable step directory)
-    and fails closed (``None``) if Head, manifest, or ``rsp.json`` verification fails (R12-03).
+    Fails closed (``None``) whenever *link* is unanswered (``attempt_id`` is None/empty), or when
+    a committed Generation Head/manifest/``rsp.json`` verification fails (R12-03 / R13-04).
     """
+    if not link.attempt_id:
+        return None
     step_directory = workspace_directory / link.step_directory
     try:
         head = read_generation_head(step_directory, expected_step_id=expected_step)
     except WorkspaceError:
         return None
     if head is not None:
-        if link.attempt_id is not None and head.active_generation_id != link.attempt_id:
+        if head.active_generation_id != link.attempt_id:
             return None
         if link.manifest_sha256 is not None and head.manifest_sha256 != link.manifest_sha256:
             return None
@@ -228,7 +233,7 @@ def resolve_verified_upstream_directory(
         if rsp is None:
             return None
         return (gen_dir, rsp)
-    if link.require_committed or link.manifest_sha256 is not None:
+    if link_requires_committed_verification(workspace_directory, link):
         return None
     rsp = load_verified_response(
         step_directory,
@@ -241,6 +246,67 @@ def resolve_verified_upstream_directory(
     if rsp is None:
         return None
     return (step_directory, rsp)
+
+
+def resolve_verified_upstream_artifact(
+    workspace_directory: Path,
+    link: UpstreamResponse,
+    accepted_path: Path,
+    *,
+    expected_step: str | None = None,
+    require_success: bool = True,
+) -> Path | None:
+    """Resolve *accepted_path* inside a committed upstream generation and verify its manifest entry.
+
+    Fails closed (returns ``None``) if *link* is unanswered, Head/manifest/``rsp.json`` fails
+    verification, *accepted_path* escapes the step directory, the relative path is missing from
+    ``manifest.files``, or the immutable file on disk is missing/symlinked/corrupted (R13-05).
+    """
+    if not link.attempt_id:
+        return None
+    step_directory = workspace_directory / link.step_directory
+    try:
+        rel = accepted_path.relative_to(step_directory)
+    except ValueError:
+        return None
+    if rel.is_absolute() or not rel.parts or ".." in rel.parts:
+        return None
+    rel_posix = rel.as_posix()
+    try:
+        head = read_generation_head(step_directory, expected_step_id=expected_step)
+    except WorkspaceError:
+        return None
+    if head is None:
+        return None
+    if head.active_generation_id != link.attempt_id:
+        return None
+    if link.manifest_sha256 is not None and head.manifest_sha256 != link.manifest_sha256:
+        return None
+    try:
+        gen_dir, manifest = verify_generation_head_and_manifest(
+            step_directory,
+            head,
+            expected_step_id=expected_step,
+        )
+    except WorkspaceError:
+        return None
+    rsp = load_verified_response(
+        step_directory,
+        expected_attempt_id=link.attempt_id,
+        expected_manifest_sha256=link.manifest_sha256,
+        expected_step=expected_step,
+        require_success=require_success,
+        require_committed=True,
+    )
+    if rsp is None:
+        return None
+    entry = next((item for item in manifest.files if item.relative_path == rel_posix), None)
+    if entry is None:
+        return None
+    try:
+        return verify_artifact_entry_file(gen_dir, head.active_generation_id, entry)
+    except (WorkspaceError, OSError):
+        return None
 
 
 def clear_response(step_directory: Path) -> None:

@@ -5,21 +5,20 @@ Strips redundant aliases (`ecc`, `build_commit`, `cli_contract`, `tools`) from
 `version`, `cli_protocol_version`, `workspace_schema_version`, `pdk_schema`.
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
-from importlib import import_module, metadata
+from importlib import metadata
 
-UNKNOWN_VERSION = "unknown"
-RUNTIME_LABEL = "ECC CLI"
-VERSION_SCHEMA = 2
-CLI_PROTOCOL_VERSION = 2
-WORKSPACE_SCHEMA_VERSION = 3
-PDK_SCHEMA = "ics55-v2"
-SUPPORTED_PDK_PROFILES: tuple[str, ...] = (
-    "ics55-9t-lite",
-    "ics55-9t-standard",
-    "ics55-9t-full",
+from chipcompiler.utility.version import (
+    CLI_PROTOCOL_VERSION,
+    PDK_SCHEMA,
+    RUNTIME_LABEL,
+    SUPPORTED_PDK_PROFILES,
+    UNKNOWN_VERSION,
+    VERSION_SCHEMA,
+    WORKSPACE_SCHEMA_VERSION,
+)
+from chipcompiler.utility.version import (
+    build_identity as _utility_build_identity,
 )
 
 
@@ -32,11 +31,7 @@ def distribution_version(distribution: str, fallback: str | None = None) -> str:
 
 def build_identity() -> tuple[str | None, str | None]:
     """Return the (commit, yyyymmdd) pair CI stamps into packaged bundles."""
-    try:
-        build_info = import_module("chipcompiler._build_info")
-    except ImportError:
-        return None, None
-    return build_info.BUILD_COMMIT, build_info.BUILD_DATE
+    return _utility_build_identity()
 
 
 def ecc_version() -> str:

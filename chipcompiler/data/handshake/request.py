@@ -173,7 +173,7 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     valid_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
     valid_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
     if has_gen_key != has_sha_key or (has_gen_key and (valid_gen is None or valid_sha is None)):
-        return UpstreamResponse(directory, None)
+        return UpstreamResponse(directory, None, require_committed=True)
     gen_root = step_dir / ".generations"
     has_generation_binding = valid_gen is not None or gen_root.exists() or gen_root.is_symlink()
     resolved_sha = valid_sha
@@ -184,9 +184,9 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
         try:
             head = read_generation_head(step_dir, expected_step_id=expected_step)
         except WorkspaceError:
-            return UpstreamResponse(directory, None)
+            return UpstreamResponse(directory, None, require_committed=True)
         if head is None:
-            return UpstreamResponse(directory, None)
+            return UpstreamResponse(directory, None, require_committed=True)
         resolved_sha = head.manifest_sha256
     response = load_verified_response(
         step_dir,
@@ -197,7 +197,7 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
         require_committed=has_generation_binding,
     )
     if response is None:
-        return UpstreamResponse(directory, None)
+        return UpstreamResponse(directory, None, require_committed=has_generation_binding)
     return UpstreamResponse(
         directory,
         response.attempt_id,

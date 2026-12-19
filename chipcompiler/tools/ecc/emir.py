@@ -10,6 +10,7 @@ from chipcompiler.data.handshake import (
     link_requires_committed_verification,
     load_request,
     power_source,
+    resolve_verified_upstream_artifact,
     resolve_verified_upstream_directory,
 )
 from chipcompiler.data.step import StepDirectories
@@ -80,11 +81,15 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     try:
         with ExitStack() as resources:
             pdn_directory, power_file = _upstream_directories(workspace, step)
+            gds_files, gds_layer_map = _resolve_emir_gds_inputs(workspace)
+            ploc_file = _resolve_ploc_for_step(
+                workspace, step, pdn_directory, config.get("ploc_file_path")
+            )
             initialized = ecc_module.init_emir(
                 output_dir=step.data.steps[StepEnum.EMIR.value],
                 power=power_file,
                 technology_file_path=technology_file,
-                ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
+                ploc_file_path=ploc_file,
                 spef_path=spef_path,
                 supply_ground_nets=config.get("supply_ground_nets", {}),
                 allow_unmapped_pg_pins=allow_unmapped,
@@ -181,6 +186,10 @@ def _upstream_directories(workspace: Workspace, step: EccStep) -> tuple[Path, Pa
     if pdn is not None:
         ws_dir = Path(workspace.directory)
         if link_requires_committed_verification(ws_dir, pdn):
+            if not pdn.attempt_id:
+                raise ValueError(
+                    f"{step.name} upstream PDN ({pdn.step_directory}) has no accepted attempt_id"
+                )
             resolved = resolve_verified_upstream_directory(
                 ws_dir,
                 pdn,
@@ -197,3 +206,33 @@ def _upstream_directories(workspace: Workspace, step: EccStep) -> tuple[Path, Pa
     else:
         pdn_directory = StepDirectories.of(workspace).path(StepEnum.POST_FLOORPLAN.value)
     return pdn_directory, power_file
+
+
+def _resolve_ploc_for_step(
+    workspace: Workspace,
+    step: EccStep,
+    pdn_directory: Path,
+    configured_path: str | Path | None,
+) -> Path:
+    if configured_path:
+        return Path(configured_path)
+    if step.directory is not None:
+        request = load_request(Path(step.directory))
+        pdn = request.upstream.get(DesignState.PDN)
+        ws_dir = Path(workspace.directory)
+        if pdn is not None and link_requires_committed_verification(ws_dir, pdn):
+            pdn_step_dir = ws_dir / pdn.step_directory
+            for candidate in ("output/power.ploc", "data/fp/pdn_generator/power.ploc"):
+                verified = resolve_verified_upstream_artifact(
+                    ws_dir,
+                    pdn,
+                    pdn_step_dir / candidate,
+                    require_success=True,
+                )
+                if verified is not None:
+                    return verified
+            raise ValueError(
+                f"{step.name} upstream PDN ({pdn.step_directory}@{pdn.attempt_id}) "
+                "is missing a manifest-verified power.ploc artifact"
+            )
+    return resolve_power_ploc(pdn_directory, configured_path)

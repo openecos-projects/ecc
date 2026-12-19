@@ -17,7 +17,7 @@ _TARGETS = frozenset(
 )
 
 _ALLOWLIST = {
-    ("chipcompiler.engine.step.process", "run_step_worker"): "one-shot step handler",
+    ("chipcompiler.engine.step.worker.runner", "run_step_worker"): "one-shot step handler",
     ("chipcompiler.engine.db", "create_db_engine"): "worker-side DB wrapper",
     ("chipcompiler.engine.flow.runner", "init_db_engine_for_step"): "worker rebuilds one step DB",
     (
