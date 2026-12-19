@@ -10,7 +10,7 @@ from chipcompiler.data import (
     ToolName,
     Workspace,
     WorkspaceStep,
-    log_workspace_step,
+    log_workspace_step as log_workspace_step,
 )
 from chipcompiler.data.types import SkippableStepEnum, inserted_step_kind
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
@@ -61,11 +61,12 @@ def create_step(
         )
 
     # check eda tool exist (supports both built-in tools and dynamic plugin manifests!)
-    eda_module = load_tool(
-        eda,
-        check_dependency=checks_dependency(eda, requested=check_dependency),
-        extra_manifests=extra_manifests,
-    )
+    load_kwargs: dict[str, object] = {
+        "check_dependency": checks_dependency(eda, requested=check_dependency),
+    }
+    if extra_manifests:
+        load_kwargs["extra_manifests"] = extra_manifests
+    eda_module = load_tool(eda, **load_kwargs)
     if eda_module is None or not hasattr(eda_module, "build_step"):
         return None
 
@@ -302,12 +303,19 @@ def _run_step(
         ProbeContext,
         StepReport,
         child_termination_collector,
+        deduplicate_child_terminations,
+        get_active_attempt_id,
     )
     from chipcompiler.tools.registry import load_tool_adapter
 
     step_id = str(step.name or "step")
     tool_id = str(step.tool or "unknown")
-    attempt_id = str(getattr(step, "attempt_id", None) or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+    attempt_id = str(
+        get_active_attempt_id()
+        or getattr(step, "attempt_id", None)
+        or os.environ.get("ECOS_ATTEMPT_ID")
+        or f"att_{step_id}"
+    )
 
     # 1. Load & probe authoritative SPI ToolAdapter (P0-N05).
     check_dep = checks_dependency(step.tool)
@@ -342,7 +350,11 @@ def _run_step(
             )
         if isinstance(report, StepReport):
             if collected_terms:
-                merged = tuple(report.child_terminations) + tuple(collected_terms)
+                merged = tuple(
+                    deduplicate_child_terminations(
+                        [*report.child_terminations, *collected_terms]
+                    )
+                )
                 return replace(report, child_terminations=merged)
             return report
         return StepReport(

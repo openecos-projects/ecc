@@ -177,13 +177,17 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
     run_argv = list(cmd) + ["--config", str(require_path(step.data.config, "LEC config"))]
     started = perf_counter()
     from chipcompiler.engine.step.managed import InvocationSpec
-    from chipcompiler.tools.protocol import get_active_managed_runner, record_child_termination
+    from chipcompiler.tools.protocol import (
+        get_active_attempt_id,
+        get_active_managed_runner,
+        record_child_termination,
+    )
 
     active_runner = get_active_managed_runner()
     step_dir = require_path(step.directory, "step directory")
     try:
         if active_runner is not None:
-            attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
+            attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}")
             spec = InvocationSpec(
                 argv=tuple(run_argv),
                 cwd=Path(step_dir),
@@ -214,13 +218,18 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
                 else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
             )
             process = subprocess.CompletedProcess(run_argv, raw_rc)
+            term_rec = inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
             record_child_termination(
                 {
+                    "attempt_id": attempt_id,
                     "invocation_id": "kepler_formal_main",
                     "tool_id": "kepler_formal",
                     "raw_returncode": raw_rc,
                     "signal_number": inv_report.signal_number if inv_report.signal_number is not None else (-raw_rc if raw_rc < 0 else None),
                     "timed_out": inv_report.timed_out,
+                    "stop_events": list(term_rec.get("stop_events") or []),
+                    "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
+                    "tool_result_status": inv_report.tool_result_status,
                 }
             )
         else:
@@ -234,6 +243,7 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
                 )
             record_child_termination(
                 {
+                    "attempt_id": str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"),
                     "invocation_id": "kepler_formal_main",
                     "tool_id": "kepler_formal",
                     "raw_returncode": process.returncode,

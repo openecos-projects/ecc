@@ -211,8 +211,10 @@ def _optional_path(data: Mapping[str, object], key: str) -> Path | None:
 
 def _step(data: Mapping[str, object]) -> str:
     step = _text(data, "step")
+    raw_tool = data.get("tool")
+    tool = raw_tool if isinstance(raw_tool, str) and raw_tool else None
     try:
-        flow_step_policy(step)
+        flow_step_policy(step, tool=tool)
     except ValueError as exc:
         raise HandshakeError(str(exc)) from None
     return step

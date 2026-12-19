@@ -37,32 +37,49 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
         compress_file_atomic(staged, target, remove_source=True)
 
 
-def _strip_verilog_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+def _strip_verilog_comments(
+    line: str,
+    in_block_comment: bool,
+    in_string: bool = False,
+) -> tuple[str, bool, bool]:
     """Lexical single-line stripper for Verilog comments and string literal interiors (P1-14).
 
-    Replaces string literal contents with empty quotes (`""`) so `"endmodule"` inside
-    a string literal (e.g. `initial $display("endmodule");`) cannot spoof module closure.
+    Replaces string literal contents with empty quotes (`""`) and carries `in_string` across
+    Verilog `\\`-continued multiline strings so `"abc\\\\\\nendmodule"` cannot spoof module closure.
     """
     out: list[str] = []
     i = 0
     n = len(line)
-    in_string = False
     while i < n:
         if in_block_comment:
             end = line.find("*/", i)
             if end == -1:
-                return "".join(out), True
+                return "".join(out), True, False
             in_block_comment = False
             i = end + 2
             continue
         ch = line[i]
         if in_string:
-            if ch == "\\" and i + 1 < n:
+            if ch == "\\":
+                if i + 1 >= n:
+                    return "".join(out), False, True
+                nxt = line[i + 1]
+                if nxt == "\n":
+                    return "".join(out), False, True
+                if nxt == "\r" and i + 2 < n and line[i + 2] == "\n":
+                    return "".join(out), False, True
                 i += 2
                 continue
             if ch == '"':
                 in_string = False
                 out.append('"')
+                i += 1
+                continue
+            if ch == "\n":
+                in_string = False
+                out.append("\n")
+                i += 1
+                continue
             i += 1
             continue
         if ch == '"':
@@ -81,45 +98,50 @@ def _strip_verilog_comments(line: str, in_block_comment: bool) -> tuple[str, boo
                 continue
         out.append(ch)
         i += 1
-    return "".join(out), in_block_comment
+    return "".join(out), in_block_comment, in_string
 
 
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
     """Return an error if *netlist* is empty, unreadable, truncated (missing endmodule), or lacks the top module (P1-14).
 
-    Streams line-by-line with Verilog comment lexing so `module top; // endmodule` cannot spoof closure.
+    Streams line-by-line with Verilog comment & multiline-string lexing and ordered keyword scanning
+    so `module top; // endmodule`, `initial $display("abc\\\\\\nendmodule");`, and
+    `module top;\\nmodule sub; endmodule` cannot spoof top-module closure.
     """
     top = workspace.design.top_module or workspace.design.name
-    pattern = (
-        re.compile(rf"^\s*module\s+\\?{re.escape(top)}(?:\s*[#(;]|\s*$)")
+    top_name_re = (
+        re.compile(rf"^\s+\\?{re.escape(top)}(?:\s*[#(;]|\s*$)")
         if top
-        else re.compile(r"^\s*module\s+\S+")
+        else re.compile(r"^\s+\S+")
     )
-    endmodule_re = re.compile(r"\bendmodule\b")
-    any_module_re = re.compile(r"^\s*module\s+\S+")
+    keyword_re = re.compile(r"(?<!\\)\b(module|endmodule)\b")
     saw_content = False
     matched_top = False
     in_top_module = False
     top_closed = False
     in_block_comment = False
+    in_string = False
     try:
         with open_text_maybe_gzip(netlist, errors="replace") as stream:
             for raw_line in stream:
-                line, in_block_comment = _strip_verilog_comments(raw_line, in_block_comment)
+                line, in_block_comment, in_string = _strip_verilog_comments(
+                    raw_line, in_block_comment, in_string
+                )
                 if line.strip():
                     saw_content = True
-                if pattern.match(line):
-                    matched_top = True
-                    in_top_module = True
-                    if endmodule_re.search(line):
-                        top_closed = True
-                        in_top_module = False
-                elif in_top_module and endmodule_re.search(line):
-                    top_closed = True
-                    in_top_module = False
-                elif in_top_module and any_module_re.match(line):
-                    # A new module began before closing top module -> top module is truncated/unclosed!
-                    return f"output netlist {netlist} has unclosed top module {top!r}"
+                for match in keyword_re.finditer(line):
+                    kw = match.group(1)
+                    if kw == "module":
+                        if in_top_module:
+                            # A new module began before closing top module -> top module is truncated/unclosed!
+                            return f"output netlist {netlist} has unclosed top module {top!r}"
+                        if top_name_re.match(line[match.end() :]):
+                            matched_top = True
+                            in_top_module = True
+                    elif kw == "endmodule":
+                        if in_top_module:
+                            top_closed = True
+                            in_top_module = False
     except (OSError, EOFError, zlib.error) as exc:
         return f"output netlist {netlist} could not be read: {exc}"
     if not saw_content:

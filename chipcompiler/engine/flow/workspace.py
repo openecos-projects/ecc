@@ -274,6 +274,22 @@ class FlowWorkspace:
                 gate_verilog=getattr(step_input, "gate_verilog", None),
                 base_dir=self.workspace.directory if self.workspace is not None else None,
             )
+        from chipcompiler.tools.registry import get_tool_manifest
+
+        plugin_manifest = get_tool_manifest(str(workspace_step.tool or ""))
+        if plugin_manifest is not None and plugin_manifest.distribution == "plugin":
+            has_declared = bool(output.def_ or output.verilog)
+            if has_declared:
+                return bool(
+                    (not output.def_ or os.path.exists(output.def_))
+                    and (not output.verilog or os.path.exists(output.verilog))
+                )
+            if workspace_step.directory:
+                from chipcompiler.engine.storage.generations import GenerationStore
+
+                head = GenerationStore(Path(workspace_step.directory), str(workspace_step.name or "step")).read_head()
+                return head is not None
+            return False
         match workspace_step.name:
             case StepEnum.SYNTHESIS.value:
                 if os.path.exists(output.verilog or ""):

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -257,6 +257,48 @@ _ACTIVE_CHILD_TERMINATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar
 _ACTIVE_MANAGED_RUNNER: ContextVar[ManagedToolRunner | None] = ContextVar(
     "_ACTIVE_MANAGED_RUNNER", default=None
 )
+_ACTIVE_ATTEMPT_ID: ContextVar[str | None] = ContextVar(
+    "_ACTIVE_ATTEMPT_ID", default=None
+)
+
+
+def deduplicate_child_terminations(
+    entries: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse duplicate child termination entries for the same invocation (preserving order & merging stop_events)."""
+    by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    ordered_keys: list[tuple[Any, ...]] = []
+    for raw in entries:
+        if not isinstance(raw, Mapping):
+            continue
+        item = dict(raw)
+        key = (
+            item.get("attempt_id"),
+            item.get("invocation_id"),
+            item.get("tool_id"),
+            item.get("raw_returncode"),
+            item.get("signal_number"),
+            bool(item.get("timed_out", False)),
+        )
+        if key not in by_key:
+            by_key[key] = item
+            ordered_keys.append(key)
+        else:
+            existing = by_key[key]
+            # Merge any richer fields (e.g. stop_events, effective_stop_event_id, tool_result_status)
+            for field in ("effective_stop_event_id", "tool_result_status", "domain_failure_code", "domain_failure_confidence"):
+                if existing.get(field) is None and item.get(field) is not None:
+                    existing[field] = item[field]
+            new_stops = item.get("stop_events")
+            if isinstance(new_stops, list) and new_stops:
+                cur_stops = list(existing.get("stop_events") or [])
+                seen_ids = {s.get("event_id") for s in cur_stops if isinstance(s, Mapping)}
+                for ev in new_stops:
+                    if isinstance(ev, Mapping) and ev.get("event_id") not in seen_ids:
+                        cur_stops.append(dict(ev))
+                        seen_ids.add(ev.get("event_id"))
+                existing["stop_events"] = cur_stops
+    return [by_key[k] for k in ordered_keys]
 
 
 @contextmanager
@@ -264,8 +306,7 @@ def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
     """Collect per-invocation child waitpid terminations without mutating frozen WorkspaceStep (P0-15).
 
     Nested collectors propagate all recorded entries upward to any outer active collector
-    in ``finally`` (including when an exception unwinds), so inner tool wait-status facts
-    can never be shadowed or lost before reaching worker result persistence and D5 arbitration.
+    in ``finally`` (including when an exception unwinds), deduplicating by invocation identity.
     """
     parent = _ACTIVE_CHILD_TERMINATIONS.get()
     bucket: list[dict[str, Any]] = []
@@ -275,14 +316,21 @@ def child_termination_collector() -> Iterator[list[dict[str, Any]]]:
     finally:
         _ACTIVE_CHILD_TERMINATIONS.reset(token)
         if parent is not None and bucket:
-            parent.extend(bucket)
+            merged = deduplicate_child_terminations([*parent, *bucket])
+            parent[:] = merged
 
 
 def record_child_termination(entry: Mapping[str, Any]) -> None:
     """Append one child waitpid fact into the active collector (if any); never mutates WorkspaceStep."""
     bucket = _ACTIVE_CHILD_TERMINATIONS.get()
     if bucket is not None:
-        bucket.append(dict(entry))
+        item = dict(entry)
+        if not item.get("attempt_id"):
+            active_att = _ACTIVE_ATTEMPT_ID.get()
+            if active_att:
+                item["attempt_id"] = active_att
+        merged = deduplicate_child_terminations([*bucket, item])
+        bucket[:] = merged
 
 
 @contextmanager
@@ -298,6 +346,21 @@ def active_managed_runner(runner: ManagedToolRunner | None) -> Iterator[ManagedT
 def get_active_managed_runner() -> ManagedToolRunner | None:
     """Return the active SPI ManagedToolRunner for the current worker step scope, if any."""
     return _ACTIVE_MANAGED_RUNNER.get()
+
+
+@contextmanager
+def active_attempt_id(attempt_id: str | None) -> Iterator[str | None]:
+    """Bind the authoritative worker request.attempt_id for all tool invocations in this step."""
+    token = _ACTIVE_ATTEMPT_ID.set(attempt_id)
+    try:
+        yield attempt_id
+    finally:
+        _ACTIVE_ATTEMPT_ID.reset(token)
+
+
+def get_active_attempt_id() -> str | None:
+    """Return the active worker attempt_id for this step execution, if any."""
+    return _ACTIVE_ATTEMPT_ID.get()
 
 
 @dataclass(frozen=True)

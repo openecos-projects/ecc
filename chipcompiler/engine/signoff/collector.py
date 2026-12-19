@@ -180,9 +180,54 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             )
         )
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
-        filler_verilog = filler_netlist_path(filler_dir, design)
-        lec = evaluate_post_route_lec(workspace_dir, workspace=self.workspace, lineage=lineage)
-        required_steps = self._required_step_states(require_lec=lec.required, lineage=lineage)
+        # The gate netlist follows the flow policy's input chain. A workspace
+        # whose ledger has no post_route_lec (skipped at creation) never requires
+        # it, so the gate is only resolved when the step is in the ledger or
+        # resolved from a verified ancestor workspace.
+        post_route_lec = next(
+            (
+                step
+                for step in flow_steps
+                if step.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value
+            ),
+            None,
+        )
+        resolved_lec = (
+            lineage.resolved_steps.get(SkippableStepEnum.POST_ROUTE_LEC.value)
+            if post_route_lec is None
+            else None
+        )
+        post_route_lec_skipped = post_route_lec is not None and is_skipped_record(post_route_lec)
+        lec_golden = lec_gate = None
+        if post_route_lec is not None and not post_route_lec_skipped:
+            # Both identities belong to the local execution chain, independently
+            # of any ancestor synthesis deliverable included in the package.
+            try:
+                from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
+
+                lec_golden, lec_gate = post_route_lec_netlists(self.workspace)
+            except (ImportError, OSError, TypeError, ValueError, FlowInputStepError) as error:
+                issues.append(
+                    SignoffPackageIssue(
+                        kind="resource",
+                        label="final/reports/post_route_lec/result.json",
+                        location=SkippableStepEnum.POST_ROUTE_LEC.value,
+                        reason=f"Could not resolve the post_route_lec gate netlist: {error}",
+                        required=True,
+                        destination="final/reports/post_route_lec/result.json",
+                    )
+                )
+        # A ledger without post_route_lec, or one that deliberately skipped it,
+        # never requires the proof regardless of inherited artifacts on disk.
+        require_lec = (
+            post_route_lec is not None
+            and not post_route_lec_skipped
+            and (
+                post_route_lec.get("state") == StateEnum.Success.value
+                or self._requires_post_route_lec(lec_golden, lec_gate)
+            )
+        ) or resolved_lec is not None
+        required_steps = self._required_step_states(require_lec=require_lec, lineage=lineage)
         for step_name, state in required_steps.items():
             if state != StateEnum.Success.value:
                 missing_required.append(f"flow step {step_name} is {state or 'missing'}")
@@ -498,14 +543,17 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         from chipcompiler.engine.storage.generations import pin_step_artifact
 
-        add_file(
-            role="final.design.verilog",
-            source=filler_verilog,
-            destination=f"final/design/{design}.v.gz",
-            required=True,
-            source_workspace_id=filler_ws_id,
-            inherited=filler_inherited,
-        )
+        with pin_step_artifact(
+            filler_dir, f"output/{design}_filler.v.gz", StepEnum.FILLER.value
+        ) as filler_verilog_source:
+            add_file(
+                role="final.design.verilog",
+                source=filler_verilog_source,
+                destination=f"final/design/{design}.v.gz",
+                required=True,
+                source_workspace_id=filler_ws_id,
+                inherited=filler_inherited,
+            )
         with pin_step_artifact(
             filler_dir, f"output/{design}_filler.def.gz", StepEnum.FILLER.value
         ) as filler_def_source:
@@ -540,7 +588,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 inherited=gds_inherited,
             )
         with pin_step_artifact(
-            filler_dir, f"output/{design}_filler.png", StepEnum.FILLER.value
+            filler_dir,
+            f"output/{design}_filler.png",
+            StepEnum.FILLER.value,
+            required=False,
         ) as filler_image_source:
             add_file(
                 role="final.design.image",

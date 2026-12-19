@@ -36,7 +36,7 @@ def build_step_response(
             upstream=request.upstream,
             warnings=frozenset(),
         )
-    policy = flow_step_policy(request.step)
+    policy = flow_step_policy(request.step, tool=request.tool)
     input_states = input_design_states(request)
     # Design states come with the design read; analysis data from an upstream step.
     available: set[DesignData] = {
@@ -54,7 +54,7 @@ def build_step_response(
         attempt_id=request.attempt_id,
         status=ResponseStatus.SUCCESS,
         design=_existing_design_files(step),
-        design_states=design_states_after(request.step, input_states),
+        design_states=design_states_after(request.step, input_states, tool=request.tool),
         outputs=_analysis_outputs(request, step),
         design_source=request.design_source,
         upstream=request.upstream,
@@ -80,7 +80,7 @@ def _analysis_outputs(
     request: StepRequest, step: WorkspaceStep
 ) -> dict[AnalysisData, tuple[Path, ...]]:
     outputs: dict[AnalysisData, tuple[Path, ...]] = {}
-    for item in flow_step_policy(request.step).provides:
+    for item in flow_step_policy(request.step, tool=request.tool).provides:
         match item:
             case AnalysisData.PARASITICS if isinstance(step.output, EccOutput):
                 from chipcompiler.tools.ecc.spef_io import find_spef_files

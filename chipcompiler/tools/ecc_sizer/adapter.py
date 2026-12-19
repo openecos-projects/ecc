@@ -86,19 +86,25 @@ class SizerToolAdapter:
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.ecc_sizer import build_step_config, run_step
         from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.protocol import active_managed_runner, child_termination_collector
+        from chipcompiler.tools.protocol import (
+            active_managed_runner,
+            child_termination_collector,
+            deduplicate_child_terminations,
+            get_active_attempt_id,
+        )
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
         managed = runner if runner is not None else ProcessManagedToolRunner()
+        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{getattr(step, 'name', 'timing_optimization')}")
         with active_managed_runner(managed), child_termination_collector() as collected_terms:
             ok = run_step(workspace=workspace, step=step, ecc_module=ecc_module) is True
         return StepReport(
             step_id=str(getattr(step, "name", "timing_optimization")),
-            attempt_id=str(os.environ.get("ECOS_ATTEMPT_ID") or "att_0"),
+            attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=tuple(collected_terms),
+            child_terminations=tuple(deduplicate_child_terminations(collected_terms)),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:

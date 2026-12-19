@@ -683,6 +683,12 @@ class EngineFlow(FlowWorkspace):
         if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
             # LEC and KLayout GDS steps do not use the native ECC iDB.
             return True
+        from chipcompiler.tools.registry import get_tool_manifest
+
+        plugin_manifest = get_tool_manifest(str(workspace_step.tool or ""))
+        if plugin_manifest is not None and plugin_manifest.distribution == "plugin":
+            # External SPI plugins run out-of-process and do not bind native ECC iDB.
+            return True
         if self._uses_openroad_placement_db(workspace_step):
             return True
 

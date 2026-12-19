@@ -842,13 +842,16 @@ def pin_step_artifact(
     step_id: str = "step",
     *,
     reader_instance_id: str | None = None,
-) -> Iterator[Path]:
+    required: bool = True,
+) -> Iterator[Path | None]:
     """Hold a cross-process ReaderPin across the full lifetime of an artifact read (P0-N04).
 
     When an authoritative Generation Head exists for ``step_dir``, acquires a ReaderPin
     before resolving the artifact, yields the immutable generation path while the pin
     remains active on disk, and releases the pin ONLY after the caller exits the context.
-    Corrupt/invalid ``head.json`` or missing generation manifest fails closed via ``WorkspaceError``.
+    Corrupt/invalid ``head.json`` or missing generation manifest ALWAYS fails closed via ``WorkspaceError``.
+    When ``required=False`` and the active Generation simply does not declare the optional artifact
+    (``artifact.missing``), yields ``None`` so callers can record ``missing_optional`` cleanly.
     """
     store = GenerationStore(step_dir, step_id)
     head = store.read_head()
@@ -861,7 +864,14 @@ def pin_step_artifact(
     )
     try:
         resolver = ArtifactResolver(store)
-        yield resolver.resolve(head.active_generation_id, relative_path)
+        try:
+            resolved = resolver.resolve(head.active_generation_id, relative_path)
+        except WorkspaceError as exc:
+            if not required and exc.code == "artifact.missing":
+                yield None
+                return
+            raise
+        yield resolved
     finally:
         store.pin_registry.release_pin(pin)
 

@@ -98,11 +98,16 @@ class DreamPlaceToolAdapter:
         from chipcompiler.engine.step.managed import ProcessManagedToolRunner
         from chipcompiler.tools.ecc_dreamplace import build_step_config, run_step
         from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.protocol import active_managed_runner, child_termination_collector
+        from chipcompiler.tools.protocol import (
+            active_managed_runner,
+            child_termination_collector,
+            deduplicate_child_terminations,
+            get_active_attempt_id,
+        )
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
         step_id = str(getattr(step, "name", "place"))
-        attempt_id = str(os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
+        attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}")
         explicit_argv = getattr(step, "argv", None)
         if explicit_argv:
             step_dir = Path(str(getattr(step, "directory", None) or getattr(workspace, "directory", ".")))
@@ -125,7 +130,7 @@ class DreamPlaceToolAdapter:
             attempt_id=attempt_id,
             tool_id=self.manifest.tool_id,
             status="ok" if ok else "failed",
-            child_terminations=tuple(collected_terms),
+            child_terminations=deduplicate_child_terminations(collected_terms),
         )
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
