@@ -161,8 +161,6 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     derived step-directory mirror is missing or unreadable (F02 / R6-04).
     """
     directory = recorded_step_directory(record)
-    if record.get("state") != StateEnum.Success.value:
-        return UpstreamResponse(directory, None)
     raw_step = record.get("name")
     expected_step = raw_step if isinstance(raw_step, str) and raw_step else None
     step_dir = workspace_directory / directory
@@ -172,10 +170,14 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     raw_sha = record.get("manifest_sha256")
     valid_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
     valid_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
+    gen_root = step_dir / ".generations"
+    has_generation_binding = (
+        has_gen_key or has_sha_key or gen_root.exists() or gen_root.is_symlink()
+    )
+    if record.get("state") != StateEnum.Success.value:
+        return UpstreamResponse(directory, None, require_committed=has_generation_binding)
     if has_gen_key != has_sha_key or (has_gen_key and (valid_gen is None or valid_sha is None)):
         return UpstreamResponse(directory, None, require_committed=True)
-    gen_root = step_dir / ".generations"
-    has_generation_binding = valid_gen is not None or gen_root.exists() or gen_root.is_symlink()
     resolved_sha = valid_sha
     if has_generation_binding and resolved_sha is None:
         from chipcompiler.data.step.generation_verify import read_generation_head

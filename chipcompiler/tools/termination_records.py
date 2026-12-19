@@ -249,11 +249,22 @@ def sanitize_termination_record(
         return None
     effective_inv = resolved_inv or (expected_invocation_id or None)
 
+    # R14-F11: Promote nested runtime_identity.tool_id to top-level tool_id and reject mismatches.
+    top_tool = raw_term.get("tool_id")
+    rt_tool = rt_map.get("tool_id") if rt_map is not None else None
+    norm_top_tool = top_tool if isinstance(top_tool, str) and top_tool else None
+    norm_rt_tool = rt_tool if isinstance(rt_tool, str) and rt_tool else None
+    if norm_top_tool is not None and norm_rt_tool is not None and norm_top_tool != norm_rt_tool:
+        return None
+    effective_tool = norm_top_tool or norm_rt_tool
+
     cleaned: dict[str, Any] = dict(raw_term)
     if resolved_att is not None:
         cleaned["attempt_id"] = resolved_att
     if effective_inv is not None:
         cleaned["invocation_id"] = effective_inv
+    if effective_tool is not None:
+        cleaned["tool_id"] = effective_tool
 
     if "accepted_seq" in cleaned and not is_valid_nonneg_safe_int(cleaned["accepted_seq"]):
         cleaned.pop("accepted_seq", None)
@@ -471,11 +482,10 @@ def deduplicate_child_terminations(
             ):
                 cur_obs = existing.get("observed_exit")
                 new_obs = item.get("observed_exit")
-                merged_obs = dict(cur_obs) if isinstance(cur_obs, Mapping) else {}
-                if isinstance(new_obs, Mapping):
-                    for ok_k, ok_v in new_obs.items():
-                        if merged_obs.get(ok_k) is None and ok_v is not None:
-                            merged_obs[ok_k] = ok_v
+                merged_obs = _merge_aux_mapping(
+                    cur_obs if isinstance(cur_obs, Mapping) else None,
+                    new_obs if isinstance(new_obs, Mapping) else None,
+                )
                 if merged_rc is not None:
                     merged_obs["raw_returncode"] = merged_rc
                     merged_obs["signal_number"] = merged_sig
@@ -485,10 +495,67 @@ def deduplicate_child_terminations(
                 existing["stop_events"] = _merge_stop_events(
                     existing.get("stop_events") or (), new_stops
                 )
-            for extra_k, extra_v in item.items():
-                if extra_k not in existing and extra_v is not None:
-                    existing[extra_k] = extra_v
+            # R14-F11: Commutative merge for all auxiliary fields (evidence_complete,
+            # runtime_identity, raw_crash_fact, etc.): non-None beats None/missing, False beats
+            # True on evidence_complete, and remaining ties break deterministically by JCS JSON.
+            _managed_keys = {
+                "attempt_id",
+                "invocation_id",
+                "tool_id",
+                "timed_out",
+                "accepted_seq",
+                "effective_stop_event_id",
+                "domain_failure_code",
+                "domain_failure_confidence",
+                "tool_result_status",
+                "raw_returncode",
+                "signal_number",
+                "observed_exit",
+                "stop_events",
+            }
+            for extra_k in sorted((set(existing.keys()) | set(item.keys())) - _managed_keys):
+                cur_v = existing.get(extra_k)
+                new_v = item.get(extra_k)
+                if extra_k == "evidence_complete":
+                    if cur_v is False or new_v is False:
+                        existing[extra_k] = False
+                    elif cur_v is True or new_v is True:
+                        existing[extra_k] = True
+                elif isinstance(cur_v, Mapping) and isinstance(new_v, Mapping):
+                    existing[extra_k] = _merge_aux_mapping(cur_v, new_v)
+                elif (cur_v is None and new_v is not None) or (
+                    cur_v is not None
+                    and new_v is not None
+                    and cur_v != new_v
+                    and _canonical_value_key(new_v) < _canonical_value_key(cur_v)
+                ):
+                    existing[extra_k] = new_v
     return [by_key[k] for k in ordered_keys]
+
+
+def _canonical_value_key(value: Any) -> str:
+    import json
+
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _merge_aux_mapping(
+    cur: Mapping[str, Any] | None, new: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    out: dict[str, Any] = dict(cur) if cur is not None else {}
+    if new is None:
+        return out
+    for k in sorted(new.keys()):
+        nv = new[k]
+        cv = out.get(k)
+        if (cv is None and nv is not None) or (
+            cv is not None
+            and nv is not None
+            and cv != nv
+            and _canonical_value_key(nv) < _canonical_value_key(cv)
+        ):
+            out[k] = nv
+    return out
 
 
 @contextmanager

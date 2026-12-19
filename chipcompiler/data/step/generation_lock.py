@@ -16,25 +16,66 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NoReturn
 
+from chipcompiler.data.step.generation_tree import rmtree_in_dir_fd, snapshot_tree_inodes
 from chipcompiler.diagnostics.model import WorkspaceError
+
+__all__ = [
+    "HEAD_NAME",
+    "MANIFEST_NAME",
+    "STEP_LOCKS_DIR_NAME",
+    "STEP_STORE_LOCK_NAME",
+    "STORE_LOCK_NAME",
+    "cross_process_file_lock",
+    "ensure_subdir_nofollow",
+    "generation_store_lock",
+    "normalize_artifact_relpath",
+    "open_dir_nofollow",
+    "rmtree_in_dir_fd",
+    "snapshot_tree_inodes",
+    "validate_single_component",
+    "verify_dir_fd_identity",
+]
 
 MANIFEST_NAME = "artifact-manifest.v1.json"
 HEAD_NAME = "head.json"
 STORE_LOCK_NAME = ".store.lock"
 STEP_STORE_LOCK_NAME = ".generations.lock"
+STEP_LOCKS_DIR_NAME = ".step_locks"
 
 _THREAD_FLOCK_DEPTH = threading.local()
 _INODE_LOCKS_GUARD = threading.Lock()
-_INODE_LOCKS: dict[tuple[int, int], threading.RLock] = {}
+_INODE_LOCKS: dict[tuple[int, int, int], threading.RLock] = {}
+
+
+def _reset_locks_after_fork() -> None:
+    """Clear inherited thread-local lock depths & process locks in forked children (R14-F08)."""
+    global _INODE_LOCKS_GUARD, _INODE_LOCKS, _THREAD_FLOCK_DEPTH
+    _INODE_LOCKS_GUARD = threading.Lock()
+    _INODE_LOCKS = {}
+    _THREAD_FLOCK_DEPTH = threading.local()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
 
 def _inode_rlock(lock_key: tuple[int, int]) -> threading.RLock:
+    pid_key = (os.getpid(), lock_key[0], lock_key[1])
     with _INODE_LOCKS_GUARD:
-        lock = _INODE_LOCKS.get(lock_key)
+        lock = _INODE_LOCKS.get(pid_key)
         if lock is None:
             lock = threading.RLock()
-            _INODE_LOCKS[lock_key] = lock
+            _INODE_LOCKS[pid_key] = lock
         return lock
+
+
+def _current_thread_depths() -> dict[tuple[int, int], tuple[int, int | None]]:
+    cur_pid = os.getpid()
+    if getattr(_THREAD_FLOCK_DEPTH, "pid", None) != cur_pid:
+        _THREAD_FLOCK_DEPTH.pid = cur_pid
+        _THREAD_FLOCK_DEPTH.depths = {}
+    depths: dict[tuple[int, int], tuple[int, int | None]] = _THREAD_FLOCK_DEPTH.depths
+    return depths
 
 
 def validate_single_component(
@@ -301,118 +342,117 @@ def ensure_subdir_nofollow(
     return target
 
 
-def rmtree_in_dir_fd(
-    parent_fd: int,
-    name: str,
+@contextmanager
+def cross_process_file_lock(
+    lock_dir: Path,
+    lock_name: str,
     *,
-    expected_parent_path: Path | None = None,
-    expected_target_id: tuple[int, int] | None = None,
-    missing_ok: bool = False,
     error_cls: type[WorkspaceError] = WorkspaceError,
-) -> None:
-    """Recursively delete directory *name* strictly inside *parent_fd* without following symlinks
-    or re-resolving pathnames (R12-02 / R13-01).
-
-    When *expected_parent_path* and/or *expected_target_id* are provided, fences against both
-    parent directory replacement and same-directory target substitution before recursive clearing
-    and before final ``rmdir``.
-    """
-    safe_name = validate_single_component(
-        name,
-        label="directory entry",
+) -> Iterator[None]:
+    """Fork-safe reentrant cross-process POSIX ``flock`` + per-inode thread lock (R14-F06/F08)."""
+    dir_fd = open_dir_nofollow(
+        lock_dir.parent,
+        (lock_dir.name,),
+        create=False,
         error_cls=error_cls,
-        category="auth_security",
+        category="contract",
     )
-    if expected_parent_path is not None:
-        verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
-
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-
-    def _clear_dir_fd(dir_fd: int) -> None:
-        for child_name in os.listdir(dir_fd):
-            try:
-                st = os.lstat(child_name, dir_fd=dir_fd)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISDIR(st.st_mode):
-                try:
-                    child_fd = os.open(child_name, dir_flags, dir_fd=dir_fd)
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    _raise_dir_open_error(
-                        exc,
-                        child_name,
-                        path_for_lstat=child_name,
-                        dir_fd=dir_fd,
-                        error_cls=error_cls,
-                        category="auth_security",
-                    )
-                try:
-                    _clear_dir_fd(child_fd)
-                finally:
-                    os.close(child_fd)
-                with suppress(FileNotFoundError):
-                    os.rmdir(child_name, dir_fd=dir_fd)
-            else:
-                with suppress(FileNotFoundError):
-                    os.unlink(child_name, dir_fd=dir_fd)
-
+    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     try:
-        target_fd = os.open(safe_name, dir_flags, dir_fd=parent_fd)
-    except FileNotFoundError:
-        if missing_ok:
-            return
-        raise
+        lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
     except OSError as exc:
-        _raise_dir_open_error(
-            exc,
-            safe_name,
-            path_for_lstat=safe_name,
-            dir_fd=parent_fd,
-            error_cls=error_cls,
-            category="auth_security",
-        )
-    try:
-        if expected_parent_path is not None:
-            verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
-        if expected_target_id is not None:
-            t_st = os.fstat(target_fd)
-            if (t_st.st_dev, t_st.st_ino) != expected_target_id:
-                raise error_cls(
-                    "workspace.revision_conflict",
-                    f"Target directory '{safe_name}' identity changed before deletion.",
-                    category="concurrency",
-                )
-        _clear_dir_fd(target_fd)
-    finally:
-        os.close(target_fd)
-    if expected_parent_path is not None:
-        verify_dir_fd_identity(parent_fd, expected_parent_path, error_cls=error_cls)
-    if expected_target_id is not None:
-        try:
-            cur_t_st = os.lstat(safe_name, dir_fd=parent_fd)
-        except FileNotFoundError as exc:
-            if missing_ok:
-                return
+        os.close(dir_fd)
+        if exc.errno == errno.ELOOP:
             raise error_cls(
-                "workspace.revision_conflict",
-                f"Target directory '{safe_name}' vanished before rmdir.",
-                category="concurrency",
+                "artifact.symlink_forbidden",
+                f"Lock file is a symlink: {lock_dir / lock_name}",
+                category="contract",
             ) from exc
-        if stat.S_ISLNK(cur_t_st.st_mode) or (cur_t_st.st_dev, cur_t_st.st_ino) != (
-            expected_target_id
-        ):
-            raise error_cls(
-                "workspace.revision_conflict",
-                f"Target directory '{safe_name}' identity changed before rmdir.",
-                category="concurrency",
-            )
+        raise
+    lock_st = os.fstat(lock_fd)
+    lock_key = (lock_st.st_dev, lock_st.st_ino)
+    depths = _current_thread_depths()
+    existing = depths.get(lock_key)
+    if existing is not None:
+        depth, active_fd = existing
+        os.close(lock_fd)
+        os.close(dir_fd)
+        depths[lock_key] = (depth + 1, active_fd)
+        try:
+            yield
+        finally:
+            depths[lock_key] = (depth, active_fd)
+        return
+    inode_lock = _inode_rlock(lock_key)
+    inode_lock.acquire()
     try:
-        os.rmdir(safe_name, dir_fd=parent_fd)
-    except FileNotFoundError:
-        if not missing_ok:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        depths[lock_key] = (1, None)
+        try:
+            yield
+        finally:
+            depths.pop(lock_key, None)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        inode_lock.release()
+        os.close(lock_fd)
+        os.close(dir_fd)
+
+
+def _open_step_lock_fd(
+    step_dir: Path,
+    *,
+    create: bool,
+    error_cls: type[WorkspaceError],
+) -> tuple[int, int] | None:
+    """Open stable lock file for *step_dir*: ``<ws>/home/.step_locks/<step>.lock`` when
+    workspace ``home/`` exists (serializing even missing step dirs — R14-F08), else
+    ``<step_dir>/.generations.lock``.
+    """
+    ws_dir = step_dir.parent
+    home_dir = ws_dir / "home"
+    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    if home_dir.is_dir() and not home_dir.is_symlink() and step_dir.name not in {"", ".", ".."}:
+        parent_fd = open_dir_nofollow(
+            ws_dir,
+            ("home", STEP_LOCKS_DIR_NAME),
+            create=True,
+            error_cls=error_cls,
+            category="contract",
+        )
+        lock_name = f"{step_dir.name}.lock"
+        lock_path = home_dir / STEP_LOCKS_DIR_NAME / lock_name
+    else:
+        if not create and not step_dir.exists():
+            return None
+        if create and not ws_dir.exists():
+            ws_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            parent_fd = open_dir_nofollow(
+                ws_dir,
+                (step_dir.name,),
+                create=create,
+                error_cls=error_cls,
+                category="contract",
+            )
+        except FileNotFoundError:
+            if not create:
+                return None
             raise
+        lock_name = STEP_STORE_LOCK_NAME
+        lock_path = step_dir / STEP_STORE_LOCK_NAME
+    try:
+        lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=parent_fd)
+    except OSError as exc:
+        os.close(parent_fd)
+        if exc.errno == errno.ELOOP:
+            raise error_cls(
+                "artifact.symlink_forbidden",
+                f"Generation store lock is a symlink: {lock_path}",
+                category="contract",
+            ) from exc
+        raise
+    return parent_fd, lock_fd
 
 
 @contextmanager
@@ -422,13 +462,7 @@ def generation_store_lock(
     create: bool = True,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> Iterator[int | None]:
-    """Reentrant-safe cross-process POSIX flock + per-inode thread lock anchored on
-    ``<step_dir>/.generations.lock`` (R10-01 / R11-02 / R13-08).
-
-    Anchoring the lock file in ``<step_dir>`` ensures first-generation creation is serialized
-    against ``save_ledger`` even before ``.generations/`` exists, while still keeping ``gen_fd``
-    open across the critical section whenever ``.generations/`` exists or ``create=True``.
-    """
+    """Fork-safe reentrant cross-process POSIX flock + per-inode thread lock (R13-08 / R14-F08)."""
     if generations_root is None:
         yield None
         return
@@ -439,72 +473,57 @@ def generation_store_lock(
             category="contract",
         )
     step_dir = generations_root.parent
-    if not create and not step_dir.exists():
-        yield None
-        return
-    if create and not step_dir.parent.exists():
-        step_dir.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        step_fd = open_dir_nofollow(
-            step_dir.parent,
-            (step_dir.name,),
-            create=create,
-            error_cls=error_cls,
+    if step_dir.is_symlink():
+        raise error_cls(
+            "artifact.symlink_forbidden",
+            f"Step directory is a symlink: {step_dir}",
             category="contract",
         )
-    except FileNotFoundError:
-        if not create:
-            yield None
-            return
-        raise
-
-    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        lock_fd = os.open(STEP_STORE_LOCK_NAME, lock_flags, 0o600, dir_fd=step_fd)
-    except OSError as exc:
-        os.close(step_fd)
-        if exc.errno == errno.ELOOP:
-            raise error_cls(
-                "artifact.symlink_forbidden",
-                f"Generation store lock is a symlink: {step_dir / STEP_STORE_LOCK_NAME}",
-                category="contract",
-            ) from exc
-        raise
-
+    opened = _open_step_lock_fd(step_dir, create=create, error_cls=error_cls)
+    if opened is None:
+        yield None
+        return
+    parent_fd, lock_fd = opened
     lock_st = os.fstat(lock_fd)
     lock_key = (lock_st.st_dev, lock_st.st_ino)
-    depths: dict[tuple[int, int], tuple[int, int | None]] | None = getattr(
-        _THREAD_FLOCK_DEPTH, "depths", None
-    )
-    if depths is None:
-        depths = {}
-        _THREAD_FLOCK_DEPTH.depths = depths
+    depths = _current_thread_depths()
+
+    def _open_gen_fd() -> int | None:
+        if generations_root.is_symlink():
+            raise error_cls(
+                "artifact.symlink_forbidden",
+                f"Generations root is a symlink: {generations_root}",
+                category="contract",
+            )
+        if step_dir.is_symlink():
+            raise error_cls(
+                "artifact.symlink_forbidden",
+                f"Step directory is a symlink: {step_dir}",
+                category="contract",
+            )
+        if not create and not generations_root.exists():
+            return None
+        if create and not step_dir.parent.exists():
+            step_dir.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return open_dir_nofollow(
+                step_dir.parent,
+                (step_dir.name, generations_root.name),
+                create=create,
+                error_cls=error_cls,
+                category="contract",
+            )
+        except FileNotFoundError:
+            if create:
+                raise
+            return None
 
     existing = depths.get(lock_key)
     if existing is not None:
         depth, active_gen_fd = existing
         os.close(lock_fd)
-        os.close(step_fd)
-        inner_gen_fd: int | None = None
-        if active_gen_fd is None and (create or generations_root.exists()):
-            if generations_root.is_symlink():
-                raise error_cls(
-                    "artifact.symlink_forbidden",
-                    f"Generations root is a symlink: {generations_root}",
-                    category="contract",
-                )
-            try:
-                inner_gen_fd = open_dir_nofollow(
-                    step_dir,
-                    (generations_root.name,),
-                    create=create,
-                    error_cls=error_cls,
-                    category="contract",
-                )
-            except FileNotFoundError:
-                if create:
-                    raise
-                inner_gen_fd = None
+        os.close(parent_fd)
+        inner_gen_fd = _open_gen_fd() if active_gen_fd is None else None
         yielded_fd = inner_gen_fd if inner_gen_fd is not None else active_gen_fd
         depths[lock_key] = (depth + 1, yielded_fd)
         try:
@@ -521,25 +540,7 @@ def generation_store_lock(
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            if generations_root.is_symlink():
-                raise error_cls(
-                    "artifact.symlink_forbidden",
-                    f"Generations root is a symlink: {generations_root}",
-                    category="contract",
-                )
-            if create or generations_root.exists():
-                try:
-                    gen_fd = open_dir_nofollow(
-                        step_dir,
-                        (generations_root.name,),
-                        create=create,
-                        error_cls=error_cls,
-                        category="contract",
-                    )
-                except FileNotFoundError:
-                    if create:
-                        raise
-                    gen_fd = None
+            gen_fd = _open_gen_fd()
             depths[lock_key] = (1, gen_fd)
             try:
                 yield gen_fd
@@ -552,4 +553,4 @@ def generation_store_lock(
     finally:
         inode_lock.release()
         os.close(lock_fd)
-        os.close(step_fd)
+        os.close(parent_fd)

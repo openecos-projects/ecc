@@ -565,6 +565,7 @@ def _verify_artifact_fd(
     entry: ArtifactEntry,
     *,
     collect_bytes: bool,
+    require_sealed_inode: bool = False,
 ) -> tuple[Path, bytes]:
     """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
 
@@ -612,6 +613,18 @@ def _verify_artifact_fd(
             raise WorkspaceError(
                 "artifact.corrupt_or_stale",
                 f"Artifact '{entry.relative_path}' is not a regular file in '{generation_id}'.",
+                category="concurrency",
+            )
+        if require_sealed_inode and (
+            st.st_nlink != 1
+            or (st.st_mode & 0o222) != 0
+            or (st.st_dev, st.st_ino) != (entry.dev, entry.ino)
+        ):
+            raise WorkspaceError(
+                "workspace.revision_conflict",
+                f"Artifact '{entry.relative_path}' failed sealed-inode immutability check "
+                f"(nlink={st.st_nlink}, mode={oct(stat.S_IMODE(st.st_mode))}) in "
+                f"'{generation_id}'.",
                 category="concurrency",
             )
         chunks: list[bytes] = []
@@ -664,7 +677,19 @@ def read_verified_artifact_bytes(
     return _verify_artifact_fd(gen_dir, generation_id, entry, collect_bytes=True)
 
 
-def verify_artifact_entry_file(gen_dir: Path, generation_id: str, entry: ArtifactEntry) -> Path:
+def verify_artifact_entry_file(
+    gen_dir: Path,
+    generation_id: str,
+    entry: ArtifactEntry,
+    *,
+    require_sealed_inode: bool = False,
+) -> Path:
     """Verify no symlinks, containment inside *gen_dir*, exact size, and SHA-256 in O(1) memory."""
-    target, _ = _verify_artifact_fd(gen_dir, generation_id, entry, collect_bytes=False)
+    target, _ = _verify_artifact_fd(
+        gen_dir,
+        generation_id,
+        entry,
+        collect_bytes=False,
+        require_sealed_inode=require_sealed_inode,
+    )
     return target

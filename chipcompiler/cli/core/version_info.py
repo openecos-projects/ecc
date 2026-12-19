@@ -8,6 +8,7 @@ Strips redundant aliases (`ecc`, `build_commit`, `cli_contract`, `tools`) from
 from collections.abc import Mapping
 from importlib import metadata
 
+from chipcompiler.utility import version as _version
 from chipcompiler.utility.version import (
     CLI_PROTOCOL_VERSION,
     PDK_SCHEMA,
@@ -17,59 +18,48 @@ from chipcompiler.utility.version import (
     VERSION_SCHEMA,
     WORKSPACE_SCHEMA_VERSION,
 )
-from chipcompiler.utility.version import (
-    build_identity as _utility_build_identity,
-)
+
+__all__ = [
+    "CLI_PROTOCOL_VERSION",
+    "PDK_SCHEMA",
+    "RUNTIME_LABEL",
+    "SUPPORTED_PDK_PROFILES",
+    "UNKNOWN_VERSION",
+    "VERSION_SCHEMA",
+    "WORKSPACE_SCHEMA_VERSION",
+    "build_identity",
+    "distribution_version",
+    "ecc_version",
+    "metadata",
+    "root_version_line",
+    "version_payload",
+    "version_text",
+]
 
 
 def distribution_version(distribution: str, fallback: str | None = None) -> str:
-    try:
-        return metadata.version(distribution)
-    except metadata.PackageNotFoundError:
-        return fallback or UNKNOWN_VERSION
+    return _version.distribution_version(
+        distribution, fallback=fallback, version_reader=metadata.version
+    )
 
 
 def build_identity() -> tuple[str | None, str | None]:
     """Return the (commit, yyyymmdd) pair CI stamps into packaged bundles."""
-    return _utility_build_identity()
+    return _version.build_identity()
 
 
 def ecc_version() -> str:
-    try:
-        from chipcompiler import __version__
-    except ImportError:
-        fallback = None
-    else:
-        fallback = __version__
-    return distribution_version("ecc", fallback=fallback)
+    return _version.ecc_version(dist_version_fn=distribution_version)
 
 
 def version_payload() -> dict[str, int | str | list[str]]:
     """Return the strict 7-field ADR-D7 `ecc version --json` payload."""
-    build_commit, _build_date = build_identity()
-    return {
-        "schema_version": VERSION_SCHEMA,
-        "version": ecc_version(),
-        "commit": build_commit or UNKNOWN_VERSION,
-        "cli_protocol_version": CLI_PROTOCOL_VERSION,
-        "workspace_schema_version": WORKSPACE_SCHEMA_VERSION,
-        "pdk_schema": PDK_SCHEMA,
-        "supported_pdk_profiles": list(SUPPORTED_PDK_PROFILES),
-    }
+    return _version.version_payload(ecc_version_fn=ecc_version, build_identity_fn=build_identity)
 
 
 def root_version_line() -> str:
-    return f"ecc {ecc_version()}"
+    return _version.root_version_line(ecc_version_fn=ecc_version)
 
 
 def version_text(payload: Mapping[str, object], tools: Mapping[str, str]) -> str:
-    tool_lines = tuple(f"{name} {version}" for name, version in tools.items())
-    return "\n".join(
-        (
-            f"ecc {payload.get('version', UNKNOWN_VERSION)}",
-            f"dreamplace {distribution_version('ecc-dreamplace')}",
-            f"ecc_tools {distribution_version('ecc-tools-bin')}",
-            f"runtime {RUNTIME_LABEL}",
-            *tool_lines,
-        )
-    )
+    return _version.version_text(payload, tools, dist_version_fn=distribution_version)

@@ -633,6 +633,7 @@ def run_step_worker(
                 commit_res = gen_store.commit_generation(
                     payload["attempt_id"],
                     upstream_generation_ids=effective_upstream or None,
+                    keep_uncertain_for_ledger=True,
                 )
                 result["active_generation_id"] = commit_res.generation_id
                 result["manifest_sha256"] = commit_res.head.manifest_sha256
