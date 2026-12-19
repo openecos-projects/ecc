@@ -2,32 +2,13 @@
 
 import json
 import re
-import tomllib
-from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
 
 from chipcompiler.data.step.causes import Cause
 from chipcompiler.data.step.failure import FailureKind
 from chipcompiler.diagnostics.model import ActionTier, make_action
-from chipcompiler.utility.json import finite_number
 
 from .context import StepDiagnosticContext
-
-
-def _suggested_core_util(workspace_dir: Path | None) -> float | None:
-    if workspace_dir is None:
-        return None
-    params_path = workspace_dir / "home/params.toml"
-    with suppress(OSError, ValueError):
-        data = tomllib.loads(params_path.read_text(encoding="utf-8"))
-        core = (data.get("params") or {}).get("core")
-        if isinstance(core, dict):
-            raw = core.get("utilitization", core.get("utilization"))
-            current = finite_number(raw)
-            if current is not None and current > 0.40:
-                return round(max(0.35, min(0.60, current - 0.20)), 2)
-    return None
 
 
 def diagnosed(
@@ -39,7 +20,6 @@ def diagnosed(
     tier: ActionTier = ActionTier.GUIDED,
     fork: bool = False,
     kind: FailureKind = FailureKind.INPUT_ERROR,
-    workspace_dir: Path | None = None,
 ) -> Cause:
     if code == "macro.manual_placement_required":
         action = make_action(
@@ -63,31 +43,8 @@ def diagnosed(
     cli_command = f"ecc run --only {step}"
     if fork:
         action_params = {"from_step": step}
-        if step == "pre_floorplan":
-            label = (
-                "Fork a lower-utilization candidate from pre_floorplan to adjust "
-                "floorplan.core_util"
-            )
-            if (suggested := _suggested_core_util(workspace_dir)) is not None:
-                action_params["params"] = {"floorplan.core_util": suggested}
-            util_pct = facts.get("utilization_pct")
-            limit_pct = facts.get("limit_pct")
-            if isinstance(util_pct, (int, float)) and isinstance(limit_pct, (int, float)):
-                hint = (
-                    f"Cell area exceeded core capacity ({util_pct:.2f}% > {limit_pct:.2f}% limit). "
-                    "Fork a candidate from pre_floorplan with a lower floorplan.core_util."
-                )
-            else:
-                hint = (
-                    "Cell area exceeded core capacity (utilization > 100%, impossible to "
-                    "legalize). Fork a candidate from pre_floorplan with a lower "
-                    "floorplan.core_util."
-                )
-        else:
-            label = (
-                "Fork a placement candidate to adjust place.target_density or floorplan.core_util"
-            )
-            hint = label
+        label = "Fork a placement candidate to adjust place.target_density or floorplan.core_util"
+        hint = label
         encoded = json.dumps(action_params, separators=(",", ":"))
         cli_command = (
             f"ecc workspace repair --action fork_candidate --params '{encoded}' "
@@ -124,15 +81,13 @@ class Pattern:
             facts["substage"] = self.substage
         for key, value in match.groupdict().items():
             if value is not None:
-                if key in {"unrouted_nets", "line", "x", "y", "utilization_pct", "limit_pct"} and (
-                    len(value) > 32
-                ):
+                if key in {"unrouted_nets", "line", "x", "y"} and (len(value) > 32):
                     return None
                 facts[key] = (
                     int(value)
                     if key in {"unrouted_nets", "line"}
                     else float(value)
-                    if key in {"x", "y", "utilization_pct", "limit_pct"}
+                    if key in {"x", "y"}
                     else value
                 )
         return diagnosed(
@@ -141,5 +96,4 @@ class Pattern:
             facts,
             target=self.target,
             fork=self.fork,
-            workspace_dir=context.workspace_dir,
         )

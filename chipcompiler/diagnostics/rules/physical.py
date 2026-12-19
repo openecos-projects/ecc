@@ -60,16 +60,6 @@ SIZER = (
         r"(?P<substage>setup_opt|hold_opt|legaliz(?:e|ation)) (?:stage )?failed",
     ),
 )
-UTILIZATION_OVERFLOW = (
-    Pattern(
-        "placement.area_or_density_infeasible",
-        r"utilization\s+(?P<utilization_pct>\d+(?:\.\d+)?)%\s+is\s+larger\s+than\s+the\s+"
-        r"(?P<limit_pct>\d+(?:\.\d+)?)%\s+limit"
-        r"|\[ERROR DPL-0038\]\s+Utilization greater than 100%, impossible to legalize",
-        "pre_floorplan",
-        fork=True,
-    ),
-)
 PLACEMENT = (
     Pattern(
         "placement.area_or_density_infeasible",
