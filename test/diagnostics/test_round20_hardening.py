@@ -446,3 +446,148 @@ def test_r21_05_leftover_staging_tmp_entry_rejected(tmp_path: Path):
         store.commit_generation("T1")
     assert exc.value.code == "workspace.revision_conflict"
     assert store.read_head() is None
+
+
+def test_r22_01_128_char_generation_id_commits_cleanly(tmp_path: Path):
+    """R22-01: Valid 128-character generation ID (resulting in 133-char '<id>.json' marker)
+    commits and clears uncertain markers cleanly without filename-length rejection.
+    """
+    gen_id = "g" * 128
+    step_dir = tmp_path / "01_syn_r2201"
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging(gen_id), ("out.v",), b"long_id_ok")
+
+    res = store.commit_generation(gen_id)
+    assert res.generation_id == gen_id
+    head = store.read_head()
+    assert head is not None and head.active_generation_id == gen_id
+    assert evaluate_resume_eligibility(store).eligible is True
+
+
+def test_r22_02_symlinked_per_gen_pin_dir_blocks_gc_and_release_checks_regular(tmp_path: Path):
+    """R22-02: Symlinked .pins/<gen_id> fails closed (prevents GC claim and stays protected),
+    and release_pin rejects symlinked pin marker files.
+    """
+    from chipcompiler.engine.storage.generations import PINS_DIR_NAME
+
+    step_dir = tmp_path / "01_syn_r2202"
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging("A"), ("out.v",), b"A")
+    store.commit_generation("A")
+    pin_a = store.pin_registry.acquire_pin("A", reader_instance_id="r1")
+    write_staged_bytes_nofollow(store.prepare_staging("B"), ("out.v",), b"B")
+    store.commit_generation("B")
+
+    # Replace .pins/A with a symlink -> fresh store MUST treat A as protected & unclaimable
+    pins_a = store.generations_root / PINS_DIR_NAME / "A"
+    target_dir = tmp_path / "ext_pins"
+    target_dir.mkdir()
+    for f in pins_a.iterdir():
+        f.unlink()
+    pins_a.rmdir()
+    os.symlink(target_dir, pins_a)
+
+    peer = GenerationStore(step_dir, "synthesis")
+    assert "A" in peer.pin_registry.protected_generations()
+    assert peer.pin_registry.try_claim_for_deletion("A") is False
+    deleted, retained = peer.collect_garbage()
+    assert "A" not in deleted and "A" in retained
+
+    # Release against a symlinked pin marker file MUST reject with artifact.symlink_forbidden
+    pins_a.unlink()
+    pins_a.mkdir()
+    victim = tmp_path / "victim.json"
+    victim.write_text("KEEP", encoding="utf-8")
+    os.symlink(victim, pins_a / f"{pin_a.pin_id}.json")
+    with pytest.raises(GenerationCommitError) as exc:
+        peer.pin_registry.release_pin(pin_a)
+    assert exc.value.code == "artifact.symlink_forbidden"
+    assert victim.read_text(encoding="utf-8") == "KEEP"
+
+
+def test_r22_03_reconciliation_rejects_prior_head_from_other_step(tmp_path: Path, monkeypatch):
+    """R22-03: Prior Head + manifest belonging to a different step_id MUST NOT be restored."""
+    import chipcompiler.data.step.generation_staging as staging_mod
+
+    step_dir = tmp_path / "01_syn_r2203"
+    foreign_store = GenerationStore(step_dir, "other_step")
+    write_staged_bytes_nofollow(foreign_store.prepare_staging("A"), ("out.v",), b"foreign_step")
+    foreign_store.commit_generation("A")
+
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging("B"), ("out.v",), b"syn_B")
+    real_replace = staging_mod.os.replace
+    replace_count = 0
+
+    def _move_b_after_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        nonlocal replace_count
+        res = real_replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if dst == "head.json":
+            replace_count += 1
+            if replace_count == 1 and (store.generations_root / "B").is_dir():
+                os.chmod(store.generations_root / "B", 0o755)
+                (store.generations_root / "B").rename(store.generations_root / "B_moved")
+        return res
+
+    monkeypatch.setattr(staging_mod.os, "replace", _move_b_after_replace)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("B")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    assert replace_count == 1
+
+
+def test_r22_04_frozen_timestamp_sibling_move_caught_by_reverse_sweep(tmp_path: Path, monkeypatch):
+    """R22-04: Even if directory timestamps are frozen identically across a sibling-dir move,
+    the reverse-order verification sweep detects the moved artifact and aborts commit.
+    """
+    import chipcompiler.engine.storage.seal_cleanup as sc_mod
+
+    step_dir = tmp_path / "01_syn_r2204"
+    store = GenerationStore(step_dir, "synthesis")
+    stg = store.prepare_staging("FM1")
+    write_staged_bytes_nofollow(stg, ("d1", "keep.v"), b"keep")
+    write_staged_bytes_nofollow(stg, ("d2", "mover.v"), b"mover")
+
+    real_listdir = sc_mod.os.listdir
+    real_fstat = sc_mod.os.fstat
+    d1_ino = (stg / "d1").lstat().st_ino
+    d2_ino = (stg / "d2").lstat().st_ino
+    moved = False
+
+    def _frozen_fstat(fd: int):
+        st = real_fstat(fd)
+        if st.st_ino in {d1_ino, d2_ino}:
+            # Freeze directory mtime_ns/ctime_ns so timestamp equality cannot mask the move
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    0,
+                    0,
+                    0,
+                )
+            )
+        return st
+
+    def _move_on_first_d1_list(path="."):
+        nonlocal moved
+        names = real_listdir(path)
+        if not moved and names == ["keep.v"] and (stg / "d2" / "mover.v").exists():
+            moved = True
+            (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+        return names
+
+    monkeypatch.setattr(sc_mod.os, "fstat", _frozen_fstat)
+    monkeypatch.setattr(sc_mod.os, "listdir", _move_on_first_d1_list)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("FM1")
+    monkeypatch.undo()
+    assert moved is True
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store.read_head() is None

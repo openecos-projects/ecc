@@ -100,6 +100,8 @@ def rename_dir_noreplace(
 
 def scan_verified_staging_tree(
     staging_attempt_fd: int,
+    *,
+    reverse_order: bool = False,
 ) -> tuple[
     dict[tuple[str, ...], tuple[int, int]],
     dict[tuple[str, ...], StagingDirSnapshot],
@@ -126,7 +128,7 @@ def scan_verified_staging_tree(
             pre_dir_st.st_mtime_ns,
             pre_dir_st.st_ctime_ns,
         )
-        for name in sorted(os.listdir(cur_fd)):
+        for name in sorted(os.listdir(cur_fd), reverse=reverse_order):
             rel_tuple = (*prefix, name)
             rel_str = "/".join(rel_tuple)
             if name.startswith(".") and ".tmp." in name:
@@ -264,22 +266,24 @@ def verify_staging_tree_consistent(
     expected_dir_snapshots: Mapping[tuple[str, ...], StagingDirSnapshot],
     expected_file_snapshots: Mapping[tuple[str, ...], StagingFileSnapshot],
 ) -> None:
-    """Re-enumerate and re-hash ``staging_attempt_fd`` to ensure membership, dir timestamp, and
-    content invariance across Pass 1 and Pass 2 (R20-06 / R21-04).
+    """Re-enumerate in reverse AND forward order to ensure membership, dir timestamp, and
+    content invariance across Pass 1 and Pass 2 (R20-06 / R21-04 / R22-04).
     """
-    post_subtree_ids, post_dir_snapshots, post_file_snapshots, _ = scan_verified_staging_tree(
-        staging_attempt_fd
-    )
-    if (
-        post_subtree_ids != dict(expected_subtree_ids)
-        or post_dir_snapshots != dict(expected_dir_snapshots)
-        or post_file_snapshots != dict(expected_file_snapshots)
-    ):
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            "Staging directory membership, timestamps, or contents changed concurrently.",
-            category="concurrency",
+    for rev in (True, False):
+        post_subtree_ids, post_dir_snapshots, post_file_snapshots, _ = scan_verified_staging_tree(
+            staging_attempt_fd,
+            reverse_order=rev,
         )
+        if (
+            post_subtree_ids != dict(expected_subtree_ids)
+            or post_dir_snapshots != dict(expected_dir_snapshots)
+            or post_file_snapshots != dict(expected_file_snapshots)
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                "Staging directory membership, timestamps, or contents changed concurrently.",
+                category="concurrency",
+            )
 
 
 def verify_src_fd_unchanged(
