@@ -501,7 +501,7 @@ def test_r17_03_cleanup_eio_and_foreign_staging_replacement_fail_safe(tmp_path: 
 
     def _swap_staging_on_head(*args, **kwargs):
         res = real_write_head(*args, **kwargs)
-        moved = tmp_path / "old_stg_w2"
+        moved = store_b.staging_root / "old_stg_w2"
         (store_b.staging_root / "W2").rename(moved)
         os.chmod(foreign_dir, 0o755)
         foreign_dir.rename(store_b.staging_root / "W2")

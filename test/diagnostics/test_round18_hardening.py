@@ -235,7 +235,7 @@ def test_r18_03_staging_bound_to_verified_fd_and_retains_mutable_staging_post_he
     real_build = commit_mod.build_sealed_assembly
 
     def _swap_staging_before_seal(*args, **kwargs):
-        (store_a.staging_root / "B1").rename(tmp_path / "original_b1_moved")
+        (store_a.staging_root / "B1").rename(store_a.staging_root / "original_b1_moved")
         foreign_stg.rename(store_a.staging_root / "B1")
         return real_build(*args, **kwargs)
 
@@ -296,7 +296,8 @@ def test_r19_head_swap_dir_fsync_eio_and_false_prior_reconciliation(tmp_path: Pa
     assert swapped is True
     assert exc_a.value.code == "workspace.revision_conflict"
     assert retired == []
-    assert store_a.read_head() is not None and store_a.read_head().active_generation_id == "A"
+    head_a = store_a.read_head()
+    assert head_a is not None and head_a.active_generation_id == "A"
 
     # (b) Moving B + dir fsync EIO reconciles Head back to verified intact A
     step_b = tmp_path / "01_syn_r19b"

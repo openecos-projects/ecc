@@ -98,6 +98,65 @@ def rename_dir_noreplace(
     )
 
 
+def quiesce_staging_tree(staging_attempt_fd: int, *, max_rounds: int = 16) -> None:
+    """Enforce staging writer quiescence by freezing every directory read-only (``0o500``).
+
+    Closes R22-04: repeats until a complete traversal observes zero writable directories so no
+    file can be created, removed, or moved between sibling directories during Pass 1 or Pass 2.
+    """
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+    def _freeze_pass(cur_fd: int, prefix: tuple[str, ...]) -> int:
+        frozen_now = 0
+        st = os.fstat(cur_fd)
+        if (st.st_mode & 0o222) != 0:
+            os.fchmod(cur_fd, 0o500)
+            frozen_now += 1
+        for name in sorted(os.listdir(cur_fd)):
+            rel_tuple = (*prefix, name)
+            rel_str = "/".join(rel_tuple)
+            try:
+                lst = os.lstat(name, dir_fd=cur_fd)
+            except OSError as exc:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staged entry '{rel_str}' vanished while quiescing staging: {exc}",
+                    category="concurrency",
+                ) from exc
+            if stat.S_ISLNK(lst.st_mode):
+                raise GenerationCommitError(
+                    "artifact.symlink_forbidden",
+                    f"Symlink forbidden inside immutable generation: {rel_str}",
+                    category="contract",
+                )
+            if stat.S_ISDIR(lst.st_mode):
+                try:
+                    child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    _raise_dir_open_error(
+                        exc,
+                        rel_str,
+                        path_for_lstat=name,
+                        dir_fd=cur_fd,
+                        error_cls=GenerationCommitError,
+                        category="contract",
+                    )
+                try:
+                    frozen_now += _freeze_pass(child_fd, rel_tuple)
+                finally:
+                    os.close(child_fd)
+        return frozen_now
+
+    for _ in range(max_rounds):
+        if _freeze_pass(staging_attempt_fd, ()) == 0:
+            return
+    raise GenerationCommitError(
+        "workspace.revision_conflict",
+        "Staging directory tree failed to reach quiescence before seal.",
+        category="concurrency",
+    )
+
+
 def scan_verified_staging_tree(
     staging_attempt_fd: int,
     *,
@@ -122,6 +181,12 @@ def scan_verified_staging_tree(
 
     def _walk(cur_fd: int, prefix: tuple[str, ...]) -> None:
         pre_dir_st = os.fstat(cur_fd)
+        if (pre_dir_st.st_mode & 0o222) != 0:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Staging directory '{'/'.join(prefix) or '.'}' is not quiescent (writable).",
+                category="concurrency",
+            )
         pre_dir_snap: StagingDirSnapshot = (
             pre_dir_st.st_dev,
             pre_dir_st.st_ino,
@@ -248,7 +313,7 @@ def scan_verified_staging_tree(
             post_dir_st.st_mtime_ns,
             post_dir_st.st_ctime_ns,
         )
-        if post_dir_snap != pre_dir_snap:
+        if (post_dir_st.st_mode & 0o222) != 0 or post_dir_snap != pre_dir_snap:
             raise GenerationCommitError(
                 "workspace.revision_conflict",
                 f"Staging directory '{'/'.join(prefix) or '.'}' mutated during enumeration.",
