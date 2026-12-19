@@ -47,6 +47,7 @@ from chipcompiler.engine.storage.seal import (
     cleanup_sealed_assembly,
 )
 from chipcompiler.engine.storage.seal_cleanup import (
+    quiesce_staging_tree,
     rename_dir_noreplace,
     scan_verified_staging_tree,
 )
@@ -402,7 +403,8 @@ def commit_generation_locked(
         sa_st = os.fstat(staging_attempt_fd)
         expected_staging_attempt_id = (sa_st.st_dev, sa_st.st_ino)
 
-        # Pass 1 (READ-ONLY fd-bound full-tree validation & SHA-256 snapshot — R8-01/R18-03/R21-04).
+        # Pass 1 (READ-ONLY fd-bound quiescence, full-tree validation & SHA-256 snapshot).
+        quiesce_staging_tree(staging_attempt_fd)
         (
             staging_subtree_ids,
             staging_dir_snapshots,

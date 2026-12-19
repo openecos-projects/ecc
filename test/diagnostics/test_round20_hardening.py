@@ -202,7 +202,11 @@ def test_r20_06_concurrent_staging_file_addition_detected(tmp_path: Path, monkey
         nonlocal added
         if not added:
             added = True
+            with pytest.raises(PermissionError):
+                write_staged_bytes_nofollow(stg, ("b.v",), b"blocked_by_quiescence")
+            os.chmod(stg, 0o755)
             write_staged_bytes_nofollow(stg, ("b.v",), b"late_file_b")
+            os.chmod(stg, 0o500)
         return real_build(**kwargs)
 
     monkeypatch.setattr(commit_mod, "build_sealed_assembly", _add_file_after_pass1)
@@ -415,14 +419,23 @@ def test_r21_04_moving_file_between_sibling_staging_dirs_detected(tmp_path: Path
     write_staged_bytes_nofollow(stg, ("d2", "mover.v"), b"mover")
 
     real_listdir = sc_mod.os.listdir
+    d1_visits = 0
     moved = False
 
     def _move_between_siblings(path="."):
-        nonlocal moved
+        nonlocal d1_visits, moved
         names = real_listdir(path)
-        if not moved and names == ["keep.v"] and (stg / "d2" / "mover.v").exists():
-            moved = True
-            (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+        if names == ["keep.v"]:
+            d1_visits += 1
+            if not moved and d1_visits == 3 and (stg / "d2" / "mover.v").exists():
+                moved = True
+                with pytest.raises(PermissionError):
+                    (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+                os.chmod(stg / "d1", 0o755)
+                os.chmod(stg / "d2", 0o755)
+                (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+                os.chmod(stg / "d1", 0o500)
+                os.chmod(stg / "d2", 0o500)
         return names
 
     monkeypatch.setattr(sc_mod.os, "listdir", _move_between_siblings)
@@ -448,20 +461,27 @@ def test_r21_05_leftover_staging_tmp_entry_rejected(tmp_path: Path):
     assert store.read_head() is None
 
 
-def test_r22_01_128_char_generation_id_commits_cleanly(tmp_path: Path):
-    """R22-01: Valid 128-character generation ID (resulting in 133-char '<id>.json' marker)
-    commits and clears uncertain markers cleanly without filename-length rejection.
+def test_r22_01_128_char_and_multibyte_generation_ids_bounded_temp_names(tmp_path: Path):
+    """R22-01: Valid 128-char ASCII and 240-byte multibyte IDs commit cleanly with fixed-length
+    bounded temp names; >240-byte multibyte IDs are rejected upfront before publication.
     """
-    gen_id = "g" * 128
-    step_dir = tmp_path / "01_syn_r2201"
-    store = GenerationStore(step_dir, "synthesis")
-    write_staged_bytes_nofollow(store.prepare_staging(gen_id), ("out.v",), b"long_id_ok")
+    for idx, gen_id in enumerate(("g" * 128, "é" * 120)):
+        step_dir = tmp_path / f"01_syn_r2201_{idx}"
+        store = GenerationStore(step_dir, "synthesis")
+        write_staged_bytes_nofollow(store.prepare_staging(gen_id), ("out.v",), b"long_id_ok")
 
-    res = store.commit_generation(gen_id)
-    assert res.generation_id == gen_id
-    head = store.read_head()
-    assert head is not None and head.active_generation_id == gen_id
-    assert evaluate_resume_eligibility(store).eligible is True
+        res = store.commit_generation(gen_id)
+        assert res.generation_id == gen_id
+        head = store.read_head()
+        assert head is not None and head.active_generation_id == gen_id
+        assert evaluate_resume_eligibility(store).eligible is True
+
+    # 124-char multibyte ID (248 UTF-8 bytes > 240-byte cap) is rejected upfront
+    step_bad = tmp_path / "01_syn_r2201_bad"
+    store_bad = GenerationStore(step_bad, "synthesis")
+    with pytest.raises(GenerationCommitError) as exc:
+        store_bad.prepare_staging("é" * 124)
+    assert exc.value.code == "artifact.path_traversal"
 
 
 def test_r22_02_symlinked_per_gen_pin_dir_blocks_gc_and_release_checks_regular(tmp_path: Path):
@@ -537,9 +557,9 @@ def test_r22_03_reconciliation_rejects_prior_head_from_other_step(tmp_path: Path
     assert replace_count == 1
 
 
-def test_r22_04_frozen_timestamp_sibling_move_caught_by_reverse_sweep(tmp_path: Path, monkeypatch):
-    """R22-04: Even if directory timestamps are frozen identically across a sibling-dir move,
-    the reverse-order verification sweep detects the moved artifact and aborts commit.
+def test_r22_04_repeated_sibling_moves_blocked_by_staging_quiescence(tmp_path: Path, monkeypatch):
+    """R22-04: Quiescing staging directories to 0o500 BEFORE Pass-1 enumeration blocks repeated
+    sibling-directory moves (even with frozen timestamps) with EACCES so no artifact is omitted.
     """
     import chipcompiler.engine.storage.seal_cleanup as sc_mod
 
@@ -553,12 +573,11 @@ def test_r22_04_frozen_timestamp_sibling_move_caught_by_reverse_sweep(tmp_path: 
     real_fstat = sc_mod.os.fstat
     d1_ino = (stg / "d1").lstat().st_ino
     d2_ino = (stg / "d2").lstat().st_ino
-    moved = False
+    eacces_blocks = 0
 
     def _frozen_fstat(fd: int):
         st = real_fstat(fd)
         if st.st_ino in {d1_ino, d2_ino}:
-            # Freeze directory mtime_ns/ctime_ns so timestamp equality cannot mask the move
             return os.stat_result(
                 (
                     st.st_mode,
@@ -575,19 +594,32 @@ def test_r22_04_frozen_timestamp_sibling_move_caught_by_reverse_sweep(tmp_path: 
             )
         return st
 
-    def _move_on_first_d1_list(path="."):
-        nonlocal moved
+    def _attempt_repeated_move(path="."):
+        nonlocal eacces_blocks
         names = real_listdir(path)
-        if not moved and names == ["keep.v"] and (stg / "d2" / "mover.v").exists():
-            moved = True
-            (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+        # During Pass-1/2 scans (when d1 & d2 are quiesced 0o500), try moving mover.v on every sweep
+        if (
+            isinstance(path, int)
+            and real_fstat(path).st_ino in {d1_ino, d2_ino}
+            and (real_fstat(path).st_mode & 0o222) == 0
+        ):
+            src = (
+                stg / "d2" / "mover.v"
+                if (stg / "d2" / "mover.v").exists()
+                else stg / "d1" / "mover.v"
+            )
+            dst = stg / "d1" / "mover.v" if src.parent.name == "d2" else stg / "d2" / "mover.v"
+            try:
+                src.rename(dst)
+            except PermissionError:
+                eacces_blocks += 1
         return names
 
     monkeypatch.setattr(sc_mod.os, "fstat", _frozen_fstat)
-    monkeypatch.setattr(sc_mod.os, "listdir", _move_on_first_d1_list)
-    with pytest.raises(GenerationCommitError) as exc:
-        store.commit_generation("FM1")
+    monkeypatch.setattr(sc_mod.os, "listdir", _attempt_repeated_move)
+    res = store.commit_generation("FM1")
     monkeypatch.undo()
-    assert moved is True
-    assert exc.value.code == "workspace.revision_conflict"
-    assert store.read_head() is None
+    assert eacces_blocks >= 2
+    assert (res.generation_dir / "d1" / "keep.v").read_bytes() == b"keep"
+    assert (res.generation_dir / "d2" / "mover.v").read_bytes() == b"mover"
+    assert evaluate_resume_eligibility(store).eligible is True

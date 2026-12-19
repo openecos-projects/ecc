@@ -85,6 +85,7 @@ def validate_single_component(
     forbid_dot_prefix: bool = False,
     forbidden_names: Sequence[str] = (),
     max_length: int = 128,
+    max_bytes: int = 240,
     error_cls: type[WorkspaceError] = WorkspaceError,
     category: str = "auth_security",
 ) -> str:
@@ -94,6 +95,7 @@ def validate_single_component(
         or not value
         or value != value.strip()
         or len(value) > max_length
+        or len(value.encode("utf-8")) > max_bytes
         or "/" in value
         or "\\" in value
         or "\x00" in value

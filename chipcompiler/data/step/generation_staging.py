@@ -121,7 +121,7 @@ def _stage_to_parent_fd(
     error-path ``os.unlink``, and post-replace destination inode verification (R20-07).
     """
     _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
-    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    tmp_name = f".ecc.tmp.{os.getpid()}.{uuid.uuid4().hex[:12]}"
 
     def _populate(wfd: int) -> None:
         if src_fd is not None:
@@ -226,6 +226,7 @@ def write_staged_bytes_nofollow(
         relative_parts[-1],
         label="staged filename",
         max_length=255,
+        max_bytes=255,
         error_cls=error_cls,
         category="contract",
     )
@@ -267,6 +268,7 @@ def copy_file_to_staging_nofollow(
         relative_parts[-1],
         label="staged filename",
         max_length=255,
+        max_bytes=255,
         error_cls=error_cls,
         category="contract",
     )
@@ -339,11 +341,13 @@ def write_json_in_dir_fd(
         filename,
         label="json filename",
         max_length=255,
+        max_bytes=255,
         error_cls=error_cls,
         category="contract",
     )
     raw = serialize_canonical_json(payload)
-    tmp_name = f".{safe_name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    tmp_prefix = ".head.json.tmp." if safe_name == "head.json" else ".ecc.tmp."
+    tmp_name = f"{tmp_prefix}{os.getpid()}.{uuid.uuid4().hex[:12]}"
 
     o_tmpfile = getattr(os, "O_TMPFILE", 0)
     if o_tmpfile:
