@@ -267,3 +267,182 @@ def test_r20_08_absent_head_rejected_when_previous_active_generation_required(tm
         store.commit_generation("B", previous_active_generation_id="A")
     assert exc.value.code == "workspace.revision_conflict"
     assert store.read_head() is None
+
+
+def test_r20_05_zero_abort_rmdir_on_seal_failure(tmp_path: Path, monkeypatch):
+    """R20-05: Aborting mid-seal invokes zero os.rmdir or os.unlink calls."""
+    import errno
+    import stat
+
+    import chipcompiler.engine.storage.seal as seal_mod
+    import chipcompiler.engine.storage.seal_cleanup as sc_mod
+
+    step_dir = tmp_path / "01_syn_r2005"
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging("AB1"), ("out.v",), b"payload")
+
+    real_fsync = seal_mod.os.fsync
+    rmdirs: list[object] = []
+
+    def _fail_reg_fsync(fd: int) -> None:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, "abort seal")
+        real_fsync(fd)
+
+    def _forbid_rmdir(path, *, dir_fd=None):
+        rmdirs.append((path, dir_fd))
+        raise AssertionError(f"abort path must not call os.rmdir: {path}")
+
+    monkeypatch.setattr(seal_mod.os, "fsync", _fail_reg_fsync)
+    monkeypatch.setattr(sc_mod.os, "rmdir", _forbid_rmdir)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("AB1")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    assert rmdirs == []
+
+
+def test_r21_01_single_stable_lock_identity_before_and_after_home_exists(tmp_path: Path):
+    """R21-01: Step lock uses ONE stable path (<ws>/home/.step_locks/<step>.lock) regardless of
+    whether ws/home/ existed before the first writer started.
+    """
+    from chipcompiler.data.step.generation_lock import STEP_LOCKS_DIR_NAME, _open_step_lock_fd
+    from chipcompiler.diagnostics.model import WorkspaceError
+
+    ws_dir = tmp_path / "ws_r2101"
+    ws_dir.mkdir()
+    step_dir = ws_dir / "01_synthesis_ecc"
+    assert not (ws_dir / "home").exists()
+
+    first = _open_step_lock_fd(step_dir, create=True, error_cls=WorkspaceError)
+    assert first is not None
+    p1, l1 = first
+    try:
+        ino1 = (os.fstat(l1).st_dev, os.fstat(l1).st_ino)
+        assert (ws_dir / "home" / STEP_LOCKS_DIR_NAME / "01_synthesis_ecc.lock").is_file()
+        second = _open_step_lock_fd(step_dir, create=True, error_cls=WorkspaceError)
+        assert second is not None
+        p2, l2 = second
+        try:
+            ino2 = (os.fstat(l2).st_dev, os.fstat(l2).st_ino)
+            assert ino1 == ino2
+        finally:
+            os.close(l2)
+            os.close(p2)
+    finally:
+        os.close(l1)
+        os.close(p1)
+
+
+def test_r21_02_uncertain_symlink_rejected_and_head_preserved(tmp_path: Path):
+    """R21-02: Pre-existing .uncertain -> . symlink with attempt_id='head' MUST fail closed
+    without following the symlink or deleting head.json.
+    """
+    step_dir = tmp_path / "01_syn_r2102"
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging("A"), ("out.v",), b"prior_A")
+    store.commit_generation("A")
+    head_before = store.head_path.read_bytes()
+
+    uncertain_link = store.generations_root / UNCERTAIN_DIR_NAME
+    if uncertain_link.exists():
+        for f in uncertain_link.iterdir():
+            f.unlink()
+        uncertain_link.rmdir()
+    os.symlink(".", uncertain_link)
+
+    write_staged_bytes_nofollow(store.prepare_staging("head"), ("out.v",), b"new_head")
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("head")
+    assert exc.value.code == "artifact.symlink_forbidden"
+    assert store.head_path.read_bytes() == head_before
+
+
+def test_r21_03_reconciliation_rejects_mismatched_prior_writer_generation(
+    tmp_path: Path, monkeypatch
+):
+    """R21-03: Prior Head whose writer_generation disagrees with its manifest MUST NOT be
+    restored during rollback reconciliation.
+    """
+    import chipcompiler.data.step.generation_staging as staging_mod
+
+    step_dir = tmp_path / "01_syn_r2103"
+    store = GenerationStore(step_dir, "synthesis")
+    write_staged_bytes_nofollow(store.prepare_staging("A"), ("out.v",), b"prior_A")
+    store.commit_generation("A")
+
+    # Mutate prior head.json writer_generation so it disagrees with A's manifest (writer_gen=1)
+    bad_head = json.loads(store.head_path.read_text(encoding="utf-8"))
+    bad_head["writer_generation"] = 99
+    store.head_path.write_text(
+        json.dumps(bad_head, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    write_staged_bytes_nofollow(store.prepare_staging("B"), ("out.v",), b"next_B")
+    real_replace = staging_mod.os.replace
+    replace_count = 0
+
+    def _move_b_after_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        nonlocal replace_count
+        res = real_replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if dst == "head.json":
+            replace_count += 1
+            if replace_count == 1 and (store.generations_root / "B").is_dir():
+                os.chmod(store.generations_root / "B", 0o755)
+                (store.generations_root / "B").rename(store.generations_root / "B_moved")
+        return res
+
+    monkeypatch.setattr(staging_mod.os, "replace", _move_b_after_replace)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("B")
+    monkeypatch.undo()
+    assert exc.value.code == "workspace.revision_conflict"
+    # Rollback MUST NOT write a second os.replace restoring inconsistent writer_generation=99 A
+    assert replace_count == 1
+    assert evaluate_resume_eligibility(store).eligible is False
+
+
+def test_r21_04_moving_file_between_sibling_staging_dirs_detected(tmp_path: Path, monkeypatch):
+    """R21-04: Moving a staged file between sibling dirs during enumeration mutates dir
+    timestamps and aborts commit instead of omitting a continuously present artifact.
+    """
+    import chipcompiler.engine.storage.seal_cleanup as sc_mod
+
+    step_dir = tmp_path / "01_syn_r2104"
+    store = GenerationStore(step_dir, "synthesis")
+    stg = store.prepare_staging("M1")
+    write_staged_bytes_nofollow(stg, ("d1", "keep.v"), b"keep")
+    write_staged_bytes_nofollow(stg, ("d2", "mover.v"), b"mover")
+
+    real_listdir = sc_mod.os.listdir
+    moved = False
+
+    def _move_between_siblings(path="."):
+        nonlocal moved
+        names = real_listdir(path)
+        if not moved and names == ["keep.v"] and (stg / "d2" / "mover.v").exists():
+            moved = True
+            (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+        return names
+
+    monkeypatch.setattr(sc_mod.os, "listdir", _move_between_siblings)
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("M1")
+    monkeypatch.undo()
+    assert moved is True
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store.read_head() is None
+
+
+def test_r21_05_leftover_staging_tmp_entry_rejected(tmp_path: Path):
+    """R21-05: Leftover .<leaf>.tmp.* file inside staging aborts commit instead of publishing."""
+    step_dir = tmp_path / "01_syn_r2105"
+    store = GenerationStore(step_dir, "synthesis")
+    stg = store.prepare_staging("T1")
+    write_staged_bytes_nofollow(stg, ("out.v",), b"good")
+    (stg / ".out.v.tmp.9999.deadbeef").write_bytes(b"stale_temp")
+
+    with pytest.raises(GenerationCommitError) as exc:
+        store.commit_generation("T1")
+    assert exc.value.code == "workspace.revision_conflict"
+    assert store.read_head() is None

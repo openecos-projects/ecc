@@ -5,15 +5,23 @@ Extracted from ``chipcompiler.engine.storage.generations`` to keep modules cohes
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data.step.generation_lock import rmtree_in_dir_fd, verify_dir_fd_identity
+from chipcompiler.data.step.generation_lock import (
+    _raise_dir_open_error,
+    rmtree_in_dir_fd,
+    verify_dir_fd_identity,
+)
+from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
 from chipcompiler.data.step.generation_verify import (
     read_generation_head,
     verify_generation_head_and_manifest,
@@ -24,10 +32,56 @@ from chipcompiler.engine.storage.nfs_probe import (
     UNCERTAIN_DIR_NAME,
     GenerationCommitError,
     _cross_process_store_lock,
-    _fsync_dir,
     _validate_generation_id,
-    _write_json_durable,
 )
+
+
+def _open_gen_subdir_nofollow(
+    gen_fd: int,
+    parts: Sequence[str],
+    *,
+    create: bool,
+    error_cls: type[WorkspaceError] = GenerationCommitError,
+) -> int | None:
+    """Traverse/create subdirectories strictly anchored at ``gen_fd`` with ``O_NOFOLLOW``."""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.dup(gen_fd)
+    try:
+        for part in parts:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    os.close(cur_fd)
+                    return None
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o755, dir_fd=cur_fd)
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    _raise_dir_open_error(
+                        exc,
+                        part,
+                        path_for_lstat=part,
+                        dir_fd=cur_fd,
+                        error_cls=error_cls,
+                        category="contract",
+                    )
+            except OSError as exc:
+                _raise_dir_open_error(
+                    exc,
+                    part,
+                    path_for_lstat=part,
+                    dir_fd=cur_fd,
+                    error_cls=error_cls,
+                    category="contract",
+                )
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
 
 
 @dataclass(frozen=True)
@@ -139,7 +193,7 @@ class ReaderPinRegistry:
             self._pins.setdefault(safe_id, {})
 
     def mark_commit_uncertain(self, generation_id: str) -> None:
-        """Persist a durable COMMIT_UNCERTAIN marker protecting *generation_id* from GC (R13-03)."""
+        """Persist a durable COMMIT_UNCERTAIN marker anchored to ``gen_fd`` (R13-03/R21-02)."""
         safe_id = _validate_generation_id(
             generation_id,
             label="generation_id",
@@ -150,13 +204,22 @@ class ReaderPinRegistry:
         with _cross_process_store_lock(gen_root, create=True) as gen_fd, self._lock:
             if gen_fd is not None and gen_root is not None:
                 verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+                ufd = _open_gen_subdir_nofollow(gen_fd, (UNCERTAIN_DIR_NAME,), create=True)
+                assert ufd is not None
+                try:
+                    write_json_in_dir_fd(
+                        ufd,
+                        f"{safe_id}.json",
+                        {"generation_id": safe_id, "marked_at": time.time()},
+                        mode=0o600,
+                        error_cls=GenerationCommitError,
+                    )
+                finally:
+                    os.close(ufd)
             self._states[safe_id] = "commit_uncertain"
-            upath = self._uncertain_path(safe_id)
-            if upath is not None:
-                _write_json_durable(upath, {"generation_id": safe_id, "marked_at": time.time()})
 
     def clear_commit_uncertain(self, generation_id: str) -> None:
-        """Remove a COMMIT_UNCERTAIN marker durably after Head publication completes (R13-03)."""
+        """Remove a COMMIT_UNCERTAIN marker anchored strictly to ``gen_fd`` (R13-03/R21-02)."""
         safe_id = _validate_generation_id(
             generation_id,
             label="generation_id",
@@ -167,14 +230,32 @@ class ReaderPinRegistry:
         with _cross_process_store_lock(gen_root, create=False) as gen_fd, self._lock:
             if gen_fd is not None and gen_root is not None:
                 verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+                ufd = _open_gen_subdir_nofollow(gen_fd, (UNCERTAIN_DIR_NAME,), create=False)
+                if ufd is not None:
+                    try:
+                        fname = f"{safe_id}.json"
+                        try:
+                            ust = os.lstat(fname, dir_fd=ufd)
+                        except FileNotFoundError:
+                            ust = None
+                        if ust is not None:
+                            if stat.S_ISLNK(ust.st_mode) or not stat.S_ISREG(ust.st_mode):
+                                raise GenerationCommitError(
+                                    "artifact.symlink_forbidden",
+                                    f"Uncertain marker '{fname}' is not a regular file.",
+                                    category="contract",
+                                )
+                            try:
+                                os.unlink(fname, dir_fd=ufd)
+                            except OSError as exc:
+                                if exc.errno != errno.ENOENT:
+                                    raise
+                            with suppress(OSError):
+                                os.fsync(ufd)
+                    finally:
+                        os.close(ufd)
             if self._states.get(safe_id) == "commit_uncertain":
                 self._states.pop(safe_id, None)
-            upath = self._uncertain_path(safe_id)
-            if upath is not None:
-                upath.unlink(missing_ok=True)
-                if upath.parent.is_dir() and not upath.parent.is_symlink():
-                    with suppress(OSError):
-                        _fsync_dir(upath.parent)
 
     def acquire_pin(
         self,
@@ -192,7 +273,7 @@ class ReaderPinRegistry:
             category="auth_security",
         )
         gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=True), self._lock:
+        with _cross_process_store_lock(gen_root, create=True) as gen_fd, self._lock:
             state = self._states.get(safe_id)
             head_status, disk_head = self._disk_active_head_status()
             if head_status == "corrupt":
@@ -233,32 +314,50 @@ class ReaderPinRegistry:
                 boot_id=boot_id,
                 process_start_id=process_start_id,
             )
+            if gen_fd is not None and gen_root is not None:
+                verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+                pfd = _open_gen_subdir_nofollow(gen_fd, (PINS_DIR_NAME, safe_id), create=True)
+                assert pfd is not None
+                try:
+                    write_json_in_dir_fd(
+                        pfd,
+                        f"{pin.pin_id}.json",
+                        {
+                            "pin_id": pin.pin_id,
+                            "generation_id": safe_id,
+                            "reader_instance_id": reader_instance_id,
+                            "host_id": host_id,
+                            "boot_id": boot_id,
+                            "process_start_id": process_start_id,
+                            "pid": os.getpid(),
+                        },
+                        mode=0o600,
+                        error_cls=GenerationCommitError,
+                    )
+                finally:
+                    os.close(pfd)
             self._pins.setdefault(safe_id, {})[pin.pin_id] = pin
-            pdir = self._pins_dir(safe_id)
-            if pdir is not None:
-                _write_json_durable(
-                    pdir / f"{pin.pin_id}.json",
-                    {
-                        "pin_id": pin.pin_id,
-                        "generation_id": safe_id,
-                        "reader_instance_id": reader_instance_id,
-                        "host_id": host_id,
-                        "boot_id": boot_id,
-                        "process_start_id": process_start_id,
-                        "pid": os.getpid(),
-                    },
-                )
             return pin
 
     def release_pin(self, pin: ReaderPin) -> None:
         gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=False), self._lock:
+        with _cross_process_store_lock(gen_root, create=False) as gen_fd, self._lock:
             gen_pins = self._pins.get(pin.generation_id)
             if gen_pins:
                 gen_pins.pop(pin.pin_id, None)
-            pdir = self._pins_dir(pin.generation_id)
-            if pdir is not None:
-                (pdir / f"{pin.pin_id}.json").unlink(missing_ok=True)
+            if gen_fd is not None and gen_root is not None:
+                verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+                pfd = _open_gen_subdir_nofollow(
+                    gen_fd, (PINS_DIR_NAME, pin.generation_id), create=False
+                )
+                if pfd is not None:
+                    try:
+                        with suppress(FileNotFoundError):
+                            os.unlink(f"{pin.pin_id}.json", dir_fd=pfd)
+                        with suppress(OSError):
+                            os.fsync(pfd)
+                    finally:
+                        os.close(pfd)
 
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""
@@ -316,6 +415,11 @@ class ReaderPinRegistry:
                     return False
             if self._states.get(safe_id) not in {"retiring", None}:
                 return False
+            if self._generations_root is not None and (
+                (self._generations_root / PINS_DIR_NAME).is_symlink()
+                or (self._generations_root / UNCERTAIN_DIR_NAME).is_symlink()
+            ):
+                return False
             if self._pins.get(safe_id) or self._has_disk_pins(safe_id):
                 return False
             upath = self._uncertain_path(safe_id)
@@ -358,7 +462,9 @@ class ReaderPinRegistry:
                 and self._generations_root.is_dir()
             ):
                 pins_root = self._generations_root / PINS_DIR_NAME
-                if not pins_root.is_symlink() and pins_root.is_dir():
+                if pins_root.is_symlink():
+                    protected.update(self._existing_disk_generations())
+                elif pins_root.is_dir():
                     for gdir in pins_root.iterdir():
                         if (
                             not gdir.is_symlink()
@@ -371,7 +477,9 @@ class ReaderPinRegistry:
                         ):
                             protected.add(gdir.name)
                 uncertain_root = self._generations_root / UNCERTAIN_DIR_NAME
-                if not uncertain_root.is_symlink() and uncertain_root.is_dir():
+                if uncertain_root.is_symlink():
+                    protected.update(self._existing_disk_generations())
+                elif uncertain_root.is_dir():
                     for ufile in uncertain_root.iterdir():
                         if not ufile.is_symlink() and ufile.is_file() and ufile.suffix == ".json":
                             protected.add(ufile.stem)

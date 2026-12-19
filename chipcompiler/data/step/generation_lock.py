@@ -411,42 +411,32 @@ def _open_step_lock_fd(
     create: bool,
     error_cls: type[WorkspaceError],
 ) -> tuple[int, int] | None:
-    """Open stable lock file for *step_dir*: ``<ws>/home/.step_locks/<step>.lock`` when
-    workspace ``home/`` exists (serializing even missing step dirs — R14-F08), else
-    ``<step_dir>/.generations.lock``.
+    """Open ONE stable lock file ``<ws>/home/.step_locks/<step>.lock`` across the entire lifecycle.
+
+    Closes R21-01: never switches lock file location based on whether ``home/`` or ``step_dir``
+    already exists so concurrent writers always synchronize on the exact same lock inode.
     """
     ws_dir = step_dir.parent
-    home_dir = ws_dir / "home"
-    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    if home_dir.is_dir() and not home_dir.is_symlink() and step_dir.name not in {"", ".", ".."}:
-        parent_fd = open_dir_nofollow(
-            ws_dir,
-            ("home", STEP_LOCKS_DIR_NAME),
-            create=True,
-            error_cls=error_cls,
-            category="contract",
-        )
-        lock_name = f"{step_dir.name}.lock"
-        lock_path = home_dir / STEP_LOCKS_DIR_NAME / lock_name
-    else:
-        if not create and not step_dir.exists():
+    step_name = validate_single_component(
+        step_dir.name,
+        label="step directory",
+        error_cls=error_cls,
+        category="contract",
+    )
+    if not ws_dir.exists():
+        if not create:
             return None
-        if create and not ws_dir.exists():
-            ws_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            parent_fd = open_dir_nofollow(
-                ws_dir,
-                (step_dir.name,),
-                create=create,
-                error_cls=error_cls,
-                category="contract",
-            )
-        except FileNotFoundError:
-            if not create:
-                return None
-            raise
-        lock_name = STEP_STORE_LOCK_NAME
-        lock_path = step_dir / STEP_STORE_LOCK_NAME
+        ws_dir.mkdir(parents=True, exist_ok=True)
+    parent_fd = open_dir_nofollow(
+        ws_dir,
+        ("home", STEP_LOCKS_DIR_NAME),
+        create=True,
+        error_cls=error_cls,
+        category="contract",
+    )
+    lock_name = f"{step_name}.lock"
+    lock_path = ws_dir / "home" / STEP_LOCKS_DIR_NAME / lock_name
+    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     try:
         lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=parent_fd)
     except OSError as exc:

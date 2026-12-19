@@ -34,6 +34,7 @@ from chipcompiler.data.step.generation_verify import (
     ArtifactManifest,
     GenerationHead,
     verify_artifact_entry_file,
+    verify_generation_head_and_manifest,
 )
 from chipcompiler.diagnostics.model import WorkspaceError
 from chipcompiler.engine.storage.gc import (
@@ -249,13 +250,9 @@ def _reconcile_diverged_head(
                 f"Prior generation '{prior_id}' is no longer an intact sealed directory.",
                 category="concurrency",
             )
-        prior_manifest = ArtifactManifest.from_file(prior_dir / MANIFEST_NAME)
-        if prior_manifest.manifest_sha256 != previous_head.manifest_sha256:
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Prior generation '{prior_id}' manifest digest changed.",
-                category="concurrency",
-            )
+        _prior_gen_dir, prior_manifest = verify_generation_head_and_manifest(
+            store.step_dir, previous_head
+        )
         verify_published_generation_tree(prior_dir, prior_id, prior_manifest)
 
     def _pre_restore_fence() -> None:
@@ -405,10 +402,13 @@ def commit_generation_locked(
         sa_st = os.fstat(staging_attempt_fd)
         expected_staging_attempt_id = (sa_st.st_dev, sa_st.st_ino)
 
-        # Pass 1 (READ-ONLY fd-bound full-tree validation & SHA-256 snapshot — R8-01/R18-03).
-        staging_subtree_ids, staging_file_snapshots, validated_rels = scan_verified_staging_tree(
-            staging_attempt_fd
-        )
+        # Pass 1 (READ-ONLY fd-bound full-tree validation & SHA-256 snapshot — R8-01/R18-03/R21-04).
+        (
+            staging_subtree_ids,
+            staging_dir_snapshots,
+            staging_file_snapshots,
+            validated_rels,
+        ) = scan_verified_staging_tree(staging_attempt_fd)
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
 
         # Pass 2 (R14-F02 / R15-02 / R18-01 / R18-03): Copy-on-seal into an exclusive 0o700
@@ -421,6 +421,7 @@ def commit_generation_locked(
             staging_attempt_fd=staging_attempt_fd,
             expected_staging_attempt_id=expected_staging_attempt_id,
             staging_subtree_ids=staging_subtree_ids,
+            staging_dir_snapshots=staging_dir_snapshots,
             staging_file_snapshots=staging_file_snapshots,
             step_id=store.step_id,
             attempt_id=attempt_id,

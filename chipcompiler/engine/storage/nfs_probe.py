@@ -6,9 +6,7 @@ and strictly under 700 lines.
 
 from __future__ import annotations
 
-import json
 import os
-import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -165,25 +163,30 @@ def _fsync_dir(dir_path: Path) -> None:
 
 
 def _write_json_durable(path: Path, payload: Mapping[str, Any]) -> None:
+    if path.parent.is_symlink() or path.is_symlink():
+        raise GenerationCommitError(
+            "artifact.symlink_forbidden",
+            f"Refusing durable JSON write through symlink: {path}",
+            category="contract",
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    parent_fd = os.open(
+        path.parent,
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+    )
     try:
-        written = 0
-        while written < len(raw):
-            n = os.write(fd, raw[written:])
-            if n <= 0:
-                raise OSError("short write while persisting generation metadata")
-            written += n
-        os.fsync(fd)
-    except Exception:
-        os.close(fd)
-        tmp.unlink(missing_ok=True)
-        raise
-    os.close(fd)
-    os.replace(tmp, path)
-    _fsync_dir(path.parent)
+        from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
+
+        write_json_in_dir_fd(
+            parent_fd,
+            path.name,
+            payload,
+            expected_dir_path=path.parent,
+            mode=0o600,
+            error_cls=GenerationCommitError,
+        )
+    finally:
+        os.close(parent_fd)
 
 
 def _normalize_artifact_relpath(relative_path: str) -> str:

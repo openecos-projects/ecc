@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import json
 import os
 import stat
 import uuid
@@ -23,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chipcompiler.data.step.generation_lock import verify_dir_fd_identity
+from chipcompiler.data.step.generation_staging import serialize_canonical_json
 from chipcompiler.data.step.generation_verify import (
     MANIFEST_NAME,
     ArtifactEntry,
@@ -30,6 +30,7 @@ from chipcompiler.data.step.generation_verify import (
 )
 from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 from chipcompiler.engine.storage.seal_cleanup import (
+    StagingDirSnapshot,
     StagingFileSnapshot,
     cleanup_sealed_assembly,
     verify_src_fd_unchanged,
@@ -478,6 +479,7 @@ def build_sealed_assembly(
     staging_attempt_fd: int,
     expected_staging_attempt_id: tuple[int, int],
     staging_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
+    staging_dir_snapshots: Mapping[tuple[str, ...], StagingDirSnapshot],
     staging_file_snapshots: Mapping[tuple[str, ...], StagingFileSnapshot],
     step_id: str,
     attempt_id: str,
@@ -593,9 +595,12 @@ def build_sealed_assembly(
             )
 
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
-        # R20-06: Verify entire staging membership + file snapshots stayed invariant across seal.
+        # R20-06/R21-04: Verify staging membership, dir timestamps, & file snapshots stay invariant.
         verify_staging_tree_consistent(
-            staging_attempt_fd, staging_subtree_ids, staging_file_snapshots
+            staging_attempt_fd,
+            staging_subtree_ids,
+            staging_dir_snapshots,
+            staging_file_snapshots,
         )
 
         manifest = ArtifactManifest(
@@ -606,9 +611,7 @@ def build_sealed_assembly(
             upstream_generation_ids=upstream_generation_ids,
             files=tuple(entries),
         )
-        manifest_bytes = (json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n").encode(
-            "utf-8"
-        )
+        manifest_bytes = serialize_canonical_json(manifest.to_dict())
         manifest_sha, _msize, manifest_inode, m_ctime_ns = _seal_stream_to_private_inode(
             src_fd=None,
             raw_bytes=manifest_bytes,

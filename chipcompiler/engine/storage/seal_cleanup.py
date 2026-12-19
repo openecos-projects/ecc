@@ -29,6 +29,8 @@ _RENAME_NOREPLACE = 1
 
 # (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns, sha256_hex)
 StagingFileSnapshot = tuple[int, int, int, int, int, str]
+# (st_dev, st_ino, st_mtime_ns, st_ctime_ns)
+StagingDirSnapshot = tuple[int, int, int, int]
 
 
 def _get_libc_renameat2():
@@ -100,21 +102,39 @@ def scan_verified_staging_tree(
     staging_attempt_fd: int,
 ) -> tuple[
     dict[tuple[str, ...], tuple[int, int]],
+    dict[tuple[str, ...], StagingDirSnapshot],
     dict[tuple[str, ...], StagingFileSnapshot],
     list[str],
 ]:
-    """Walk, validate, and hash the entire staging attempt strictly via ``staging_attempt_fd``."""
+    """Walk, validate, and hash the entire staging attempt strictly via ``staging_attempt_fd``.
+
+    Captures directory timestamps (R21-04) and rejects leftover ``.*.tmp.*`` temp files (R21-05).
+    """
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     root_st = os.fstat(staging_attempt_fd)
     subtree_ids: dict[tuple[str, ...], tuple[int, int]] = {(): (root_st.st_dev, root_st.st_ino)}
+    dir_snapshots: dict[tuple[str, ...], StagingDirSnapshot] = {}
     file_snapshots: dict[tuple[str, ...], StagingFileSnapshot] = {}
     validated_rels: list[str] = []
 
     def _walk(cur_fd: int, prefix: tuple[str, ...]) -> None:
+        pre_dir_st = os.fstat(cur_fd)
+        pre_dir_snap: StagingDirSnapshot = (
+            pre_dir_st.st_dev,
+            pre_dir_st.st_ino,
+            pre_dir_st.st_mtime_ns,
+            pre_dir_st.st_ctime_ns,
+        )
         for name in sorted(os.listdir(cur_fd)):
             rel_tuple = (*prefix, name)
             rel_str = "/".join(rel_tuple)
+            if name.startswith(".") and ".tmp." in name:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Incomplete temporary staging entry '{rel_str}' forbids commit.",
+                    category="concurrency",
+                )
             try:
                 lst = os.lstat(name, dir_fd=cur_fd)
             except OSError as exc:
@@ -219,27 +239,45 @@ def scan_verified_staging_tree(
                 continue
             validated_rels.append(rel_str)
 
+        post_dir_st = os.fstat(cur_fd)
+        post_dir_snap: StagingDirSnapshot = (
+            post_dir_st.st_dev,
+            post_dir_st.st_ino,
+            post_dir_st.st_mtime_ns,
+            post_dir_st.st_ctime_ns,
+        )
+        if post_dir_snap != pre_dir_snap:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Staging directory '{'/'.join(prefix) or '.'}' mutated during enumeration.",
+                category="concurrency",
+            )
+        dir_snapshots[prefix] = pre_dir_snap
+
     _walk(staging_attempt_fd, ())
-    return subtree_ids, file_snapshots, validated_rels
+    return subtree_ids, dir_snapshots, file_snapshots, validated_rels
 
 
 def verify_staging_tree_consistent(
     staging_attempt_fd: int,
     expected_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
+    expected_dir_snapshots: Mapping[tuple[str, ...], StagingDirSnapshot],
     expected_file_snapshots: Mapping[tuple[str, ...], StagingFileSnapshot],
 ) -> None:
-    """Re-enumerate and re-hash ``staging_attempt_fd`` to ensure membership & content invariance.
-
-    Closes R20-06: detects any concurrent file addition, removal, or cross-file modification
-    that interleaved with Pass-1 enumeration or Pass-2 sealed copy.
+    """Re-enumerate and re-hash ``staging_attempt_fd`` to ensure membership, dir timestamp, and
+    content invariance across Pass 1 and Pass 2 (R20-06 / R21-04).
     """
-    post_subtree_ids, post_file_snapshots, _ = scan_verified_staging_tree(staging_attempt_fd)
-    if post_subtree_ids != dict(expected_subtree_ids) or post_file_snapshots != dict(
-        expected_file_snapshots
+    post_subtree_ids, post_dir_snapshots, post_file_snapshots, _ = scan_verified_staging_tree(
+        staging_attempt_fd
+    )
+    if (
+        post_subtree_ids != dict(expected_subtree_ids)
+        or post_dir_snapshots != dict(expected_dir_snapshots)
+        or post_file_snapshots != dict(expected_file_snapshots)
     ):
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            "Staging directory membership or contents changed concurrently during seal snapshot.",
+            "Staging directory membership, timestamps, or contents changed concurrently.",
             category="concurrency",
         )
 
