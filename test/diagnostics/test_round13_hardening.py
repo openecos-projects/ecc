@@ -533,8 +533,7 @@ def test_r12_04_retry_restores_unfinished_terminal_state_on_save_failure(
     with pytest.raises(WorkspaceError if fail_mode == "raise_ws_err" else RuntimeError):
         ef.run_step(step, observer=observer)
     restored = cast("dict[str, Any] | None", ef.get_step("synthesis", str(syn["tool"])))
-    assert restored is not None
-    assert restored["state"] == initial_state
+    assert restored is not None and restored["state"] == initial_state
     assert restored.get("runtime") == "0:01:23"
     assert restored.get("failure") == {"kind": "tool_crash", "message": "previous crash"}
     assert restored.get("resource_observation") == {"peak_rss_mb": 42}
@@ -548,40 +547,29 @@ def test_r12_04_sizer_exception_rollback_and_failed_compensating_persistence(
     # 1. SizerSubFlow restores previous stages when save_ledger raises WorkspaceError
     ws_dir = tmp_path / "ws_sizer"
     ws, step_rec = _single_step_ws(ws_dir)
-    (ws_dir / "01_synthesis").mkdir(parents=True, exist_ok=True)
-    ws_step = EccStep(
-        name=str(step_rec["name"]),
-        tool=str(step_rec["tool"]),
-        directory=ws_dir / "01_synthesis",
-    )
-    ws_step.subflow.path = ws_dir / "01_synthesis" / "subflow.json"
+    sdir = ws_dir / "01_synthesis"
+    sdir.mkdir(parents=True, exist_ok=True)
+    ws_step = EccStep(name=str(step_rec["name"]), tool=str(step_rec["tool"]), directory=sdir)
+    ws_step.subflow.path = sdir / "subflow.json"
     ws_step.subflow.path.write_text(json.dumps({"steps": [{"name": "old"}]}), encoding="utf-8")
     sf = SizerSubFlow(workspace=ws, workspace_step=ws_step)
     ws_step.subflow.steps = [{"name": "old"}]
-    monkeypatch.setattr(
-        ledger_mod,
-        "save_ledger",
-        lambda _f: (_ for _ in ()).throw(
-            WorkspaceError("workspace.revision_conflict", "boom", category="concurrency")
-        ),
-    )
+
+    def _raise_conflict(_f):
+        raise WorkspaceError("workspace.revision_conflict", "boom", category="concurrency")
+
+    monkeypatch.setattr(ledger_mod, "save_ledger", _raise_conflict)
     with pytest.raises(WorkspaceError):
         sf.build_sub_flow()
     assert ws_step.subflow.steps == [{"name": "old"}]
-
-    # 2. Compensating persistence failure leaves disk & memory consistent (Unstart) and raises
     monkeypatch.undo()
     ws_dir2 = tmp_path / "ws_comp"
     ws2, rec2 = _single_step_ws(ws_dir2, state=StateEnum.Success.value)
-    calls = 0
     real_save = ledger_mod.save_ledger
-
-    def _fail_second_save(f):
-        nonlocal calls
-        calls += 1
-        return real_save(f) if calls == 1 else False
-
-    monkeypatch.setattr(ledger_mod, "save_ledger", _fail_second_save)
+    save_calls = iter((True, False))
+    monkeypatch.setattr(
+        ledger_mod, "save_ledger", lambda f: real_save(f) if next(save_calls) else False
+    )
     with pytest.raises(WorkspaceError) as comp_exc:
         invalidate_step_and_suffix(
             ws2.flow, str(rec2["name"]), str(rec2["tool"]), on_locked_commit=lambda: False
@@ -669,31 +657,42 @@ def test_r12_05_writer_generation_and_multistep_concurrent_head_advancement(
     h1 = st1.read_head()
     assert h1 is not None and h1.active_generation_id == "G3"
 
-    # C. Real cross-thread concurrency: save_ledger vs commit_generation has no deadlock or stale G
+    # C. Deterministic cross-thread concurrency (R13-12): coordinate real interleaving and refresh
+    # stale pointer before final persistence so outcome is schedule-independent.
     monkeypatch.undo()
     errors: list[Exception] = []
+    first_committed = threading.Event()
+    allow_final = threading.Event()
 
     def _bg_commit() -> None:
         try:
             for idx in range(4, 7):
+                if idx == 6:
+                    allow_final.wait(timeout=10)
                 gid = f"G{idx}"
                 s = st1.prepare_staging(gid)
                 write_staged_bytes_nofollow(s, ("a.v",), gid.encode())
                 st1.commit_generation(gid)
+                if idx == 4:
+                    first_committed.set()
         except Exception as exc:  # pragma: no cover
             errors.append(exc)
 
+    flow_steps_list = cast("list[dict[str, Any]]", cast("dict[str, Any]", flow.data)["steps"])
     t_bg = threading.Thread(target=_bg_commit)
     t_bg.start()
-    for _ in range(5):
-        flow_steps_list = cast("list[dict[str, Any]]", cast("dict[str, Any]", flow.data)["steps"])
+    assert first_committed.wait(timeout=10)
+    for _ in range(3):
         flow_steps_list[0].pop("active_generation_id", None)
         flow_steps_list[0].pop("manifest_sha256", None)
-        save_ledger(flow)
+        assert save_ledger(flow) is True
+    allow_final.set()
     t_bg.join(timeout=15)
     assert not t_bg.is_alive() and errors == []
+    flow_steps_list[0].pop("active_generation_id", None)
+    flow_steps_list[0].pop("manifest_sha256", None)
     assert save_ledger(flow) is True
     final_head = st1.read_head()
-    assert final_head is not None
+    assert final_head is not None and final_head.active_generation_id == "G6"
     final_flow = json.loads((ws_dir2 / "home" / "flow.json").read_text())
-    assert final_flow["steps"][0]["active_generation_id"] == final_head.active_generation_id
+    assert final_flow["steps"][0]["active_generation_id"] == "G6"

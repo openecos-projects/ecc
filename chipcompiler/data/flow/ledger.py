@@ -129,7 +129,7 @@ def save_ledger(flow) -> bool:
         written: list = []
 
         def _rollback() -> None:
-            restore_step_results(written)
+            restore_errors = restore_step_results(written)
             for field in managed_fields:
                 if field in previous_document:
                     flow.data[field] = previous_document[field]
@@ -143,6 +143,16 @@ def save_ledger(flow) -> bool:
                     flow.data["steps"] = previous_steps
             else:
                 flow.data.pop("steps", None)
+            if restore_errors:
+                failed_paths = ", ".join(str(p) for p, _ in restore_errors)
+                raise WorkspaceError(
+                    "workspace.revision_conflict",
+                    (
+                        "Failed to restore per-step state files during ledger rollback "
+                        f"({failed_paths}); uncommitted projections were purged where possible."
+                    ),
+                    category="concurrency",
+                ) from restore_errors[0][1]
 
         try:
             observed_heads: dict[str, HeadSnapshot | None] | None = None
@@ -465,8 +475,6 @@ def commit_step_generation_pointer(
         or not manifest_sha256
     ):
         return False
-    from contextlib import nullcontext
-
     from chipcompiler.data.step.directories import recorded_step_directory
     from chipcompiler.data.step.generation_verify import (
         HEAD_NAME,
@@ -475,7 +483,7 @@ def commit_step_generation_pointer(
         validate_single_component,
         verify_generation_head_and_manifest,
     )
-    from chipcompiler.diagnostics.model import WorkspaceError
+    from chipcompiler.data.step.results import existing_step_generation_roots
 
     try:
         safe_gen_id = validate_single_component(
@@ -491,8 +499,9 @@ def commit_step_generation_pointer(
 
     with ledger_lock(flow):
         steps = flow.data.get("steps", [])
+        records = cast("list[FlowStepEntry]", [step for step in steps if isinstance(step, dict)])
         target = next(
-            (step for step in steps if isinstance(step, dict) and step.get("name") == step_name),
+            (step for step in records if step.get("name") == step_name),
             None,
         )
         if target is None:
@@ -507,15 +516,15 @@ def commit_step_generation_pointer(
             except ValueError:
                 step_dir = None
 
-        store_ctx = (
-            generation_store_lock(step_dir / ".generations", create=False)
-            if step_dir is not None and step_dir.is_dir()
-            else nullcontext()
-        )
         previous_data = deepcopy(flow.data)
         try:
-            with store_ctx:
+            # R13-07: Acquire ALL existing step generation locks in the exact same canonical
+            # sorted order used by save_ledger() BEFORE validating the target step's Head or
+            # entering save_ledger(), preventing cross-process AB/BA flock deadlocks.
+            with ExitStack() as gen_locks:
                 if workspace_directory is not None:
+                    for gen_root in existing_step_generation_roots(workspace_directory, records):
+                        gen_locks.enter_context(generation_store_lock(gen_root, create=False))
                     # R10-05: Require an authoritative on-disk Head + verified manifest for any
                     # persisted workspace step; never accept fabricated pointers without a store.
                     if step_dir is None or not step_dir.is_dir():
@@ -533,8 +542,9 @@ def commit_step_generation_pointer(
                         or head.manifest_sha256 != manifest_sha256
                     ):
                         return False
-                target["active_generation_id"] = safe_gen_id
-                target["manifest_sha256"] = manifest_sha256
+                target_map = cast("dict[str, object]", target)
+                target_map["active_generation_id"] = safe_gen_id
+                target_map["manifest_sha256"] = manifest_sha256
                 if not save_ledger(flow):
                     flow.data = previous_data
                     return False

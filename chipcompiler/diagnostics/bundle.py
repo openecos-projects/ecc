@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.cli.core.version_info import version_payload
 from chipcompiler.data.step.directories import recorded_step_directory
 from chipcompiler.engine.step.outcome import changed_parameters
+from chipcompiler.utility.version import version_payload
 
 from .privacy import (
     contains_secret_or_sentinel,

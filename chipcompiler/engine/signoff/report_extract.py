@@ -512,8 +512,8 @@ def collect_workspace_report(workspace) -> DesignReportData:
     if power_payload:
         step_metrics.setdefault(StepEnum.POWER_ANALYSIS, {}).update(power_payload)
 
-    from chipcompiler.cli.core.version_info import version_payload
     from chipcompiler.engine.signoff.report import extract_design_report_data
+    from chipcompiler.utility.version import version_payload
 
     inputs = {
         "design_name": (

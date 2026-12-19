@@ -279,12 +279,46 @@ def persist_step_results(
                             ),
                             category="concurrency",
                         )
-                    if head is not None and (
-                        rec_gen is not None or record.get("state") == StateEnum.Success.value
-                    ):
-                        verify_generation_head_and_manifest(
-                            step_dir, head, expected_step_id=step_name
-                        )
+                    # R13-09: Validate the record's pointer pair against the verified Head
+                    # snapshot even when disk Head matches expected_heads.
+                    if head is None:
+                        if rec_gen is not None:
+                            raise WorkspaceError(
+                                "workspace.revision_conflict",
+                                (
+                                    f"Step '{step_name}' claims generation pointer ({rec_gen!r}) "
+                                    "without an authoritative committed Head."
+                                ),
+                                category="concurrency",
+                            )
+                    else:
+                        if rec_gen is not None and (
+                            rec_gen != head.active_generation_id or rec_sha != head.manifest_sha256
+                        ):
+                            raise WorkspaceError(
+                                "workspace.revision_conflict",
+                                (
+                                    f"Step '{step_name}' ledger pointer "
+                                    f"({rec_gen!r}, {rec_sha!r}) does not match authoritative "
+                                    f"Head ({head.active_generation_id!r}, "
+                                    f"{head.manifest_sha256!r})."
+                                ),
+                                category="concurrency",
+                            )
+                        if rec_gen is None and record.get("state") == StateEnum.Success.value:
+                            raise WorkspaceError(
+                                "workspace.revision_conflict",
+                                (
+                                    f"Step '{step_name}' is marked Success without a matching "
+                                    f"generation pointer for authoritative Head "
+                                    f"({head.active_generation_id!r})."
+                                ),
+                                category="concurrency",
+                            )
+                        if rec_gen is not None or record.get("state") == StateEnum.Success.value:
+                            verify_generation_head_and_manifest(
+                                step_dir, head, expected_step_id=step_name
+                            )
                     effective_record: Mapping[str, object] = record
                 elif head is not None:
                     if rec_gen is not None and (
@@ -332,20 +366,41 @@ def persist_step_results(
                     continue
                 write_text_atomic(path, text)
                 written.append((path, previous))
-    except Exception:
-        restore_step_results(written)
+    except Exception as exc:
+        restore_errors = restore_step_results(written)
+        if restore_errors:
+            failed_paths = ", ".join(str(p) for p, _ in restore_errors)
+            raise WorkspaceError(
+                "workspace.revision_conflict",
+                (
+                    "Failed to restore per-step state files after step result write failure "
+                    f"({failed_paths})."
+                ),
+                category="concurrency",
+            ) from exc
         raise
     return written
 
 
-def restore_step_results(written: Sequence[tuple[Path, str | None]]) -> None:
-    """Put back the files :func:`persist_step_results` replaced."""
+def restore_step_results(written: Sequence[tuple[Path, str | None]]) -> list[tuple[Path, OSError]]:
+    """Put back the files :func:`persist_step_results` replaced; return any unrecoverable errors.
+
+    If writing back a previous ``state.json`` fails (e.g. ``ENOSPC``), immediately unlink the
+    uncommitted ``state.json`` so a stale per-step projection can NEVER resurrect uncommitted
+    state over the committed ``home/flow.json`` on reload (R13-06).
+    """
+    errors: list[tuple[Path, OSError]] = []
     for path, previous in reversed(written):
-        with suppress(OSError):
+        try:
             if previous is None:
                 path.unlink(missing_ok=True)
             else:
                 write_text_atomic(path, previous)
+        except OSError as exc:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+            errors.append((path, exc))
+    return errors
 
 
 def apply_step_results(

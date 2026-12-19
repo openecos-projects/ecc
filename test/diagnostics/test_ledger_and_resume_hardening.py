@@ -387,7 +387,9 @@ def test_f06_all_resume_selectors_and_post_adoption_agree_on_stale_and_corrupt_s
     assert called == [["pre_floorplan"]]
 
     # R10-06: Post-adoption reconcile MUST NOT return "no_op" when target prefix is corrupted!
-    (syn_store.generations_root / "syn_G2" / "net.v").write_text("XX", encoding="utf-8")
+    corrupted = syn_store.generations_root / "syn_G2" / "net.v"
+    corrupted.chmod(0o644)
+    corrupted.write_text("XX", encoding="utf-8")
     assert evaluate_resume_eligibility(syn_store).eligible is False
     assert selected_step_names(flow, through="synthesis") == ["synthesis"]
     rec = reconcile_workspace(ws_dir, {"start": "synthesis", "end": "synthesis"})

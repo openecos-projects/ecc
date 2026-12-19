@@ -14,6 +14,7 @@ from chipcompiler.data.flow.plan import entry_design_states
 from chipcompiler.data.handshake.files import (
     link_requires_committed_verification,
     load_verified_response,
+    resolve_verified_upstream_artifact,
     resolve_verified_upstream_directory,
 )
 from chipcompiler.data.handshake.messages import StepRequest
@@ -38,15 +39,18 @@ def missing_design_data(
             elif item in request.upstream:
                 link = request.upstream[item]
                 if link_requires_committed_verification(request.workspace_directory, link):
-                    rsp = load_verified_response(
-                        request.workspace_directory / link.step_directory,
-                        expected_attempt_id=link.attempt_id,
-                        expected_manifest_sha256=link.manifest_sha256,
-                        require_success=True,
-                        require_committed=True,
-                    )
-                    if rsp is None or item not in rsp.design_states:
+                    if not link.attempt_id:
                         missing.add(item)
+                    else:
+                        rsp = load_verified_response(
+                            request.workspace_directory / link.step_directory,
+                            expected_attempt_id=link.attempt_id,
+                            expected_manifest_sha256=link.manifest_sha256,
+                            require_success=True,
+                            require_committed=True,
+                        )
+                        if rsp is None or item not in rsp.design_states:
+                            missing.add(item)
         elif not analysis_available(request, item, step, declared_spef=declared_spef):
             missing.add(item)
     return frozenset(missing)
@@ -96,9 +100,29 @@ def parasitics_source(
 
     link = request.upstream.get(AnalysisData.PARASITICS)
     if link is not None:
+        if not link.attempt_id:
+            return None
         accepted = _accepted_outputs(request, AnalysisData.PARASITICS)
         if not accepted:
             return None
+        if link_requires_committed_verification(request.workspace_directory, link):
+            resolved_spefs: list[Path] = []
+            for spef_path in accepted:
+                verified = resolve_verified_upstream_artifact(
+                    request.workspace_directory,
+                    link,
+                    spef_path,
+                    require_success=True,
+                )
+                if verified is None:
+                    return None
+                resolved_spefs.append(verified)
+            gen_output_dir = resolved_spefs[0].parent
+            try:
+                find_spef_files(gen_output_dir, accepted=tuple(resolved_spefs))
+            except ValueError:
+                return None
+            return ParasiticsSource(gen_output_dir, tuple(resolved_spefs))
         root = request.workspace_directory / link.step_directory
         try:
             find_spef_files(root / "output", accepted=accepted)
@@ -119,25 +143,37 @@ def power_source(request: StepRequest) -> Path | None:
 
     link = request.upstream.get(AnalysisData.POWER)
     if link is not None:
+        if not link.attempt_id:
+            return None
         paths = _accepted_outputs(request, AnalysisData.POWER)
         if len(paths) != 1:
             return None
         step_dir = request.workspace_directory / link.step_directory
         accepted = paths[0]
+        if link_requires_committed_verification(request.workspace_directory, link):
+            # R13-05: Committed power links MUST resolve a manifest-verified immutable artifact
+            # inside the committed generation and NEVER fall back to mutable step outputs.
+            return resolve_verified_upstream_artifact(
+                request.workspace_directory,
+                link,
+                accepted,
+                require_success=True,
+            )
         resolved = resolve_verified_upstream_directory(
             request.workspace_directory,
             link,
             require_success=True,
         )
-        if resolved is not None:
-            gen_dir, _rsp = resolved
-            if gen_dir != step_dir:
-                try:
-                    rel = accepted.relative_to(step_dir)
-                except ValueError:
-                    rel = None
-                if rel is not None and (gen_dir / rel).is_file():
-                    accepted = gen_dir / rel
+        if resolved is None:
+            return None
+        gen_dir, _rsp = resolved
+        if gen_dir != step_dir:
+            try:
+                rel = accepted.relative_to(step_dir)
+            except ValueError:
+                rel = None
+            if rel is not None and (gen_dir / rel).is_file():
+                accepted = gen_dir / rel
         return resolve_power_dataset(step_dir, accepted_path=accepted)
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.POWER_ANALYSIS.value)
     path = resolve_power_dataset(inherited)
@@ -146,14 +182,15 @@ def power_source(request: StepRequest) -> Path | None:
 
 def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, ...]:
     link = request.upstream.get(item)
-    if link is None:
+    if link is None or not link.attempt_id:
         return ()
+    require_committed = link_requires_committed_verification(request.workspace_directory, link)
     response = load_verified_response(
         request.workspace_directory / link.step_directory,
         expected_attempt_id=link.attempt_id,
         expected_manifest_sha256=link.manifest_sha256,
         require_success=True,
-        require_committed=link.require_committed,
+        require_committed=require_committed,
     )
     if response is None or response.attempt_id != link.attempt_id:
         return ()
@@ -176,11 +213,16 @@ def input_design_states(request: StepRequest) -> frozenset[DesignState]:
     """
     source = request.design_source
     if source is not None:
+        if not source.attempt_id:
+            return frozenset()
+        require_committed = link_requires_committed_verification(
+            request.workspace_directory, source
+        )
         response = load_verified_response(
             request.workspace_directory / source.step_directory,
             expected_attempt_id=source.attempt_id,
             expected_manifest_sha256=source.manifest_sha256,
-            require_committed=source.require_committed,
+            require_committed=require_committed,
         )
         if response is not None and response.attempt_id == source.attempt_id:
             return response.design_states
