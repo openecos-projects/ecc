@@ -24,7 +24,10 @@ from chipcompiler.data.step.generation_lock import (
     open_dir_nofollow,
     verify_dir_fd_identity,
 )
-from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
+from chipcompiler.data.step.generation_staging import (
+    serialize_canonical_json,
+    write_json_in_dir_fd,
+)
 from chipcompiler.data.step.generation_verify import (
     HEAD_NAME,
     MANIFEST_NAME,
@@ -163,6 +166,58 @@ def verify_published_generation_tree(
             ) from exc
 
 
+def _head_payload(head: GenerationHead) -> dict[str, object]:
+    return {
+        "schema_version": head.schema_version,
+        "step_id": head.step_id,
+        "active_generation_id": head.active_generation_id,
+        "writer_generation": head.writer_generation,
+        "manifest_sha256": head.manifest_sha256,
+        "updated_at": head.updated_at,
+    }
+
+
+def _verify_persisted_head_exact(
+    gen_fd: int,
+    expected_bytes: bytes,
+    expected_inode: tuple[int, int] | None,
+    *,
+    label: str,
+) -> None:
+    """Read ``head.json`` via a single ``O_NOFOLLOW`` descriptor and verify inode + exact bytes."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        hfd = os.open(HEAD_NAME, flags, dir_fd=gen_fd)
+    except OSError as exc:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Persisted Head '{HEAD_NAME}' unavailable during {label}: {exc}",
+            category="concurrency",
+        ) from exc
+    try:
+        hst = os.fstat(hfd)
+        if not stat.S_ISREG(hst.st_mode) or (
+            expected_inode is not None and (hst.st_dev, hst.st_ino) != expected_inode
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Persisted Head '{HEAD_NAME}' inode diverged during {label}.",
+                category="concurrency",
+            )
+        chunks: list[bytes] = []
+        while chunk := os.read(hfd, 65536):
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    finally:
+        os.close(hfd)
+    if raw != expected_bytes:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Persisted Head '{HEAD_NAME}' payload diverged during {label}.",
+            category="concurrency",
+        )
+
+
 def _reconcile_diverged_head(
     store: GenerationStore,
     gen_fd: int,
@@ -173,62 +228,61 @@ def _reconcile_diverged_head(
 ) -> None:
     """Safely reconcile ``head.json`` if generation identity diverged during Head persistence.
 
-    Restores *previous_head* ONLY if full tree/manifest/checksum verification passes both before
-    and immediately before atomic replacement (zero ``os.unlink`` calls). When no intact prior
-    generation exists, retains ``COMMIT_UNCERTAIN`` markers so resume and GC fail closed.
+    Enforces R20-03: revalidates BOTH exact expected current Head (never overwriting a newer Head)
+    and full intact prior generation tree at the replacement fence, then verifies restored Head
+    and prior tree afterward. Zero ``os.unlink`` calls; preserves uncertainty on any mismatch.
     """
     if previous_head is None:
         return
-    with suppress(OSError, WorkspaceError):
+    expected_published_bytes = serialize_canonical_json(_head_payload(published_head))
+    prior_payload = _head_payload(previous_head)
+    expected_prior_bytes = serialize_canonical_json(prior_payload)
+    prior_id = previous_head.active_generation_id
+    prior_dir = store.generations_root / prior_id
+
+    def _verify_prior_intact() -> None:
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-        observed = store.read_head()
-        if (
-            observed is None
-            or observed.active_generation_id != attempt_id
-            or observed.writer_generation != published_head.writer_generation
-            or observed.manifest_sha256 != published_head.manifest_sha256
-        ):
-            return
-        prior_id = previous_head.active_generation_id
-        prior_dir = store.generations_root / prior_id
+        pst = os.lstat(prior_id, dir_fd=gen_fd)
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode) or (pst.st_mode & 0o222) != 0:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Prior generation '{prior_id}' is no longer an intact sealed directory.",
+                category="concurrency",
+            )
+        prior_manifest = ArtifactManifest.from_file(prior_dir / MANIFEST_NAME)
+        if prior_manifest.manifest_sha256 != previous_head.manifest_sha256:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Prior generation '{prior_id}' manifest digest changed.",
+                category="concurrency",
+            )
+        verify_published_generation_tree(prior_dir, prior_id, prior_manifest)
 
-        def _verify_prior_intact() -> None:
-            verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-            pst = os.lstat(prior_id, dir_fd=gen_fd)
-            if (
-                stat.S_ISLNK(pst.st_mode)
-                or not stat.S_ISDIR(pst.st_mode)
-                or (pst.st_mode & 0o222) != 0
-            ):
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Prior generation '{prior_id}' is no longer an intact sealed directory.",
-                    category="concurrency",
-                )
-            prior_manifest = ArtifactManifest.from_file(prior_dir / MANIFEST_NAME)
-            if prior_manifest.manifest_sha256 != previous_head.manifest_sha256:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Prior generation '{prior_id}' manifest digest changed.",
-                    category="concurrency",
-                )
-            verify_published_generation_tree(prior_dir, prior_id, prior_manifest)
-
+    def _pre_restore_fence() -> None:
+        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+        _verify_persisted_head_exact(
+            gen_fd,
+            expected_published_bytes,
+            None,
+            label=f"reconciliation of '{attempt_id}'",
+        )
         _verify_prior_intact()
-        write_json_in_dir_fd(
+
+    with suppress(OSError, WorkspaceError):
+        _pre_restore_fence()
+        restored_inode = write_json_in_dir_fd(
             gen_fd,
             HEAD_NAME,
-            {
-                "schema_version": previous_head.schema_version,
-                "step_id": previous_head.step_id,
-                "active_generation_id": previous_head.active_generation_id,
-                "writer_generation": previous_head.writer_generation,
-                "manifest_sha256": previous_head.manifest_sha256,
-                "updated_at": previous_head.updated_at,
-            },
+            prior_payload,
             expected_dir_path=store.generations_root,
-            pre_replace_check=_verify_prior_intact,
+            pre_replace_check=_pre_restore_fence,
             error_cls=GenerationCommitError,
+        )
+        _verify_persisted_head_exact(
+            gen_fd,
+            expected_prior_bytes,
+            restored_inode,
+            label=f"post-reconciliation restore of '{prior_id}'",
         )
         _verify_prior_intact()
 
@@ -246,15 +300,14 @@ def commit_generation_locked(
     """Execute the 5-step immutable generation commit under the held store lock."""
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
     current_head = store.read_head()
-    if (
-        previous_active_generation_id is not None
-        and current_head is not None
-        and current_head.active_generation_id != previous_active_generation_id
+    if previous_active_generation_id is not None and (
+        current_head is None or current_head.active_generation_id != previous_active_generation_id
     ):
+        observed_id = current_head.active_generation_id if current_head is not None else None
         raise GenerationCommitError(
             "workspace.revision_conflict",
             f"Persistent Head CAS mismatch: expected active='{previous_active_generation_id}', "
-            f"observed='{current_head.active_generation_id}'.",
+            f"observed='{observed_id}'.",
             category="concurrency",
         )
     next_writer_gen = (
@@ -532,21 +585,18 @@ def commit_generation_locked(
         manifest_sha256=sealed_manifest_sha256,
         updated_at=time.time(),
     )
+    head_payload = _head_payload(head)
+    expected_head_bytes = serialize_canonical_json(head_payload)
     final_manifest_box: list[ArtifactManifest] = []
 
     def _pre_replace_head_fence() -> None:
         final_manifest_box.clear()
         final_manifest_box.append(_verify_generation_ready_for_head())
 
-    def _generation_identity_matches() -> bool:
+    def _published_tree_still_valid() -> bool:
         try:
-            verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-            st_now = os.lstat(attempt_id, dir_fd=gen_fd)
-            return (
-                not stat.S_ISLNK(st_now.st_mode)
-                and stat.S_ISDIR(st_now.st_mode)
-                and (st_now.st_dev, st_now.st_ino) == expected_published_id
-            )
+            _verify_generation_ready_for_head()
+            return True
         except (OSError, WorkspaceError):
             return False
 
@@ -555,14 +605,7 @@ def commit_generation_locked(
         written_head_inode = write_json_in_dir_fd(
             gen_fd,
             HEAD_NAME,
-            {
-                "schema_version": head.schema_version,
-                "step_id": head.step_id,
-                "active_generation_id": head.active_generation_id,
-                "writer_generation": head.writer_generation,
-                "manifest_sha256": head.manifest_sha256,
-                "updated_at": head.updated_at,
-            },
+            head_payload,
             expected_dir_path=store.generations_root,
             pre_replace_check=_pre_replace_head_fence,
             error_cls=GenerationCommitError,
@@ -573,7 +616,7 @@ def commit_generation_locked(
             head_chk = store.read_head()
             if head_chk is None or head_chk.active_generation_id != attempt_id:
                 store.pin_registry.clear_commit_uncertain(attempt_id)
-            elif not _generation_identity_matches():
+            elif not _published_tree_still_valid():
                 diverged_during_persist = True
                 _reconcile_diverged_head(
                     store,
@@ -590,35 +633,16 @@ def commit_generation_locked(
             ) from exc
         raise
 
-    # R18-02: Verify BOTH the persisted head.json inode/payload AND the published generation dir.
-    try:
-        verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-        head_st = os.lstat(HEAD_NAME, dir_fd=gen_fd)
-        observed_head = store.read_head()
-        if (
-            stat.S_ISLNK(head_st.st_mode)
-            or not stat.S_ISREG(head_st.st_mode)
-            or (head_st.st_dev, head_st.st_ino) != written_head_inode
-            or observed_head is None
-            or observed_head.active_generation_id != attempt_id
-            or observed_head.writer_generation != next_writer_gen
-            or observed_head.manifest_sha256 != sealed_manifest_sha256
-        ):
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Persisted Head '{HEAD_NAME}' diverged from committed generation '{attempt_id}'.",
-                category="concurrency",
-            )
-    except GenerationCommitError:
-        raise
-    except (OSError, WorkspaceError) as exc:
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            f"Failed to verify persisted Head for '{attempt_id}': {exc}",
-            category="concurrency",
-        ) from exc
-
-    if not _generation_identity_matches():
+    # R18-02 / R20-01 / R20-02: Verify exact persisted head.json descriptor+bytes AND complete
+    # sealed generation tree (manifest, inodes, ctimes, checksums) before retiring prior Head.
+    verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
+    _verify_persisted_head_exact(
+        gen_fd,
+        expected_head_bytes,
+        written_head_inode,
+        label=f"commit of '{attempt_id}'",
+    )
+    if not _published_tree_still_valid():
         _reconcile_diverged_head(
             store,
             gen_fd,
@@ -631,6 +655,12 @@ def commit_generation_locked(
             f"Published generation '{attempt_id}' diverged during Head persistence.",
             category="concurrency",
         )
+    _verify_persisted_head_exact(
+        gen_fd,
+        expected_head_bytes,
+        written_head_inode,
+        label=f"post-tree verification of '{attempt_id}'",
+    )
 
     final_manifest = final_manifest_box[-1]
     if not keep_uncertain_for_ledger:

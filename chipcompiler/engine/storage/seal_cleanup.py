@@ -1,13 +1,10 @@
-"""Ownership-bound assembly cleanup, staging snapshot scan, and no-overwrite dir rename.
+"""Ownership-bound assembly cleanup, consistent staging snapshots, and atomic no-replace rename.
 
-Enforces R16-02, R17-03, R18-01, and R18-03:
-- ZERO ``os.unlink`` calls anywhere in assembly cleanup (eliminating abort-path foreign-file
-  deletion races). Only kernel-atomic non-recursive ``os.rmdir`` is ever invoked on positively
-  verified empty assembly wrappers.
-- Descriptor-bound ``scan_verified_staging_tree`` captures every staging directory/file inode plus
-  regular-file size, timestamps, and Pass-1 SHA-256 directly from ``staging_attempt_fd``.
-- ``rename_dir_noreplace`` uses Linux ``renameat2(..., RENAME_NOREPLACE)`` on native ``os.rename``
-  so even an empty pre-existing destination directory cannot be silently overwritten.
+Enforces R16-02, R17-03, R18-01..03, and R20-04..06:
+- ZERO ``os.unlink`` calls anywhere and ZERO abort-path ``os.rmdir`` calls.
+- Unconditional atomic ``renameat2(..., RENAME_NOREPLACE)`` for directory publication (fails closed
+  when atomic no-replace publication is unavailable; zero racy ``stat`` + ``os.rename`` fallback).
+- Two-pass linearizable staging tree snapshot & membership consistency verification.
 """
 
 from __future__ import annotations
@@ -17,6 +14,7 @@ import errno
 import hashlib
 import os
 import stat
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
@@ -27,7 +25,6 @@ from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 if TYPE_CHECKING:
     from chipcompiler.engine.storage.seal import SealedAssembly
 
-_NATIVE_OS_RENAME = os.rename
 _RENAME_NOREPLACE = 1
 
 # (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns, sha256_hex)
@@ -64,44 +61,39 @@ def rename_dir_noreplace(
     dst_dir_fd: int,
     attempt_id: str,
 ) -> None:
-    """Atomically publish *src_name* into *dst_dir_fd* without overwriting existing entries."""
-    if os.rename is _NATIVE_OS_RENAME and _LIBC_RENAMEAT2 is not None:
-        ctypes.set_errno(0)
-        rc = _LIBC_RENAMEAT2(
-            src_dir_fd,
-            os.fsencode(src_name),
-            dst_dir_fd,
-            os.fsencode(dst_name),
-            _RENAME_NOREPLACE,
-        )
-        if rc == 0:
-            return
-        err = ctypes.get_errno()
-        if err == errno.EEXIST:
-            raise GenerationCommitError(
-                "artifact.generation_exists",
-                f"Generation '{attempt_id}' already exists; generations are immutable.",
-                category="concurrency",
-            )
-        fallback_errnos = {errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL}
-        if err == errno.ENOTDIR:
-            with suppress(OSError):
-                if stat.S_ISDIR(os.fstat(dst_dir_fd).st_mode):
-                    fallback_errnos.add(errno.ENOTDIR)
-        if err not in fallback_errnos:
-            raise OSError(err, os.strerror(err), dst_name)
+    """Atomically publish *src_name* into *dst_dir_fd* using ``renameat2(RENAME_NOREPLACE)``.
 
-    try:
-        os.stat(dst_name, dir_fd=dst_dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        pass
-    else:
+    Fails closed whenever atomic no-replace publication is unavailable (R20-04).
+    """
+    if _LIBC_RENAMEAT2 is None:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            "Atomic no-replace directory publication (renameat2 RENAME_NOREPLACE) is unavailable.",
+            category="concurrency",
+        )
+    ctypes.set_errno(0)
+    rc = _LIBC_RENAMEAT2(
+        src_dir_fd,
+        os.fsencode(src_name),
+        dst_dir_fd,
+        os.fsencode(dst_name),
+        _RENAME_NOREPLACE,
+    )
+    if rc == 0:
+        return
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
         raise GenerationCommitError(
             "artifact.generation_exists",
             f"Generation '{attempt_id}' already exists; generations are immutable.",
             category="concurrency",
         )
-    os.rename(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    raise GenerationCommitError(
+        "workspace.revision_conflict",
+        f"Atomic no-replace publication of generation '{attempt_id}' failed: "
+        f"{os.strerror(err)} (errno={err})",
+        category="concurrency",
+    )
 
 
 def scan_verified_staging_tree(
@@ -231,6 +223,27 @@ def scan_verified_staging_tree(
     return subtree_ids, file_snapshots, validated_rels
 
 
+def verify_staging_tree_consistent(
+    staging_attempt_fd: int,
+    expected_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
+    expected_file_snapshots: Mapping[tuple[str, ...], StagingFileSnapshot],
+) -> None:
+    """Re-enumerate and re-hash ``staging_attempt_fd`` to ensure membership & content invariance.
+
+    Closes R20-06: detects any concurrent file addition, removal, or cross-file modification
+    that interleaved with Pass-1 enumeration or Pass-2 sealed copy.
+    """
+    post_subtree_ids, post_file_snapshots, _ = scan_verified_staging_tree(staging_attempt_fd)
+    if post_subtree_ids != dict(expected_subtree_ids) or post_file_snapshots != dict(
+        expected_file_snapshots
+    ):
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            "Staging directory membership or contents changed concurrently during seal snapshot.",
+            category="concurrency",
+        )
+
+
 def verify_src_fd_unchanged(
     src_fd: int,
     expected_snapshot: StagingFileSnapshot,
@@ -284,44 +297,18 @@ def verify_src_fd_unchanged(
         )
 
 
-def cleanup_empty_assembly_wrapper(
-    gen_fd: int,
-    parent_name: str,
-    parent_inode: tuple[int, int],
-    attempt_id: str,
-    attempt_inode: tuple[int, int] | None,
-) -> None:
-    """Best-effort non-recursive ``os.rmdir`` on empty aborted wrapper (ZERO ``os.unlink``)."""
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    if attempt_inode is not None:
-        with suppress(OSError):
-            pfd = os.open(parent_name, dir_flags, dir_fd=gen_fd)
-            try:
-                pst = os.fstat(pfd)
-                if (pst.st_dev, pst.st_ino) == parent_inode:
-                    ast = os.lstat(attempt_id, dir_fd=pfd)
-                    if not stat.S_ISLNK(ast.st_mode) and (ast.st_dev, ast.st_ino) == attempt_inode:
-                        os.rmdir(attempt_id, dir_fd=pfd)
-            finally:
-                os.close(pfd)
-    with suppress(OSError):
-        pst_now = os.lstat(parent_name, dir_fd=gen_fd)
-        if not stat.S_ISLNK(pst_now.st_mode) and (pst_now.st_dev, pst_now.st_ino) == parent_inode:
-            os.rmdir(parent_name, dir_fd=gen_fd)
-
-
 def cleanup_sealed_assembly(
     gen_fd: int,
     assembly: SealedAssembly,
     *,
     published: bool,
 ) -> bool:
-    """Clean up owned assembly wrapper safely with ZERO ``os.unlink`` calls (R16-02/R17-03/R18-01).
+    """Clean up owned assembly wrapper safely with ZERO ``os.unlink`` and ZERO abort ``rmdir``.
 
     When *published* is True, fails closed (returns False) if wrapper identity changed,
     ``os.listdir`` fails or sees foreign entries, or non-recursive ``os.rmdir`` fails.
-    When *published* is False (abort), never unlinks files inside ``.seal.<uuid>`` — only closes
-    descriptors and removes empty wrapper directories via kernel-atomic ``os.rmdir``.
+    When *published* is False (abort), closes descriptors and leaves aborted ``.seal.<uuid>``
+    directories untouched to avoid destructive pathname races (R20-05).
     """
     clean = True
     if published:
@@ -335,25 +322,18 @@ def cleanup_sealed_assembly(
         os.close(assembly.attempt_fd)
     with suppress(OSError):
         os.close(assembly.parent_fd)
-    if published:
-        if not clean:
-            return False
-        try:
-            pst_now = os.lstat(assembly.parent_name, dir_fd=gen_fd)
-            if (
-                stat.S_ISLNK(pst_now.st_mode)
-                or (pst_now.st_dev, pst_now.st_ino) != assembly.parent_inode
-            ):
-                return False
-            os.rmdir(assembly.parent_name, dir_fd=gen_fd)
-        except OSError:
-            return False
+    if not published:
         return True
-    cleanup_empty_assembly_wrapper(
-        gen_fd,
-        assembly.parent_name,
-        assembly.parent_inode,
-        assembly.attempt_id,
-        assembly.attempt_id_inode,
-    )
+    if not clean:
+        return False
+    try:
+        pst_now = os.lstat(assembly.parent_name, dir_fd=gen_fd)
+        if (
+            stat.S_ISLNK(pst_now.st_mode)
+            or (pst_now.st_dev, pst_now.st_ino) != assembly.parent_inode
+        ):
+            return False
+        os.rmdir(assembly.parent_name, dir_fd=gen_fd)
+    except OSError:
+        return False
     return True

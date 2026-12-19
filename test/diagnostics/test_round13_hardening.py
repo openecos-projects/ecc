@@ -283,22 +283,23 @@ def test_r12_02_gc_replacement_after_claim_and_commit_rename_substitution(
     stg_p = cstore.prepare_staging("P1")
     write_staged_bytes_nofollow(stg_p, ("out.def",), b"VERSION 5.8;\n")
 
-    forged_parent = tmp_path / "forged_stage"
-    forged_store = GenerationStore(forged_parent, "placement")
-    forged_stg = forged_store.prepare_staging("P1")
-    write_staged_bytes_nofollow(forged_stg, ("out.def",), b"VERSION 5.8;\n")
-    forged_commit = forged_store.commit_generation("P1", upstream_generation_ids={"synthesis": "B"})
-    forged_gen_dir = forged_commit.generation_dir
+    forged_store = GenerationStore(tmp_path / "forged_stage", "placement")
+    write_staged_bytes_nofollow(forged_store.prepare_staging("P1"), ("out.def",), b"VERSION 5.8;\n")
+    forged_gen_dir = forged_store.commit_generation(
+        "P1", upstream_generation_ids={"synthesis": "B"}
+    ).generation_dir
 
-    real_rename = os.rename
+    import chipcompiler.engine.storage.commit as commit_mod
 
-    def _swap_on_rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
-        if src == "P1" and dst == "P1" and dst_dir_fd is not None:
+    real_publish = commit_mod.rename_dir_noreplace
+
+    def _swap_on_publish(src, dst, **kw):
+        if src == "P1" and dst == "P1":
             shutil.copytree(forged_gen_dir, cstore.generations_root / "P1")
             return
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        real_publish(src, dst, **kw)
 
-    monkeypatch.setattr(os, "rename", _swap_on_rename)
+    monkeypatch.setattr(commit_mod, "rename_dir_noreplace", _swap_on_publish)
     with pytest.raises(GenerationCommitError) as commit_exc:
         cstore.commit_generation("P1", upstream_generation_ids={"synthesis": "A"})
     assert commit_exc.value.code == "workspace.revision_conflict"

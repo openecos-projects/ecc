@@ -1,7 +1,8 @@
-"""Directory-descriptor (``dir_fd`` + ``O_NOFOLLOW``) safe staging write & copy helpers (R10-01).
+"""Descriptor-bound (``dir_fd`` + ``O_NOFOLLOW``) staging write & copy helpers (R10-01/R20-07).
 
 Lives in ``chipcompiler.data`` with ZERO imports from ``chipcompiler.engine``, ``cli``,
-``project``, or ``analysis``.
+``project``, or ``analysis``. Uses anonymous Linux ``O_TMPFILE`` with zero error-path ``os.unlink``
+and post-replace destination inode verification.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import os
 import stat
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
 from pathlib import Path
 
 from chipcompiler.data.step.generation_lock import (
@@ -21,6 +21,24 @@ from chipcompiler.data.step.generation_lock import (
     verify_dir_fd_identity,
 )
 from chipcompiler.diagnostics.model import WorkspaceError
+
+_TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
+    {
+        errno.EOPNOTSUPP,
+        errno.EINVAL,
+        errno.ENOENT,
+        errno.EXDEV,
+        errno.ENOSYS,
+        errno.EACCES,
+        errno.EPERM,
+        errno.EISDIR,
+    }
+)
+
+
+def serialize_canonical_json(payload: Mapping[str, object]) -> bytes:
+    """Serialize *payload* into canonical sorted UTF-8 JSON bytes."""
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def _check_existing_leaf_in_dir_fd(
@@ -53,6 +71,142 @@ def _check_existing_leaf_in_dir_fd(
         )
 
 
+def _write_all_bytes(fd: int, raw: bytes, label: str) -> None:
+    view = memoryview(raw)
+    written = 0
+    while written < len(raw):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(f"short write while staging {label}")
+        written += n
+
+
+def _stream_fd_to_fd(rfd: int, wfd: int, label: str) -> None:
+    while chunk := os.read(rfd, 1024 * 1024):
+        _write_all_bytes(wfd, chunk, label)
+
+
+def _seal_and_check_staging_fd(
+    wfd: int,
+    *,
+    mode: int,
+    expect_nlink: int,
+    src_ino: int | None,
+    leaf: str,
+    error_cls: type[WorkspaceError],
+) -> tuple[int, int]:
+    os.fchmod(wfd, mode)
+    os.fsync(wfd)
+    dst_st = os.fstat(wfd)
+    if dst_st.st_nlink != expect_nlink or (src_ino is not None and dst_st.st_ino == src_ino):
+        raise error_cls(
+            "artifact.shared_inode_forbidden",
+            f"Staged artifact shares mutable inode: {leaf}",
+            category="contract",
+        )
+    return (dst_st.st_dev, dst_st.st_ino)
+
+
+def _stage_to_parent_fd(
+    parent_fd: int,
+    leaf: str,
+    *,
+    raw_bytes: bytes | None = None,
+    src_fd: int | None = None,
+    src_ino: int | None = None,
+    mode: int,
+    error_cls: type[WorkspaceError],
+) -> None:
+    """Publish staged bytes/file into *parent_fd*/*leaf* with anonymous ``O_TMPFILE``, zero
+    error-path ``os.unlink``, and post-replace destination inode verification (R20-07).
+    """
+    _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+
+    def _populate(wfd: int) -> None:
+        if src_fd is not None:
+            _stream_fd_to_fd(src_fd, wfd, leaf)
+        else:
+            _write_all_bytes(wfd, raw_bytes or b"", leaf)
+
+    def _verify_published_leaf(expected_inode: tuple[int, int]) -> None:
+        lst = os.lstat(leaf, dir_fd=parent_fd)
+        if (
+            stat.S_ISLNK(lst.st_mode)
+            or not stat.S_ISREG(lst.st_mode)
+            or (lst.st_dev, lst.st_ino) != expected_inode
+            or lst.st_nlink != 1
+        ):
+            raise error_cls(
+                "workspace.revision_conflict",
+                f"Staged destination '{leaf}' identity diverged after replacement.",
+                category="concurrency",
+            )
+
+    o_tmpfile = getattr(os, "O_TMPFILE", 0)
+    if o_tmpfile:
+        tfd = -1
+        try:
+            tfd = os.open(".", o_tmpfile | os.O_WRONLY, 0o600, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno not in _TMPFILE_UNSUPPORTED_ERRNOS:
+                raise
+            tfd = -1
+        if tfd >= 0:
+            linked = False
+            tmp_inode: tuple[int, int] | None = None
+            try:
+                _populate(tfd)
+                tmp_inode = _seal_and_check_staging_fd(
+                    tfd,
+                    mode=mode,
+                    expect_nlink=0,
+                    src_ino=src_ino,
+                    leaf=leaf,
+                    error_cls=error_cls,
+                )
+                _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+                try:
+                    os.link(
+                        f"/proc/self/fd/{tfd}",
+                        tmp_name,
+                        dst_dir_fd=parent_fd,
+                        follow_symlinks=True,
+                    )
+                    linked = True
+                except OSError as exc:
+                    if exc.errno not in _TMPFILE_UNSUPPORTED_ERRNOS:
+                        raise
+                    if src_fd is not None:
+                        os.lseek(src_fd, 0, os.SEEK_SET)
+            finally:
+                os.close(tfd)
+            if linked and tmp_inode is not None:
+                os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                _verify_published_leaf(tmp_inode)
+                os.fsync(parent_fd)
+                return
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    wfd = os.open(tmp_name, flags, 0o600, dir_fd=parent_fd)
+    try:
+        _populate(wfd)
+        tmp_inode = _seal_and_check_staging_fd(
+            wfd,
+            mode=mode,
+            expect_nlink=1,
+            src_ino=src_ino,
+            leaf=leaf,
+            error_cls=error_cls,
+        )
+    finally:
+        os.close(wfd)
+    _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
+    os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    _verify_published_leaf(tmp_inode)
+    os.fsync(parent_fd)
+
+
 def write_staged_bytes_nofollow(
     staging_dir: Path,
     relative_parts: Sequence[str],
@@ -61,7 +215,7 @@ def write_staged_bytes_nofollow(
     mode: int = 0o644,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> None:
-    """Write *raw_bytes* into *staging_dir* using ``dir_fd`` + ``O_NOFOLLOW`` + exclusive temp."""
+    """Write *raw_bytes* into *staging_dir* using ``dir_fd`` + ``O_NOFOLLOW`` + ``O_TMPFILE``."""
     if not relative_parts:
         raise error_cls(
             "artifact.path_traversal",
@@ -81,37 +235,14 @@ def write_staged_bytes_nofollow(
         error_cls=error_cls,
         category="contract",
     )
-    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
-        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        wfd = os.open(tmp_name, flags, mode, dir_fd=parent_fd)
-        try:
-            view = memoryview(raw_bytes)
-            written = 0
-            while written < len(raw_bytes):
-                n = os.write(wfd, view[written:])
-                if n <= 0:
-                    raise OSError("short write while staging artifact")
-                written += n
-            os.fchmod(wfd, mode)
-            os.fsync(wfd)
-            dst_st = os.fstat(wfd)
-            if dst_st.st_nlink != 1:
-                raise error_cls(
-                    "artifact.shared_inode_forbidden",
-                    f"Staged artifact shares mutable inode: {leaf}",
-                    category="contract",
-                )
-        except Exception:
-            os.close(wfd)
-            with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=parent_fd)
-            raise
-        os.close(wfd)
-        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
-        os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        os.fsync(parent_fd)
+        _stage_to_parent_fd(
+            parent_fd,
+            leaf,
+            raw_bytes=raw_bytes,
+            mode=mode,
+            error_cls=error_cls,
+        )
     finally:
         os.close(parent_fd)
 
@@ -144,9 +275,7 @@ def copy_file_to_staging_nofollow(
         error_cls=error_cls,
         category="contract",
     )
-    tmp_name = f".{leaf}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
-        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
         src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
             rfd = os.open(str(src_file), src_flags)
@@ -166,63 +295,22 @@ def copy_file_to_staging_nofollow(
                     f"Source artifact is not a regular file: {src_file}",
                     category="contract",
                 )
-            wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            wfd = os.open(tmp_name, wflags, 0o600, dir_fd=parent_fd)
-            try:
-                while chunk := os.read(rfd, 1024 * 1024):
-                    view = memoryview(chunk)
-                    written = 0
-                    while written < len(chunk):
-                        n = os.write(wfd, view[written:])
-                        if n <= 0:
-                            raise OSError("short write while staging artifact copy")
-                        written += n
-                os.fchmod(wfd, mode)
-                os.fsync(wfd)
-                dst_st = os.fstat(wfd)
-                if dst_st.st_ino == src_st.st_ino or dst_st.st_nlink != 1:
-                    raise error_cls(
-                        "artifact.shared_inode_forbidden",
-                        f"Staged output shares mutable inode: {leaf}",
-                        category="contract",
-                    )
-            except Exception:
-                os.close(wfd)
-                with suppress(OSError):
-                    os.unlink(tmp_name, dir_fd=parent_fd)
-                raise
-            os.close(wfd)
+            _stage_to_parent_fd(
+                parent_fd,
+                leaf,
+                src_fd=rfd,
+                src_ino=src_st.st_ino,
+                mode=mode,
+                error_cls=error_cls,
+            )
         finally:
             os.close(rfd)
-        _check_existing_leaf_in_dir_fd(parent_fd, leaf, error_cls=error_cls)
-        os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        os.fsync(parent_fd)
     finally:
         os.close(parent_fd)
 
 
-_TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
-    {
-        errno.EOPNOTSUPP,
-        errno.EINVAL,
-        errno.ENOENT,
-        errno.EXDEV,
-        errno.ENOSYS,
-        errno.EACCES,
-        errno.EPERM,
-        errno.EISDIR,
-    }
-)
-
-
 def _write_all_fchmod_fsync(fd: int, raw: bytes, mode: int) -> tuple[int, int]:
-    view = memoryview(raw)
-    written = 0
-    while written < len(raw):
-        n = os.write(fd, view[written:])
-        if n <= 0:
-            raise OSError("short write while persisting json in dir_fd")
-        written += n
+    _write_all_bytes(fd, raw, "json in dir_fd")
     os.fchmod(fd, mode)
     os.fsync(fd)
     st = os.fstat(fd)
@@ -243,8 +331,7 @@ def write_json_in_dir_fd(
 
     Prefers anonymous Linux ``O_TMPFILE`` so ``fsync`` and ``pre_replace_check`` complete with zero
     directory entries and zero error-path ``os.unlink`` calls. Fallback uses exclusive ``O_CREAT |
-    O_EXCL | O_NOFOLLOW`` with zero error-path ``os.unlink`` to avoid filename-substitution unlink
-    races. Returns the persisted ``(dev, ino)``.
+    O_EXCL | O_NOFOLLOW`` with zero error-path ``os.unlink``. Returns the persisted ``(dev, ino)``.
     """
     safe_name = validate_single_component(
         filename,
@@ -252,7 +339,7 @@ def write_json_in_dir_fd(
         error_cls=error_cls,
         category="contract",
     )
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    raw = serialize_canonical_json(payload)
     tmp_name = f".{safe_name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
 
     o_tmpfile = getattr(os, "O_TMPFILE", 0)
