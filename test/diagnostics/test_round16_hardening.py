@@ -163,8 +163,8 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
         fd = real_open(path, flags, mode, dir_fd=dir_fd)
         if (
             isinstance(path, str)
-            and path.startswith(".seal.")
             and (flags & os.O_CREAT)
+            and path in {"out.v", "artifact-manifest.v1.json"}
             and dir_fd is not None
         ):
             with pytest.raises(PermissionError) as pe:

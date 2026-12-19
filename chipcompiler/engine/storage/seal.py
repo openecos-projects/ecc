@@ -1,10 +1,12 @@
-"""Writer-isolated private copy-on-seal & owned assembly cleanup (R14-F02 / R15-02 / R16-02).
+"""Writer-isolated private copy-on-seal & owned assembly builder (R14-F02/R16-02/R18-01/R18-03).
 
 Extracted from ``chipcompiler.engine.storage.commit`` to keep storage modules cohesive and < 700 L.
 Every published artifact and manifest inode is constructed anonymously via Linux ``O_TMPFILE``
-(mode ``0o000``, zero directory entries until ``fchmod(0o444)`` + ``fsync`` completes) with a
-strict ``0o000`` sibling fallback, inside an exclusive ``0o700`` private assembly wrapper whose
-cleanup is strictly ownership-bound and non-recursive on publish.
+(mode ``0o000``, zero directory entries until ``fchmod(0o444)`` + ``fsync`` completes, linked
+exclusively with zero overwrite) or directly at its destination name inside the private ``0o700``
+assembly directory with ``O_CREAT | O_EXCL | O_NOFOLLOW`` mode ``0o000`` (zero ``os.replace``,
+zero sibling temp unlink, zero pathname-based ``os.chmod``). Source reads stay bound to the
+already-opened ``staging_attempt_fd`` and verified ``staging_subtree_ids`` throughout sealing.
 """
 
 from __future__ import annotations
@@ -15,15 +17,12 @@ import json
 import os
 import stat
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data.step.generation_lock import (
-    open_dir_nofollow,
-    verify_dir_fd_identity,
-)
+from chipcompiler.data.step.generation_lock import verify_dir_fd_identity
 from chipcompiler.data.step.generation_verify import (
     MANIFEST_NAME,
     ArtifactEntry,
@@ -56,14 +55,6 @@ _TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
 )
 
 
-def _unlink_if_inode(parent_fd: int, name: str, expected_inode: tuple[int, int]) -> None:
-    """Unlink *name* in *parent_fd* ONLY if it is a non-symlink matching *expected_inode*."""
-    with suppress(OSError):
-        st = os.lstat(name, dir_fd=parent_fd)
-        if not stat.S_ISLNK(st.st_mode) and (st.st_dev, st.st_ino) == expected_inode:
-            os.unlink(name, dir_fd=parent_fd)
-
-
 @dataclass(frozen=True)
 class SealedAssembly:
     """Writer-isolated assembly directory ready for atomic publish rename into ``gen_fd``."""
@@ -91,52 +82,61 @@ def _stream_and_seal_fd(
     expect_nlink: int,
 ) -> tuple[str, int, os.stat_result]:
     """Write payload, verify birth isolation, apply ``fchmod(0o444)`` BEFORE ``fsync``."""
-    birth_st = os.fstat(dst_fd)
-    if (
-        not stat.S_ISREG(birth_st.st_mode)
-        or birth_st.st_nlink != expect_nlink
-        or (birth_st.st_mode & 0o222) != 0
-    ):
-        raise GenerationCommitError(
-            "workspace.revision_conflict",
-            f"Sealed inode birth isolation check failed for '{label}'.",
-            category="concurrency",
-        )
-    hasher = hashlib.sha256()
-    size_bytes = 0
-    if src_fd is not None:
-        while chunk := os.read(src_fd, 1024 * 1024):
-            view = memoryview(chunk)
+    try:
+        birth_st = os.fstat(dst_fd)
+        if (
+            not stat.S_ISREG(birth_st.st_mode)
+            or birth_st.st_nlink != expect_nlink
+            or (birth_st.st_mode & 0o222) != 0
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Sealed inode birth isolation check failed for '{label}'.",
+                category="concurrency",
+            )
+        hasher = hashlib.sha256()
+        size_bytes = 0
+        if src_fd is not None:
+            while chunk := os.read(src_fd, 1024 * 1024):
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(dst_fd, view)
+                    view = view[written:]
+                hasher.update(chunk)
+                size_bytes += len(chunk)
+        else:
+            payload = raw_bytes or b""
+            view = memoryview(payload)
             while view:
                 written = os.write(dst_fd, view)
                 view = view[written:]
-            hasher.update(chunk)
-            size_bytes += len(chunk)
-    else:
-        payload = raw_bytes or b""
-        view = memoryview(payload)
-        while view:
-            written = os.write(dst_fd, view)
-            view = view[written:]
-        hasher.update(payload)
-        size_bytes = len(payload)
+            hasher.update(payload)
+            size_bytes = len(payload)
 
-    # R15-02: Apply read-only 0o444 mode BEFORE the final file durability fsync barrier.
-    os.fchmod(dst_fd, 0o444)
-    os.fsync(dst_fd)
-    post_st = os.fstat(dst_fd)
-    if (
-        post_st.st_nlink != expect_nlink
-        or (post_st.st_mode & 0o222) != 0
-        or (post_st.st_mode & 0o444) != 0o444
-        or post_st.st_size != size_bytes
-    ):
+        # R15-02: Apply read-only 0o444 mode BEFORE the final file durability fsync barrier.
+        os.fchmod(dst_fd, 0o444)
+        os.fsync(dst_fd)
+        post_st = os.fstat(dst_fd)
+        if (
+            post_st.st_nlink != expect_nlink
+            or (post_st.st_mode & 0o222) != 0
+            or (post_st.st_mode & 0o444) != 0o444
+            or post_st.st_size != size_bytes
+        ):
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Sealed file '{label}' failed post-fsync immutability verification.",
+                category="concurrency",
+            )
+        return hasher.hexdigest(), size_bytes, post_st
+    except GenerationCommitError:
+        raise
+    except OSError as exc:
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            f"Sealed file '{label}' failed post-fsync immutability verification.",
+            f"Failed to seal '{label}' read-only (0o444): {exc}",
             category="concurrency",
-        )
-    return hasher.hexdigest(), size_bytes, post_st
+        ) from exc
 
 
 def _try_seal_via_tmpfile(
@@ -144,15 +144,13 @@ def _try_seal_via_tmpfile(
     src_fd: int | None,
     raw_bytes: bytes | None,
     dst_parent_fd: int,
-    dst_parent_path: Path,
     leaf: str,
     label: str,
 ) -> tuple[str, int, tuple[int, int], int] | None:
-    """Seal into an anonymous Linux ``O_TMPFILE`` inode (zero visible pathname until sealed).
+    """Seal into an anonymous Linux ``O_TMPFILE`` inode and link exclusively at *leaf* (R18-01).
 
-    Falls back to the sibling-temp path ONLY on genuine unsupported-operation errnos (never
-    on ``EEXIST``/``EIO``/``ENOSPC``), and verifies inode ownership before every chmod or
-    error-cleanup unlink (R17-01).
+    Falls back ONLY on unsupported-operation errnos (never on ``EEXIST``/``EIO``/``ENOSPC``).
+    Performs zero pathname-based ``os.chmod`` and zero destructive error unlink of foreign entries.
     """
     o_tmpfile = getattr(os, "O_TMPFILE", 0)
     if not o_tmpfile:
@@ -167,7 +165,6 @@ def _try_seal_via_tmpfile(
             f"Failed to allocate anonymous temp inode for '{label}': {exc}",
             category="concurrency",
         ) from exc
-    linked = False
     try:
         digest, size_bytes, post_st = _stream_and_seal_fd(
             tfd,
@@ -184,7 +181,6 @@ def _try_seal_via_tmpfile(
                 dst_dir_fd=dst_parent_fd,
                 follow_symlinks=True,
             )
-            linked = True
         except OSError as exc:
             if exc.errno in _TMPFILE_UNSUPPORTED_ERRNOS:
                 if src_fd is not None:
@@ -199,20 +195,6 @@ def _try_seal_via_tmpfile(
         os.close(tfd)
 
     try:
-        pre_st = os.lstat(leaf, dir_fd=dst_parent_fd)
-        if (
-            stat.S_ISLNK(pre_st.st_mode)
-            or not stat.S_ISREG(pre_st.st_mode)
-            or (pre_st.st_dev, pre_st.st_ino) != expected_inode
-            or pre_st.st_nlink != 1
-            or (pre_st.st_mode & 0o222) != 0
-        ):
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after link.",
-                category="concurrency",
-            )
-        os.chmod(dst_parent_path / leaf, 0o444)
         final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
         if (
             stat.S_ISLNK(final_st.st_mode)
@@ -220,24 +202,21 @@ def _try_seal_via_tmpfile(
             or (final_st.st_dev, final_st.st_ino) != expected_inode
             or final_st.st_nlink != 1
             or (final_st.st_mode & 0o222) != 0
+            or (final_st.st_mode & 0o444) != 0o444
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after chmod.",
+                f"Sealed file '{label}' inode/mode diverged after link.",
                 category="concurrency",
             )
         os.fsync(dst_parent_fd)
         return digest, size_bytes, expected_inode, final_st.st_ctime_ns
     except GenerationCommitError:
-        if linked:
-            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise
     except OSError as exc:
-        if linked:
-            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            f"Failed to seal '{label}' read-only (0o444): {exc}",
+            f"Failed to finalize sealed '{label}': {exc}",
             category="concurrency",
         ) from exc
 
@@ -247,83 +226,48 @@ def _seal_stream_to_private_inode(
     src_fd: int | None,
     raw_bytes: bytes | None,
     dst_parent_fd: int,
-    dst_parent_path: Path,
     leaf: str,
     label: str,
 ) -> tuple[str, int, tuple[int, int], int]:
-    """Seal bytes onto an isolated ``0o000 -> 0o444`` inode and link exclusively at *leaf*."""
+    """Seal bytes atomically with zero overwrite, pathname chmod, or temp unlink (R18-01).
+
+    Primary path uses anonymous ``O_TMPFILE`` + exclusive ``linkat``. Fallback creates *leaf*
+    directly inside the private ``0o700`` assembly dir with ``O_WRONLY | O_CREAT | O_EXCL |
+    O_NOFOLLOW`` mode ``0o000`` (kernel-atomic no-overwrite, never ``os.replace``, never sibling
+    temp unlink) and seals via descriptor-only ``os.fchmod(dst_fd, 0o444)`` + ``os.fsync(dst_fd)``.
+    """
     tmpfile_res = _try_seal_via_tmpfile(
         src_fd=src_fd,
         raw_bytes=raw_bytes,
         dst_parent_fd=dst_parent_fd,
-        dst_parent_path=dst_parent_path,
         leaf=leaf,
         label=label,
     )
     if tmpfile_res is not None:
         return tmpfile_res
 
-    tmp_name = f".seal.{leaf}.{uuid.uuid4().hex[:10]}"
     dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    dst_created = False
-    leaf_published = False
-    expected_inode: tuple[int, int] | None = None
     try:
-        dst_fd = os.open(tmp_name, dst_flags, 0o000, dir_fd=dst_parent_fd)
-        dst_created = True
-        try:
-            b_st = os.fstat(dst_fd)
-            expected_inode = (b_st.st_dev, b_st.st_ino)
-            digest, size_bytes, post_st = _stream_and_seal_fd(
-                dst_fd,
-                src_fd=src_fd,
-                raw_bytes=raw_bytes,
-                label=label,
-                expect_nlink=1,
-            )
-            expected_inode = (post_st.st_dev, post_st.st_ino)
-        finally:
-            os.close(dst_fd)
-        # R17-01: Exclusive link publication never overwrites an existing foreign destination file.
-        try:
-            os.link(tmp_name, leaf, src_dir_fd=dst_parent_fd, dst_dir_fd=dst_parent_fd)
-            leaf_published = True
-            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
-            dst_created = False
-        except OSError as link_exc:
-            if link_exc.errno not in {errno.EOPNOTSUPP, errno.ENOSYS}:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Exclusive destination link failed for '{label}': {link_exc}",
-                    category="concurrency",
-                ) from link_exc
-            try:
-                os.lstat(leaf, dir_fd=dst_parent_fd)
-            except FileNotFoundError:
-                pass
-            else:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Destination '{label}' already exists; refusing overwrite.",
-                    category="concurrency",
-                ) from link_exc
-            os.replace(tmp_name, leaf, src_dir_fd=dst_parent_fd, dst_dir_fd=dst_parent_fd)
-            dst_created = False
-            leaf_published = True
-        pre_st = os.lstat(leaf, dir_fd=dst_parent_fd)
-        if (
-            stat.S_ISLNK(pre_st.st_mode)
-            or not stat.S_ISREG(pre_st.st_mode)
-            or (pre_st.st_dev, pre_st.st_ino) != expected_inode
-            or pre_st.st_nlink != 1
-            or (pre_st.st_mode & 0o222) != 0
-        ):
-            raise GenerationCommitError(
-                "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after publish.",
-                category="concurrency",
-            )
-        os.chmod(dst_parent_path / leaf, 0o444)
+        dst_fd = os.open(leaf, dst_flags, 0o000, dir_fd=dst_parent_fd)
+    except OSError as exc:
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Exclusive creation of sealed '{label}' failed: {exc}",
+            category="concurrency",
+        ) from exc
+    try:
+        digest, size_bytes, post_st = _stream_and_seal_fd(
+            dst_fd,
+            src_fd=src_fd,
+            raw_bytes=raw_bytes,
+            label=label,
+            expect_nlink=1,
+        )
+        expected_inode = (post_st.st_dev, post_st.st_ino)
+    finally:
+        os.close(dst_fd)
+
+    try:
         final_st = os.lstat(leaf, dir_fd=dst_parent_fd)
         if (
             stat.S_ISLNK(final_st.st_mode)
@@ -331,30 +275,68 @@ def _seal_stream_to_private_inode(
             or (final_st.st_dev, final_st.st_ino) != expected_inode
             or final_st.st_nlink != 1
             or (final_st.st_mode & 0o222) != 0
+            or (final_st.st_mode & 0o444) != 0o444
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Sealed file '{label}' inode/mode diverged after chmod.",
+                f"Sealed file '{label}' inode/mode diverged after seal.",
                 category="concurrency",
             )
         os.fsync(dst_parent_fd)
+        return digest, size_bytes, expected_inode, final_st.st_ctime_ns
     except GenerationCommitError:
-        if dst_created and expected_inode is not None:
-            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
-        if leaf_published and expected_inode is not None:
-            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise
     except OSError as exc:
-        if dst_created and expected_inode is not None:
-            _unlink_if_inode(dst_parent_fd, tmp_name, expected_inode)
-        if leaf_published and expected_inode is not None:
-            _unlink_if_inode(dst_parent_fd, leaf, expected_inode)
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            f"Failed to seal '{label}' read-only (0o444): {exc}",
+            f"Failed to finalize sealed '{label}': {exc}",
             category="concurrency",
         ) from exc
-    return digest, size_bytes, expected_inode, final_st.st_ctime_ns
+
+
+def _open_verified_staging_parent_fd(
+    staging_attempt_fd: int,
+    dir_parts: Sequence[str],
+    staging_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
+) -> int:
+    """Traverse *dir_parts* strictly from already-open ``staging_attempt_fd`` and verify every
+    directory inode against the captured ``staging_subtree_ids`` snapshot (R18-03).
+    """
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.dup(staging_attempt_fd)
+    prefix: tuple[str, ...] = ()
+    try:
+        root_expected = staging_subtree_ids.get(())
+        rst = os.fstat(cur_fd)
+        if root_expected is not None and (rst.st_dev, rst.st_ino) != root_expected:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                "Staging root inode diverged during sealed copy.",
+                category="concurrency",
+            )
+        for part in dir_parts:
+            prefix = (*prefix, part)
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staging subdirectory '{'/'.join(prefix)}' unavailable during seal: {exc}",
+                    category="concurrency",
+                ) from exc
+            os.close(cur_fd)
+            cur_fd = next_fd
+            nst = os.fstat(cur_fd)
+            if staging_subtree_ids.get(prefix) != (nst.st_dev, nst.st_ino):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Staging subdirectory '{'/'.join(prefix)}' identity changed during seal.",
+                    category="concurrency",
+                )
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
 
 
 def _ensure_assembly_subdir(
@@ -392,6 +374,9 @@ def build_sealed_assembly(
     gen_fd: int,
     generations_root: Path,
     staging_dir: Path,
+    staging_attempt_fd: int,
+    expected_staging_attempt_id: tuple[int, int],
+    staging_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]],
     step_id: str,
     attempt_id: str,
     writer_generation: int,
@@ -399,7 +384,7 @@ def build_sealed_assembly(
     validated_rels: Sequence[str],
 ) -> SealedAssembly:
     """Seal all validated artifacts and manifest inside an exclusive ``0o700`` private directory
-    under locked ``gen_fd``, sealing internal subdirectories ``0o555`` before rename (R16-02).
+    under locked ``gen_fd``, reading exclusively from verified ``staging_attempt_fd`` (R18-01/03).
     """
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -416,6 +401,15 @@ def build_sealed_assembly(
 
     try:
         verify_dir_fd_identity(gen_fd, generations_root, error_cls=GenerationCommitError)
+        verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+        sa_st = os.fstat(staging_attempt_fd)
+        if (sa_st.st_dev, sa_st.st_ino) != expected_staging_attempt_id:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Staging descriptor identity changed before seal for '{attempt_id}'.",
+                category="concurrency",
+            )
+
         os.mkdir(parent_name, 0o700, dir_fd=gen_fd)
         parent_created = True
         parent_fd = os.open(parent_name, dir_flags, dir_fd=gen_fd)
@@ -427,26 +421,28 @@ def build_sealed_assembly(
         attempt_fd = os.open(attempt_id, dir_flags, dir_fd=parent_fd)
         attempt_st = os.fstat(attempt_fd)
         attempt_inode = (attempt_st.st_dev, attempt_st.st_ino)
-        assembly_attempt_dir = generations_root / parent_name / attempt_id
 
         entries: list[ArtifactEntry] = []
         for rel in validated_rels:
             parts = tuple(rel.split("/"))
-            src_parent_fd = open_dir_nofollow(
-                staging_dir,
-                parts[:-1],
-                create=False,
-                error_cls=GenerationCommitError,
-                category="contract",
+            verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+            src_parent_fd = _open_verified_staging_parent_fd(
+                staging_attempt_fd, parts[:-1], staging_subtree_ids
             )
             dst_parent_fd = -1
             try:
                 dst_parent_fd = _ensure_assembly_subdir(
                     attempt_fd, parts[:-1], created_dirs, seen_dirs
                 )
-                dst_parent_path = assembly_attempt_dir.joinpath(*parts[:-1])
                 leaf = parts[-1]
-                src_fd = os.open(leaf, src_flags, dir_fd=src_parent_fd)
+                try:
+                    src_fd = os.open(leaf, src_flags, dir_fd=src_parent_fd)
+                except OSError as exc:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Staged artifact '{rel}' unavailable during seal: {exc}",
+                        category="concurrency",
+                    ) from exc
                 try:
                     src_st = os.fstat(src_fd)
                     if not stat.S_ISREG(src_st.st_mode):
@@ -462,11 +458,16 @@ def build_sealed_assembly(
                             f"(nlink={src_st.st_nlink}): {rel}",
                             category="contract",
                         )
+                    if staging_subtree_ids.get(parts) != (src_st.st_dev, src_st.st_ino):
+                        raise GenerationCommitError(
+                            "workspace.revision_conflict",
+                            f"Staged artifact '{rel}' inode changed before seal copy.",
+                            category="concurrency",
+                        )
                     digest, size_bytes, finode, ctime_ns = _seal_stream_to_private_inode(
                         src_fd=src_fd,
                         raw_bytes=None,
                         dst_parent_fd=dst_parent_fd,
-                        dst_parent_path=dst_parent_path,
                         leaf=leaf,
                         label=rel,
                     )
@@ -488,6 +489,8 @@ def build_sealed_assembly(
                 )
             )
 
+        verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
+
         manifest = ArtifactManifest(
             schema_version=1,
             step_id=step_id,
@@ -503,7 +506,6 @@ def build_sealed_assembly(
             src_fd=None,
             raw_bytes=manifest_bytes,
             dst_parent_fd=attempt_fd,
-            dst_parent_path=assembly_attempt_dir,
             leaf=MANIFEST_NAME,
             label=f"{attempt_id}/{MANIFEST_NAME}",
         )
