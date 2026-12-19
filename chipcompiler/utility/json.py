@@ -121,6 +121,12 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
                 tmp_path.chmod(existing_mode)
             tmp_path.replace(target_path)
             tmp_path = None
+            # R14-F09: Durably fsync parent directory after atomic rename (e.g. home/flow.json).
+            dir_fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         return True
     except Exception:
         logger.error("Failed to write JSON file: %s", path, exc_info=True)

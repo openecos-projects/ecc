@@ -33,6 +33,12 @@ def write_bytes_atomic(path: str | Path, data: bytes) -> None:
     except BaseException:
         os.unlink(tmp_path)
         raise
+    # R14-F09: Durably fsync parent directory after atomic rename.
+    dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def write_text_atomic(path: str | Path, text: str) -> None:

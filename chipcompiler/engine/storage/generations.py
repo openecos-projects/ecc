@@ -186,6 +186,7 @@ class GenerationStore:
         previous_active_generation_id: str | None = None,
         proc_mounts_text: str | None = None,
         has_distributed_mutex: bool = False,
+        keep_uncertain_for_ledger: bool = False,
     ) -> CommitResult:
         """Execute strict 5-step immutable generation commit with persistent Head CAS."""
         safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
@@ -216,6 +217,7 @@ class GenerationStore:
                 writer_generation=writer_generation,
                 upstream_generation_ids=upstream_generation_ids,
                 previous_active_generation_id=safe_prev_id,
+                keep_uncertain_for_ledger=keep_uncertain_for_ledger,
             )
 
     def quarantine_staging(self, attempt_id: str) -> Path:

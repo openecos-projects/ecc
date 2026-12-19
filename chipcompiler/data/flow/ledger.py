@@ -64,12 +64,23 @@ _VALID_TRANSITIONS: dict[str, set[str]] = {
     StateEnum.Skipped.value: set(),
 }
 
-_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS: dict[tuple[int, str], threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
+_FLOW_LOCK_NAME = ".flow.lock"
+
+
+def _reset_ledger_locks_after_fork() -> None:
+    global _LOCKS_GUARD, _LOCKS
+    _LOCKS_GUARD = threading.Lock()
+    _LOCKS = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_ledger_locks_after_fork)
 
 
 def _lock_for(path) -> threading.RLock:
-    key = str(path)
+    key = (os.getpid(), str(path))
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
         if lock is None:
@@ -79,13 +90,29 @@ def _lock_for(path) -> threading.RLock:
 
 
 @contextmanager
+def _path_ledger_lock(path):
+    """Hold BOTH in-process RLock and cross-process ``home/.flow.lock`` flock (R14-F06/F07)."""
+    from pathlib import Path
+
+    from chipcompiler.data.step.generation_lock import cross_process_file_lock
+
+    with _lock_for(path):
+        parent = Path(path).parent
+        if parent.is_dir() and not parent.is_symlink():
+            with cross_process_file_lock(parent, _FLOW_LOCK_NAME):
+                yield
+        else:
+            yield
+
+
+@contextmanager
 def ledger_lock(flow):
-    """Hold the shared per-path lock across a read-modify-write transaction."""
+    """Hold the shared cross-process & per-path lock across a read-modify-write transaction."""
     path = flow.path
     if path is None:
         yield
         return
-    with _lock_for(path):
+    with _path_ledger_lock(path):
         yield
 
 
@@ -115,7 +142,7 @@ def save_ledger(flow) -> bool:
     path = flow.path
     if path is None:
         return False
-    with _lock_for(path):
+    with _path_ledger_lock(path):
         managed_fields = (SCHEMA_VERSION_FIELD, STEP_RESULTS_DIGEST_FIELD, FLOW_TOPOLOGY_FIELD)
         previous_document = {
             field: deepcopy(flow.data[field]) for field in managed_fields if field in flow.data
@@ -154,12 +181,11 @@ def save_ledger(flow) -> bool:
                     category="concurrency",
                 ) from restore_errors[0][1]
 
-        try:
-            observed_heads: dict[str, HeadSnapshot | None] | None = None
-            # R12-05: Hold ALL existing step generation store locks in canonical sorted order
-            # across synchronize -> persist_step_results -> final Head re-check -> flow.json write
-            # so earlier steps cannot advance before the ledger transaction finishes.
-            with ExitStack() as gen_locks:
+        # R12-05 / R14-F06 / R14-F07: Hold ALL canonical sorted step locks across the ENTIRE
+        # transaction INCLUDING rollback so failed writes never restore state.json unlocked!
+        with ExitStack() as gen_locks:
+            try:
+                observed_heads: dict[str, HeadSnapshot | None] | None = None
                 if workspace_directory is not None:
                     for gen_root in existing_step_generation_roots(workspace_directory, records):
                         gen_locks.enter_context(generation_store_lock(gen_root, create=False))
@@ -178,16 +204,16 @@ def save_ledger(flow) -> bool:
                     flow.data[STEP_RESULTS_DIGEST_FIELD] = results_digest(records)
                 if json_write(path, deepcopy(flow.data)):
                     return True
-        except OSError:
-            logger.exception("Failed to write the step results of %s", path)
+            except OSError:
+                logger.exception("Failed to write the step results of %s", path)
+                _rollback()
+                return False
+            except Exception:
+                _rollback()
+                raise
+            # Keep memory and disk describing the same document while still holding all locks.
             _rollback()
             return False
-        except Exception:
-            _rollback()
-            raise
-        # Keep memory and disk describing the same document.
-        _rollback()
-        return False
 
 
 def reset_step_record(record: FlowStepEntry) -> None:
@@ -548,7 +574,34 @@ def commit_step_generation_pointer(
                 if not save_ledger(flow):
                     flow.data = previous_data
                     return False
+                # R14-F03: Ledger pointer now durably matches Head; clear .uncertain markers.
+                if step_dir is not None:
+                    _clear_step_uncertain_markers(step_dir / ".generations")
         except Exception:
             flow.data = previous_data
             raise
         return True
+
+
+def _clear_step_uncertain_markers(generations_root) -> None:
+    """Best-effort cleanup of ``.generations/.uncertain/*.json`` after ledger commit (R14-F03)."""
+    from contextlib import suppress
+
+    from chipcompiler.data.step.generation_lock import open_dir_nofollow
+
+    uncertain = generations_root / ".uncertain"
+    if not uncertain.is_dir() or uncertain.is_symlink():
+        return
+    try:
+        u_fd = open_dir_nofollow(generations_root, (".uncertain",), create=False)
+    except (FileNotFoundError, WorkspaceError, OSError):
+        return
+    try:
+        for name in os.listdir(u_fd):
+            if name.endswith(".json"):
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=u_fd)
+        with suppress(OSError):
+            os.fsync(u_fd)
+    finally:
+        os.close(u_fd)

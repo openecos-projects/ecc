@@ -81,17 +81,17 @@ def existing_step_generation_roots(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
 ) -> list[Path]:
-    """Return existing step ``.generations`` paths in canonical sorted order for multi-step
-    deadlock-free lock acquisition across ``save_ledger`` (R12-05).
+    """Return sorted step ``.generations`` lock targets for ALL ledger steps (R14-F07/F08).
+
+    Includes steps whose directory does not exist yet so workspace ``home/.step_locks/<step>.lock``
+    serializes dynamic step creation and first-generation publication with zero AB/BA deadlocks.
     """
     roots: set[Path] = set()
     for record in records:
         directory = _directory(record)
         if directory is None:
             continue
-        step_dir = workspace_directory / directory
-        if step_dir.is_dir():
-            roots.add(step_dir / ".generations")
+        roots.add(workspace_directory / directory / ".generations")
     return sorted(roots)
 
 
@@ -426,6 +426,14 @@ def apply_step_results(
             or stored.get("step") != record.get("name")
             or stored.get("tool") != record.get("tool")
         ):
+            continue
+        # R14-F05: Never allow an uncommitted per-step projection to resurrect Success over a
+        # committed non-Ongoing, non-Success ledger state (e.g. Unstart after an interrupted
+        # save or failed ENOSPC/EROFS rollback).
+        if stored.get("state") == StateEnum.Success.value and record.get("state") not in {
+            StateEnum.Ongoing.value,
+            StateEnum.Success.value,
+        }:
             continue
         replace_step_results(cast("dict[str, object]", record), stored)
 

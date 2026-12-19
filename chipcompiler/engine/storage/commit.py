@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import time
+import uuid
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from chipcompiler.data.step.generation_lock import (
     _raise_dir_open_error,
     open_dir_nofollow,
     rmtree_in_dir_fd,
+    snapshot_tree_inodes,
     verify_dir_fd_identity,
 )
 from chipcompiler.data.step.generation_staging import write_json_in_dir_fd
@@ -36,11 +38,7 @@ from chipcompiler.data.step.generation_verify import (
     verify_generation_head_and_manifest,
 )
 from chipcompiler.diagnostics.model import WorkspaceError
-from chipcompiler.engine.storage.nfs_probe import (
-    GenerationCommitError,
-    _fsync_file,
-    _sha256_file,
-)
+from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 
 if TYPE_CHECKING:
     from chipcompiler.engine.storage.generations import GenerationStore
@@ -54,12 +52,99 @@ class CommitResult:
     head: GenerationHead
 
 
+def _seal_file_to_fresh_inode(staging_dir: Path, rel: str) -> ArtifactEntry:
+    """Copy staged file onto a brand-new ``0o444`` private inode and replace atomically (R14-F02).
+
+    Eliminates retained writable FDs opened prior to commit, rejects hardlinks (``nlink > 1``),
+    and fails closed (never suppresses ``EPERM``/``OSError``) if read-only sealing fails.
+    """
+    parts = rel.split("/")
+    parent_fd = open_dir_nofollow(
+        staging_dir, parts[:-1], create=False, error_cls=GenerationCommitError, category="contract"
+    )
+    leaf = parts[-1]
+    tmp_name = f".seal.{leaf}.{uuid.uuid4().hex[:10]}"
+    src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    dst_created = False
+    try:
+        src_fd = os.open(leaf, src_flags, dir_fd=parent_fd)
+        try:
+            src_st = os.fstat(src_fd)
+            if not stat.S_ISREG(src_st.st_mode):
+                raise GenerationCommitError(
+                    "artifact.unsupported_file_type",
+                    f"Non-regular file forbidden inside immutable generation: {rel}",
+                    category="contract",
+                )
+            if src_st.st_nlink > 1:
+                raise GenerationCommitError(
+                    "artifact.shared_inode_forbidden",
+                    f"Staged artifact shares a mutable hardlink (nlink={src_st.st_nlink}): {rel}",
+                    category="contract",
+                )
+            dst_fd = os.open(tmp_name, dst_flags, 0o600, dir_fd=parent_fd)
+            dst_created = True
+            hasher = hashlib.sha256()
+            size_bytes = 0
+            try:
+                while chunk := os.read(src_fd, 1024 * 1024):
+                    view = memoryview(chunk)
+                    while view:
+                        written = os.write(dst_fd, view)
+                        view = view[written:]
+                    hasher.update(chunk)
+                    size_bytes += len(chunk)
+                os.fsync(dst_fd)
+                os.fchmod(dst_fd, 0o444)
+                post_st = os.fstat(dst_fd)
+                if post_st.st_nlink != 1 or (post_st.st_mode & 0o222) != 0:
+                    raise GenerationCommitError(
+                        "workspace.revision_conflict",
+                        f"Sealed artifact '{rel}' failed immutability verification.",
+                        category="concurrency",
+                    )
+            finally:
+                os.close(dst_fd)
+        finally:
+            os.close(src_fd)
+        os.replace(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        dst_created = False
+        os.chmod(staging_dir / rel, 0o444)
+        os.fsync(parent_fd)
+    except GenerationCommitError:
+        if dst_created:
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=parent_fd)
+        raise
+    except OSError as exc:
+        if dst_created:
+            with suppress(OSError):
+                os.unlink(tmp_name, dir_fd=parent_fd)
+        raise GenerationCommitError(
+            "workspace.revision_conflict",
+            f"Failed to seal artifact '{rel}' read-only (0o444): {exc}",
+            category="concurrency",
+        ) from exc
+    finally:
+        os.close(parent_fd)
+    return ArtifactEntry(
+        relative_path=rel,
+        sha256=hasher.hexdigest(),
+        size_bytes=size_bytes,
+        dev=post_st.st_dev,
+        ino=post_st.st_ino,
+    )
+
+
 def _verify_published_generation_tree(
     target_dir: Path,
     attempt_id: str,
     final_manifest: ArtifactManifest,
+    *,
+    expected_manifest_id: tuple[int, int] | None = None,
 ) -> None:
-    """Verify every published file matches the sealed manifest with zero unmanifested additions."""
+    """Verify every published file matches sealed manifest, inode, nlink==1 & mode 0o444."""
     expected_rels = {item.relative_path for item in final_manifest.files}
     observed_rels: set[str] = set()
     target_real = target_dir.resolve()
@@ -81,6 +166,21 @@ def _verify_published_generation_tree(
             continue
         rel = resolved.relative_to(target_real).as_posix()
         if rel == MANIFEST_NAME:
+            m_st = entry_path.lstat()
+            if (
+                not stat.S_ISREG(m_st.st_mode)
+                or m_st.st_nlink != 1
+                or (m_st.st_mode & 0o222) != 0
+                or (
+                    expected_manifest_id is not None
+                    and (m_st.st_dev, m_st.st_ino) != expected_manifest_id
+                )
+            ):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Published manifest inode/mode violated immutability for '{attempt_id}'.",
+                    category="concurrency",
+                )
             continue
         observed_rels.add(rel)
 
@@ -92,7 +192,7 @@ def _verify_published_generation_tree(
         )
     for item in final_manifest.files:
         try:
-            verify_artifact_entry_file(target_dir, attempt_id, item)
+            verify_artifact_entry_file(target_dir, attempt_id, item, require_sealed_inode=True)
         except WorkspaceError as exc:
             raise GenerationCommitError(
                 "workspace.revision_conflict",
@@ -100,6 +200,50 @@ def _verify_published_generation_tree(
                 f"verification for '{attempt_id}': {exc}",
                 category="concurrency",
             ) from exc
+
+
+def _ledger_referenced_generations(step_dir: Path, step_id: str) -> set[str] | None:
+    """Return generation IDs referenced by committed ``home/flow.json`` or ``state.json``.
+
+    Returns ``None`` on unreadable/corrupt/symlinked ledger files so GC suspends deletion
+    instead of discarding a potentially recoverable ledger generation (R14-F03).
+    """
+    refs: set[str] = set()
+    flow_path = step_dir.parent / "home" / "flow.json"
+    if flow_path.is_symlink():
+        return None
+    if flow_path.exists():
+        try:
+            doc = json.loads(flow_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        steps = doc.get("steps")
+        if isinstance(steps, list):
+            for rec in steps:
+                if not isinstance(rec, dict):
+                    continue
+                rec_dir = rec.get("directory")
+                rec_name = rec.get("name")
+                if rec_dir == step_dir.name or (not rec_dir and rec_name == step_id):
+                    gid = rec.get("active_generation_id")
+                    if isinstance(gid, str) and gid:
+                        refs.add(gid)
+    state_path = step_dir / "state.json"
+    if state_path.is_symlink():
+        return None
+    if state_path.exists():
+        try:
+            sdoc = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(sdoc, dict):
+            return None
+        gid = sdoc.get("active_generation_id")
+        if isinstance(gid, str) and gid:
+            refs.add(gid)
+    return refs
 
 
 def commit_generation_locked(
@@ -110,6 +254,7 @@ def commit_generation_locked(
     writer_generation: int | None = None,
     upstream_generation_ids: Mapping[str, str] | None = None,
     previous_active_generation_id: str | None = None,
+    keep_uncertain_for_ledger: bool = False,
 ) -> CommitResult:
     """Execute the 5-step immutable generation commit under the held store lock."""
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
@@ -258,26 +403,12 @@ def commit_generation_locked(
 
         verify_dir_fd_identity(staging_attempt_fd, staging_dir, error_cls=GenerationCommitError)
 
-        # Pass 2: Remove pre-existing root manifest, seal artifacts read-only (0o444), fsync & hash.
+        # Pass 2 (R14-F02): Remove pre-existing root manifest & copy-on-seal every artifact onto a
+        # fresh private 0o444 inode so retained writable FDs, hardlinks, and chmod failures fail.
         if preexisting_root_manifest is not None:
             os.unlink(MANIFEST_NAME, dir_fd=staging_attempt_fd)
 
-        entries: list[ArtifactEntry] = []
-        for file_path, rel, st in validated_files:
-            with suppress(OSError):
-                if stat.S_IMODE(st.st_mode) != 0o444:
-                    os.chmod(file_path, 0o444)
-            _fsync_file(file_path)
-            post_st = file_path.lstat()
-            entries.append(
-                ArtifactEntry(
-                    relative_path=rel,
-                    sha256=_sha256_file(file_path),
-                    size_bytes=post_st.st_size,
-                    dev=post_st.st_dev,
-                    ino=post_st.st_ino,
-                )
-            )
+        entries = [_seal_file_to_fresh_inode(staging_dir, rel) for _fp, rel, _st in validated_files]
 
         manifest = ArtifactManifest(
             schema_version=1,
@@ -311,7 +442,7 @@ def commit_generation_locked(
         mfd = os.open(
             MANIFEST_NAME,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            0o444,
+            0o600,
             dir_fd=staging_attempt_fd,
         )
         try:
@@ -319,9 +450,19 @@ def commit_generation_locked(
                 mfh.write(manifest_bytes)
                 mfh.flush()
                 os.fsync(mfh.fileno())
-        except Exception:
+                os.fchmod(mfh.fileno(), 0o444)
+                m_st = os.fstat(mfh.fileno())
+            os.chmod(manifest_path, 0o444)
+            expected_manifest_id = (m_st.st_dev, m_st.st_ino)
+        except Exception as exc:
             with suppress(OSError):
                 os.unlink(MANIFEST_NAME, dir_fd=staging_attempt_fd)
+            if isinstance(exc, OSError):
+                raise GenerationCommitError(
+                    "workspace.revision_conflict",
+                    f"Failed to seal manifest read-only for '{attempt_id}': {exc}",
+                    category="concurrency",
+                ) from exc
             raise
 
         os.fsync(staging_attempt_fd)
@@ -412,12 +553,16 @@ def commit_generation_locked(
             f"Published manifest digest diverged before Head write for '{attempt_id}'",
             category="concurrency",
         )
-    _verify_published_generation_tree(target_dir, attempt_id, final_manifest)
+    _verify_published_generation_tree(
+        target_dir,
+        attempt_id,
+        final_manifest,
+        expected_manifest_id=expected_manifest_id,
+    )
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
 
-    # Step 5 (R13-03): Durably protect BOTH candidate and prior active generations with
-    # COMMIT_UNCERTAIN markers BEFORE replacing Head so an I/O/fsync failure after os.replace
-    # NEVER allows GC to delete the ledger's recoverable prior generation!
+    # Step 5 (R13-03 / R14-F03): Durably protect BOTH candidate and prior active generations with
+    # COMMIT_UNCERTAIN markers BEFORE replacing Head.
     prior_id = previous_active_generation_id or (
         current_head.active_generation_id if current_head is not None else None
     )
@@ -447,10 +592,10 @@ def commit_generation_locked(
         expected_dir_path=store.generations_root,
         error_cls=GenerationCommitError,
     )
-    # Head replacement + directory fsync succeeded durably: clear uncertain markers & retire prior.
-    store.pin_registry.clear_commit_uncertain(attempt_id)
-    if prior_id and prior_id != attempt_id:
-        store.pin_registry.clear_commit_uncertain(prior_id)
+    if not keep_uncertain_for_ledger:
+        store.pin_registry.clear_commit_uncertain(attempt_id)
+        if prior_id and prior_id != attempt_id:
+            store.pin_registry.clear_commit_uncertain(prior_id)
     store.pin_registry.mark_active(attempt_id)
     if prior_id and prior_id != attempt_id:
         store.pin_registry.retire_generation(prior_id)
@@ -464,8 +609,8 @@ def commit_generation_locked(
 
 
 def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[str], list[str]]:
-    """3-class reachability GC anchored to locked ``gen_fd`` and enumerated target inodes
-    (F02 / R12-02 / R13-01).
+    """3-class reachability GC anchored to locked ``gen_fd``, full subtree inodes, and committed
+    ledger references (F02 / R12-02 / R13-01 / R14-F01 / R14-F03).
     """
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
     candidates: list[tuple[str, tuple[int, int]]] = []
@@ -495,7 +640,10 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
         return [], all_gen_ids
 
     verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
-    protected = store.pin_registry.protected_generations()
+    ledger_refs = _ledger_referenced_generations(store.step_dir, store.step_id)
+    if ledger_refs is None:
+        return [], all_gen_ids
+    protected = store.pin_registry.protected_generations() | ledger_refs
     for gen_id in protected:
         m_path = store.generations_root / gen_id / MANIFEST_NAME
         if m_path.is_symlink():
@@ -506,11 +654,16 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
             except WorkspaceError:
                 return [], all_gen_ids
 
+    protected_dir_ids = frozenset(inode for name, inode in candidates if name in protected)
     deleted: list[str] = []
     retained: list[str] = []
     for gen_id, expected_target_id in candidates:
         if gen_id in protected:
             retained.append(gen_id)
+            continue
+        try:
+            subtree_ids = snapshot_tree_inodes(gen_fd, gen_id, error_cls=GenerationCommitError)
+        except FileNotFoundError:
             continue
         if not store.pin_registry.try_claim_for_deletion(gen_id):
             retained.append(gen_id)
@@ -522,6 +675,8 @@ def collect_garbage_locked(store: GenerationStore, gen_fd: int) -> tuple[list[st
                 gen_id,
                 expected_parent_path=store.generations_root,
                 expected_target_id=expected_target_id,
+                expected_subtree_ids=subtree_ids,
+                forbidden_dir_ids=protected_dir_ids,
                 error_cls=GenerationCommitError,
             )
         except BaseException:
