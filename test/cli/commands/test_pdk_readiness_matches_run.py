@@ -19,12 +19,23 @@ NO_LAYER_MAP = (
 )
 
 
+def _rcx_inputs(pdk_root):
+    from chipcompiler.data.pdk import PDK_ICS55
+    from chipcompiler.data.workspace.rcx_config import missing_rcx_inputs
+
+    return missing_rcx_inputs(PDK_ICS55(pdk_root))
+
+
 @pytest.fixture
 def pdk_root(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
     """A PDK with every file a flow reads except the GDS layer map of filler and harden."""
     monkeypatch.setattr(run_preflight, "pdk_issues_for_config", real_pdk_issues_for_config)
     monkeypatch.setattr(run_preflight, "pdk_issues", real_pdk_issues)
-    return minimal_ics55_pdk_factory(tmp_path / "pdk")
+    root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    for path in _rcx_inputs(root):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return root
 
 
 @pytest.fixture
@@ -85,7 +96,7 @@ def test_doctor_refuses_the_pdk_that_run_refuses(project_dir):
 
 def test_the_layer_map_makes_the_pdk_ready(project_dir, pdk_root, capsys, plain_records):
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"
-    layer_map.parent.mkdir()
+    layer_map.parent.mkdir(exist_ok=True)
     layer_map.write_text("")
 
     assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0
@@ -130,3 +141,35 @@ def test_macro_layout_warning_precedes_streamout(project_dir, pdk_root, capsys, 
         rc, records = _records([*command, "--project", project_dir], capsys, plain_records)
         assert rc == 0
         assert all(r.get("warning") != "missing_macro_gds" for r in records)
+
+
+def test_every_judge_refuses_a_pdk_without_an_rcx_corner_file(
+    project_dir, pdk_root, capsys, plain_records
+):
+    layer_map = pdk_root / "techfile" / "icsprout55.layermap"
+    layer_map.touch()
+    process_file = pdk_root / "techfile" / "ICsprout55_TYP.tech"
+    process_file.unlink()
+    reason = f"pdk-rcx: {process_file.relative_to(pdk_root)}"
+
+    rc, records = _records(["run", "--project", project_dir], capsys, plain_records)
+    assert (rc, records[0]["error"]) == (1, "env_not_ready")
+    assert records[0]["reason"].startswith(reason)
+    assert not Path(project_dir, "default").exists()
+    rc, records = _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)
+    assert (rc, records[1]["status"]) == (1, "incomplete")
+    assert records[1]["reason"].startswith(reason)
+    rc, records = _records(["check", "--project", project_dir], capsys, plain_records)
+    assert rc == 1
+    assert records[0]["reason"].startswith(reason)
+    status, remediation = _probe_pdk(project_dir)
+    assert status == env_probe.FAIL
+    assert remediation.startswith(reason)
+
+
+def test_a_flow_without_rcx_needs_no_rcx_corner_files(project_dir, pdk_root, capsys, plain_records):
+    for path in pdk_root.glob("techfile/ICsprout55_*"):
+        path.unlink()
+    assert cli_main.run(["project", "set", "flow.preset", "syn_sta", "--project", project_dir]) == 0
+
+    assert _records(["pdk", "verify", "--project", project_dir], capsys, plain_records)[0] == 0

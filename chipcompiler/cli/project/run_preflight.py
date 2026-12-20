@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Read-only preflight facts for workspace step execution."""
 
+import os
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -81,9 +82,29 @@ def pdk_issues_for_config(cfg, step_names, *, warnings=None) -> list[dict]:
     # SDC is generated during workspace creation, so only the PDK contents
     # and target-specific mapping requirement can be checked here.
     issues = pdk_issues(pdk, step_names, check_sdc=False)
+    if "rcx" in step_names:
+        issues.extend(rcx_input_issues(pdk))
     if not issues and warnings is not None:
         warnings.extend(streamout_warnings(pdk, step_names))
     return issues
+
+
+def rcx_input_issues(pdk) -> list[dict]:
+    """Name the RCX corner files a fresh workspace would read but the PDK lacks."""
+    from chipcompiler.data.workspace.rcx_config import missing_rcx_inputs
+
+    missing = missing_rcx_inputs(pdk)
+    if not missing:
+        return []
+    names = ", ".join(os.path.relpath(path, pdk.root) for path in missing)
+    return [
+        _issue(
+            "pdk-rcx",
+            names,
+            f"{names} not found in the PDK; restore the RCX corner files, or point the "
+            f"corners at them in {pdk.root}/ecc-configs/ecc/rcx_ecc.json.",
+        )
+    ]
 
 
 def pdk_problem_for_project(cfg, flow_config=None, *, warnings=None) -> str | None:
