@@ -1,6 +1,6 @@
 """ADR-D2 Pure Immutable Generation Storage & Pre-Write Schema Probe."""
 
-from .generations import (
+from chipcompiler.storage.generation.store import (
     ArtifactManifest,
     ArtifactResolver,
     CommitResult,
@@ -13,7 +13,7 @@ from .generations import (
     evaluate_resume_eligibility,
     probe_nfs_lock_capability,
 )
-from .schema_probe import (
+from chipcompiler.storage.schema import (
     SchemaProbeReport,
     assert_workspace_schema_compatible_readonly,
     probe_workspace_schema_readonly,

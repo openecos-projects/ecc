@@ -1,980 +1,142 @@
-#!/usr/bin/env python
+"""Public workspace model and compatibility exports for workspace operations."""
 
-from dataclasses import dataclass, field, fields, is_dataclass
-from pathlib import Path
-from typing import Any, Final
-
-from chipcompiler.utility import Logger, create_logger, dict_to_str
-from chipcompiler.utility.filelist import MaterializedFilelist
-from chipcompiler.utility.path import path_is_within, path_text
-
-from ..flow.build import (
-    _canonical_rtl2gds_flow_entries as _canonical_rtl2gds_flow_entries,
+from chipcompiler.data.flow.build import (
+    _flow_step_template,
+    build_dynamic_flow_data,
 )
-from ..flow.build import (
-    _flow_step_template as _flow_step_template,
+from chipcompiler.data.flow.document import (
+    FlowDocument,
+    FlowStepEntry,
+    load_flow_document,
 )
-from ..flow.build import (
-    _selected_dynamic_flow_step_names as _selected_dynamic_flow_step_names,
+from chipcompiler.data.flow.selection import (
+    _canonical_rtl2gds_flow_entries,
+    _selected_dynamic_flow_step_names,
 )
-from ..flow.build import (
-    build_dynamic_flow_data as build_dynamic_flow_data,
-)
-from ..flow.document import FlowDocument, FlowStepEntry, load_flow_document
-from ..parameter import (
+from chipcompiler.data.parameter import (
     Parameters,
     get_parameters,
+    load_parameter,
     reload_parameter,
     save_parameter,
     update_parameters,
 )
-from ..parameter import (
-    load_parameter as load_parameter,
+from chipcompiler.data.pdk import (
+    PDK,
+    get_pdk,
+    invalid_io_liberty_errors,
 )
-from ..pdk import PDK, get_pdk, invalid_io_liberty_errors
-from ..step_config_reads import step_config_keys as step_config_keys
-from ..types import (
-    StateEnum as StateEnum,
-)
-from ..types import (
+from chipcompiler.data.step_config_reads import step_config_keys
+from chipcompiler.data.types import (
+    StateEnum,
     StepBaseEnum,
     StepEnum,
 )
-from .config import (
-    FLOW_POLICY_KEYS,
+from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS
+from chipcompiler.data.workspace.filelist_copy import copy_filelist_with_sources
+from chipcompiler.data.workspace.layout import (
+    EccData,
+    WorkspaceStepBase,
 )
-from .config import (
-    workspace_config_path as workspace_config_toml_path,
+from chipcompiler.data.workspace.logging import (
+    log_flow,
+    log_parameters,
+    log_workspace,
+    log_workspace_step,
+    step_group_to_dict,
 )
-from .filelist_copy import copy_filelist_with_sources as copy_filelist_with_sources
-from .layout import EccData, WorkspaceStepBase
-from .macro_location import refresh_generated_macro_location
-
-# The shared step type used as the annotation/constructor across the codebase.
-WorkspaceStep = WorkspaceStepBase
-
-
-@dataclass
-class OriginDesign:
-    """
-    Dataclass for original design information
-    """
-
-    name: str = ""  # design name
-    top_module: str = ""  # top module name
-    origin_def: Path | None = None  # original def file path
-    origin_verilog: Path | None = None  # original verilog file path
-    golden_verilog: Path | None = None  # optional external golden netlist for LEC
-    input_filelist: Path | None = None  # input filelist for synthesis
-
-
-@dataclass
-class Flow:
-    """
-    Dataclass for design flow
-    """
-
-    path: Path | None = None  # flow file path
-    data: FlowDocument = field(default_factory=lambda: FlowDocument())  # flow steps
-    read_only: bool = False
-
-    def steps(self) -> list[FlowStepEntry]:
-        data = self.data
-        if not data and self.path is not None:
-            self.data = load_flow_document(self.path)
-            data = self.data
-        raw_steps = data.get("steps", [])
-        if not isinstance(raw_steps, list):
-            return []
-        return [step for step in raw_steps if isinstance(step, dict)]
-
-    def get_step(self, name: str | StepBaseEnum, tool: str | None = None) -> FlowStepEntry | None:
-        step_name = str(name)
-        for step in self.steps():
-            if step.get("name") != step_name:
-                continue
-            if tool is None or step.get("tool") == tool:
-                return step
-        return None
-
-    def has_step(self, name: str | StepBaseEnum, tool: str | None = None) -> bool:
-        return self.get_step(name, tool) is not None
-
-
-@dataclass
-class Workspace:
-    """
-    Dataclass for workspace information
-    """
-
-    directory: Path  # workspace directory
-    design: OriginDesign = field(default_factory=OriginDesign)  # original design info
-    pdk: PDK = field(default_factory=PDK)  # pdk information
-    parameters: Parameters = field(default_factory=Parameters)  # design parameters
-    flow: Flow = field(default_factory=Flow)  # design flow for this workspace
-    config: dict[str, Path] = field(default_factory=dict)  # workspace-level config paths
-
-    # logger
-    logger: Logger = field(default_factory=Logger)  # logger for this workspace
-
-    # Transient observer installed while a step runs; not part of the
-    # persisted workspace document.
-    _runtime_publication_degraded: bool = field(default=False, repr=False, compare=False)
-    _runtime_flow_observer: object | None = field(default=None, repr=False, compare=False)
-
-
-def step_group_to_dict(group: Any) -> dict:
-    """Project a typed path group to its flat dictionary for logging.
-
-    Reproduces the established per-builder key set: a scalar/path field is
-    emitted only when populated (so a variant's inherited-but-unset fields — e.g.
-    ``db`` on a synthesis output, or ``sizer_env`` on a non-sizer script — do not
-    appear), while list/mapping payloads (``spef``/``steps``/``checklist``) are
-    always emitted as the builders always initialized them. Renames ``def_`` to
-    ``"def"``, flattens ``EccData.steps`` into its dynamic per-step keys, and
-    recurses into nested groups (e.g. ``report.sta``).
-    """
-    result: dict = {}
-    for f in fields(group):
-        if f.name == "steps" and isinstance(group, EccData):
-            result.update(group.steps)
-            continue
-        if f.name == "requires_slang":
-            # typed-model gate flag, not a legacy path key; never projected.
-            continue
-        value = getattr(group, f.name)
-        if is_dataclass(value) and not isinstance(value, type):
-            value = step_group_to_dict(value)
-        elif value is None:
-            # A field this builder never populated (inherited from the base or a
-            # sibling variant); it was not in the legacy dict, so skip it.
-            continue
-        key = "def" if f.name == "def_" else f.name
-        result[key] = value
-    return result
-
-
-def log_workspace_step(step: WorkspaceStep, logger: Logger):
-    logger.log_section(f"step {step.name} info")
-    logger.info(f"step name         : {step.name}")
-    logger.info(f"step eda          : {step.tool}")
-    logger.info(f"step eda version  : {step.version}")
-    logger.info(f"step subworkspace : {step.directory}")
-
-    logger.info("\ninput - \n%s", dict_to_str(step_group_to_dict(step.input)))
-    logger.info("\noutput - \n%s", dict_to_str(step_group_to_dict(step.output)))
-    logger.info("\ndata - \n%s", dict_to_str(step_group_to_dict(step.data)))
-    logger.info("\nfeature - \n%s", dict_to_str(step_group_to_dict(step.feature)))
-    logger.info("\nreport - \n%s", dict_to_str(step_group_to_dict(step.report)))
-    logger.info("\nlog - \n%s", dict_to_str(step_group_to_dict(step.log)))
-    logger.info("\nscript - \n%s", dict_to_str(step_group_to_dict(step.script)))
-    logger.info("\nanalysis - \n%s", dict_to_str(step_group_to_dict(step.analysis)))
-    logger.info("\nsubflow - \n%s", dict_to_str(step_group_to_dict(step.subflow)))
-    logger.info("\nchecklist - \n%s", dict_to_str(step_group_to_dict(step.checklist)))
-    logger.log_separator()
-
-
-_WORKSPACE_CONFIG_FILENAMES: Final[dict[str, str]] = {
-    "db": "db_ecc.json",
-    StepEnum.CTS.value: "cts_ecc.json",
-    StepEnum.DRC.value: "drc_ecc.json",
-    StepEnum.FLOORPLAN.value: "floorplan_ecc.json",
-    "macro_location": "macro_location.tcl",
-    StepEnum.ROUTING.value: "routing_ecc.json",
-    StepEnum.FILLER.value: "filler_ecc.json",
-    StepEnum.RCX.value: "rcx_ecc.json",
-    StepEnum.STA.value: "sta_ecc.json",
-    "sizer": "sizer_ecc.json",
-    StepEnum.EMIR.value: "emir_ecc.json",
-    "dreamplace": "dreamplace_ecc.json",
-}
-
-
-def workspace_config_paths(workspace_dir: str | Path) -> dict[str, Path]:
-    config_dir = Path(workspace_dir) / "config"
-    return {
-        "dir": config_dir,
-        **{
-            config_key: config_dir / filename
-            for config_key, filename in _WORKSPACE_CONFIG_FILENAMES.items()
-        },
-    }
-
-
-def workspace_config_key_path(workspace_dir: str | Path, config_key: str) -> Path | None:
-    return workspace_config_paths(workspace_dir).get(config_key)
-
-
-def step_config_paths(
-    workspace_dir: str | Path,
-    step: str | StepBaseEnum,
-    tool: str | None,
-    *,
-    existing_only: bool = False,
-) -> tuple[Path, ...]:
-    paths = workspace_config_paths(workspace_dir)
-    result = []
-    for config_key in step_config_keys(step, tool):
-        path = paths.get(config_key)
-        if path is None:
-            continue
-        if existing_only and not path.is_file():
-            continue
-        result.append(path)
-    return tuple(result)
-
-
-def build_workspace_config_paths(workspace: Workspace) -> dict[str, Path]:
-    """Build workspace-level config file paths."""
-    return workspace_config_paths(workspace.directory)
-
-
-def _reload_workspace_parameters(workspace: Workspace) -> None:
-    parameter_path = workspace.parameters.path
-    if parameter_path is None:
-        return
-    workspace.parameters = reload_parameter(parameter_path, workspace.parameters)
-
-
-def _load_default_floorplan_config(pdk) -> dict:
-    from .tool_configs import tool_config
-
-    root_dir = Path(__file__).resolve().parent.parent.parent
-    return tool_config(root_dir / "tools" / "ecc" / "configs", "floorplan_ecc.json", pdk)
-
-
-def _has_new_floorplan_schema(config: dict) -> bool:
-    die_builder = config.get("die_builder")
-    macro_placer = config.get("macro_placer")
-    io_placer = config.get("io_placer")
-    return (
-        all(
-            key in config
-            for key in (
-                "ifp",
-                "macro_placer",
-                "die_builder",
-                "io_placer",
-                "phy_placer",
-                "pdn_generator",
-            )
-        )
-        and isinstance(die_builder, dict)
-        and all(key in die_builder for key in ("mode", "margin", "die_util", "die_size"))
-        and isinstance(macro_placer, dict)
-        and "file_path" in macro_placer
-        and isinstance(io_placer, dict)
-        and all(key in io_placer for key in ("mode", "file_path"))
-    )
-
-
-def _refresh_sta_config(workspace: Workspace) -> None:
-    from chipcompiler.data.workspace.sta_liberty import validate_liberty_groups
-    from chipcompiler.utility import json_read_strict, json_write
-
-    sta_path = workspace.config[f"{StepEnum.STA.value}"]
-    sta = json_read_strict(sta_path)
-    if not isinstance(sta, dict):
-        raise TypeError(f"STA config must be a JSON object: {sta_path}")
-    validate_liberty_groups(sta.get("liberty", []))
-    for liberty in sta.get("liberty", []):
-        # /IP/... is the legacy PDK-relative spelling in STA templates.
-        # Preserve other absolute paths, including external macro libraries.
-        for path_key in ("path", "min_path"):
-            if path_key in liberty:
-                liberty[path_key] = [
-                    str(
-                        (workspace.pdk.root or Path(""))
-                        / (path.lstrip("/") if path.startswith("/IP/") else path)
-                    )
-                    for path in liberty[path_key]
-                ]
-    errors = invalid_io_liberty_errors(
-        path
-        for liberty in sta.get("liberty", [])
-        for path_key in ("path", "min_path")
-        for path in liberty.get(path_key, [])
-    )
-    if errors:
-        raise ValueError("STA liberty validation failed:\n  " + "\n  ".join(errors))
-
-    json_write(workspace.config[f"{StepEnum.STA.value}"], sta)
-
-
-def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None = None) -> None:
-    from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
-    from chipcompiler.utility import json_read, json_write
-
-    config_path = workspace.config.get(StepEnum.FLOORPLAN.value)
-    if not config_path:
-        return
-
-    default_floorplan = _load_default_floorplan_config(workspace.pdk)
-    floorplan = json_read(config_path) if Path(config_path).exists() else {}
-    if not _has_new_floorplan_schema(floorplan):
-        floorplan = default_floorplan
-    macro_placer = floorplan["macro_placer"]
-    for key in ("mode", "route_bottom_layer", "route_top_layer", "macro_placement_halo_explicit"):
-        macro_placer.pop(key, None)
-    for key, value in default_floorplan["macro_placer"].items():
-        macro_placer.setdefault(key, value)
-
-    ifp = floorplan.setdefault("ifp", {})
-    default_ifp = default_floorplan.get("ifp", {})
-    ifp.setdefault("thread_number", default_ifp.get("thread_number", 16))
-    if step is not None:
-        workdir = step.data.workdir_for(step.name)
-        if workdir:
-            ifp["temp_directory_path"] = path_text(workdir)
-
-    default_die_builder = default_floorplan.get("die_builder", {})
-    die_builder = floorplan.setdefault("die_builder", {})
-    die_builder.setdefault("mode", default_die_builder.get("mode", "die_util"))
-    die_builder["site_name"] = workspace.pdk.site_core or die_builder.get(
-        "site_name", default_die_builder.get("site_name", "")
-    )
-
-    # Margin, utilization and aspect ratio values are written from the workspace
-    # parameters by derive_parameter_configs; restore any missing leaf here.
-    default_margin = default_die_builder.get("margin", {})
-    margin_config = die_builder.setdefault("margin", {})
-    for side in ("left", "right", "top", "bottom"):
-        margin_config.setdefault(f"{side}_micron", default_margin.get(f"{side}_micron", 10.0))
-    default_die_util = default_die_builder.get("die_util", {})
-    die_util = die_builder.setdefault("die_util", {})
-    die_util.setdefault("aspect_ratio", default_die_util.get("aspect_ratio", 1.0))
-    die_util.setdefault("utilization", default_die_util.get("utilization", 0.5))
-
-    default_die_size = default_die_builder.get("die_size", {})
-    die_size = die_builder.setdefault("die_size", {})
-    die_size.setdefault("width_micron", default_die_size.get("width_micron", 100.1))
-    die_size.setdefault("height_micron", default_die_size.get("height_micron", 246.6))
-    die = workspace.parameters.data.get("die", {})
-    die_dimensions = die.get("size") if isinstance(die, dict) else None
-    if isinstance(die_dimensions, list) and len(die_dimensions) >= 2:
-        die_size["width_micron"] = die_dimensions[0]
-        die_size["height_micron"] = die_dimensions[1]
-        die_builder["mode"] = "die_size"
-    phy_placer = floorplan.setdefault("phy_placer", {})
-    well_tap = phy_placer.setdefault("well_tap", {})
-    well_tap["cell_name"] = workspace.pdk.tap_cell or well_tap.get("cell_name", "")
-    well_tap.setdefault("distance_micron", 58.0)
-
-    side_endcap = phy_placer.setdefault("side_endcap", {})
-    side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
-    side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
-
-    refresh_pdn_defaults(
-        floorplan,
-        workspace.parameters.data,
-        workspace.pdk,
-        config_dir=Path(config_path).parent,
-        workspace_dir=Path(workspace.directory) if workspace.directory else None,
-    )
-    json_write(config_path, floorplan)
-
-    from chipcompiler.params.targets import derive_parameter_configs
-
-    derive_parameter_configs(
-        workspace.config, workspace.parameters.data, only=(StepEnum.FLOORPLAN.value,)
-    )
-
-
-def _ensure_writable(path: str | Path):
-    import os
-    import stat
-    from contextlib import suppress
-
-    with suppress(OSError):
-        os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR | stat.S_IXUSR)
-
-    for root, dirs, files in os.walk(path):
-        for name in dirs:
-            target = os.path.join(root, name)
-            with suppress(OSError):
-                os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR | stat.S_IXUSR)
-        for name in files:
-            target = os.path.join(root, name)
-            with suppress(OSError):
-                os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
-
-
-def _rcx_temperature_key(temperature) -> str:
-    try:
-        numeric = float(temperature)
-        return str(int(numeric)) if numeric.is_integer() else f"{numeric:.12g}"
-    except (TypeError, ValueError):
-        return str(temperature)
-
-
-def _rcx_temperature_token(temperature) -> str:
-    return _rcx_temperature_key(temperature).replace(".", "p").replace("-", "m") + "C"
-
-
-def init_workspace_config(workspace: Workspace) -> None:
-    """Create workspace-level configs, then refresh parameter/PDK-derived fields."""
-    if not workspace.config:
-        workspace.config = build_workspace_config_paths(workspace)
-
-    from .tool_configs import write_missing_tool_configs
-
-    write_missing_tool_configs(workspace)
-    _ensure_writable(workspace.config["dir"])
-
-    refresh_workspace_config(workspace)
-
-
-def refresh_workspace_config(workspace: Workspace) -> None:
-    """Reload the workspace configuration and refresh configs derived from parameters/PDK."""
-    from chipcompiler.params.targets import derive_parameter_configs
-    from chipcompiler.utility import json_read, json_write
-
-    from .parameters import refresh_dreamplace_config
-
-    _reload_workspace_parameters(workspace)
-
-    if not workspace.config:
-        workspace.config = build_workspace_config_paths(workspace)
-
-    refresh_generated_macro_location(workspace)
-
-    db = json_read(workspace.config["db"])
-    if "INPUT" not in db or "LayerSettings" not in db:
-        raise FileNotFoundError(
-            f"DB config missing or corrupt (no 'INPUT' or 'LayerSettings' key): "
-            f"{workspace.config['db']}"
-        )
-    db["INPUT"]["tech_lef_path"] = str(workspace.pdk.tech or "")
-    db["INPUT"]["lef_paths"] = [str(path) for path in workspace.pdk.lefs]
-    db["INPUT"]["lib_path"] = [str(path) for path in workspace.pdk.libs]
-    db["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
-    db["INPUT"]["spef"] = str(workspace.pdk.spef or "")
-    if not json_write(workspace.config["db"], db):
-        raise OSError(f"Failed to write DB config: {workspace.config['db']}")
-
-    filler_path = workspace.config[f"{StepEnum.FILLER.value}"]
-    filler = json_read(filler_path)
-    if not isinstance(filler, dict):
-        raise FileNotFoundError(f"Filler config missing or corrupt: {filler_path}")
-    min_filler_width = filler.get("-min_filler_width")
-    if min_filler_width is None:
-        raise ValueError(f"filler config requires -min_filler_width: {filler_path}")
-    # Validate only: the merged config also carries the PDK's filler-master
-    # selection under MJ, which must survive refresh.
-    if not filler_path.is_file():
-        raise FileNotFoundError(f"Filler config missing: {filler_path}")
-
-    cts = json_read(workspace.config[f"{StepEnum.CTS.value}"])
-    if not cts:
-        raise FileNotFoundError(
-            f"CTS config missing or corrupt: {workspace.config[f'{StepEnum.CTS.value}']}"
-        )
-    cts["buffer_type"] = workspace.pdk.buffers
-    json_write(workspace.config[f"{StepEnum.CTS.value}"], cts)
-
-    router = json_read(workspace.config[f"{StepEnum.ROUTING.value}"])
-    if "RT" not in router:
-        raise FileNotFoundError(
-            f"Routing config missing or corrupt (no 'RT' key): "
-            f"{workspace.config[f'{StepEnum.ROUTING.value}']}"
-        )
-
-    _refresh_floorplan_config(workspace)
-    derive_parameter_configs(workspace.config, workspace.parameters.data)
-
-    refresh_dreamplace_config(workspace)
-
-    from .config_manifest import record_derived_config
-    from .config_overrides import apply_config_overrides
-
-    apply_config_overrides(workspace.config, workspace.parameters.data)
-    cts_path = workspace.config[f"{StepEnum.CTS.value}"]
-    cts = json_read(cts_path)
-    if not cts.get("buffer_type") and workspace.pdk.buffers:
-        cts["buffer_type"] = workspace.pdk.buffers
-        if not json_write(cts_path, cts):
-            raise OSError(f"Failed to restore PDK CTS buffers: {cts_path}")
-    # Expand PDK-relative liberty paths only after overrides are applied:
-    # explicit sta.liberty parameters carry the same PDK-relative defaults,
-    # and re-applying them above must not resurrect unexpanded paths.
-    _refresh_sta_config(workspace)
-    from .rcx_config import refresh_rcx_config
-    from .timing_constraints import generate_timing_scripts
-
-    refresh_rcx_config(workspace)
-    generate_timing_scripts(workspace)
-    db = json_read(workspace.config["db"])
-    db["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
-    if not json_write(workspace.config["db"], db):
-        raise OSError(f"Failed to write DB config: {workspace.config['db']}")
-    record_derived_config(workspace)
-
-
-def _reset_workspace_checklist(workspace: Workspace) -> None:
-    from ..checklist import Checklist, workspace_checklist_path
-
-    checklist_path = workspace_checklist_path(workspace.directory)
-    checklist = Checklist(checklist_path)
-    checklist.data["checklist"] = []
-    if not checklist.save():
-        raise OSError(f"failed to reset workspace checklist: {checklist_path}")
-
-
-def _reset_workspace_runtime_parameters(workspace: Workspace) -> None:
-    from copy import deepcopy
-
-    current_data = workspace.parameters.data or {}
-    pdk_name = str(current_data.get("pdk", "")).lower()
-    template_parameters = get_parameters(pdk_name)
-    template_data = deepcopy(template_parameters.data)
-
-    die_template = template_data.get("die")
-    if isinstance(die_template, dict) and isinstance(current_data.get("die"), dict):
-        current_data["die"] = deepcopy(die_template)
-
-    core_template = template_data.get("core")
-    if isinstance(core_template, dict) and isinstance(current_data.get("core"), dict):
-        current_core = current_data["core"]
-        current_data["core"] = {
-            **deepcopy(core_template),
-            "utilitization": current_core.get("utilitization", core_template.get("utilitization")),
-            "margin": deepcopy(current_core.get("margin", core_template.get("margin"))),
-            "aspect_ratio": current_core.get("aspect_ratio", core_template.get("aspect_ratio")),
-        }
-
-    if not save_parameter(workspace.parameters):
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "Failed to persist workspace parameters after template refresh"
-        )
-
-
-def prepare_workspace_for_rerun(
-    workspace: Workspace,
-    engine_flow,
-    *,
-    preserve_user_inputs: bool = False,
-) -> None:
-    """Delete old run artifacts and restore runtime files before a full-flow rerun.
-
-    With preserve_user_inputs=True (the rerun default, GUI and CLI alike) the
-    workspace's current configuration and parameter values are retained. Pass
-    False to make the reset explicit: the template runtime parameters
-    (die/core) are restored and the generated configs refreshed.
-    """
-    import shutil
-
-    workspace_root = Path(workspace.directory).resolve()
-    step_directories = []
-    for workspace_step in getattr(engine_flow, "workspace_steps", []):
-        step_directory = getattr(workspace_step, "directory", "")
-        if not step_directory:
-            continue
-        resolved_step_directory = Path(step_directory).resolve()
-        if resolved_step_directory == workspace_root or not path_is_within(
-            resolved_step_directory, workspace_root
-        ):
-            raise ValueError(
-                f"refusing to delete step directory outside workspace: {step_directory}"
-            )
-        step_directories.append(resolved_step_directory)
-
-    for step_directory in sorted(
-        set(step_directories), key=lambda path: len(str(path)), reverse=True
-    ):
-        if not step_directory.exists():
-            continue
-        if step_directory.is_symlink() or step_directory.is_file():
-            step_directory.unlink()
-        else:
-            shutil.rmtree(step_directory)
-
-    if hasattr(engine_flow, "clear_states"):
-        engine_flow.clear_states()
-
-    parameter_path = workspace.parameters.path or workspace_config_toml_path(workspace_root)
-    workspace.parameters.path = Path(parameter_path)
-    _reset_workspace_checklist(workspace)
-    replay_view = workspace_root / "home" / "replay-view.json"
-    if replay_view.is_symlink() or replay_view.is_file():
-        replay_view.unlink(missing_ok=True)
-    if not preserve_user_inputs:
-        _reset_workspace_runtime_parameters(workspace)
-        refresh_workspace_config(workspace)
-
-    if hasattr(engine_flow, "engine_db"):
-        engine_flow.engine_db = None
-    if hasattr(engine_flow, "workspace_steps"):
-        engine_flow.workspace_steps.clear()
-    if hasattr(engine_flow, "create_step_workspaces"):
-        # Reset/derive preparation must not require optional execution tools;
-        # dependency checks belong to the subsequent flow run.
-        try:
-            engine_flow.create_step_workspaces(executable_steps=set())
-        except TypeError as exc:
-            # Keep compatibility with lightweight EngineFlow test doubles and
-            # older embedders that predate the executable_steps keyword.
-            if "executable_steps" not in str(exc):
-                raise
-            engine_flow.create_step_workspaces()
-
-
-def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
-    """Update only step-dependent workspace config fields."""
-    from chipcompiler.utility import json_read, json_write
-
-    if not workspace.config:
-        workspace.config = build_workspace_config_paths(workspace)
-
-    db = json_read(workspace.config["db"])
-    if "INPUT" not in db or "OUTPUT" not in db:
-        raise FileNotFoundError(
-            f"DB config missing or corrupt (no 'INPUT' or 'OUTPUT' key): {workspace.config['db']}"
-        )
-    db["INPUT"]["def_path"] = path_text(step.input.def_)
-    db["INPUT"]["verilog_path"] = path_text(step.input.verilog)
-    db["OUTPUT"]["output_dir_path"] = path_text(step.output.dir)
-    json_write(workspace.config["db"], db)
-
-    if step.name in {StepEnum.PRE_FLOORPLAN.value, StepEnum.POST_FLOORPLAN.value}:
-        _refresh_floorplan_config(workspace, step=step)
-        from .config_overrides import apply_config_overrides
-
-        apply_config_overrides(workspace.config, workspace.parameters.data)
-        # Overrides replay raw PDK-relative sta.liberty defaults; re-expand
-        # them so a mid-run step build cannot resurrect unexpanded paths.
-        _refresh_sta_config(workspace)
-        from .rcx_config import refresh_rcx_config
-
-        refresh_rcx_config(workspace)
-
-    if step.name == StepEnum.ROUTING.value and isinstance(step.data, EccData):
-        router = json_read(workspace.config[f"{StepEnum.ROUTING.value}"])
-        if "RT" not in router:
-            raise FileNotFoundError(
-                f"Routing config missing or corrupt (no 'RT' key): "
-                f"{workspace.config[f'{StepEnum.ROUTING.value}']}"
-            )
-        router["RT"]["-temp_directory_path"] = path_text(
-            step.data.steps.get(StepEnum.ROUTING.value)
-        )
-        json_write(workspace.config[f"{StepEnum.ROUTING.value}"], router)
-
-    if step.name == StepEnum.RCX.value:
-        from .rcx_config import refresh_rcx_config
-
-        refresh_rcx_config(workspace)
-        rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
-        if not rcx:
-            raise FileNotFoundError(
-                f"RCX config missing or corrupt: {workspace.config[f'{StepEnum.RCX.value}']}"
-            )
-        rcx_output_dir = path_text(step.data.dir)
-        spef_design_name = workspace.design.top_module or workspace.design.name
-        rcx["output"] = rcx_output_dir
-        suffix = ".spef.gz" if rcx.get("compress_spef") is True else ".spef"
-        for corner in rcx.get("corners", []):
-            corner_name = corner.get("name", "")
-            if corner_name:
-                temperatures = corner.get("temperature", [25]) or [25]
-                corner["spef_file"] = [
-                    {
-                        _rcx_temperature_key(temperature): (
-                            f"{rcx_output_dir}/"
-                            f"{spef_design_name}_{corner_name}_"
-                            f"{_rcx_temperature_token(temperature)}{suffix}"
-                        )
-                    }
-                    for temperature in temperatures
-                ]
-        json_write(workspace.config[f"{StepEnum.RCX.value}"], rcx)
-
-    # Step-dependent paths are written after the common parameter/PDK refresh.
-    # Record the final managed JSON state so refresh detects only later edits.
-    from .config_manifest import record_derived_config
-
-    record_derived_config(workspace)
-
-
-def _workspace_directory_has_existing_data(workspace_dir: Path) -> bool:
-    if not workspace_dir.exists():
-        return False
-    if not workspace_dir.is_dir():
-        return True
-
-    try:
-        next(workspace_dir.iterdir())
-    except StopIteration:
-        return False
-    except OSError:
-        return True
-    return True
-
-
-def create_workspace(
-    directory: str | Path,
-    origin_def: str | Path,
-    origin_verilog: str | Path,
-    pdk: PDK | str,
-    parameters: Parameters | dict,
-    input_filelist: str | Path = "",
-    pdk_root: str | Path = "",
-    pdk_json: str | Path = "",
-    flow_config: dict | None = None,
-    sdc: str | Path = "",
-    spef: str | Path = "",
-    golden_verilog: str | Path = "",
-    pdk_overrides: dict | None = None,
-    filelist_plan: "MaterializedFilelist | None" = None,
-) -> Workspace | None:
-    """
-    Create a workspace for chip design flow.
-
-    Args:
-        directory: Workspace directory path
-        origin_def: Original DEF file path (for physical design)
-        origin_verilog: Original verilog file path (RTL or synthesized netlist)
-        pdk: PDK information (LEF, Liberty, SDC, etc.)
-        parameters: Design parameters (clock, frequency, etc.)
-        sdc: Optional five-field timing-input file copied into workspace/origin/
-        spef: Optional extracted parasitics copied into workspace/origin/
-        golden_verilog: Optional comparison netlist copied for an LEC entry step
-        input_filelist: Optional filelist for synthesis (SystemVerilog sources)
-
-    Returns:
-        Workspace instance with all paths configured
-
-    Note:
-        - origin_verilog can be either RTL (requires SYNTHESIS step) or
-          pre-synthesized netlist (skips SYNTHESIS)
-        - input_filelist takes priority over origin_verilog for synthesis when both exist
-        - All input files are copied to workspace/origin/ directory
-    """
-    # The skip policy, the LEC engine, the inserted steps, the selected range,
-    # and the resulting ledger are fully resolved before anything on disk is
-    # touched: invalid configuration (including a preset target whose endpoint the policy
-    # skips) is an error, never a partial workspace.
-    from chipcompiler.rtl2gds import resolve_insert_steps, resolve_lec_engine, resolve_skip_steps
-
-    resolve_skip_steps(flow_config)
-    resolve_lec_engine(flow_config)
-    resolve_insert_steps(flow_config)
-    dynamic_flow_data = build_dynamic_flow_data(flow_config)
-
-    # create workspace directory
-    import shutil
-
-    workspace_dir = Path(directory).expanduser().resolve()
-    origin_dir = workspace_dir / "origin"
-    home_dir = workspace_dir / "home"
-    log_dir = workspace_dir / "log"
-    if _workspace_directory_has_existing_data(workspace_dir):
-        return None
-
-    # create workspace instance
-    workspace = Workspace(directory=workspace_dir)
-
-    # pdk
-    if isinstance(pdk, PDK):
-        workspace.pdk = pdk
-
-    if isinstance(pdk, str):
-        workspace.pdk = get_pdk(
-            pdk_name=pdk, pdk_root=pdk_root, pdk_config=pdk_json, overrides=pdk_overrides
-        )
-
-    explicit_sdc_path = Path(sdc).expanduser().resolve() if sdc else None
-    if explicit_sdc_path is not None:
-        workspace.pdk.sdc = explicit_sdc_path
-    explicit_spef_path = Path(spef).expanduser().resolve() if spef else None
-    if explicit_spef_path is not None:
-        workspace.pdk.spef = explicit_spef_path
-
-    # update config
-    if isinstance(parameters, Parameters):
-        workspace.design.name = parameters.data["design"]
-        workspace.design.top_module = parameters.data["top_module"]
-        workspace.parameters = parameters
-
-    if isinstance(parameters, dict):
-        # format parameters
-        pdk_name = workspace.pdk.name or (pdk if isinstance(pdk, str) else "")
-        workspace.parameters = get_parameters(pdk_name)
-        update_parameters(parameters_src=parameters, parameters_target=workspace.parameters.data)
-
-        workspace.design.name = workspace.parameters.data["design"]
-        workspace.design.top_module = workspace.parameters.data["top_module"]
-
-    from .inputs import origin_timing_parameters, persist_origin_inputs
-
-    timing_parameters = origin_timing_parameters(workspace)
-    try:
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-
-    # update path
-    workspace.config = build_workspace_config_paths(workspace)
-
-    # create logger first (needed for copy operations)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    workspace.logger = create_logger(name=workspace.parameters.data["design"], log_dir=log_dir)
-
-    # update orign files to workspace origin folder
-    origin_dir.mkdir(parents=True, exist_ok=True)
-    workspace.config["dir"].mkdir(parents=True, exist_ok=True)
-    persist_origin_inputs(
-        workspace,
-        origin_dir,
-        workspace_dir,
-        origin_def=origin_def,
-        origin_verilog=origin_verilog,
-        input_filelist=input_filelist,
-        golden_verilog=golden_verilog,
-        timing_parameters=timing_parameters,
-        filelist_plan=filelist_plan,
-    )
-    if workspace.design.input_filelist is not None:
-        # The in-memory rebind dies with this process; persist the frozen copy
-        # so reloaded workspaces (step subprocesses, later sessions) keep the
-        # filelist input instead of falling back to the single origin verilog.
-        workspace.parameters.data["file_list"] = str(
-            workspace.design.input_filelist.relative_to(workspace_dir)
-        )
-
-    init_workspace_config(workspace)
-
-    # set workspace state paths
-    home_dir.mkdir(parents=True, exist_ok=True)
-    workspace.flow.path = home_dir / "flow.json"
-    workspace.parameters.path = workspace_config_toml_path(home_dir.parent)
-    if dynamic_flow_data:
-        from ..flow.ledger import save_ledger
-
-        workspace.flow.data = dynamic_flow_data
-        from ..flow.options import sync_flow_options_projection
-
-        sync_flow_options_projection(workspace)
-        from .config import flow_section_from_flow_config
-
-        flow_section = flow_section_from_flow_config(flow_config)
-        if flow_section:
-            workspace.parameters.data["_flow"] = flow_section
-
-        steps = dynamic_flow_data.get("steps", [])
-        if steps and workspace.design.golden_verilog is not None:
-            steps[0].setdefault("info", {})["golden_verilog"] = str(workspace.design.golden_verilog)
-        if steps and workspace.pdk.spef is not None:
-            steps[0].setdefault("info", {})["spef"] = str(workspace.pdk.spef)
-        if not save_ledger(workspace.flow):
-            raise OSError(f"Failed to write initial flow.json: {workspace.flow.path}")
-    elif isinstance(flow_config, dict) and any(key in flow_config for key in FLOW_POLICY_KEYS):
-        # A policy-only flow config selects no steps (the preset or the
-        # ledger-less rebuild owns the chain), but the declared policy must
-        # still persist so later rebuilds resolve the same chain.
-        from .config import validate_flow_config
-
-        workspace.parameters.data["_flow"] = validate_flow_config(
-            {key: flow_config[key] for key in FLOW_POLICY_KEYS if key in flow_config}
-        )
-
-    if workspace.pdk.root:
-        workspace.parameters.data["pdk_root"] = str(workspace.pdk.root)
-    if isinstance(pdk, str) and pdk_overrides:
-        from copy import deepcopy
-
-        persisted_overrides = deepcopy(pdk_overrides)
-        for key in ("sdc", "spef"):
-            if key in persisted_overrides:
-                persisted_overrides[key] = path_text(getattr(workspace.pdk, key))
-        workspace.parameters.data["pdk_overrides"] = persisted_overrides
-    if pdk_json:
-        pdk_config_path = home_dir / "pdk.json"
-        shutil.copy(pdk_json, pdk_config_path)
-        workspace.parameters.data["pdk_config"] = str(pdk_config_path)
-
-    # save parameter
-    if not save_parameter(workspace.parameters):
-        raise OSError(f"Failed to save parameters: {workspace.parameters.path}")
-
-    log_workspace(workspace)
-    log_parameters(workspace)
-
-    return workspace
-
-
-def _persisted_golden_verilogs(workspace_dir: Path) -> list[Path]:
-    """Declared golden netlists in ledger order, including missing proof inputs."""
-    from chipcompiler.data.flow.document import load_flow_document
-
-    goldens: dict[Path, None] = {}
-    for step in load_flow_document(workspace_dir / "home" / "flow.json").get("steps", []):
-        info = step.get("info") or {}
-        if not isinstance(info, dict):
-            raise ValueError("flow step info must be an object; create a new workspace")
-        golden = info.get("golden_verilog", "")
-        if not isinstance(golden, str):
-            raise ValueError("flow step info.golden_verilog must be a string")
-        if golden:
-            goldens[workspace_dir / golden] = None
-    return list(goldens)
-
-
-def _persisted_golden_verilog(workspace_dir: Path) -> Path | None:
-    """The first explicit comparison netlist is the workspace default."""
-    goldens = _persisted_golden_verilogs(workspace_dir)
-    return goldens[0] if goldens else None
-
-
-def load_workspace(directory: str | Path, *, read_only: bool = False) -> Workspace:
-    from .loader import load_workspace as hydrate_workspace
-
-    return hydrate_workspace(directory, read_only=read_only)
-
-
-def log_workspace(workspace: Workspace):
-    def format_string(text: str, len=20) -> str:
-        return text.ljust(len, " ")
-
-    workspace.logger.log_section("workspace info")
-    workspace.logger.info("workspace      : %s", workspace.directory)
-    workspace.logger.info("config         : %s", workspace.config.get("dir", ""))
-    workspace.logger.info("PDK            : %s", workspace.pdk.name)
-    workspace.logger.info("design         : %s", workspace.design.name)
-    workspace.logger.info("top module     : %s", workspace.design.top_module)
-    workspace.logger.info("origin def     : %s", workspace.design.origin_def)
-    workspace.logger.info("origin verilog : %s", workspace.design.origin_verilog)
-    workspace.logger.info("golden verilog : %s", workspace.design.golden_verilog)
-    workspace.logger.info("input filelist : %s", workspace.design.input_filelist)
-    workspace.logger.info("sdc            : %s", workspace.pdk.sdc)
-    workspace.logger.info("spef           : %s", workspace.pdk.spef)
-
-
-def log_parameters(workspace: Workspace):
-    workspace.logger.log_section("parameters info")
-    workspace.logger.info("parameters     : %s", workspace.parameters.path)
-    workspace.logger.info("\n%s", dict_to_str(workspace.parameters.data))
-
-
-def log_flow(workspace: Workspace):
-    def format_string(text: str, len=20) -> str:
-        return text.ljust(len, " ")
-
-    workspace.logger.log_section("flow info")
-    workspace.logger.info("flow           : %s", workspace.flow.path)
-    workspace.logger.info(
-        "%s | %s | %s | %s",
-        format_string("name"),
-        format_string("tool"),
-        format_string("state"),
-        format_string("runtime"),
-    )
-    for step in workspace.flow.data.get("steps", []):
-        workspace.logger.info(
-            "%s | %s | %s | %s",
-            format_string(step.get("name", "")),
-            format_string(step.get("tool", "")),
-            format_string(step.get("state", "")),
-            format_string(step.get("runtime", "")),
-        )
+from chipcompiler.data.workspace.macro_location import refresh_generated_macro_location
+from chipcompiler.data.workspace.models import (
+    Flow,
+    OriginDesign,
+    Workspace,
+    WorkspaceStep,
+)
+from chipcompiler.data.workspace.paths import (
+    _WORKSPACE_CONFIG_FILENAMES,
+    build_workspace_config_paths,
+    step_config_paths,
+    workspace_config_key_path,
+    workspace_config_paths,
+)
+from chipcompiler.data.workspace.read import _persisted_golden_verilog
+from chipcompiler.data.workspace.refresh import (
+    _ensure_writable,
+    _has_new_floorplan_schema,
+    _load_default_floorplan_config,
+    _rcx_temperature_key,
+    _rcx_temperature_token,
+    _refresh_emir_config,
+    _refresh_floorplan_config,
+    _refresh_sta_config,
+    _reload_workspace_parameters,
+    init_workspace_config,
+    refresh_workspace_config,
+    update_step_config,
+)
+from chipcompiler.storage.workspace import (
+    create_workspace,
+    load_workspace,
+    prepare_workspace_for_rerun,
+)
+
+from .config import workspace_config_path as workspace_config_toml_path
+
+__all__ = [
+    "workspace_config_toml_path",
+    "EccData",
+    "FLOW_POLICY_KEYS",
+    "Flow",
+    "FlowDocument",
+    "FlowStepEntry",
+    "OriginDesign",
+    "PDK",
+    "Parameters",
+    "StateEnum",
+    "StepBaseEnum",
+    "StepEnum",
+    "Workspace",
+    "WorkspaceStep",
+    "WorkspaceStepBase",
+    "_WORKSPACE_CONFIG_FILENAMES",
+    "_canonical_rtl2gds_flow_entries",
+    "_ensure_writable",
+    "_flow_step_template",
+    "_has_new_floorplan_schema",
+    "_load_default_floorplan_config",
+    "_persisted_golden_verilog",
+    "_rcx_temperature_key",
+    "_rcx_temperature_token",
+    "_refresh_emir_config",
+    "_refresh_floorplan_config",
+    "_refresh_sta_config",
+    "_reload_workspace_parameters",
+    "_selected_dynamic_flow_step_names",
+    "build_dynamic_flow_data",
+    "build_workspace_config_paths",
+    "copy_filelist_with_sources",
+    "create_workspace",
+    "get_parameters",
+    "get_pdk",
+    "init_workspace_config",
+    "invalid_io_liberty_errors",
+    "load_flow_document",
+    "load_parameter",
+    "load_workspace",
+    "log_flow",
+    "log_parameters",
+    "log_workspace",
+    "log_workspace_step",
+    "prepare_workspace_for_rerun",
+    "refresh_generated_macro_location",
+    "refresh_workspace_config",
+    "reload_parameter",
+    "save_parameter",
+    "step_config_keys",
+    "step_config_paths",
+    "step_group_to_dict",
+    "update_parameters",
+    "update_step_config",
+    "workspace_config_key_path",
+    "workspace_config_paths",
+]

@@ -20,7 +20,7 @@ from chipcompiler.data import (
     build_workspace_config_paths,
     update_step_config,
 )
-from chipcompiler.data.flow.options import geometry_snapshot_requested
+from chipcompiler.data.flow.controls import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.workspace.macro_location import (
     macro_engine,

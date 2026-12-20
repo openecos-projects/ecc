@@ -1,15 +1,13 @@
 # chipcompiler.data.workspace
 
-Scope: the Workspace model and the files a workspace directory owns (configuration,
-parameters, crash-safe file transactions, design inputs, timing constraints, step layout).
-Operations on a whole workspace (create from spec, update, reset, derive, archive) belong in
-`chipcompiler/engine/workspace/`; the flow ledger belongs in `chipcompiler/data/flow/`.
+This package owns workspace models, step layout, configuration, parameters, file
+transactions, design inputs, timing constraints and read-only loading.
 
-## Rules
-
-- `chipcompiler.data` imports this package on every import: keep module-level imports cheap
-  and import heavy dependencies inside functions.
-- Never import `chipcompiler.engine`, `cli` or `project`.
-- `__init__.py` is already over 800 lines: add new behavior in a module of this package, not
-  in `__init__.py`.
-- Tests: `test/data/test_workspace_<module>.py`.
+- Keep models, paths and configuration derivation in their own modules. Keep __init__.py
+  limited to public exports. Importing chipcompiler.data loads this package.
+- Workspace creation, recovery during loading and rerun persistence belong to
+  chipcompiler.storage.workspace. Flow execution preferences persist in storage.ledger.
+  Keep legacy loader and execution imports as compatibility exports.
+- Whole-workspace orchestration, including update, reset, derive and archive, belongs to
+  chipcompiler.engine.workspace.
+- Place tests under test/data/test_workspace_<module>.py.

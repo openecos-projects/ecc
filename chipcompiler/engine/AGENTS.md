@@ -11,8 +11,10 @@ operations on whole workspaces.
 
 ## Imports
 
-- May import `data`, `project`, `tools`, `rtl2gds` and `params`. Don't add imports of
+- May import `data`, `storage`, `project`, `tools`, `rtl2gds` and `params`. Don't add imports of
   `chipcompiler.cli`.
+- Use canonical storage APIs for generation, ledger and artifact operations. The former
+  engine/storage modules preserve existing imports and module identity.
 - Native ECC initialization stays in worker-side call sites (enforced by a formal test).
 - `engine/__init__.py` re-exports the API the CLI and the Agent use. Subpackage
   `__init__.py` files re-export nothing; add public names to `engine/__init__.py`.

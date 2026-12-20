@@ -1,12 +1,63 @@
-"""Flow step and state vocabulary: enums plus enum-only pure predicates.
-
-Zero IO and zero chipcompiler-internal imports: this module is the
-dependency-free root of the data layer's type vocabulary.
-"""
+"""Flow policies and predicates over the domain vocabulary."""
 
 from dataclasses import KW_ONLY, dataclass
 from enum import StrEnum
 from typing import Final
+
+from chipcompiler.data.flow.definition import (
+    DEFAULT_LEC_ENGINE,
+    DEFAULT_MAX_PARALLEL_STEPS,
+    DEFAULT_SKIP_STEPS,
+    LEC_STEP_TOOLS,
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
+    LECEngineEnum,
+    SkippableStepEnum,
+    StateEnum,
+    StepBaseEnum,
+    StepEnum,
+    ToolName,
+)
+from chipcompiler.data.flow.insertion import (
+    INSERTABLE_FLOW_STEPS,
+    INSERTED_STEP_MARK,
+    inserted_step_kind,
+)
+
+__all__ = [
+    "ADVISORY_FLOW_STEPS",
+    "AnalysisData",
+    "DEFAULT_LEC_ENGINE",
+    "DEFAULT_MAX_PARALLEL_STEPS",
+    "DEFAULT_SKIP_STEPS",
+    "DesignData",
+    "DesignState",
+    "FINISHED_STEP_STATES",
+    "FLOW_STEP_CATEGORIES",
+    "FLOW_STEP_POLICIES",
+    "FlowInputSource",
+    "FlowStepCategory",
+    "FlowStepPolicy",
+    "INSERTABLE_FLOW_STEPS",
+    "INSERTED_STEP_MARK",
+    "LECEngineEnum",
+    "LEC_STEP_TOOLS",
+    "POST_HARDEN_GDS_STEPS",
+    "POST_HARDEN_STEPS",
+    "PlacementLegality",
+    "SkippableStepEnum",
+    "StateEnum",
+    "StepBaseEnum",
+    "StepEnum",
+    "ToolName",
+    "default_flow_step_category",
+    "flow_step_kind",
+    "flow_step_policy",
+    "inserted_step_kind",
+    "is_finished_step_state",
+    "is_sta_step",
+    "step_from_value",
+]
 
 
 class FlowStepCategory(StrEnum):
@@ -14,74 +65,6 @@ class FlowStepCategory(StrEnum):
 
     PNR = "PNR"
     CHECKER = "CHECKER"
-
-
-class StepBaseEnum(StrEnum):
-    """Memberless base of the flow step enums: shared behavior.
-
-    Python forbids inheriting an Enum that has members, so shared step
-    behavior lives on this base while the concrete members are split
-    between :class:`StepEnum` (core chain steps) and
-    :class:`SkippableStepEnum` (optional steps a project may exclude).
-    """
-
-    def is_skippable(self) -> bool:
-        return False
-
-
-class StepEnum(StepBaseEnum):
-    """RTL2GDS flow step names (core chain steps)"""
-
-    RTL2GDS = "rtl2gds"
-    INIT = "init"
-    SYNTHESIS = "synthesis"
-    FLOORPLAN = "floorplan"  # shared floorplan configuration key, not a flow step
-    PRE_FLOORPLAN = "pre_floorplan"
-    MACRO_PLACEMENT = "macro_placement"
-    POST_FLOORPLAN = "post_floorplan"
-    PREPLACE = "preplace"
-    PLACEMENT = "placement"
-    DIFF_SIZING = "diff_sizing"
-    CTS = "cts"
-    LEGALIZATION = "legalization"
-    ROUTING = "routing"
-    FILLER = "filler"
-    GDS = "gds"
-    SIGNOFF = "signoff"
-    STA = "sta"
-    DRC = "drc"
-    ANTENNA_CHECK = "antenna_check"
-    LVS = "lvs"
-    RCX = "rcx"
-    POWER_ANALYSIS = "power_analysis"
-    EMIR = "emir"
-    ABSTRACT_LEF = "abstract_lef"
-    HARDEN = "harden"
-    DEFVIEW = "defview"
-    #: Logic equivalence check. Not a chain step: a selection inserts it after
-    #: a design-building step (``lec@cts``; ``[flow] insert_steps``).
-    LEC = "lec"
-
-
-class SkippableStepEnum(StepBaseEnum):
-    """Optional flow steps a project may exclude from its ledger.
-
-    These are check/optimization steps whose outputs downstream steps can
-    do without.
-    """
-
-    DIFF_OPT = "diff_opt"
-    POST_ROUTE_LEC = "post_route_lec"
-    TIMING_OPT = "timing_optimization"
-    CHIP_FINISH = "chip_finish"
-    DUMMY_FILL = "dummy_fill"
-    GDS_DRC = "gds_drc"
-    DENSITY_CHECK = "density_check"
-    GDS_ANTENNA = "gds_antenna"
-    GDS_LVS = "gds_lvs"
-
-    def is_skippable(self) -> bool:
-        return True
 
 
 class FlowInputSource(StrEnum):
@@ -362,33 +345,6 @@ FLOW_STEP_CATEGORIES: Final[dict[str, FlowStepCategory]] = {
 }
 
 
-#: Steps a selection may insert after other steps (``[flow] insert_steps``).
-#: An inserted step is named ``<step>@<after>`` and follows the policy of
-#: ``<step>``; only LEC is insertable, because it reads a netlist and changes
-#: nothing (see ``chipcompiler.rtl2gds.lec_insert_anchors``).
-INSERTABLE_FLOW_STEPS: Final = frozenset({StepEnum.LEC.value})
-
-#: Separates an inserted step's kind from the step it follows.
-INSERTED_STEP_MARK: Final = "@"
-
-
-def inserted_step_kind(name: str) -> str | None:
-    """The insertable step an inserted step name is a copy of (``lec`` for ``lec@cts``).
-
-    Only a canonical inserted name counts: ``lec@`` followed by a step an LEC
-    can be inserted after (``rtl2gds.lec_insert_anchors``), so ``lec@bogus`` or
-    ``lec@filler`` is no step at all.
-    """
-    kind, mark, _after = name.partition(INSERTED_STEP_MARK)
-    if not mark or kind not in INSERTABLE_FLOW_STEPS:
-        return None
-    # The rtl2gds chain, which builds on this module, owns the anchors.
-    from chipcompiler.rtl2gds.builder import parse_inserted_step
-
-    parsed = parse_inserted_step(name)
-    return None if parsed is None else parsed[0]
-
-
 def flow_step_kind(name: str) -> StepBaseEnum:
     """The step a ledger step *name* runs (``StepEnum.LEC`` for ``lec@cts``).
 
@@ -433,71 +389,6 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
-# New flows skip placement-parasitic diff_opt by default. An explicit skip
-# list replaces this policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
-
-#: The post-harden steps that write a new tapeout GDS, in chain order.
-POST_HARDEN_GDS_STEPS: Final[tuple[str, ...]] = (
-    SkippableStepEnum.CHIP_FINISH.value,
-    SkippableStepEnum.DUMMY_FILL.value,
-)
-
-#: The post-harden KLayout finishing and signoff steps, in chain order. A flow
-#: runs them only with ``[flow] klayout_signoff = true``.
-POST_HARDEN_STEPS: Final[tuple[str, ...]] = (
-    *POST_HARDEN_GDS_STEPS,
-    SkippableStepEnum.GDS_DRC.value,
-    SkippableStepEnum.DENSITY_CHECK.value,
-    SkippableStepEnum.GDS_ANTENNA.value,
-    SkippableStepEnum.GDS_LVS.value,
-)
-
-# Upper bound on independent analysis steps a run executes at once; the
-# project ``[flow] max_parallel_steps`` key overrides it for a run.
-DEFAULT_MAX_PARALLEL_STEPS: Final = 4
-
-
-class ToolName(StrEnum):
-    """Tool names a flow step (or the image backend) can bind to."""
-
-    YOSYS = "yosys"
-    ECC = "ecc"
-    DREAMPLACE = "dreamplace"
-    SIZER = "sizer"
-    KEPLER_FORMAL = "kepler_formal"
-    # Post-harden physical signoff/finishing tool and layout-image backend.
-    KLAYOUT = "klayout"
-
-
-class LECEngineEnum(StrEnum):
-    """Engines that can own LEC steps (inserted ``lec@<step>`` and post_route_lec)."""
-
-    KEPLER_FORMAL = "kepler_formal"
-
-    @classmethod
-    def from_value(cls, raw: object) -> "LECEngineEnum":
-        """The LEC engine for a persisted/declared spelling.
-
-        Anything but a member value raises ValueError listing the legal set.
-        """
-        if isinstance(raw, cls):
-            return raw
-        token = str(raw or "").strip()
-        try:
-            return cls(token)
-        except ValueError:
-            legal = ", ".join(sorted(member.value for member in cls))
-            raise ValueError(f"unknown LEC engine: {raw!r}; available engines: {legal}") from None
-
-
-# Tool identifiers that can own LEC steps. Every LEC-aware branch (input
-# wiring, result checks, DB skips) matches this set instead of one literal.
-LEC_STEP_TOOLS: Final = frozenset(member.value for member in LECEngineEnum)
-
-DEFAULT_LEC_ENGINE: Final = LECEngineEnum.KEPLER_FORMAL
-
-
 _STEP_ENUMS: tuple[type[StepBaseEnum], ...] = (StepEnum, SkippableStepEnum)
 
 
@@ -521,20 +412,6 @@ def step_from_value(name: str) -> StepBaseEnum:
             continue
     legal = ", ".join(sorted(member.value for enum in _STEP_ENUMS for member in enum))
     raise ValueError(f"unknown flow step: {name!r}; available steps: {legal}")
-
-
-class StateEnum(StrEnum):
-    """flow running state"""
-
-    Invalid = "Invalid"  # ecc tools or config invalid
-    Unstart = "Unstart"  # step unstart
-    Success = "Success"  # step run success
-    Ongoing = "Ongoing"  # step is running
-    Pending = "Pending"  # step is pending
-    Imcomplete = "Incomplete"  # Keep the original member name for existing callers.
-    Incomplete = Imcomplete
-    Skipped = "Skipped"  # step deliberately excluded from this flow
-    # Ignored = "Ignored" # step result do not affect flow step
 
 
 FINISHED_STEP_STATES = frozenset({StateEnum.Success.value, StateEnum.Skipped.value})

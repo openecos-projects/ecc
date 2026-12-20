@@ -35,7 +35,7 @@ class StepNeeds:
 
 def plan_needs(steps: Sequence[PlannedStep]) -> tuple[StepNeeds, ...]:
     """The needs of every planned step, in step order."""
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     policies = [flow_step_policy(step.name, tool=step.tool) for step in steps]
 

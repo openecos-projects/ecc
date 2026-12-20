@@ -306,9 +306,7 @@ def _mutate(
                 )
             try:
                 refresh_workspace_config(workspace)
-                from chipcompiler.data.flow.options import (
-                    sync_flow_options_projection,
-                )
+                from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
                 sync_flow_options_projection(workspace, persist=True)
                 if schema.param == "macro.placements":

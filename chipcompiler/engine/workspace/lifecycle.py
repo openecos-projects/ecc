@@ -269,7 +269,7 @@ def _create_workspace_from_spec(
             raise OSError(f"Failed to persist input mode: {workspace.parameters.path}")
         _create_workspace_step_workspaces(workspace)
         if "stepSubprocess" in resolved["flow"]:
-            from chipcompiler.data.workspace.execution import save_step_subprocess
+            from chipcompiler.storage.ledger.options import save_step_subprocess
 
             save_step_subprocess(workspace.flow, value=resolved["flow"]["stepSubprocess"])
         if record_snapshot:
@@ -424,10 +424,8 @@ def _update_workspace_from_spec(
             record_snapshot=False,
             filelist_plan=filelist_plan,
         )
-        from chipcompiler.data.workspace.execution import (
-            declared_step_subprocess,
-            save_step_subprocess,
-        )
+        from chipcompiler.data.flow.controls import declared_step_subprocess
+        from chipcompiler.storage.ledger.options import save_step_subprocess
 
         if declared_step_subprocess(staged.flow.data) is None:
             inherited_execution = declared_step_subprocess(current.flow.data)

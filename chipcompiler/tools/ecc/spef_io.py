@@ -3,40 +3,23 @@
 import zlib
 from pathlib import Path
 
+from chipcompiler.data.artifacts.spef import (
+    find_spef_files as find_spef_files,
+)
+from chipcompiler.data.artifacts.spef import (
+    is_spef_path as is_spef_path,
+)
+from chipcompiler.data.artifacts.spef import (
+    spef_logical_stem as spef_logical_stem,
+)
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
-
-
-def is_spef_path(path: str | Path) -> bool:
-    return Path(path).name.endswith((".spef", ".spef.gz"))
-
-
-def spef_logical_stem(path: str | Path) -> str:
-    return Path(path).name.removesuffix(".gz").removesuffix(".spef")
-
-
-def find_spef_files(directory: Path, *, accepted: tuple[Path, ...] = ()) -> list[Path]:
-    paths = accepted or tuple(
-        sorted(p for p in directory.glob("*.spef*") if is_spef_path(p) and p.is_file())
-    )
-    stems = set()
-    for path in paths:
-        stem = spef_logical_stem(path)
-        if (
-            not is_spef_path(path)
-            or path.parent != directory
-            or path.is_symlink()
-            or not stem
-            or stem in stems
-        ):
-            raise ValueError(f"Invalid or duplicate SPEF corner: {path}")
-        stems.add(stem)
-    return list(paths)
 
 
 def published_spefs(directory: Path) -> list[Path]:
     """Use the verified successful response to disambiguate mixed-format workspaces (F17)."""
-    from chipcompiler.data.handshake import ResponseStatus, load_verified_response
+    from chipcompiler.data.handshake.messages import ResponseStatus
     from chipcompiler.data.types import AnalysisData
+    from chipcompiler.storage.artifacts.handshake import load_verified_response
 
     try:
         return find_spef_files(directory)

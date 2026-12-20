@@ -6,20 +6,18 @@ from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data import Workspace
-from chipcompiler.data.handshake import (
-    StepRequest,
-    StepResponse,
-    UpstreamResponse,
-    link_requires_committed_verification,
-    load_verified_response,
-)
+from chipcompiler.data.handshake.messages import StepRequest, StepResponse, UpstreamResponse
 from chipcompiler.data.step import (
     STEP_DIRECTORIES,
     recorded_step_directory,
     unindexed_step_directory,
 )
 from chipcompiler.diagnostics.core.model import WorkspaceError
-from chipcompiler.engine.storage.generations import PinnedStepSnapshot, pin_step_generation
+from chipcompiler.storage.artifacts.handshake import (
+    link_requires_committed_verification,
+    load_verified_response,
+)
+from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
 
 _DIRECTORY_STEPS = {directory: str(step) for step, directory in STEP_DIRECTORIES.items()}
 
@@ -163,7 +161,7 @@ def _output_path(path: Path, directory: Path) -> str:
 
 def _bind_db(snapshot: PinnedStepSnapshot, directory: Path, relative: str) -> Path | None:
     # iDB snapshots are directories. The manifest covers their individual files.
-    from chipcompiler.data.step.generation_verify import (
+    from chipcompiler.storage.generation.verify import (
         verify_artifact_entry_file,
         verify_generation_head_and_manifest,
     )

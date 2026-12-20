@@ -15,22 +15,8 @@ from chipcompiler.data import (
     WorkspaceStep,
     is_sta_step,
 )
-from chipcompiler.data.flow.ledger import ledger_lock
-from chipcompiler.data.handshake import (
-    REQ_FILE,
-    RSP_FILE,
-    HandshakeError,
-    ResponseStatus,
-    StepResponse,
-    build_step_request,
-    build_step_response,
-    clear_response,
-    load_response,
-    load_verified_response,
-    missing_design_data,
-    write_request,
-    write_response,
-)
+from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, HandshakeError, load_response
+from chipcompiler.data.handshake.messages import ResponseStatus, StepResponse
 from chipcompiler.data.step.failure_types import FailureKind
 from chipcompiler.data.types import AnalysisData
 from chipcompiler.engine import worker
@@ -57,6 +43,16 @@ from chipcompiler.engine.step.worker.runner import (
     run_step_worker,
 )
 from chipcompiler.params import write_step_parameter_evidence
+from chipcompiler.storage.artifacts.handshake import (
+    clear_response,
+    load_verified_response,
+    write_request,
+    write_response,
+)
+from chipcompiler.storage.artifacts.readiness import missing_design_data
+from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.storage.artifacts.response import build_step_response
+from chipcompiler.storage.ledger.writer import ledger_lock
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +85,7 @@ __all__ = [
 
 def execution_mode(workspace: Workspace | None = None) -> tuple[bool, str]:
     """Resolve analysis parallelism; individual steps always run in workers."""
-    from chipcompiler.data.workspace.execution import declared_step_subprocess
+    from chipcompiler.data.flow.controls import declared_step_subprocess
 
     if _ENABLED_ENV in os.environ:
         return os.environ[_ENABLED_ENV] != "0", _ENABLED_ENV
@@ -378,7 +374,7 @@ def execute_step_subprocess(
                 )
                 step_committed = False
             else:
-                from chipcompiler.data.flow.ledger import commit_step_generation_pointer
+                from chipcompiler.storage.ledger.writer import commit_step_generation_pointer
 
                 pointer_ok = commit_step_generation_pointer(
                     workspace.flow,

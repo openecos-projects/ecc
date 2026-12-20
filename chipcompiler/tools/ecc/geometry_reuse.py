@@ -7,8 +7,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
-from chipcompiler.data.handshake.files import load_request, load_verified_response
+from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.handshake.messages import ResponseStatus
+from chipcompiler.storage.artifacts.handshake import load_verified_response
 from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic

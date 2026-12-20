@@ -3,8 +3,7 @@
 from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
-from chipcompiler.data.handshake import input_design_states, load_request
-from chipcompiler.data.handshake.files import HandshakeError
+from chipcompiler.data.handshake.codec import HandshakeError, load_request
 from chipcompiler.data.types import DesignState
 from chipcompiler.data.workspace.sdc import custom_step_sdc_path, is_generated_sdc
 from chipcompiler.data.workspace.timing_constraints import (
@@ -13,6 +12,7 @@ from chipcompiler.data.workspace.timing_constraints import (
     timing_scenarios,
 )
 from chipcompiler.rtl2gds import rtl2gds_step_names
+from chipcompiler.storage.artifacts.readiness import input_design_states
 from chipcompiler.utility import json_read
 
 from .module import ECCToolsModule

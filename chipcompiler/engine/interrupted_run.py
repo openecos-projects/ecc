@@ -2,7 +2,8 @@
 
 import sys
 
-from chipcompiler.storage import recovery
-from chipcompiler.storage.recovery import recover_interrupted_run as recover_interrupted_run
+from chipcompiler.storage.ledger import recovery
+from chipcompiler.storage.ledger.recovery import json_write as json_write
+from chipcompiler.storage.ledger.recovery import recover_interrupted_run as recover_interrupted_run
 
 sys.modules[__name__] = recovery

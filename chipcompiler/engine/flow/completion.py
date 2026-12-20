@@ -9,7 +9,7 @@ from typing import Literal
 
 from chipcompiler.data import StateEnum
 from chipcompiler.data.flow.document import ChecklistStatus
-from chipcompiler.data.flow.ledger import reset_step_record, validate_transition
+from chipcompiler.storage.ledger.writer import reset_step_record, validate_transition
 
 logger = logging.getLogger(__name__)
 

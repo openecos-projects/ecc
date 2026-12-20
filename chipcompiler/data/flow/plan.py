@@ -108,20 +108,20 @@ def preset_chain(
     klayout_signoff: bool = False,
 ) -> tuple[ChainStep, ...]:
     """The full step chain of *preset*, LEC steps bound to *lec_engine*."""
-    from chipcompiler import rtl2gds as rtl2gds_api
+    from chipcompiler.data.flow import selection
 
-    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    steps = selection.preset_flow(preset, klayout_signoff=klayout_signoff)
     if steps is None:
         raise ValueError(f"unknown flow preset: {preset!r}")
     return tuple(
         (str(step), str(tool))
-        for step, tool, _state in rtl2gds_api.substitute_lec_engine(steps, lec_engine)
+        for step, tool, _state in selection.substitute_lec_engine(steps, lec_engine)
     )
 
 
 def flow_target(chain: Sequence[ChainStep]) -> str:
     """The step *chain* ends with: its last required step that is not an inserted check."""
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     plain = [name for name, _tool in chain if parse_inserted_step(name) is None]
     return next((name for name in reversed(plain) if name not in _OPTIONAL_STEPS), plain[-1])
@@ -189,7 +189,7 @@ def plan_flow(
 
 
 def _chain_steps(chain: Sequence[ChainStep], skipped: set[str]) -> tuple[PlannedStep, ...]:
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     steps: list[PlannedStep] = []
     for name, tool in chain:
@@ -209,7 +209,7 @@ def _chain_steps(chain: Sequence[ChainStep], skipped: set[str]) -> tuple[Planned
 def _with_inserted(
     steps: tuple[PlannedStep, ...], inserted: Sequence[ChainStep]
 ) -> tuple[PlannedStep, ...]:
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     following: dict[str, ChainStep] = {}
     for name, tool in inserted:
@@ -247,7 +247,7 @@ def entry_design_states(entry: str) -> frozenset[DesignState]:
     As the plan assumes, they are the states the chain builds before *entry*;
     none for a step outside the chain.
     """
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.definition import rtl2gds_step_names
 
     names = rtl2gds_step_names()
     if entry not in names:

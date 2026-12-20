@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from chipcompiler.data import SkippableStepEnum, StateEnum, Workspace
-from chipcompiler.data.handshake import UpstreamResponse
+from chipcompiler.data.handshake.messages import UpstreamResponse
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.step.input_bindings import pin_accepted_source

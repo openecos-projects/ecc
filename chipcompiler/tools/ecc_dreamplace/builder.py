@@ -13,7 +13,7 @@ from chipcompiler.data import (
     WorkspaceStep,
     build_workspace_config_paths,
 )
-from chipcompiler.data.flow.options import skip_display_plots_requested
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.step_parameters import step_parameter_view
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc_dreamplace.parameter_overrides import (

@@ -1,11 +1,12 @@
 """Executable constraints for the single-owner hardcode rules.
 
 The guard scans first-party sources (``chipcompiler/``, excluding
-``thirdparty/``) for three regressions:
+``thirdparty/``) for four regressions:
 
 * a frozen ``<step>_<tool>`` directory literal outside its owner table,
 * a builder-owned artifact file name outside its owning builder or a listed
   consumer,
+* an authoritative ledger write outside the storage writer,
 * a direct ``.tool == "<literal>"`` comparison instead of ``ToolName``.
 
 Every allowlist entry names its reason. The ceiling below is the set that
@@ -82,13 +83,9 @@ _ARTIFACT_ALLOWLIST = {
     "tools/ecc/metrics.py": "ECC metrics reader names its own analysis files",
 }
 
-# Writers of home/flow.json. The ledger module is the one first-party writer;
-# the other two are recovery paths that intentionally do not load
-# a Workspace (the plan's explicit exceptions).
+# Normal saves and the two raw recovery paths share this one owner.
 _FLOW_WRITE_OWNERS = {
-    "data/flow/ledger.py": "the schema-aware ledger writer",
-    "engine/reconcile.py": "recovery path without a loaded Workspace",
-    "storage/recovery.py": "recovery path without a loaded Workspace",
+    "storage/ledger/writer.py": "ledger transactions and recovery writes",
 }
 
 
@@ -96,30 +93,75 @@ def _tool_attribute(node: ast.AST) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == "tool"
 
 
-def _writes_the_ledger(call: ast.Call) -> bool:
-    """Whether a ``json_write`` call targets the flow ledger.
+class _LedgerWrites(ast.NodeVisitor):
+    """Follow json_write and destination aliases within each lexical scope."""
 
-    Only the destination argument is inspected; a payload that mentions
-    ``flow.json`` is not a ledger write.
-    """
-    if not isinstance(call.func, ast.Name) or call.func.id != "json_write":
-        return False
-    destination = call.args[0] if call.args else None
-    for keyword in call.keywords:
-        if keyword.arg in {"file_path", "path"}:
-            destination = keyword.value
-    if destination is None:
-        return False
-    for child in ast.walk(destination):
-        if isinstance(child, ast.Constant) and child.value == "flow.json":
-            return True
-        if isinstance(child, ast.Attribute) and child.attr == "path":
-            target = child.value
-            if isinstance(target, ast.Attribute) and target.attr == "flow":
+    def __init__(self) -> None:
+        self.writers = {"json_write"}
+        self.paths: set[str] = set()
+        self.lines: list[int] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        writers, paths = self.writers, self.paths
+        self.writers, self.paths = writers.copy(), paths.copy()
+        self.generic_visit(node)
+        self.writers, self.paths = writers, paths
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for item in node.names:
+            if item.name == "json_write":
+                self.writers.add(item.asname or item.name)
+            elif item.asname:
+                self.writers.discard(item.asname)
+
+    def _writer(self, expr: ast.expr) -> bool:
+        return (isinstance(expr, ast.Name) and expr.id in self.writers) or (
+            isinstance(expr, ast.Attribute) and expr.attr == "json_write"
+        )
+
+    def _ledger_path(self, expr: ast.expr) -> bool:
+        for child in ast.walk(expr):
+            if isinstance(child, ast.Name) and child.id in self.paths:
                 return True
-            if isinstance(target, ast.Name) and target.id == "flow":
+            if (
+                isinstance(child, ast.Constant)
+                and isinstance(child.value, str)
+                and child.value.rsplit("/", 1)[-1] == "flow.json"
+            ):
                 return True
-    return False
+            if isinstance(child, ast.Attribute) and child.attr == "path":
+                target = child.value
+                if isinstance(target, ast.Attribute) and target.attr == "flow":
+                    return True
+                if isinstance(target, ast.Name) and target.id == "flow":
+                    return True
+        return False
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        if node.value is None:
+            return
+        self.visit(node.value)
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name):
+                if self._writer(node.value):
+                    self.writers.add(target.id)
+                if self._ledger_path(node.value):
+                    self.paths.add(target.id)
+                else:
+                    self.paths.discard(target.id)
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._writer(node.func):
+            destinations = node.args[:1] + [
+                kw.value for kw in node.keywords if kw.arg in {"file_path", "path"}
+            ]
+            if any(self._ledger_path(dest) for dest in destinations):
+                self.lines.append(node.lineno)
+        self.generic_visit(node)
 
 
 def _tool_literal(node: ast.AST) -> str | None:
@@ -136,6 +178,11 @@ def scan(root: Path) -> list[tuple[str, int, str, str]]:
         if relative.startswith("thirdparty/"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if relative not in _FLOW_WRITE_OWNERS:
+            writes = _LedgerWrites()
+            writes.visit(tree)
+            for line in writes.lines:
+                violations.append((relative, line, "ledger-write", "flow.json"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 value = node.value
@@ -150,12 +197,6 @@ def scan(root: Path) -> list[tuple[str, int, str, str]]:
                     and relative not in _ARTIFACT_ALLOWLIST
                 ):
                     violations.append((relative, node.lineno, "artifact-name", value))
-            if (
-                isinstance(node, ast.Call)
-                and _writes_the_ledger(node)
-                and relative not in _FLOW_WRITE_OWNERS
-            ):
-                violations.append((relative, node.lineno, "ledger-write", "flow.json"))
             if isinstance(node, ast.Compare):
                 operands = [node.left, *node.comparators]
                 for left, right in zip(operands[:-1], operands[1:], strict=True):
@@ -210,12 +251,33 @@ def test_guard_rejects_a_direct_ledger_write_outside_the_owners(tmp_path):
     )
     _write(
         tmp_path,
-        "engine/reconcile.py",
+        "storage/ledger/writer.py",
         "from chipcompiler.utility import json_write\n"
         'json_write(workspace_dir / "home" / "flow.json", data)\n',
     )
 
     assert scan(tmp_path) == [("tools/example/module.py", 3, "ledger-write", "flow.json")]
+
+
+def test_guard_follows_writer_and_flow_path_aliases(tmp_path):
+    _write(
+        tmp_path,
+        "engine/reconcile.py",
+        "from chipcompiler.utility import json_write as persist\n"
+        "def recover(root):\n"
+        '    path: Path = root / "home" / "flow.json"\n'
+        "    persist(file_path=path, data={})\n"
+        "def report(path):\n"
+        "    persist(path, {})\n"
+        "def save(workspace):\n"
+        "    destination = workspace.flow.path\n"
+        "    publish = utility.json_write\n"
+        "    publish(destination, {})\n",
+    )
+    assert scan(tmp_path) == [
+        ("engine/reconcile.py", 4, "ledger-write", "flow.json"),
+        ("engine/reconcile.py", 10, "ledger-write", "flow.json"),
+    ]
 
 
 def test_guard_rejects_a_tool_attribute_compared_with_a_string(tmp_path):
@@ -273,13 +335,7 @@ _ARTIFACT_ALLOWLIST_CEILING = frozenset(
         "tools/ecc/metrics.py",
     }
 )
-_FLOW_WRITE_OWNERS_CEILING = frozenset(
-    {
-        "data/flow/ledger.py",
-        "engine/reconcile.py",
-        "storage/recovery.py",
-    }
-)
+_FLOW_WRITE_OWNERS_CEILING = frozenset({"storage/ledger/writer.py"})
 
 
 def test_allowlists_only_shrink_from_the_shipped_ceilings():

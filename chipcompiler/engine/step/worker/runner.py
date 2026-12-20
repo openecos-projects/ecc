@@ -6,8 +6,6 @@ Looks up test-patchable hooks (``_build_requested_step``, ``missing_design_data`
 ``chipcompiler.engine.step.process`` so existing test doubles continue working transparently.
 """
 
-from __future__ import annotations
-
 import json
 import os
 from collections.abc import Mapping
@@ -18,15 +16,8 @@ from pathlib import Path
 
 from chipcompiler.analysis.diagnostics.origin import missing_upstream
 from chipcompiler.data import LEC_STEP_TOOLS, POST_HARDEN_STEPS, EccOutput, Workspace, WorkspaceStep
-from chipcompiler.data.handshake import (
-    REQ_FILE,
-    RSP_FILE,
-    StepRequest,
-    StepResponse,
-    load_request,
-    load_verified_response,
-    write_response,
-)
+from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, load_request
+from chipcompiler.data.handshake.messages import StepRequest, StepResponse
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.engine import worker
 from chipcompiler.engine.step.input_bindings import (
@@ -37,14 +28,15 @@ from chipcompiler.engine.step.worker.arbitration import (
     _diagnostic_matches_attempt,
     _sanitize_termination_record,
 )
+from chipcompiler.storage.artifacts.handshake import load_verified_response, write_response
 
 RESULT_SCHEMA_VERSION = 1
 
 
 def _write_staged_text_safe(target_path: Path, text: str) -> None:
     """Write staged metadata onto a fresh independent inode using ``dir_fd`` + ``O_NOFOLLOW``."""
-    from chipcompiler.data.step.generation_verify import write_staged_bytes_nofollow
-    from chipcompiler.engine.storage.generations import GenerationCommitError
+    from chipcompiler.storage.generation.store import GenerationCommitError
+    from chipcompiler.storage.generation.verify import write_staged_bytes_nofollow
 
     write_staged_bytes_nofollow(
         target_path.parent,
@@ -402,15 +394,15 @@ def run_step_worker(
     if outputs_complete and step.directory:
         committed_pending_response: StepResponse | None = None
         try:
-            from chipcompiler.data.handshake.files import serialize_response
-            from chipcompiler.data.step.generation_verify import (
-                copy_file_to_staging_nofollow,
-                write_staged_bytes_nofollow,
-            )
-            from chipcompiler.engine.storage.generations import (
+            from chipcompiler.data.handshake.codec import serialize_response
+            from chipcompiler.storage.generation.store import (
                 ArtifactResolver,
                 GenerationCommitError,
                 GenerationStore,
+            )
+            from chipcompiler.storage.generation.verify import (
+                copy_file_to_staging_nofollow,
+                write_staged_bytes_nofollow,
             )
             from chipcompiler.tools.protocol import merge_upstream_generations
 

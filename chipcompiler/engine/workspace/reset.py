@@ -44,9 +44,9 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
 
 
 def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: list[Any]) -> None:
-    from chipcompiler.data.flow.ledger import reset_step_record
-    from chipcompiler.data.handshake import clear_response
     from chipcompiler.data.step import recorded_step_directory
+    from chipcompiler.storage.artifacts.handshake import clear_response
+    from chipcompiler.storage.ledger.writer import reset_step_record
 
     workspace_root = Path(workspace.directory).resolve()
     unique_steps = []

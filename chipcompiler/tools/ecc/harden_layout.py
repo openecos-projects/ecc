@@ -1,7 +1,7 @@
 """Publish the optional final layout view independently of Harden deliverables."""
 
 from chipcompiler.data import EccStep, Workspace
-from chipcompiler.data.flow.options import skip_display_plots_requested
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
 

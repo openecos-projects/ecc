@@ -4,8 +4,6 @@ Extracted from ``chipcompiler.engine.step.managed`` to keep modules cohesive and
 Re-exported by ``chipcompiler.engine.step.managed`` for backwards API compatibility.
 """
 
-from __future__ import annotations
-
 import ctypes
 import hashlib
 import json
@@ -451,8 +449,8 @@ def _validate_tool_result_file(
     """Validate tool-result.v1.json via trusted ``dir_fd`` + ``O_NOFOLLOW`` against Schema,
     identity, pass binding, and digests (P1-N05 / R11-02).
     """
-    from chipcompiler.data.step.generation_lock import open_dir_nofollow, verify_dir_fd_identity
     from chipcompiler.diagnostics.core.model import WorkspaceError
+    from chipcompiler.storage.generation.lock import open_dir_nofollow, verify_dir_fd_identity
 
     own_dir_fd = False
     active_dir_fd = result_dir_fd

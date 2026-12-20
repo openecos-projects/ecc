@@ -5,7 +5,26 @@ from typing import Any
 
 from chipcompiler.data.pdk import PDK, get_pdk
 
-from .common import config_param
+from .common import ConfigTarget, ParamSchema, PdkVariant, config_param
+
+CORE_MARGIN = ParamSchema(
+    "floorplan.core_margin",
+    "floorplan",
+    "core_margin",
+    "list[float]",
+    [2, 2],
+    "pre_floorplan",
+    "Core margin in micrometers [horizontal, vertical]",
+    {"core": "margin"},
+    example="[2, 2]",
+    pdk_variants={"sg13g2": PdkVariant([17.5, 17.5])},
+    config_target=ConfigTarget("floorplan", ("die_builder", "margin", "left_micron"), element=0),
+    extra_config_targets=(
+        ConfigTarget("floorplan", ("die_builder", "margin", "right_micron"), element=0),
+        ConfigTarget("floorplan", ("die_builder", "margin", "top_micron"), element=1),
+        ConfigTarget("floorplan", ("die_builder", "margin", "bottom_micron"), element=1),
+    ),
+)
 
 FLOORPLAN_MODE_PARAMS = (
     "floorplan.core_margin",
@@ -55,7 +74,6 @@ def pdn_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, list[dict[
 
 def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str, object]:
     """Read every floorplan parameter default that varies with PDK or IO mode."""
-    from chipcompiler.data.parameter_schema import lookup_schema
 
     profile, configs, mode, config = _floorplan_template(pdk, io_mode)
     if _has_pdk_margin_override(configs, profile, mode):
@@ -65,9 +83,7 @@ def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str,
             _normalize_margin_scalar(margin["top_micron"]),
         ]
     else:
-        margin_schema = lookup_schema("floorplan.core_margin")
-        assert margin_schema is not None
-        core_margin = deepcopy(margin_schema.default_for(profile.name or None))
+        core_margin = deepcopy(CORE_MARGIN.default_for(profile.name or None))
     pdn = config["pdn_generator"]
     return {
         "floorplan.core_margin": core_margin,
@@ -98,12 +114,9 @@ def is_explicit_core_margin(parameters: Mapping[str, Any]) -> bool:
     margin = core.get("margin") if isinstance(core, dict) else None
     if not isinstance(margin, list | tuple):
         return False
-    from chipcompiler.data.parameter_schema import lookup_schema
 
-    schema = lookup_schema("floorplan.core_margin")
-    assert schema is not None
     pdk_name = str(parameters.get("pdk") or "").lower() or None
-    default_margin = schema.default_for(pdk_name)
+    default_margin = CORE_MARGIN.default_for(pdk_name)
     return isinstance(default_margin, list | tuple) and list(margin) != list(default_margin)
 
 

@@ -2,7 +2,7 @@
 
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.data.workspace.execution import declared_step_subprocess
+from chipcompiler.data.flow.controls import declared_step_subprocess
 from chipcompiler.engine import (
     EngineeringSnapshotError,
     WorkspaceLifecycleError,

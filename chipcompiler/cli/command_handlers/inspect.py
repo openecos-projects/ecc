@@ -152,8 +152,8 @@ def _stale_steps(run_dir: str, steps: list[dict]) -> dict:
     """Ledger steps built from upstream runs that changed since, by step name."""
     from pathlib import Path
 
-    from chipcompiler.data.handshake import stale_steps
     from chipcompiler.data.step import recorded_step_directory
+    from chipcompiler.storage.artifacts.stale import stale_steps
 
     try:
         directories = [recorded_step_directory(step) for step in steps]

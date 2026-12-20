@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from chipcompiler.data import StateEnum
-from chipcompiler.data.flow.options import keep_step_data
+from chipcompiler.data.flow.controls import keep_step_data
 from chipcompiler.data.types import StepEnum
 
 logger = logging.getLogger(__name__)

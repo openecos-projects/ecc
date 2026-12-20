@@ -1,26 +1,25 @@
 # chipcompiler.data
 
-Scope: persisted design and workspace data — models, file formats, and pure policies over
-them. No tool execution, subprocesses or CLI output.
+Data owns design and workspace models, file formats, read-only projections and domain
+policies. Keep tool execution, subprocesses and CLI output outside this package.
 
 ## Layout
 
-- Subpackages: `flow/` (step order and the flow ledger), `workspace/` (the Workspace model and
-  the files it owns), `step/` (step directories, metrics, results), `handshake/` (req/rsp
-  between the flow and a step), `config_params/`, `foundation/`.
+- flow/ owns flow vocabulary, planning and ledger parsing. workspace/ owns workspace
+  models, configuration and paths. step/ owns directory names, metrics and result projection.
+  handshake/ owns request and response types and codecs.
 - A top-level module is a concept that needs only one module. The existing prefixed groups
   (`parameter*`, `param_keys`, `step_*`) are covered by the root Module Layout rule.
 
 ## Imports
 
-- Never import `chipcompiler.engine`, `cli`, `project` or `analysis`, not even inside a
-  function.
-- Import `tools`, `rtl2gds` and `params` only inside functions.
-- Importing any `chipcompiler.data` module loads `workspace/`. CLI startup-path modules must
-  not import `chipcompiler.data` at module level.
-- A subpackage `__init__.py` re-exports only when that cannot create an import cycle.
+- Domain implementations must never import storage, engine, cli, project, analysis,
+  rtl2gds or params, even inside a function or under TYPE_CHECKING.
+- Only explicit compatibility exports at former public paths may point to storage.
+  Keep those files declarative. Import domain implementations directly in this package.
+- Keep any remaining tool registry imports local to functions.
+- Importing chipcompiler.data loads workspace/. Keep imports on the CLI startup path cheap.
 
 ## Tests
 
-Under `test/data/`. Test file basenames must be unique across `test/` (prepend import mode):
-name them `test_<package>_<module>.py`, or use a test directory of the package's own.
+Under test/data/. Use a unique test basename or a test directory of the package's own.

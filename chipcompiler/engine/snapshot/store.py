@@ -251,14 +251,14 @@ def invalidate_engineering_snapshot(
         if invalidated_index < 0:
             raise EngineeringSnapshotError(f"Flow Step not found: {first_invalidated_step}")
     from chipcompiler.data.flow.document import FlowStepEntry
-    from chipcompiler.data.flow.ledger import reset_step_record
+    from chipcompiler.storage.ledger.writer import reset_step_record
 
     for step in steps[invalidated_index:]:
         if isinstance(step, dict):
             reset_step_record(cast("FlowStepEntry", step))
     if isinstance(flow, dict) and STEP_RESULTS_DIGEST_FIELD in flow:
         # The copy describes the invalidated ledger, digest included.
-        from chipcompiler.data.step.results import results_digest
+        from chipcompiler.data.step.projection import results_digest
 
         flow[STEP_RESULTS_DIGEST_FIELD] = results_digest(steps)
     stale_path = _stale_snapshot_path(workspace)
@@ -382,7 +382,7 @@ def _build_snapshot(
     if schema_version != SNAPSHOT_SCHEMA_VERSION:
         snapshot["schemaVersion"] = schema_version
     from chipcompiler.engine.step.outputs import resolve_workspace_step_outputs
-    from chipcompiler.engine.workspace.configuration import (
+    from chipcompiler.engine.workspace.projection import (
         build_workspace_configuration_projection,
     )
 

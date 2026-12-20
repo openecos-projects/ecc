@@ -6,15 +6,15 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
-from chipcompiler.data.handshake import (
+from chipcompiler.data.handshake.codec import load_request
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import DesignState
+from chipcompiler.storage.artifacts.handshake import (
     link_requires_committed_verification,
-    load_request,
-    power_source,
     resolve_verified_upstream_artifact,
     resolve_verified_upstream_directory,
 )
-from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.types import DesignState
+from chipcompiler.storage.artifacts.readiness import power_source
 from chipcompiler.tools.ecc.emir_artifacts import (
     EMIR_REPORTER_DIRECTORY,
     discard_ir_snapshot,

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.data import inserted_step_kind
+from chipcompiler.data.flow.insertion import inserted_step_kind
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 
 
