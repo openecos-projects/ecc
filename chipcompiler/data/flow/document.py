@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING, Final, Literal, NotRequired, Required, TypedDi
 from chipcompiler.data.types import FlowStepCategory, StateEnum, flow_step_kind
 
 if TYPE_CHECKING:
-    from chipcompiler.data.step.failure import StepFailure
-    from chipcompiler.data.step.notices import StepNotice
+    from chipcompiler.data.step.failure_types import StepFailure
+    from chipcompiler.data.step.notice_types import StepNotice
 
 _STEP_STATES: Final = frozenset(state.value for state in StateEnum)
 

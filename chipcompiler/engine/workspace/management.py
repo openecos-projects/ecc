@@ -11,9 +11,9 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
-from chipcompiler.project.api import project_manifest_mutator
 from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.registration.manifest import project_manifest_mutator
 from chipcompiler.project.retention import record_workspace_unregistration
 from chipcompiler.utility.workspace_lock import workspace_lock
 

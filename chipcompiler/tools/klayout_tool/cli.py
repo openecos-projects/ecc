@@ -173,7 +173,7 @@ def run_klayout_batch(
         stderr = _log_text(inv_report.stderr_log_path)
         completed = subprocess.CompletedProcess(cmd, raw_rc, stdout, stderr)
         if inv_report.timed_out or effective or reason:
-            from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+            from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
             from chipcompiler.engine.step.arbitration import STOP_REASON_CODE
 
             with suppress(OSError):

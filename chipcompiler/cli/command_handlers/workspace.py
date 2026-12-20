@@ -187,7 +187,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
     if backup_directory is not None and backup_directory.is_relative_to(
         Path(ctx.project_dir).resolve()
     ):
-        from chipcompiler.project import register_workspace_backup
+        from chipcompiler.project.registration.manifest import register_workspace_backup
 
         try:
             register_workspace_backup(
@@ -204,7 +204,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
                     reason=f"replace backup could not be registered in project.json: {exc}",
                 )
             )
-    from chipcompiler.project import repoint_generation_pointers
+    from chipcompiler.project.registration.manifest import repoint_generation_pointers
 
     try:
         if ctx.run_id is not None:

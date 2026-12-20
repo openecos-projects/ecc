@@ -294,9 +294,9 @@ def probe_pdk(cfg) -> ProbeResult:
             resolve_pdk_overrides(cfg) if cfg is not None else None,
         )
         if problem is None and cfg is not None:
-            from chipcompiler.cli.project import run_preflight
+            from chipcompiler.cli.project.readiness import pdk_problem_for_project
 
-            problem = run_preflight.pdk_problem_for_project(cfg)
+            problem = pdk_problem_for_project(cfg)
 
     if problem is None:
         return ProbeResult("pdk", PASS, detail=root, installed_at=installed_at_for_path(root))

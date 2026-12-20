@@ -3,10 +3,45 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
-if TYPE_CHECKING:
-    from chipcompiler.cli.core.inputs import InitInput
+
+class MpcInitOptions(Protocol):
+    """Read-only initialization fields consumed by the MPC adapters."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def mpc_resource_id(self) -> str | None: ...
+
+    @property
+    def mpc_display_name(self) -> str | None: ...
+
+    @property
+    def mpc_version(self) -> str | None: ...
+
+    @property
+    def mpc_root(self) -> str | None: ...
+
+    @property
+    def mpc_design_index(self) -> int | None: ...
+
+    @property
+    def mpc_contract_version(self) -> str | None: ...
+
+    @property
+    def mpc_interface(self) -> str | None: ...
+
+    @property
+    def mpc_uid(self) -> str | None: ...
+
+    @property
+    def mpc_cell(self) -> str | None: ...
+
+    @property
+    def mpc_macro_json(self) -> str | None: ...
+
 
 LEGACY_SPEC_CONTRACT_VERSION = "legacy_spec_v0"
 MPC66_V1_CONTRACT_VERSION = "mpc66_v1"
@@ -42,7 +77,7 @@ class MpcAdapter(Protocol):
 
     def detect_manifest(self, source: Mapping[str, object]) -> bool: ...
 
-    def load_init_record(self, command_input: "InitInput") -> dict[str, object]: ...
+    def load_init_record(self, command_input: MpcInitOptions) -> dict[str, object]: ...
 
     def validate_manifest(self, source: Mapping[str, object]) -> None: ...
 

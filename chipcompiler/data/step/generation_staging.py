@@ -20,7 +20,7 @@ from chipcompiler.data.step.generation_lock import (
     validate_single_component,
     verify_dir_fd_identity,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 _TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
     {

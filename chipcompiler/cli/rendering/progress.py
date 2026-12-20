@@ -1,7 +1,6 @@
 import contextlib
 import multiprocessing
 import os
-import re
 import shutil
 import sys
 import threading
@@ -13,6 +12,7 @@ from chipcompiler.cli.inspection.log_view import extract_error_context
 from chipcompiler.cli.rendering.failure_block import format_error_context, format_failure
 from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW
 from chipcompiler.cli.rendering.pretty import style as _style
+from chipcompiler.cli.rendering.sanitize import sanitize_log_line as sanitize_log_line
 from chipcompiler.data import StateEnum, is_finished_step_state
 from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 from chipcompiler.engine.observers import event_sink_for_workspace
@@ -36,24 +36,8 @@ def should_enable_run_progress(ctx, stderr):
     return hasattr(stderr, "isatty") and stderr.isatty()
 
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
-_OSC_RE = re.compile(r"\x1b\].*?(?:\x07|\x1b\\)")
-_DCS_RE = re.compile(r"\x1bP.*?(?:\x1b\\)")
-_CONTROL_RE = re.compile(r"[\r\n\t]+")
-_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_MULTI_SPACE_RE = re.compile(r" {2,}")
 _LOG_POLL_INTERVAL = 0.5
 _LOG_STALE_AFTER = 10.0
-
-
-def sanitize_log_line(line):
-    stripped = _OSC_RE.sub("", line)
-    stripped = _DCS_RE.sub("", stripped)
-    stripped = _ANSI_RE.sub("", stripped)
-    stripped = _CONTROL_RE.sub(" ", stripped)
-    stripped = _C0_RE.sub("", stripped)
-    stripped = _MULTI_SPACE_RE.sub(" ", stripped)
-    return stripped.strip()
 
 
 def truncate_to_width(text, width):

@@ -5,43 +5,39 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+from chipcompiler.data.artifacts.read import (
+    CHECKLIST_READ_MAX_BYTES,
+    ENGINEERING_SNAPSHOT_MAX_BYTES,
+)
 from chipcompiler.data.checklist import workspace_checklist_path
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.schema_versions import ENGINEERING_SNAPSHOT, supported_schema_version
-from chipcompiler.engine.snapshot.limits import (
-    CHECKLIST_READ_MAX_BYTES,
-    ENGINEERING_SNAPSHOT_MAX_BYTES,
-    encoded_json_size,
-    read_bounded_json_object,
+from chipcompiler.engine.snapshot.limits import SNAPSHOT_REBUILD_REQUIRED, EngineeringSnapshotError
+from chipcompiler.engine.snapshot.projection import (
+    checklist_projection,
+    minimal_workspace_projection,
 )
 from chipcompiler.engine.snapshot.qor import (
     build_qor_snapshot_extension,
     unavailable_qor_snapshot_extension,
     validate_qor_snapshot_extension,
 )
-from chipcompiler.utility import JsonObject, JsonReadError, json_read_strict, json_write
+from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.utility.bounded_json import encoded_json_size, read_bounded_json_object
 
 SNAPSHOT_SCHEMA_VERSION = supported_schema_version(ENGINEERING_SNAPSHOT)
 SNAPSHOT_FILENAME = "engineering-snapshot.json"
 STALE_SNAPSHOT_FILENAME = "engineering-snapshot.stale.json"
-SNAPSHOT_REBUILD_REQUIRED = "snapshot_rebuild_required"
 SNAPSHOT_IDENTITY_MISMATCH = "snapshot_identity_mismatch"
 SNAPSHOT_REVISION_MISMATCH = "snapshot_revision_mismatch"
 SNAPSHOT_OPEN_REBUILD_CAUSE = "workspace.rebuild.on_open"
 SNAPSHOT_ARTIFACT_LIMIT = 4096
-_CHECKLIST_PROJECTION_MAX_ITEMS = 512
 #: Bound on persisted step-output records carried by a snapshot.
 SNAPSHOT_STEP_LIMIT = 4096
 #: Bound on artifact references carried by persisted step outputs.
 SNAPSHOT_REFERENCE_LIMIT = 4096
 #: Hex characters of the sha256 digest used as an artifact id.
 ARTIFACT_ID_DIGEST_LENGTH = 32
-
-
-class EngineeringSnapshotError(RuntimeError):
-    def __init__(self, message: str, *, code: str = SNAPSHOT_REBUILD_REQUIRED):
-        super().__init__(message)
-        self.code = code
 
 
 def create_engineering_snapshot(
@@ -380,7 +376,7 @@ def _build_snapshot(
         ),
         "timingPreview": projections["timingPreview"],
         "hotspotPreview": projections["hotspotPreview"],
-        "checklist": _checklist_projection(checklist or {}),
+        "checklist": checklist_projection(checklist or {}),
         "artifacts": artifacts,
     }
     if schema_version != SNAPSHOT_SCHEMA_VERSION:
@@ -393,76 +389,12 @@ def _build_snapshot(
     try:
         projection = build_workspace_configuration_projection(workspace)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, JsonReadError):
-        projection = _minimal_workspace_projection(workspace)
+        projection = minimal_workspace_projection(workspace)
     if isinstance(workspace_spec, dict):
         projection["workspaceSpec"] = deepcopy(workspace_spec)
     snapshot.update(projection)
     snapshot["stepOutputs"] = resolve_workspace_step_outputs(workspace)
     return snapshot
-
-
-def _minimal_workspace_projection(workspace: Any) -> dict[str, Any]:
-    design = getattr(workspace, "design", None)
-    flow = getattr(workspace, "flow", None)
-    flow_data = getattr(flow, "data", {})
-    steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
-    names = [str(step.get("name")) for step in steps if isinstance(step, dict) and step.get("name")]
-    return {
-        "workspaceSpec": {
-            "schemaVersion": 1,
-            "design": {
-                "name": str(getattr(design, "name", "")),
-                "topModule": str(getattr(design, "top_module", "")),
-                "clockPort": "",
-            },
-            "inputMode": "rtl",
-            "inputs": [],
-            "pdk": {"familyId": "", "version": "", "mode": "default"},
-            "flow": {
-                "flowId": "custom",
-                **({"fromStepId": names[0], "throughStepId": names[-1]} if names else {}),
-            },
-            "parameters": {},
-        },
-        "workspaceBindings": {"inputs": {}, "pdk": {"root": "", "version": ""}},
-    }
-
-
-def _checklist_projection(checklist: dict[str, Any]) -> dict[str, Any]:
-    if (
-        not isinstance(checklist, dict)
-        or checklist.get("schema_version") != 3
-        or checklist.get("kind") != "signoff_checklist"
-    ):
-        return {"items": []}
-    items = checklist.get("checklist")
-    if not isinstance(items, list):
-        return {"items": []}
-    if len(items) > _CHECKLIST_PROJECTION_MAX_ITEMS:
-        raise EngineeringSnapshotError(
-            f"Signoff checklist exceeds {_CHECKLIST_PROJECTION_MAX_ITEMS} items"
-        )
-    projection = {"items": [_checklist_item(item) for item in items if isinstance(item, dict)]}
-    status = checklist.get("status")
-    if status in {"ready", "attention", "blocked"}:
-        projection["status"] = status
-    requirements_status = checklist.get("requirements_status")
-    if requirements_status in {"none", "present"}:
-        projection["requirementsStatus"] = requirements_status
-    return projection
-
-
-def _checklist_item(item: dict[str, Any]) -> dict[str, Any]:
-    fields = JsonObject(item)
-    return {
-        "id": fields.get_str("id"),
-        "title": fields.get_str("title"),
-        "state": fields.get_str("state"),
-        "blocked": item.get("blocked") is True,
-        "step": fields.get_str("step"),
-        "category": fields.get_str("category"),
-        "summary": fields.get_str("summary"),
-    }
 
 
 def _snapshot_path(workspace: Any) -> Path:

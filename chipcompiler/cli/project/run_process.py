@@ -129,7 +129,7 @@ def managed_run_process(
 
         def recover_stale(reaped_run_id: str) -> None:
             if (Path(workspace_path) / "home" / "flow.json").is_file():
-                from chipcompiler.engine.interrupted_run import recover_interrupted_run
+                from chipcompiler.storage.recovery import recover_interrupted_run
 
                 recover_interrupted_run(
                     Path(workspace_path), run_id=reaped_run_id, allow_markerless=False

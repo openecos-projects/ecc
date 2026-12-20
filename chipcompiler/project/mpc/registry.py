@@ -1,14 +1,10 @@
 """Select an MPC adapter at each project input boundary."""
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
 from .legacy_spec import LegacySpecV0Adapter
 from .mpc66_v1 import Mpc66V1Adapter
-from .types import MPC66_V1_INTERFACE, MpcAdapter, MpcInitError
-
-if TYPE_CHECKING:
-    from chipcompiler.cli.core.inputs import InitInput
+from .types import MPC66_V1_INTERFACE, MpcAdapter, MpcInitError, MpcInitOptions
 
 _LEGACY: MpcAdapter = LegacySpecV0Adapter()
 _MPC66: MpcAdapter = Mpc66V1Adapter()
@@ -21,7 +17,7 @@ def resolve_manifest_mpc_adapter(source: Mapping[str, object]) -> MpcAdapter:
     raise ValueError("mpc.contract_version is unsupported")
 
 
-def resolve_init_mpc_adapter(command_input: "InitInput") -> MpcAdapter | None:
+def resolve_init_mpc_adapter(command_input: MpcInitOptions) -> MpcAdapter | None:
     version = command_input.mpc_contract_version
     if version not in (None, _LEGACY.contract_version, _MPC66.contract_version):
         raise MpcInitError("mpc_invalid", "Unsupported MPC contract version", command_input.name)
@@ -65,7 +61,7 @@ def resolve_workspace_mpc_adapter(source: Mapping[str, object]) -> MpcAdapter:
     return _LEGACY
 
 
-def load_init_mpc(command_input: "InitInput") -> dict[str, object] | None:
+def load_init_mpc(command_input: MpcInitOptions) -> dict[str, object] | None:
     adapter = resolve_init_mpc_adapter(command_input)
     return adapter.load_init_record(command_input) if adapter is not None else None
 

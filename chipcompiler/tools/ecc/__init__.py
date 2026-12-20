@@ -32,8 +32,8 @@ else:
 
 
 def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
-    from chipcompiler.diagnostics.origin import reported_tool_error
-    from chipcompiler.diagnostics.rules.inputs import check_native_inputs
+    from chipcompiler.analysis.diagnostics.origin import reported_tool_error
+    from chipcompiler.tools.ecc.inputs import check_native_inputs
     from chipcompiler.utility.tool_log import LogMark, read_log_lines
 
     mark = LogMark.take(step.log.file)

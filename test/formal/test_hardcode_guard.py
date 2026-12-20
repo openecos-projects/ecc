@@ -88,7 +88,7 @@ _ARTIFACT_ALLOWLIST = {
 _FLOW_WRITE_OWNERS = {
     "data/flow/ledger.py": "the schema-aware ledger writer",
     "engine/reconcile.py": "recovery path without a loaded Workspace",
-    "engine/interrupted_run.py": "recovery path without a loaded Workspace",
+    "storage/recovery.py": "recovery path without a loaded Workspace",
 }
 
 
@@ -277,7 +277,7 @@ _FLOW_WRITE_OWNERS_CEILING = frozenset(
     {
         "data/flow/ledger.py",
         "engine/reconcile.py",
-        "engine/interrupted_run.py",
+        "storage/recovery.py",
     }
 )
 

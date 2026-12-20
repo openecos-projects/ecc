@@ -33,7 +33,7 @@ from chipcompiler.data.step.generation_staging import (
     copy_file_to_staging_nofollow,
     write_staged_bytes_nofollow,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 __all__ = [
     "HEAD_NAME",

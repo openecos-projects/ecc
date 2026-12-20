@@ -1,0 +1,360 @@
+"""Project settings, file loading and PDK paths."""
+
+import logging
+import os
+import tomllib
+
+from chipcompiler.data.pdk import BUILTIN_PDK_NAMES
+from chipcompiler.project.config.model import (
+    ProjectConfig as ProjectConfig,
+)
+from chipcompiler.project.config.model import (
+    ProjectNoClockDecisionResolver as ProjectNoClockDecisionResolver,
+)
+from chipcompiler.project.config.model import (
+    _resolve_path as _resolve_path,
+)
+from chipcompiler.project.inputs.timing import resolve_timing_input_metadata
+from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
+
+from .fields import (
+    FREQUENCY_ERROR as FREQUENCY_ERROR,
+)
+from .fields import (
+    FREQUENCY_TYPE_ERROR as FREQUENCY_TYPE_ERROR,
+)
+from .fields import (
+    declaration_errors,
+    project_field_type_errors,
+)
+
+#: PDK names `pdk.name` accepts: the built-in profiles of chipcompiler.data.pdk.
+SUPPORTED_PDK_NAMES = BUILTIN_PDK_NAMES
+
+
+def _unsupported_flow_run_problem(value: object) -> str:
+    """Return the rejection reason for a present legacy ``[flow].run`` key."""
+    return f"unsupported_flow_run: [flow].run is not supported ({value!r})"
+
+
+def load_project_config_in_dir(config_path: str, root_fd: int) -> ProjectConfig:
+    """Parse *config_path* and its project-relative timing metadata from an open *root_fd*."""
+    import io
+
+    filename = os.path.basename(os.path.abspath(config_path))
+    cfg_fd = os.open(filename, os.O_RDONLY, dir_fd=root_fd)
+    with os.fdopen(cfg_fd, "rb") as handle:
+        raw_bytes = handle.read()
+    try:
+        data = tomllib.load(io.BytesIO(raw_bytes))
+    except tomllib.TOMLDecodeError as exc:
+        cfg = ProjectConfig(config_path=config_path)
+        cfg._toml_error = str(exc)
+        return cfg
+    return _parse_config(data, config_path, root_fd=root_fd)
+
+
+def reload_project_config_in_dir(
+    project_dir: str, cfg: ProjectConfig | None, root_fd: int
+) -> ProjectConfig | None:
+    """Reload ``<project_dir>/ecc.toml`` inside an already-guarded *root_fd*.
+
+    Returns ``None`` when ``ecc.toml`` is absent, a freshly parsed config when
+    ``cfg`` was ``None``, or ``cfg`` updated in place when ``cfg`` came from
+    this project's ``ecc.toml``. Programmatic configs with another path pass
+    through unchanged. Raises :class:`ConfigUnreadableError` on read failure.
+    """
+    expected = os.path.join(os.path.abspath(project_dir), CONFIG_FILENAME)
+    if cfg is not None and (not cfg.config_path or os.path.abspath(cfg.config_path) != expected):
+        return cfg
+    try:
+        fresh = load_project_config_in_dir(expected, root_fd)
+    except FileNotFoundError as exc:
+        try:
+            os.lstat(CONFIG_FILENAME, dir_fd=root_fd)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigUnreadableError(f"unreadable project config: {expected}: {exc}") from exc
+    if cfg is None:
+        return fresh
+    cfg.__dict__.clear()
+    cfg.__dict__.update(fresh.__dict__)
+    return cfg
+
+
+def load_project_config(
+    config_path: str, *, dir_fd: int | None = None, blocking: bool = True
+) -> ProjectConfig:
+    from chipcompiler.project.import_journal import run_project_read_consistent
+
+    project_dir = os.path.dirname(os.path.abspath(config_path))
+    return run_project_read_consistent(
+        project_dir,
+        lambda root_fd: load_project_config_in_dir(config_path, root_fd),
+        dir_fd=dir_fd,
+        blocking=blocking,
+    )
+
+
+_CANONICAL_LOAD_PROJECT_CONFIG = load_project_config
+
+
+def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -> ProjectConfig:
+    design = data.get("design", {})
+    pdk = data.get("pdk", {})
+    flow = data.get("flow", {})
+
+    if not isinstance(design, dict):
+        design = {}
+    if not isinstance(pdk, dict):
+        pdk = {}
+    if not isinstance(flow, dict):
+        flow = {}
+
+    project_dir = os.path.dirname(os.path.abspath(config_path))
+
+    errors = declaration_errors(data)
+    raw_frequency = design.get("frequency_mhz", 0)
+    if isinstance(raw_frequency, bool) or not isinstance(raw_frequency, (int, float)):
+        raw_frequency = 0
+    rtl_raw = design.get("rtl", [])
+    if not isinstance(rtl_raw, list) or not all(isinstance(path, str) for path in rtl_raw):
+        rtl_raw = []
+
+    def _str(val, default=""):
+        return val if isinstance(val, str) else default
+
+    pdk_overrides_raw = pdk.get("overrides", {})
+    pdk_overrides = {} if not isinstance(pdk_overrides_raw, dict) else pdk_overrides_raw
+
+    raw_run = flow.get("run")
+    # Raw declared value (even an invalid one): presence is tracked through
+    # _explicit_keys, and validate_project_config surfaces invalid shapes
+    # instead of silently dropping them.
+    skip_steps = flow.get("skip_steps")
+    no_clock = flow.get("no_clock", False)
+    klayout_signoff = flow.get("klayout_signoff", False)
+    lec_engine = flow.get("lec_engine")
+    insert_steps = flow.get("insert_steps")
+    max_parallel_steps = flow.get("max_parallel_steps")
+
+    cfg = ProjectConfig(
+        design_name=_str(design.get("name", "")),
+        design_top=_str(design.get("top", "")),
+        design_rtl=rtl_raw,
+        design_netlist=_str(design.get("netlist", "")),
+        design_golden_netlist=_str(design.get("golden_netlist", "")),
+        design_def=_str(design.get("def", "")),
+        design_sdc=_str(design.get("sdc", "")),
+        design_spef=_str(design.get("spef", "")),
+        design_clock_port=_str(design.get("clock_port", "")),
+        design_frequency_mhz=float(raw_frequency),
+        pdk_name=_str(pdk.get("name", "")),
+        pdk_root=_str(pdk.get("root", "")),
+        pdk_overrides=pdk_overrides,
+        flow_preset=_str(flow.get("preset", "")),
+        flow_skip_steps=skip_steps,
+        flow_no_clock=no_clock,
+        flow_klayout_signoff=klayout_signoff,
+        flow_lec_engine=lec_engine,
+        flow_insert_steps=insert_steps,
+        flow_max_parallel_steps=max_parallel_steps,
+        config_path=config_path,
+        project_dir=project_dir,
+    )
+    cfg._declaration_errors = errors
+    cfg._clock_material = design.get("clock_port", "")
+    cfg._field_type_errors = project_field_type_errors(data)
+
+    if "run" in flow:
+        cfg._flow_config_errors.append(_unsupported_flow_run_problem(raw_run))
+    cfg._explicit_keys = frozenset(
+        f"{section}.{key}"
+        for section, table in (("design", design), ("pdk", pdk), ("flow", flow))
+        for key in table
+    )
+
+    if not isinstance(pdk_overrides_raw, dict):
+        cfg._pdk_config_errors = [
+            "[pdk.overrides] must be a table (mapping), not " + type(pdk_overrides_raw).__name__
+        ]
+
+    params_raw = data.get("params")
+    if isinstance(params_raw, dict):
+        from chipcompiler.params import parse_toml_params
+
+        flat, param_errors = parse_toml_params(params_raw, cfg.pdk_name or None)
+        cfg.params_overrides = flat
+        if param_errors:
+            cfg._param_errors = param_errors
+
+    resolve_timing_input_metadata(cfg, root_fd=root_fd)
+    return cfg
+
+
+def resolve_project_dir(project: str | None) -> str:
+    if project:
+        return os.path.abspath(project)
+    return os.getcwd()
+
+
+def find_config_path(project_dir: str) -> str | None:
+    """The project config path when the entry lexically exists.
+
+    Lexical presence, not readability: a symlink loop, a directory, or an
+    otherwise stat-failing entry still counts as PRESENT so the read that
+    follows fails loud (ConfigUnreadableError) instead of silently
+    demoting the project to a lower-precedence configuration layer.
+    """
+    path = os.path.join(project_dir, CONFIG_FILENAME)
+    return path if os.path.lexists(path) else None
+
+
+class ConfigUnreadableError(ValueError):
+    """The project's ecc.toml exists but cannot be read (I/O or encoding)."""
+
+
+def _max_parallel_steps_problem(value: object) -> str | None:
+    # bool is an int subclass: ``max_parallel_steps = true`` is not a count.
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return f"flow.max_parallel_steps must be an integer >= 1, got {value!r}"
+    return None
+
+
+def resolve_max_parallel_steps(cfg: ProjectConfig | None) -> int:
+    """The declared ``[flow] max_parallel_steps`` or the code default.
+
+    *cfg* is None for a project without an ecc.toml (manifest-only). Raises
+    ValueError for a declared value that is not an integer >= 1 (the message
+    ``validate_project_config`` reports), so no caller renders, edits or runs
+    with an unusable cap.
+    """
+    from chipcompiler.data import DEFAULT_MAX_PARALLEL_STEPS
+
+    declared = None if cfg is None else cfg.flow_max_parallel_steps
+    if declared is None:
+        return DEFAULT_MAX_PARALLEL_STEPS
+    problem = _max_parallel_steps_problem(declared)
+    if problem:
+        raise ValueError(problem)
+    return declared
+
+
+def to_parameters(cfg: ProjectConfig) -> dict:
+    return {
+        "pdk": cfg.pdk_name,
+        "design": cfg.design_name,
+        "top_module": cfg.design_top,
+        "clock": cfg.design_clock_port.strip(),
+        "frequency_max": cfg.design_frequency_mhz,
+    }
+
+
+def resolve_rtl(cfg: ProjectConfig) -> tuple[str, str, str]:
+    if not cfg.design_rtl:
+        return ("", "", "")
+
+    rtl_path = _resolve_path(cfg.project_dir, cfg.design_rtl[0])
+    suffix = os.path.splitext(rtl_path)[1].lower()
+
+    if suffix in FILELIST_SUFFIXES:
+        return ("filelist", "", rtl_path)
+    if suffix in RTL_SUFFIXES:
+        return ("rtl", rtl_path, "")
+
+    if os.path.isfile(rtl_path):
+        try:
+            from chipcompiler.utility.filelist import parse_filelist, validate_filelist
+
+            parse_filelist(rtl_path)
+            _, missing = validate_filelist(rtl_path)
+            if not missing:
+                return ("filelist", "", rtl_path)
+        except (OSError, ValueError) as e:
+            logging.debug("File %s is not a valid filelist: %s", rtl_path, e)
+
+    return ("rtl", rtl_path, "")
+
+
+def resolve_pdk_root(cfg: ProjectConfig) -> str:
+    return _resolve_pdk_root(cfg)
+
+
+def _resolve_pdk_root(cfg: ProjectConfig) -> str:
+    if not cfg.pdk_root:
+        return _pdk_root_from_env()
+    return _resolve_path(cfg.project_dir, cfg.pdk_root)
+
+
+def resolve_pdk_overrides(
+    cfg: ProjectConfig,
+    additional_overrides: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Return pdk_overrides with path-field values resolved to absolute paths.
+
+    PDK-content paths (PDK_CONTENT_PATH_FIELDS) resolve against the configured
+    PDK root; design-data paths (sdc/spef) resolve against the project dir.
+    Non-path values such as dont_use glob patterns pass through untouched.
+    """
+    from chipcompiler.data.pdk import PATH_LIST_FIELDS, PATH_SCALAR_FIELDS, PDK_CONTENT_PATH_FIELDS
+
+    resolved = dict(cfg.pdk_overrides)
+    if additional_overrides:
+        resolved.update(additional_overrides)
+    base_root = _resolve_pdk_root(cfg)
+    for key, value in resolved.items():
+        base = base_root if key in PDK_CONTENT_PATH_FIELDS else cfg.project_dir
+        if key in PATH_SCALAR_FIELDS and isinstance(value, str):
+            resolved[key] = _resolve_path(base, value) if value else ""
+        elif key in PATH_LIST_FIELDS and isinstance(value, list):
+            resolved[key] = [
+                _resolve_path(base, element) if isinstance(element, str) else element
+                for element in value
+            ]
+    return resolved
+
+
+def infer_pdk_name(pdk_root: str) -> str:
+    """Infer built-in PDK family for a root validated outside an ecc.toml project."""
+    if pdk_root and os.path.isdir(os.path.join(pdk_root, "libs.ref", "sg13g2_stdcell")):
+        return "sg13g2"
+    return "ics55"
+
+
+def _validate_pdk_contents(
+    pdk_name: str, pdk_root: str, pdk_overrides: dict | None = None
+) -> str | None:
+    if not pdk_root:
+        return None
+    try:
+        from chipcompiler.data.pdk import get_pdk
+
+        get_pdk(pdk_name, pdk_root, overrides=pdk_overrides)
+        return None
+    except ValueError as exc:
+        return str(exc)
+
+
+PDK_ROOT_ENV_VARS = ("ECC_PDK_ROOT", "CHIPCOMPILER_ICS55_PDK_ROOT")
+
+
+def resolve_env_pdk_root(*, require_dir: bool = True) -> tuple[str, str]:
+    """Return ``(normalized_path, env_var)`` for the first configured PDK root env var."""
+    for env_var in PDK_ROOT_ENV_VARS:
+        raw = os.environ.get(env_var, "").strip()
+        if not raw:
+            continue
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
+        if not require_dir or os.path.isdir(path):
+            return path, env_var
+        return "", ""
+    return "", ""
+
+
+def _pdk_root_from_env() -> str:
+    return resolve_env_pdk_root(require_dir=True)[0]

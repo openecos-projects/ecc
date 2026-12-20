@@ -5,6 +5,9 @@ import os
 from contextlib import suppress
 from pathlib import Path
 
+from chipcompiler.analysis.diagnostics.failure import (
+    step_failure,
+)
 from chipcompiler.data import (
     LEC_STEP_TOOLS,
     EccOutput,
@@ -28,12 +31,8 @@ from chipcompiler.data.step import (
     next_step_index,
     recorded_step_directory,
 )
-from chipcompiler.data.step.failure import (
-    FailureKind,
-    StepFailure,
-    step_failure,
-)
-from chipcompiler.data.step.notices import StepNotice
+from chipcompiler.data.step.failure_types import FailureKind, StepFailure
+from chipcompiler.data.step.notice_types import StepNotice
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.signoff import (

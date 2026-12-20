@@ -1,0 +1,342 @@
+import json
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
+
+from chipcompiler.project.manifest import (
+    MANIFEST_FILENAME,
+    PRESET_MANIFEST_RANGE,
+    ManifestError,
+    load_manifest,
+    validate_manifest_range,
+)
+from chipcompiler.project.manifest_write import (
+    build_project_document,
+    check_workspace_registration,
+    manifest_workspace_entry,
+    update_manifest,
+    write_manifest_if_absent,
+)
+from chipcompiler.project.registration.derived import (
+    apply_derived_fields,
+    derive_workspace_fields,
+    flow_range_from_ledger,
+)
+from chipcompiler.project.retention import clear_workspace_unregistration
+
+
+def load_project_manifest(project_dir: str | Path) -> dict:
+    manifest = load_manifest(str(Path(project_dir).expanduser().resolve()))
+    document = deepcopy(manifest.raw)
+    document.update(
+        {
+            "schema_version": 1,
+            "project_id": manifest.project_id,
+            "name": manifest.name,
+            "design_name": manifest.design_name,
+            "root_path": manifest.project_dir,
+            "base_design": deepcopy(manifest.base_design),
+            "objectives": deepcopy(manifest.objectives),
+            "workspaces": [_workspace_document(item) for item in manifest.workspaces],
+            "qor_baseline": deepcopy(manifest.qor_baseline),
+        }
+    )
+    return document
+
+
+def discover_project_manifest(directory: str | Path) -> tuple[Path, dict] | None:
+    current = Path(directory).expanduser().resolve()
+    if not current.is_dir():
+        current = current.parent
+    for project in (current, *current.parents):
+        if (project / MANIFEST_FILENAME).exists() or (project / MANIFEST_FILENAME).is_symlink():
+            return project, load_project_manifest(project)
+    return None
+
+
+def create_project_manifest(
+    project_dir: str | Path,
+    name: str,
+    design_name: str,
+    *,
+    now: str | None = None,
+    mpc: dict | None = None,
+) -> dict:
+    project = Path(project_dir).expanduser().resolve()
+    project.mkdir(parents=True, exist_ok=True)
+    document = build_project_document(
+        str(project),
+        design_name=design_name,
+        base_design={"rtl_list": []},
+        name=name,
+        now=now,
+        mpc=mpc,
+    )
+    if not write_manifest_if_absent(str(project), document):
+        raise ManifestError(f"Project Manifest already exists: {project / MANIFEST_FILENAME}")
+    try:
+        return load_project_manifest(project)
+    except Exception:
+        (project / MANIFEST_FILENAME).unlink(missing_ok=True)
+        raise
+
+
+def mutate_project_manifest(project_dir: str | Path, mutation: dict) -> dict:
+    project = Path(project_dir).expanduser().resolve()
+    load_project_manifest(project)
+
+    apply = project_manifest_mutator(project, mutation)
+
+    if not update_manifest(str(project), apply):
+        raise ManifestError("Project Manifest update failed")
+    return load_project_manifest(project)
+
+
+def register_workspace_backup(
+    project_dir: str | Path,
+    backup_directory: str | Path,
+    *,
+    source_workspace_id: str | None = None,
+) -> dict:
+    """Register a retained replace-backup directory as an archived entry.
+
+    The backup gets its own workspace_id derived from the backup directory
+    basename and its flow range derived from the backup's own flow.json
+    (inside ``_register_workspace``); ``source_workspace_id`` records the
+    lineage back to the replaced workspace.
+    """
+    return mutate_project_manifest(
+        project_dir,
+        workspace_backup_registration(backup_directory, source_workspace_id=source_workspace_id),
+    )
+
+
+def workspace_backup_registration(
+    backup_directory: str | Path, *, source_workspace_id: str | None = None
+) -> dict:
+    backup = Path(backup_directory).expanduser().resolve()
+    return {
+        "type": "register_workspace",
+        "workspace_id": backup.name,
+        "name": f"{backup.name} backup",
+        "workspace_path": str(backup),
+        "source_workspace_id": source_workspace_id,
+        "lifecycle": "archived",
+    }
+
+
+def repoint_generation_pointers(
+    project_dir: str | Path,
+    replaced_workspace_id: str,
+    backup_workspace_id: str | None,
+) -> dict:
+    """Repoint qor_baseline/best_workspace after an in-place replacement.
+
+    Pointers referencing the replaced workspace's manifest id follow the
+    retained archived backup entry (the latest generation with artifacts);
+    they clear when no backup entry was registered, so default resolution
+    applies. Pointers at any other workspace are untouched.
+    """
+    return mutate_project_manifest(
+        project_dir,
+        {
+            "type": "repoint_generation_pointers",
+            "replaced_workspace_id": replaced_workspace_id,
+            "backup_workspace_id": backup_workspace_id,
+        },
+    )
+
+
+def project_manifest_mutator(project: Path, mutation: dict):
+    def apply(document: dict) -> None:
+        kind = mutation.get("type")
+        if kind == "register_workspace":
+            _register_workspace(document, mutation, project)
+        elif kind in {"select_qor_baseline", "select_best_workspace"}:
+            _select_workspace(document, mutation)
+        elif kind == "repoint_generation_pointers":
+            _repoint_generation_pointers(document, mutation)
+        elif kind == "archive_workspace":
+            _archive_workspace(document, mutation)
+        elif kind == "delete_workspace":
+            _delete_workspace(document, mutation)
+        else:
+            raise ManifestError(f"unsupported Project mutation: {kind}")
+
+    return apply
+
+
+def _workspace_document(workspace) -> dict:
+    document = deepcopy(workspace.raw)
+    document.update(
+        {
+            "workspace_id": workspace.workspace_id,
+            "workspace_path": workspace.workspace_path,
+            "start_step": workspace.start_step,
+            "end_step": workspace.end_step,
+            "status": workspace.status,
+        }
+    )
+    return document
+
+
+def _register_workspace(document: dict, mutation: dict, project: Path) -> None:
+    workspace_id = _required_string(mutation, "workspace_id")
+    workspace_path = _resolve_workspace(project, _required_string(mutation, "workspace_path"))
+    outcome, existing = check_workspace_registration(
+        project, document.get("workspaces", []), workspace_id, workspace_path
+    )
+    if existing is not None:
+        # Re-registration completes any branch metadata and derived fields.
+        changed = False
+        for key in ("source_workspace_id", "branch_from"):
+            value = mutation.get(key)
+            if value is not None:
+                existing[key] = deepcopy(value)
+                changed = True
+        derived = derive_workspace_fields(workspace_path)
+        changed = apply_derived_fields(existing, derived) or changed
+        if changed:
+            timestamp = str(
+                mutation.get("updated_at")
+                or mutation.get("created_at")
+                or datetime.now(UTC).isoformat()
+            )
+            existing["updated_at"] = timestamp
+            document["updated_at"] = timestamp
+        return
+    if outcome != "registered":
+        raise ManifestError(f"Workspace registration conflicts with: {workspace_id}")
+    clear_workspace_unregistration(document, workspace_path)
+    start_step, end_step = _workspace_range(workspace_path, mutation)
+    timestamp = str(
+        mutation.get("updated_at") or mutation.get("created_at") or datetime.now(UTC).isoformat()
+    )
+    entry = manifest_workspace_entry(
+        workspace_id,
+        name=str(mutation.get("name") or workspace_id),
+        workspace_path=str(workspace_path),
+        start_step=start_step,
+        end_step=end_step,
+        status="archived" if mutation.get("lifecycle") == "archived" else "not_started",
+        now=timestamp,
+    )
+    for key in (
+        "source_workspace_id",
+        "branch_from",
+        "metrics_summary",
+        "step_metrics",
+    ):
+        if key in mutation:
+            entry[key] = deepcopy(mutation[key])
+    document.setdefault("workspaces", []).append(entry)
+    document["updated_at"] = timestamp
+
+
+def _workspace_range(workspace: Path, mutation: dict) -> tuple[str, str]:
+    start = mutation.get("start_step")
+    end = mutation.get("end_step")
+    if isinstance(start, str) and isinstance(end, str) and start and end:
+        return validate_manifest_range(start, end)
+    try:
+        ledger = json.loads((workspace / "home" / "flow.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return PRESET_MANIFEST_RANGE["rtl2gds"]
+    return flow_range_from_ledger(ledger) or PRESET_MANIFEST_RANGE["rtl2gds"]
+
+
+def _select_workspace(document: dict, mutation: dict) -> None:
+    workspace_id = _required_string(mutation, "workspace_id")
+    _find_workspace(document, workspace_id)
+    # Archived entries (e.g. a retained replace backup holding the previous
+    # generation's artifacts) are valid baseline/best targets.
+    field = "qor_baseline" if mutation["type"] == "select_qor_baseline" else "best_workspace"
+    document[field] = {"workspace_id": workspace_id, "reason": str(mutation.get("reason") or "")}
+    document["updated_at"] = str(mutation.get("updated_at") or datetime.now(UTC).isoformat())
+
+
+def _repoint_generation_pointers(document: dict, mutation: dict) -> None:
+    """Move qor_baseline/best_workspace off a replaced workspace generation.
+
+    Only pointers referencing the replaced workspace's manifest id change:
+    they follow the retained backup entry when it is registered, and clear
+    otherwise (default resolution then applies). Pointers at any other
+    workspace are untouched.
+    """
+    replaced_workspace_id = _required_string(mutation, "replaced_workspace_id")
+    backup_workspace_id = mutation.get("backup_workspace_id")
+    if isinstance(backup_workspace_id, str) and backup_workspace_id.strip():
+        backup_workspace_id = backup_workspace_id.strip()
+        registered = any(
+            isinstance(workspace, dict) and workspace.get("workspace_id") == backup_workspace_id
+            for workspace in document.get("workspaces", [])
+        )
+        if not registered:
+            # A retained backup that never made it into the manifest cannot be
+            # pointed at: clear instead of leaving a dangling reference.
+            backup_workspace_id = None
+    else:
+        backup_workspace_id = None
+    changed = False
+    for field in ("qor_baseline", "best_workspace"):
+        selection = document.get(field)
+        if isinstance(selection, dict) and selection.get("workspace_id") == replaced_workspace_id:
+            document[field] = (
+                {"workspace_id": backup_workspace_id, "reason": str(selection.get("reason") or "")}
+                if backup_workspace_id is not None
+                else None
+            )
+            changed = True
+    if changed:
+        document["updated_at"] = str(mutation.get("updated_at") or datetime.now(UTC).isoformat())
+
+
+def _archive_workspace(document: dict, mutation: dict) -> None:
+    workspace = _find_workspace(document, _required_string(mutation, "workspace_id"))
+    workspace["status"] = "archived"
+    timestamp = str(mutation.get("updated_at") or datetime.now(UTC).isoformat())
+    workspace["updated_at"] = timestamp
+    document["updated_at"] = timestamp
+
+
+def _delete_workspace(document: dict, mutation: dict) -> None:
+    workspace_id = _required_string(mutation, "workspace_id")
+    _find_workspace(document, workspace_id)
+    document["workspaces"] = [
+        workspace
+        for workspace in document.get("workspaces", [])
+        if workspace.get("workspace_id") != workspace_id
+    ]
+    for workspace in document["workspaces"]:
+        if workspace.get("source_workspace_id") == workspace_id:
+            workspace["source_workspace_id"] = None
+    for field in ("qor_baseline", "best_workspace"):
+        selection = document.get(field)
+        if isinstance(selection, dict) and selection.get("workspace_id") == workspace_id:
+            document[field] = None
+    document["updated_at"] = str(mutation.get("updated_at") or datetime.now(UTC).isoformat())
+
+
+def _find_workspace(document: dict, workspace_id: str) -> dict:
+    for workspace in document.get("workspaces", []):
+        if isinstance(workspace, dict) and workspace.get("workspace_id") == workspace_id:
+            return workspace
+    raise ManifestError(f"Workspace is not registered: {workspace_id}")
+
+
+def _required_string(value: dict, key: str) -> str:
+    result = value.get(key)
+    if not isinstance(result, str) or not result.strip():
+        raise ManifestError(f"Project Manifest {key} is required")
+    return result.strip()
+
+
+def _resolve_workspace(project: Path, declared: str) -> Path:
+    workspace = Path(declared)
+    workspace = workspace if workspace.is_absolute() else project / workspace
+    resolved = workspace.resolve()
+    try:
+        resolved.relative_to(project)
+    except ValueError as exc:
+        raise ManifestError("Workspace must be inside the Project root") from exc
+    return resolved

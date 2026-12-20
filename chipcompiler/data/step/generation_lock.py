@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from chipcompiler.data.step.generation_tree import rmtree_in_dir_fd, snapshot_tree_inodes
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 __all__ = [
     "HEAD_NAME",

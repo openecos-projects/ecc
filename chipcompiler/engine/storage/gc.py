@@ -39,7 +39,7 @@ from chipcompiler.data.step.generation_verify import (
 )
 from chipcompiler.data.step.results import validate_generation_pointer
 from chipcompiler.data.types import StateEnum
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.storage.nfs_probe import GenerationCommitError
 
 if TYPE_CHECKING:

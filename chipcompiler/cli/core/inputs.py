@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Protocol
 
 import typer
 
@@ -13,6 +14,14 @@ class OutputOptions:
 @dataclass(frozen=True)
 class ProjectOptions:
     project: str | None = None
+
+
+class CommandInput(Protocol):
+    # Read-only members: the frozen input dataclasses satisfy these.
+    @property
+    def output(self) -> OutputOptions: ...
+    @property
+    def project(self) -> ProjectOptions: ...
 
 
 @dataclass(frozen=True)

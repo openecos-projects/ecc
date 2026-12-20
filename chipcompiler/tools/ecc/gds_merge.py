@@ -405,7 +405,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
             read_native_bondpad_settings,
             workspace_floorplan_config_path,
         )
-        from chipcompiler.diagnostics.origin import tool_error
+        from chipcompiler.analysis.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
         native_enabled, _ = read_native_bondpad_settings(
@@ -435,7 +435,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
         if harden:
-            from chipcompiler.diagnostics.origin import tool_error
+            from chipcompiler.analysis.diagnostics.origin import tool_error
 
             raise tool_error(
                 "harden.export_failed",

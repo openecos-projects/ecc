@@ -41,19 +41,26 @@ workspace_app = create_app(help="List or manage workspaces")
 
 
 def _inspect(command_input):
+    from chipcompiler.cli.command_handlers.diagnostics import inspection, preview_request
     from chipcompiler.cli.core.invocation import build_context
+    from chipcompiler.cli.project.config import validate_project_config
     from chipcompiler.cli.rendering.diagnostic import display
-    from chipcompiler.diagnostics.preflight import workspace_check
-    from chipcompiler.diagnostics.preview import preview
+    from chipcompiler.diagnostics.workflows.preflight import workspace_check
+    from chipcompiler.diagnostics.workflows.preview import preview
     from chipcompiler.project.import_journal import read_without_recovery
 
     with read_without_recovery():
         ctx = build_context(command_input)
         if isinstance(command_input, WorkspaceCheckInput):
-            report = workspace_check(ctx, command_input.mode)
+            report = workspace_check(ctx, command_input.mode, inspection=inspection())
             ready = report["status"] != "blocked"
         else:
-            report = preview(ctx, command_input)
+            report = preview(
+                ctx,
+                preview_request(command_input),
+                inspection=inspection(),
+                validator=validate_project_config,
+            )
             ready = report["ready"]
     display(report, json_output=command_input.output.json)
     raise typer.Exit(0 if ready else 1)
@@ -95,8 +102,9 @@ def repair_cmd(
     plain: PlainOption = False,
 ) -> None:
     """Preview a repair, or apply it and verify the resulting workspace."""
+    from chipcompiler.cli.command_handlers.diagnostics import inspection, repair_operations
     from chipcompiler.cli.core.invocation import build_context
-    from chipcompiler.diagnostics.repair import repair
+    from chipcompiler.diagnostics.workflows.repair import repair
     from chipcompiler.project.import_journal import read_without_recovery
 
     request = WorkspaceCheckInput(
@@ -112,7 +120,14 @@ def repair_cmd(
         with read_without_recovery():
             ctx = build_context(request)
         result, code = repair(
-            ctx, request, action, values, expected_fingerprint, target_workspace, apply=apply
+            ctx,
+            action,
+            values,
+            expected_fingerprint,
+            target_workspace,
+            apply=apply,
+            inspection=inspection(),
+            operations=repair_operations(request),
         )
     except BlockingIOError as exc:
         result, code = (

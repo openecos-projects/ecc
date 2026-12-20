@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from chipcompiler.data import SkippableStepEnum, StateEnum, Workspace
 from chipcompiler.data.handshake import UpstreamResponse
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.step.input_bindings import pin_accepted_source
 from chipcompiler.tools.ecc.gds_merge import MASTER_PREFIX
 from chipcompiler.tools.klayout_tool.def_text import (

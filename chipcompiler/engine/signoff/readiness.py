@@ -15,7 +15,7 @@ from chipcompiler.data.step import (
     StepDirectories,
     recorded_step_directory,
 )
-from chipcompiler.engine.snapshot.limits import CHECKLIST_READ_MAX_BYTES, read_workspace_artifact
+from chipcompiler.data.artifacts.read import CHECKLIST_READ_MAX_BYTES, read_workspace_artifact
 from chipcompiler.tools.ecc import sta_qor
 from chipcompiler.tools.ecc.builder import QOR_SUMMARY_FILENAME
 from chipcompiler.utility import json_read

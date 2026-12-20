@@ -31,7 +31,7 @@ from chipcompiler.data.handshake import (
     write_request,
     write_response,
 )
-from chipcompiler.data.step.failure import FailureKind
+from chipcompiler.data.step.failure_types import FailureKind
 from chipcompiler.data.types import AnalysisData
 from chipcompiler.engine import worker
 from chipcompiler.engine.memory import get_process_rss_mb

@@ -28,8 +28,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.diagnostics.jcs import compute_diagnostic_fingerprint
-from chipcompiler.diagnostics.model import ToolInvocationError
+from chipcompiler.diagnostics.core.jcs import compute_diagnostic_fingerprint
+from chipcompiler.diagnostics.core.model import ToolInvocationError
 from chipcompiler.engine.step.result_validation import (
     _RAW_CRASH_MAGIC,
     _RAW_CRASH_STRUCT,
@@ -154,7 +154,7 @@ class ProcessManagedToolRunner:
             pass_fds: list[int] = [crash_w_fd]
             if spec.tool_result_path is not None:
                 from chipcompiler.data.step.generation_lock import open_dir_nofollow
-                from chipcompiler.diagnostics.model import WorkspaceError
+                from chipcompiler.diagnostics.core.model import WorkspaceError
 
                 if spec.tool_result_path.name != "tool-result.v1.json":
                     raise ToolInvocationError(

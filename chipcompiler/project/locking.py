@@ -3,9 +3,12 @@
 import fcntl
 import os
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from pathlib import Path
 
-MANIFEST_LOCK_FILENAME = ".manifest.lock"
+from chipcompiler.project.journal import MANIFEST_LOCK_FILENAME as MANIFEST_LOCK_FILENAME
+from chipcompiler.project.journal import recover_incomplete_import_locked
 
 _HELD_PROJECT_LOCKS = threading.local()
 
@@ -61,3 +64,49 @@ def flock_file(
             yield lock_file
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+_transaction_root: ContextVar[tuple[int, int] | None] = ContextVar(
+    "manifest_transaction", default=None
+)
+
+
+@contextmanager
+def manifest_lock(
+    project_dir: str | Path,
+    *,
+    blocking: bool = True,
+    dir_fd: int | None = None,
+    transaction: bool = False,
+):
+    """A transaction allows its existing mutation handlers to reuse this exclusive lock."""
+
+    owned_root_fd: int | None = None
+    root_fd = dir_fd
+    if root_fd is None:
+        owned_root_fd = os.open(str(project_dir), os.O_RDONLY | os.O_DIRECTORY)
+        root_fd = owned_root_fd
+    try:
+        root_st = os.fstat(root_fd)
+        root_id = (root_st.st_dev, root_st.st_ino)
+        if _transaction_root.get() == root_id and is_project_lock_held(root_id):
+            yield root_fd
+            return
+        with flock_file(
+            MANIFEST_LOCK_FILENAME,
+            exclusive=True,
+            blocking=blocking,
+            dir_fd=root_fd,
+        ):
+            recover_incomplete_import_locked(root_fd)
+            with track_project_lock(root_id):
+                token = _transaction_root.set(root_id) if transaction else None
+                try:
+                    yield root_fd
+                finally:
+                    if token is not None:
+                        _transaction_root.reset(token)
+    finally:
+        if owned_root_fd is not None:
+            with suppress(OSError):
+                os.close(owned_root_fd)

@@ -13,7 +13,7 @@ from chipcompiler.cli.rendering.pretty import (
     _render_failure,
     style,
 )
-from chipcompiler.cli.rendering.render import _plain_value, render_plain
+from chipcompiler.cli.rendering.text import _plain_value, render_plain
 from chipcompiler.utility.tool_log import EXCEPTION_RE, TRACEBACK_HEADER, LineLevel, line_level
 
 
@@ -255,7 +255,7 @@ def tail_lines_for_log(path: str, max_lines: int = 10) -> list[str]:
     except OSError:
         return []
 
-    from chipcompiler.cli.rendering.progress import sanitize_log_line
+    from chipcompiler.cli.rendering.sanitize import sanitize_log_line
 
     sanitized = [sanitize_log_line(line) for line in raw]
     non_empty = [line for line in sanitized if line]

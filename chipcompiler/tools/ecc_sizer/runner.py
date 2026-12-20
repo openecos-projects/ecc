@@ -201,8 +201,8 @@ def _run_sizer_pass(
             }
         )
     if result.returncode < 0:
-        from chipcompiler.data.step.failure import FailureKind
-        from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+        from chipcompiler.data.step.failure_types import FailureKind
+        from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 
         signum = -result.returncode
         sig_code_map = {
@@ -243,7 +243,7 @@ def _run_sizer_pass(
             )
         )
     if managed_timed_out or invalid_result:
-        from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+        from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 
         reason = "timeout" if managed_timed_out else "missing or invalid tool result"
         raise StepDiagnosticError(

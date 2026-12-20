@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.types import ToolName
-from chipcompiler.diagnostics.model import ToolLoadError
+from chipcompiler.diagnostics.core.model import ToolLoadError
 from chipcompiler.tools.protocol import (
     ProbeContext,
     ToolAdapter,
