@@ -10,7 +10,7 @@ from .sdc import custom_step_sdc_path, is_generated_sdc, signoff_sdc_path
 from .sdc_inputs import SdcInputs
 
 if TYPE_CHECKING:
-    from . import Workspace
+    from .models import Workspace
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ def timing_scenarios(workspace: "Workspace") -> list[TimingScenario]:
     how a workspace being created (or one built directly in a test) gets its
     initial scenario set.
     """
-    from . import workspace_config_key_path
+    from .paths import workspace_config_key_path
     from .tool_configs import tool_config
 
     path = workspace_config_key_path(workspace.directory, "sta")

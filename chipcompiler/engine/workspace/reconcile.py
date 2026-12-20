@@ -150,7 +150,7 @@ def reconcile_workspace_state(
         validate_runtime_entry,
         write_run_result,
     )
-    from chipcompiler.storage.recovery import recover_interrupted_run
+    from chipcompiler.storage.ledger.recovery import recover_interrupted_run
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     with workspace_lock(workspace, blocking=blocking):

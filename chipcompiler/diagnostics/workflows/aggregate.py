@@ -9,13 +9,13 @@ from chipcompiler.analysis.diagnostics.failure import checklist_gate_failure
 from chipcompiler.analysis.diagnostics.workspace import diagnose_workspace, load_json
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.step.directories import recorded_step_directory
-from chipcompiler.data.step.results import apply_step_results
 from chipcompiler.diagnostics.core.findings import finding
 from chipcompiler.diagnostics.core.model import DiagnosticEvidence, DiagnosticRecord, make_action
 from chipcompiler.diagnostics.core.parallel import checker_roots
 from chipcompiler.diagnostics.core.ranking import rank_diagnostics
 from chipcompiler.project.consistency import REFRESH_STAGING, find_inconsistencies
 from chipcompiler.project.manifest import load_manifest
+from chipcompiler.storage.ledger.results import apply_step_results
 from chipcompiler.utility.tool_log import leveled_lines
 
 from .ports import Inspection, WorkspaceContext

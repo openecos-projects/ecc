@@ -137,7 +137,11 @@ def validate_flow_config(flow: object) -> dict:
         return {}
 
     result: dict = {}
-    from chipcompiler.rtl2gds import resolve_klayout_signoff, resolve_no_clock, resolve_skip_steps
+    from chipcompiler.data.flow.selection import (
+        resolve_klayout_signoff,
+        resolve_no_clock,
+        resolve_skip_steps,
+    )
 
     try:
         no_clock = resolve_no_clock(section).enabled
@@ -161,7 +165,7 @@ def validate_flow_config(flow: object) -> dict:
         except ValueError as exc:
             raise WorkspaceFlowTargetError(f"[flow] {exc}") from None
     if "insert_steps" in section:
-        from chipcompiler.rtl2gds import resolve_insert_steps
+        from chipcompiler.data.flow.insertion import resolve_insert_steps
 
         try:
             result["insert_steps"] = list(
@@ -192,7 +196,7 @@ def validate_flow_config(flow: object) -> dict:
         result["preset"] = preset
         return result
 
-    from chipcompiler.rtl2gds import rtl2gds_step_names
+    from chipcompiler.data.flow.definition import rtl2gds_step_names
 
     canonical_names = list(rtl2gds_step_names())
     normalized: dict[str, str] = {}
@@ -226,9 +230,9 @@ def flow_range_for_preset(preset: str, *, klayout_signoff: bool = False) -> tupl
     The ``rtl2gds`` preset runs on to the post-harden KLayout steps with
     *klayout_signoff*.
     """
-    from chipcompiler import rtl2gds as rtl2gds_api
+    from chipcompiler.data.flow import selection
 
-    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    steps = selection.preset_flow(preset, klayout_signoff=klayout_signoff)
     if steps is None:
         raise WorkspaceFlowTargetError(f"unknown flow preset: {preset}")
     if not steps:
@@ -260,7 +264,7 @@ def _contiguous_range(chain: list[str], first: str, last: str) -> list[str]:
 
 def flow_steps_in_range(start: str, end: str) -> list[str]:
     """Canonical step names from *start* to *end* inclusive."""
-    from chipcompiler.rtl2gds import rtl2gds_step_names
+    from chipcompiler.data.flow.definition import rtl2gds_step_names
 
     try:
         return _contiguous_range(list(rtl2gds_step_names()), start, end)
@@ -286,7 +290,7 @@ def flow_section_from_flow_config(
     if not isinstance(flow_config, dict) or not flow_config:
         return {}
 
-    from chipcompiler.rtl2gds import resolve_no_clock
+    from chipcompiler.data.flow.selection import resolve_no_clock
 
     try:
         decision = resolve_no_clock(flow_config, materials=materials)
@@ -301,7 +305,7 @@ def flow_section_from_flow_config(
         section.update({key: flow_config[key] for key in FLOW_POLICY_KEYS if key in flow_config})
         return validate_flow_config(section)
 
-    from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
 
     selected, _degraded = resolve_flow_selection(
         flow_config,
@@ -417,7 +421,7 @@ def ledger_flow_section(names: list[str]) -> dict:
     (``lec@cts``) are its ``insert_steps``, since an inserted name never
     bounds a range.
     """
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     chain = [name for name in names if parse_inserted_step(name) is None]
     inserted = [name for name in names if parse_inserted_step(name) is not None]
@@ -604,7 +608,7 @@ def resolve_flow_selection(
     to the contiguous first..last range with a log note, so the execution
     ledger and the persisted flow target can never contradict each other.
     """
-    from chipcompiler.data.workspace import _selected_dynamic_flow_step_names
+    from chipcompiler.data.flow.selection import _selected_dynamic_flow_step_names
 
     selected_names = _selected_dynamic_flow_step_names(flow_config, canonical_steps)
     if not selected_names:

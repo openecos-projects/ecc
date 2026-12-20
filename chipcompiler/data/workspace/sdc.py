@@ -14,7 +14,7 @@ from chipcompiler.utility.file import write_text_atomic
 from .sdc_inputs import PrimaryClock, SdcInputs, clock_frequency
 
 if TYPE_CHECKING:
-    from chipcompiler.data import Workspace
+    from .models import Workspace
 
 _GENERATED_MARKER = "# ECC-generated SDC file"
 

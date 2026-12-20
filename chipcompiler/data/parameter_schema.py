@@ -9,9 +9,17 @@ from dataclasses import dataclass
 
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
-from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
+from chipcompiler.data.config_params.floorplan import CORE_MARGIN, floorplan_mode_defaults
 from chipcompiler.data.config_params.klayout import SCHEMAS as KLAYOUT_SCHEMAS
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
+from chipcompiler.data.config_params.scope import (
+    STEP_TABLE,
+    ParameterStepError,
+    check_parameter_step,
+    is_step_scoped,
+    split_step_key,
+    step_key,
+)
 from chipcompiler.data.parameter_values import (
     parse_value as parse_value,
 )
@@ -22,7 +30,6 @@ from chipcompiler.data.parameter_values import (
     validate_value as validate_value,
 )
 from chipcompiler.data.pdk import PDK
-from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
 
 # Allowed ABC/Yosys strategies matching yosys_synthesis.tcl script tables.
 DEFAULT_SYNTHESIS_STRATEGY = "DELAY 4"
@@ -60,26 +67,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("floorplan", ("die_builder", "die_util", "utilization")),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
     ),
-    ParamSchema(
-        "floorplan.core_margin",
-        "floorplan",
-        "core_margin",
-        "list[float]",
-        [2, 2],
-        "pre_floorplan",
-        "Core margin in micrometers [horizontal, vertical]",
-        {"core": "margin"},
-        example="[2, 2]",
-        pdk_variants={"sg13g2": PdkVariant([17.5, 17.5])},
-        config_target=ConfigTarget(
-            "floorplan", ("die_builder", "margin", "left_micron"), element=0
-        ),
-        extra_config_targets=(
-            ConfigTarget("floorplan", ("die_builder", "margin", "right_micron"), element=0),
-            ConfigTarget("floorplan", ("die_builder", "margin", "top_micron"), element=1),
-            ConfigTarget("floorplan", ("die_builder", "margin", "bottom_micron"), element=1),
-        ),
-    ),
+    CORE_MARGIN,
     ParamSchema(
         "floorplan.aspect_ratio",
         "floorplan",
@@ -474,6 +462,22 @@ def build_pdk_overrides(resolved):
         for item in resolved
         if item.schema.pdk_target and item.is_explicit
     }
+
+
+def parse_step_key(key: str) -> tuple[str | None, ParamSchema | None, str | None]:
+    """``(step, schema, error)`` for a possibly step-qualified parameter *key*."""
+
+    step, param = split_step_key(key)
+    schema = lookup_schema(param)
+    if schema is None:
+        return step, None, f"unknown parameter: '{param}'"
+    try:
+        check_parameter_step(schema, step)
+    except ParameterStepError as exc:
+        return step, schema, str(exc)
+    if step is not None and not is_step_scoped(schema):
+        return step, schema, f"{param} is workspace-wide; drop the '{step}:' step prefix"
+    return step, schema, None
 
 
 def parse_cli_overrides(pairs, pdk: str | None = None):

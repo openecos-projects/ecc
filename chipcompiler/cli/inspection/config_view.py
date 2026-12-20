@@ -318,7 +318,7 @@ def _workspace_parameters(run_dir: str) -> tuple[dict[str, object] | None, str |
     if not os.path.isfile(os.path.join(run_dir, "home", "params.toml")):
         return None, None
     from chipcompiler.data import load_workspace
-    from chipcompiler.engine.workspace.configuration import build_workspace_configuration_projection
+    from chipcompiler.engine.workspace.projection import build_workspace_configuration_projection
     from chipcompiler.utility import JsonReadError
 
     try:

@@ -22,7 +22,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.diagnostics.core.model import WorkspaceError
-from chipcompiler.engine.storage.generations import PinnedStepSnapshot, pin_step_generation
+from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
 from chipcompiler.utility import JsonReadError, json_read_strict
 from chipcompiler.utility.path import resolve_relative_child
 
@@ -111,7 +111,7 @@ def _resolve_report_path(step_dir: Path, raw: object) -> Path | None:
 
 def stage_post_harden_evidence(step_dir: Path, step_name: str, staging: Path) -> None:
     """Commit the summary and exactly the report files that summary references."""
-    from chipcompiler.data.step.generation_verify import copy_file_to_staging_nofollow
+    from chipcompiler.storage.generation.verify import copy_file_to_staging_nofollow
 
     def stage(raw: object, folder: str, extension: str) -> Path:
         path = _resolve_report_path(step_dir, raw)

@@ -18,7 +18,7 @@ from chipcompiler.data import (
     SubflowState,
     Workspace,
 )
-from chipcompiler.data.flow.options import geometry_snapshot_requested
+from chipcompiler.data.flow.controls import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.tools.lec_result import build_lec_step_space, derive_golden_path, optional_path

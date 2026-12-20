@@ -110,7 +110,7 @@ def _run_sizer_pass(
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
         )
-        from chipcompiler.engine.storage.generations import GenerationStore
+        from chipcompiler.storage.generation.store import GenerationStore
 
         step_root = Path(step.directory) if step.directory else Path(output_dir)
         step_id = str(getattr(step, "name", "timing_optimization"))

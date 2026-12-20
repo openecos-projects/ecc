@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from chipcompiler.utility import file_digest, json_read, json_write
 
 if TYPE_CHECKING:
-    from . import Workspace
+    from .models import Workspace
 
 DERIVED_CONFIG_MANIFEST_FILENAME = "config-derived-manifest.json"
 
@@ -33,7 +33,7 @@ def record_derived_config(workspace: "Workspace") -> bool:
     the same transaction style as the other ``home/`` JSON state), so the
     record always describes exactly what the derivation produced.
     """
-    from . import _WORKSPACE_CONFIG_FILENAMES
+    from .paths import _WORKSPACE_CONFIG_FILENAMES
 
     if not workspace.config:
         return False

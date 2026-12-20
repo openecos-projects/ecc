@@ -11,5 +11,6 @@ step's inputs along the flow chain, and projecting its outputs.
 - The worker module name is part of the process contract (`STEP_WORKER_MODULE`, the packaged
   `--ecc-worker` dispatch in `packaging/run_ecc.py`): rename it only together with those.
 - `__init__.py` re-exports nothing.
-- The parent archives persistent debug, routing and timing evidence in `artifact_publication.py` before completion.
+- The parent archives persistent debug, routing and timing evidence through
+  `chipcompiler.storage.artifacts.publication` before completion.
 - Tests: `test/engine/test_step_<module>.py`.

@@ -1,1 +1,1 @@
-"""Persistence services shared by the engine and project process management."""
+"""Workspace persistence, ledger transactions, immutable generations and verified artifacts."""

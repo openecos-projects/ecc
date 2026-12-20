@@ -20,7 +20,6 @@ from chipcompiler.data import (
     is_finished_step_state,
     log_flow,
 )
-from chipcompiler.data.flow.ledger import ledger_lock
 from chipcompiler.data.flow.policy import (
     analysis_wave_end,
     explicit_input_step,
@@ -61,6 +60,7 @@ from chipcompiler.engine.step.execution import (
 )
 from chipcompiler.engine.wave import run_wave
 from chipcompiler.params.evidence import is_untouched_default
+from chipcompiler.storage.ledger.writer import ledger_lock
 from chipcompiler.utility.tool_log import LogMark
 
 logger = logging.getLogger(__name__)
@@ -406,7 +406,7 @@ class EngineFlow(FlowWorkspace):
         from chipcompiler.replay.completion import prepare as prepare_replay
 
         log_since = LogMark.take(workspace_step.log.file)
-        from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
+        from chipcompiler.storage.artifacts.publication import publish_step_artifacts
 
         from .step_data_cleanup import PublicationReceipt, cleanup_step_data
 

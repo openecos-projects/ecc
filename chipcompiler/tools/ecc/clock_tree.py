@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from chipcompiler.data import StepEnum
-from chipcompiler.data.flow.options import clock_tree_requested
+from chipcompiler.data.flow.controls import clock_tree_requested
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
@@ -254,7 +254,7 @@ def _run_ista_clock_graph(
 
 def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | None:
     """Extract TYPICAL parasitics and export iSTA timing for the filler stage."""
-    from chipcompiler.data.flow.options import keep_step_data
+    from chipcompiler.data.flow.controls import keep_step_data
 
     if clock_tree_stage_for_step(workspace, step.name) != "filler":
         return None

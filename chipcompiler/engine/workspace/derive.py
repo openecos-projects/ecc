@@ -285,7 +285,7 @@ def derive_workspace(
             prior_provenance=prior_provenance,
         )
         if step_subprocess is not None:
-            from chipcompiler.data.workspace.execution import save_step_subprocess
+            from chipcompiler.storage.ledger.options import save_step_subprocess
 
             save_step_subprocess(workspace.flow, value=step_subprocess)
 

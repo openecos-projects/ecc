@@ -3,7 +3,7 @@
 Split from the collector core: these mixin methods rebuild current
 analysis and checklist snapshots for completed steps and turn stale or
 missing evidence into package issues. Artifact discovery, lookup, and
-materialization stay in collector.py and discovery.py; shared helpers
+materialization live in collector.py, discovery.py and files.py. Shared helpers
 (``_step_dirs``, ``_read_json``) resolve through the composed collector.
 """
 
@@ -292,15 +292,6 @@ class CollectorAnalysisMixin:
                         }
                     )
         return matrix
-
-    def _temperature_token(self, temperature) -> str:
-        try:
-            numeric = float(temperature)
-            if numeric.is_integer():
-                temperature = int(numeric)
-        except (TypeError, ValueError):
-            pass
-        return str(temperature).replace("-", "m").replace(".", "p")
 
 
 def _checklist_items(checklist_data: dict) -> list[ChecklistItem]:

@@ -9,10 +9,16 @@ spelling directory names themselves.
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Protocol, cast, runtime_checkable
 
+from chipcompiler.data.step.names import (
+    is_step_directory_name as is_step_directory_name,
+)
+from chipcompiler.data.step.names import (
+    recorded_step_directory as recorded_step_directory,
+)
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
 
 # The tool each step runs along the canonical rtl2gds chain, and the base
@@ -122,28 +128,6 @@ def next_step_index(records: Iterable[Mapping[str, object]]) -> int | None:
     return max(indices, default=0) + 1
 
 
-def is_step_directory_name(name: str) -> bool:
-    """Whether *name* is a single directory name directly under the workspace."""
-    return bool(name) and name not in {".", ".."} and PurePath(name).name == name
-
-
-def recorded_step_directory(record: Mapping[str, object]) -> str:
-    """The directory name a flow ledger step records.
-
-    Every current ledger step must record its directory. A missing directory
-    or a name that is not a single path component raises ``ValueError``.
-    """
-    directory = record.get("directory")
-    if directory is None:
-        raise ValueError(
-            f"flow step {record.get('name', '<unnamed>')} has no recorded directory; "
-            "create a new workspace"
-        )
-    if not isinstance(directory, str) or not is_step_directory_name(directory):
-        raise ValueError(f"flow step directory must be a single directory name: {directory!r}")
-    return directory
-
-
 @runtime_checkable
 class _HasFlowSteps(Protocol):
     def steps(self) -> Sequence[Mapping[str, object]]: ...
@@ -216,7 +200,6 @@ class StepDirectories:
     @classmethod
     def at(cls, root: Path | str) -> "StepDirectories":
         """The directories recorded in ``home/flow.json`` under *root*."""
-        # The ledger reader lives in the workspace package, which imports this one.
         from chipcompiler.data.flow.document import load_flow_document
 
         document = load_flow_document(Path(root) / "home" / "flow.json")

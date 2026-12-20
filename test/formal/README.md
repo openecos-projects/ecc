@@ -18,6 +18,13 @@ Tests that probe known-missing guards are marked `pytest.xfail(strict=False)`. W
 
 ## Test files
 
+### Storage and import boundaries
+
+`test_storage_boundaries.py` checks the data and storage import graph, including imports
+inside functions and type guards. It verifies that legacy aliases share their canonical
+module objects and contain only declarations. `test_hardcode_guard.py` enforces the
+single ledger writer in `storage/ledger/writer.py`, including recovery writes.
+
 ### `test_state_machine.py` -- EngineFlow state transitions
 
 | Test | Method | Status |

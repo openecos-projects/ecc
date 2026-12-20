@@ -234,7 +234,7 @@ def run_step_with_capture(
             (raw_res.status == "ok") if isinstance(raw_res, StepReport) else (raw_res is True)
         )
         if outcome["ok"] and step.name == SkippableStepEnum.POST_ROUTE_LEC:
-            from chipcompiler.data.flow.options import geometry_snapshot_requested
+            from chipcompiler.data.flow.controls import geometry_snapshot_requested
 
             from .lec_layout import save_checked_layout
 
@@ -277,7 +277,7 @@ def _run_step(
     from dataclasses import replace
 
     from chipcompiler.engine.step.managed import ProcessManagedToolRunner
-    from chipcompiler.engine.storage.generations import GenerationStore
+    from chipcompiler.storage.generation.store import GenerationStore
     from chipcompiler.tools.protocol import (
         ProbeContext,
         StepReport,

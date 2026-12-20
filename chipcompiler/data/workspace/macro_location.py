@@ -19,7 +19,7 @@ from chipcompiler.utility.file import file_digest, write_text_atomic
 from chipcompiler.utility.json import json_read
 
 if TYPE_CHECKING:
-    from chipcompiler.data import Workspace
+    from .models import Workspace
 
 MACRO_LOCATION_MARKER: Final[str] = "# Auto-generated macro location file"
 MACRO_ENGINES: Final[frozenset[str]] = frozenset({"ifp", "dreamplace"})

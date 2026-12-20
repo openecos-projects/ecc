@@ -16,8 +16,6 @@ Guarantees (P0-15, P0-20, P1-11, P1-N05, P1-N06):
   `.quarantine/<attempt_id>/repro/`.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -153,8 +151,8 @@ class ProcessManagedToolRunner:
                 env["ECOS_PASS_ID"] = spec.pass_id
             pass_fds: list[int] = [crash_w_fd]
             if spec.tool_result_path is not None:
-                from chipcompiler.data.step.generation_lock import open_dir_nofollow
                 from chipcompiler.diagnostics.core.model import WorkspaceError
+                from chipcompiler.storage.generation.lock import open_dir_nofollow
 
                 if spec.tool_result_path.name != "tool-result.v1.json":
                     raise ToolInvocationError(

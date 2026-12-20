@@ -1,17 +1,11 @@
 # chipcompiler.data.flow
 
-Scope: the step order of a flow and the `home/flow.json` ledger that records it. Pure
-computation plus the single ledger writer; no tool execution.
+This package defines flow vocabulary, insertion rules, step selection and planning. It
+parses and projects home/flow.json and contains pure transformations of flow options.
 
-## Rules
-
-- Planning code works only on step names and step policies; it never touches a Workspace or a
-  ledger file.
-- Exactly one module writes `flow.json`; don't add another writer (a formal guard enforces
-  this).
-- The ledger input-source rule has one implementation. The engine, signoff and the LEC gates
-  call it; don't re-derive it.
-- Don't import `chipcompiler.engine`, `cli` or `project`.
-- `__init__.py` re-exports nothing: `data/workspace` imports from this package, and this
-  package imports `data/workspace/layout`, so re-exports would create a cycle.
-- Tests: `test/data/test_flow_<module>.py`.
+- Planning code works only on step names and policies. It never needs a workspace or file.
+- Ledger persistence, locking, results and recovery belong to chipcompiler.storage.ledger.
+  Keep the old ledger, ledger_support and options paths as declarative compatibility exports.
+- Keep the ledger input-source rule shared by the engine, signoff and LEC gates.
+- Keep __init__.py empty to avoid import cycles with workspace layout.
+- Place tests under test/data/test_flow_<module>.py.

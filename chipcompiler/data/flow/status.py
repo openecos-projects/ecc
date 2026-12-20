@@ -33,7 +33,7 @@ def _safe_steps(flow_data: dict) -> list[dict]:
 
 def is_advisory_step(step: dict) -> bool:
     """Whether *step* names an advisory flow step (guarded against non-string names)."""
-    from chipcompiler.data import ADVISORY_FLOW_STEPS
+    from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 
     name = step.get("name")
     return isinstance(name, str) and name in ADVISORY_FLOW_STEPS

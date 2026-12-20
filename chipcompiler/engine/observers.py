@@ -22,8 +22,8 @@ from typing import Any
 
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.flow.ledger import ledger_lock
 from chipcompiler.engine.events import RunEventLog
+from chipcompiler.storage.ledger.writer import ledger_lock
 
 logger = logging.getLogger(__name__)
 

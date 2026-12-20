@@ -142,7 +142,7 @@ def _relation_with_skipped_steps(
     skipped steps.
     """
     from chipcompiler.data import LEC_STEP_TOOLS
-    from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
     from chipcompiler.rtl2gds import parse_inserted_step
 
     # A corrupted (right name, foreign tool) entry is never silently ignored.
@@ -253,7 +253,7 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
     range, run by the section's LEC engine.
     """
     from chipcompiler.data.flow.build import _flow_entries_for_config
-    from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
     from chipcompiler.data.workspace.config import flow_range_of
     from chipcompiler.rtl2gds import (
         filter_flow_steps,
@@ -550,7 +550,7 @@ def reconcile_workspace(
 def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) -> ReconcileResult:
     """Append/adopt under the workspace lock for a pending classification."""
     from chipcompiler.data.workspace.config import save_workspace_config
-    from chipcompiler.utility import json_write
+    from chipcompiler.storage.ledger.writer import write_recovered_ledger
 
     persisted = context["persisted"]
     target = context["target"]
@@ -569,9 +569,9 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         # against what the ledger actually holds.
         import copy
 
+        from chipcompiler.data.flow.build import _flow_step_template
         from chipcompiler.data.flow.topology import stamp_flow_topology
         from chipcompiler.data.step import next_step_index
-        from chipcompiler.data.workspace import _flow_step_template
 
         context["flow_data_original"] = copy.deepcopy(flow_data)
         steps = flow_data.setdefault("steps", [])
@@ -582,7 +582,7 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
             steps.append(_flow_step_template(name, tool, "Unstart", index=next_step_index(steps)))
             appended.append(name)
         stamp_flow_topology(flow_data)
-        if not json_write(workspace_dir / "home" / "flow.json", flow_data):
+        if not write_recovered_ledger(workspace_dir / "home" / "flow.json", flow_data):
             return ReconcileResult(
                 outcome="mismatch",
                 error=f"failed to append flow steps to {workspace_dir / 'home' / 'flow.json'}",
@@ -606,7 +606,9 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         # ledger back too — leaving the appended suffix behind would
         # report failure while the persisted flow is wider than the target.
         if "flow_data_original" in context:
-            json_write(workspace_dir / "home" / "flow.json", context["flow_data_original"])
+            write_recovered_ledger(
+                workspace_dir / "home" / "flow.json", context["flow_data_original"]
+            )
         return ReconcileResult(
             outcome="mismatch",
             persisted=probe.persisted,

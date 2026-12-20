@@ -456,13 +456,11 @@ def execute_fresh_run(
             # add_step saves the ledger without the options projection.
             # Write it once here, so the first workspace load finds a
             # complete flow.json and has nothing to rewrite.
-            from chipcompiler.data.flow.options import (
-                sync_flow_options_projection,
-            )
+            from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
             sync_flow_options_projection(workspace, persist=True)
             if command_input.step_subprocess is not None:
-                from chipcompiler.data.workspace.execution import save_step_subprocess
+                from chipcompiler.storage.ledger.options import save_step_subprocess
 
                 save_step_subprocess(workspace.flow, value=command_input.step_subprocess)
 

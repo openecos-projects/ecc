@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from chipcompiler.data.handshake import StepRequest
+    from chipcompiler.data.handshake.messages import StepRequest
     from chipcompiler.data.types import DesignData
 
 from chipcompiler.diagnostics.core.model import (

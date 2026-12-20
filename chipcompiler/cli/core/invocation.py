@@ -368,7 +368,7 @@ def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
     from pathlib import Path
 
     from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
-    from chipcompiler.engine.storage.schema_probe import probe_workspace_schema_readonly
+    from chipcompiler.storage.schema import probe_workspace_schema_readonly
 
     if command in ("run", "check", "status", "edit", "param", "macro", "flow"):
         probe = probe_workspace_schema_readonly(
