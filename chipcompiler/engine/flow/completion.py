@@ -187,7 +187,7 @@ def persist_step_ongoing_start(flow, workspace_step, step_tag: str, observer):
 def finalize_interrupted_subflow(workspace_step, runtime, peak_memory_mb) -> list[dict]:
     """Mark the step's running subflow stages Incomplete; return them for the observer."""
     try:
-        from chipcompiler.engine.subflow_events import finalize_interrupted_subflow as finalize
+        from chipcompiler.runtime.worker.events import finalize_interrupted_subflow as finalize
 
         return finalize(workspace_step, runtime, peak_memory_mb)
     except (Exception, SystemExit):

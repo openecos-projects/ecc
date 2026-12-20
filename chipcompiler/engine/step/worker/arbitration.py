@@ -4,8 +4,6 @@ Extracted from ``chipcompiler.engine.step.process`` to keep modules cohesive and
 Re-exported by ``chipcompiler.engine.step.process`` for backwards API compatibility.
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from typing import cast
 
@@ -30,7 +28,7 @@ def _stop_event_matches_attempt(
     invocation_id: str | None = None,
 ) -> bool:
     """Reject any stop event explicitly bound to a foreign attempt_id or invocation_id (R10-09)."""
-    from chipcompiler.tools.protocol import stop_event_matches_scope
+    from chipcompiler.runtime.protocol.termination import stop_event_matches_scope
 
     return stop_event_matches_scope(ev, attempt_id=attempt_id, invocation_id=invocation_id)
 
@@ -42,8 +40,8 @@ def _sanitize_termination_record(
     expected_invocation_id: str | None = None,
     allow_untagged_attempt: bool = False,
 ) -> dict[str, object] | None:
-    """Delegate to the single canonical termination sanitizer in ``tools.protocol`` (R10-09)."""
-    from chipcompiler.tools.protocol import sanitize_termination_record
+    """Apply the runtime termination sanitizer to the requested attempt."""
+    from chipcompiler.runtime.protocol.termination import sanitize_termination_record
 
     return sanitize_termination_record(
         raw_term,
@@ -65,13 +63,15 @@ def _attach_d5_arbitration(
 ) -> dict:
     """Compute authoritative ADR-D5 arbitration outcome for a step worker execution."""
     from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
-    from chipcompiler.tools.protocol import (
+    from chipcompiler.runtime.protocol.canonical import (
         _CONFIDENCE_RANK,
         _TOOL_RESULT_STATUS_RANK,
+        normalize_confidence,
+    )
+    from chipcompiler.runtime.protocol.termination import (
         MAX_SAFE_INT,
         _merge_stop_events,
         is_valid_nonneg_safe_int,
-        normalize_confidence,
         normalize_termination_exit,
     )
 

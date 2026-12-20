@@ -5,8 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from chipcompiler.engine.worker import arm_parent_death_signal, spawn, terminate_process_group
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
+from chipcompiler.runtime.worker.process import (
+    spawn,
+    terminate_process_group,
+)
+from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 from chipcompiler.tools.ecc.module import ECCToolsModule
 
 

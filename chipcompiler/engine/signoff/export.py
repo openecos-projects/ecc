@@ -3,8 +3,9 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from chipcompiler.engine import EngineFlow, SignoffPackageOptions
+from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.signoff.assessment import build_signoff_assessment
+from chipcompiler.engine.signoff.models import SignoffPackageOptions
 
 
 class SignoffExportError(RuntimeError):
@@ -25,9 +26,7 @@ def inspect_signoff_package(workspace, *, resolve_lineage: bool = True) -> dict:
         if lineage.resolved_steps or lineage.issues or not resolve_lineage:
             from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
 
-            checklist = rebuild_home_checklist(
-                workspace, persist=False, resolve_lineage=resolve_lineage
-            )
+            checklist = rebuild_home_checklist(workspace, persist=False, lineage=lineage)
     return build_signoff_assessment(workspace, checklist=checklist, resolve_lineage=resolve_lineage)
 
 

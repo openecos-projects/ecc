@@ -9,8 +9,6 @@ Reads trusted `tool-index.v1.json` generated at build time from packaged
 - Supports version-bound `ToolDiagnosticExtractor` selection (SPI-03 / SPI-16).
 """
 
-from __future__ import annotations
-
 import fnmatch
 import importlib
 import json
@@ -22,14 +20,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.tool.manifest import (
+    ToolCapabilityProvision,
+    ToolManifest,
+)
 from chipcompiler.data.types import ToolName
 from chipcompiler.diagnostics.core.model import ToolLoadError
-from chipcompiler.tools.protocol import (
+from chipcompiler.runtime.spi.tool import (
     ProbeContext,
     ToolAdapter,
-    ToolCapabilityProvision,
     ToolDiagnosticExtractor,
-    ToolManifest,
 )
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -339,7 +339,7 @@ def load_tool(
 
     When `strict=True`, raises typed `ToolLoadError` instead of returning None (SPI-04).
     """
-    from chipcompiler.tools.protocol import ToolModule, tool_module_members
+    from chipcompiler.runtime.spi.tool import ToolModule, tool_module_members
 
     identity = _module_identity(name, extra_manifests=extra_manifests)
     if identity is None:

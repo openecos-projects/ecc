@@ -8,7 +8,6 @@ from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
-    DesignReportData,
     EvidenceProvenanceRecord,
     ParsedPowerMetrics,
     ParsedQorSummaryMetrics,
@@ -472,7 +471,7 @@ def _sta_corner_reports(
     return corners, power_payload
 
 
-def collect_workspace_report(workspace) -> DesignReportData:
+def collect_workspace_inputs(workspace) -> dict:
     """Walk an ECC workspace (Workspace or duck-typed stand-in) and extract."""
     workspace_root = Path(workspace.directory)
     flow_data = workspace.flow.data if getattr(workspace, "flow", None) else {}
@@ -512,10 +511,9 @@ def collect_workspace_report(workspace) -> DesignReportData:
     if power_payload:
         step_metrics.setdefault(StepEnum.POWER_ANALYSIS, {}).update(power_payload)
 
-    from chipcompiler.engine.signoff.report import extract_design_report_data
     from chipcompiler.utility.version import version_payload
 
-    inputs = {
+    return {
         "design_name": (
             getattr(getattr(workspace, "design", None), "name", "")
             or getattr(workspace, "name", None)
@@ -531,4 +529,3 @@ def collect_workspace_report(workspace) -> DesignReportData:
         "sta_corner_reports": corners,
         "version_info": version_payload(),
     }
-    return extract_design_report_data(inputs)

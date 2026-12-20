@@ -1,0 +1,82 @@
+"""Select design inputs from the step records chosen by FlowInputResolver."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.types import (
+    LEC_STEP_TOOLS,
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
+    SkippableStepEnum,
+    StepEnum,
+    inserted_step_kind,
+)
+from chipcompiler.data.workspace.models import OriginDesign, WorkspaceStep
+
+#: Steps that write only a GDS: the step after one takes its DEF/Verilog
+#: from that step's own inputs.
+_PRESERVE_DEF_VERILOG_SOURCES: Final = frozenset((StepEnum.HARDEN.value, *POST_HARDEN_GDS_STEPS))
+
+
+@dataclass(frozen=True)
+class StepChainInputs:
+    """The design files a step takes from the chain (``None`` = not wired)."""
+
+    def_: Path | None
+    verilog: Path | None
+    db: Path | str | None
+    #: The latest GDS, wired to post-harden steps only.
+    gds: Path | None
+
+
+def _path(value: Path | str | None) -> Path | None:
+    return Path(value) if value else None
+
+
+def select_chain_inputs(
+    design: OriginDesign,
+    record: FlowStepEntry,
+    source: WorkspaceStep | None,
+    synthesis: WorkspaceStep | None,
+    *,
+    synthesis_rtl: Callable[[WorkspaceStep], Path | None],
+) -> StepChainInputs:
+    """Resolve origin and upstream inputs identically for execution and inspection.
+
+    Across ``harden`` and the GDS-only post-harden steps the DEF/Verilog of
+    their own inputs is passed on, so a later post-harden step (``gds_lvs``,
+    ``chip_finish``) gets the latest GDS together with the final DEF/Verilog.
+    """
+    if source is None:
+        def_path = design.origin_def
+        verilog = design.origin_verilog
+        db = None
+    elif source.name in _PRESERVE_DEF_VERILOG_SOURCES:
+        def_path = source.input.def_ or source.output.def_
+        verilog = source.input.verilog or source.output.verilog
+        db = source.input.db
+    else:
+        def_path = source.output.def_
+        verilog = source.output.verilog
+        db = source.output.db
+    gds = None
+    if source is not None and record["name"] in POST_HARDEN_STEPS:
+        gds = getattr(source.output, "gds", None) or source.input.gds
+    if record["tool"] in LEC_STEP_TOOLS:
+        inserted = inserted_step_kind(record["name"]) is not None
+        if explicit := (record.get("info") or {}).get("golden_verilog"):
+            db = explicit
+        elif source is None and design.golden_verilog:
+            db = design.golden_verilog
+        elif inserted and source and source.name == StepEnum.SYNTHESIS.value:
+            db = synthesis_rtl(source)
+        elif inserted or record["name"] == SkippableStepEnum.POST_ROUTE_LEC.value:
+            db = (
+                design.golden_verilog
+                or (synthesis.output.verilog if synthesis else None)
+                or design.origin_verilog
+            )
+    return StepChainInputs(def_=_path(def_path), verilog=_path(verilog), db=db, gds=_path(gds))

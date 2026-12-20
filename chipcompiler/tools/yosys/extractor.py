@@ -1,12 +1,10 @@
 """Third-party Yosys ToolDiagnosticExtractor (ECC-side only; zero upstream edits)."""
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.tools.protocol import ExtractionContext, Finding
+from chipcompiler.runtime.spi.tool import ExtractionContext, Finding
 
 _TOP_NOT_FOUND_RE = re.compile(r"Module\s+`?([A-Za-z0-9_$]+)`?\s+not found", re.I)
 _SYNTAX_ERR_RE = re.compile(r"ERROR:\s+(.+syntax error.+)", re.I)

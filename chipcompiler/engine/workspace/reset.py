@@ -21,7 +21,7 @@ from chipcompiler.utility.path import path_is_within
 
 def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = True):
     import chipcompiler.rtl2gds as rtl2gds_api
-    from chipcompiler.engine import EngineFlow
+    from chipcompiler.engine.flow.runner import EngineFlow
 
     engine_flow = EngineFlow(workspace=workspace)
     if not engine_flow.has_init():

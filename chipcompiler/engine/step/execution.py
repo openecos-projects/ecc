@@ -1,31 +1,11 @@
 import logging
-import os
-from dataclasses import dataclass
 
 from chipcompiler.data import Workspace, WorkspaceStep
-from chipcompiler.data.step.failure_types import FailureKind
 from chipcompiler.engine.db import EngineDB
+from chipcompiler.engine.step.launch import _prepare_log_file as _prepare_log_file
+from chipcompiler.engine.step.launch import execute_step_subprocess
+from chipcompiler.runtime.protocol.worker import STEP_WORKER_MODULE, StepExecutionResult
 from chipcompiler.utility.log import Logger, flush_cstdio
-
-logger = logging.getLogger(__name__)
-
-STEP_WORKER_MODULE = "chipcompiler.engine.step.process"
-
-
-@dataclass(frozen=True)
-class StepExecutionResult:
-    error: str | None
-    elapsed_seconds: float
-    peak_memory_mb: float
-    runtime: str
-    resource_observation: dict | None = None
-    #: What kind of failure ``error`` is; a tool error when not given.
-    error_kind: FailureKind | None = None
-    substage: str | None = None
-    structured_error: dict[str, object] | None = None
-    publication_degraded: bool = False
-    diagnostics: tuple[dict[str, object], ...] = ()
-    arbitration: dict[str, object] | None = None
 
 
 def _execute_in_worker(
@@ -39,9 +19,7 @@ def _execute_in_worker(
     layout_image: bool = True,
     replay_attempt: str | None = None,
 ) -> StepExecutionResult:
-    from chipcompiler.engine.step import process as step_subprocess
-
-    return step_subprocess.execute_step_subprocess(
+    return execute_step_subprocess(
         workspace,
         workspace_step,
         observer=observer,
@@ -84,19 +62,6 @@ def record_tool_failure(
     tool_logger.error(f"[STEP] {step_tag} failed: {message}")
     tool_logger.exception(f"[STEP] {step_tag} exception details")
     return message
-
-
-def _prepare_log_file(workspace_step: WorkspaceStep) -> str:
-    log_file = workspace_step.log.file or ""
-    if not log_file:
-        return ""
-    log_file = os.path.abspath(log_file)
-    try:
-        os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
-    except Exception:
-        logger.exception("Failed to prepare stdio log file: %s", log_file)
-        return ""
-    return log_file
 
 
 def _tool_error_message(step_tag: str, error: BaseException) -> str:

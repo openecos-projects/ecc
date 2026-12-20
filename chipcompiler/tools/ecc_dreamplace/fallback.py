@@ -1,13 +1,11 @@
 """DreamPlace Strict 9-Predicate Persistent CAS Single GPU->CPU Fallback Policy (§1.4)."""
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.tools.protocol import (
+from chipcompiler.runtime.spi.tool import (
     BoundCapabilities,
     FallbackProposal,
     ResolvedFailure,

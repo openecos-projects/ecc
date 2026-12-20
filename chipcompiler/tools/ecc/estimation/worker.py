@@ -8,7 +8,7 @@ from pathlib import Path
 from chipcompiler.data import StepEnum, Workspace, YosysStep
 from chipcompiler.data.workspace import workspace_config_paths
 from chipcompiler.data.workspace.tool_configs import tool_config
-from chipcompiler.engine.worker import arm_parent_death_signal
+from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 from chipcompiler.tools.ecc.runner import run_sta_without_spef
 from chipcompiler.utility.log import redirect_stdio_to_file
 

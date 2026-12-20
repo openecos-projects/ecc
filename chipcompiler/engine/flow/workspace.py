@@ -33,13 +33,14 @@ from chipcompiler.data.step import (
 from chipcompiler.data.step.failure_types import FailureKind, StepFailure
 from chipcompiler.data.step.notice_types import StepNotice
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
-from chipcompiler.engine import EngineDB
-from chipcompiler.engine.signoff import (
-    SignoffPackageCollector,
+from chipcompiler.engine.db import EngineDB
+from chipcompiler.engine.signoff.collector import SignoffPackageCollector
+from chipcompiler.engine.signoff.models import (
     SignoffPackageOptions,
     SignoffPackageResult,
 )
 from chipcompiler.storage.ledger.writer import ledger_lock
+from chipcompiler.tools.chain import apply_info_spef_override, chain_inputs
 from chipcompiler.utility import file_digest
 
 logger = logging.getLogger(__name__)
@@ -284,8 +285,8 @@ class FlowWorkspace:
                     and (not output.verilog or os.path.exists(output.verilog))
                 )
             if workspace_step.directory:
+                from chipcompiler.runtime.protocol.termination import get_active_attempt_id
                 from chipcompiler.storage.generation.store import GenerationStore
-                from chipcompiler.tools.protocol import get_active_attempt_id
 
                 step_dir = Path(workspace_step.directory)
                 store = GenerationStore(step_dir, str(workspace_step.name or "step"))
@@ -403,7 +404,6 @@ class FlowWorkspace:
         resolver = FlowInputResolver(records)
         for index, step in enumerate(records):
             input_source = resolver.input_source(index)
-            from chipcompiler.engine.step.chain import chain_inputs
             from chipcompiler.tools import create_step
 
             inputs = chain_inputs(
@@ -425,8 +425,6 @@ class FlowWorkspace:
             )
             # save workspace step
             if eda_step is not None:
-                from chipcompiler.engine.step.chain import apply_info_spef_override
-
                 apply_info_spef_override(step, eda_step)
                 rcx_step = resolver.created_step(StepEnum.RCX.value)
                 if (

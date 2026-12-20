@@ -66,24 +66,26 @@ def test_snapshot_changes(project, inspect_project, set_flow):
 
 @pytest.mark.parametrize("timeout", [True, False])
 def test_deep_only_runs_yosys_in_scratch(monkeypatch, project, set_flow, inspect_project, timeout):
-    from pathlib import Path
+    from types import SimpleNamespace
 
     from chipcompiler.diagnostics import semantics
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 
     set_flow(["synthesis"])
     cwd = []
     monkeypatch.setattr(semantics, "get_yosys_runtime", lambda: (["yosys"], {}))
 
-    def yosys(command, **opts):
-        cwd.append(Path(opts["cwd"]))
-        assert not cwd[0].is_relative_to(project)
-        assert opts["timeout"] == 30
-        assert str(project / "source/origin/gcd.v") in command
-        if timeout:
-            raise subprocess.TimeoutExpired(command, 30)
-        return subprocess.CompletedProcess(command, 1, stderr="Unknown module missing")
+    def yosys(self, spec):
+        cwd.append(spec.cwd)
+        assert not spec.cwd.is_relative_to(project)
+        assert spec.timeout_sec == 30
+        assert not spec.inherit_env and spec.env == {}
+        assert str(project / "source/origin/gcd.v") in spec.argv
+        stderr = spec.cwd / "stderr.log"
+        stderr.write_text("Unknown module missing")
+        return SimpleNamespace(timed_out=timeout, raw_returncode=1, stderr_log_path=stderr)
 
-    monkeypatch.setattr(subprocess, "run", yosys)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", yosys)
     assert inspect_project("workspace", "check")[0] == 0 and not cwd
     rc, report = inspect_project("workspace", "check", "--mode", "deep")
     assert not cwd[0].exists()

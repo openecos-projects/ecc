@@ -177,7 +177,7 @@ def run_step_report(
     extra_manifests: tuple = (),
 ):
     """Run a step with replay/display capture and return a typed StepReport (P0-N05 / P0-15)."""
-    from chipcompiler.tools.protocol import StepReport
+    from chipcompiler.runtime.spi.tool import StepReport
 
     captured: list[StepReport] = []
 
@@ -216,7 +216,7 @@ def run_step_with_capture(
 ) -> bool:
     from chipcompiler.replay.capture import capture_step
     from chipcompiler.replay.diagnostics import CHECKS
-    from chipcompiler.tools.protocol import StepReport
+    from chipcompiler.runtime.spi.tool import StepReport
 
     from . import geometry_display
 
@@ -276,11 +276,7 @@ def _run_step(
     """
     from dataclasses import replace
 
-    from chipcompiler.engine.step.managed import ProcessManagedToolRunner
-    from chipcompiler.storage.generation.store import GenerationStore
-    from chipcompiler.tools.protocol import (
-        ProbeContext,
-        StepReport,
+    from chipcompiler.runtime.protocol.termination import (
         child_termination_collector,
         deduplicate_child_terminations,
         get_active_attempt_id,
@@ -288,6 +284,12 @@ def _run_step(
         is_in_step_worker,
         merge_upstream_generations,
     )
+    from chipcompiler.runtime.spi.tool import (
+        ProbeContext,
+        StepReport,
+    )
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+    from chipcompiler.storage.generation.store import GenerationStore
     from chipcompiler.tools.registry import load_tool_adapter
 
     step_id = str(step.name or "step")

@@ -176,12 +176,12 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
         env.update({key: os.environ[key] for key in ENV_KEYS if key in os.environ})
     run_argv = list(cmd) + ["--config", str(require_path(step.data.config, "LEC config"))]
     started = perf_counter()
-    from chipcompiler.engine.step.managed import InvocationSpec
-    from chipcompiler.tools.protocol import (
+    from chipcompiler.runtime.protocol.invocation import InvocationSpec
+    from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
-        get_active_managed_runner,
         record_child_termination,
     )
+    from chipcompiler.runtime.spi.tool import get_active_managed_runner
 
     active_runner = get_active_managed_runner()
     step_dir = require_path(step.directory, "step directory")

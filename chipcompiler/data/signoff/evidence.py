@@ -1,0 +1,326 @@
+"""Read recorded flows and verify design handoffs without opening a live flow."""
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.data.flow.definition import (
+    SkippableStepEnum,
+    StateEnum,
+    StepEnum,
+    rtl2gds_step_names,
+)
+from chipcompiler.data.flow.document import load_flow_document
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.utility import file_digest, json_read
+
+UPSTREAM_PROVENANCE_FILENAME = "upstream_provenance.json"
+UPSTREAM_PROVENANCE_SCHEMA_VERSION = 1
+
+_DESIGN_PRODUCING_STEPS = (
+    StepEnum.SYNTHESIS.value,
+    StepEnum.PRE_FLOORPLAN.value,
+    StepEnum.MACRO_PLACEMENT.value,
+    StepEnum.POST_FLOORPLAN.value,
+    StepEnum.FLOORPLAN.value,
+    StepEnum.PREPLACE.value,
+    StepEnum.PLACEMENT.value,
+    SkippableStepEnum.DIFF_OPT.value,
+    StepEnum.DIFF_SIZING.value,
+    StepEnum.CTS.value,
+    StepEnum.LEGALIZATION.value,
+    SkippableStepEnum.TIMING_OPT.value,
+    StepEnum.ROUTING.value,
+    StepEnum.FILLER.value,
+)
+
+_DESIGN_PRODUCING_SET = frozenset(_DESIGN_PRODUCING_STEPS)
+
+_NETLIST_ONLY_ENTRY_STEPS = frozenset({StepEnum.PRE_FLOORPLAN.value, StepEnum.FLOORPLAN.value})
+
+
+def upstream_provenance_path(workspace_dir: Path | str) -> Path:
+    return Path(workspace_dir) / "home" / UPSTREAM_PROVENANCE_FILENAME
+
+
+def read_upstream_provenance(workspace_dir: Path | str) -> dict[str, Any] | None:
+    path = upstream_provenance_path(workspace_dir)
+    if not path.is_file():
+        return None
+    data = json_read(path)
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != UPSTREAM_PROVENANCE_SCHEMA_VERSION
+    ):
+        return None
+    return data
+
+
+def flow_steps(workspace_dir: Path, workspace: Any = None) -> list[dict[str, Any]]:
+    flow = getattr(workspace, "flow", None)
+    if flow is not None:
+        steps_fn = getattr(flow, "steps", None)
+        if callable(steps_fn):
+            steps = steps_fn()
+            if isinstance(steps, list) and steps:
+                return [dict(item) for item in steps if isinstance(item, Mapping)]
+        raw = getattr(flow, "data", None)
+        if isinstance(raw, Mapping) and isinstance(raw.get("steps"), list):
+            return [dict(item) for item in raw["steps"] if isinstance(item, Mapping)]
+    try:
+        document = load_flow_document(workspace_dir / "home" / "flow.json", validate_records=False)
+    except Exception:
+        return []
+    steps = document.get("steps", [])
+    return (
+        [dict(item) for item in steps if isinstance(item, Mapping)]
+        if isinstance(steps, list)
+        else []
+    )
+
+
+def _find_output_file(
+    output_dir: Path,
+    design: str,
+    step_name: str,
+    *,
+    preferred_suffixes: tuple[str, ...],
+    glob_patterns: tuple[str, ...],
+) -> Path | None:
+    if not output_dir.is_dir():
+        return None
+    if design:
+        for suffix in preferred_suffixes:
+            preferred = output_dir / f"{design}_{step_name}{suffix}"
+            if preferred.is_file():
+                return preferred
+    for pattern in glob_patterns:
+        matches = sorted(path for path in output_dir.glob(pattern) if path.is_file())
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def step_output_verilog(
+    workspace_dir: Path, steps: list[dict[str, Any]], step_name: str, design: str
+) -> Path | None:
+    step_dir = StepDirectories.from_records(workspace_dir, steps).path(step_name)
+    return _find_output_file(
+        step_dir / "output",
+        design,
+        step_name,
+        preferred_suffixes=(".v.gz", ".v"),
+        glob_patterns=("*.v.gz", "*.v"),
+    )
+
+
+def _step_output_def(
+    workspace_dir: Path, steps: list[dict[str, Any]], step_name: str, design: str
+) -> Path | None:
+    step_dir = StepDirectories.from_records(workspace_dir, steps).path(step_name)
+    return _find_output_file(
+        step_dir / "output",
+        design,
+        step_name,
+        preferred_suffixes=(".def.gz", ".def"),
+        glob_patterns=("*.def.gz", "*.def"),
+    )
+
+
+def _predecessor_design_step(parent_steps: list[dict[str, Any]], entry_step: str) -> str | None:
+    canonical = rtl2gds_step_names()
+    parent_order = [str(s.get("name", "")) for s in parent_steps if s.get("name")]
+    parent_states = {
+        str(s.get("name", "")): str(s.get("state", "")) for s in parent_steps if s.get("name")
+    }
+    if entry_step in parent_order:
+        prefix = parent_order[: parent_order.index(entry_step)]
+    elif canonical and entry_step in canonical:
+        cutoff = canonical.index(entry_step)
+        prefix = [
+            name for name in parent_order if name in canonical and canonical.index(name) < cutoff
+        ]
+    else:
+        prefix = parent_order
+    for candidate in reversed(prefix):
+        if (
+            candidate in _DESIGN_PRODUCING_SET
+            and parent_states.get(candidate) == StateEnum.Success.value
+        ):
+            return candidate
+    return None
+
+
+def _origin_entry_files(
+    workspace_dir: Path,
+    workspace: Any,
+    provenance: Mapping[str, Any] | None,
+) -> tuple[Path | None, Path | None]:
+    origin_dir = workspace_dir / "origin"
+    design_obj = getattr(workspace, "design", None) if workspace is not None else None
+    entry_v: Path | None = None
+    entry_def: Path | None = None
+    if design_obj is not None:
+        raw_v = getattr(design_obj, "origin_verilog", None)
+        if raw_v and Path(raw_v).is_file():
+            entry_v = Path(raw_v)
+        raw_def = getattr(design_obj, "origin_def", None)
+        if raw_def and Path(raw_def).is_file():
+            entry_def = Path(raw_def)
+    if entry_v is None and isinstance(provenance, Mapping):
+        recorded = provenance.get("entry_inputs", {}).get("verilog", {})
+        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
+            candidate = workspace_dir / recorded["path"]
+            if candidate.is_file():
+                entry_v = candidate
+    if entry_def is None and isinstance(provenance, Mapping):
+        recorded = provenance.get("entry_inputs", {}).get("def", {})
+        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
+            candidate = workspace_dir / recorded["path"]
+            if candidate.is_file():
+                entry_def = candidate
+    if entry_v is None and origin_dir.is_dir():
+        for pattern in ("*.v.gz", "*.v"):
+            matches = sorted(
+                p
+                for p in origin_dir.glob(pattern)
+                if p.is_file() and not p.name.startswith("golden_")
+            )
+            if len(matches) == 1:
+                entry_v = matches[0]
+                break
+    if entry_def is None and origin_dir.is_dir():
+        for pattern in ("*.def.gz", "*.def"):
+            matches = sorted(p for p in origin_dir.glob(pattern) if p.is_file())
+            if len(matches) == 1:
+                entry_def = matches[0]
+                break
+    return entry_v, entry_def
+
+
+def verify_hop_handoff(
+    child_dir: Path,
+    child_workspace: Any,
+    child_provenance: Mapping[str, Any] | None,
+    entry_step: str,
+    parent_dir: Path,
+    parent_steps: list[dict[str, Any]],
+    design: str,
+) -> tuple[bool, str]:
+    pred_step = _predecessor_design_step(parent_steps, entry_step)
+    if pred_step is None:
+        return False, f"Ancestor has no completed design step before '{entry_step}'."
+
+    child_v, child_def = _origin_entry_files(child_dir, child_workspace, child_provenance)
+    recorded_inputs = (
+        child_provenance.get("entry_inputs", {})
+        if isinstance(child_provenance, Mapping)
+        and isinstance(child_provenance.get("entry_inputs"), Mapping)
+        else {}
+    )
+    parent_v = step_output_verilog(parent_dir, parent_steps, pred_step, design)
+    if child_v is None or parent_v is None:
+        return (
+            False,
+            f"Cannot verify handoff netlist between '{entry_step}' and ancestor '{pred_step}'.",
+        )
+    child_v_digest = file_digest(child_v)
+    parent_v_digest = file_digest(parent_v)
+    if child_v_digest is None or parent_v_digest is None or child_v_digest[0] != parent_v_digest[0]:
+        return (
+            False,
+            f"Entry netlist SHA-256 does not match ancestor step '{pred_step}' output.",
+        )
+    recorded_v_sha = (
+        recorded_inputs.get("verilog", {}).get("sha256")
+        if isinstance(recorded_inputs.get("verilog"), Mapping)
+        else None
+    )
+    if isinstance(recorded_v_sha, str) and recorded_v_sha and child_v_digest[0] != recorded_v_sha:
+        return False, "Entry netlist was modified after fork creation."
+
+    needs_def = entry_step not in _NETLIST_ONLY_ENTRY_STEPS
+    if needs_def or child_def is not None:
+        parent_def = _step_output_def(parent_dir, parent_steps, pred_step, design)
+        if child_def is None or parent_def is None:
+            return (
+                False,
+                f"Cannot verify handoff DEF between '{entry_step}' and ancestor '{pred_step}'.",
+            )
+        child_def_digest = file_digest(child_def)
+        parent_def_digest = file_digest(parent_def)
+        if (
+            child_def_digest is None
+            or parent_def_digest is None
+            or child_def_digest[0] != parent_def_digest[0]
+        ):
+            return (
+                False,
+                f"Entry DEF SHA-256 does not match ancestor step '{pred_step}' output.",
+            )
+        recorded_def_sha = (
+            recorded_inputs.get("def", {}).get("sha256")
+            if isinstance(recorded_inputs.get("def"), Mapping)
+            else None
+        )
+        if (
+            isinstance(recorded_def_sha, str)
+            and recorded_def_sha
+            and child_def_digest[0] != recorded_def_sha
+        ):
+            return False, "Entry DEF was modified after fork creation."
+    return True, f"Verified SHA-256 handoff from ancestor step '{pred_step}'."
+
+
+def inherited_layout_mismatches(
+    workspace_dir: Path, provenance: Mapping[str, Any] | None
+) -> list[dict[str, str]]:
+    """Verify inherited filler layout outputs still match their recorded SHA-256 digests.
+
+    When a workspace forks after ``filler`` (for example from ``rcx``, ``sta``, or
+    ``harden``), inherited ``drc``/``lvs``/``post_route_lec`` results are only
+    valid while the filler DEF/Verilog/GDS remain byte-identical to what was
+    inherited from the source workspace.
+    """
+    if not isinstance(provenance, Mapping) or provenance.get("mode") != "continuation":
+        return []
+    inherited_steps = provenance.get("inherited_steps")
+    if not isinstance(inherited_steps, Mapping):
+        return []
+    filler_entry = inherited_steps.get(StepEnum.FILLER.value)
+    if not isinstance(filler_entry, Mapping):
+        return []
+    recorded_outputs = filler_entry.get("outputs")
+    if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
+        return []
+    mismatches: list[dict[str, str]] = []
+    for role, expected in recorded_outputs.items():
+        if not isinstance(expected, Mapping):
+            continue
+        rel_path = expected.get("path")
+        expected_sha = expected.get("sha256")
+        if not isinstance(rel_path, str) or not isinstance(expected_sha, str) or not expected_sha:
+            continue
+        candidate = workspace_dir / rel_path
+        if not candidate.is_file():
+            mismatches.append(
+                {
+                    "role": str(role),
+                    "path": rel_path,
+                    "reason": f"Inherited filler {role} output is missing.",
+                }
+            )
+            continue
+        actual = file_digest(candidate)
+        if actual is None or actual[0] != expected_sha:
+            mismatches.append(
+                {
+                    "role": str(role),
+                    "path": rel_path,
+                    "reason": (
+                        f"Inherited filler {role} output changed after fork; "
+                        "inherited DRC/LVS/LEC evidence is stale."
+                    ),
+                }
+            )
+    return mismatches

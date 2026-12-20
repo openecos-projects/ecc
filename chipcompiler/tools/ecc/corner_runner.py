@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.engine.memory import get_process_rss_mb, read_memory_status
-from chipcompiler.engine.worker import arm_parent_death_signal
+from chipcompiler.runtime.supervisor.memory import get_process_rss_mb, read_memory_status
+from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 from chipcompiler.tools.ecc.corner_supervisor import cancel_corners, finish_corner, start_corner
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.native_guard import install_native_crash_guard

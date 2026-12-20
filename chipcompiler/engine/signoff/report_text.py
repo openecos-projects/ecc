@@ -3,10 +3,10 @@
 Mechanical port of the ECOS Studio GUI text formatter
 (ecos/gui/packages/shared/src/utils/designReportFormatters/textFormatter.ts)
 so CLI and GUI render byte-identical reports from the same
-:class:`~chipcompiler.engine.signoff.report.DesignReportData`.
+:class:`~chipcompiler.engine.signoff.report_data.DesignReportData`.
 """
 
-from chipcompiler.engine.signoff.report import DesignReportData
+from chipcompiler.engine.signoff.report_data import DesignReportData
 
 WIDTH = 78
 _PLACEHOLDER = "-"

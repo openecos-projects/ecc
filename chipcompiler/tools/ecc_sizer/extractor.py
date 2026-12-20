@@ -1,13 +1,11 @@
 """First-party ecc-sizer ToolDiagnosticExtractor reading per-invocation tool-result.v1.json."""
 
-from __future__ import annotations
-
 import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.tools.protocol import ExtractionContext, Finding
+from chipcompiler.runtime.spi.tool import ExtractionContext, Finding
 
 RULES_FILE = Path(__file__).resolve().parent / "diagnostic-rules.v1.json"
 

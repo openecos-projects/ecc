@@ -89,13 +89,13 @@ def run_klayout_batch(
     for key, value in rd_vars.items():
         cmd.extend(["-rd", f"{key}={value}"])
 
-    from chipcompiler.engine.step.managed import InvocationSpec
-    from chipcompiler.tools.protocol import (
+    from chipcompiler.runtime.protocol.invocation import InvocationSpec
+    from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
-        get_active_managed_runner,
         get_active_upstream_generations,
         record_child_termination,
     )
+    from chipcompiler.runtime.spi.tool import get_active_managed_runner
 
     log_file = Path(log_path)
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -174,7 +174,7 @@ def run_klayout_batch(
         completed = subprocess.CompletedProcess(cmd, raw_rc, stdout, stderr)
         if inv_report.timed_out or effective or reason:
             from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
-            from chipcompiler.engine.step.arbitration import STOP_REASON_CODE
+            from chipcompiler.runtime.protocol.termination import STOP_REASON_CODE
 
             with suppress(OSError):
                 _save_log(log_file, stdout, stderr)

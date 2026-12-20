@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from chipcompiler.engine.step import process as step_subprocess
+from chipcompiler.engine.step import launch as step_subprocess
 from chipcompiler.engine.step.execution import execute_tool_step
 from test.engine import step_worker_fakes as fakes
 

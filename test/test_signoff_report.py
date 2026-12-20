@@ -482,7 +482,7 @@ class TestCollectWorkspaceReport:
             def collect_signoff_package(self, options):
                 calls.append(options)
 
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", FakeFlow)
+        monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow", FakeFlow)
         generate_text_report(_make_workspace(tmp_path), refresh_analysis=True)
         assert calls and calls[0].archive is False
         assert calls[0].materialize is False

@@ -1,7 +1,5 @@
 """ECC CLI root application & single CLI Boundary Guard (ADR-D3 / S7)."""
 
-from __future__ import annotations
-
 import json
 import os
 import sys
@@ -135,7 +133,7 @@ def repro_cmd(
 ) -> None:
     from pathlib import Path
 
-    from chipcompiler.engine.step.repro import run_repro
+    from chipcompiler.runtime.supervisor.repro import run_repro
 
     ws_path = Path(workspace or ".").resolve()
     out_path = Path(out).resolve() if out else None

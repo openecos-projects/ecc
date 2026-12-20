@@ -1,11 +1,15 @@
 """Bounded hierarchy check using frozen workspace RTL."""
 
 import re
-import subprocess
 import tempfile
+from pathlib import Path
 
 from chipcompiler.data.workspace import Workspace
 from chipcompiler.diagnostics.core.findings import Checks, finding
+from chipcompiler.diagnostics.core.model import ToolInvocationError
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+from chipcompiler.runtime.supervisor.observation import new_attempt_id
 from chipcompiler.tools.yosys.utility import get_yosys_runtime
 from chipcompiler.utility.filelist import parse_filelist
 
@@ -42,8 +46,8 @@ def check_hierarchy(checks: Checks, ws: Workspace) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="ecc-hierarchy-", dir="/tmp") as scratch:
             # Filenames are positional arguments. Only the validated identifier enters a command.
-            result = subprocess.run(
-                [
+            spec = InvocationSpec(
+                argv=(
                     *command,
                     "-Q",
                     "-T",
@@ -53,25 +57,33 @@ def check_hierarchy(checks: Checks, ws: Workspace) -> None:
                     "-p",
                     f"hierarchy -check -top {top}",
                     *map(str, sources),
-                ],
-                cwd=scratch,
+                ),
+                cwd=Path(scratch),
+                step_id="synthesis",
+                step_kind="synthesis",
+                capability="synthesis.rtl@1",
+                tool_id="yosys",
+                tool_version="unknown",
+                attempt_id=new_attempt_id(),
+                invocation_id="hierarchy",
                 env=env,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=30,
+                inherit_env=False,
+                timeout_sec=30,
             )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+            result = ProcessManagedToolRunner().invoke(spec)
+            if result.timed_out:
+                skipped("Yosys hierarchy check timed out after 30 seconds.")
+                return
+            stderr = result.stderr_log_path.read_text(errors="replace").strip()
+    except (OSError, ToolInvocationError) as exc:
         skipped(str(exc))
         return
-    if result.returncode:
+    if result.raw_returncode != 0:
         checks.report(
             "semantics",
             finding(
                 code,
-                result.stderr.strip().splitlines()[-1][:500]
-                if result.stderr.strip()
-                else "RTL hierarchy check failed.",
+                stderr.splitlines()[-1][:500] if stderr else "RTL hierarchy check failed.",
                 step="synthesis",
             ),
         )

@@ -1,20 +1,18 @@
 """Third-party Yosys ToolAdapter (ECC-side only; enforces returncode == 0 + artifact check)."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.engine.step.managed import InvocationSpec
-from chipcompiler.tools.protocol import (
+from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
     ManagedToolRunner,
     PreparedStep,
     ProbeContext,
     ProbeReport,
     StepReport,
-    ToolManifest,
     safe_run_extractor,
 )
 from chipcompiler.tools.yosys.extractor import YosysDiagnosticExtractor
@@ -84,9 +82,9 @@ class YosysToolAdapter:
         import os
 
         import chipcompiler.tools.yosys.runner as yosys_runner
-        from chipcompiler.engine.step.managed import ProcessManagedToolRunner
+        from chipcompiler.runtime.protocol.termination import get_active_attempt_id
+        from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
         from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.protocol import get_active_attempt_id
         from chipcompiler.tools.yosys import build_step_config
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 

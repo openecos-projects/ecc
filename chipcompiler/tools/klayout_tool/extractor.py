@@ -1,10 +1,8 @@
 """Third-party KLayout ToolDiagnosticExtractor (ECC-side only; zero upstream edits)."""
 
-from __future__ import annotations
-
 from typing import Any
 
-from chipcompiler.tools.protocol import ExtractionContext, Finding
+from chipcompiler.runtime.spi.tool import ExtractionContext, Finding
 
 
 class KLayoutDiagnosticExtractor:

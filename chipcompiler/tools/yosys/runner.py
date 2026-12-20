@@ -339,7 +339,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
             )
-            from chipcompiler.tools.protocol import record_child_termination
+            from chipcompiler.runtime.protocol.termination import record_child_termination
 
             record_child_termination(
                 {

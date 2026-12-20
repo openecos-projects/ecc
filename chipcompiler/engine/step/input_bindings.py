@@ -6,9 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data import Workspace
-from chipcompiler.data.handshake.messages import StepRequest, StepResponse, UpstreamResponse
+from chipcompiler.data.handshake.messages import StepRequest
 from chipcompiler.data.step import (
-    STEP_DIRECTORIES,
     recorded_step_directory,
     unindexed_step_directory,
 )
@@ -17,9 +16,9 @@ from chipcompiler.storage.artifacts.handshake import (
     link_requires_committed_verification,
     load_verified_response,
 )
-from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
-
-_DIRECTORY_STEPS = {directory: str(step) for step, directory in STEP_DIRECTORIES.items()}
+from chipcompiler.storage.artifacts.source import DIRECTORY_STEPS as _DIRECTORY_STEPS
+from chipcompiler.storage.artifacts.source import pin_accepted_source
+from chipcompiler.storage.generation.store import PinnedStepSnapshot
 
 
 def _authoritative_request_upstream(
@@ -32,7 +31,7 @@ def _authoritative_request_upstream(
     upstream link even when the step directory already appears in the ledger mapping (R12-03 /
     R13-04).
     """
-    from chipcompiler.tools.protocol import merge_upstream_generations
+    from chipcompiler.runtime.protocol.termination import merge_upstream_generations
 
     dir_to_step = _DIRECTORY_STEPS.copy()
     flow_obj = getattr(workspace, "flow", None)
@@ -115,38 +114,6 @@ def _authoritative_request_upstream(
             step_name = unindexed_step_directory(step_dir_name)
         authoritative = merge_upstream_generations(authoritative, {step_name: link.attempt_id})
     return authoritative
-
-
-def pin_accepted_source(
-    root: Path,
-    link: UpstreamResponse,
-    pins: ExitStack,
-) -> tuple[PinnedStepSnapshot, StepResponse]:
-    """Hold the accepted head until the caller finishes consuming its files."""
-    directory = root / link.step_directory
-    expected = _DIRECTORY_STEPS.get(unindexed_step_directory(link.step_directory), "step")
-    snapshot = pins.enter_context(pin_step_generation(directory, expected))
-    head = snapshot.head
-    if (
-        head is not None
-        and head.active_generation_id == link.attempt_id
-        and (not link.manifest_sha256 or head.manifest_sha256 == link.manifest_sha256)
-    ):
-        response = load_verified_response(
-            directory,
-            expected_step=head.step_id,
-            expected_attempt_id=head.active_generation_id,
-            expected_manifest_sha256=head.manifest_sha256,
-            require_success=True,
-            require_committed=True,
-        )
-        if response is not None:
-            return snapshot, response
-    raise WorkspaceError(
-        "artifact.corrupt_or_stale",
-        f"Unverified design source {directory}@{link.attempt_id}",
-        category="concurrency",
-    )
 
 
 def _output_path(path: Path, directory: Path) -> str:

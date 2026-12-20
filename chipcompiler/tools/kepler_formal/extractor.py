@@ -5,14 +5,13 @@ respects `--dump-only` (Exported), upstream SEC `PartiallyProved` (exit 1),
 and strictly prevents SEC `exit=0` without proof evidence from passing as Equivalent.
 """
 
-from __future__ import annotations
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from chipcompiler.tools.protocol import ExtractionContext, Finding
+from chipcompiler.runtime.protocol.termination import FATAL_NATIVE_SIGNAL_CODES
+from chipcompiler.runtime.spi.tool import ExtractionContext, Finding
 
 KeplerVerdict = Literal[
     "Equivalent",
@@ -48,15 +47,6 @@ _INCONCLUSIVE_MARKERS = (
 )
 
 
-_SIGNAL_CODES: dict[int, str] = {
-    4: "tool.illegal_instruction",
-    6: "tool.abort",
-    7: "tool.bus_error",
-    8: "tool.floating_point_exception",
-    11: "tool.segfault",
-}
-
-
 @dataclass(frozen=True)
 class KeplerClassification:
     verdict: KeplerVerdict
@@ -87,7 +77,7 @@ def classify_kepler_formal_output(
         return KeplerClassification(
             verdict="Error",
             proven=False,
-            canonical_code=_SIGNAL_CODES.get(signal_number, "step.killed"),
+            canonical_code=FATAL_NATIVE_SIGNAL_CODES.get(signal_number, "step.killed"),
             reason=f"kepler-formal terminated by signal {signal_number}",
             execution_status="crashed",
             domain_status="unknown",

@@ -4,17 +4,19 @@ from .flow.runner import EngineFlow
 from .rerun import StepRunResult
 from .signoff import SignoffPackageCollector, SignoffPackageOptions
 from .snapshot.store import EngineeringSnapshotError, open_workspace_snapshot
-from .step.process import execution_mode
+from .step.launch import execution_mode
 from .workspace.configuration import (
     apply_workspace_parameters,
     read_step_configuration,
     read_step_configuration_from_directory,
-    read_workspace_configuration,
-    read_workspace_configuration_from_directory,
     update_workspace_configuration,
     update_workspace_step_configuration,
 )
 from .workspace.execution import update_workspace_execution
+from .workspace.inspection import (
+    read_workspace_configuration,
+    read_workspace_configuration_from_directory,
+)
 from .workspace.lifecycle import (
     WorkspaceLifecycleError,
     apply_workspace_bindings,

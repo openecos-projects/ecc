@@ -28,7 +28,7 @@ from chipcompiler.data.flow.policy import (
 )
 from chipcompiler.data.step.failure_types import FailureKind, StepFailure
 from chipcompiler.data.step.notice_types import TARGET_DENSITY_IGNORED
-from chipcompiler.engine import EngineDB
+from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,
 )
@@ -44,7 +44,6 @@ from chipcompiler.engine.flow.completion import (
 from chipcompiler.engine.flow.completion import save_step_qor_facts as _save_step_qor_facts
 from chipcompiler.engine.flow.completion import sync_step_checklist as _sync_step_checklist
 from chipcompiler.engine.flow.workspace import FlowWorkspace
-from chipcompiler.engine.memory import read_memory_status
 from chipcompiler.engine.observers import (
     WaveObserver,
     notify_flow_observer,
@@ -53,13 +52,13 @@ from chipcompiler.engine.observers import (
     raise_if_cancelled,
 )
 from chipcompiler.engine.step.execution import (
-    STEP_WORKER_MODULE,
-    StepExecutionResult,
     execute_tool_step,
     record_tool_failure,
 )
 from chipcompiler.engine.wave import run_wave
 from chipcompiler.params.evidence import is_untouched_default
+from chipcompiler.runtime.protocol.worker import STEP_WORKER_MODULE, StepExecutionResult
+from chipcompiler.runtime.supervisor.memory import read_memory_status
 from chipcompiler.storage.ledger.writer import ledger_lock
 from chipcompiler.utility.tool_log import LogMark
 
@@ -310,7 +309,7 @@ class EngineFlow(FlowWorkspace):
         run alone has them.
         """
         workers = 1
-        from chipcompiler.engine.step import process as step_subprocess
+        from chipcompiler.engine.step import launch as step_subprocess
 
         if len(steps) > 1 and step_subprocess.is_enabled(self.workspace):
             workers = self._checker_parallelism(steps)

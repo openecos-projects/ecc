@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.runtime.protocol.termination import FATAL_NATIVE_SIGNAL_CODES
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
@@ -94,12 +95,12 @@ def _run_sizer_pass(
     from chipcompiler.replay.capture import anchor_native_capture
 
     anchor_native_capture()
-    from chipcompiler.engine.step.managed import InvocationSpec
-    from chipcompiler.tools.protocol import (
+    from chipcompiler.runtime.protocol.invocation import InvocationSpec
+    from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
-        get_active_managed_runner,
         record_child_termination,
     )
+    from chipcompiler.runtime.spi.tool import get_active_managed_runner
 
     cmd = get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)]
     active_runner = get_active_managed_runner()
@@ -205,21 +206,14 @@ def _run_sizer_pass(
         from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 
         signum = -result.returncode
-        sig_code_map = {
-            11: "tool.segfault",
-            6: "tool.abort",
-            7: "tool.bus_error",
-            8: "tool.floating_point_exception",
-            4: "tool.illegal_instruction",
-        }
-        if managed_timed_out and signum not in sig_code_map:
+        if managed_timed_out and signum not in FATAL_NATIVE_SIGNAL_CODES:
             code = "resource.step_timeout"
             err_kind = FailureKind.TOOL_ERROR.value
             conf = "confirmed"
         else:
-            code = sig_code_map.get(signum, "step.killed")
+            code = FATAL_NATIVE_SIGNAL_CODES.get(signum, "step.killed")
             err_kind = FailureKind.TOOL_CRASH.value
-            conf = "confirmed" if signum in sig_code_map else "unknown"
+            conf = "confirmed" if signum in FATAL_NATIVE_SIGNAL_CODES else "unknown"
         reason = _termination_reason(result.returncode)
         logger.error(
             "%s crashed for step %s: %s, fatal_log_line=%r",

@@ -11,8 +11,9 @@ operations on whole workspaces.
 
 ## Imports
 
-- May import `data`, `storage`, `project`, `tools`, `rtl2gds` and `params`. Don't add imports of
-  `chipcompiler.cli`.
+- Use `runtime` for process supervision, worker transport and tool protocols.
+  Engine coordinates `data`, `storage`, `project`, `tools`, `rtl2gds` and `params`.
+  Keep CLI imports out of engine. Use concrete modules for internal dependencies.
 - Use canonical storage APIs for generation, ledger and artifact operations. The former
   engine/storage modules preserve existing imports and module identity.
 - Native ECC initialization stays in worker-side call sites (enforced by a formal test).
