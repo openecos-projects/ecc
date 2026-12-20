@@ -4,7 +4,10 @@ from pathlib import Path
 
 import yaml
 
-from chipcompiler.data import (
+from chipcompiler.data.flow.controls import geometry_snapshot_requested
+from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.workspace.layout import (
     AnalysisPaths,
     ChecklistState,
     KeplerFormalData,
@@ -16,11 +19,8 @@ from chipcompiler.data import (
     ScriptPaths,
     StepFeature,
     SubflowState,
-    Workspace,
 )
-from chipcompiler.data.flow.controls import geometry_snapshot_requested
-from chipcompiler.data.step import new_step_directory
-from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.lec_result import build_lec_step_space, derive_golden_path, optional_path
 from chipcompiler.utility.path import require_path
 

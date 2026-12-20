@@ -19,21 +19,22 @@ from chipcompiler.compat.diagnostics import (
     workspace_context,
     workspace_fork,
 )
-from chipcompiler.data import Workspace, load_workspace
 from chipcompiler.data.flow.status import get_run_status, read_flow_json
 from chipcompiler.data.parameter_schema import validate_schema_type
 from chipcompiler.data.step_parameters import is_step_scoped, parse_step_key, step_key
 from chipcompiler.data.workspace.config_manifest import modified_derived_configs
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.names import invalid_workspace_name
 from chipcompiler.diagnostics.core.model import diagnostic_fingerprint
 from chipcompiler.diagnostics.workflows.aggregate import project_diagnosis
 from chipcompiler.diagnostics.workflows.repair import PROJECT, TIERS, Plan, _parameters
 from chipcompiler.params import validate_value, workspace_param_step, workspace_param_value
 from chipcompiler.project.config import resolve_pdk_root
-from chipcompiler.project.import_journal import read_without_recovery
-from chipcompiler.project.locking import manifest_lock
-from chipcompiler.project.manifest import base_design_from_config, load_manifest
+from chipcompiler.project.records.import_journal import read_without_recovery
+from chipcompiler.project.records.locking import manifest_lock
+from chipcompiler.project.records.manifest import base_design_from_config, load_manifest
 from chipcompiler.project.runtime_processes import identity_is_live
+from chipcompiler.storage.workspace import load_workspace
 from chipcompiler.utility import file_digest
 from chipcompiler.utility.workspace_lock import owns_workspace_lock, workspace_lock
 

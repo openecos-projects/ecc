@@ -107,7 +107,7 @@ def rejected_run_overrides(run_name: str, run_dir: str) -> CommandResult:
 
 def half_range_error(from_step: str, *, fresh_target: bool) -> CommandResult:
     """Error for ``--from`` without ``--to`` on a fresh run or ``workspace create``."""
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.selection import rtl2gds_step_names
 
     if fresh_target:
         chain = rtl2gds_step_names()
@@ -309,13 +309,13 @@ def _execute_existing_run(
     project = ctx.project
     project_dir = ctx.project_dir
     warnings = list(warning_records)
-    from chipcompiler.data import load_workspace
     from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
     from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
     )
     from chipcompiler.engine.reconcile import classify_workspace
+    from chipcompiler.storage.workspace import load_workspace
 
     def mismatch_error(reason: str) -> CommandResult:
         if reason.startswith("unsupported_schema_version"):

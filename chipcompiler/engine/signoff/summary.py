@@ -2,20 +2,20 @@
 
 from datetime import UTC, datetime
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.inputs import (
+    StepMetricStore,
+    _first_str,
+    _is_record,
+    _query,
+    collect_workspace_inputs,
+)
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
     DesignInfo,
     DesignReportData,
     DesignReportWarning,
     EvidenceProvenanceRecord,
-)
-from chipcompiler.engine.signoff.report_extract import (
-    StepMetricStore,
-    _first_str,
-    _is_record,
-    _query,
-    collect_workspace_inputs,
 )
 from chipcompiler.engine.signoff.report_sections import (
     _extract_congestion,

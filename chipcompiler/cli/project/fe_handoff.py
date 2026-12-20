@@ -37,7 +37,7 @@ from chipcompiler.cli.project.timing_template import (
     SDC_INPUT_TEMPLATE,
     render_timing_template,
 )
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     CONFIG_FILENAME,
     ManifestError,
     ProjectManifest,

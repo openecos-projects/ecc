@@ -1,4 +1,4 @@
-"""Compatibility exports for the original Python API."""
+"""Share the bounded artifact reader and its limits with legacy callers."""
 
 from chipcompiler.analysis.diagnostics.qor import read_workspace_qor as read_workspace_qor
 from chipcompiler.data.artifacts.read import ENGINEERING_SNAPSHOT_MAX_BYTES

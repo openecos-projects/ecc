@@ -41,6 +41,7 @@ _ALIASES = {
 }
 # These public entry points also expose domain records and read-only codecs.
 _EXPORTS = {
+    "data": {"storage.workspace"},
     "data.workspace": {"storage.workspace"},
     "data.workspace.loader": {"storage.workspace"},
     "data.handshake": {
@@ -89,8 +90,7 @@ def test_data_and_storage_dependencies(monkeypatch):
             assert exported == facades[source], source
         else:
             assert not deps.intersection(_ALIASES), source
-            if source != "data":  # Public exports include the workspace entry points.
-                assert not deps.intersection(_EXPORTS), source
+            assert not deps.intersection(_EXPORTS), source
             for target in deps:
                 assert not under(
                     target, "engine", "cli", "project", "analysis", "params", "rtl2gds"

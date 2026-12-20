@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from chipcompiler.data import LEC_STEP_TOOLS, ToolName
 from chipcompiler.data.flow.chain import StepChainInputs
+from chipcompiler.data.types import LEC_STEP_TOOLS, ToolName
 from chipcompiler.tools.chain import (
     apply_info_spef_override,
     build_workspace_step_for_info,
@@ -52,7 +52,7 @@ def init_db_engine_for_workspace_step(engine_flow, workspace_step):
 
 
 def success_state():
-    from chipcompiler.data import StateEnum
+    from chipcompiler.data.types import StateEnum
 
     return StateEnum.Success
 

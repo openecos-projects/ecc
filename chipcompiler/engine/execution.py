@@ -2,7 +2,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from chipcompiler.data import StateEnum, is_finished_step_state
+from chipcompiler.data.types import StateEnum, is_finished_step_state
 from chipcompiler.engine.observers import event_sink_for_workspace, execution_observer
 
 

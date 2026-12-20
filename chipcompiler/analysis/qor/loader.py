@@ -16,20 +16,18 @@ from chipcompiler.analysis.qor.calibration import CalibrationConfig, resolve_cal
 from chipcompiler.analysis.qor.gate_catalog import gate_metric_ids
 from chipcompiler.analysis.qor.metric_registry import SCORED_STEP_VALUES, metric_range_violation
 from chipcompiler.analysis.qor.metrics_contract import index_metric_records
-from chipcompiler.data import StateEnum, StepEnum
-from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
-from chipcompiler.rtl2gds.builder import resolve_no_clock
-from chipcompiler.tools.ecc.power_artifacts import power_step_path
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER,
-    STA_POWER_SUMMARY_FILENAME,
-    configured_sta_artifact_directories,
+from chipcompiler.analysis.qor.power import (
     read_power_step_summary_json,
     read_sta_power_summary_json,
-    read_sta_qor_summary,
 )
+from chipcompiler.analysis.qor.sta import configured_sta_artifact_directories, read_sta_qor_summary
+from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER, STA_POWER_SUMMARY_FILENAME
+from chipcompiler.data.artifacts.power import power_step_path
+from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.flow.selection import resolve_no_clock
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
 from chipcompiler.utility.json import JsonObject, finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
@@ -212,7 +210,7 @@ def _evidence_problem(step_dir: Path, cache: Path, raw: dict) -> str | None:
         and isinstance(source, dict)
         and source.get("kind") == "feature"
     ):
-        from chipcompiler.tools.ecc.feature_evidence import lvs_count
+        from chipcompiler.analysis.qor.physical import lvs_count
 
         payload = json_read(artifact)
         measured = lvs_count(payload) if isinstance(payload, dict) else None

@@ -11,20 +11,26 @@ Reads trusted `tool-index.v1.json` generated at build time from packaged
 
 import fnmatch
 import importlib
-import json
 import logging
-import os
-import tomllib
+import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.tool.manifest import (
-    ToolCapabilityProvision,
-    ToolManifest,
+from chipcompiler.data.tool.descriptors import FLOW_TOOLS as FLOW_TOOLS
+from chipcompiler.data.tool.descriptors import IMAGE_TOOLS as IMAGE_TOOLS
+from chipcompiler.data.tool.descriptors import TOOLS as TOOLS
+from chipcompiler.data.tool.descriptors import checks_dependency as checks_dependency
+from chipcompiler.data.tool.descriptors import tool_spec
+from chipcompiler.data.tool.manifests import TOOL_INDEX_PATH, plugin_paths
+from chipcompiler.data.tool.manifests import TOOLS_DIR as TOOLS_DIR
+from chipcompiler.data.tool.manifests import get_tool_manifest as get_tool_manifest
+from chipcompiler.data.tool.manifests import list_tool_manifests as list_tool_manifests
+from chipcompiler.data.tool.manifests import (
+    resolve_capability_providers as resolve_capability_providers,
 )
-from chipcompiler.data.types import ToolName
+from chipcompiler.data.tool.model import ToolCapabilityProvision as ToolCapabilityProvision
+from chipcompiler.data.tool.model import ToolManifest, ToolSpec
 from chipcompiler.diagnostics.core.model import ToolLoadError
 from chipcompiler.runtime.spi.tool import (
     ProbeContext,
@@ -32,131 +38,16 @@ from chipcompiler.runtime.spi.tool import (
     ToolDiagnosticExtractor,
 )
 
-TOOLS_DIR = Path(__file__).resolve().parent
-TOOL_INDEX_PATH = TOOLS_DIR / "tool-index.v1.json"
 TRUSTED_ENTRYPOINT_PREFIX = "chipcompiler.tools."
 
 
-@dataclass(frozen=True)
-class ToolSpec:
-    """Engine metadata for one registered tool."""
-
-    module: str
-    deferred: bool = False
-    skip_dependency_check: bool = False
-    closes_db_after_step: bool = False
-
-
-def _load_index_raw(index_path: Path = TOOL_INDEX_PATH) -> list[ToolManifest]:
-    if not index_path.is_file():
-        return []
-    raw = json.loads(index_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        raise ToolLoadError(
-            "tool-index",
-            "tool-index.v1.json has invalid schema_version",
-            code="contract.incompatible_schema",
-        )
-    manifests: list[ToolManifest] = []
-    for item in raw.get("tools", []):
-        provisions = tuple(
-            ToolCapabilityProvision(
-                capability=str(p["capability"]),
-                major=int(p["major"]),
-                transport=p["transport"],
-                result_protocol=p["result_protocol"],
-                mode=p.get("mode"),
-                backends=tuple(p.get("backends", ())),
-                extractor=p.get("extractor"),
-                fallback=p.get("fallback"),
-            )
-            for p in item.get("provides", ())
-        )
-        manifests.append(
-            ToolManifest(
-                schema_version=int(item.get("schema_version", 1)),
-                tool_id=str(item["tool_id"]),
-                distribution=str(item["distribution"]),
-                ownership=item["ownership"],
-                adapter_api=int(item.get("adapter_api", 1)),
-                entry=str(item["entry"]),
-                provides=provisions,
-                deferred=bool(item.get("deferred", False)),
-                skip_dependency_check=bool(item.get("skip_dependency_check", False)),
-                db_lifetime=item.get("db_lifetime", "shared"),
-                local_rules_path=item.get("local_rules_path"),
-            )
-        )
-    return manifests
-
-
-def _load_env_plugin_manifests() -> list[ToolManifest]:
-    """Discover optional external plugin tool.toml manifests via ECOS_TOOL_PLUGIN_MANIFESTS
-    (SPI-04).
-
-    Automatically registers each valid plugin's package root (`<tool.toml>.parent.parent`) onto
-    `chipcompiler.tools.__path__` so a fresh Worker process with ONLY `ECOS_TOOL_PLUGIN_MANIFESTS`
-    set can discover, build, and execute `chipcompiler.tools.<plugin>` without manual path patching.
-    """
-    import chipcompiler.tools as tools_pkg
-
-    raw = os.environ.get("ECOS_TOOL_PLUGIN_MANIFESTS", "").strip()
-    if not raw:
-        return []
-    out: list[ToolManifest] = []
-    for entry in raw.split(os.pathsep):
-        p = Path(entry.strip())
-        if not entry.strip() or not p.is_file():
-            continue
-        data = tomllib.loads(p.read_text(encoding="utf-8"))
-        manifest = ToolManifest.from_dict(data)
-        plugin_root = str(p.resolve().parent.parent)
-        if plugin_root not in tools_pkg.__path__:
-            tools_pkg.__path__.append(plugin_root)
-        out.append(manifest)
-    return out
-
-
-def list_tool_manifests(
-    *,
-    index_path: Path = TOOL_INDEX_PATH,
-    extra_manifests: tuple[ToolManifest, ...] = (),
-) -> tuple[ToolManifest, ...]:
-    """Return all registered tool manifests from build-time index and plugin manifests."""
-    merged: dict[str, ToolManifest] = {}
-    for m in _load_index_raw(index_path):
-        merged[m.tool_id] = m
-    for m in _load_env_plugin_manifests():
-        merged[m.tool_id] = m
-    for m in extra_manifests:
-        merged[m.tool_id] = m
-    return tuple(merged.values())
-
-
-def get_tool_manifest(
-    tool_id: str,
-    *,
-    index_path: Path = TOOL_INDEX_PATH,
-    extra_manifests: tuple[ToolManifest, ...] = (),
-) -> ToolManifest | None:
-    for m in list_tool_manifests(index_path=index_path, extra_manifests=extra_manifests):
-        if m.tool_id == tool_id:
-            return m
-    return None
-
-
-def resolve_capability_providers(
-    capability: str,
-    *,
-    index_path: Path = TOOL_INDEX_PATH,
-    extra_manifests: tuple[ToolManifest, ...] = (),
-) -> tuple[ToolManifest, ...]:
-    """Discover all tool manifests providing *capability* (accepts 'cap@1' or bare 'cap')."""
-    matched: list[ToolManifest] = []
-    for m in list_tool_manifests(index_path=index_path, extra_manifests=extra_manifests):
-        if capability in m.capabilities or any(p.capability == capability for p in m.provides):
-            matched.append(m)
-    return tuple(matched)
+def _activate_plugins() -> None:
+    """Expose external packages to a fresh worker only when loading executable code."""
+    search_path = sys.modules[__name__.rpartition(".")[0]].__path__
+    for path in plugin_paths():
+        root = str(path.resolve().parent.parent)
+        if root not in search_path:
+            search_path.append(root)
 
 
 def _assert_trusted_entrypoint(tool_id: str, entrypoint: str) -> tuple[str, str]:
@@ -188,6 +79,7 @@ def _assert_trusted_entrypoint(tool_id: str, entrypoint: str) -> tuple[str, str]
 
 def _import_symbol(tool_id: str, entrypoint: str) -> Any:
     mod_name, attr_name = _assert_trusted_entrypoint(tool_id, entrypoint)
+    _activate_plugins()
     try:
         module = importlib.import_module(mod_name)
     except Exception as exc:
@@ -262,46 +154,6 @@ def resolve_extractor_for_version(
     return default
 
 
-# ---------------------------------------------------------------------------
-# Backwards-compatible table for existing engine flow callers (backed by tool-index.v1.json)
-# ---------------------------------------------------------------------------
-
-
-TOOLS: dict[ToolName, ToolSpec] = {
-    ToolName.YOSYS: ToolSpec("yosys"),
-    ToolName.ECC: ToolSpec("ecc"),
-    ToolName.DREAMPLACE: ToolSpec("ecc_dreamplace", deferred=True),
-    ToolName.SIZER: ToolSpec(
-        "ecc_sizer",
-        deferred=True,
-        skip_dependency_check=True,
-        closes_db_after_step=True,
-    ),
-    ToolName.KEPLER_FORMAL: ToolSpec("kepler_formal", skip_dependency_check=True),
-    ToolName.KLAYOUT: ToolSpec(
-        "klayout_tool",
-        deferred=True,
-        skip_dependency_check=True,
-        closes_db_after_step=True,
-    ),
-}
-
-FLOW_TOOLS = frozenset(TOOLS)
-IMAGE_TOOLS = frozenset({ToolName.KLAYOUT})
-
-
-def tool_spec(name: object) -> ToolSpec | None:
-    try:
-        return TOOLS[ToolName(name)]
-    except ValueError:
-        return None
-
-
-def checks_dependency(name: object, *, requested: bool = True) -> bool:
-    spec = tool_spec(name)
-    return requested and not (spec is not None and spec.skip_dependency_check)
-
-
 def _module_identity(
     name: object,
     *,
@@ -348,6 +200,7 @@ def load_tool(
             raise ToolLoadError(str(name), "unknown tool name", code="tool.unknown")
         return None
     module_name, _spec = identity
+    _activate_plugins()
 
     try:
         eda_module = importlib.import_module(f"chipcompiler.tools.{module_name}")
@@ -387,4 +240,5 @@ def load_builder(name: object):
     if identity is None:
         raise ImportError(f"unknown tool: {name!r}")
     module_name, _spec = identity
+    _activate_plugins()
     return importlib.import_module(f"chipcompiler.tools.{module_name}.builder")

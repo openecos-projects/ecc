@@ -1,7 +1,7 @@
 from copy import deepcopy
 from enum import Enum
 
-from chipcompiler.data import StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.storage.ledger.writer import invalidate_for_subflow
 from chipcompiler.tools.subflow import SubFlow, stage_template
 

@@ -6,16 +6,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data.types import StepEnum
-from chipcompiler.engine.signoff.models import SignoffPackageIssue
-from chipcompiler.tools.ecc.power_artifacts import power_report_source_path
-from chipcompiler.tools.ecc.sta_qor import (
+from chipcompiler.analysis.qor.sta import sta_artifact_directory
+from chipcompiler.data.artifacts.names import (
     STA_POWER_REPORT_FILENAME,
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
     STA_TIMING_PATHS_FILENAME,
-    sta_artifact_directory,
 )
+from chipcompiler.data.artifacts.power import power_report_source_path
+from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.models import SignoffPackageIssue
 from chipcompiler.utility import file_digest
 
 StepSource = Callable[[str], tuple[Path, str | None, bool]]
@@ -366,7 +366,7 @@ class PackageFiles:
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
         rcx_output_dir = rcx_dir / "output"
-        from chipcompiler.tools.ecc.spef_io import published_spefs
+        from chipcompiler.storage.artifacts.spef import published_spefs
 
         spef_paths = published_spefs(rcx_output_dir)
         published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}

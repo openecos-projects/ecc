@@ -13,8 +13,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.project.manifest import ManifestError, ProjectManifest
 from chipcompiler.project.manifest_write import now_iso, update_manifest
+from chipcompiler.project.records.manifest import ManifestError, ProjectManifest
 from chipcompiler.project.retention import is_intentionally_unregistered
 
 INVALID_WORKSPACE = "invalid-workspace"

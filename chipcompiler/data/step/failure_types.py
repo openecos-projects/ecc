@@ -31,6 +31,14 @@ from typing import NotRequired, TypedDict
 
 from chipcompiler.diagnostics.core.model import RemediationAction
 
+#: Distinct error lines kept as evidence: the first and the last ones.
+MAX_ERROR_LINES = 3
+#: Warnings kept before a crash; a crash is often explained by an earlier warning.
+MAX_CRASH_CLUES = 2
+#: Log lines shown when the log has no error line.
+MAX_TAIL_LINES = 3
+MAX_TEXT_LENGTH = 300
+
 
 class FailureKind(enum.StrEnum):
     TOOL_ERROR = "tool_error"

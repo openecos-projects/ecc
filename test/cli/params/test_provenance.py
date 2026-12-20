@@ -19,7 +19,7 @@ class TestCliProvenance:
             os.makedirs(os.path.join(run_dir, "home"), exist_ok=True)
             return workspace_obj
 
-        monkeypatch.setattr("chipcompiler.data.create_workspace", fake_create)
+        monkeypatch.setattr("chipcompiler.storage.workspace.create_workspace", fake_create)
         monkeypatch.setattr(
             "chipcompiler.engine.EngineFlow",
             type(
@@ -85,7 +85,7 @@ class TestCliProvenance:
             os.makedirs(os.path.join(run_dir, "home"), exist_ok=True)
             return workspace_obj
 
-        monkeypatch.setattr("chipcompiler.data.create_workspace", fake_create)
+        monkeypatch.setattr("chipcompiler.storage.workspace.create_workspace", fake_create)
         monkeypatch.setattr(
             "chipcompiler.engine.EngineFlow",
             type(
@@ -158,7 +158,7 @@ class TestCliProvenance:
             os.makedirs(os.path.join(run_dir, "home"), exist_ok=True)
             return workspace_obj
 
-        monkeypatch.setattr("chipcompiler.data.create_workspace", fake_create)
+        monkeypatch.setattr("chipcompiler.storage.workspace.create_workspace", fake_create)
         monkeypatch.setattr(
             "chipcompiler.engine.EngineFlow",
             type(

@@ -21,7 +21,7 @@ from chipcompiler.diagnostics.workflows.aggregate import (
     project_diagnosis,
 )
 from chipcompiler.project.consistency import REFRESH_STAGING, find_inconsistencies
-from chipcompiler.project.manifest import load_manifest
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.storage.ledger.results import apply_step_results
 from chipcompiler.utility.tool_log import leveled_lines
 

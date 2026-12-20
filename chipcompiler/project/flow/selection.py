@@ -128,7 +128,7 @@ def toggled_skip_steps(
     Steps are canonical step names. Raises ``ValueError`` for an
     unknown step or a step both enabled and disabled.
     """
-    from chipcompiler.data import StepEnum
+    from chipcompiler.data.types import StepEnum
     from chipcompiler.rtl2gds import normalize_skip_steps
 
     if any(str(name) == StepEnum.LEC.value for name in (*enable, *disable)):

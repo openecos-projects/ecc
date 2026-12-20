@@ -14,7 +14,7 @@ from chipcompiler.diagnostics.core.model import DiagnosticEvidence, DiagnosticRe
 from chipcompiler.diagnostics.core.parallel import checker_roots
 from chipcompiler.diagnostics.core.ranking import rank_diagnostics
 from chipcompiler.project.consistency import REFRESH_STAGING, find_inconsistencies
-from chipcompiler.project.manifest import load_manifest
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.storage.ledger.results import apply_step_results
 from chipcompiler.utility.tool_log import leveled_lines
 

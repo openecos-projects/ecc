@@ -3,7 +3,7 @@
 import json
 import struct
 
-from .binary_frame import FULL_KEYS, GRID_FIELDS, GRID_FORMAT, NET, bounded, state_sections
+from .binary.format import FULL_KEYS, GRID_FIELDS, GRID_FORMAT, NET, bounded, state_sections
 from .grids import canonical_shape_key, grid_object
 
 

@@ -17,7 +17,7 @@ def report_mocks(monkeypatch):
         flow=SimpleNamespace(data={}),
         config={},
     )
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", lambda _path: workspace)
 
     from types import SimpleNamespace as NS
 
@@ -257,7 +257,7 @@ class TestReportChecklist:
         from types import SimpleNamespace as NS
 
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: NS(
                 directory="/tmp/x", name="g", flow=NS(data={}), design=NS(name="g"), config={}
             ),
@@ -352,7 +352,7 @@ class TestReportWorkspaceResolution:
         self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
     ):
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: pytest.fail("missing workspaces must be rejected before workspace load"),
         )
 

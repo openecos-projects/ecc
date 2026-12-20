@@ -1,7 +1,5 @@
 """Entry point for source and frozen one-shot step workers."""
 
-from functools import partial
-
 from chipcompiler.engine.step.input_bindings import _authoritative_request_upstream
 from chipcompiler.engine.step.launch import (
     _restore_rcx_outputs,
@@ -10,6 +8,7 @@ from chipcompiler.engine.step.launch import (
     execution_mode,
     is_enabled,
 )
+from chipcompiler.engine.step.launch import logger as logger
 from chipcompiler.engine.step.worker.arbitration import (
     _attach_d5_arbitration,
     _diagnostic_matches_attempt,
@@ -22,6 +21,7 @@ from chipcompiler.engine.step.worker.runner import (
     _ResultFileObserver,
     _write_staged_text_safe,
 )
+from chipcompiler.engine.step.worker.runner import main as _worker_main
 from chipcompiler.engine.step.worker.runner import (
     run_step_worker as _run_step_worker,
 )
@@ -57,6 +57,8 @@ __all__ = [
     "execute_step_subprocess",
     "execution_mode",
     "is_enabled",
+    "logger",
+    "worker",
     "main",
     "missing_design_data",
     "run_step_worker",
@@ -82,21 +84,7 @@ def run_step_worker(payload: dict, result: dict, flush, *, flow_factory, tool_ru
 
 
 def main() -> int:
-    import chipcompiler.tools as tools_pkg
-    from chipcompiler.engine.flow.runner import EngineFlow
-    from chipcompiler.tools.eda import run_step as default_run_step
-    from chipcompiler.tools.eda import run_step_report as default_run_step_report
-
-    current_report_runner = getattr(tools_pkg, "run_step_report", default_run_step_report)
-    if (
-        tools_pkg.run_step is not default_run_step
-        and current_report_runner is default_run_step_report
-    ):
-        runner_fn = tools_pkg.run_step
-    else:
-        runner_fn = current_report_runner
-    handler = partial(run_step_worker, flow_factory=EngineFlow, tool_runner=runner_fn)
-    return worker.worker_main(handler)
+    return _worker_main(run_step_worker)
 
 
 if __name__ == "__main__":

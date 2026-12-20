@@ -1,7 +1,8 @@
 from typing import TYPE_CHECKING
 
-from chipcompiler.data import EccStep, StepEnum, Workspace
-from chipcompiler.data.step_config_reads import ConfigRead
+from chipcompiler.data.tool.config_reads import ECC_READS as STEP_CONFIG_READS
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 
 from .builder import build_step, build_step_config, build_step_space
 from .checklist import EccChecklist
@@ -46,36 +47,6 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
             raise error
     return ok
 
-
-#: The workspace configs each ECC-Tools step reads (``ToolModule``).
-STEP_CONFIG_READS = {
-    StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan")),
-    StepEnum.MACRO_PLACEMENT: (
-        ConfigRead("db"),
-        ConfigRead("floorplan", ("macro_placer",)),
-        ConfigRead("floorplan", ("io_placer",)),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
-        ConfigRead("macro_location"),
-    ),
-    StepEnum.POST_FLOORPLAN: (
-        ConfigRead("db"),
-        ConfigRead("floorplan"),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
-        ConfigRead("macro_location"),
-    ),
-    StepEnum.PLACEMENT: (ConfigRead("db"),),
-    StepEnum.CTS: (ConfigRead("db"), ConfigRead("cts")),
-    StepEnum.ROUTING: (ConfigRead("db"), ConfigRead("routing")),
-    StepEnum.DRC: (ConfigRead("db"), ConfigRead("drc")),
-    StepEnum.ANTENNA_CHECK: (ConfigRead("db"),),
-    StepEnum.LEGALIZATION: (ConfigRead("db"),),
-    StepEnum.FILLER: (ConfigRead("db"), ConfigRead("filler")),
-    StepEnum.RCX: (ConfigRead("db"), ConfigRead("rcx")),
-    StepEnum.STA: (ConfigRead("db"), ConfigRead("rcx"), ConfigRead("sta")),
-    StepEnum.EMIR: (ConfigRead("db"), ConfigRead("emir")),
-}
 
 __all__ = [
     "STEP_CONFIG_READS",

@@ -143,11 +143,11 @@ def import_managed_workspace(
     (the runtime import path, which also permits workspaces outside the
     project root).
     """
-    from chipcompiler.project.manifest import ManifestError
     from chipcompiler.project.manifest_write import (
         append_workspace_entry,
         manifest_range_for_steps,
     )
+    from chipcompiler.project.records.manifest import ManifestError
 
     def register(metadata: ExistingWorkspaceMetadata) -> str:
         try:

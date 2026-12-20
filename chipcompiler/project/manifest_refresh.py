@@ -2,8 +2,8 @@
 
 """Compatibility exports for schema-v1 workspace registration."""
 
-from chipcompiler.project.manifest import PRESET_MANIFEST_RANGE as PRESET_MANIFEST_RANGE
 from chipcompiler.project.manifest_write import now_iso, update_manifest
+from chipcompiler.project.records.manifest import PRESET_MANIFEST_RANGE as PRESET_MANIFEST_RANGE
 from chipcompiler.project.registration.derived import (
     _LEDGER_TO_MANIFEST_STATUS as _LEDGER_TO_MANIFEST_STATUS,
 )

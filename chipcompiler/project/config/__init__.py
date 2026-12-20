@@ -15,7 +15,7 @@ from chipcompiler.project.config.model import (
     _resolve_path as _resolve_path,
 )
 from chipcompiler.project.inputs.timing import resolve_timing_input_metadata
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
 from .fields import (
@@ -90,7 +90,7 @@ def reload_project_config_in_dir(
 def load_project_config(
     config_path: str, *, dir_fd: int | None = None, blocking: bool = True
 ) -> ProjectConfig:
-    from chipcompiler.project.import_journal import run_project_read_consistent
+    from chipcompiler.project.records.import_journal import run_project_read_consistent
 
     project_dir = os.path.dirname(os.path.abspath(config_path))
     return run_project_read_consistent(
@@ -234,7 +234,7 @@ def resolve_max_parallel_steps(cfg: ProjectConfig | None) -> int:
     ``validate_project_config`` reports), so no caller renders, edits or runs
     with an unusable cap.
     """
-    from chipcompiler.data import DEFAULT_MAX_PARALLEL_STEPS
+    from chipcompiler.data.types import DEFAULT_MAX_PARALLEL_STEPS
 
     declared = None if cfg is None else cfg.flow_max_parallel_steps
     if declared is None:

@@ -319,7 +319,7 @@ def test_run_path_selector_registers_and_resumes_existing_external_workspace(
             return bool(self.workspace.flow.data.get("steps", []))
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda _path: type(
             "Workspace",
             (),

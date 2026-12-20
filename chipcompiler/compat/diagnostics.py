@@ -26,7 +26,7 @@ from chipcompiler.cli.project import run_preflight as run
 from chipcompiler.cli.project.config import validate_project_config
 from chipcompiler.cli.project.effective_config import validate_effective
 from chipcompiler.data.flow.plan import PlannedStep
-from chipcompiler.data.workspace import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.findings import Checks
 from chipcompiler.diagnostics.workflows import aggregate as reports
 from chipcompiler.diagnostics.workflows import preflight

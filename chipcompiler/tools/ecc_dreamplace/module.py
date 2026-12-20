@@ -9,13 +9,13 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
-from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.timing_constraints import (
-    prepare_timing_context,
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.execution.constraints import (
     reads_clock_tree,
     step_tcl_path,
 )
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.utility.path import optional_path
 
 from .run_modes import GEOMETRY_ONLY_CONFIG, MODE_FLAGS, DreamplaceRunMode
@@ -47,7 +47,7 @@ class DreamplaceModule:
         self.input_verilog = optional_path(input_verilog)
         self.output_def = optional_path(output_def)
         self.output_verilog = optional_path(output_verilog)
-        from .builder import step_config_path
+        from .config import step_config_path
 
         self.param_path = step_config_path(workspace, step)
         self.result_dir = str(step.data.workdir_for(step.name))
@@ -65,7 +65,7 @@ class DreamplaceModule:
 
             config = apply_diff_opt_defaults(config)
         elif mode is DreamplaceRunMode.DIFF_SIZING:
-            from .builder import _apply_diff_sizing_defaults
+            from .config import _apply_diff_sizing_defaults
 
             config = _apply_diff_sizing_defaults(config)
         elif mode is not DreamplaceRunMode.PLACEMENT:
@@ -145,8 +145,10 @@ class DreamplaceModule:
         if rc_tcl and not Path(rc_tcl).is_file():
             raise FileNotFoundError(f"OpenROAD RC Tcl does not exist: {rc_tcl}")
 
-        prepare_timing_context(self.workspace, self.step, self.ecc_module)
+        if self.ecc_module is not None:
+            from chipcompiler.tools.ecc.execution.constraints import prepare_loaded_context
 
+            prepare_loaded_context(self.workspace, self.step, self.ecc_module)
         return {
             **existing,
             "tech_lef": getattr(self.workspace.pdk, "tech", None) or "",

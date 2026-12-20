@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.data.tool.model import ToolManifest
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
 from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
@@ -82,9 +82,9 @@ class YosysToolAdapter:
         import os
 
         import chipcompiler.tools.yosys.runner as yosys_runner
+        from chipcompiler.data.workspace.logging import log_workspace_step
         from chipcompiler.runtime.protocol.termination import get_active_attempt_id
         from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
-        from chipcompiler.tools.eda import log_workspace_step
         from chipcompiler.tools.yosys import build_step_config
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 

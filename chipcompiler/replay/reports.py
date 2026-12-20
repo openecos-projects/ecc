@@ -3,13 +3,13 @@
 import hashlib
 from pathlib import Path
 
-from chipcompiler.replay.storage import current_artifact, read_json
-from chipcompiler.tools.ecc.metrics import (
+from chipcompiler.data.artifacts.spef import (
     SPEF_CAPACITANCE_UNIT_TO_FF,
     spef_entry_value,
+    spef_logical_stem,
     spef_unit_scale,
 )
-from chipcompiler.tools.ecc.spef_io import spef_logical_stem
+from chipcompiler.replay.storage import current_artifact, read_json
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 

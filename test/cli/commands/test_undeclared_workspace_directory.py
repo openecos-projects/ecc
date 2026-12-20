@@ -93,7 +93,7 @@ def _spy_engine(monkeypatch, flow_json: Path) -> dict:
         return StepRunResult(ok=True, executed=("synthesis",))
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda _path: type(
             "Workspace", (), {"flow": type("FlowData", (), {"path": flow_json, "data": {}})()}
         )(),

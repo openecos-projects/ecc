@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def prepare(workspace, step) -> str | None:
     """Invalidate a rerun before DB initialization, even when capture is disabled."""
-    from chipcompiler.replay.capture import SUPPORTED, read_settings
+    from chipcompiler.replay.settings import SUPPORTED, read_settings
 
     root = replay_root(step)
     if root is None:

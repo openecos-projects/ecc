@@ -367,7 +367,7 @@ def flow_step_policy(step: StepBaseEnum | str, *, tool: str | None = None) -> Fl
         return FLOW_STEP_POLICIES[inserted_step_kind(value) or value]
     except KeyError:
         if tool:
-            from chipcompiler.tools.registry import get_tool_manifest
+            from chipcompiler.data.tool.manifests import get_tool_manifest
 
             manifest = get_tool_manifest(tool)
             if manifest is not None and manifest.distribution == "plugin":

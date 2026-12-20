@@ -5,8 +5,8 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import StateEnum
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.transaction import (
     WorkspaceFileTransaction,
     recover_workspace_file_transaction,

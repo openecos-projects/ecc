@@ -14,16 +14,17 @@ import tarfile
 import time
 from pathlib import Path
 
-from chipcompiler.data import (
+from chipcompiler.data.checklist import workspace_checklist_path
+from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import (
     POST_HARDEN_GDS_STEPS,
     POST_HARDEN_STEPS,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
-    Workspace,
-    workspace_checklist_path,
 )
-from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.engine.signoff.analysis import CollectorAnalysisMixin
 from chipcompiler.engine.signoff.discovery import CollectorDiscoveryMixin
 from chipcompiler.engine.signoff.files import PackageFiles

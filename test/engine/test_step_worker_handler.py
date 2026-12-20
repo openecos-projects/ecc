@@ -81,7 +81,7 @@ def _patch_worker_dependencies(monkeypatch, tmp_path, step, flow, run_step, *, b
         assert kwargs["initialize_config"] is False
         return step if built is None else built
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", load_workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", load_workspace)
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow", lambda workspace: flow)
     monkeypatch.setattr("chipcompiler.tools.create_step", create_step)
     monkeypatch.setattr("chipcompiler.tools.run_step", run_step)
@@ -185,7 +185,7 @@ def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):
     before = ledger_path.read_bytes()
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda directory, *, read_only=False: workspace,
     )
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow", lambda _workspace: flow)
@@ -270,7 +270,7 @@ def test_worker_main_records_exceptions(monkeypatch, tmp_path):
     def broken_loader(directory, *, read_only=False):
         raise OSError("no workspace")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", broken_loader)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", broken_loader)
     monkeypatch.setattr(sys, "stdin", _payload_stream(tmp_path, step, result_path))
 
     assert step_subprocess.main() == 1

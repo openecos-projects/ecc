@@ -9,24 +9,13 @@ import re
 import struct
 from collections import defaultdict
 
+from .binary.format import FULL_KEYS as FULL_KEYS
+from .binary.format import GRID_FIELDS, GRID_FORMAT, NET, bounded, state_sections
+from .binary.format import PATCH_KEYS as PATCH_KEYS
+from .binary.format import BinaryLimit as BinaryLimit
 from .grids import extract_regular_grids
 
-GRID_FORMAT = "IIIBBqqqqqqI"
-GRID_FIELDS = (
-    "axis",
-    "has_segment",
-    "span_lo",
-    "span_hi",
-    "width",
-    "bbox_pad",
-    "origin",
-    "pitch",
-    "count",
-)
-FULL_KEYS = ("touched", "restored")
-PATCH_KEYS = ("touched_add", "deleted_remove", "restored_add", "restored_remove")
 CANONICAL = re.compile(r"g:(.+):([0-9a-f]{16}):(0|[1-9][0-9]{0,9})\Z", re.DOTALL)
-NET = (None, "power", "signal", "pin")
 COLUMNS = {
     "kind",
     "bbox",
@@ -39,13 +28,6 @@ COLUMNS = {
     "segment",
     "pins",
 }
-
-
-def state_sections(checkpoint, incremental):
-    if checkpoint or not incremental:
-        yield FULL_KEYS, "deleted"
-    if incremental:
-        yield PATCH_KEYS, "deleted_add"
 
 
 def compact_json(value):
@@ -66,16 +48,6 @@ def canonical(key):
     m = CANONICAL.fullmatch(key)
     if m and (ordinal := int(m[3])) <= 0xFFFFFFFF:
         return m[1], int(m[2], 16), ordinal
-
-
-class BinaryLimit(ValueError):
-    """The frame needs the JSON representation to preserve its contents."""
-
-
-def bounded(value, maximum):
-    if value > maximum:
-        raise BinaryLimit(f"ERB1 limit exceeded: {value} > {maximum}")
-    return value
 
 
 class Writer:

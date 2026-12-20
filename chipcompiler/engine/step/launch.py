@@ -8,17 +8,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from chipcompiler.data import (
-    EccOutput,
-    StepEnum,
-    Workspace,
-    WorkspaceStep,
-    is_sta_step,
-)
 from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, HandshakeError, load_response
 from chipcompiler.data.handshake.messages import ResponseStatus, StepResponse
 from chipcompiler.data.step.failure_types import FailureKind
-from chipcompiler.data.types import AnalysisData
+from chipcompiler.data.types import AnalysisData, StepEnum, is_sta_step
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.engine.step.worker.arbitration import (
     _attach_d5_arbitration,
     _diagnostic_matches_attempt,
@@ -158,7 +153,7 @@ def execute_step_subprocess(
         workspace.logger.info("[STEP] %s pid=%s worker started", step_tag, process.pid)
         memory_reader = get_process_rss_mb
         if is_sta_step(workspace_step):
-            from chipcompiler.tools.ecc.sta_parallel import get_sta_process_rss_mb
+            from chipcompiler.tools.ecc.execution.parallel import get_sta_process_rss_mb
 
             memory_reader = get_sta_process_rss_mb
         start_memory_mb = memory_reader(process.pid)

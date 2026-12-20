@@ -12,6 +12,20 @@ DRC statis-CSV parsing (the DRC stage metrics already carry the counts).
 
 # Data contract, parsers, and lookup helpers live in sibling modules to keep
 # each under the repo's file-size bar; re-exported here as the public surface.
+from chipcompiler.engine.signoff.inputs import (  # noqa: F401
+    StepMetricStore,
+    _find_metric_in_record,
+    _first_str,
+    _get_nested_value,
+    _is_record,
+    _parse_corner_attributes,
+    _parse_number,
+    _query,
+    format_duration,
+    parse_power_rpt,
+    parse_qor_summary_rpt,
+    parse_runtime_seconds,
+)
 from chipcompiler.engine.signoff.report_data import (  # noqa: F401
     PARAMETERS_STAGE,
     ClockMetrics,
@@ -28,20 +42,6 @@ from chipcompiler.engine.signoff.report_data import (  # noqa: F401
     StageExecutionRecord,
     TimingMetrics,
     VerificationMetrics,
-)
-from chipcompiler.engine.signoff.report_extract import (  # noqa: F401
-    StepMetricStore,
-    _find_metric_in_record,
-    _first_str,
-    _get_nested_value,
-    _is_record,
-    _parse_corner_attributes,
-    _parse_number,
-    _query,
-    format_duration,
-    parse_power_rpt,
-    parse_qor_summary_rpt,
-    parse_runtime_seconds,
 )
 from chipcompiler.engine.signoff.report_sections import (  # noqa: F401
     _AREA_STAGES,

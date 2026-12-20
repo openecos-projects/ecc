@@ -109,7 +109,7 @@ def macro_show(args, ctx: CommandContext) -> CommandResult:
 
 
 def _show_workspace_macros(ctx: CommandContext, workspace, schema) -> CommandResult:
-    from chipcompiler.data.workspace import workspace_config_paths
+    from chipcompiler.data.workspace.paths import workspace_config_paths
 
     placements = _workspace_placements(workspace, schema)
     file_path = workspace_config_paths(workspace.directory)["macro_location"]

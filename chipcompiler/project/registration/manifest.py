@@ -3,19 +3,19 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
-from chipcompiler.project.manifest import (
-    MANIFEST_FILENAME,
-    PRESET_MANIFEST_RANGE,
-    ManifestError,
-    load_manifest,
-    validate_manifest_range,
-)
 from chipcompiler.project.manifest_write import (
     build_project_document,
     check_workspace_registration,
     manifest_workspace_entry,
     update_manifest,
     write_manifest_if_absent,
+)
+from chipcompiler.project.records.manifest import (
+    MANIFEST_FILENAME,
+    PRESET_MANIFEST_RANGE,
+    ManifestError,
+    load_manifest,
+    validate_manifest_range,
 )
 from chipcompiler.project.registration.derived import (
     apply_derived_fields,

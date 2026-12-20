@@ -102,7 +102,7 @@ def validate_new_workspace_location(path: str, project_dir: str, registered_path
 
 
 def workspace_replacement_error(project_dir: str, path: str) -> str | None:
-    from chipcompiler.project.manifest import ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
     try:
         nested = load_manifest(project_dir).nested_workspace(path)
@@ -128,7 +128,7 @@ def resolve_manifest_run_target(command_input, ctx):
     manifest_invalid, workspace_required, or invalid_workspace.
     """
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.project.manifest import load_manifest
+    from chipcompiler.project.records.manifest import load_manifest
 
     project_dir = ctx.project_dir
     workspace_name = ctx.run_id

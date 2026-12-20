@@ -10,17 +10,10 @@ counts, and zero extracted LVS devices fail closed with blocking items.
 from pathlib import Path
 from typing import Final
 
-from chipcompiler.data import (
-    POST_HARDEN_GDS_STEPS,
-    ChecklistItem,
-    CheckOwner,
-    CheckPolicy,
-    CheckState,
-    SkippableStepEnum,
-    Workspace,
-    WorkspaceStep,
-)
+from chipcompiler.data.checklist import ChecklistItem, CheckOwner, CheckPolicy, CheckState
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import POST_HARDEN_GDS_STEPS, SkippableStepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
 from chipcompiler.utility import JsonReadError, json_read_strict

@@ -50,7 +50,7 @@ def test_json_export_is_read_only_and_uses_managed_workspace(
     def unexpected(*args, **kwargs):
         pytest.fail("snapshot export must not load workspaces, generate snapshots, or execute EDA")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", unexpected)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", unexpected)
     monkeypatch.setattr(
         "chipcompiler.engine.snapshot.store.create_engineering_snapshot", unexpected
     )

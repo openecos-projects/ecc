@@ -23,7 +23,10 @@ from chipcompiler.cli.project.config import (
 )
 from chipcompiler.cli.project.effective_config import resolve_effective_config
 from chipcompiler.cli.project.params import project_parameter_pdk
-from chipcompiler.data import PDK, OriginDesign, Parameters, Workspace, YosysStep
+from chipcompiler.data.parameter import Parameters
+from chipcompiler.data.pdk import PDK
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import OriginDesign, Workspace
 from chipcompiler.data.workspace.sdc import no_clock_budget
 from chipcompiler.tools.lec_result import input_digest
 from chipcompiler.tools.yosys.area.library import read_library

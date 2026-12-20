@@ -10,15 +10,10 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from chipcompiler.data import (
-    SkippableStepEnum,
-    StepEnum,
-    Workspace,
-    WorkspaceStep,
-    default_flow_step_category,
-)
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, default_flow_step_category
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 def filler_netlist_path(step_dir: Path, design: str) -> Path:

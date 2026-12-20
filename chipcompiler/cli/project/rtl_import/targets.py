@@ -7,12 +7,12 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.project.import_journal import (
+from chipcompiler.project.records.import_journal import (
     IMPORT_JOURNAL_FILENAME,
     validate_import_destination_rel,
 )
-from chipcompiler.project.locking import MANIFEST_LOCK_FILENAME
-from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
+from chipcompiler.project.records.locking import MANIFEST_LOCK_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.utility.file import fd_is_within_root
 from chipcompiler.utility.filelist import (
     disambiguate_name,

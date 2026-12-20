@@ -96,7 +96,7 @@ def _analysis_outputs(
                 golden = getattr(step.output, "golden_verilog", None)
                 outputs[item] = (Path(golden),) if golden else ()
             case AnalysisData.POWER:
-                from chipcompiler.data.artifacts.resolvers import resolve_power_dataset
+                from chipcompiler.data.artifacts.power import resolve_power_dataset
 
                 power = resolve_power_dataset(request.directory)
                 if power.is_file():

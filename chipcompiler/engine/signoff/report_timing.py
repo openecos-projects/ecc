@@ -12,17 +12,17 @@ from chipcompiler.analysis.qor.calibration import (
 from chipcompiler.analysis.qor.calibration import (
     suggested_frequency_mhz as _suggest_frequency_mhz,
 )
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.inputs import (
+    _is_record,
+    _parse_corner_attributes,
+    _parse_number,
+)
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
     ClockMetrics,
     CornerTimingRecord,
     TimingMetrics,
-)
-from chipcompiler.engine.signoff.report_extract import (
-    _is_record,
-    _parse_corner_attributes,
-    _parse_number,
 )
 from chipcompiler.utility import JsonObject
 

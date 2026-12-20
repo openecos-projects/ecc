@@ -79,7 +79,7 @@ def flow_mocks(monkeypatch):
         capture["create_kwargs"] = kwargs
         return workspace_obj
 
-    monkeypatch.setattr("chipcompiler.data.create_workspace", fake_create_workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.create_workspace", fake_create_workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",

@@ -131,7 +131,6 @@ def _execute_workspace_run(
     ctx,
 ) -> CommandResult:
     from chipcompiler.cli.project.config import resolve_max_parallel_steps
-    from chipcompiler.data import load_workspace
     from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
     from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
@@ -143,6 +142,7 @@ def _execute_workspace_run(
         proposed_step_names,
         reconcile_workspace_locked,
     )
+    from chipcompiler.storage.workspace import load_workspace
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     warnings: list[dict] = []

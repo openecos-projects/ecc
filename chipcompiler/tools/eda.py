@@ -4,17 +4,11 @@ import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from chipcompiler.data import (
-    EccOutput,
-    StepMetrics,
-    ToolName,
-    Workspace,
-    WorkspaceStep,
-)
-from chipcompiler.data import (
-    log_workspace_step as log_workspace_step,
-)
-from chipcompiler.data.types import SkippableStepEnum, inserted_step_kind
+from chipcompiler.data.step import StepMetrics
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName, inserted_step_kind
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.logging import log_workspace_step as log_workspace_step
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.registry import checks_dependency, load_tool, tool_spec
 
 logger = logging.getLogger(__name__)
@@ -217,6 +211,8 @@ def run_step_with_capture(
     from chipcompiler.replay.capture import capture_step
     from chipcompiler.replay.diagnostics import CHECKS
     from chipcompiler.runtime.spi.tool import StepReport
+    from chipcompiler.storage.artifacts.spef import published_spefs
+    from chipcompiler.tools.replay import native_capture
 
     from . import geometry_display
 
@@ -227,7 +223,12 @@ def run_step_with_capture(
         logger.warning("Cannot prepare display data for %s", step.name, exc_info=True)
         display_started_ns = None
     with capture_step(
-        workspace, step, attempt_id=replay_attempt, managed_by_parent=replay_managed
+        workspace,
+        step,
+        attempt_id=replay_attempt,
+        managed_by_parent=replay_managed,
+        native=native_capture,
+        published_spefs=published_spefs,
     ) as outcome:
         raw_res = run_tool(workspace, step, ecc_module)
         outcome["ok"] = (

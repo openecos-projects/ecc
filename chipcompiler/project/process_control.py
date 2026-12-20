@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.project.runtime_processes import (
     RuntimeProcessError,
     identity_is_live,

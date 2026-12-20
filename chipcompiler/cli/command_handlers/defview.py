@@ -6,7 +6,7 @@ from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_loaded_workspace
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
 from chipcompiler.tools.ecc import build_step
 from chipcompiler.tools.ecc.defview import run_defview
 from chipcompiler.utility.log import capture_stdio_to_file

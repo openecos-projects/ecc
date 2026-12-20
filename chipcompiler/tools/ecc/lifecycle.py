@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from chipcompiler.data import StateEnum
+from chipcompiler.data.types import StateEnum
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 
 

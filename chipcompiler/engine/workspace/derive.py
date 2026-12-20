@@ -95,7 +95,7 @@ def publish_copied_workspace(
     for staging preparation, flow reset, and path rewriting. A caller that
     registers the copy can wrap publication and registration in its own lock.
     """
-    from chipcompiler.data import load_workspace
+    from chipcompiler.storage.workspace import load_workspace
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     source = Path(source_directory).expanduser().resolve()
@@ -398,7 +398,9 @@ def _prepare_derived_flow(
     prior_provenance: dict[str, Any] | None,
 ) -> None:
     from chipcompiler.analysis.qor import report_path
-    from chipcompiler.data import StepEnum, prepare_workspace_for_rerun, update_step_config
+    from chipcompiler.data.types import StepEnum
+    from chipcompiler.storage.workspace import prepare_workspace_for_rerun
+    from chipcompiler.data import update_step_config
     from chipcompiler.engine.workspace.reset import (
         build_flow_for_workspace,
         prepare_steps_for_rerun,
@@ -468,7 +470,7 @@ def _sweep_stale_staging(target: Path) -> None:
 
 
 def _prune_derived_checklist(workspace, reset_steps) -> None:
-    from chipcompiler.data import Checklist, workspace_checklist_path
+    from chipcompiler.data.checklist import Checklist, workspace_checklist_path
 
     path = workspace_checklist_path(getattr(workspace, "directory", None))
     if not path.is_file():

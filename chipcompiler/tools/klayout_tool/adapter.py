@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.data.tool.model import ToolManifest
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
 from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
@@ -77,6 +77,7 @@ class KLayoutToolAdapter:
         """
         import os
 
+        from chipcompiler.data.workspace.logging import log_workspace_step
         from chipcompiler.runtime.protocol.termination import (
             child_termination_collector,
             deduplicate_child_terminations,
@@ -85,7 +86,6 @@ class KLayoutToolAdapter:
         )
         from chipcompiler.runtime.spi.tool import active_managed_runner
         from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
-        from chipcompiler.tools.eda import log_workspace_step
         from chipcompiler.tools.klayout_tool import build_step_config, run_step
 
         build_step_config(workspace, step)

@@ -2,11 +2,13 @@
 
 from pathlib import Path
 
-from chipcompiler.data import EccOutput, StepEnum, Workspace, WorkspaceStep
 from chipcompiler.data.flow.chain import StepChainInputs, select_chain_inputs
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.registry import load_builder
 
 

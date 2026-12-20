@@ -18,18 +18,12 @@ from chipcompiler.analysis.qor.summary_contract import (
     summary_missing_metrics,
     summary_quality_status,
 )
-from chipcompiler.data import (
-    LEC_STEP_TOOLS,
-    ChecklistItem,
-    CheckState,
-    EccOutput,
-    StateEnum,
-    StepEnum,
-    ToolName,
-    Workspace,
-)
+from chipcompiler.data.checklist import ChecklistItem, CheckState
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.policy import FlowInputResolver, FlowInputStepError
+from chipcompiler.data.types import LEC_STEP_TOOLS, StateEnum, StepEnum, ToolName
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.engine.signoff.models import SIGNOFF_REQUIRED_QOR_STEPS, SignoffPackageIssue
 from chipcompiler.tools.chain import apply_info_spef_override, build_workspace_step_for_info
 

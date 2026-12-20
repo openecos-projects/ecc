@@ -3,20 +3,16 @@ import os
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import (
-    Checklist,
-    CheckState,
-    EccStep,
-    StepEnum,
-    Workspace,
-    workspace_checklist_path,
-)
+from chipcompiler.data.artifacts.spef import spef_logical_stem
+from chipcompiler.data.checklist import Checklist, CheckState, workspace_checklist_path
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.storage.artifacts.spef import published_spefs
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
 from chipcompiler.utility import json_read
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
-
-from .spef_io import published_spefs, spef_logical_stem
 
 
 class EccChecklist:

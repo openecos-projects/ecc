@@ -1,9 +1,7 @@
 #!/usr/bin/env python
-from chipcompiler.data import (
-    EccStep,
-    StepMetrics,
-    Workspace,
-)
+from chipcompiler.data.step import StepMetrics
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.subflow import EccSubFlow
 
 

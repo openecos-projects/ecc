@@ -41,7 +41,7 @@ from chipcompiler.params import (
     resolve_parameters,
     validate_value,
 )
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -117,7 +117,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
     if selected_step:
-        from chipcompiler.rtl2gds.builder import parse_inserted_step
+        from chipcompiler.data.flow.selection import parse_inserted_step
 
         known_steps = FLOW_STEP_NAMES | {StepEnum.FLOORPLAN.value, PDK_SCOPE}
         is_known = (
@@ -637,7 +637,7 @@ def _parse_parameter_values(
 
 def _registered_workspace_names(project_dir: str) -> list[str]:
     """Workspace ids registered in project.json ([] for non-manifest projects)."""
-    from chipcompiler.project.manifest import ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
     try:
         manifest = load_manifest(project_dir)

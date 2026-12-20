@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Final
 
-from ..step_config_reads import step_config_keys
+from ..tool.config_reads import step_config_keys
 from ..types import StepBaseEnum, StepEnum
 from .models import Workspace
 

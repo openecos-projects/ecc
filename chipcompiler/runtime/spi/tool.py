@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
-from chipcompiler.data.step_config_reads import ConfigRead
-from chipcompiler.data.tool.manifest import ToolCapabilityProvision, ToolManifest
+from chipcompiler.data.tool.config_reads import ConfigRead
+from chipcompiler.data.tool.model import ToolCapabilityProvision, ToolManifest
 from chipcompiler.data.workspace.layout import WorkspaceStepBase
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.model import (

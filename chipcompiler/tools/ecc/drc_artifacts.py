@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StepEnum
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic
 

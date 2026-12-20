@@ -382,7 +382,7 @@ def probe_components_for_preset(
     is skipped.
     """
     from chipcompiler import rtl2gds as rtl2gds_api
-    from chipcompiler.data import DEFAULT_LEC_ENGINE
+    from chipcompiler.data.types import DEFAULT_LEC_ENGINE
 
     engine = DEFAULT_LEC_ENGINE if lec_engine is None else lec_engine
     preset_steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)

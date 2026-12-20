@@ -5,7 +5,14 @@ Each extractor resolves one metrics family through the shared query helper
 parameters/home fallback), mirroring the GUI extractor's section order.
 """
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.inputs import (
+    StepMetricStore,
+    _is_record,
+    _parse_number,
+    format_duration,
+    parse_runtime_seconds,
+)
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
     CongestionMetrics,
@@ -17,13 +24,6 @@ from chipcompiler.engine.signoff.report_data import (
     RoutingMetrics,
     StageExecutionRecord,
     VerificationMetrics,
-)
-from chipcompiler.engine.signoff.report_extract import (
-    StepMetricStore,
-    _is_record,
-    _parse_number,
-    format_duration,
-    parse_runtime_seconds,
 )
 from chipcompiler.utility import JsonObject
 

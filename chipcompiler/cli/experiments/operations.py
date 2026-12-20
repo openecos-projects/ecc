@@ -71,8 +71,7 @@ from chipcompiler.data.artifacts.identity import (
     safe_relative as safe_relative,
 )
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
-
-from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 
 _SWEEP_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 # The name becomes one directory; a path component holds 255 bytes.
@@ -106,7 +105,7 @@ def select_experiment_workspace(
         WorkspacePathError,
         canonical_explicit_workspace_path,
     )
-    from chipcompiler.project.manifest import ManifestError, classify_project
+    from chipcompiler.project.records.manifest import ManifestError, classify_project
 
     if classify_project(str(project)) != "manifest":
         return selector or "default", None, None

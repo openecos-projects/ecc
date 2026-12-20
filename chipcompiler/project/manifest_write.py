@@ -23,16 +23,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.project.locking import (
+from chipcompiler.project.records.locking import (
     MANIFEST_LOCK_FILENAME as MANIFEST_LOCK_FILENAME,
 )
-from chipcompiler.project.locking import (
+from chipcompiler.project.records.locking import (
     _transaction_root as _transaction_root,
 )
-from chipcompiler.project.locking import (
+from chipcompiler.project.records.locking import (
     manifest_lock as manifest_lock,
 )
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     MANIFEST_FILENAME,
     PRESET_MANIFEST_RANGE,
     ManifestError,

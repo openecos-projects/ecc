@@ -12,13 +12,14 @@ import zlib
 from collections import defaultdict
 from pathlib import Path
 
+from chipcompiler.data.artifacts.power import resolve_power_dataset
 from chipcompiler.data.artifacts.resolvers import (
     ANTENNA_VIOLATIONS,
     resolve_drc_violations,
     resolve_lvs_detail,
-    resolve_power_dataset,
 )
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
+from chipcompiler.replay import operations
 from chipcompiler.replay.harden import lef_views, liberty_views
 from chipcompiler.replay.reports import deliverables, formal, rcx
 from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
@@ -225,10 +226,16 @@ def inventory(path):
 
 
 def collect_analysis(
-    step, directory: Path, started_unix_ns: int, *, use_display: bool = True, workspace_dir=None
+    step,
+    directory: Path,
+    started_unix_ns: int,
+    *,
+    use_display: bool = True,
+    workspace_dir=None,
+    published_spefs: operations.SpefReader | None = None,
 ) -> dict:
     step_kind = inserted_step_kind(step.name) or step.name
-    from chipcompiler.tools.geometry_display import belongs_to_step, metadata
+    from chipcompiler.data.artifacts.geometry import belongs_to_step, metadata
 
     unavailable = []
     manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
@@ -317,10 +324,10 @@ def collect_analysis(
     parsed_source = False
     for pattern, parse in patterns[step_kind]:
         if parse is rcx:
-            from chipcompiler.tools.ecc.spef_io import published_spefs
+            read_spefs = published_spefs or operations.default_spefs
 
             try:
-                paths = published_spefs(root / "output")
+                paths = read_spefs(root / "output")
             except ValueError as error:
                 unavailable.append(str(error))
                 break

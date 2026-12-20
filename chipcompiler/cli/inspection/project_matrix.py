@@ -1,7 +1,8 @@
 from pathlib import Path
 
+from chipcompiler.analysis.diagnostics.evidence import step_checklist_projection
+from chipcompiler.analysis.diagnostics.qor import read_workspace_flow, read_workspace_qor
 from chipcompiler.cli.core.output import flow_step_status
-from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import (
     read_workspace_flow_with_ledger,

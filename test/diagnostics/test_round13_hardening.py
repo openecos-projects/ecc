@@ -149,7 +149,7 @@ def test_r12_01_nested_fatal_exit_survives_dedup_projection_and_d5(
         logger=SimpleNamespace(warning=lambda *_a, **_k: None),
         parameters=SimpleNamespace(path=None, data={}),
     )
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda **_k: fake_ws)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", lambda **_k: fake_ws)
     monkeypatch.setattr("chipcompiler.engine.step.process._build_requested_step", lambda *_a: step)
     monkeypatch.setattr(
         "chipcompiler.engine.step.process.missing_design_data", lambda *_a, **_k: ()

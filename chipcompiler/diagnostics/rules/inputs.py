@@ -2,7 +2,8 @@
 
 from chipcompiler.analysis.diagnostics.origin import tool_error
 from chipcompiler.compat.native import check_native_inputs
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import json_read
 
 __all__ = [

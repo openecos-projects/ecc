@@ -2,13 +2,14 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import StateEnum, StepEnum, save_parameter
+from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
     check_parameter_step,
     is_step_scoped,
     split_step_key,
 )
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.transaction import WorkspaceFileTransaction
 from chipcompiler.engine.flow.runner import EngineFlow
@@ -263,7 +264,7 @@ def _apply_workspace_parameters(
             raise WorkspaceLifecycleError("invalid_parameter", f"placement: {exc}") from exc
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
-    from chipcompiler.data import refresh_workspace_config
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
     from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
     refresh_workspace_config(workspace)
@@ -399,7 +400,7 @@ def _update_workspace_configuration(
         return workspace
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
-    from chipcompiler.data import refresh_workspace_config
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
     from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
     refresh_workspace_config(workspace)
@@ -558,7 +559,7 @@ def _update_workspace_step_configuration(
         return workspace
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
-    from chipcompiler.data import refresh_workspace_config
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
     from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
     refresh_workspace_config(workspace)

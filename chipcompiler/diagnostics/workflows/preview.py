@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 
 from chipcompiler.data.flow.policy import is_skipped_record
-from chipcompiler.data.workspace import load_workspace
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.names import invalid_workspace_name
 from chipcompiler.data.workspace.range import bounded_indices, validate_entry_outputs
@@ -12,7 +11,8 @@ from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.params import parse_cli_overrides
 from chipcompiler.project.config.checks import ProjectValidator, validate_effective
 from chipcompiler.project.flow.selection import cli_step_policy, project_flow_plan
-from chipcompiler.project.manifest import load_manifest
+from chipcompiler.project.records.manifest import load_manifest
+from chipcompiler.storage.workspace import load_workspace
 
 from .ports import CreateRequest, ForkRequest, Inspection, WorkspaceContext
 from .preflight import project_config, readiness

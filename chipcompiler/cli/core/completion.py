@@ -12,7 +12,7 @@ def complete_flow_step(incomplete: str) -> list[str]:
 
 def complete_inserted_step(incomplete: str) -> list[str]:
     """Insertable ``STEP@AFTER`` names starting with *incomplete* (case-insensitive)."""
-    from chipcompiler.data import StepEnum
+    from chipcompiler.data.types import StepEnum
     from chipcompiler.rtl2gds import inserted_step_name, lec_insert_anchors
 
     prefix = incomplete.casefold()

@@ -521,7 +521,7 @@ class TestRunPreflight:
             [{"name": "placement", "tool": "ecc", "state": "Unstart"}]
         )
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: SimpleNamespace(
                 name="workspace", pdk=pdk, flow=SimpleNamespace(data=flow_data)
             ),
@@ -568,7 +568,7 @@ class TestRunPreflight:
             lambda flow, **kwargs: StepRunResult(ok=True, executed=("placement",)),
         )
         monkeypatch.setattr(
-            "chipcompiler.data.create_workspace",
+            "chipcompiler.storage.workspace.create_workspace",
             lambda **_kwargs: pytest.fail("workspace mode must not create a workspace"),
         )
 

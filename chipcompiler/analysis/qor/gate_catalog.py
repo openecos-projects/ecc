@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from chipcompiler.data import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
 
 # Step-level gates emitted by tools/ecc/metrics.py into analysis/qor_summary.json.
 QOR_STEP_GATE_IDS = {

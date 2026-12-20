@@ -141,7 +141,7 @@ def _reset_workspace_flow(
             },
         )
     engine_flow = build_flow_for_workspace(workspace)
-    from chipcompiler.data import prepare_workspace_for_rerun
+    from chipcompiler.storage.workspace import prepare_workspace_for_rerun
 
     prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
     updated = commit_engineering_snapshot(
@@ -180,7 +180,7 @@ def _reset_step_subflow(workspace_step: Any) -> None:
 
 
 def _reset_step_checklist(workspace_step: Any) -> None:
-    from chipcompiler.data import Checklist
+    from chipcompiler.data.checklist import Checklist
 
     checklist = getattr(workspace_step, "checklist", None)
     path = getattr(checklist, "path", None)

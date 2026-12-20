@@ -100,7 +100,7 @@ def current_artifact(path: Path, started_ns: int, *, workspace_dir=None) -> Path
     if path.stat().st_mtime_ns >= started_ns:
         return path
     if path.suffix == ".gds":
-        from chipcompiler.tools.ecc.gds_merge import (
+        from chipcompiler.data.artifacts.gds import (
             gds_merge_metadata_path,
             harden_gds_merge_advisory,
         )

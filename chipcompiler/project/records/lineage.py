@@ -20,7 +20,7 @@ from chipcompiler.data.signoff.models import (
 )
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
-from chipcompiler.project.manifest import ManifestWorkspace, ProjectManifest, load_manifest
+from chipcompiler.project.records.manifest import ManifestWorkspace, ProjectManifest, load_manifest
 from chipcompiler.utility.path import path_is_within
 
 _MAX_LINEAGE_DEPTH = 16

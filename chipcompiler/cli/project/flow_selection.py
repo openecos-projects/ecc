@@ -98,7 +98,11 @@ def mismatched_workspaces(
     are never re-filtered.
     """
     from chipcompiler.engine.reconcile import classify_workspace
-    from chipcompiler.project.manifest import MANIFEST_FILENAME, ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import (
+        MANIFEST_FILENAME,
+        ManifestError,
+        load_manifest,
+    )
 
     if os.path.isfile(os.path.join(project_dir, MANIFEST_FILENAME)):
         try:

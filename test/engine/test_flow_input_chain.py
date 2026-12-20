@@ -269,7 +269,7 @@ def _run_worker(monkeypatch, workspace, payload, run_step):
     from chipcompiler.engine.step import process as step_subprocess
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda directory, *, read_only=False: workspace,
     )
 

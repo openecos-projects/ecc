@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import ADVISORY_FLOW_STEPS
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.step.results import apply_step_results

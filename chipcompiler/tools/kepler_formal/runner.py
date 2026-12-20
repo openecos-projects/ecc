@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
-from chipcompiler.data import KeplerFormalStep, StateEnum, Workspace
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import KeplerFormalStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.kepler_formal.feature_summary import read_log, write_feature_summary
 from chipcompiler.tools.kepler_formal.subflow import KeplerFormalSubFlow
 from chipcompiler.tools.kepler_formal.utility import get_kepler_formal_runtime

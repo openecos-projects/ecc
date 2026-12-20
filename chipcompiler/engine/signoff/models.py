@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
 
 CHECKER_METRICS = {
     "drc": ("drc_count",),

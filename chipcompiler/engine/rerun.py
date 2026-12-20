@@ -14,16 +14,11 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from chipcompiler.data import (
-    StateEnum,
-    StepEnum,
-    Workspace,
-    WorkspaceStep,
-    is_finished_step_state,
-)
 from chipcompiler.data.flow.policy import is_skipped_record
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.types import StateEnum, is_finished_step_state
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.artifacts.handshake import clear_response, load_verified_response
 from chipcompiler.storage.generation.store import (
@@ -295,7 +290,7 @@ def _step_name_index(step_names: Sequence[str], name: str) -> int:
 
 
 def _through_name_index(step_names: Sequence[str], name: str) -> int:
-    from chipcompiler.data import inserted_step_kind
+    from chipcompiler.data.types import inserted_step_kind
 
     index = _step_name_index(step_names, name)
     while index + 1 < len(step_names) and inserted_step_kind(step_names[index + 1]):

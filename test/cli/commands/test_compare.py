@@ -66,7 +66,7 @@ def test_compare_json_is_read_only_and_does_not_load_workspace(
     def unexpected(*args, **kwargs):
         pytest.fail("offline compare must not load a workspace or generate a snapshot")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", unexpected)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", unexpected)
     monkeypatch.setattr(
         "chipcompiler.engine.snapshot.store.create_engineering_snapshot", unexpected
     )
