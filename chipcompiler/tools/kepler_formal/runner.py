@@ -181,32 +181,39 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
     from chipcompiler.runtime.protocol.invocation import InvocationSpec
     from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
-        record_child_termination,
     )
     from chipcompiler.runtime.spi.tool import get_active_managed_runner
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 
     active_runner = get_active_managed_runner()
     step_dir = require_path(step.directory, "step directory")
+    attempt_id = str(
+        get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
+    )
+    spec = InvocationSpec(
+        argv=tuple(run_argv),
+        cwd=Path(step_dir),
+        env=env,
+        inherit_env=False,
+        step_id=str(getattr(step, "name", "post_route_lec")),
+        step_kind="lec",
+        capability="verification.lec@1",
+        tool_id="kepler_formal",
+        tool_version="unknown",
+        attempt_id=attempt_id,
+        invocation_id="kepler_formal_main",
+        log_dir=log_path.parent
+        if active_runner is not None
+        else log_path.parent / "kepler_formal_main",
+    )
     try:
-        if active_runner is not None:
-            attempt_id = str(
-                get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
-            )
-            spec = InvocationSpec(
-                argv=tuple(run_argv),
-                cwd=Path(step_dir),
-                env=env,
-                inherit_env=False,
-                step_id=str(getattr(step, "name", "post_route_lec")),
-                step_kind="lec",
-                capability="verification.lec@1",
-                tool_id="kepler_formal",
-                tool_version="unknown",
-                attempt_id=attempt_id,
-                invocation_id="kepler_formal_main",
-                log_dir=log_path.parent,
-            )
+        if active_runner is None:
+            with open_step_log(log_path, encoding="utf-8") as log_file:
+                runner = ProcessManagedToolRunner(merge_stderr=True, stdout_fd=log_file.fileno())
+                raw_rc = record_invocation(spec, runner.invoke(spec))
+        else:
             inv_report = active_runner.invoke(spec)
+            raw_rc = record_invocation(spec, inv_report)
             combined_parts: list[str] = []
             for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
                 if src and src.is_file():
@@ -216,54 +223,6 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
             with open_step_log(log_path, encoding="utf-8") as log_file:
                 if combined_parts:
                     log_file.write("\n".join(combined_parts))
-            raw_rc = (
-                inv_report.raw_returncode
-                if inv_report.raw_returncode is not None
-                else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
-            )
-            process = subprocess.CompletedProcess(run_argv, raw_rc)
-            term_rec = (
-                inv_report.termination_record
-                if isinstance(inv_report.termination_record, dict)
-                else {}
-            )
-            record_child_termination(
-                {
-                    "attempt_id": attempt_id,
-                    "invocation_id": "kepler_formal_main",
-                    "tool_id": "kepler_formal",
-                    "raw_returncode": raw_rc,
-                    "signal_number": inv_report.signal_number
-                    if inv_report.signal_number is not None
-                    else (-raw_rc if raw_rc < 0 else None),
-                    "timed_out": inv_report.timed_out,
-                    "stop_events": list(term_rec.get("stop_events") or []),
-                    "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
-                    "tool_result_status": inv_report.tool_result_status,
-                }
-            )
-        else:
-            with open_step_log(log_path, encoding="utf-8") as log_file:
-                process = subprocess.run(
-                    run_argv,
-                    cwd=str(step_dir),
-                    env=env,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                )
-            record_child_termination(
-                {
-                    "attempt_id": str(
-                        get_active_attempt_id()
-                        or os.environ.get("ECOS_ATTEMPT_ID")
-                        or f"att_{step.name}"
-                    ),
-                    "invocation_id": "kepler_formal_main",
-                    "tool_id": "kepler_formal",
-                    "raw_returncode": process.returncode,
-                    "signal_number": (-process.returncode if process.returncode < 0 else None),
-                }
-            )
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         elapsed = perf_counter() - started
         with suppress(OSError), log_path.open("a", encoding="utf-8") as log_file:
@@ -276,7 +235,7 @@ def _execute(workspace: Workspace, step: KeplerFormalStep) -> _Run:
         )
 
     elapsed = perf_counter() - started
-    state, proven, reason = _classify(read_log(log_path), process.returncode, argv=tuple(run_argv))
+    state, proven, reason = _classify(read_log(log_path), raw_rc, argv=tuple(run_argv))
     # An appended log can contain complete verdicts from earlier attempts.
     miter = read_log(step.report.miter_log).rpartition("MiterStrategy::run starting")[2]
     return _Run(state, proven, reason, elapsed, _child_peak_mb(), miter)

@@ -620,8 +620,14 @@ def test_unregistered_step_fails_the_project_matrix(matrix_project, capsys):
         steps=[{"name": "custom", "tool": "ecc", "state": "Success", "category": "CHECKER"}],
     )
 
-    with pytest.raises(ValueError, match="no flow policy registered"):
-        _run(project, capsys)
+    assert cli_main.run(["report", "project", "--project", str(project), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert not captured.err
+    payload = json.loads(captured.out)
+    assert set(payload) == {"ecos_error"}
+    error = payload["ecos_error"]
+    assert error["code"] == "engine.unhandled_exception"
+    assert error["message"] == "ValueError: no flow policy registered for step: 'custom'"
 
 
 def test_project_compares_persisted_v3_and_v4_without_promoting_interim_score(

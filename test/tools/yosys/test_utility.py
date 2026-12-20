@@ -98,7 +98,7 @@ def test_check_slang_support_accepts_builtin_frontend(tmp_path, monkeypatch):
     log_path = tmp_path / "check.log"
     calls = []
 
-    def fake_run(cmd, cwd, env, stdout, stderr, timeout):
+    def fake_run(cmd, env, timeout, *, cwd):
         calls.append(
             {
                 "cmd": list(cmd),
@@ -109,7 +109,7 @@ def test_check_slang_support_accepts_builtin_frontend(tmp_path, monkeypatch):
         )
         return SimpleNamespace(returncode=0, stdout=b"read_slang [options] [filename]")
 
-    monkeypatch.setattr(utility.subprocess, "run", fake_run)
+    monkeypatch.setattr(utility, "probe", fake_run)
     with open(log_path, "w") as log_file:
         ok = utility.check_slang_support(
             yosys_cmd=["yosys"],
@@ -130,13 +130,13 @@ def test_check_slang_support_falls_back_to_plugin(tmp_path, monkeypatch):
     log_path = tmp_path / "check.log"
     calls = []
 
-    def fake_run(cmd, cwd, env, stdout, stderr, timeout):
+    def fake_run(cmd, env, timeout, *, cwd):
         calls.append(list(cmd))
         if "help read_slang" in cmd:
             return SimpleNamespace(returncode=0, stdout=b"No such command or cell type: read_slang")
         return SimpleNamespace(returncode=0, stdout=b"")
 
-    monkeypatch.setattr(utility.subprocess, "run", fake_run)
+    monkeypatch.setattr(utility, "probe", fake_run)
     with open(log_path, "w") as log_file:
         ok = utility.check_slang_support(
             yosys_cmd=["yosys"],
@@ -155,12 +155,12 @@ def test_check_slang_support_falls_back_to_plugin(tmp_path, monkeypatch):
 def test_check_slang_support_writes_error_on_failure(tmp_path, monkeypatch):
     log_path = tmp_path / "check_fail.log"
 
-    def fake_run(cmd, cwd, env, stdout, stderr, timeout):
+    def fake_run(cmd, env, timeout, *, cwd):
         if "help read_slang" in cmd:
             return SimpleNamespace(returncode=0, stdout=b"No such command or cell type: read_slang")
         return SimpleNamespace(returncode=1, stdout=b"")
 
-    monkeypatch.setattr(utility.subprocess, "run", fake_run)
+    monkeypatch.setattr(utility, "probe", fake_run)
     with open(log_path, "w") as log_file:
         ok = utility.check_slang_support(
             yosys_cmd=["yosys"],
@@ -189,8 +189,8 @@ def test_check_yosys_version_accepts_min_and_newer(monkeypatch):
         ("Yosys 0.70+16 (git sha1 3bb533450, Release)", "0.70+16"),
     ):
         monkeypatch.setattr(
-            utility.subprocess,
-            "run",
+            utility,
+            "probe",
             lambda *_a, _b=banner, **_k: SimpleNamespace(returncode=0, stdout=_b.encode()),
         )
         ok, version_str, err = utility.check_yosys_version(["yosys"], {})
@@ -201,8 +201,8 @@ def test_check_yosys_version_accepts_min_and_newer(monkeypatch):
 
 def test_check_yosys_version_rejects_old_failed_or_unparseable(monkeypatch):
     monkeypatch.setattr(
-        utility.subprocess,
-        "run",
+        utility,
+        "probe",
         lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=b"Yosys 0.66+99 (git sha1 old)"),
     )
     ok, version_str, err = utility.check_yosys_version(["yosys"], {})
@@ -212,8 +212,8 @@ def test_check_yosys_version_rejects_old_failed_or_unparseable(monkeypatch):
     assert ">= 0.67" in err
 
     monkeypatch.setattr(
-        utility.subprocess,
-        "run",
+        utility,
+        "probe",
         lambda *_a, **_k: SimpleNamespace(returncode=1, stdout=b""),
     )
     ok, version_str, err = utility.check_yosys_version(["yosys"], {})
@@ -222,8 +222,8 @@ def test_check_yosys_version_rejects_old_failed_or_unparseable(monkeypatch):
     assert "Could not determine Yosys version" in err
 
     monkeypatch.setattr(
-        utility.subprocess,
-        "run",
+        utility,
+        "probe",
         lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=b"Yosys dev-custom"),
     )
     ok, version_str, err = utility.check_yosys_version(["yosys"], {})

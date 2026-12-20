@@ -3,6 +3,8 @@
 import ast
 import os
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -139,27 +141,24 @@ def test_changed_python_files_are_below_700_lines():
     assert not oversized, oversized
 
 
-@pytest.mark.parametrize(
-    "module_name",
-    [
-        "chipcompiler.project.inputs.timing",
-        "chipcompiler.cli.project.timing_inputs",
-        "chipcompiler.project.config",
-    ],
-)
-def test_timing_and_project_config_cold_import_cleanly(module_name: str):
-    import sys
-
+def test_all_first_party_modules_cold_import_cleanly(graph: Graph):
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    proc = subprocess.run(
-        [sys.executable, "-B", "-c", f"import {module_name}"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"Cold import failed for {module_name}:\n{proc.stderr}"
+
+    def cold_import(module: str) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", f"import {module}"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        return f"{module} ({proc.returncode}): {proc.stderr}" if proc.returncode else ""
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        failures = [error for error in pool.map(cold_import, graph.paths) if error]
+    assert not failures, "\n".join(failures)
 
 
 @pytest.mark.parametrize(
@@ -213,6 +212,10 @@ def test_guard_rejects_non_declarative_facade(extra):
         "import importlib as lib\nlib.import_module(f'chipcompiler.tools.{name}')",
         "from importlib import import_module as load\nload(name)",
         "__import__('chipcompiler.tools.registry')",
+        "import pkgutil as p\np.resolve_name('chipcompiler.tools:registry')",
+        "from pkgutil import resolve_name as load\nload('chipcompiler:tools')",
+        "import runpy\nrunpy.run_path('chipcompiler/tools/registry.py')",
+        "from runpy import run_path as load\nload('/chipcompiler/cli/app.py', run_name='__main__')",
     ],
 )
 def test_guard_rejects_arbitrary_dynamic_imports(code):
@@ -242,3 +245,30 @@ def test_dispatch_cannot_replace_a_declared_handler_with_a_variable():
     )
     with pytest.raises(AssertionError, match="unverified source"):
         loader_sites(KLAYOUT, tree)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import importlib as lib\ngetattr(lib, 'import_' + 'module')(target)",
+        "import pkgutil\nname = 'resolve_name'\ngetattr(pkgutil, name)(target)",
+        "import runpy as r\ngetattr(r, f'run_{suffix}')(target)",
+        "from builtins import getattr as get\nget(__builtins__, '__im' + 'port__')(target)",
+        "getattr(__builtins__, name)(target)",
+        "import importlib as lib\nmodule = lib\nget = getattr\nget(module, name)(target)",
+        "import pkgutil as p\nlookup = p\ngetattr(lookup, key)(target)",
+    ],
+)
+def test_guard_rejects_computed_loader_names(code):
+    with pytest.raises(AssertionError, match="Indirect dynamic loader"):
+        loader_sites("chipcompiler.data.example", ast.parse(code))
+
+
+def test_sealring_loader_must_receive_the_external_pdk_script():
+    path = ROOT / "chipcompiler/tools/klayout_tool/chip_finish.py"
+    source = path.read_text().replace(
+        'step_io.pdk_file(workspace, "klayout_sealring_script")',
+        'Path("chipcompiler/cli/app.py")',
+    )
+    with pytest.raises(AssertionError, match="unverified source"):
+        loader_sites("chipcompiler.tools.klayout_tool.chip_finish", ast.parse(source))

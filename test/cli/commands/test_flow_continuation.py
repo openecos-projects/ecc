@@ -89,6 +89,7 @@ class TestFlowContinuation:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         project_dir = create_cli_project(pdk_root=pdk_root)
@@ -98,15 +99,6 @@ class TestFlowContinuation:
         )
         run_dir = os.path.join(project_dir, "default")
         _write_existing_workspace(run_dir, RTL2GDS_NAMES, pdk_root=pdk_root)
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 
@@ -213,6 +205,7 @@ class TestFlowContinuation:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         project_dir = create_cli_project(pdk_root=pdk_root)
@@ -224,15 +217,6 @@ class TestFlowContinuation:
             f.write("\n[params.cts]\nmax_fanout = 16\n")
         run_dir = os.path.join(project_dir, "default")
         _write_existing_workspace(run_dir, RTL2GDS_NAMES, pdk_root=pdk_root)
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 
@@ -249,6 +233,7 @@ class TestFlowContinuation:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         project_dir = create_cli_project(pdk_root=pdk_root)
@@ -262,15 +247,6 @@ class TestFlowContinuation:
         _write_existing_workspace(
             run_dir, RTL2GDS_NAMES, pdk_root=pdk_root, extra={"max_fanout": 32}
         )
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 
@@ -288,6 +264,7 @@ class TestFlowContinuation:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         project_dir = create_cli_project(pdk_root=pdk_root)
@@ -299,15 +276,6 @@ class TestFlowContinuation:
             f.write("\n[params.cts]\nmax_fanout = 16\n")
         run_dir = os.path.join(project_dir, "default")
         _write_existing_workspace(run_dir, RTL2GDS_NAMES, pdk_root=pdk_root, cts={"max_fanout": 16})
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 

@@ -1,16 +1,19 @@
+import pytest
+
 from chipcompiler.tools.klayout_tool.viewer import view_gds
 
 
-def test_view_gds_launches_klayout_gui(monkeypatch, tmp_path):
-    calls = []
-    gds = tmp_path / "design.gds"
+@pytest.mark.parametrize("status", [0, 8])
+def test_view_gds_waits_for_the_foreground_viewer(monkeypatch, tmp_path, status):
+    gds = tmp_path / "design file.gds"
     gds.write_bytes(b"gds")
-    monkeypatch.setenv("KLAYOUT_BIN", "/bin/true")
-    monkeypatch.setattr(
-        "chipcompiler.tools.klayout_tool.viewer.subprocess.run",
-        lambda args, check: calls.append((args, check)) or type("Result", (), {"returncode": 0})(),
-    )
-
-    view_gds(gds)
-
-    assert calls == [(["/bin/true", str(gds)], False)]
+    viewer = tmp_path / "klayout"
+    viewer.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "$1.opened"\nexit {status}\n')
+    viewer.chmod(0o755)
+    monkeypatch.setenv("KLAYOUT_BIN", str(viewer))
+    if status:
+        with pytest.raises(RuntimeError, match=f"KLayout exited with status {status}"):
+            view_gds(gds)
+    else:
+        view_gds(gds)
+    assert (tmp_path / "design file.gds.opened").read_text() == str(gds)

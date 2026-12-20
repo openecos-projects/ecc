@@ -6,6 +6,8 @@ from pathlib import Path
 from chipcompiler.analysis.diagnostics.causes import recognize_cause
 from chipcompiler.analysis.diagnostics.evidence import checklist_items, item_blocked
 from chipcompiler.analysis.diagnostics.failure import checklist_gate_failure
+from chipcompiler.analysis.diagnostics.fields import failure_fields
+from chipcompiler.analysis.diagnostics.utilization import overflow_cause
 from chipcompiler.analysis.diagnostics.workspace import diagnose_workspace, load_json
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.step.directories import recorded_step_directory
@@ -60,9 +62,9 @@ def _gate_failure(step: dict, previous: dict[str, dict], workspace: Path) -> dic
 
 
 def _enrich_unclassified(step: dict, failure: dict, workspace: Path) -> dict:
-    if not failure or failure.get("code"):
+    if not failure:
         return failure
-    if failure.get("kind") in {"cancelled", "interrupted", "gate_blocked"}:
+    if failure.get("kind") in {"cancelled", "interrupted", "gate_blocked", "tool_crash"}:
         return failure
     name = str(step.get("name") or "")
     if not name:
@@ -73,17 +75,22 @@ def _enrich_unclassified(step: dict, failure: dict, workspace: Path) -> dict:
         for line in (evidence if isinstance(evidence, list) else [])
         if isinstance(line, dict) and isinstance(line.get("text"), str)
     ]
-    directory = recorded_step_directory(step)
-    step_dir = workspace / directory if directory else None
-    cause = recognize_cause(
-        str(failure.get("message") or failure.get("summary") or ""),
-        lines,
-        list(leveled_lines(lines)),
-        step_name=name,
-        workspace_dir=workspace,
-        step_dir=step_dir,
-        resource_observation=step.get("resource_observation"),
-    )
+    message = "\n".join(str(failure.get(key) or "") for key in ("message", "summary"))
+    if code := failure.get("code"):
+        cause = overflow_cause(
+            name, "\n".join([message, *lines]), workspace, code=code, prior=failure.get("facts")
+        )
+    else:
+        directory = recorded_step_directory(step) if step.get("directory") else None
+        cause = recognize_cause(
+            message,
+            lines,
+            list(leveled_lines(lines)),
+            step_name=name,
+            workspace_dir=workspace,
+            step_dir=workspace / directory if directory else None,
+            resource_observation=step.get("resource_observation"),
+        )
     if cause is None:
         return failure
     enriched = dict(failure)
@@ -109,7 +116,7 @@ def _persisted(
     previous = {}
     for step in steps:
         name = step.get("name", "")
-        failure = _enrich_unclassified(step, _gate_failure(step, previous, workspace), workspace)
+        failure = _gate_failure(step, previous, workspace)
         previous[name] = step
         if failure or name in failed_steps:
             cause = failure.get("cause_step") or name
@@ -206,6 +213,13 @@ def aggregate(
     flow = flow if isinstance(flow, dict) else {}
     apply_step_results(flow, workspace, digest_field=STEP_RESULTS_DIGEST_FIELD)
     steps = [s for s in flow.get("steps", []) if isinstance(s, dict)]
+    # Project the same enriched record into the flow summary and ranked diagnostics.
+    summaries = {item["step"]: item for item in result["flow"]["failures"]}
+    for step in steps:
+        if isinstance(step.get("failure"), dict):
+            step["failure"] = _enrich_unclassified(step, step["failure"], workspace)
+            if step.get("name") in summaries:
+                summaries[step["name"]].update(failure_fields(step, json_output=False))
     records = _persisted(steps, result["flow"]["failed_steps"], workspace)
     covered = {r.get("facts", {}).get("item") for r in records}
     step_states = {str(s.get("name", "")): str(s.get("state", "")).lower() for s in steps}

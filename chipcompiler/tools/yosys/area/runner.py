@@ -2,13 +2,14 @@
 
 import json
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from chipcompiler.data.workspace.layout import YosysStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 from chipcompiler.tools.yosys import builder, utility
+from chipcompiler.tools.yosys.invocation import yosys_invocation
 from chipcompiler.utility.path import require_path
 
 from .library import Library
@@ -93,30 +94,20 @@ def synthesize(
     (work / "global_var.tcl").write_text(config)
     env.pop("ECC_REPLAY_CAPTURE_DIR", None)
     args = [*command, "-T", "-q", "-l", "yosys.log", "-c", "yosys_synthesis.tcl"]
-    with (
-        utility.yosys_temp_env(env) as runtime,
-        subprocess.Popen(
-            args,
-            cwd=work,
-            env=runtime,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        ) as process,
-    ):
-        assert process.stdout and process.stdin
-        last = ""
-        for line in process.stdout:
-            if line.strip() != "ECC_COARSE_READY":
-                if line.strip():
-                    last = line.strip()
-                continue
-            admit = _admit(work, result, library, limits)
-            process.stdin.write("map\n" if admit else "stop\n")
-            process.stdin.flush()
-        code = process.wait()
+    last = ""
+
+    def reply(line: str) -> str | None:
+        nonlocal last
+        if line.strip() == "ECC_COARSE_READY":
+            return "map\n" if _admit(work, result, library, limits) else "stop\n"
+        if line.strip():
+            last = line.strip()
+        return None
+
+    with utility.yosys_temp_env(env) as runtime:
+        spec = yosys_invocation(args, work, runtime, "yosys_estimate")
+        runner = ProcessManagedToolRunner(merge_stderr=True, reply=reply)
+        code = record_invocation(spec, runner.invoke(spec))
     with (work / "yosys.log").open(errors="replace") as log:
         # The banner gives provenance without a second Yosys invocation (-V).
         for line in log:

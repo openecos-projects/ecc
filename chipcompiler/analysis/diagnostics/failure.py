@@ -44,6 +44,7 @@ from chipcompiler.data.step.failure_types import (
     was_killed,
 )
 from chipcompiler.diagnostics.core.model import RemediationAction, StructuredStepError, make_action
+from chipcompiler.utility.json import JsonObject
 from chipcompiler.utility.tool_log import (
     LeveledLine,
     LineLevel,
@@ -99,18 +100,11 @@ def step_failure(
     from chipcompiler.diagnostics.core.pressure import classify_kill_oom
 
     from .causes import recognize_cause
+    from .utilization import overflow_cause
 
-    arb = (
-        resource_observation.get("arbitration")
-        if isinstance(resource_observation, Mapping)
-        else None
-    )
-    arb_primary_code = (
-        arb.get("primary_code")
-        if isinstance(arb, Mapping) and isinstance(arb.get("primary_code"), str)
-        else None
-    )
-    arb_conf = str(arb.get("confidence") or "") if isinstance(arb, Mapping) else ""
+    arb = JsonObject(resource_observation).get_obj("arbitration")
+    arb_primary_code = arb.get_str("primary_code", None)
+    arb_conf = arb.get_str("confidence")
     arb_timeout_code = (
         arb_primary_code
         if arb_primary_code
@@ -272,6 +266,21 @@ def step_failure(
         if cause.kind is not None:
             failure["kind"] = cause.kind.value
         facts, actions, hint = cause.facts, cause.actions, cause.hint
+    # A structured domain code or confirmed arbitration may bypass the text rules.
+    if (structured_error or arb_authoritative_code) and failure["kind"] in (
+        FailureKind.TOOL_ERROR,
+        FailureKind.INPUT_ERROR,
+    ):
+        overflow = overflow_cause(
+            step_name,
+            "\n".join([message, failure["summary"], *(line.text for line in errors.closing)]),
+            Path(workspace_dir),
+            code=failure.get("code", ""),
+            prior=facts,
+        )
+        if overflow:
+            failure.update(kind=FailureKind.INPUT_ERROR.value, code=overflow.code)
+            facts, actions, hint = overflow.facts, overflow.actions, overflow.hint
     if facts:
         failure["facts"] = facts
     if actions:

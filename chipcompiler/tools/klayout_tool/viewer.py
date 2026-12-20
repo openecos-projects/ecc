@@ -1,12 +1,10 @@
 """Interactive KLayout viewer helpers."""
 
-from __future__ import annotations
-
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
+from chipcompiler.runtime.supervisor.foreground import run_viewer
 from chipcompiler.utility.path import path_text
 
 
@@ -35,9 +33,6 @@ def view_gds(gds_file: str | Path) -> None:
         raise OSError(f"GDS file does not exist: {path}")
 
     executable = _klayout_executable()
-    result = subprocess.run(
-        [executable, path_text(path)],
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"KLayout exited with status {result.returncode}")
+    status = run_viewer([executable, path_text(path)])
+    if status != 0:
+        raise RuntimeError(f"KLayout exited with status {status}")

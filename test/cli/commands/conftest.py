@@ -9,6 +9,16 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture
+def forbid_step_rebuild(monkeypatch):
+    """Use real ledger loading and resume checks while guarding a completed run."""
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("no-op run must not rebuild step workspaces")
+
+    monkeypatch.setattr("chipcompiler.engine.EngineFlow.create_step_workspaces", unexpected)
+
+
 class DummyFlow:
     has_init_value = False
     run_steps_value = True

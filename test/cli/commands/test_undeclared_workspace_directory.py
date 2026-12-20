@@ -43,14 +43,11 @@ def _workspace_directory(path: Path, *, design: str = "gcd", state: str = "Unsta
 
 
 @pytest.fixture
-def project(create_cli_project, manifest_stubs, monkeypatch):
+def project(create_cli_project, manifest_stubs, minimal_ics55_pdk_factory):
     """An ecc.toml + project.json project that declares no workspace."""
     project_dir = Path(create_cli_project())
     manifest_stubs.write(project_dir, [])
-    monkeypatch.setattr(
-        "chipcompiler.cli.project.config._validate_pdk_contents",
-        lambda name, root, overrides=None: None,
-    )
+    minimal_ics55_pdk_factory(project_dir.parent / "ics55")
     return project_dir
 
 
@@ -66,44 +63,21 @@ def _no_engine(monkeypatch):
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", refuse)
 
 
-def _spy_engine(monkeypatch, flow_json: Path) -> dict:
+def _spy_engine(monkeypatch) -> dict:
     """Let an existing-workspace run reach the engine, and record that it did."""
     from chipcompiler.engine.rerun import StepRunResult
 
     seen = {"runs": 0}
-
-    class Flow:
-        def __init__(self, workspace):
-            self.workspace = workspace
-
-        def has_init(self):
-            return True
-
-        def create_step_workspaces(self, *, executable_steps=None):
-            pass
-
-        def load(self):
-            from chipcompiler.utility import json_read
-
-            self.workspace.flow.data = json_read(self.workspace.flow.path)
-            return bool(self.workspace.flow.data.get("steps", []))
 
     def run(flow, *_args, **_kwargs):
         seen["runs"] += 1
         return StepRunResult(ok=True, executed=("synthesis",))
 
     monkeypatch.setattr(
-        "chipcompiler.storage.workspace.load_workspace",
-        lambda _path: type(
-            "Workspace", (), {"flow": type("FlowData", (), {"path": flow_json, "data": {}})()}
-        )(),
+        "chipcompiler.engine.EngineFlow.create_step_workspaces", lambda *_args, **_kwargs: None
     )
-    monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
     for name in ("run_resume", "run_from", "run_only"):
         monkeypatch.setattr(f"chipcompiler.engine.rerun.{name}", run)
-    monkeypatch.setattr(
-        "chipcompiler.engine.rerun.selected_step_names", lambda *_args, **_kwargs: ["synthesis"]
-    )
     return seen
 
 
@@ -160,8 +134,8 @@ def test_workspace_create_refuses_a_directory_of_another_design(
 def test_run_registers_an_undeclared_workspace_directory_before_it_runs(
     selector, project, monkeypatch, capsys, plain_records
 ):
-    flow_json = _workspace_directory(project / "kept")
-    seen = _spy_engine(monkeypatch, flow_json)
+    _workspace_directory(project / "kept")
+    seen = _spy_engine(monkeypatch)
 
     rc = cli_main.run(
         ["run", "--workspace", "kept", *selector, "--project", str(project), "--plain"]
@@ -228,8 +202,8 @@ def test_run_keeps_an_explicit_preset_for_the_registered_directory(
     project, monkeypatch, capsys, plain_records
 ):
     """--preset is the target of the run, not the saved range of the directory."""
-    flow_json = _workspace_directory(project / "kept", state="Success")
-    seen = _spy_engine(monkeypatch, flow_json)
+    _workspace_directory(project / "kept", state="Success")
+    seen = _spy_engine(monkeypatch)
     command = ["run", "--workspace", "kept", "--project", str(project), "--plain"]
 
     # Without a preset the saved range (synthesis only) is complete: nothing runs.

@@ -8,7 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import LogPaths, ScriptPaths, StateEnum, StepInput, YosysData, YosysOutput
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.tools.yosys import runner
+from test.tools.managed import completed
 
 
 def _build_workspace_and_step(
@@ -75,19 +77,14 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
         )
         return True
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
-        run_calls.append(
-            {
-                "cmd": list(cmd),
-                "cwd": cwd,
-                "env": env,
-            }
-        )
-        if cmd == ["yosys", "yosys_synthesis.tcl"]:
+    def fake_run(self, spec):
+        assert self.merge_stderr and not spec.inherit_env
+        run_calls.append(spec)
+        if spec.argv == ("yosys", "yosys_synthesis.tcl"):
             output_file.write_text("module top(); endmodule\n")
             golden_file.write_text("module top(); endmodule\n")
-            return SimpleNamespace(returncode=0)
-        raise AssertionError(f"Unexpected command: {cmd}")
+            return completed(spec)
+        raise AssertionError(f"Unexpected command: {spec.argv}")
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -95,7 +92,7 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], runtime_env))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", fake_check_slang_support)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     sta_calls = []
     monkeypatch.setattr(
         runner,
@@ -113,11 +110,11 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
     assert check_calls[0]["cwd"] == str(step.script.dir)
     assert check_calls[0]["env"] == runtime_env
     assert len(run_calls) == 1
-    assert run_calls[0]["cmd"] == ["yosys", "yosys_synthesis.tcl"]
-    assert run_calls[0]["cwd"] == str(step.script.dir)
-    offset = run_calls[0]["env"]["ECC_REPLAY_OFFSET_NS"]
+    assert run_calls[0].argv == ("yosys", "yosys_synthesis.tcl")
+    assert run_calls[0].cwd == step.script.dir
+    offset = run_calls[0].env["ECC_REPLAY_OFFSET_NS"]
     assert int(offset) > 0
-    assert run_calls[0]["env"] == {**runtime_env, "ECC_REPLAY_OFFSET_NS": offset}
+    assert run_calls[0].env == {**runtime_env, "ECC_REPLAY_OFFSET_NS": offset}
     assert sta_calls == [({"workspace": workspace, "step": step, "ecc_module": None}, None)]
     assert ("run yosys", StateEnum.Success) in updates
     assert ("analysis", StateEnum.Success) in updates
@@ -131,7 +128,8 @@ def test_run_step_shortens_inherited_tmpdir_for_yosys(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "YosysSubFlow", Mock())
     calls = []
 
-    def fake_run(cmd, *, env, **kwargs):
+    def fake_run(self, spec):
+        cmd, env = spec.argv, spec.env
         short_dir = env["TMPDIR"]
         assert short_dir == env["TMP"] == env["TEMP"]
         assert short_dir.startswith("/tmp/ey-") and len(short_dir) <= 32
@@ -139,9 +137,11 @@ def test_run_step_shortens_inherited_tmpdir_for_yosys(tmp_path, monkeypatch):
         calls.append((cmd[-1], short_dir))
         if cmd[-1] == "yosys_synthesis.tcl":
             raise OSError("synthesis launch failed")
-        return SimpleNamespace(stdout=b"Yosys 0.70+16", returncode=0)
+        report = completed(spec)
+        report.stdout_log_path.write_bytes(b"Yosys 0.70+16")
+        return report
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     assert runner.run_step(workspace, step) is False
     short_dir = calls[0][1]
     assert calls == [(arg, short_dir) for arg in ("-V", "help read_slang", "yosys_synthesis.tcl")]
@@ -166,10 +166,10 @@ def test_run_step_keeps_synthesis_success_when_sta_report_fails(tmp_path, monkey
         def check(self):
             return None
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -177,7 +177,7 @@ def test_run_step_keeps_synthesis_success_when_sta_report_fails(tmp_path, monkey
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: False)
 
     assert runner.run_step(workspace=workspace, step=step) is True
@@ -200,16 +200,16 @@ def test_run_step_fails_when_a_clock_target_is_not_a_top_module_port(tmp_path, m
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module top(clk, a, y);\n  input clk;\nendmodule\n")
         golden_file.write_text("module top(clk, a, y);\nendmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(
         runner, "_run_ecc_synthesis_sta", lambda **kwargs: after_synthesis.append("sta")
     )
@@ -242,8 +242,8 @@ def test_run_step_marks_invalid_when_slang_check_fails(tmp_path, monkeypatch):
         log_file.write("Error: yosys slang frontend check failed.\n")
         return False
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
-        run_calls.append(list(cmd))
+    def fake_run(self, spec):
+        run_calls.append(spec)
         raise AssertionError("Synthesis should not run when slang check fails")
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
@@ -251,7 +251,7 @@ def test_run_step_marks_invalid_when_slang_check_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", fake_check_slang_support)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     result = runner.run_step(workspace=workspace, step=step)
 
@@ -283,10 +283,10 @@ def test_run_step_skips_slang_check_for_native_verilog(tmp_path, monkeypatch):
     def fail_slang_check(*args, **kwargs):
         raise AssertionError("native Verilog must not probe the Slang frontend")
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -295,7 +295,7 @@ def test_run_step_skips_slang_check_for_native_verilog(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", fail_slang_check)
     monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     assert runner.run_step(workspace=workspace, step=step) is True
     assert ("run yosys", StateEnum.Success) in updates
@@ -382,7 +382,7 @@ def test_run_step_marks_invalid_when_yosys_version_check_fails(tmp_path, monkeyp
         "check_yosys_version",
         lambda *args, **kwargs: (False, "0.66+1", "Yosys 0.66+1 is older than required >= 0.67."),
     )
-    monkeypatch.setattr(runner.subprocess, "run", fail_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fail_run)
 
     result = runner.run_step(workspace=workspace, step=step)
 
@@ -417,10 +417,10 @@ def test_run_step_skips_synthesis_sta_when_flow_no_clock_is_enabled(tmp_path, mo
         def check(self):
             return None
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -428,7 +428,7 @@ def test_run_step_skips_synthesis_sta_when_flow_no_clock_is_enabled(tmp_path, mo
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: sta_calls.append(kwargs))
 
     assert runner.run_step(workspace=workspace, step=step) is True
@@ -461,10 +461,10 @@ def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, mo
         def check(self):
             return None
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -472,7 +472,7 @@ def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, mo
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: sta_calls.append(kwargs))
 
     assert runner.run_step(workspace=workspace, step=step) is True
@@ -497,17 +497,17 @@ def test_run_step_rejects_empty_gzip_output_netlist(tmp_path, monkeypatch):
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         with gzip.open(gz_output, "wt", encoding="utf-8") as fh:
             fh.write("")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(
         runner, "_run_ecc_synthesis_sta", lambda **kwargs: after_synthesis.append("sta")
     )
@@ -532,16 +532,16 @@ def test_run_step_rejects_netlist_missing_top_module(tmp_path, monkeypatch):
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         output_file.write_text("module other(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     assert runner.run_step(workspace=workspace, step=step) is False
     assert updates == [("run yosys", StateEnum.Invalid)]
@@ -572,11 +572,11 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
         def check(self):
             return None
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
+    def fake_run(self, spec):
         Path(f"{gz_output}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
         Path(f"{gz_sim}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
         golden_file.write_text("module top(); endmodule\n", encoding="utf-8")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
     monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
@@ -584,7 +584,7 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
     monkeypatch.setattr(runner, "check_slang_support", lambda *args, **kwargs: True)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     monkeypatch.setattr(runner, "_run_ecc_synthesis_sta", lambda **kwargs: True)
 
     assert runner.run_step(workspace=workspace, step=step) is True

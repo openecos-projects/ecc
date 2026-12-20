@@ -3,27 +3,27 @@
 import re
 from pathlib import Path
 
-from chipcompiler.analysis.qor.metrics_contract import (
-    QOR_METRICS_SCHEMA_VERSION,
-    index_metric_records,
-)
-from chipcompiler.analysis.qor.summary_contract import summary_gates, summary_quality_status
-from chipcompiler.cli.inspection.evidence_summary import (
+from chipcompiler.analysis.diagnostics.evidence import (
     checklist_items,
     checklist_status,
     item_blocked,
     qor_score,
     step_status,
 )
-from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
-from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
+from chipcompiler.analysis.diagnostics.qor import read_workspace_qor
+from chipcompiler.analysis.qor.metrics_contract import (
+    QOR_METRICS_SCHEMA_VERSION,
+    index_metric_records,
+)
+from chipcompiler.analysis.qor.summary_contract import summary_gates, summary_quality_status
+from chipcompiler.data.artifacts.names import QOR_SUMMARY_FILENAME
+from chipcompiler.data.artifacts.read import ENGINEERING_SNAPSHOT_MAX_BYTES, read_workspace_artifact
 from chipcompiler.data.checklist import workspace_checklist_path
 from chipcompiler.data.step.directories import recorded_step_directory
-from chipcompiler.data.workspace import workspace_config_paths
-from chipcompiler.diagnostics.privacy import contains_secret_or_sentinel
-from chipcompiler.engine.snapshot.limits import ENGINEERING_SNAPSHOT_MAX_BYTES
-from chipcompiler.tools.ecc.builder import QOR_METRICS_FILENAME, QOR_SUMMARY_FILENAME
-from chipcompiler.tools.ecc.emir import technology_is_synthetic
+from chipcompiler.data.workspace.paths import workspace_config_paths
+from chipcompiler.diagnostics.core.privacy import contains_secret_or_sentinel
+from chipcompiler.tools.ecc.builder import QOR_METRICS_FILENAME
+from chipcompiler.tools.ecc.emir_artifacts import technology_is_synthetic
 from chipcompiler.utility.json import JsonObject, finite_number
 
 

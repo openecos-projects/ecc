@@ -290,9 +290,10 @@ def test_run_creates_workspace_at_exact_external_path(
 
 
 def test_run_path_selector_registers_and_resumes_existing_external_workspace(
-    tmp_path, capsys, create_cli_project, monkeypatch, plain_records
+    tmp_path, capsys, create_cli_project, monkeypatch, plain_records, minimal_ics55_pdk_factory
 ):
     project_dir = create_cli_project()
+    minimal_ics55_pdk_factory(tmp_path / "ics55")
     workspace = tmp_path / "external" / "resume"
     _existing_workspace(workspace, state="Unstart", pdk_root=str(tmp_path / "ics55"))
     seen = {"ran": False, "created": False}
@@ -303,36 +304,13 @@ def test_run_path_selector_registers_and_resumes_existing_external_workspace(
         seen["ran"] = True
         return StepRunResult(ok=True, executed=("synthesis",))
 
-    class Flow:
-        def __init__(self, workspace):
-            self.workspace = workspace
-
-        def create_step_workspaces(self, *, executable_steps=None):
-            seen["created"] = executable_steps == {"synthesis"}
-
-        def load(self):
-            from chipcompiler.utility import json_read
-
-            path = self.workspace.flow.path
-            if path:
-                self.workspace.flow.data = json_read(path)
-            return bool(self.workspace.flow.data.get("steps", []))
+    def create_step_workspaces(_flow, *, executable_steps=None):
+        seen["created"] = executable_steps == {"synthesis"}
 
     monkeypatch.setattr(
-        "chipcompiler.storage.workspace.load_workspace",
-        lambda _path: type(
-            "Workspace",
-            (),
-            {"flow": type("FlowData", (), {"path": workspace / "home" / "flow.json"})()},
-        )(),
+        "chipcompiler.engine.EngineFlow.create_step_workspaces", create_step_workspaces
     )
-    monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
     monkeypatch.setattr("chipcompiler.engine.rerun.run_resume", spy_run_resume)
-    monkeypatch.setattr(
-        "chipcompiler.cli.project.config._validate_pdk_contents",
-        lambda name, root, overrides=None: None,
-    )
-
     rc = cli_main.run(
         [
             "run",

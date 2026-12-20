@@ -11,12 +11,12 @@ fake sizer runtime tree. Runner tests also share `_write_staging`,
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import PDK, EccStep, OriginDesign, Parameters, Workspace
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from test.tools.managed import completed
 
 
 def _workspace(tmp_path):
@@ -89,10 +89,9 @@ def _write_staging(step: EccStep) -> None:
 
 
 def _fake_sizer_run(step: EccStep):
-    def fake_run(command, cwd, stdout, stderr, check):
-        del command, cwd, stdout, stderr, check
+    def fake_run(self, spec):
         _write_staging(step)
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
     return fake_run
 

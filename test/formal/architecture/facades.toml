@@ -258,7 +258,7 @@ workspace_context workspace_fork"""
 "utility" = "json_read"
 [exports."diagnostics.rules.patterns"]
 "analysis.diagnostics.context" = "StepDiagnosticContext"
-"analysis.diagnostics.patterns" = "Pattern _suggested_core_util diagnosed"
+"analysis.diagnostics.patterns" = "Pattern diagnosed"
 "data.step.failure_types" = "Cause FailureKind"
 "diagnostics.core.model" = "ActionTier make_action"
 "utility.json" = "finite_number"
@@ -266,7 +266,7 @@ workspace_context workspace_fork"""
 "analysis.diagnostics.patterns" = "Pattern"
 "analysis.diagnostics.physical" = """
 COORD CTS FILLER FLOORPLAN LEGAL MACRO MACRO_PLACEMENT PLACEMENT POST ROUTING SITE SIZER
-SYNTHESIS UTILIZATION_OVERFLOW"""
+SYNTHESIS"""
 [exports."diagnostics.rules.registry"]
 "analysis.diagnostics" = "physical"
 "analysis.diagnostics.patterns" = "Pattern diagnosed"

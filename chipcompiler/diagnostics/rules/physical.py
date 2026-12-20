@@ -15,7 +15,6 @@ from chipcompiler.analysis.diagnostics.physical import (
     SITE,
     SIZER,
     SYNTHESIS,
-    UTILIZATION_OVERFLOW,
 )
 
 __all__ = [
@@ -33,5 +32,4 @@ __all__ = [
     "SITE",
     "SIZER",
     "SYNTHESIS",
-    "UTILIZATION_OVERFLOW",
 ]

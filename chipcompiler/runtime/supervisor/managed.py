@@ -19,12 +19,17 @@ Guarantees (P0-15, P0-20, P1-11, P1-N05, P1-N06):
 import hashlib
 import json
 import os
+import selectors
 import signal
 import subprocess
+import sys
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from chipcompiler.diagnostics.core.jcs import compute_diagnostic_fingerprint
 from chipcompiler.diagnostics.core.model import ToolInvocationError
@@ -33,6 +38,10 @@ from chipcompiler.runtime.protocol.invocation import (
     InvocationReport,
     InvocationSpec,
     _validate_tool_result_structure,
+)
+from chipcompiler.runtime.protocol.termination import (
+    normalize_termination_exit,
+    record_child_termination,
 )
 from chipcompiler.runtime.supervisor.validation import (
     _RAW_CRASH_MAGIC,
@@ -51,6 +60,7 @@ from chipcompiler.runtime.supervisor.validation import (
     decode_raw_crash_record,
     inspect_core_dump_policy,
 )
+from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 
 __all__ = [
     "_RAW_CRASH_MAGIC",
@@ -73,11 +83,129 @@ __all__ = [
     "decode_raw_crash_bytes",
     "decode_raw_crash_record",
     "inspect_core_dump_policy",
+    "record_invocation",
 ]
 
 
+def record_invocation(spec: InvocationSpec, report: InvocationReport) -> int:
+    """Publish the child wait status and stop evidence before reading tool output."""
+    term = report.termination_record
+    rc, signal_number = normalize_termination_exit(
+        term, raw_returncode=report.raw_returncode, signal_number=report.signal_number
+    )
+    if rc is None:
+        rc = 1
+    record_child_termination(
+        {
+            "attempt_id": spec.attempt_id,
+            "invocation_id": spec.invocation_id,
+            "tool_id": spec.tool_id,
+            "raw_returncode": rc,
+            "signal_number": signal_number,
+            "timed_out": report.timed_out,
+            "stop_events": list(term.get("stop_events") or []),
+            "effective_stop_event_id": term.get("effective_stop_event_id"),
+            "tool_result_status": report.tool_result_status,
+        }
+    )
+    return rc
+
+
+def _exchange_lines(
+    proc: subprocess.Popen[bytes],
+    log: BinaryIO,
+    reply: Callable[[str], str | None],
+    timeout: float | None,
+) -> int:
+    """Drain interactive output and answer complete lines within the invocation deadline."""
+    assert proc.stdin and proc.stdout
+    started = time.monotonic()
+
+    def remaining() -> float | None:
+        if timeout is None:
+            return None
+        left = timeout - (time.monotonic() - started)
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        return left
+
+    with proc.stdin, proc.stdout, selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        pending = b""
+        while True:
+            if not selector.select(remaining()):
+                continue
+            # A partial line must never block the timeout or hide a second prompt.
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                if pending:
+                    reply(pending.decode(errors="replace"))
+                break
+            log.write(chunk)
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            for line in lines:
+                response = reply(line.decode(errors="replace"))
+                if response is not None:
+                    proc.stdin.write(response.encode())
+                    proc.stdin.flush()
+    return proc.wait(timeout=remaining())
+
+
+class _Cancelled(BaseException):
+    """Unwind the active wait before forwarding the supervisor's SIGTERM."""
+
+
+def _cancel(_signum, _frame) -> None:
+    raise _Cancelled
+
+
+@dataclass(eq=False, kw_only=True)
 class ProcessManagedToolRunner:
     """Authoritative ManagedToolRunner implementation (S4)."""
+
+    # Local I/O choices stay out of the serializable invocation contract.
+    merge_stderr: bool = False
+    stdout_fd: int | None = None
+    stdin_devnull: bool = False
+    reply: Callable[[str], str | None] | None = None
+
+    def _wait(
+        self, proc: subprocess.Popen[bytes], spec: InvocationSpec, log: BinaryIO
+    ) -> tuple[int, bool]:
+        # setsid isolates the tool from the worker's process group. Forward a
+        # default SIGTERM to the whole tool group and preserve the worker's
+        # signal exit after cleanup. Leave application signal handlers alone.
+        forward = (
+            threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        )
+        cancelled = False
+        try:
+            if forward:
+                signal.signal(signal.SIGTERM, _cancel)
+            if self.reply is None:
+                return proc.wait(timeout=spec.timeout_sec), False
+            return _exchange_lines(proc, log, self.reply, spec.timeout_sec), False
+        except (subprocess.TimeoutExpired, _Cancelled) as stopped:
+            cancelled = isinstance(stopped, _Cancelled)
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                return proc.wait(timeout=spec.cleanup_budget.tool_grace_sec), True
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                return proc.wait(), True
+        finally:
+            if forward:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            if proc.returncode is None:
+                proc.wait()
+            if cancelled:
+                signal.raise_signal(signal.SIGTERM)
 
     def invoke(self, spec: InvocationSpec) -> InvocationReport:
         spec.cleanup_budget.validate()
@@ -197,20 +325,28 @@ class ProcessManagedToolRunner:
             cg_before_path, oom_before = _read_self_cgroup_oom_kills()
 
             started = time.monotonic()
-            timed_out = False
             stop_events: list[dict[str, Any]] = []
             crash_pipe_bytes = b""
+            supervisor_pid = os.getpid()
+
+            def prepare_child() -> None:
+                if sys.platform == "linux":
+                    arm_parent_death_signal(supervisor_pid)
+                _child_preexec_setup()
 
             try:
                 with stdout_log.open("wb") as out_fh, stderr_log.open("wb") as err_fh:
+                    stdin = subprocess.DEVNULL if self.stdin_devnull else None
+                    stdout = self.stdout_fd if self.stdout_fd is not None else out_fh
                     proc = subprocess.Popen(
                         list(spec.argv),
                         cwd=str(spec.cwd),
                         env=env,
-                        stdout=out_fh,
-                        stderr=err_fh,
+                        stdin=subprocess.PIPE if self.reply is not None else stdin,
+                        stdout=subprocess.PIPE if self.reply is not None else stdout,
+                        stderr=subprocess.STDOUT if self.merge_stderr else err_fh,
                         pass_fds=tuple(pass_fds),
-                        preexec_fn=_child_preexec_setup,
+                        preexec_fn=prepare_child,
                     )
                     # Parent closes its copy of write end immediately after spawn, while retaining
                     # result_dir_fd so post-exit tool-result validation reads ONLY the original
@@ -218,10 +354,8 @@ class ProcessManagedToolRunner:
                     os.close(crash_w_fd)
                     crash_w_fd = -1
                     pgid = proc.pid
-                    try:
-                        raw_rc = proc.wait(timeout=spec.timeout_sec)
-                    except subprocess.TimeoutExpired:
-                        timed_out = True
+                    raw_rc, timed_out = self._wait(proc, spec, out_fh)
+                    if timed_out:
                         stop_events.append(
                             {
                                 "event_id": f"stop_timeout_{spec.invocation_id}",
@@ -230,17 +364,6 @@ class ProcessManagedToolRunner:
                                 "dispatch_state": "sent",
                             }
                         )
-                        with suppress(ProcessLookupError):
-                            os.killpg(pgid, signal.SIGTERM)
-                        try:
-                            raw_rc = proc.wait(timeout=spec.cleanup_budget.tool_grace_sec)
-                        except subprocess.TimeoutExpired:
-                            with suppress(ProcessLookupError):
-                                os.killpg(pgid, signal.SIGKILL)
-                            raw_rc = proc.wait()
-                    finally:
-                        with suppress(ProcessLookupError):
-                            os.killpg(pgid, signal.SIGKILL)
                 # Drain non-blocking crash pipe after child exit
                 try:
                     crash_pipe_bytes = os.read(crash_r_fd, 4096)
