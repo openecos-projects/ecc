@@ -32,10 +32,10 @@ from chipcompiler.project.config import (
     resolve_pdk_root,
     resolve_project_dir,
     resolve_rtl,
-    resolve_timing_input_metadata,
     to_parameters,
 )
 from chipcompiler.project.config.validation import validate_project_config as _validate
+from chipcompiler.project.inputs.timing import resolve_timing_input_metadata
 
 __all__ = [
     "load_run_config",

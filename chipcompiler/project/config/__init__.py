@@ -14,7 +14,6 @@ from chipcompiler.project.config.model import (
 from chipcompiler.project.config.model import (
     _resolve_path as _resolve_path,
 )
-from chipcompiler.project.inputs.timing import resolve_timing_input_metadata
 from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.filelist import FILELIST_SUFFIXES, RTL_SUFFIXES
 
@@ -192,6 +191,8 @@ def _parse_config(data: dict, config_path: str, *, root_fd: int | None = None) -
         cfg.params_overrides = flat
         if param_errors:
             cfg._param_errors = param_errors
+
+    from chipcompiler.project.inputs.timing import resolve_timing_input_metadata
 
     resolve_timing_input_metadata(cfg, root_fd=root_fd)
     return cfg
