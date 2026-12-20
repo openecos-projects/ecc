@@ -314,6 +314,30 @@ def _sizer_database(workspace: Workspace, step: EccStep, error: str):
         module.close()
 
 
+def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path:
+    """Use the physical Sizer result for hierarchy only when output names collide."""
+    staged = sizer_staging_verilog(step)
+    bundle = step.input.db
+    if not bundle or Path(bundle).suffix != ".edb" or _can_rename_output_nets(workspace):
+        return staged
+
+    # A custom SDC can address the original DEF net by name. Sizer can bind
+    # that name to a different output port in its flat Verilog, producing a
+    # spurious second driver. Apply aliases only on a private copy of the
+    # newly staged DEF. DP still loads the unmodified DEF for physical timing.
+    inputs = replace(step.input, db=None, def_=sizer_staging_def(step), verilog=None)
+    with _sizer_database(workspace, replace(step, input=inputs), "Cannot load Sizer DEF") as module:
+        aliases = module.eccdb_database.netlist.rename_shared_output_nets()
+        if not aliases:
+            return staged
+        hierarchy = staged.with_name("sizer_timing.v.gz")
+        hierarchy.unlink(missing_ok=True)
+        if not module.verilog_save(hierarchy) or not hierarchy.is_file():
+            raise RuntimeError("Cannot export Sizer timing hierarchy")
+        logger.info("Separated %d output nets in the Sizer timing hierarchy", len(aliases))
+        return hierarchy
+
+
 def _prepare_sizer_inputs(
     workspace: Workspace, step: EccStep, output_dir: Path, cmd_path: Path
 ) -> None:
@@ -456,6 +480,7 @@ def run_step(
         capture_step_database(workspace, step, final=True)
         return True
 
+    timing_verilog = _timing_dp_verilog(workspace, step)
     hold_libs = min_corner_libs(workspace)
     if hold_libs:
         before_dp = parse_opensta_drv_summary(
@@ -469,7 +494,7 @@ def run_step(
             workspace,
             step,
             sizer_staging_def(step),
-            sizer_staging_verilog(step),
+            timing_verilog,
             output_def=sizer_setup_staging_def(step),
         ):
             sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
@@ -487,7 +512,7 @@ def run_step(
         workspace,
         step,
         sizer_staging_def(step),
-        sizer_staging_verilog(step),
+        sizer_staging_verilog(step) if hold_libs else timing_verilog,
         timing_driven_dp=not bool(hold_libs),
     )
     published = False

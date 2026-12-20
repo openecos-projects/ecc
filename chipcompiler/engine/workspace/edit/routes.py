@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from chipcompiler.analysis.qor import REPORT_FILENAME
 from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.flow.options import geometry_snapshot_codec
+from chipcompiler.data.handshake import ResponseStatus, load_request, load_response
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.workspace.transaction import (
     WorkspaceFileTransaction,
@@ -29,6 +30,8 @@ from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     command_retry_record,
     read_committed_workspace,
+    read_workspace_commands,
+    save_workspace_commands,
     workspace_command_fingerprint,
     write_workspace_command,
 )
@@ -38,7 +41,7 @@ from chipcompiler.tools.ecc.gds_provenance import provenance_path
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 from . import worker
-from .patch import check_step
+from .patch import DOMAINS, check_step
 
 
 def _digest(path):
@@ -102,7 +105,7 @@ def route_source(workspace, step):
     return _file(root, source) if source.is_file() else None
 
 
-def route_history(source, step, digest=None):
+def route_history(root, source, step, digest=None):
     history = source.with_name("route-history.json")
     current = digest or _digest(source)
     result = {"schema_version": 2, "backend": "eccdb", "step": step, "sha256": current, "ops": []}
@@ -152,7 +155,41 @@ def route_history(source, step, digest=None):
             ):
                 raise ValueError("Invalid Filler GDS PDK fingerprint")
             result["gds_pdk_sha256"] = value
+    receipt = _route_receipts(read_workspace_commands(root)).get(step)
+    if result["ops"]:
+        if not receipt:
+            raise WorkspaceLifecycleError("revision_conflict", "Missing route history receipt")
+        if receipt != _history_receipt(result, source.parents[1]):
+            raise WorkspaceLifecycleError(
+                "revision_conflict", "Route history and receipt describe different inputs"
+            )
+    elif receipt and not _republished(source, step, receipt):
+        raise WorkspaceLifecycleError(
+            "revision_conflict", "Missing route history for edited snapshot"
+        )
     return result
+
+
+def _republished(source, step, receipt):
+    # Inverse moves can produce the same EDB as a clean rerun. Only a new,
+    # successful request/response pair can supersede the missing undo stack.
+    folder = source.parents[1]
+    response = load_response(folder)
+    if (
+        response is None
+        or response.status is not ResponseStatus.SUCCESS
+        or response.attempt_id == receipt["attemptId"]
+        or response.step != step
+        or response.design.db != source
+    ):
+        return False
+    request = load_request(folder)
+    return (
+        request.directory == folder
+        and request.step == response.step
+        and request.tool == response.tool
+        and request.attempt_id == response.attempt_id
+    )
 
 
 def _pdk_file_version(path):
@@ -250,20 +287,109 @@ def publish_routes(directory, step, request, *, command_id, expected_revision, n
                     "expectedWorkspaceRevision": expected_revision,
                 },
             )
-        return _publish_locked(workspace, step, snapshot, command_id, fingerprint, request=request)
+        return edit_routes(
+            workspace, step, snapshot, command_id, fingerprint, action="publish", request=request
+        )
 
 
-def restore_routes(workspace, step, snapshot, command_id, fingerprint, action):
-    return _publish_locked(workspace, step, snapshot, command_id, fingerprint, restore=action)
+def query_routes(workspace, step, source, stage, action, patch, net, domain):
+    if action not in ("inspect", "verify"):
+        raise ValueError("Unknown route query")
+    if domain is not None and net is None:
+        raise ValueError("--domain requires --net")
+    if net is not None:
+        domain = domain or ("pdn" if step == "post_floorplan" else "net")
+        if domain not in DOMAINS[step] or not net.strip():
+            raise ValueError("Invalid route domain or net")
+    row = workspace.flow.get_step(step)
+    if action == "verify" and (not row or row.get("state") != StateEnum.Success):
+        raise WorkspaceLifecycleError(
+            "step_output_not_published", f"{step} requires a successful output"
+        )
+    history = route_history(Path(workspace.directory), source, step)
+    result = worker.run_worker(
+        {
+            "action": action + "_routes",
+            "source": str(source),
+            "step": step,
+            "patch": patch,
+            "net": net,
+            "domain": domain,
+        },
+        stage,
+    )
+    result["workspace_revision"] = read_engineering_snapshot(workspace)["workspaceRevision"]
+    return {**result, **history}
 
 
-def _publish_locked(
-    workspace, step, snapshot, command_id, fingerprint, *, request=None, restore=None
+def _route_receipts(ledger):
+    receipts = ledger.setdefault("routeCheckpoints", {})
+    if not isinstance(receipts, dict) or any(
+        not isinstance(value, dict) or set(value) != {"sha256", "fingerprint", "attemptId"}
+        for value in receipts.values()
+    ):
+        raise WorkspaceLifecycleError("workspace_invalid", "Invalid route checkpoints")
+    return receipts
+
+
+def _history_receipt(history, folder):
+    # The command ledger is separate from editable step outputs. Cover the
+    # whole history, including the PDK used for Filler GDS regeneration.
+    response = load_response(folder)
+    return {
+        "attemptId": response.attempt_id if response else None,
+        "sha256": history["sha256"],
+        "fingerprint": workspace_command_fingerprint("edit.checkpoint", history, None),
+    }
+
+
+def _save_history_receipt(root, folder, step, history):
+    ledger = read_workspace_commands(root)
+    receipts = _route_receipts(ledger)
+    if history["ops"]:
+        receipts[step] = _history_receipt(history, folder)
+    else:
+        receipts.pop(step, None)
+    save_workspace_commands(root, ledger)
+
+
+def _stage_candidate(root, source, stage, request, checkpoints):
+    if request:
+        commands = source.parents[1] / ".chip-viewer/layout-edit/commands" / request["bridge_id"]
+        path = commands / f"routes-{request['command_id']}.edb"
+        files = [(_file(root, path, staged=True), request["staged_sha256"])]
+    else:
+        files = [
+            (_file(root, _checkpoint(source, op["revision"])), op["before"]) for op in checkpoints
+        ]
+    for i, (path, expected) in enumerate(files):
+        candidate = stage / (f"before-{i}.edb" if i else "candidate.edb")
+        shutil.copyfile(path, candidate)
+        if _digest(candidate) != expected:
+            raise ValueError("Staged snapshot digest mismatch")
+
+
+def edit_routes(
+    workspace,
+    step,
+    snapshot,
+    command_id,
+    fingerprint,
+    *,
+    action,
+    request=None,
+    patch=None,
+    commit_step_output=True,
 ):
+    if action not in {"apply", "publish", "reset", "undo"}:
+        raise ValueError("Unknown route edit")
+    restore = action in ("reset", "undo")
     root = Path(workspace.directory).resolve()
     revision = snapshot["workspaceRevision"]
     row = workspace.flow.get_step(step)
-    if not row or row.get("state") != StateEnum.Success:
+    if not row or not (
+        row.get("state") == StateEnum.Success or (restore and row.get("state") == StateEnum.Unstart)
+    ):
         raise WorkspaceLifecycleError(
             "step_output_not_published", f"{step} requires a successful output"
         )
@@ -276,19 +402,12 @@ def _publish_locked(
         raise WorkspaceLifecycleError(
             "revision_conflict", "Source snapshot changed. Reopen the layout."
         )
-    history = route_history(source, step, current)
+    history = route_history(root, source, step, current)
     ops = history["ops"]
-    index = len(ops) - 1 if restore == "undo" else 0
-    if restore:
-        if not ops:
-            raise WorkspaceLifecycleError("edit_backup_missing", "No ECCDB edits to restore")
-        staged = _file(root, _checkpoint(source, ops[index]["revision"]))
-        expected = ops[index]["before"]
-    else:
-        assert request is not None
-        commands = folder / ".chip-viewer/layout-edit/commands" / request["bridge_id"]
-        staged = _file(root, commands / f"routes-{request['command_id']}.edb", staged=True)
-        expected = request["staged_sha256"]
+    index = len(ops) - 1 if action == "undo" else 0
+    if restore and not ops:
+        raise WorkspaceLifecycleError("edit_backup_missing", "No ECCDB edits to restore")
+    checkpoints = ops[index:] if restore else []
     layout = output / f"{workspace.design.name}_{step}.def.gz"
     image = output / "thumbnail.png"
     if layout.parent != output or layout.resolve() != layout or image.resolve() != image:
@@ -306,13 +425,13 @@ def _publish_locked(
     with TemporaryDirectory(dir=output, prefix=".route-publish-") as directory_name:
         stage = Path(directory_name)
         (stage / ".ecc-route-stage").touch(exist_ok=False)
-        candidate = stage / "candidate.edb"
-        shutil.copyfile(staged, candidate)
-        if _digest(candidate) != expected:
-            raise ValueError("Staged snapshot digest mismatch")
+        if request or restore:
+            _stage_candidate(root, source, stage, request, checkpoints)
         result = worker.run_worker(
             {
-                "action": "restore_routes" if restore else "publish_routes",
+                "action": "restore_routes" if restore else action + "_routes",
+                "patch": patch,
+                "checkpoints": checkpoints,
                 "source": str(source),
                 "step": step,
                 "codec": geometry_snapshot_codec(workspace),
@@ -352,6 +471,8 @@ def _publish_locked(
                     "applied_count": result["applied_count"],
                 }
             )
+            if action == "apply":
+                ops[-1]["patch"] = result.pop("canonical_patch")
         history["sha256"] = result["sha256"]
         ledger = output / "route-history.json"
         if ops:
@@ -389,7 +510,7 @@ def _publish_locked(
             raise WorkspaceLifecycleError(
                 "revision_conflict", "PDK changed during GDS export. Restore the original PDK."
             )
-        cause = "workspace.edit." + (restore or "publish_routes")
+        cause = "workspace.edit." + ("publish_routes" if request else action)
         with WorkspaceFileTransaction.begin(root, paths):
             for path, archive in retired.items():
                 if archive.exists() or archive.is_symlink():
@@ -403,7 +524,9 @@ def _publish_locked(
                 artifact.replace(target)
             if image in paths and image not in replacements:
                 image.unlink()
-            invalidated = rerun.invalidate_after(EngineFlow(workspace), step)
+            keep_step = row["state"] == StateEnum.Success and (restore or commit_step_output)
+            invalidate = rerun.invalidate_after if keep_step else rerun.invalidate_from
+            invalidated = invalidate(EngineFlow(workspace), step)
             result["invalidated_steps"] = invalidated
             if invalidated:
                 updated = invalidate_engineering_snapshot(
@@ -419,6 +542,7 @@ def _publish_locked(
                     cause=cause,
                 )
             result["workspace_revision"] = updated["workspaceRevision"]
+            _save_history_receipt(root, folder, step, history)
             if command_id:
                 write_workspace_command(
                     root,

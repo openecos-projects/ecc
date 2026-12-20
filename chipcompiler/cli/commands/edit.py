@@ -44,6 +44,8 @@ def _run(action, step, project, workspace, plain, json_output, **kwargs):
 def inspect_cmd(
     *,
     step: StepOption,
+    net: Annotated[str | None, typer.Option("--net", help="List shapes on this net.")] = None,
+    domain: Annotated[str | None, typer.Option("--domain", help="net or pdn")] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -56,6 +58,8 @@ def inspect_cmd(
         workspace,
         plain,
         json_output,
+        net=net,
+        domain=domain,
     )
 
 

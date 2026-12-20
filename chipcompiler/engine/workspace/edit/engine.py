@@ -49,12 +49,13 @@ def history_text(directory, step, fmt):
     check_step(step)
     with workspace_lock(directory):
         root = Path(directory).resolve()
+        recover_workspace_file_transaction(root)
         workspace = read_committed_workspace(root)
         source = routes.route_source(workspace, step)
         if source:
             if fmt != "json":
                 raise ValueError("ECCDB route history is available as JSON only")
-            return json.dumps(routes.route_history(source, step), indent=2) + "\n"
+            return json.dumps(routes.route_history(root, source, step), indent=2) + "\n"
         patch = _history(root, step)
         if fmt == "json":
             return json.dumps(patch, indent=2) + "\n"
@@ -107,18 +108,22 @@ def _worker(workspace, step, action, patch, source, stage):
     return result
 
 
-def query(directory, step, *, patch=None, action="inspect"):
+def query(directory, step, *, patch=None, action="inspect", net=None, domain=None):
     check_step(step)
     if action == "verify":
+        if domain is not None or net is not None:
+            raise ValueError("Shape filters require inspect")
         patch = validate_patch(patch, step)
     with workspace_lock(directory), TemporaryDirectory() as temp:
+        recover_workspace_file_transaction(directory)
         workspace = read_committed_workspace(directory)
         source = routes.route_source(workspace, step)
-        if source and action == "inspect":
-            worker_info = routes.worker.run_worker(
-                {"action": "inspect_routes", "source": str(source)}, Path(temp)
+        if source:
+            return routes.query_routes(
+                workspace, step, source, Path(temp), action, patch, net, domain
             )
-            return {**worker_info, **routes.route_history(source, step)}
+        if net is not None or domain is not None:
+            raise ValueError("Shape inspection requires an ECCDB snapshot")
         selected, output = _load_step(workspace, step)
         return _worker(workspace, selected, action, patch, output, Path(temp))
 
@@ -162,8 +167,17 @@ def mutate(
                     "expectedWorkspaceRevision": expected_revision,
                 },
             )
-        if action in ("reset", "undo") and routes.route_source(workspace, step):
-            return routes.restore_routes(workspace, step, snapshot, command_id, fingerprint, action)
+        if routes.route_source(workspace, step):
+            return routes.edit_routes(
+                workspace,
+                step,
+                snapshot,
+                command_id,
+                fingerprint,
+                action=action,
+                patch=patch,
+                commit_step_output=commit_step_output,
+            )
         if action == "undo":
             raise ValueError("Undo requires an ECCDB route snapshot")
         reset = action == "reset"

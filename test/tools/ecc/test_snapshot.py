@@ -34,6 +34,47 @@ def published_snapshot(tmp_path):
     return workspace, step, source
 
 
+@pytest.mark.parametrize("domain", ["tech", "library", "design"])
+def test_load_requires_bundle_and_preserves_previous_session(published_snapshot, domain):
+    _, _, source = published_snapshot
+    module = EccDbModule()
+    assert module.load_data(source)
+    previous = module.eccdb_database
+    standalone = source.with_name(f"standalone-{domain}.edb")
+    previous.write_binary(standalone, domain=domain)
+
+    with pytest.raises(ValueError, match="requires a self-contained Binary v3 bundle"):
+        module.load_data(standalone)
+
+    assert module.eccdb_database is previous
+    assert module.loaded_from_bundle(source)
+    assert not module.loaded_from_bundle(standalone)
+
+
+def test_load_rejects_file_replaced_after_bundle_check(published_snapshot, monkeypatch):
+    _, _, source = published_snapshot
+    module = EccDbModule()
+    assert module.load_data(source)
+    previous = module.eccdb_database
+    candidate = source.with_name("candidate.edb")
+    shutil.copyfile(source, candidate)
+
+    def replace_then_open(path):
+        replacement = path.with_suffix(".tmp")
+        previous.write_binary(replacement, domain="tech")
+        replacement.replace(path)
+        return database_type().open_binary(path)
+
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.eccdb_module.database_type",
+        lambda: SimpleNamespace(open_binary=replace_then_open),
+    )
+    with pytest.raises(ValueError, match="changed while loading"):
+        module.load_data(candidate)
+    assert module.eccdb_database is previous
+    assert module.loaded_from_bundle(source)
+
+
 def test_live_module_without_bundle_identity_saves_and_renders(
     published_snapshot, monkeypatch, thumbnail_renderer
 ):

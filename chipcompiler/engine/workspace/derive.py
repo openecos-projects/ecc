@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Derive a fresh-identity Workspace copy from an existing Workspace."""
 
+import re
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -46,7 +47,7 @@ _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
 
 
-def _validate_fork_steps(source: Path) -> None:
+def _validate_fork_steps(source: Path) -> set[str]:
     """Check ownership before copytree follows links or reset removes any step's outputs."""
     from chipcompiler.data.flow.document import load_flow_document
     from chipcompiler.data.step import recorded_step_directory
@@ -69,6 +70,7 @@ def _validate_fork_steps(source: Path) -> None:
             )
         names.add(name)
         directories.add(directory)
+    return directories
 
 
 def publish_copied_workspace(
@@ -121,7 +123,7 @@ def publish_copied_workspace(
                         return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
-        _validate_fork_steps(source)
+        step_dirs = _validate_fork_steps(source)
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -130,15 +132,37 @@ def publish_copied_workspace(
                 directory = Path(path)
                 if directory == source:
                     return [".agent"]
-                if directory.parent == source and directory.name in reset_dirs:
+                if directory.parent == source and directory.name in step_dirs:
                     return [
                         name
                         for name in names
-                        if name in {"output", "data", "feature", "analysis", "report", "log"}
-                        and (directory / name).is_dir()
+                        if re.fullmatch(r"route-stale-(report|analysis|feature)-[0-9]+", name)
+                        or (
+                            directory.name in reset_dirs
+                            and name in {"output", "data", "feature", "analysis", "report", "log"}
+                            and (directory / name).is_dir()
+                        )
+                    ]
+                # The new workspace starts at revision one. Inherit committed geometry,
+                # never the parent's undo stack or its pre-edit snapshots.
+                if (
+                    directory.name == "output"
+                    and directory.parent.parent == source
+                    and directory.parent.name in step_dirs
+                ):
+                    return [
+                        name
+                        for name in names
+                        if name == "route-history.json"
+                        or re.fullmatch(r"route-before-[0-9]+\.edb", name)
                     ]
                 if directory == source / "home":
-                    return [name for name in names if name == _REPLAY_VIEW_FILENAME]
+                    return [
+                        name
+                        for name in names
+                        if name == _REPLAY_VIEW_FILENAME
+                        or re.fullmatch(r"route-stale-(qor|checklist)-[0-9]+\.json", name)
+                    ]
                 if directory == source / "log":
                     return [name for name in names if is_run_history_file(name)]
                 return []

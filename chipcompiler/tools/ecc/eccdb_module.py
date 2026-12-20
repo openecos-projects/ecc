@@ -21,12 +21,18 @@ from chipcompiler.utility.path import (
 )
 from chipcompiler.utility.threads import env_thread_budget, resolve_thread_count, thread_budget
 
+from .binary_v3_toc import BUNDLE_DOMAIN, inspect_binary_v3
 from .module import _normalize_sta_output_modes
 from .sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
 
 
 def database_type():
     return import_module("ecc_tools_bin.ecc_py").eccdb.Database
+
+
+def require_design_bundle(path: Path) -> None:
+    if inspect_binary_v3(path).domain != BUNDLE_DOMAIN:
+        raise ValueError(f"Design loading requires a self-contained Binary v3 bundle: {path}")
 
 
 def eccdb_capability(name: str) -> bool:
@@ -139,7 +145,11 @@ class EccDbModule:
     def load_data(self, path):
         bundle = Path(path).resolve()
         identity = file_identity(bundle)
-        self.eccdb_database = database_type().open_binary(bundle)
+        require_design_bundle(bundle)
+        database = database_type().open_binary(bundle)
+        if file_identity(bundle) != identity:
+            raise ValueError(f"Design bundle changed while loading: {bundle}")
+        self.eccdb_database = database
         self._loaded_file_identity = identity
         self._loaded_revision = getattr(self.eccdb_database, "revision", None)
         self.loaded_binary_path = bundle

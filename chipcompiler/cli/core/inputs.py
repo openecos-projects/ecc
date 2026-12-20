@@ -601,3 +601,5 @@ class EditInput:
     command_id: str = ""
     no_wait: bool = False
     commit_step_output: bool = True
+    net: str | None = None
+    domain: str | None = None

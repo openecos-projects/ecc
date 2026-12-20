@@ -122,6 +122,10 @@ def _validate_op(op, step, units):
         )
     if name == "resize_wire":
         require(optional & op.keys(), "Specify new_bbox, new_width or new_points")
+        require(
+            "new_bbox" not in op or not ({"new_width", "new_points"} & op.keys()),
+            "new_bbox cannot be combined with new_width or new_points",
+        )
         if domain == "net" and "new_width" in op:
             raise WorkspaceLifecycleError(
                 "regular_wire_custom_width_unsupported", "Regular wires use the layer width"

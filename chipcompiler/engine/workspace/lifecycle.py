@@ -640,19 +640,23 @@ def workspace_command_fingerprint(
     return hashlib.sha256(payload).hexdigest()
 
 
-def _workspace_commands(path: Path) -> dict[str, Any]:
+def read_workspace_commands(path: Path) -> dict[str, Any]:
     command_path = path / "home" / "workspace-commands.json"
     try:
         payload = json.loads(command_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"schemaVersion": 1, "commands": {}}
-    if payload.get("schemaVersion") != 1 or not isinstance(payload.get("commands"), dict):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schemaVersion") != 1
+        or not isinstance(payload.get("commands"), dict)
+    ):
         raise WorkspaceLifecycleError("workspace_invalid", "Invalid Workspace command ledger")
     return payload
 
 
 def command_retry_record(path: Path, command_id: str, fingerprint: str) -> dict | None:
-    record = _workspace_commands(path)["commands"].get(command_id)
+    record = read_workspace_commands(path)["commands"].get(command_id)
     if record is None:
         return None
     if not isinstance(record, dict) or record.get("fingerprint") != fingerprint:
@@ -676,9 +680,7 @@ def write_workspace_command(
 ) -> None:
     if not command_id:
         return
-    from chipcompiler.utility import json_write
-
-    payload = _workspace_commands(path)
+    payload = read_workspace_commands(path)
     record = {
         "fingerprint": fingerprint,
         "result": {
@@ -689,6 +691,12 @@ def write_workspace_command(
     if metadata is not None:
         record["metadata"] = deepcopy(metadata)
     payload["commands"][command_id] = record
+    save_workspace_commands(path, payload)
+
+
+def save_workspace_commands(path: Path, payload: dict[str, Any]) -> None:
+    from chipcompiler.utility import json_write
+
     if not json_write(path / "home" / "workspace-commands.json", payload):
         raise OSError("Failed to persist Workspace command ledger")
 

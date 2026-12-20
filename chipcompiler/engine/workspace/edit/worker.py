@@ -11,21 +11,25 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 
 def execute(request, stage):
-    if request["action"] == "inspect_routes":
-        from chipcompiler.tools.ecc.eccdb_module import database_type
+    if request["action"] in {
+        "inspect_routes",
+        "verify_routes",
+        "apply_routes",
+        "publish_routes",
+        "restore_routes",
+        "publish_macros",
+    }:
+        from chipcompiler.tools.ecc.eccdb_module import database_type, require_design_bundle
 
-        return database_type().open_binary(request["source"]).info()
-    if request["action"] in {"publish_routes", "restore_routes"}:
-        from chipcompiler.tools.ecc.eccdb_module import database_type
-        from chipcompiler.tools.ecc.route_snapshot import stage_route_snapshot
+        require_design_bundle(Path(request["source"]))
+        if request["action"] == "publish_macros":
+            from chipcompiler.tools.ecc.macro_placement import stage_macro_snapshot
 
-        return stage_route_snapshot(request, stage, database_type())
+            return stage_macro_snapshot(request, stage, database_type())
 
-    if request["action"] == "publish_macros":
-        from chipcompiler.tools.ecc.eccdb_module import database_type
-        from chipcompiler.tools.ecc.macro_placement import stage_macro_snapshot
+        from chipcompiler.engine.workspace.edit.route_worker import execute_routes
 
-        return stage_macro_snapshot(request, stage, database_type())
+        return execute_routes(request, stage, database_type())
 
     module = ECCToolsModule()
     if hasattr(getattr(module, "ecc", None), "eccdb"):

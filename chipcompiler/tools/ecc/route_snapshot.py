@@ -143,31 +143,29 @@ def stage_route_snapshot(request, stage, db_type):
     # a trusted reserialization before allowing the native reader to open it.
     original = db_type.open_binary(source)
     original.write_binary(baseline, codec="none")
-    restore = request["action"] == "restore_routes"
-    canonical = candidate
-    if restore:
-        # A checkpoint may use a different codec. Compare its logical content,
-        # but restore its exact bytes so the previous history digest stays valid.
-        canonical = stage / "restore.edb"
-        db_type.open_binary(candidate).write_binary(canonical, codec="none")
-    changes = _validate(baseline, canonical, request["step"])
-    if changes:
-        original.validate_route_translations(changes)
-    elif not restore:
-        raise ValueError("No route translations to publish")
+    count = validate_translation(original, baseline, candidate, request["step"])
     del original
     baseline.unlink()
+    db_type.open_binary(candidate).write_binary(stage / "design.edb", codec=request["codec"])
+    export_route_outputs(request, stage, db_type)
+    return {"applied_count": count}
+
+
+def validate_translation(original, before, after, step):
+    changes = _validate(before, after, step)
+    if not changes:
+        raise ValueError("No route translations to publish")
+    original.validate_route_translations(changes)
+    return len(changes)
+
+
+def export_route_outputs(request, stage, db_type):
     target = stage / "design.edb"
-    if restore:
-        candidate.replace(target)
-    else:
-        db_type.open_binary(candidate).write_binary(target, codec=request["codec"])
     reopened = db_type.open_binary(target)
     if request["export_def"]:
         reopened.write_def(stage / "layout.def.gz")
     if gds := request.get("gds"):
         _export_filler_gds(reopened, stage / "layout.gds", gds)
-    return {"applied_count": len(changes)}
 
 
 def _export_filler_gds(database, output, options):

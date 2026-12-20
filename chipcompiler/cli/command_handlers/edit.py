@@ -71,7 +71,14 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
                 commit_step_output=args.commit_step_output,
             )
         elif args.action in ("inspect", "verify"):
-            result = query(ctx.run_dir, args.step, action=args.action, patch=patch)
+            result = query(
+                ctx.run_dir,
+                args.step,
+                action=args.action,
+                patch=patch,
+                net=args.net,
+                domain=args.domain,
+            )
         else:
             content = history_text(ctx.run_dir, args.step, args.fmt)
             if args.action == "export":
