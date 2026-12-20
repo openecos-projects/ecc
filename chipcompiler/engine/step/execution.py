@@ -3,7 +3,7 @@ import os
 from dataclasses import dataclass
 
 from chipcompiler.data import Workspace, WorkspaceStep
-from chipcompiler.data.step.failure import FailureKind
+from chipcompiler.data.step.failure_types import FailureKind
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.utility.log import Logger, flush_cstdio
 

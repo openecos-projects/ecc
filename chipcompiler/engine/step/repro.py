@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.step.managed import (
     InvocationSpec,
     ProcessManagedToolRunner,

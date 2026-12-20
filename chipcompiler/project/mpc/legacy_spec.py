@@ -4,21 +4,18 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from .types import (
     LEGACY_SPEC_CONTRACT_VERSION,
     LEGACY_SPEC_REL_PATH,
     MPC66_V1_INTERFACE,
     MpcInitError,
+    MpcInitOptions,
     MpcValidationIssue,
     nonempty_string,
     valid_resource_id,
     validate_workspace_fields,
 )
-
-if TYPE_CHECKING:
-    from chipcompiler.cli.core.inputs import InitInput
 
 _MAX_MPC_SPEC_BYTES = 16 * 1024 * 1024
 
@@ -31,7 +28,7 @@ class LegacySpecV0Adapter:
             return source["contract_version"] == self.contract_version
         return source.get("interface_name") != MPC66_V1_INTERFACE or "spec_path" in source
 
-    def load_init_record(self, command_input: "InitInput") -> dict[str, object]:
+    def load_init_record(self, command_input: MpcInitOptions) -> dict[str, object]:
         values = (
             command_input.mpc_resource_id,
             command_input.mpc_display_name,

@@ -28,7 +28,7 @@ from chipcompiler.data.step.generation_verify import (
     verify_generation_head_and_manifest,
 )
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
-from chipcompiler.diagnostics.model import StructuredStepError, WorkspaceError
+from chipcompiler.diagnostics.core.model import StructuredStepError, WorkspaceError
 from chipcompiler.utility.file import write_text_atomic
 
 REQ_FILE: Final = "req.json"

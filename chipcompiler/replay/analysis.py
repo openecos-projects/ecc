@@ -12,16 +12,16 @@ import zlib
 from collections import defaultdict
 from pathlib import Path
 
-from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.replay.harden import lef_views, liberty_views
-from chipcompiler.replay.reports import deliverables, formal, rcx
-from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
-from chipcompiler.tools.ecc.artifact_resolvers import (
+from chipcompiler.data.artifacts.resolvers import (
     ANTENNA_VIOLATIONS,
     resolve_drc_violations,
     resolve_lvs_detail,
     resolve_power_dataset,
 )
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
+from chipcompiler.replay.harden import lef_views, liberty_views
+from chipcompiler.replay.reports import deliverables, formal, rcx
+from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 logger = logging.getLogger(__name__)

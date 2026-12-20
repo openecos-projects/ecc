@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from chipcompiler.data import StepEnum
+from chipcompiler.data.artifacts.resolvers import resolve_power_dataset
 from chipcompiler.tools.ecc.sta_qor import (
     POWER_UNIT_TO_UW,
     STA_POWER_REPORT_FILENAME,
@@ -18,8 +19,6 @@ from chipcompiler.tools.ecc.sta_qor import (
 )
 from chipcompiler.utility import json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
-
-from .artifact_resolvers import resolve_power_dataset
 
 POWER_DATASET_COLUMNS = (
     "window_index",

@@ -270,7 +270,7 @@ class DreamplaceModule:
         try:
             return self._execute(mode=mode)
         except (GpuInitFailure, PlacementInfeasible, NumericalDivergence) as exc:
-            from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+            from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 
             if isinstance(exc, GpuInitFailure):
                 code = "tool.gpu_runtime_failed"

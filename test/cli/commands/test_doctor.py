@@ -491,7 +491,7 @@ class TestRunPreflight:
         assert "sizer" not in seen["tools"]
 
     def test_workspace_run_preflights_selected_steps(
-        self, tmp_path, monkeypatch, create_cli_project, minimal_ics55_pdk_factory
+        self, tmp_path, monkeypatch, create_cli_project, create_flow_json, minimal_ics55_pdk_factory
     ):
         from types import SimpleNamespace
 
@@ -572,7 +572,7 @@ class TestRunPreflight:
         (workspace / "home").mkdir(parents=True)
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "db_ecc.json").write_text("{}")
-        (workspace / "home" / "flow.json").write_text('{"steps": []}')
+        create_flow_json(workspace, steps=[])
         rc = cli_main.run(["run", "--project", project_dir, "--workspace", "ws", "--resume"])
 
         assert rc == 0

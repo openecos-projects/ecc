@@ -3,7 +3,7 @@ import os
 import sys
 from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Protocol, TypeVar
+from typing import TypeVar
 
 import typer
 
@@ -14,7 +14,6 @@ from chipcompiler.cli.core.inputs import (
     MacroRemoveInput,
     MacroSetInput,
     MacroShowInput,
-    OutputOptions,
     ParamApplyInput,
     ParamDiffInput,
     ParamEditInput,
@@ -28,6 +27,7 @@ from chipcompiler.cli.core.inputs import (
     WorkspaceImportInput,
     WorkspaceReconcileDeletesInput,
 )
+from chipcompiler.cli.core.inputs import CommandInput as CommandInput
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.cli.project.config import (
     ConfigUnreadableError,
@@ -48,14 +48,6 @@ _DUAL_SCOPE_INPUTS = (
     MacroImportInput,
     MacroShowInput,
 )
-
-
-class CommandInput(Protocol):
-    # Read-only members: the frozen input dataclasses satisfy these.
-    @property
-    def output(self) -> OutputOptions: ...
-    @property
-    def project(self) -> ProjectOptions: ...
 
 
 CommandInputT = TypeVar("CommandInputT", bound=CommandInput)

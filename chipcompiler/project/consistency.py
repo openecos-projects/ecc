@@ -80,7 +80,7 @@ def repair_findings(
 
 
 def _check_entry(manifest: ProjectManifest, entry) -> ConsistencyFinding | None:
-    from chipcompiler.cli.project.workspace_registration import (
+    from chipcompiler.project.registration import (
         WorkspaceRegistrationError,
         inspect_existing_workspace,
     )
@@ -116,7 +116,7 @@ def _check_entry(manifest: ProjectManifest, entry) -> ConsistencyFinding | None:
 
 
 def _scan_refresh_staging(manifest: ProjectManifest) -> list[ConsistencyFinding]:
-    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
+    from chipcompiler.data.workspace.staging import refresh_staging_siblings
 
     findings = []
     siblings: dict[Path, list[Path] | OSError] = {}
@@ -156,7 +156,7 @@ def _scan_refresh_staging(manifest: ProjectManifest) -> list[ConsistencyFinding]
 def _scan_unregistered(
     manifest: ProjectManifest, staging_paths: set[str]
 ) -> list[ConsistencyFinding]:
-    from chipcompiler.cli.project.workspace_registration import is_ecc_workspace_directory
+    from chipcompiler.project.registration import is_ecc_workspace_directory
 
     project_dir = manifest.project_dir
     registered = {os.path.realpath(w.workspace_path) for w in manifest.workspaces}
@@ -183,7 +183,7 @@ def _scan_unregistered(
 
 
 def _remove_dead_entry(manifest: ProjectManifest, finding: ConsistencyFinding) -> FixAction:
-    from chipcompiler.engine.workspace.backup import refresh_staging_siblings
+    from chipcompiler.data.workspace.staging import refresh_staging_siblings
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     workspace_id = finding.workspace_id
@@ -239,7 +239,7 @@ def _remove_dead_entry(manifest: ProjectManifest, finding: ConsistencyFinding) -
 
 
 def _register_directory(manifest: ProjectManifest, finding: ConsistencyFinding) -> FixAction:
-    from chipcompiler.cli.project.workspace_registration import (
+    from chipcompiler.project.registration import (
         WorkspaceRegistrationError,
         import_managed_workspace,
     )

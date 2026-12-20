@@ -12,8 +12,9 @@ keep it. The codes are those of ``chipcompiler.data.step.notices``.
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from chipcompiler.analysis.diagnostics.notices import run_notices
 from chipcompiler.cli.core.records import warning_record
-from chipcompiler.data.step.notices import INFO, run_notices
+from chipcompiler.data.step.notice_types import INFO
 
 
 def step_notices(step_record: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:

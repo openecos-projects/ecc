@@ -4,7 +4,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.engine.snapshot.limits import ENGINEERING_SNAPSHOT_MAX_BYTES
+from chipcompiler.data.artifacts.read import ENGINEERING_SNAPSHOT_MAX_BYTES
 from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_FILENAME,
     EngineeringSnapshotError,

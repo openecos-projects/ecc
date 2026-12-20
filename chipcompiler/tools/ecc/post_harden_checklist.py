@@ -21,7 +21,7 @@ from chipcompiler.data import (
     WorkspaceStep,
 )
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.storage.generations import PinnedStepSnapshot, pin_step_generation
 from chipcompiler.utility import JsonReadError, json_read_strict
 

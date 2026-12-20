@@ -1,6 +1,5 @@
 import ctypes
 import errno
-import hashlib
 import json
 import os
 import shutil
@@ -13,20 +12,37 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
+from chipcompiler.data.workspace.errors import (
+    WorkspaceLifecycleError as WorkspaceLifecycleError,
+)
 from chipcompiler.engine.snapshot.store import SNAPSHOT_FILENAME, create_engineering_snapshot
 from chipcompiler.engine.workspace.backup import complete_refresh_exchange
+from chipcompiler.engine.workspace.commands import (
+    _copy_workspace_commands as _copy_workspace_commands,
+)
+from chipcompiler.engine.workspace.commands import (
+    _workspace_commands as _workspace_commands,
+)
+from chipcompiler.engine.workspace.commands import (
+    command_retry_matches as command_retry_matches,
+)
+from chipcompiler.engine.workspace.commands import (
+    command_retry_record as command_retry_record,
+)
+from chipcompiler.engine.workspace.commands import (
+    request_revision as request_revision,
+)
+from chipcompiler.engine.workspace.commands import (
+    workspace_command_fingerprint as workspace_command_fingerprint,
+)
+from chipcompiler.engine.workspace.commands import (
+    write_workspace_command as write_workspace_command,
+)
 from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
 from chipcompiler.utility.filelist import MaterializedFilelist
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
-
-
-class WorkspaceLifecycleError(RuntimeError):
-    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
-        super().__init__(message)
-        self.code = code
-        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -617,95 +633,6 @@ def _remove_refresh_staging(staging: Path) -> None:
         shutil.rmtree(staging)
     if not staging.exists() and not staging.is_symlink():
         Path(f"{staging}.lock").unlink(missing_ok=True)
-
-
-def request_revision(expected_revision: int, *, pinned: bool) -> int | None:
-    """The revision that belongs to the identity of a command.
-
-    A caller that names the revision it expects makes it part of the request.
-    A caller that names none is given the current revision for the check only:
-    that number changes when the command succeeds, so it must not tell a retry
-    of the same command apart from its first execution.
-    """
-    return expected_revision if pinned else None
-
-
-def workspace_command_fingerprint(
-    kind: str,
-    spec: object,
-    bindings: object,
-    expected_revision: int | None = None,
-) -> str:
-    payload = json.dumps(
-        {
-            "kind": kind,
-            "spec": spec,
-            "bindings": bindings,
-            "expectedWorkspaceRevision": expected_revision,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _workspace_commands(path: Path) -> dict[str, Any]:
-    command_path = path / "home" / "workspace-commands.json"
-    try:
-        payload = json.loads(command_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {"schemaVersion": 1, "commands": {}}
-    if payload.get("schemaVersion") != 1 or not isinstance(payload.get("commands"), dict):
-        raise WorkspaceLifecycleError("workspace_invalid", "Invalid Workspace command ledger")
-    return payload
-
-
-def command_retry_record(path: Path, command_id: str, fingerprint: str) -> dict | None:
-    record = _workspace_commands(path)["commands"].get(command_id)
-    if record is None:
-        return None
-    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint:
-        raise WorkspaceLifecycleError(
-            "idempotency_conflict", f"command id reused with different input: {command_id}"
-        )
-    return record
-
-
-def command_retry_matches(path: Path, command_id: str, fingerprint: str) -> bool:
-    return command_retry_record(path, command_id, fingerprint) is not None
-
-
-def write_workspace_command(
-    path: Path,
-    command_id: str,
-    fingerprint: str,
-    workspace_id: str,
-    workspace_revision: int,
-    metadata: dict[str, Any] | None = None,
-) -> None:
-    if not command_id:
-        return
-    from chipcompiler.utility import json_write
-
-    payload = _workspace_commands(path)
-    record = {
-        "fingerprint": fingerprint,
-        "result": {
-            "workspaceId": workspace_id,
-            "workspaceRevision": workspace_revision,
-        },
-    }
-    if metadata is not None:
-        record["metadata"] = deepcopy(metadata)
-    payload["commands"][command_id] = record
-    if not json_write(path / "home" / "workspace-commands.json", payload):
-        raise OSError("Failed to persist Workspace command ledger")
-
-
-def _copy_workspace_commands(source: Path, destination: Path) -> None:
-    source_path = source / "home" / "workspace-commands.json"
-    if source_path.is_file():
-        shutil.copy2(source_path, destination / "home" / "workspace-commands.json")
 
 
 def exchange_directories(left: Path, right: Path) -> None:

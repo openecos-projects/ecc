@@ -1,47 +1,31 @@
-import gzip
-import json
-import zlib
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Literal
+"""Snapshot bounds, errors and compatibility exports for bounded reads."""
 
-from chipcompiler.utility import JsonReadError, json_read_strict
+from chipcompiler.data.artifacts.read import (
+    CHECKLIST_READ_MAX_BYTES,
+    ENGINEERING_SNAPSHOT_MAX_BYTES,
+)
+from chipcompiler.utility.bounded_json import (
+    BoundedJsonObject,
+    BoundedJsonStatus,
+    encoded_json_size,
+    read_bounded_json_object,
+)
 
-ENGINEERING_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
-CHECKLIST_READ_MAX_BYTES = 1024 * 1024
+__all__ = [
+    "EngineeringSnapshotError",
+    "SNAPSHOT_REBUILD_REQUIRED",
+    "BoundedJsonObject",
+    "BoundedJsonStatus",
+    "CHECKLIST_READ_MAX_BYTES",
+    "ENGINEERING_SNAPSHOT_MAX_BYTES",
+    "encoded_json_size",
+    "read_bounded_json_object",
+]
 
-BoundedJsonStatus = Literal["available", "missing", "invalid", "oversized"]
-
-
-@dataclass(frozen=True)
-class BoundedJsonObject:
-    status: BoundedJsonStatus
-    data: dict[str, Any] | None
-
-
-def encoded_json_size(value: object) -> int:
-    """Size of the compact serialization that ``json_write(..., indent=None)`` emits."""
-    return len(json.dumps(value).encode("utf-8"))
+SNAPSHOT_REBUILD_REQUIRED = "snapshot_rebuild_required"
 
 
-def read_bounded_json_object(path: Path, max_bytes: int) -> BoundedJsonObject:
-    try:
-        if not path.is_file():
-            return BoundedJsonObject("missing", None)
-        if path.stat().st_size > max_bytes:
-            return BoundedJsonObject("oversized", None)
-        if path.suffix == ".gz":
-            with gzip.open(path, "rb") as stream:
-                raw = stream.read(max_bytes + 1)
-            if len(raw) > max_bytes:
-                return BoundedJsonObject("oversized", None)
-            data = json.loads(raw)
-        else:
-            data = json_read_strict(path)
-    except (OSError, JsonReadError, EOFError, zlib.error, ValueError):
-        return BoundedJsonObject("invalid", None)
-    if not isinstance(data, dict):
-        return BoundedJsonObject("invalid", None)
-    if encoded_json_size(data) > max_bytes:
-        return BoundedJsonObject("oversized", None)
-    return BoundedJsonObject("available", data)
+class EngineeringSnapshotError(RuntimeError):
+    def __init__(self, message: str, *, code: str = SNAPSHOT_REBUILD_REQUIRED):
+        super().__init__(message)
+        self.code = code

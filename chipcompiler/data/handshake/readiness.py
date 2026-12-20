@@ -139,7 +139,7 @@ def parasitics_source(
 
 def power_source(request: StepRequest) -> Path | None:
     """Resolve the exact accepted power dataset, or an inherited workspace product."""
-    from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_dataset
+    from chipcompiler.data.artifacts.resolvers import resolve_power_dataset
 
     link = request.upstream.get(AnalysisData.POWER)
     if link is not None:

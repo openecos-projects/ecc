@@ -36,11 +36,11 @@ from chipcompiler.data.flow.ledger_support import (
 from chipcompiler.data.flow.topology import stamp_flow_topology
 from chipcompiler.data.schema_versions import SCHEMA_VERSION_FIELD
 from chipcompiler.data.types import StateEnum
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 if TYPE_CHECKING:
-    from chipcompiler.data.step.failure import StepFailure
-    from chipcompiler.data.step.notices import StepNotice
+    from chipcompiler.data.step.failure_types import StepFailure
+    from chipcompiler.data.step.notice_types import StepNotice
 
 logger = logging.getLogger(__name__)
 

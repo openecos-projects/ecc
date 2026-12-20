@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
+from chipcompiler.analysis.diagnostics.origin import missing_upstream
 from chipcompiler.data import LEC_STEP_TOOLS, POST_HARDEN_STEPS, EccOutput, Workspace, WorkspaceStep
 from chipcompiler.data.handshake import (
     REQ_FILE,
@@ -26,8 +27,7 @@ from chipcompiler.data.handshake import (
     load_verified_response,
     write_response,
 )
-from chipcompiler.diagnostics.model import StepDiagnosticError
-from chipcompiler.diagnostics.origin import missing_upstream
+from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.engine import worker
 from chipcompiler.engine.step.input_bindings import (
     _authoritative_request_upstream,

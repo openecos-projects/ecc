@@ -76,9 +76,9 @@ def fork(
     from chipcompiler.engine.workspace.derive import derive_workspace
     from chipcompiler.engine.workspace.derive_plan import read_derive_summary
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
-    from chipcompiler.project.api import project_manifest_mutator
     from chipcompiler.project.manifest import load_manifest
     from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+    from chipcompiler.project.registration.manifest import project_manifest_mutator
 
     if invalid_workspace_name(target_id):
         return CommandResult.err(

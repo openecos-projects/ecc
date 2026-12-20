@@ -21,7 +21,7 @@ from chipcompiler.data.step.generation_verify import (
     sha256_file,
     validate_single_component,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 PINS_DIR_NAME = ".pins"
 UNCERTAIN_DIR_NAME = ".uncertain"

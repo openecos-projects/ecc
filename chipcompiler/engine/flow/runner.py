@@ -4,6 +4,11 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 
+from chipcompiler.analysis.diagnostics.failure import (
+    checklist_gate_failure,
+    step_failure,
+)
+from chipcompiler.analysis.diagnostics.notices import log_notices
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
     DEFAULT_MAX_PARALLEL_STEPS,
@@ -22,13 +27,8 @@ from chipcompiler.data.flow.policy import (
     is_lec_record,
     ledger_category,
 )
-from chipcompiler.data.step.failure import (
-    FailureKind,
-    StepFailure,
-    checklist_gate_failure,
-    step_failure,
-)
-from chipcompiler.data.step.notices import TARGET_DENSITY_IGNORED, log_notices
+from chipcompiler.data.step.failure_types import FailureKind, StepFailure
+from chipcompiler.data.step.notice_types import TARGET_DENSITY_IGNORED
 from chipcompiler.engine import EngineDB
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,

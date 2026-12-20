@@ -36,7 +36,7 @@ from chipcompiler.data.step.generation_verify import (
     verify_artifact_entry_file,
     verify_generation_head_and_manifest,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.storage.gc import (
     _ledger_referenced_generations,
     collect_garbage_locked,

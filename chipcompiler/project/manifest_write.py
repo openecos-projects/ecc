@@ -18,14 +18,20 @@ import logging
 import os
 import tempfile
 import uuid
-from contextlib import contextmanager, suppress
-from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.project.locking import MANIFEST_LOCK_FILENAME
+from chipcompiler.project.locking import (
+    MANIFEST_LOCK_FILENAME as MANIFEST_LOCK_FILENAME,
+)
+from chipcompiler.project.locking import (
+    _transaction_root as _transaction_root,
+)
+from chipcompiler.project.locking import (
+    manifest_lock as manifest_lock,
+)
 from chipcompiler.project.manifest import (
     MANIFEST_FILENAME,
     PRESET_MANIFEST_RANGE,
@@ -248,54 +254,6 @@ def update_manifest(project_dir: str | Path, mutator, *, blocking: bool = True) 
         return False
 
 
-_transaction_root: ContextVar[tuple[int, int] | None] = ContextVar(
-    "manifest_transaction", default=None
-)
-
-
-@contextmanager
-def manifest_lock(
-    project_dir: str | Path,
-    *,
-    blocking: bool = True,
-    dir_fd: int | None = None,
-    transaction: bool = False,
-):
-    """A transaction allows its existing mutation handlers to reuse this exclusive lock."""
-    from chipcompiler.project.import_journal import recover_incomplete_import_locked
-    from chipcompiler.project.locking import flock_file, is_project_lock_held, track_project_lock
-
-    owned_root_fd: int | None = None
-    root_fd = dir_fd
-    if root_fd is None:
-        owned_root_fd = os.open(str(project_dir), os.O_RDONLY | os.O_DIRECTORY)
-        root_fd = owned_root_fd
-    try:
-        root_st = os.fstat(root_fd)
-        root_id = (root_st.st_dev, root_st.st_ino)
-        if _transaction_root.get() == root_id and is_project_lock_held(root_id):
-            yield root_fd
-            return
-        with flock_file(
-            MANIFEST_LOCK_FILENAME,
-            exclusive=True,
-            blocking=blocking,
-            dir_fd=root_fd,
-        ):
-            recover_incomplete_import_locked(root_fd)
-            with track_project_lock(root_id):
-                token = _transaction_root.set(root_id) if transaction else None
-                try:
-                    yield root_fd
-                finally:
-                    if token is not None:
-                        _transaction_root.reset(token)
-    finally:
-        if owned_root_fd is not None:
-            with suppress(OSError):
-                os.close(owned_root_fd)
-
-
 def update_manifest_locked(project_dir: str | Path, mutator, *, dir_fd: int | None = None) -> bool:
     """Apply a manifest mutation while the caller owns ``manifest_lock``."""
     path = os.path.join(str(project_dir), MANIFEST_FILENAME)
@@ -516,7 +474,7 @@ def append_workspace_entry(
         outcome, entry = check_workspace_registration(project, workspaces, workspace_id, target)
         if entry is not None:
             # Re-converge derived fields for an idempotent registration.
-            from chipcompiler.project.manifest_refresh import (
+            from chipcompiler.project.registration.derived import (
                 apply_derived_fields,
                 derive_workspace_fields,
             )

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 
 from chipcompiler.data import Workspace, WorkspaceStepBase
 from chipcompiler.data.step_config_reads import ConfigRead
-from chipcompiler.diagnostics.model import (
+from chipcompiler.diagnostics.core.model import (
     DiagnosticEvidence,
     DiagnosticRecord,
     OutcomeFacts,

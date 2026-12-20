@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from chipcompiler.engine.interrupted_run import recover_interrupted_run
 from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
 from chipcompiler.project.runtime_processes import (
@@ -16,6 +15,7 @@ from chipcompiler.project.runtime_processes import (
     validate_runtime_entry,
     write_run_result,
 )
+from chipcompiler.storage.recovery import recover_interrupted_run
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 

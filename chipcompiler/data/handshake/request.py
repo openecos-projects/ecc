@@ -181,7 +181,7 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     resolved_sha = valid_sha
     if has_generation_binding and resolved_sha is None:
         from chipcompiler.data.step.generation_verify import read_generation_head
-        from chipcompiler.diagnostics.model import WorkspaceError
+        from chipcompiler.diagnostics.core.model import WorkspaceError
 
         try:
             head = read_generation_head(step_dir, expected_step_id=expected_step)

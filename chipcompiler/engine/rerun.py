@@ -33,7 +33,7 @@ from chipcompiler.data.step.generation_verify import (
     read_generation_head,
     verify_generation_head_and_manifest,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.storage.generations import (
     GenerationStore,
     evaluate_resume_eligibility,

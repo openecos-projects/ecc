@@ -4,21 +4,19 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import NoReturn
 
 from .types import (
     MPC66_V1_CONTRACT_VERSION,
     MPC66_V1_INTERFACE,
     MPC66_V1_MACRO_JSON_REL_PATH,
     MpcInitError,
+    MpcInitOptions,
     MpcValidationIssue,
     nonempty_string,
     valid_resource_id,
     validate_workspace_fields,
 )
-
-if TYPE_CHECKING:
-    from chipcompiler.cli.core.inputs import InitInput
 
 _MAX_MACRO_BYTES = 1024 * 1024
 _CELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -32,7 +30,7 @@ class Mpc66V1Adapter:
             return source["contract_version"] == self.contract_version
         return source.get("interface_name") == MPC66_V1_INTERFACE and "spec_path" not in source
 
-    def load_init_record(self, command_input: "InitInput") -> dict[str, object]:
+    def load_init_record(self, command_input: MpcInitOptions) -> dict[str, object]:
         record: dict[str, object] = {
             "contract_version": self.contract_version,
             "interface_name": MPC66_V1_INTERFACE,

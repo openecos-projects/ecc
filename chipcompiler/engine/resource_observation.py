@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
 
-from chipcompiler.diagnostics.pressure import classify_kill_oom as classify_kill_oom
+from chipcompiler.diagnostics.core.pressure import classify_kill_oom as classify_kill_oom
 from chipcompiler.project.runtime_processes import boot_id, host_id
 
 _PROC = Path("/proc")

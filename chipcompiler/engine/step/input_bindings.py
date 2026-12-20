@@ -18,7 +18,7 @@ from chipcompiler.data.step import (
     recorded_step_directory,
     unindexed_step_directory,
 )
-from chipcompiler.diagnostics.model import WorkspaceError
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.storage.generations import PinnedStepSnapshot, pin_step_generation
 
 _DIRECTORY_STEPS = {directory: str(step) for step, directory in STEP_DIRECTORIES.items()}

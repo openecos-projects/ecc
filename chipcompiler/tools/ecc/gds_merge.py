@@ -379,7 +379,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if not gds_path.is_file():
         return True
     if harden:
-        from chipcompiler.diagnostics.origin import tool_error
+        from chipcompiler.analysis.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
         if missing:
@@ -400,7 +400,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
         if harden:
-            from chipcompiler.diagnostics.origin import tool_error
+            from chipcompiler.analysis.diagnostics.origin import tool_error
 
             raise tool_error(
                 "harden.export_failed",

@@ -160,7 +160,7 @@ def execute_fresh_run(
             return None
         from chipcompiler.cli.core.records import error_record
         from chipcompiler.engine.workspace.backup import retain_replaced_tree
-        from chipcompiler.project import register_workspace_backup
+        from chipcompiler.project.registration.manifest import register_workspace_backup
 
         retained = retain_replaced_tree(Path(backup_path), Path(run_dir))
         if retained is None:
@@ -657,7 +657,7 @@ def _repoint_generation_pointers(
 ) -> None:
     """Keep project generation pointers coherent after replacement."""
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.project import repoint_generation_pointers
+    from chipcompiler.project.registration.manifest import repoint_generation_pointers
 
     try:
         repoint_generation_pointers(project_dir, run_name, backup_workspace_id)

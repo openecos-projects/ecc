@@ -452,7 +452,7 @@ def _validate_tool_result_file(
     identity, pass binding, and digests (P1-N05 / R11-02).
     """
     from chipcompiler.data.step.generation_lock import open_dir_nofollow, verify_dir_fd_identity
-    from chipcompiler.diagnostics.model import WorkspaceError
+    from chipcompiler.diagnostics.core.model import WorkspaceError
 
     own_dir_fd = False
     active_dir_fd = result_dir_fd

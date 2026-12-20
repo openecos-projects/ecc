@@ -153,3 +153,14 @@ def write_step_parameter_evidence(workspace: Any, step: Any, directory: Path) ->
     except Exception as exc:
         logger.warning("step parameter evidence not written for %s: %s", step.name, exc)
         return False
+
+
+def changed_parameters(step_directory: str | Path) -> list[dict[str, Any]]:
+    """The parameters that fed the step from a project, workspace or run setting."""
+    payload = json_read(Path(step_directory) / EVIDENCE_FILE)
+    parameters = payload.get("parameters")
+    return [
+        parameter
+        for parameter in (parameters if isinstance(parameters, list) else [])
+        if isinstance(parameter, dict) and parameter.get("source") != "default"
+    ]

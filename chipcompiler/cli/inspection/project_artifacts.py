@@ -1,12 +1,7 @@
-from pathlib import Path
+"""Compatibility exports for the original Python API."""
 
-from chipcompiler.engine.snapshot.limits import BoundedJsonObject, read_bounded_json_object
+from chipcompiler.data.artifacts.read import read_workspace_artifact
 
-
-def read_workspace_artifact(root: Path, path: Path, max_bytes: int) -> BoundedJsonObject:
-    try:
-        if not path.resolve().is_relative_to(root.resolve()):
-            return BoundedJsonObject("invalid", None)
-        return read_bounded_json_object(path, max_bytes)
-    except (OSError, RuntimeError, ValueError, OverflowError):
-        return BoundedJsonObject("invalid", None)
+__all__ = [
+    "read_workspace_artifact",
+]

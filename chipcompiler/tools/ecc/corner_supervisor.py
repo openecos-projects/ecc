@@ -9,8 +9,8 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from uuid import uuid4
 
-from chipcompiler.data.step.failure import FailureKind
-from chipcompiler.diagnostics.model import StepDiagnosticError, StructuredStepError
+from chipcompiler.data.step.failure_types import FailureKind
+from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 from chipcompiler.engine.step.arbitration import FATAL_NATIVE_SIGNAL_CODES
 from chipcompiler.engine.step.result_validation import (
     _validate_tool_result_file,

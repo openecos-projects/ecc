@@ -19,31 +19,19 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from chipcompiler.analysis.diagnostics.fields import (
+    MISSING_TOOL as MISSING_TOOL,
+)
+from chipcompiler.analysis.diagnostics.fields import (
+    RESUMABLE_FAILURES as RESUMABLE_FAILURES,
+)
+from chipcompiler.analysis.diagnostics.fields import (
+    _reason_location as _reason_location,
+)
+from chipcompiler.analysis.diagnostics.fields import (
+    failure_fields as failure_fields,
+)
 from chipcompiler.cli.core.output import disclosure_cmd
-
-#: Failure kinds after which the step runs again unchanged with ``--resume``;
-#: the values of ``chipcompiler.data.step.failure.FailureKind``.
-RESUMABLE_FAILURES = frozenset({"cancelled", "interrupted"})
-#: The kind of a failure that ``ecc doctor`` explains.
-MISSING_TOOL = "missing_tool"
-
-
-def failure_fields(step_record: Mapping[str, Any] | None, *, json_output: bool) -> dict[str, Any]:
-    failure = step_record.get("failure") if step_record is not None else None
-    if not isinstance(failure, Mapping):
-        return {}
-    fields: dict[str, Any] = {"failure_kind": failure.get("kind"), "reason": failure.get("summary")}
-    location = _reason_location(failure)
-    if location:
-        fields["reason_log"] = location
-    if failure.get("code"):
-        fields.update(failure_code=failure["code"], hint=failure.get("hint"))
-    if json_output:
-        for key in ("confidence", "cause_step", "recovery_start_step"):
-            if failure.get(key):
-                fields[key] = failure[key]
-        fields["failure"] = dict(failure)
-    return fields
 
 
 def run_failure_fields(
@@ -88,19 +76,3 @@ def run_event_fields(workspace_dir: str, outcome: Any) -> dict[str, Any]:
     if not path.is_file():
         return {"run_id": run_id}
     return {"run_id": run_id, "events": os.path.relpath(path, workspace_dir)}
-
-
-def _reason_location(failure: Mapping[str, Any]) -> str | None:
-    log = failure.get("log")
-    if not log:
-        return None
-    evidence = failure.get("evidence")
-    summary = str(failure.get("summary") or "")
-    lines = [
-        entry.get("line")
-        for entry in (evidence if isinstance(evidence, list) else [])
-        if isinstance(entry, Mapping)
-        and entry.get("level") in ("error", "crash")
-        and summary.endswith(str(entry.get("text")))
-    ]
-    return f"{log}:{lines[0]}" if lines else log

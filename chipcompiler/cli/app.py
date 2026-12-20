@@ -46,13 +46,13 @@ from chipcompiler.cli.core.exit_codes import (
 )
 from chipcompiler.cli.core.version_info import root_version_line, version_payload, version_text
 from chipcompiler.cli.inspection.tool_versions import tool_versions
-from chipcompiler.diagnostics.model import (
+from chipcompiler.diagnostics.core.model import (
     EccError,
     StepDiagnosticError,
     build_diagnostic_record,
     build_ecos_error,
 )
-from chipcompiler.diagnostics.privacy import project_ecos_error_for_audience
+from chipcompiler.diagnostics.core.privacy import project_ecos_error_for_audience
 
 app = create_app(help="ECC - EDA toolchain for RTL-to-GDS flows", add_completion=True)
 

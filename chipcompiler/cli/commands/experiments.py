@@ -63,10 +63,11 @@ def _diagnose(
     json_output: bool,
     allow_project: bool,
 ) -> None:
+    from chipcompiler.cli.command_handlers.diagnostics import inspection
     from chipcompiler.cli.core.inputs import WorkspaceCheckInput, output_options, project_options
     from chipcompiler.cli.core.invocation import build_context
     from chipcompiler.cli.rendering.diagnostic import display
-    from chipcompiler.diagnostics.aggregate import aggregate, project_diagnosis
+    from chipcompiler.diagnostics.workflows.aggregate import aggregate, project_diagnosis
     from chipcompiler.project.import_journal import read_without_recovery
 
     with read_without_recovery():
@@ -82,7 +83,11 @@ def _diagnose(
             _echo_error(reason, json_output=json_output, code=reason.partition(":")[0])
             raise typer.Exit(1)
         try:
-            result = project_diagnosis(ctx, bundle) if project_only else aggregate(ctx, bundle)
+            result = (
+                project_diagnosis(ctx, bundle)
+                if project_only
+                else aggregate(ctx, bundle, inspection=inspection())
+            )
         except (OSError, ValueError) as exc:
             _echo_error(str(exc), json_output=json_output, code="diagnose_failed")
             raise typer.Exit(1) from exc

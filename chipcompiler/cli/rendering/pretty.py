@@ -501,7 +501,7 @@ def render_param_set_text(records, file=None):
         print(f"  warning ({code}): {reason}" if reason else f"  warning: {code}", file=target)
     if len(actions) != 1:
         if actions:
-            from chipcompiler.cli.rendering.render import render_text
+            from chipcompiler.cli.rendering.text import render_text
 
             render_text(tuple(actions), file=target)
         return
@@ -528,7 +528,7 @@ def render_param_set_text(records, file=None):
             detail = f": {changed}" if changed else ""
             print(f"  applied parameters ({location}){detail}", file=target)
     else:
-        from chipcompiler.cli.rendering.render import render_text
+        from chipcompiler.cli.rendering.text import render_text
 
         render_text((r,), file=target)
         return
