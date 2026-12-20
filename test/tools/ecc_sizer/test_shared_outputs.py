@@ -11,7 +11,7 @@ from ._sizer_helpers import _workspace
 
 
 @pytest.mark.parametrize(
-    ("step_name", "constraint_source", "shared"),
+    ("step_name", "constraint_source", "detached"),
     [
         (SkippableStepEnum.TIMING_OPT.value, "generated", True),
         (SkippableStepEnum.TIMING_OPT.value, "generated", False),
@@ -20,8 +20,8 @@ from ._sizer_helpers import _workspace
         (StepEnum.PREPLACE.value, "generated", True),
     ],
 )
-def test_sizer_materializes_only_shared_outputs_for_generated_sdc(
-    tmp_path, monkeypatch, step_name, constraint_source, shared
+def test_sizer_materializes_only_detached_outputs_for_generated_sdc(
+    tmp_path, monkeypatch, step_name, constraint_source, detached
 ):
     workspace = _workspace(tmp_path)
     if constraint_source == "fragments":
@@ -47,8 +47,8 @@ def test_sizer_materializes_only_shared_outputs_for_generated_sdc(
     private = tmp_path / "staging"
     private.mkdir()
     module = Mock()
-    rename = module.eccdb_database.netlist.rename_shared_output_nets
-    rename.return_value = {"OUT": "OUT_internal"} if shared else {}
+    rename = module.eccdb_database.netlist.rename_detached_output_nets
+    rename.return_value = {"OUT": "OUT_internal"} if detached else {}
     monkeypatch.setattr(runner.ecc_runner, "create_db_engine", lambda *_: module)
     monkeypatch.setattr(runner, "prepare_timing_context", Mock())
 
@@ -60,7 +60,7 @@ def test_sizer_materializes_only_shared_outputs_for_generated_sdc(
         return
     rename.assert_called_once_with()
     module.close.assert_called_once_with()
-    if not shared:
+    if not detached:
         module.def_save.assert_not_called()
         module.verilog_save.assert_not_called()
         assert command.read_text() == original
@@ -82,7 +82,7 @@ def test_failed_sizer_input_export_closes_database_before_retry(tmp_path, monkey
     command = tmp_path / "sizer.tcl"
     command.write_text("original")
     module = Mock()
-    module.eccdb_database.netlist.rename_shared_output_nets.return_value = {"OUT": "OUT_internal"}
+    module.eccdb_database.netlist.rename_detached_output_nets.return_value = {"OUT": "OUT_internal"}
     module.verilog_save.side_effect = OSError("failed to export paired netlist")
     monkeypatch.setattr(runner.ecc_runner, "create_db_engine", lambda *_: module)
     monkeypatch.setattr(runner, "prepare_timing_context", Mock())

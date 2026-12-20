@@ -17,6 +17,7 @@ from ._sizer_helpers import _workspace
         ("legacy", True, True),
         ("custom", True, False),
         ("builtin", True, True),
+        ("builtin", True, False),
         ("custom", False, True),
     ],
 )
@@ -47,7 +48,7 @@ def test_timing_dp_hierarchy_separates_only_conflicting_outputs(
     physical = builder.sizer_staging_def(step)
     physical.write_bytes(b"physical")
     module = Mock()
-    module.eccdb_database.netlist.rename_shared_output_nets.return_value = (
+    module.eccdb_database.netlist.rename_detached_output_nets.return_value = (
         {"OUT": "OUT_internal"} if collision else {}
     )
     module.verilog_save.side_effect = lambda path: path.write_bytes(b"hierarchy")
@@ -57,10 +58,11 @@ def test_timing_dp_hierarchy_separates_only_conflicting_outputs(
     assert staged.read_bytes() == b"original"
     assert physical.read_bytes() == b"physical"
     assert step.input.db == snapshot
-    if not bundle or scenario == "builtin":
+    if not bundle:
         load.assert_not_called()
         assert result == staged
         return
+    module.eccdb_database.netlist.rename_detached_output_nets.assert_called_once_with()
     private = load.call_args.args[1]
     assert private.input.def_ == physical
     assert private.input.db is None
@@ -91,7 +93,7 @@ def test_missing_hierarchy_export_cannot_reuse_old_file(tmp_path, monkeypatch):
     stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_bytes(b"stale")
     module = Mock()
-    module.eccdb_database.netlist.rename_shared_output_nets.return_value = {"OUT": "OUT_internal"}
+    module.eccdb_database.netlist.rename_detached_output_nets.return_value = {"OUT": "OUT_internal"}
     module.verilog_save.return_value = True
     monkeypatch.setattr(runner.ecc_runner, "create_db_engine", lambda *_: module)
 

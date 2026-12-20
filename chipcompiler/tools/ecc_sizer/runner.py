@@ -319,16 +319,15 @@ def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path:
     """Use the physical Sizer result for hierarchy only when output names collide."""
     staged = sizer_staging_verilog(step)
     bundle = step.input.db
-    if not bundle or Path(bundle).suffix != ".edb" or _can_rename_output_nets(workspace):
+    if not bundle or Path(bundle).suffix != ".edb":
         return staged
 
-    # A custom SDC can address the original DEF net by name. Sizer can bind
-    # that name to a different output port in its flat Verilog, producing a
-    # spurious second driver. Apply aliases only on a private copy of the
-    # newly staged DEF. DP still loads the unmodified DEF for physical timing.
+    # Sizer can split outputs even when their names were valid before
+    # optimization. Repair any new collision only in the timing hierarchy.
+    # DP and custom SDC still address the original physical DEF nets.
     inputs = replace(step.input, db=None, def_=sizer_staging_def(step), verilog=None)
     with _sizer_database(workspace, replace(step, input=inputs), "Cannot load Sizer DEF") as module:
-        aliases = module.eccdb_database.netlist.rename_shared_output_nets()
+        aliases = module.eccdb_database.netlist.rename_detached_output_nets()
         if not aliases:
             return staged
         hierarchy = staged.with_name("sizer_timing.v.gz")
@@ -357,9 +356,9 @@ def _prepare_sizer_inputs(
 
     with _sizer_database(workspace, step, "Cannot materialize ECC Sizer inputs") as module:
         prepare_timing_context(workspace, step, module)
-        # Sizer may split a net shared by several outputs, then emit an
-        # assignment to the port while a cell still drives its namesake wire.
-        renamed = can_rename and module.eccdb_database.netlist.rename_shared_output_nets()
+        # Leave intact multi-output nets alone. Reserving aliases for
+        # them changes subsequent wire names and can alter routing order.
+        renamed = can_rename and module.eccdb_database.netlist.rename_detached_output_nets()
         if has_def and not renamed:
             return
         definition = output_dir / "input.def"
@@ -368,7 +367,7 @@ def _prepare_sizer_inputs(
         if renamed:
             verilog = output_dir / "input.v.gz"
             module.verilog_save(verilog)
-            logger.info("Separated %d shared output nets for Sizer", len(renamed))
+            logger.info("Separated %d detached output nets for Sizer", len(renamed))
         inputs = replace(step.input, def_=definition, verilog=verilog)
         cmd_path.write_text(_cmd_text(workspace, replace(step, input=inputs)), encoding="utf-8")
 

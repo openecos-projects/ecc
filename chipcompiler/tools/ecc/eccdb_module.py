@@ -81,7 +81,7 @@ class EccDbModule:
         self.cts_timing = {}
         self.output_dir: PathArg = ""
         self.feature_dir: PathArg = ""
-        self.cts_inputs: dict[str, list[str] | str] = {}
+        self.cts_inputs: dict[str, list[str] | str | int] = {}
         self.fp_config: PathArg = ""
         self.drc_options: dict[str, str | int] = {}
         self.lvs_reference: dict[str, str] = {}
@@ -108,7 +108,29 @@ class EccDbModule:
         self.feature_dir = feature_dir
 
     def update_sta_data_config(self, db_config, output_dir, lib_paths, sdc_path):
-        self.cts_inputs = {"liberty_files": list(map(str, lib_paths)), "sdc_file": str(sdc_path)}
+        self.cts_inputs = {}
+        self.cts_timing = {}
+        options: dict[str, list[str] | str | int] = {
+            "liberty_files": list(map(str, lib_paths)),
+            "sdc_file": str(sdc_path),
+        }
+        if db_config is not None and db_config != "":
+            payload = json_read_strict(Path(db_config))
+            if not isinstance(payload, dict):
+                raise ValueError("CTS database configuration must be a JSON object")
+            layers = payload.get("LayerSettings", {})
+            inputs = payload.get("INPUT", {})
+            if not isinstance(layers, dict) or not isinstance(inputs, dict):
+                raise ValueError("CTS LayerSettings and INPUT must be JSON objects")
+            anchor = layers.get("routing_layer_1st", "")
+            workers = inputs.get("thread_number", 4)
+            if not isinstance(anchor, str):
+                raise ValueError("CTS LayerSettings.routing_layer_1st must be a string")
+            if type(workers) is not int or not -(2**31) <= workers < 2**31:
+                raise ValueError("CTS INPUT.thread_number must be a signed 32-bit integer")
+            # The native adapter distinguishes an absent anchor from an explicitly empty one.
+            options.update(routing_layer_1st=anchor, thread_number=workers)
+        self.cts_inputs = options
 
     def init_techlef(self, tech_lef_path):
         self.lefs = [tech_lef_path] if tech_lef_path else []

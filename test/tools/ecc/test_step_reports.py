@@ -2,10 +2,13 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from chipcompiler.data import EccStep, OriginDesign, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.utility.json import JsonReadError
 
 
 def test_cts_module_preserves_native_qor_and_reads_fast_sta(tmp_path):
@@ -29,6 +32,117 @@ def test_cts_module_preserves_native_qor_and_reads_fast_sta(tmp_path):
     assert json.loads(step_json.read_text()) == summary
     assert module.feature_cts_timing() == timing
     native.placement_eval.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (
+            {"LayerSettings": {"routing_layer_1st": "MET2"}, "INPUT": {"thread_number": 7}},
+            ("MET2", 7),
+        ),
+        ({"LayerSettings": {"routing_layer_1st": ""}, "INPUT": {}}, ("", 4)),
+        ({"INPUT": {"thread_number": 0}}, ("", 0)),
+        ({"INPUT": {"thread_number": -(2**31)}}, ("", -(2**31))),
+        ({"LayerSettings": {}, "INPUT": {"thread_number": 2**31 - 1}}, ("", 2**31 - 1)),
+        ({}, ("", 4)),
+    ],
+)
+def test_cts_forwards_db_settings_to_native(tmp_path, monkeypatch, data, expected):
+    monkeypatch.setenv("ECC_THREADS", "3")
+    native = Mock()
+    module = EccDbModule(native)
+    db_config = tmp_path / "db.json"
+    db_config.write_text(json.dumps(data))
+    timing = tmp_path / "timing.json"
+    native.run_cts.side_effect = lambda *_: timing.write_text("{}")
+    module.update_sta_data_config(db_config, tmp_path, [tmp_path / "clk.lib"], "clk.sdc")
+    assert module.run_cts("cts.json", tmp_path, timing_json=timing)
+    anchor, threads = expected
+    native.run_cts.assert_called_once_with(
+        "cts.json",
+        {
+            "liberty_files": [str(tmp_path / "clk.lib")],
+            "sdc_file": "clk.sdc",
+            "work_dir": str(tmp_path),
+            "timing_json": str(timing),
+            "routing_layer_1st": anchor,
+            "thread_number": threads,
+        },
+    )
+
+
+@pytest.mark.parametrize("no_config", [None, ""])
+def test_cts_reconfiguration_drops_previous_platform_settings(tmp_path, no_config):
+    module = EccDbModule(Mock())
+    db_config = tmp_path / "db.json"
+    db_config.write_text(json.dumps({"INPUT": {"thread_number": 7}}))
+    module.update_sta_data_config(str(db_config), tmp_path, ["a.lib"], "a.sdc")
+    module.cts_timing = {"clock_count": 5}
+    module.update_sta_data_config(no_config, tmp_path, ["b.lib"], "b.sdc")
+    assert module.feature_cts_timing() == {}
+    assert module.cts_inputs == {"liberty_files": ["b.lib"], "sdc_file": "b.sdc"}
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ([], "object"),
+        ({"INPUT": None}, "INPUT"),
+        ({"LayerSettings": []}, "LayerSettings"),
+        ({"LayerSettings": {"routing_layer_1st": 4}}, "routing_layer_1st"),
+        ({"LayerSettings": {"routing_layer_1st": None}}, "routing_layer_1st"),
+        *[
+            ({"INPUT": {"thread_number": invalid}}, "thread_number")
+            for invalid in (True, None, 2.5, "4", -(2**31) - 1, 2**31)
+        ],
+    ],
+)
+def test_cts_rejects_invalid_db_settings_without_reusing_inputs(tmp_path, data, field):
+    module = EccDbModule(Mock())
+    module.update_sta_data_config(None, tmp_path, ["stale.lib"], "stale.sdc")
+    module.cts_timing = {"clock_count": 5}
+    db_config = tmp_path / "db.json"
+    db_config.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=field):
+        module.update_sta_data_config(db_config, tmp_path, ["new.lib"], "new.sdc")
+    assert module.cts_inputs == {}
+    assert module.feature_cts_timing() == {}
+
+
+def test_cts_rereads_changed_settings_from_same_path(tmp_path):
+    module = EccDbModule(Mock())
+    config = tmp_path / "db.json"
+    config.write_text(json.dumps({"INPUT": {"thread_number": 9}}))
+    module.update_sta_data_config(config, tmp_path, ["a.lib"], "a.sdc")
+    config.write_text(json.dumps({"LayerSettings": {"routing_layer_1st": "met1"}}))
+    module.update_sta_data_config(config, tmp_path, ["b.lib"], "b.sdc")
+    assert module.cts_inputs == {
+        "liberty_files": ["b.lib"],
+        "sdc_file": "b.sdc",
+        "routing_layer_1st": "met1",
+        "thread_number": 4,
+    }
+
+
+@pytest.mark.parametrize(("path", "error"), [(Path(""), FileNotFoundError), (False, TypeError)])
+def test_cts_invalid_path_is_not_a_standalone_call(tmp_path, path, error):
+    module = EccDbModule(Mock())
+    module.update_sta_data_config(None, tmp_path, ["old.lib"], "old.sdc")
+    with pytest.raises(error):
+        module.update_sta_data_config(path, tmp_path, [], "new.sdc")
+    assert module.cts_inputs == {}
+
+
+def test_cts_reconfiguring_from_missing_or_corrupt_file_clears_inputs(tmp_path):
+    module = EccDbModule(Mock())
+    db_config = tmp_path / "db.json"
+    for error in (FileNotFoundError, JsonReadError):
+        module.update_sta_data_config(None, tmp_path, ["a.lib"], "a.sdc")
+        with pytest.raises(error):
+            module.update_sta_data_config(db_config, tmp_path, [], "b.sdc")
+        assert module.cts_inputs == {}
+        db_config.write_text("{")
 
 
 def test_routing_runner_preserves_native_summary(tmp_path, monkeypatch):
