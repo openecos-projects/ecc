@@ -82,6 +82,16 @@ def test_tool_package_discovery_matches_registry():
     check_packages()
 
 
+def _commit_available(rev: str) -> bool:
+    result = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def changed_python_files() -> set[Path]:
     def paths(*args: str) -> set[Path]:
         output = subprocess.check_output(["git", *args, "-z", "--", "*.py"], cwd=ROOT)
@@ -89,8 +99,31 @@ def changed_python_files() -> set[Path]:
 
     files = paths("ls-files", "--others", "--exclude-standard")
     for base in ("14c0f53f", "HEAD"):
-        files.update(paths("diff", "--name-only", "--diff-filter=ACMRT", base))
+        if _commit_available(base):
+            files.update(paths("diff", "--name-only", "--diff-filter=ACMRT", base))
     return {path for path in files if path.is_file()}
+
+
+def test_all_first_party_production_files_are_below_700_lines(graph: Graph):
+    oversized = {
+        str(path.relative_to(ROOT)): lines
+        for path in sorted(graph.paths.values())
+        if (lines := len(path.read_bytes().splitlines())) >= 700
+    }
+    assert not oversized, oversized
+
+
+def test_architecture_guard_modules_are_below_400_lines():
+    guard_files = [
+        Path(__file__).resolve(),
+        *sorted((ROOT / "test/formal/architecture").glob("*.py")),
+    ]
+    oversized = {
+        str(path.relative_to(ROOT)): lines
+        for path in guard_files
+        if (lines := len(path.read_bytes().splitlines())) >= 400
+    }
+    assert not oversized, oversized
 
 
 def test_changed_python_files_are_below_700_lines():
@@ -104,6 +137,29 @@ def test_changed_python_files_are_below_700_lines():
         if (lines := len(path.read_bytes().splitlines())) >= limit:
             oversized[str(path.relative_to(ROOT))] = lines
     assert not oversized, oversized
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "chipcompiler.project.inputs.timing",
+        "chipcompiler.cli.project.timing_inputs",
+        "chipcompiler.project.config",
+    ],
+)
+def test_timing_and_project_config_cold_import_cleanly(module_name: str):
+    import sys
+
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", f"import {module_name}"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Cold import failed for {module_name}:\n{proc.stderr}"
 
 
 @pytest.mark.parametrize(
