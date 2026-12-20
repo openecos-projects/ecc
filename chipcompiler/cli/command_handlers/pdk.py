@@ -7,7 +7,7 @@ from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.project import effective_config
 from chipcompiler.cli.project.toml_edit import set_pdk_root
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
 

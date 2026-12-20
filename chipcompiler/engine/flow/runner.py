@@ -9,17 +9,6 @@ from chipcompiler.analysis.diagnostics.failure import (
     step_failure,
 )
 from chipcompiler.analysis.diagnostics.notices import log_notices
-from chipcompiler.data import (
-    ADVISORY_FLOW_STEPS,
-    DEFAULT_MAX_PARALLEL_STEPS,
-    LEC_STEP_TOOLS,
-    FlowStepCategory,
-    StateEnum,
-    ToolName,
-    WorkspaceStep,
-    is_finished_step_state,
-    log_flow,
-)
 from chipcompiler.data.flow.policy import (
     analysis_wave_end,
     explicit_input_step,
@@ -28,6 +17,17 @@ from chipcompiler.data.flow.policy import (
 )
 from chipcompiler.data.step.failure_types import FailureKind, StepFailure
 from chipcompiler.data.step.notice_types import TARGET_DENSITY_IGNORED
+from chipcompiler.data.types import (
+    ADVISORY_FLOW_STEPS,
+    DEFAULT_MAX_PARALLEL_STEPS,
+    LEC_STEP_TOOLS,
+    FlowStepCategory,
+    StateEnum,
+    ToolName,
+    is_finished_step_state,
+)
+from chipcompiler.data.workspace.logging import log_flow
+from chipcompiler.data.workspace.models import WorkspaceStep
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,

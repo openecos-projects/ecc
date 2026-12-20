@@ -8,7 +8,8 @@ and the step JSON the post-harden checklist gates on.
 from collections.abc import Mapping
 from pathlib import Path
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool.lyrdb import LyrdbReport, parse_lyrdb
 from chipcompiler.tools.klayout_tool.step_io import (
     discard,

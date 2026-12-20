@@ -1,14 +1,13 @@
 #!/usr/bin/env python
 from pathlib import Path
 
-from chipcompiler.data import StepMetrics, Workspace, YosysStep
+from chipcompiler.analysis.qor.power import read_sta_power_summary_json
+from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER, STA_POWER_SUMMARY_FILENAME
+from chipcompiler.data.step import StepMetrics
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.metrics import save_step_metrics
 from chipcompiler.tools.ecc.qor_gates import qor_number
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER,
-    STA_POWER_SUMMARY_FILENAME,
-    read_sta_power_summary_json,
-)
 from chipcompiler.utility import dict_to_str, json_read
 
 

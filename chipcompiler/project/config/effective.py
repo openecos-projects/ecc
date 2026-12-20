@@ -14,7 +14,7 @@ from chipcompiler.project.flow.manifest import (
     manifest_synthesis_lec,
 )
 from chipcompiler.project.flow.selection import attach_klayout_signoff
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     PRESET_MANIFEST_RANGE,
     ManifestError,
     assemble_config,
@@ -70,8 +70,8 @@ def skip_steps_shadow_warning(entry, cfg) -> dict | None:
     manifest_value = getattr(entry, "skip_steps", None)
     if manifest_value is None:
         return None
+    from chipcompiler.data.flow.selection import resolve_skip_steps
     from chipcompiler.project.config import ProjectNoClockDecisionResolver
-    from chipcompiler.rtl2gds.builder import resolve_skip_steps
 
     resolver = ProjectNoClockDecisionResolver(cfg)
     policy = resolver.flow_config()
@@ -182,7 +182,7 @@ def resolve_effective_config(
 ) -> "tuple[ProjectConfig, dict[str, Any] | None, list[dict[str, Any]]]":
     """Build the effective config for a manifest-backed project."""
     from chipcompiler.project import config as cfg_mod
-    from chipcompiler.project.import_journal import run_project_read_consistent
+    from chipcompiler.project.records.import_journal import run_project_read_consistent
 
     def _load(root_fd: int):
         mf = load_manifest_in_dir(project_dir, root_fd)

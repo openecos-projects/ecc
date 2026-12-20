@@ -6,7 +6,9 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.layout import EccOutput, EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.runtime.protocol.termination import FATAL_NATIVE_SIGNAL_CODES
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
@@ -503,7 +505,7 @@ def run_step(
     prepare_timing_context(workspace, step)
     from chipcompiler.replay.capture import capture_step_database
 
-    capture_step_database(workspace, step)
+    capture_step_database(workspace, step, create_db_engine=ecc_runner.create_db_engine)
     reports = SizerReports(step, Path(output_dir))
     setup_log_offset = reports.log_offset
     try:
@@ -547,7 +549,9 @@ def run_step(
         from chipcompiler.replay.capture import capture_step_database
 
         reports.publish()
-        capture_step_database(workspace, step, final=True)
+        capture_step_database(
+            workspace, step, final=True, create_db_engine=ecc_runner.create_db_engine
+        )
         return True
 
     hold_libs = min_corner_libs(workspace)

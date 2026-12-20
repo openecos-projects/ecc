@@ -11,8 +11,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
-from chipcompiler.data import FlowStepCategory, SkippableStepEnum, StateEnum
 from chipcompiler.data.flow.policy import ledger_category
+from chipcompiler.data.types import FlowStepCategory, SkippableStepEnum, StateEnum
 from chipcompiler.storage.ledger.writer import validate_transition
 
 

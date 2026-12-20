@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.step.outcome import changed_parameters, step_metrics
 from chipcompiler.utility.tool_log import LogMark, progress_fields, read_log_tail_since
 

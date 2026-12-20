@@ -6,7 +6,7 @@ from typing import Generic, Protocol, TypeVar
 
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.plan import PlannedStep
-from chipcompiler.data.workspace import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.findings import Checks
 from chipcompiler.project.config import ProjectConfig
 

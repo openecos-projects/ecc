@@ -20,8 +20,8 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
-from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.events import RunEventLog
 from chipcompiler.storage.ledger.writer import ledger_lock
 

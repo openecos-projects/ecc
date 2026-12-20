@@ -7,8 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Literal
 
-from chipcompiler.data import StateEnum
 from chipcompiler.data.flow.document import ChecklistStatus
+from chipcompiler.data.types import StateEnum
 from chipcompiler.storage.ledger.writer import reset_step_record, validate_transition
 
 logger = logging.getLogger(__name__)

@@ -8,6 +8,7 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.replay.analysis import collect_analysis
 from chipcompiler.replay.artifacts import reference_geometry
 from chipcompiler.replay.metrics import finite_metrics
+from chipcompiler.replay.operations import SpefReader
 from chipcompiler.replay.storage import current_artifact, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,14 @@ def completion_checklist(
         return {"status": "unavailable", "checklist": [], "reason": str(error)}
 
 
-def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=None) -> dict:
+def collect_results(
+    step,
+    directory: Path,
+    started_unix_ns: int,
+    workspace_dir=None,
+    *,
+    published_spefs: SpefReader | None = None,
+) -> dict:
     unavailable = []
     terminal_metrics = directory / "capture/placement/metrics.json"
     metrics = current_metrics(
@@ -94,6 +102,7 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
             directory,
             started_unix_ns,
             use_display="shared_geometry" in result,
+            published_spefs=published_spefs,
             workspace_dir=workspace_dir,
         )
     )

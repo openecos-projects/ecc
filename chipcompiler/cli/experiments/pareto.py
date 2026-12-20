@@ -10,8 +10,7 @@ from chipcompiler.analysis.pareto import Objective, rank_points
 from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY
 from chipcompiler.cli.experiments.candidate_evidence import candidate_evidence
 from chipcompiler.cli.experiments.operations import _json_command, load_json, sweep_root
-from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
-from chipcompiler.data.artifacts.read import CHECKLIST_READ_MAX_BYTES
+from chipcompiler.data.artifacts.read import CHECKLIST_READ_MAX_BYTES, read_workspace_artifact
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
 from chipcompiler.params import parse_cli_overrides
 

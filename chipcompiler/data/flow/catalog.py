@@ -1,11 +1,9 @@
 """S7 Runtime Flow Catalog, ResolvedFlowPlan & `ecc capabilities --json`."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 
-from chipcompiler.tools.registry import list_tool_manifests
+from chipcompiler.data.tool.manifests import list_tool_manifests
 
 
 @dataclass(frozen=True)

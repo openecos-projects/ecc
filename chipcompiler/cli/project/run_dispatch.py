@@ -16,7 +16,7 @@ from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandResult
 from chipcompiler.cli.project.run_existing import run_existing_workspace
 from chipcompiler.cli.project.run_prepare import create_command_spec, execute_fresh_run
-from chipcompiler.project.manifest import MANIFEST_FILENAME
+from chipcompiler.project.records.manifest import MANIFEST_FILENAME
 
 
 def _is_ecc_run_dir(path: str) -> bool:
@@ -383,7 +383,7 @@ def dispatch_project_run(
                     return rejected
                 from chipcompiler.cli.core.records import error_record
                 from chipcompiler.cli.project.config import resolve_pdk_root
-                from chipcompiler.cli.project.workspace_registration import (
+                from chipcompiler.project.registration import (
                     WorkspaceRegistrationError,
                     register_existing_workspace,
                 )

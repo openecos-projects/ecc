@@ -3,13 +3,15 @@
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data import EccStep, SkippableStepEnum, StateEnum, StepEnum, StepInput, Workspace
 from chipcompiler.data.handshake.codec import load_request
+from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data.workspace.layout import EccStep, StepInput
 from chipcompiler.data.workspace.macro_location import (
     macro_placements,
     manual_macro_location_ready,
     manual_placement_required,
 )
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum, ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
@@ -191,7 +193,11 @@ def _run_placement_mode(
     ):
         backend = "ecc"
     openroad_backend = mode is DreamplaceRunMode.PLACEMENT and backend == "openroad"
-    if not openroad_backend:
+    if openroad_backend:
+        from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
+
+        prepare_timing_context(workspace, step)
+    else:
         ecc_module = ecc_runner.get_eda_instance(
             workspace=workspace, step=step, ecc_module=ecc_module
         )
@@ -232,8 +238,9 @@ def _run_placement_mode(
     ):
         # DreamplaceModule already saved DEF and Verilog for placement-only output.
         from chipcompiler.replay.capture import capture_placement_result
+        from chipcompiler.tools.replay import native_capture
 
-        capture_placement_result(workspace, step, ecc_module)
+        capture_placement_result(workspace, step, ecc_module, native_capture())
         sub_flow.update_step(
             step_name=EccSubFlowEnum.run_placement.value,
             state=StateEnum.Success,
@@ -357,7 +364,7 @@ def _prepare_inner_db_engine(
         return None
 
     if not workspace.config.get("dreamplace"):
-        from chipcompiler.data import build_workspace_config_paths
+        from chipcompiler.data.workspace.paths import build_workspace_config_paths
 
         workspace.config["dreamplace"] = build_workspace_config_paths(workspace)["dreamplace"]
     if not Path(workspace.config["dreamplace"]).is_file():

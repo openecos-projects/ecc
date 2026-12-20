@@ -2,6 +2,6 @@
 
 import sys
 
-from chipcompiler.project import manifest as _domain_manifest
+from chipcompiler.project.records import manifest as _domain_manifest
 
 sys.modules[__name__] = _domain_manifest

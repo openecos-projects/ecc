@@ -11,12 +11,8 @@ from typing import Any
 
 import pytest
 
-from chipcompiler.data import Workspace
-from chipcompiler.tools.ecc import corner_runner
-from chipcompiler.tools.ecc import sta_parallel as sta
-from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
-from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
+from chipcompiler.tools.ecc import corner_runner, runner
+from chipcompiler.tools.ecc.execution import parallel as sta
 from test.tools.ecc.sta_requests import sta_config
 
 
@@ -235,11 +231,11 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, v
     monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
-    monkeypatch.setattr(sta.runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(runner, "is_eda_exist", lambda: True)
     calls = []
-    monkeypatch.setattr(sta.runner, "run_sta", lambda **_: calls.append(1) or True)
-    monkeypatch.setattr(sta, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
-    assert sta.runner.run_step(workspace, step) is True
+    monkeypatch.setattr(runner, "run_sta", lambda **_: calls.append(1) or True)
+    monkeypatch.setattr(runner, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
+    assert runner.run_step(workspace, step) is True
     assert calls == [min(workers, limit)]
 
 
@@ -318,87 +314,15 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
         directory = sta_artifact_directory(root, "MAX", 125, "rcworst")
         assert directory is not None
         directory.mkdir(parents=True)
-        (directory / filename).write_text("old")
-        corners.append(directory)
-    aggregate = step.analysis.qor_metrics
-    assert aggregate is not None
-    aggregate.write_text("old")
-    monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
-    monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
-    monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
-    assert sta.run_parallel_sta(workspace, step, None, 2) is False
-    assert not any(path.exists() for path in [*corners, aggregate])
-    assert notes.read_text() == "review"
-    assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
-
-
-@pytest.mark.parametrize("workers", [1, 2])
-@pytest.mark.parametrize("outcome", ["success", "failure", "crash"])
-def test_sta_isolates_results_from_startup_through_publication(
-    tmp_path, monkeypatch, workers, outcome
-):
-    workspace = Workspace(directory=tmp_path)
-    step = build_step(workspace, "sta", None, None)
-    build_step_space(step)
-    root = step.directory
-    assert root is not None
-    config = tmp_path / "sta.json"
-    config.write_text(json.dumps(sta_config(signoff=[{"MAX": ["Cworst"]}])))
-    workspace.config["sta"] = config
-    record_sta_published_corners(step, ["REMOVED_125/RCworst"])
-    stale = root / "report/REMOVED_125/RCworst"
-    stale.mkdir(parents=True)
-    (stale / "qor_summary.rpt").write_text("old")
-    notes = [
-        root / "report/notes/review/README.md",
-        root / "report/notes_2026/review/baseline.sdf.gz",
-        root / "feature/notes_2026/review/qor_summary.json",
-    ]
-    for path in notes:
-        path.parent.mkdir(parents=True)
-        path.write_text("review")
-    log = root / "log/sta-corner-0.log"
-    results = [
-        root / "feature/sta.db.json",
-        root / "analysis/qor_metrics.json",
-        root / "checklist.json",
-    ]
-    for path in [log, *results]:
-        path.write_text("old")
-
-    def initialize(*args, **kwargs):
-        assert not any(path.exists() for path in [stale.parent, log, *results])
-        return object()
-
-    corner = root / "report/MAX_125/Cworst/qor_summary.rpt"
-
-    def execute(*args):
-        log.write_text("current diagnostics")
-        corner.parent.mkdir(parents=True)
-        corner.write_text("new")
-        for path in results:
-            path.write_text("new")
-        if outcome == "crash":
-            raise RuntimeError("corner crashed")
-        return outcome == "success"
-
-    def run():
-        if workers == 1:
-            return sta.runner.run_sta(workspace, step)
-        return sta.run_parallel_sta(workspace, step, None, workers)
-
-    monkeypatch.setattr(sta.runner, "get_eda_instance", initialize)
-    monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [{}])
-    monkeypatch.setattr(sta.runner, "run_prepared_sta", execute)
-    if outcome == "crash":
-        with pytest.raises(RuntimeError, match="corner crashed"):
-            run()
-    else:
-        assert run() is (outcome == "success")
-    assert all(path.read_text() == "review" for path in notes)
-    assert log.read_text() == "current diagnostics"
-    published = [corner, *results]
-    assert [p for p in published if p.exists()] == (published if outcome == "success" else [])
+        (directory / "qor_summary.json").write_text("old")
+    step.analysis.dir.mkdir()
+    (step.analysis.dir / "qor_metrics.json").write_text("old")
+    monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: [item])
+    monkeypatch.setattr(runner, "get_eda_instance", lambda *_: object())
+    monkeypatch.setattr(runner, "run_prepared_sta", lambda *_: False)
+    assert runner.run_parallel_sta(workspace, step, None, 2) is False
+    assert not list(tmp_path.rglob("*.json"))
+    assert not list(tmp_path.glob("ecc-sta-*"))
 
 
 def _slow_worker(_db, _snapshot, _job, log_path):

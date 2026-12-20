@@ -15,7 +15,6 @@ from chipcompiler.data.parameter_schema import (
     build_backend_overrides,
     lookup_schema,
 )
-from chipcompiler.data.step_config_reads import step_config_reads
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
     check_parameter_step,
@@ -24,6 +23,7 @@ from chipcompiler.data.step_parameters import (
     step_value,
     unset_step_value,
 )
+from chipcompiler.data.tool.config_reads import step_config_reads
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 from chipcompiler.data.workspace.sdc_inputs import validate_frequency_edit
 from chipcompiler.utility import json_read
@@ -40,7 +40,7 @@ def workspace_param_step(schema, workspace=None, step: str | None = None) -> str
     A step-scoped parameter invalidates the *step* whose value changed. Any
     other parameter invalidates from the earliest flow step that either is
     one of its declared steps or reads a field it writes
-    (:func:`~chipcompiler.data.step_config_reads.step_config_reads`): a routing
+    (:func:`~chipcompiler.data.tool.config_reads.step_config_reads`): a routing
     layer also written into the floorplan ``db`` config invalidates the
     floorplan, while a router thread count invalidates only routing.
     A workspace-wide parameter invalidates the Workspace's first step.

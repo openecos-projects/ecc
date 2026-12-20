@@ -3,21 +3,22 @@
 from pathlib import Path
 
 from chipcompiler.analysis.signoff.gates import checklist_item, file_state, path_text
-from chipcompiler.data import (
+from chipcompiler.data.artifacts.names import output_verilog_path
+from chipcompiler.data.flow.chain import input_verilog_source
+from chipcompiler.data.flow.policy import (
+    ledger_category,
+    step_name,
+)
+from chipcompiler.data.step import StepDirectories, recorded_step_directory
+from chipcompiler.data.types import (
     ADVISORY_FLOW_STEPS,
     FlowStepCategory,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
-    Workspace,
     inserted_step_kind,
 )
-from chipcompiler.data.flow.policy import (
-    FlowInputResolver,
-    ledger_category,
-    step_name,
-)
-from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.workspace.models import Workspace
 
 
 def latest_pnr_output(workspace: Workspace, suffix: str) -> Path | None:
@@ -42,14 +43,11 @@ def latest_pnr_output(workspace: Workspace, suffix: str) -> Path | None:
 
 def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | None]:
     """(golden, gate) netlists the post-route LEC proof compares."""
-    step = _post_route_lec_step(workspace)
-    if step is not None:
-        return getattr(step.input, "golden_verilog", None), getattr(
-            step.input, "gate_verilog", None
-        )
-
-    # Without a built step, retain the legacy reference for inspection only.
     design = getattr(getattr(workspace, "design", None), "name", "") or ""
+    # Golden precedence mirrors the execution wiring (engine/flow/runner.py): the
+    # declared golden netlist, else the synthesis output when the flow
+    # contains Synthesis, else the origin RTL.
+    gate = _post_route_gate(workspace)
     golden = getattr(getattr(workspace, "design", None), "golden_verilog", None)
     if golden is None and workspace.flow.has_step(StepEnum.SYNTHESIS):
         golden = (
@@ -57,27 +55,20 @@ def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | N
             / "output"
             / f"{design}_synthesis.v.gz"
         )
-    return golden or getattr(getattr(workspace, "design", None), "origin_verilog", None), None
+    return golden or getattr(getattr(workspace, "design", None), "origin_verilog", None), gate
 
 
-def _post_route_lec_step(workspace: Workspace):
-    from chipcompiler.tools.chain import build_workspace_step_for_info
-
+def _post_route_gate(workspace: Workspace) -> Path | None:
+    """Resolve the same ledger source as execution without initializing tool builders."""
     records = workspace.flow.steps()
-    resolver = FlowInputResolver(records)
     for index, record in enumerate(records):
-        synthesis = resolver.created_step(StepEnum.SYNTHESIS.value)
-        step = build_workspace_step_for_info(
-            workspace, record, resolver.input_source(index), synthesis
-        )
-        if step is None:
-            continue
-        resolver.record(step)
         if step_name(record) == SkippableStepEnum.POST_ROUTE_LEC.value:
-            return getattr(step.input, "golden_verilog", None), getattr(
-                step.input, "gate_verilog", None
-            )
-    return None, None
+            source = input_verilog_source(records, index)
+            if source is None:
+                return workspace.design.origin_verilog
+            directory = StepDirectories.of(workspace).path(source)
+            return output_verilog_path(directory, workspace.design.name, source)
+    return None
 
 
 def inserted_lec_results(workspace: Workspace) -> dict[str, Path]:
@@ -99,10 +90,16 @@ def requires_post_route_lec(workspace: Workspace) -> bool:
     record = workspace.flow.get_step(SkippableStepEnum.POST_ROUTE_LEC.value)
     if not record or record.get("state") == StateEnum.Skipped.value:
         return False
-    if record.get("state") in (StateEnum.Success.value, StateEnum.Incomplete.value):
-        return True
-    if workspace.design.golden_verilog or (record.get("info") or {}).get("golden_verilog"):
-        return True
+    # A workspace whose ledger has no post_route_lec (skipped at creation)
+    # never requires it, regardless of the artifacts on disk.
+    if not flow.has_step(SkippableStepEnum.POST_ROUTE_LEC):
+        return False
+    if any(
+        step.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value
+        and step.get("state") == StateEnum.Skipped.value
+        for step in flow.steps()
+    ):
+        return False
     golden, gate = post_route_lec_netlists(workspace)
     return bool(golden and Path(golden).is_file() and gate and Path(gate).is_file())
 

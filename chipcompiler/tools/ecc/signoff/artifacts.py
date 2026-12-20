@@ -3,22 +3,33 @@
 from collections.abc import Iterable
 from pathlib import Path
 
+from chipcompiler.analysis.qor.sta import (
+    configured_sta_artifact_directories,
+    read_sta_qor_summary,
+    read_sta_timing_paths,
+)
 from chipcompiler.analysis.signoff.gates import (
     checklist_item,
     file_state,
     path_text,
     step_directory,
 )
-from chipcompiler.data import (
-    EccOutput,
+from chipcompiler.data.artifacts.names import (
+    STA_QOR_SUMMARY_FILENAME,
+    STA_REPORT_FILENAMES,
+    STA_TIMING_PATHS_FILENAME,
+)
+from chipcompiler.data.artifacts.power import power_step_path
+from chipcompiler.data.types import (
+    FLOW_STEP_POLICIES,
+    FlowStepCategory,
     SkippableStepEnum,
     StepEnum,
-    Workspace,
-    WorkspaceStep,
     inserted_step_kind,
 )
-from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
-from chipcompiler.tools.ecc.antenna import (
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.execution.antenna import (
     antenna_coverage,
     antenna_diagnostics,
     read_antenna_check,
@@ -30,15 +41,6 @@ from chipcompiler.tools.ecc.lec_gates import (
     latest_pnr_output as _latest_pnr_output,
 )
 from chipcompiler.tools.ecc.lec_gates import lec_artifact_items as _lec_artifact_items
-from chipcompiler.tools.ecc.power_artifacts import power_step_path
-from chipcompiler.tools.ecc.sta_qor import (
-    STA_QOR_SUMMARY_FILENAME,
-    STA_REPORT_FILENAMES,
-    STA_TIMING_PATHS_FILENAME,
-    configured_sta_artifact_directories,
-    read_sta_qor_summary,
-    read_sta_timing_paths,
-)
 from chipcompiler.utility import json_read
 
 
@@ -136,7 +138,7 @@ def _emir_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     exploratory unmapped-PG mode are surfaced here instead of passing as
     analysis.
     """
-    from chipcompiler.tools.ecc.emir import technology_is_synthetic
+    from chipcompiler.tools.ecc.emir_artifacts import technology_is_synthetic
 
     config_path = workspace.config.get(StepEnum.EMIR.value)
     config = json_read(config_path) if config_path else {}
@@ -202,7 +204,7 @@ def _timing_repair_items(workspace: Workspace) -> list[dict]:
     MIN/FF Liberty. An unarmed hold pass is surfaced here, never skipped
     silently.
     """
-    from chipcompiler.tools.ecc_sizer.builder import min_corner_libs
+    from chipcompiler.tools.ecc_sizer.corners import min_corner_libs
 
     sta_config = workspace.config.get(StepEnum.STA.value)
     hold_armed = bool(min_corner_libs(workspace))
@@ -307,7 +309,8 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         spefs = getattr(step.output, "spef", []) or []
         files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
         if step.output.dir:
-            from chipcompiler.tools.ecc.spef_io import published_spefs, spef_logical_stem
+            from chipcompiler.data.artifacts.spef import spef_logical_stem
+            from chipcompiler.storage.artifacts.spef import published_spefs
 
             found = published_spefs(Path(step.output.dir))
             files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())

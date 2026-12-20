@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
+from chipcompiler.data.pdk import DEFAULT_ABC_LOAD, PDK, get_pdk
 from chipcompiler.data.workspace.errors import (
     WorkspaceLifecycleError as WorkspaceLifecycleError,
 )
@@ -41,6 +41,7 @@ from chipcompiler.engine.workspace.commands import (
 from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
 from chipcompiler.utility.filelist import MaterializedFilelist
+from chipcompiler.storage.workspace import create_workspace, load_workspace
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
 
@@ -117,7 +118,7 @@ def apply_workspace_bindings(workspace, bindings: object) -> None:
             overrides=workspace.parameters.data.get("pdk_overrides", {}),
         )
     workspace.pdk.sdc, workspace.pdk.spef = sdc, spef
-    from chipcompiler.data import refresh_workspace_config
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
 
     refresh_workspace_config(workspace)
 
@@ -263,7 +264,7 @@ def _create_workspace_from_spec(
                 {"issues": step_errors},
             )
         workspace.parameters.data["_input_mode"] = resolved["inputMode"]
-        from chipcompiler.data import save_parameter
+        from chipcompiler.data.parameter import save_parameter
 
         if not save_parameter(workspace.parameters):
             raise OSError(f"Failed to persist input mode: {workspace.parameters.path}")
@@ -498,7 +499,7 @@ def _require_readable_configuration(current: Any) -> None:
 
 def _preserve_workspace_config_extensions(source: Path, destination: Path) -> None:
     """Copy old JSON extension fields that the regenerated config does not define."""
-    from chipcompiler.data.workspace import workspace_config_paths
+    from chipcompiler.data.workspace.paths import workspace_config_paths
     from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
     source_paths = workspace_config_paths(source)

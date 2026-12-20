@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.utility.host import SAFE_PROCESS_TOKEN as _SAFE_TOKEN
 from chipcompiler.utility.host import RuntimeProcessError, boot_id, host_id
 

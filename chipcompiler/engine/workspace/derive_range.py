@@ -4,15 +4,12 @@ import shutil
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.data import (
-    StepEnum,
-    Workspace,
-    refresh_workspace_config,
-    save_parameter,
-)
 from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS, flow_section_from_flow_config
 from chipcompiler.data.workspace.inputs import origin_timing_parameters, persist_origin_inputs
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.range import (
     _step_index as _step_index,
 )
@@ -22,6 +19,7 @@ from chipcompiler.data.workspace.range import (
 from chipcompiler.data.workspace.range import (
     validate_entry_outputs as validate_entry_outputs,
 )
+from chipcompiler.data.workspace.refresh import refresh_workspace_config
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.workspace.reset import prepare_steps_for_rerun
 from chipcompiler.utility.path import path_is_within

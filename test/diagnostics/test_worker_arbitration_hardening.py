@@ -75,7 +75,7 @@ def _patch_worker_env(
         logger=SimpleNamespace(warning=lambda *_a, **_k: None),
         parameters=SimpleNamespace(path=None, data={}),
     )
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda **_k: fake_ws)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", lambda **_k: fake_ws)
     monkeypatch.setattr(
         "chipcompiler.engine.step.process._build_requested_step", lambda *_a: step_obj
     )

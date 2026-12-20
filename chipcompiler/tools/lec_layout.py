@@ -4,7 +4,7 @@ LEC remains a netlist proof. This export neither changes its verdict nor becomes
 a physical flow input; it provides a saved view of the design that was checked.
 """
 
-from chipcompiler.data import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule

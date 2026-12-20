@@ -1,5 +1,4 @@
 # chipcompiler.project.mpc
 
-Owns selection and validation of MPC records for project initialization, project
-manifests, and workspace specs. Keep this package safe to import on CLI startup.
-Do not import `chipcompiler.data` or load CLI modules at runtime.
+Keep the original MPC Python import paths as declarative exports. Project record
+validation and adapter selection live in `chipcompiler.project.records.mpc`.

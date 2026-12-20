@@ -11,9 +11,9 @@ from importlib.resources import files
 from pathlib import Path
 
 from chipcompiler.cli.core.inputs import InitInput
-from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.project.manifest_write import build_project_document
-from chipcompiler.project.mpc import MPC66_V1_CONTRACT_VERSION, MpcInitError, load_init_mpc
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
+from chipcompiler.project.records.mpc import MPC66_V1_CONTRACT_VERSION, MpcInitError, load_init_mpc
 
 from .timing_template import SDC_INPUT_FILENAME, render_timing_template
 
@@ -229,7 +229,7 @@ def _populate(
 
 
 def _default_toml(design_name: str, top: str, rtl: list[str]) -> str:
-    from chipcompiler.data import DEFAULT_LEC_ENGINE, DEFAULT_SKIP_STEPS
+    from chipcompiler.data.types import DEFAULT_LEC_ENGINE, DEFAULT_SKIP_STEPS
 
     from .toml_edit import format_toml_value
 

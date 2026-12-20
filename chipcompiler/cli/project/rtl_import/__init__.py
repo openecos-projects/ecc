@@ -17,17 +17,17 @@ from chipcompiler.cli.project.rtl_import.targets import (
     resolve_target_in_root,
 )
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
-from chipcompiler.project.import_journal import (
+from chipcompiler.project.manifest_write import (
+    manifest_lock,
+    update_manifest_locked,
+)
+from chipcompiler.project.records.import_journal import (
     IMPORT_JOURNAL_FILENAME,
     journal_exists_in_dir,
     remove_import_journal,
     write_import_journal,
 )
-from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
-from chipcompiler.project.manifest_write import (
-    manifest_lock,
-    update_manifest_locked,
-)
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.utility.file import (
     PinnedDirectoryCache,
     PublishedEntry,

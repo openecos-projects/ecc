@@ -8,7 +8,8 @@ overrides ``build_sub_flow`` when the stages depend on the step.
 
 import time
 
-from chipcompiler.data import StateEnum, Workspace, WorkspaceStep
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 def stage_template(name: str) -> dict:

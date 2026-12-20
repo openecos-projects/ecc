@@ -8,12 +8,13 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data.types import StepEnum, inserted_step_kind
+from chipcompiler.data.types import inserted_step_kind
+from chipcompiler.replay import operations
 from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
+from chipcompiler.replay.settings import SUPPORTED as SUPPORTED
+from chipcompiler.replay.settings import read_settings as read_settings
 from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
-from chipcompiler.rtl2gds.builder import rtl2gds_step_names
 
-SUPPORTED = frozenset(rtl2gds_step_names()) | {StepEnum.LEC}
 ENV_KEYS = (
     "ECC_REPLAY_CAPTURE_DIR",
     "ECC_REPLAY_SHARED_GEOMETRY",
@@ -25,7 +26,9 @@ ENV_KEYS = (
 logger = logging.getLogger(__name__)
 
 
-def capture_placement_result(workspace, step, ecc_module) -> None:
+def capture_placement_result(
+    workspace, step, ecc_module, native: operations.NativeCapture | None = None
+) -> None:
     """Finalize terminal Place Replay without invoking routing/map evaluation."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     if not directory:
@@ -33,9 +36,11 @@ def capture_placement_result(workspace, step, ecc_module) -> None:
     capture = Path(directory)
     committed = None
     try:
-        from chipcompiler.data import StepInput, StepMetrics
-        from chipcompiler.tools.ecc import runner
-        from chipcompiler.tools.ecc.metrics import build_metrics_db, save_qor_metrics
+        from chipcompiler.data.step import StepMetrics
+        from chipcompiler.data.workspace.layout import StepInput
+
+        if native is None:
+            native = operations.default_native()
 
         scratch = capture / "placement"
         scratch.mkdir()
@@ -46,14 +51,14 @@ def capture_placement_result(workspace, step, ecc_module) -> None:
             feature=replace(step.feature, dir=scratch, db=scratch / "placement.db.json"),
             analysis=replace(step.analysis, qor_metrics=scratch / "metrics.json"),
         )
-        committed = runner.create_db_engine(workspace, saved)
+        committed = native.create_db_engine(workspace, saved)
         if committed is None:
             raise ValueError("Cannot load committed placement for Replay")
         capture_native(committed, final=True)
         committed.feature_sammry(json_path=saved.feature.db or "")
         metrics = StepMetrics()
-        metrics.data = build_metrics_db(workspace, saved)
-        if not save_qor_metrics(workspace, saved, metrics):
+        metrics.data = native.build_metrics_db(workspace, saved)
+        if not native.save_qor_metrics(workspace, saved, metrics):
             raise OSError("Cannot save terminal placement Replay metrics")
     except Exception as error:
         logger.warning("Terminal placement Replay capture failed: %s", error)
@@ -87,7 +92,11 @@ def capture_subflow(name: str, state: str) -> None:
 
 
 def capture_native(
-    ecc_module, *, final: bool = False, subflow: str | None = None, force_full: bool = False
+    ecc_module: operations.CaptureDatabase,
+    *,
+    final: bool = False,
+    subflow: str | None = None,
+    force_full: bool = False,
 ) -> None:
     """Capture the actual loaded/committed database, including no-op macro steps."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
@@ -118,13 +127,14 @@ def capture_native(
             logger.warning("Cannot write Replay failure marker", exc_info=True)
 
 
-def capture_step_database(workspace, step, *, final: bool = False) -> None:
+def capture_step_database(
+    workspace, step, *, final: bool = False, create_db_engine: operations.OpenDatabase | None = None
+) -> None:
     """Load a real input or committed DEF through ECC for tools outside ECC's runner."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     if not directory:
         return
-    from chipcompiler.data import StepInput
-    from chipcompiler.tools.ecc import runner
+    from chipcompiler.data.workspace.layout import StepInput
 
     source = (
         replace(step, input=StepInput(def_=step.output.def_, verilog=step.output.verilog))
@@ -133,7 +143,9 @@ def capture_step_database(workspace, step, *, final: bool = False) -> None:
     )
     module = None
     try:
-        module = runner.create_db_engine(workspace, source)
+        if create_db_engine is None:
+            create_db_engine = operations.default_native().create_db_engine
+        module = create_db_engine(workspace, source)
         if module is None:
             raise ValueError("Cannot load step database for Replay")
         capture_native(module, final=final)
@@ -164,21 +176,19 @@ def anchor_native_capture() -> str | None:
         return None
 
 
-def read_settings(workspace) -> bool:
-    """Read the canonical ECC CLI parameter; missing means disabled."""
-    data = workspace.parameters.data.get("replay", {})
-    if not isinstance(data, dict) or type(data.get("enabled", False)) is not bool:
-        raise ValueError("replay.enabled must be a boolean")
-    return data.get("enabled", False)
-
-
 def clear_capture_environment() -> dict[str, str]:
     return {key: os.environ.pop(key) for key in tuple(os.environ) if key.startswith("ECC_REPLAY_")}
 
 
 @contextmanager
 def capture_step(
-    workspace, step, *, attempt_id: str | None = None, managed_by_parent: bool = False
+    workspace,
+    step,
+    *,
+    attempt_id: str | None = None,
+    managed_by_parent: bool = False,
+    native: operations.NativeProvider | None = None,
+    published_spefs: operations.SpefReader | None = None,
 ):
     """Freeze opt-in per execution and clear inherited capture state for every tool."""
     managed_by_parent = managed_by_parent or attempt_id is not None
@@ -273,6 +283,7 @@ def capture_step(
                         root / "attempts" / attempt,
                         capture_started_fs_ns,
                         workspace.directory,
+                        published_spefs=published_spefs,
                     )
                     results.update(log_result)
                     results["capture_started_fs_ns"] = capture_started_fs_ns
@@ -288,7 +299,10 @@ def capture_step(
                             and Path(input_def).is_file()
                         ):
                             os.environ.pop("ECC_REPLAY_SHARED_GEOMETRY", None)
-                            capture_step_database(workspace, step)
+                            provider = native or operations.default_native
+                            capture_step_database(
+                                workspace, step, create_db_engine=provider().create_db_engine
+                            )
                     publish(
                         root,
                         attempt,

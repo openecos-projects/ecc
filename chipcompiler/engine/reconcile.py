@@ -141,8 +141,8 @@ def _relation_with_skipped_steps(
     Returns "" when the ledger is not compatible even after ignoring
     skipped steps.
     """
-    from chipcompiler.data import LEC_STEP_TOOLS
     from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.types import LEC_STEP_TOOLS
     from chipcompiler.rtl2gds import parse_inserted_step
 
     # A corrupted (right name, foreign tool) entry is never silently ignored.
@@ -317,7 +317,7 @@ def _extended_flow_target(flow_section: dict, extend_to: str | None) -> dict | N
     """Extend a bounded ``[flow]`` start/end target up to a later non-skipped step."""
     if extend_to is None or "start" not in flow_section or "end" not in flow_section:
         return None
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.selection import rtl2gds_step_names
 
     chain = rtl2gds_step_names()
     if flow_section["end"] not in chain or extend_to not in chain:

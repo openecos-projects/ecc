@@ -6,6 +6,7 @@ from copy import deepcopy
 
 from chipcompiler.data.config_params.floorplan import FLOORPLAN_MODE_PARAMS
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema, validate_value
+from chipcompiler.data.parameter_targets import MISSING, stored_value
 from chipcompiler.data.step_parameters import (
     STEP_PARAMS_KEY,
     ParameterStepError,
@@ -27,8 +28,6 @@ from chipcompiler.data.workspace.parameters import (
     workspace_param_value,
 )
 from chipcompiler.data.workspace.sdc_inputs import EXPLICIT_FREQUENCY_KEY
-
-from .targets import MISSING, stored_value
 
 __all__ = [
     "FLOORPLAN_MODE_PARAMS",

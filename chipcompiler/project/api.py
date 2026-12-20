@@ -1,11 +1,6 @@
 """Compatibility exports for the original Python API."""
 
 from chipcompiler.compat.project import create_project_workspace
-from chipcompiler.project.manifest import (
-    MANIFEST_FILENAME,
-    PRESET_MANIFEST_RANGE,
-    validate_manifest_range,
-)
 from chipcompiler.project.manifest_write import (
     build_project_document,
     check_workspace_registration,
@@ -14,6 +9,11 @@ from chipcompiler.project.manifest_write import (
     update_manifest,
     update_manifest_locked,
     write_manifest_if_absent,
+)
+from chipcompiler.project.records.manifest import (
+    MANIFEST_FILENAME,
+    PRESET_MANIFEST_RANGE,
+    validate_manifest_range,
 )
 from chipcompiler.project.registration.derived import (
     apply_derived_fields,

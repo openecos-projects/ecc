@@ -3,7 +3,8 @@
 import re
 from pathlib import Path
 
-from chipcompiler.data import KeplerFormalStep, StateEnum
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import KeplerFormalStep
 from chipcompiler.tools.lec_result import LecResult
 from chipcompiler.utility import json_write
 from chipcompiler.utility.path import require_path

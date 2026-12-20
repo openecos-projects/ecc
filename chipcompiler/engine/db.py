@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 class EngineDB:

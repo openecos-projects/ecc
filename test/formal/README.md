@@ -18,6 +18,34 @@ Tests that probe known-missing guards are marked `pytest.xfail(strict=False)`. W
 
 ## Test files
 
+### Six-layer architecture
+
+`test_architecture_guard.py` scans every Python module under `chipcompiler/` except
+`thirdparty/`. Run it with `pytest -q test/formal/test_architecture_guard.py`.
+The branch size check needs Git history through `14c0f53f`. It includes staged,
+unstaged and untracked Python files.
+
+| Layer | Owners |
+| --- | --- |
+| L0 | Foundation utilities, metadata and diagnostic core |
+| L1 | Domain data, tool declarations and artifact formats |
+| L2 | Storage, runtime, analysis, Replay, params, rtl2gds and project records |
+| L3 | Tools and project services |
+| L4 | Engine and diagnostic workflows |
+| L5 | CLI and external compatibility interfaces |
+
+Import lower layers directly or use an acyclic dependency within one component.
+Components on the same layer remain independent. Local and type-only imports
+count. The graph includes registry and KLayout dispatch targets. When adding a
+tool, keep its descriptor, manifest and generated index in sync.
+
+`architecture/ownership.py` assigns canonical packages to components. Legacy
+entry points have explicit L5 ownership. Register identity aliases in
+`architecture/facades.py` and individual re-exports in `architecture/facades.toml`.
+All facade edges participate in cycle detection. Production code imports the
+implementation directly. A facade alias lets existing tests and external callers
+patch the original module's globals.
+
 ### Storage and import boundaries
 
 `test_storage_boundaries.py` checks the data and storage import graph, including imports

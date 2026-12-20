@@ -109,7 +109,7 @@ def build_project_config_items(
         raw_skip = cfg.flow_skip_steps
         declared = list(raw_skip) if isinstance(raw_skip, list) else raw_skip
     if declared is None:
-        from chipcompiler.data import DEFAULT_SKIP_STEPS
+        from chipcompiler.data.types import DEFAULT_SKIP_STEPS
 
         entries.append(("flow.skip_steps", None, list(DEFAULT_SKIP_STEPS), "default"))
     else:
@@ -317,8 +317,8 @@ def _workspace_parameters(run_dir: str) -> tuple[dict[str, object] | None, str |
     """Read current workspace values, including qualified per-step parameter keys."""
     if not os.path.isfile(os.path.join(run_dir, "home", "params.toml")):
         return None, None
-    from chipcompiler.data import load_workspace
     from chipcompiler.engine.workspace.projection import build_workspace_configuration_projection
+    from chipcompiler.storage.workspace import load_workspace
     from chipcompiler.utility import JsonReadError
 
     try:
@@ -384,8 +384,8 @@ def build_step_config_items(
         discover_step_dirs,
         read_flow_json,
     )
-    from chipcompiler.data import step_config_paths
     from chipcompiler.data.step import STEP_TOOLS
+    from chipcompiler.data.workspace.paths import step_config_paths
 
     base_dir = project_dir or os.path.dirname(os.path.dirname(run_dir))
     requested_step_token = step_token or ""

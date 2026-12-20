@@ -12,7 +12,7 @@ without triggering PHYSICAL_FAIL or vetoing the composite score.
 from chipcompiler.analysis.qor.gate_catalog import WORKSPACE_GATES, WorkspaceGateSpec
 from chipcompiler.analysis.qor.metric_registry import clamped_wns
 from chipcompiler.analysis.qor.models import Feasibility, FeasibilityGate, SlackView
-from chipcompiler.data import StateEnum
+from chipcompiler.data.types import StateEnum
 
 _PHYSICAL_FAIL = "PHYSICAL_FAIL"
 _UNKNOWN = "UNKNOWN"

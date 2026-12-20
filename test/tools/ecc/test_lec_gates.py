@@ -39,25 +39,28 @@ def test_post_route_lec_gate_matches_execution_chain(tmp_path, checker_category,
     assert gate == tmp_path / f"{source}_ecc" / "output" / f"design_{source}.v.gz"
 
 
-@pytest.mark.parametrize(
-    ("state", "golden", "required"),
-    [
-        (StateEnum.Success, None, True),
-        (StateEnum.Incomplete, None, True),
-        (StateEnum.Unstart, "missing.v", True),
-        (StateEnum.Skipped, "missing.v", False),
-        (StateEnum.Unstart, None, False),
-    ],
-)
-def test_lec_requirement_without_lvs_or_files(tmp_path, state, golden, required):
+def test_post_route_lec_follows_the_netlist_across_a_gds_only_step(tmp_path):
+    from chipcompiler.tools.chain import iter_workspace_steps
     from test.flow_fixture import current_flow_document
 
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="design"))
-    record = {"name": "post_route_lec", "tool": "kepler_formal", "state": state.value}
-    if golden:
-        record["info"] = {"golden_verilog": golden}
-    workspace.flow.data = current_flow_document([record])
-    assert requires_post_route_lec(workspace) is required
+    workspace.flow.data = current_flow_document(
+        [
+            {"name": "routing", "tool": "ecc", "state": "Success"},
+            {"name": "harden", "tool": "ecc", "state": "Success", "input_step": "routing"},
+            {
+                "name": "post_route_lec",
+                "tool": "kepler_formal",
+                "state": "Unstart",
+                "input_step": "harden",
+            },
+        ]
+    )
+    routed, _, check = [step for _, step in iter_workspace_steps(workspace)]
+    assert routed and check
+    assert (
+        post_route_lec_netlists(workspace)[1] == check.input.gate_verilog == routed.output.verilog
+    )
 
 
 def _write_pnr_outputs(tmp_path, records):

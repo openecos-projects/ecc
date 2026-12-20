@@ -1,11 +1,12 @@
 """Select design inputs from the step records chosen by FlowInputResolver."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.types import (
     LEC_STEP_TOOLS,
     POST_HARDEN_GDS_STEPS,
@@ -34,6 +35,16 @@ class StepChainInputs:
 
 def _path(value: Path | str | None) -> Path | None:
     return Path(value) if value else None
+
+
+def input_verilog_source(records: Sequence[FlowStepEntry], index: int) -> str | None:
+    """Trace a ledger input through GDS-only steps which pass their Verilog through."""
+    resolver = FlowInputResolver(records)
+    source = resolver.input_step_name(index)
+    while source in _PRESERVE_DEF_VERILOG_SOURCES:
+        index = next(i for i in reversed(range(index)) if records[i]["name"] == source)
+        source = resolver.input_step_name(index)
+    return source
 
 
 def select_chain_inputs(

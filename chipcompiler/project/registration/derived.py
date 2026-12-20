@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-from chipcompiler.project.manifest import PRESET_MANIFEST_RANGE
+from chipcompiler.project.records.manifest import PRESET_MANIFEST_RANGE
 
 DERIVED_FIELDS = ("start_step", "end_step", "status")
 

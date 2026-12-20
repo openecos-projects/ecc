@@ -3,15 +3,9 @@
 from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
-from chipcompiler.data import (
-    ChecklistItem,
-    CheckOwner,
-    CheckPolicy,
-    CheckState,
-    StateEnum,
-    StepEnum,
-    Workspace,
-)
+from chipcompiler.data.checklist import ChecklistItem, CheckOwner, CheckPolicy, CheckState
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.models import Workspace
 
 
 def emir_checklist_items(workspace: Workspace, directory: Path) -> list[dict]:

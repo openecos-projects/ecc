@@ -47,7 +47,7 @@ def _inspect(command_input):
     from chipcompiler.cli.rendering.diagnostic import display
     from chipcompiler.diagnostics.workflows.preflight import workspace_check
     from chipcompiler.diagnostics.workflows.preview import preview
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.import_journal import read_without_recovery
 
     with read_without_recovery():
         ctx = build_context(command_input)
@@ -105,7 +105,7 @@ def repair_cmd(
     from chipcompiler.cli.command_handlers.diagnostics import inspection, repair_operations
     from chipcompiler.cli.core.invocation import build_context
     from chipcompiler.diagnostics.workflows.repair import repair
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.import_journal import read_without_recovery
 
     request = WorkspaceCheckInput(
         output_options(plain=plain, json_output=json_output),

@@ -13,7 +13,7 @@ def test_macro_set_workspace_returns_structured_error_on_corrupt_placements(
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
     workspace.parameters.data["macro"] = {"placements": "not-a-list"}
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", lambda _path: workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     rc = cli_main.run(
@@ -66,9 +66,11 @@ def test_macro_set_workspace_reads_and_upserts_under_workspace_lock(
         return workspace
 
     monkeypatch.setattr("chipcompiler.utility.workspace_lock.workspace_lock", spy_lock)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", spy_load)
-    monkeypatch.setattr("chipcompiler.data.save_parameter", lambda _params: True)
-    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _ws: None)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", spy_load)
+    monkeypatch.setattr("chipcompiler.data.parameter.save_parameter", lambda _params: True)
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config", lambda _ws: None
+    )
     monkeypatch.setattr(
         "chipcompiler.data.flow.options.sync_flow_options_projection",
         lambda _ws, persist=True: None,
@@ -116,7 +118,7 @@ def test_macro_set_and_remove_workspace_reject_non_dict_placement_items(
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
     workspace.parameters.data["macro"] = {"placements": ["bad"]}
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path: workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", lambda _path: workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     for cmd in (

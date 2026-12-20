@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     CONFIG_FILENAME,
     MANIFEST_FILENAME,
     ManifestError,

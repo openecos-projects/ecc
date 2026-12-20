@@ -183,7 +183,7 @@ def _snapshot_transaction(workspace) -> dict:
     """
     from pathlib import Path
 
-    from chipcompiler.data.workspace import workspace_config_paths
+    from chipcompiler.data.workspace.paths import workspace_config_paths
 
     workspace_dir = Path(workspace.directory)
     paths = [
@@ -237,7 +237,8 @@ def _mutate(
     *,
     resolve_value=None,
 ) -> CommandResult:
-    from chipcompiler.data import refresh_workspace_config, save_parameter
+    from chipcompiler.data.parameter import save_parameter
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
     from chipcompiler.engine import EngineFlow, rerun
     from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -527,7 +528,7 @@ def _query_workspace(ctx: CommandContext):
 
 def _load_workspace(ctx: CommandContext, *, read_only: bool = False):
     _workspace_scope_error(ctx)
-    from chipcompiler.data import load_workspace
+    from chipcompiler.storage.workspace import load_workspace
 
     try:
         workspace = (

@@ -1,6 +1,8 @@
 """Post-harden full-mask GDS DRC and GDS antenna checks via KLayout batch."""
 
-from chipcompiler.data import EccStep, SkippableStepEnum, Workspace
+from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool.rule_check import run_rule_check
 from chipcompiler.tools.klayout_tool.step_io import (
     bool_option,

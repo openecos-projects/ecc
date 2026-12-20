@@ -12,7 +12,7 @@ import json
 import os
 from dataclasses import dataclass
 
-from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
+from chipcompiler.analysis.diagnostics.evidence import step_checklist_projection
 from chipcompiler.data.step import STEP_TOOLS
 from chipcompiler.utility.json import JsonObject, json_read
 

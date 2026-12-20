@@ -6,11 +6,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import Workspace, WorkspaceStep
-from chipcompiler.tools.ecc.feature_evidence import (
-    buffer_commit_count,
-    is_clean_skipped_buffer_commit,
-)
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.utility import json_write
 from chipcompiler.utility.path import require_path
 

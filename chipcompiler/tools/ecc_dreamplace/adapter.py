@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.data.tool.model import ToolManifest
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
 from chipcompiler.runtime.spi.tool import (
     BoundCapabilities,
@@ -103,6 +103,7 @@ class DreamPlaceToolAdapter:
         """
         import os
 
+        from chipcompiler.data.workspace.logging import log_workspace_step
         from chipcompiler.runtime.protocol.termination import (
             child_termination_collector,
             deduplicate_child_terminations,
@@ -111,7 +112,6 @@ class DreamPlaceToolAdapter:
         from chipcompiler.runtime.spi.tool import active_managed_runner
         from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
         from chipcompiler.tools.ecc_dreamplace import build_step_config, run_step
-        from chipcompiler.tools.eda import log_workspace_step
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
         step_id = str(getattr(step, "name", "place"))

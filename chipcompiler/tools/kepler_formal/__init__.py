@@ -1,4 +1,4 @@
-from chipcompiler.data.step_config_reads import ConfigRead
+from chipcompiler.data.tool.config_reads import KEPLER_FORMAL_READS as STEP_CONFIG_READS
 
 from .builder import (
     build_step,
@@ -8,9 +8,6 @@ from .builder import (
 from .runner import run_step
 from .subflow import KeplerFormalSubFlow
 from .utility import is_eda_exist
-
-#: LEC reads no workspace config (``ToolModule``).
-STEP_CONFIG_READS: dict[str, tuple[ConfigRead, ...]] = {}
 
 __all__ = [
     "STEP_CONFIG_READS",

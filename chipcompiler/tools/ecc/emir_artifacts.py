@@ -12,6 +12,17 @@ from chipcompiler.utility.compressed_io import move_file_atomic
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
 
+#: The packaged placeholder technology file the workspace injects when none is
+#: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
+#: with it verify execution and data handoff only: they are not foundry data.
+SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
+
+
+def technology_is_synthetic(technology_file: str | Path | None) -> bool:
+    """Whether *technology_file* is the packaged placeholder, not foundry data."""
+    return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
+
+
 def discard_ir_snapshot(data_dir: str | Path) -> None:
     """Remove derived IR/EM display artifacts before a rerun, including failed attempts."""
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
@@ -197,7 +208,7 @@ class SupplyCoverage(TypedDict):
     supplies_without_both_contacts: int | None
 
 
-def read_supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
+def _supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
     values: dict[str, str] = {}
     for line in _lines(path):
         fields = line.split()
@@ -255,7 +266,7 @@ def emir_feature_summary(
     """Read published reports, bounding hotspot memory even for full native dumps."""
     ir, em = report_dir / "ir.rpt", report_dir / "em.rpt"
     worst, by_net, nominal = _ir_hotspots(ir)
-    supply = read_supply_coverage(
+    supply = _supply_coverage(
         report_dir / "supply_coverage.rpt", allow_unmapped=allow_unmapped_pg_pins
     )
     return {

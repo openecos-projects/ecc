@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 from collections.abc import Callable
-from math import isfinite
 from pathlib import Path
 
 from chipcompiler.analysis.qor.gate_catalog import step_gate_blocking
-from chipcompiler.data import StateEnum, StepEnum, Workspace, WorkspaceStep
+from chipcompiler.data.artifacts.numbers import qor_number
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.utility import json_read
 
 # Design-rule violation counts summed over the configured signoff corners.
@@ -16,34 +17,6 @@ STA_DRV_METRIC_IDS = (
 )
 
 MetricLookup = Callable[[str], tuple[int | float | None, dict | None]]
-
-
-def qor_number(value) -> int | float | None:
-    """Parse a finite numeric metric value, normalizing percentage strings."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str):
-        text = value.strip()
-        if text == "":
-            return None
-        percent = text.endswith("%")
-        if percent:
-            text = text[:-1].strip()
-        text = text.replace(",", "")
-        try:
-            number = float(text)
-        except ValueError:
-            return None
-        if percent:
-            number = number / 100.0
-    else:
-        return None
-
-    if not isfinite(number):
-        return None
-    return int(number) if number.is_integer() else number
 
 
 def is_feature_source(source) -> bool:

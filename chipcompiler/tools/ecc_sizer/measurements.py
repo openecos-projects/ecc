@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data import EccStep
+from chipcompiler.data.workspace.layout import EccStep
 
 _FILES = ("before_tran.csv", "after_tran.csv")
 _HOLD = re.compile(rb"\[INFO RSZ-0032\] Inserted (\d+) hold buffers?\.")

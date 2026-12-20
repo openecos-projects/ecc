@@ -247,7 +247,9 @@ def test_execute_workspace_run_uppercase_to_fails_without_mutating_disk(tmp_path
         def has_init(self):
             return True
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _p: SimpleNamespace(name="gcd"))
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _p: SimpleNamespace(name="gcd")
+    )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", StubFlow)
     monkeypatch.setattr(
         "chipcompiler.engine.rerun.selected_step_names",

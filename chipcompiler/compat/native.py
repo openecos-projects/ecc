@@ -1,6 +1,7 @@
 """Default native checks for the original diagnostic Python entry points."""
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.yosys import hierarchy
 
 __all__ = ["check_native_inputs", "hierarchy"]

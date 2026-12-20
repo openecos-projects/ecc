@@ -4,8 +4,9 @@ from math import isfinite
 from pathlib import Path
 from typing import TypeGuard
 
-from chipcompiler.data import WorkspaceStep
-from chipcompiler.tools.ecc.feature_evidence import local_feature, select_dr
+from chipcompiler.analysis.qor.evidence import local_feature
+from chipcompiler.analysis.qor.physical import select_dr
+from chipcompiler.data.workspace.models import WorkspaceStep
 from chipcompiler.tools.ecc.phase_actions import ACTION_STEPS
 from chipcompiler.utility import json_read
 

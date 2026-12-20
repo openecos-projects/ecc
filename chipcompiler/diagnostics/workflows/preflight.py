@@ -8,13 +8,14 @@ from pathlib import Path
 from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.types import ToolName
-from chipcompiler.data.workspace import Workspace, WorkspaceStep, load_workspace
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.diagnostics.core.model import make_action
 from chipcompiler.project.config import ProjectConfig
 from chipcompiler.project.config.effective import resolve_effective_config
 from chipcompiler.project.inputs import required_inputs_for_step
 from chipcompiler.project.inputs.plan import planned_input_facts
+from chipcompiler.storage.workspace import load_workspace
 
 from .ports import Inspection, ResourceChecks, WorkspaceContext
 from .snapshot import check_snapshot
@@ -159,7 +160,7 @@ def _lock_check(checks: Checks, path: Path, first: str, ctx: WorkspaceContext) -
     except FileNotFoundError:
         pass
     except BlockingIOError:
-        from chipcompiler.project.manifest import load_manifest
+        from chipcompiler.project.records.manifest import load_manifest
 
         facts = {"status": "locked"}
         if ctx.project_state == "manifest":

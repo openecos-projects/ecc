@@ -7,7 +7,6 @@ module fills those cells from the PDK's own GDS libraries with KLayout.
 """
 
 import gzip
-import hashlib
 import logging
 import os
 import re
@@ -17,38 +16,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from chipcompiler.data import (
-    ChecklistItem,
-    CheckOwner,
-    CheckPolicy,
-    CheckState,
-    EccStep,
-    StepEnum,
-    Workspace,
+from chipcompiler.data.artifacts.gds import (
+    _ABSTRACT_GDS_ADVISORY,
+    gds_merge_metadata_path,
+    harden_gds_merge_advisory,
 )
+from chipcompiler.data.artifacts.identity import file_fingerprint as _file_sha256
+from chipcompiler.data.checklist import ChecklistItem, CheckOwner, CheckPolicy, CheckState
 from chipcompiler.data.pdk import PDK
-from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.utility import json_write
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
 HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
 _LEF_SUFFIXES = ("_ecos", "_ant")
-_ABSTRACT_GDS_ADVISORY = (
-    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) - not foundry tapeout GDS"
-)
-_MISSING_METADATA_ADVISORY = (
-    "Harden GDS merge status was not recorded - cannot verify whether standard-cell and IO GDS"
-    " layouts were merged"
-)
-_UNREADABLE_METADATA_ADVISORY = (
-    "Harden GDS merge metadata is unreadable - cannot verify whether standard-cell and IO GDS"
-    " layouts were merged"
-)
-_MISMATCHED_METADATA_ADVISORY = (
-    "Harden GDS merge metadata does not match the current GDS file - cannot verify whether"
-    " standard-cell and IO GDS layouts were merged"
-)
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
 # On a matched Master_<cell>, every abstract shape but the boundary marker is
 # cleared before the PDK layout is copied in, so LEF pin/obstruction rectangles
@@ -216,24 +201,6 @@ def merge_pdk_gds(
     return result
 
 
-def gds_merge_metadata_path(gds_path: Path) -> Path:
-    return gds_path.with_suffix(".merge.json")
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _nonnegative_int(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
 def _merge_outcome(
     libraries: list[Path], result: GdsMergeResult | None, gds_sha256: str
 ) -> GdsMergeOutcome:
@@ -252,54 +219,6 @@ def _merge_outcome(
             "abstract", 0, len(result.missing), gds_sha256, _ABSTRACT_GDS_ADVISORY
         )
     return GdsMergeOutcome("complete", len(result.merged), 0, gds_sha256)
-
-
-def harden_gds_merge_advisory(gds_path: Path) -> str | None:
-    """Return a non-signoff warning for a Harden GDS, or None only for a verified complete merge."""
-    metadata = gds_merge_metadata_path(gds_path)
-    try:
-        document = json_read_strict(metadata)
-    except FileNotFoundError:
-        return _MISSING_METADATA_ADVISORY
-    except (JsonReadError, OSError):
-        return _UNREADABLE_METADATA_ADVISORY
-    if not isinstance(document, dict):
-        return _UNREADABLE_METADATA_ADVISORY
-    schema_version = document.get("schema_version")
-    if type(schema_version) is not int or schema_version != 1:
-        return _UNREADABLE_METADATA_ADVISORY
-    status = document.get("status")
-    merged_count = _nonnegative_int(document.get("merged_count"))
-    missing_count = _nonnegative_int(document.get("missing_count"))
-    recorded_sha = document.get("gds_sha256")
-    advisory = document.get("advisory")
-    if (
-        merged_count is None
-        or missing_count is None
-        or not isinstance(recorded_sha, str)
-        or len(recorded_sha) != 64
-        or not isinstance(advisory, str)
-    ):
-        return _UNREADABLE_METADATA_ADVISORY
-    try:
-        current_sha = _file_sha256(gds_path)
-    except OSError:
-        return _UNREADABLE_METADATA_ADVISORY
-    if recorded_sha != current_sha:
-        return _MISMATCHED_METADATA_ADVISORY
-    if status == "complete":
-        if missing_count != 0 or advisory != "":
-            return _UNREADABLE_METADATA_ADVISORY
-        return None
-    if status == "partial":
-        if merged_count == 0 or missing_count == 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    if status == "abstract":
-        if merged_count != 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    return _UNREADABLE_METADATA_ADVISORY
 
 
 def harden_gds_merge_item(gds_path: Path, display_path: str) -> dict | None:

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.data import Checklist
+from chipcompiler.data.checklist import Checklist
 
 
 def render_checklist(path: Path | str, items, *, persist: bool = False) -> dict:

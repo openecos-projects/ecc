@@ -414,7 +414,7 @@ def test_all_output_modes_are_read_only(
     def unexpected(*args, **kwargs):
         pytest.fail("project report must only read saved data")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", unexpected)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", unexpected)
     monkeypatch.setattr("chipcompiler.analysis.qor.refresh_workspace_qor_report", unexpected)
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow.run_steps", unexpected)
     assert cli_main.run(["report", "project", "--project", str(project), *options]) == 0

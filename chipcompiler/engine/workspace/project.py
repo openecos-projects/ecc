@@ -3,9 +3,9 @@
 import shutil
 from pathlib import Path
 
-from chipcompiler.project.locking import manifest_lock
-from chipcompiler.project.manifest import ManifestError
 from chipcompiler.project.manifest_write import update_manifest_locked
+from chipcompiler.project.records.locking import manifest_lock
+from chipcompiler.project.records.manifest import ManifestError
 from chipcompiler.project.registration.manifest import (
     load_project_manifest,
     project_manifest_mutator,

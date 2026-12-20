@@ -144,7 +144,7 @@ def test_step_worker_runs_in_workspace_directory(monkeypatch, tmp_path):
 
 def test_sta_step_memory_includes_corner_workers(monkeypatch, tmp_path):
     from chipcompiler.data import EccOutput
-    from chipcompiler.tools.ecc import sta_parallel
+    from chipcompiler.tools.ecc.execution import parallel as sta_parallel
 
     step = fakes.workspace_step(tmp_path, name="sta")
     step.output = EccOutput()

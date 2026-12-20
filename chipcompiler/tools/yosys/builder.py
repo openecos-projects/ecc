@@ -8,30 +8,30 @@ from pathlib import Path
 
 from rosettakit import tcl
 
-from chipcompiler.data import (
-    DEFAULT_ABC_LOAD,
+from chipcompiler.data.artifacts.names import output_verilog_path
+from chipcompiler.data.flow.selection import resolve_no_clock
+from chipcompiler.data.parameter_schema import (
+    DEFAULT_SYNTHESIS_STRATEGY,
+    SYNTHESIS_STRATEGY_CHOICES,
+)
+from chipcompiler.data.pdk import DEFAULT_ABC_LOAD
+from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.layout import (
     AnalysisPaths,
     ChecklistState,
     LogPaths,
     ScriptPaths,
     StepInput,
     SubflowState,
-    Workspace,
-    WorkspaceStep,
     YosysData,
     YosysFeature,
     YosysOutput,
     YosysReport,
     YosysStep,
 )
-from chipcompiler.data.parameter_schema import (
-    DEFAULT_SYNTHESIS_STRATEGY,
-    SYNTHESIS_STRATEGY_CHOICES,
-)
-from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ, is_generated_sdc
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
-from chipcompiler.rtl2gds.builder import resolve_no_clock
 from chipcompiler.utility import json_read
 from chipcompiler.utility.path import require_path
 
@@ -449,7 +449,7 @@ def build_step(
             verilog=(
                 Path(output_verilog)
                 if output_verilog
-                else output_dir / f"{design}_{step_name}.v.gz"
+                else output_verilog_path(directory, design, step_name)
             ),
             sim_verilog=output_dir / f"{design}_{step_name}_sim.v.gz",
             golden_verilog=output_dir / f"{design}_{step_name}_golden.v.gz",

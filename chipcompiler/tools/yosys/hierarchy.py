@@ -4,7 +4,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from chipcompiler.data.workspace import Workspace
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.diagnostics.core.model import ToolInvocationError
 from chipcompiler.runtime.protocol.invocation import InvocationSpec

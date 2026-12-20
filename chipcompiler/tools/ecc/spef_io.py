@@ -1,53 +1,15 @@
 """SPEF identity is independent of transport compression."""
 
-import zlib
 from pathlib import Path
 
+from chipcompiler.data.artifacts.spef import find_spef_files as find_spef_files
+from chipcompiler.data.artifacts.spef import is_spef_path as is_spef_path
 from chipcompiler.data.artifacts.spef import (
-    find_spef_files as find_spef_files,
+    read_spef_electrical_summary as read_spef_electrical_summary,
 )
-from chipcompiler.data.artifacts.spef import (
-    is_spef_path as is_spef_path,
-)
-from chipcompiler.data.artifacts.spef import (
-    spef_logical_stem as spef_logical_stem,
-)
-from chipcompiler.utility.compressed_io import open_text_maybe_gzip
-
-
-def published_spefs(directory: Path) -> list[Path]:
-    """Use the verified successful response to disambiguate mixed-format workspaces (F17)."""
-    from chipcompiler.data.handshake.messages import ResponseStatus
-    from chipcompiler.data.types import AnalysisData
-    from chipcompiler.storage.artifacts.handshake import load_verified_response
-
-    try:
-        return find_spef_files(directory)
-    except ValueError:
-        response = load_verified_response(directory.parent, require_success=True)
-        if response is None or response.status != ResponseStatus.SUCCESS:
-            raise
-        accepted = response.outputs.get(AnalysisData.PARASITICS)
-        if not accepted:
-            raise
-        return find_spef_files(directory, accepted=accepted)
-
-
-def resolve_corner_spef(
-    rcx_output_dir: Path,
-    top_module: str,
-    rcx_corner: str,
-    temp_token: str,
-    *,
-    accepted: tuple[Path, ...] = (),
-) -> Path:
-    stem = f"{top_module}_{rcx_corner}_{temp_token.removesuffix('C')}C"
-    for path in find_spef_files(rcx_output_dir, accepted=accepted):
-        if spef_logical_stem(path) == stem:
-            return path
-    if accepted:
-        raise ValueError(f"No accepted SPEF for {stem}")
-    return rcx_output_dir / f"{stem}.spef"
+from chipcompiler.data.artifacts.spef import resolve_corner_spef as resolve_corner_spef
+from chipcompiler.data.artifacts.spef import spef_logical_stem as spef_logical_stem
+from chipcompiler.storage.artifacts.spef import published_spefs as published_spefs
 
 
 def supports_gzip_spef(native: object) -> bool:
@@ -63,98 +25,3 @@ def init_spef(native, path, *, directory: Path | None = None) -> bool:
         with uncompressed_path(path, directory=directory) as plain:
             return native.spef_init(plain) is True
     return native.spef_init(path) is True
-
-
-def read_spef_electrical_summary(spef_path: Path) -> dict | None:
-    """Read bounded RC totals without retaining the SPEF's net-level content."""
-    from .metrics import (
-        _SPEF_RESISTANCE_UNIT_TO_OHM,
-        SPEF_CAPACITANCE_UNIT_TO_FF,
-        spef_entry_value,
-        spef_unit_scale,
-    )
-
-    has_header = False
-    capacitance_scale = None
-    resistance_scale = None
-    section = ""
-    net_count = 0
-    ground_capacitance_ff = 0.0
-    coupling_capacitance_ff = 0.0
-    resistance_ohm = 0.0
-    ground_capacitance_count = 0
-    coupling_capacitance_count = 0
-    resistance_count = 0
-
-    try:
-        with open_text_maybe_gzip(spef_path) as lines:
-            for raw_line in lines:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                tokens = line.split()
-                directive = tokens[0]
-                if directive == "*SPEF":
-                    has_header = True
-                    section = ""
-                    continue
-                if directive == "*C_UNIT":
-                    capacitance_scale = spef_unit_scale(tokens, SPEF_CAPACITANCE_UNIT_TO_FF)
-                    continue
-                if directive == "*R_UNIT":
-                    resistance_scale = spef_unit_scale(tokens, _SPEF_RESISTANCE_UNIT_TO_OHM)
-                    continue
-                if directive == "*D_NET":
-                    if len(tokens) < 3 or spef_entry_value(tokens) is None:
-                        return None
-                    net_count += 1
-                    section = ""
-                    continue
-                if directive == "*CAP":
-                    section = "cap"
-                    continue
-                if directive == "*RES":
-                    section = "res"
-                    continue
-                if directive == "*END":
-                    section = ""
-                    continue
-                if directive.startswith("*"):
-                    continue
-
-                if section == "cap":
-                    if len(tokens) not in (3, 4):
-                        return None
-                    value = spef_entry_value(tokens)
-                    if value is None or capacitance_scale is None:
-                        return None
-                    if len(tokens) == 3:
-                        ground_capacitance_ff += value * capacitance_scale
-                        ground_capacitance_count += 1
-                    else:
-                        coupling_capacitance_ff += value * capacitance_scale
-                        coupling_capacitance_count += 1
-                elif section == "res":
-                    if len(tokens) != 4:
-                        return None
-                    value = spef_entry_value(tokens)
-                    if value is None or resistance_scale is None:
-                        return None
-                    resistance_ohm += value * resistance_scale
-                    resistance_count += 1
-    except (OSError, UnicodeError, EOFError, zlib.error):
-        return None
-
-    if not has_header or capacitance_scale is None or resistance_scale is None:
-        return None
-
-    return {
-        "net_count": net_count,
-        "ground_capacitance_count": ground_capacitance_count,
-        "ground_capacitance_ff": round(ground_capacitance_ff, 6),
-        "coupling_capacitance_count": coupling_capacitance_count,
-        "coupling_capacitance_ff": round(coupling_capacitance_ff, 6),
-        "total_capacitance_ff": round(ground_capacitance_ff + coupling_capacitance_ff, 6),
-        "resistance_count": resistance_count,
-        "total_resistance_ohm": round(resistance_ohm, 6),
-    }

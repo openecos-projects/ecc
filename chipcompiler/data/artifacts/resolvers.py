@@ -2,18 +2,8 @@
 
 from pathlib import Path
 
-
-def _resolve(root: Path, *names: str) -> Path:
-    return next((root / name for name in names if (root / name).is_file()), root / names[-1])
-
-
-def resolve_power_dataset(power_dir: Path, *, accepted_path: Path | None = None) -> Path:
-    return accepted_path or _resolve(
-        power_dir,
-        "output/power.tsv.gz",
-        "output/power.tsv",
-        "data/pw/power_reporter/power.tsv",
-    )
+from chipcompiler.data.artifacts.names import _resolve as _resolve
+from chipcompiler.data.artifacts.power import resolve_power_dataset as resolve_power_dataset
 
 
 def resolve_lvs_detail(lvs_dir: Path) -> Path:

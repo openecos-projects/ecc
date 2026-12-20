@@ -47,7 +47,7 @@ def _workspace_failed_result(run_name: str, run_dir: str, reason: str | None) ->
 
 def _materialize_rtl_filelist(cfg):
     """Write a temporary filelist and explicit freeze layout for multi-entry ``design.rtl``."""
-    from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
+    from chipcompiler.project.inputs.filelist import materialize_rtl_filelist
 
     return materialize_rtl_filelist(cfg)
 
@@ -125,10 +125,10 @@ def execute_fresh_run(
         to_parameters,
     )
     from chipcompiler.cli.project.effective_config import flow_config_selects_steps
-    from chipcompiler.data import create_workspace
     from chipcompiler.data.parameter import save_parameter, update_parameters
     from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
     from chipcompiler.engine import EngineFlow
+    from chipcompiler.storage.workspace import create_workspace
 
     project = ctx.project
     project_dir = ctx.project_dir
@@ -236,7 +236,7 @@ def execute_fresh_run(
             record["reason"] = "; ".join(rollback_problems)
         return CommandResult.err([record], exit_code=exit_code)
 
-    from chipcompiler.cli.project.design_inputs import resolve_design_inputs
+    from chipcompiler.project.inputs import resolve_design_inputs
 
     inputs = resolve_design_inputs(cfg)
     _, origin_verilog, input_filelist = resolve_rtl(cfg)
@@ -477,7 +477,7 @@ def execute_fresh_run(
                         workspace_command_fingerprint,
                         write_workspace_command,
                     )
-                    from chipcompiler.project.manifest import load_manifest
+                    from chipcompiler.project.records.manifest import load_manifest
 
                     command_spec = create_command_spec(command_input, run_name)
                     write_workspace_command(

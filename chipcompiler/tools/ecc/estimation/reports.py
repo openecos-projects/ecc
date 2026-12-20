@@ -3,15 +3,9 @@
 import re
 from pathlib import Path
 
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER as CORNER,
-)
-from chipcompiler.tools.ecc.sta_qor import (
-    STA_QOR_SUMMARY_FILENAME,
-    STA_TIMING_PATHS_FILENAME,
-    read_sta_qor_summary,
-    read_sta_timing_paths,
-)
+from chipcompiler.analysis.qor.sta import read_sta_qor_summary, read_sta_timing_paths
+from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER as CORNER
+from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME, STA_TIMING_PATHS_FILENAME
 from chipcompiler.tools.yosys.area.measure import HIGH_FANOUT
 from chipcompiler.utility import json_read
 

@@ -12,7 +12,7 @@ from chipcompiler.compat.diagnostics import (
 from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.types import ToolName
-from chipcompiler.data.workspace import Workspace, WorkspaceStep, load_workspace
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.diagnostics.core.model import make_action
 from chipcompiler.diagnostics.workflows.preflight import (
@@ -24,6 +24,7 @@ from chipcompiler.diagnostics.workflows.preflight import (
 from chipcompiler.diagnostics.workflows.snapshot import check_snapshot
 from chipcompiler.project.config import ProjectConfig
 from chipcompiler.project.inputs import required_inputs_for_step
+from chipcompiler.storage.workspace import load_workspace
 
 __all__ = [
     "Checks",

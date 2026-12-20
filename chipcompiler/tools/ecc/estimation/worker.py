@@ -5,8 +5,10 @@ import multiprocessing
 import os
 from pathlib import Path
 
-from chipcompiler.data import StepEnum, Workspace, YosysStep
-from chipcompiler.data.workspace import workspace_config_paths
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 from chipcompiler.tools.ecc.runner import run_sta_without_spef

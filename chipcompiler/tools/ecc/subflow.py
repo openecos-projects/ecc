@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 from enum import Enum
 
-from chipcompiler.data import SkippableStepEnum, StepBaseEnum, StepEnum, step_from_value
+from chipcompiler.data.types import SkippableStepEnum, StepBaseEnum, StepEnum, step_from_value
 from chipcompiler.tools.subflow import SubFlow, stage_template
 
 

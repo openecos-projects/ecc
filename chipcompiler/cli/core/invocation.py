@@ -86,7 +86,7 @@ def _resolve_manifest_workspace(
         invalid_workspace_name,
         invalid_workspace_selection,
     )
-    from chipcompiler.project.manifest import load_manifest
+    from chipcompiler.project.records.manifest import load_manifest
 
     manifest = (
         load_manifest(project_dir) if blocking else load_manifest(project_dir, blocking=False)
@@ -196,7 +196,7 @@ def build_context(command_input: CommandInput) -> CommandContext:
         cfg = None
         config_error = str(exc)
 
-    from chipcompiler.project.manifest import (
+    from chipcompiler.project.records.manifest import (
         ManifestError,
         classify_project,
         load_manifest,

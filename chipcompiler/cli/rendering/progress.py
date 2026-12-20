@@ -13,8 +13,7 @@ from chipcompiler.cli.rendering.failure_block import format_error_context, forma
 from chipcompiler.cli.rendering.pretty import BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW
 from chipcompiler.cli.rendering.pretty import style as _style
 from chipcompiler.cli.rendering.sanitize import sanitize_log_line as sanitize_log_line
-from chipcompiler.data import StateEnum, is_finished_step_state
-from chipcompiler.data.types import ADVISORY_FLOW_STEPS
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.observers import event_sink_for_workspace
 from chipcompiler.utility.log import flush_cstdio
 from chipcompiler.utility.tool_log import LogMark, read_log_lines

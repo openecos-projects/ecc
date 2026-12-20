@@ -6,12 +6,8 @@ import zlib
 from math import ceil
 from pathlib import Path
 
-from chipcompiler.data import WorkspaceStep
-from chipcompiler.tools.ecc.feature_evidence import (
-    buffer_commit_count,
-    count,
-    is_clean_skipped_buffer_commit,
-)
+from chipcompiler.analysis.qor.physical import count
+from chipcompiler.data.workspace.models import WorkspaceStep
 from chipcompiler.utility import json_read
 
 ACTION_STEPS = {"preplace", "diff_opt", "diff_sizing", "legalization", "timing_optimization"}

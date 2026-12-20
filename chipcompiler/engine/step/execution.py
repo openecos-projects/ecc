@@ -1,9 +1,10 @@
 import logging
 
-from chipcompiler.data import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.step.launch import _prepare_log_file as _prepare_log_file
 from chipcompiler.engine.step.launch import execute_step_subprocess
+from chipcompiler.engine.step.launch import logger as logger
 from chipcompiler.runtime.protocol.worker import STEP_WORKER_MODULE, StepExecutionResult
 from chipcompiler.utility.log import Logger, flush_cstdio
 

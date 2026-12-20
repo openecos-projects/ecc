@@ -5,8 +5,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.utility.json import finite_number
 from chipcompiler.utility.path import path_is_within
 

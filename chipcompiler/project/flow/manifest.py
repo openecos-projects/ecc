@@ -46,7 +46,7 @@ def manifest_synthesis_lec(entry, cfg) -> list | None:
     ``lec@synthesis``; an undeclared policy skipped it by default, and an
     ecc.toml ``skip_steps`` replaces the entry's policy. None: no insertion.
     """
-    from chipcompiler.data import StepEnum
+    from chipcompiler.data.types import StepEnum
     from chipcompiler.rtl2gds import inserted_step_name
 
     if entry is None or "flow.skip_steps" in getattr(cfg, "_explicit_keys", frozenset()):

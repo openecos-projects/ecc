@@ -2,7 +2,8 @@
 import os
 from pathlib import Path
 
-from chipcompiler.data import EccOutput, Workspace, WorkspaceStep
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.klayout_tool.image import save_snapshot_image as render_snapshot_image
 
 

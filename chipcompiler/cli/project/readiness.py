@@ -206,7 +206,7 @@ def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
 
 def config_issues(workspace, selected_steps) -> list[dict]:
     """Validate workspace config files and external paths they reference."""
-    from chipcompiler.data.workspace import step_config_paths
+    from chipcompiler.data.workspace.paths import step_config_paths
     from chipcompiler.utility import json_read
     from chipcompiler.utility.json import JsonReadError, json_read_strict
 

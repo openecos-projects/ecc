@@ -68,7 +68,7 @@ def _diagnose(
     from chipcompiler.cli.core.invocation import build_context
     from chipcompiler.cli.rendering.diagnostic import display
     from chipcompiler.diagnostics.workflows.aggregate import aggregate, project_diagnosis
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.import_journal import read_without_recovery
 
     with read_without_recovery():
         root = project_path(project)

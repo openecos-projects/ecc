@@ -8,7 +8,9 @@ from pathlib import Path
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.cli.project.config_fields import (
+from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
+from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
+from chipcompiler.project.config.fields import (
     lookup_project_field,
     parse_project_field_values,
     update_design_rtl_list,
@@ -18,6 +20,7 @@ from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.project.import_journal import read_project_file_consistent
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.project.manifest_write import manifest_lock
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -89,7 +92,7 @@ def project_baseline(args, ctx: CommandContext) -> CommandResult:
         ProjectApplicationError,
         select_qor_baseline,
     )
-    from chipcompiler.project.manifest import ManifestError
+    from chipcompiler.project.records.manifest import ManifestError
 
     try:
         select_qor_baseline(ctx.project_dir, args.workspace_id, args.reason)
@@ -105,7 +108,7 @@ def project_reconcile(args, ctx: CommandContext) -> CommandResult:
         ProjectApplicationError,
         reconcile_project_state,
     )
-    from chipcompiler.project.manifest import ManifestError
+    from chipcompiler.project.records.manifest import ManifestError
 
     try:
         report = reconcile_project_state(ctx.project_dir, blocking=not args.no_wait)
@@ -287,7 +290,7 @@ def _apply_manifest_change(
         ProjectApplicationError,
         apply_project_with_config,
     )
-    from chipcompiler.project.manifest import ManifestError
+    from chipcompiler.project.records.manifest import ManifestError
 
     try:
         _changed, committed_cfg = apply_project_with_config(
@@ -389,6 +392,6 @@ def _record(key: str, value: object, status: str) -> dict:
 
 
 def _all_fields():
-    from chipcompiler.cli.project.config_fields import PROJECT_FIELDS
+    from chipcompiler.project.config.fields import PROJECT_FIELDS
 
     return PROJECT_FIELDS

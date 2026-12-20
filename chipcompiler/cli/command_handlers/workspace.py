@@ -8,7 +8,7 @@ from chipcompiler.cli.core.inputs import WorkspaceImportInput, WorkspaceListInpu
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, manifest_error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     CONFIG_FILENAME,
     ManifestError,
     find_manifest,
@@ -269,7 +269,7 @@ def import_workspace(command_input: WorkspaceImportInput, ctx: CommandContext) -
     assert cfg is not None
 
     from chipcompiler.cli.project.config import resolve_pdk_root
-    from chipcompiler.cli.project.workspace_registration import (
+    from chipcompiler.project.registration import (
         WorkspaceRegistrationError,
         register_existing_workspace,
     )

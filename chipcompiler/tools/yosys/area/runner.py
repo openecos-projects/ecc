@@ -6,7 +6,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chipcompiler.data import Workspace, YosysStep
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.yosys import builder, utility
 from chipcompiler.utility.path import require_path
 

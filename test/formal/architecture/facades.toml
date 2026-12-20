@@ -1,0 +1,384 @@
+# Paths are relative to chipcompiler.
+# Each export table maps a source module to its permitted names (name:binding for renames).
+[exports."analysis.diagnostics.sta"]
+"analysis.qor.sta" = "StaQorSummary _nonnegative_int read_sta_qor_summary"
+[exports."cli.inspection.evidence_summary"]
+"analysis.diagnostics.evidence" = """
+_KNOWN_STEP_STATES _is_blocking_failure checklist_items checklist_status flow_status
+item_blocked qor_score read_flow_file step_checklist_projection step_status"""
+[exports."cli.inspection.project_artifacts"]
+"data.artifacts.read" = "read_workspace_artifact"
+[exports."cli.project.config_fields"]
+"project.config.fields" = """
+_FIELD_INDEX FREQUENCY_ERROR FREQUENCY_TYPE_ERROR PROJECT_FIELDS ProjectField
+declaration_errors lookup_project_field parse_project_field_values project_field_type_errors
+update_design_rtl_list validate_project_field_value"""
+[exports."cli.project.design_inputs"]
+"project.inputs" = """
+_PHYSICAL_STEPS ResolvedDesignInputs _validate_file _validate_rtl_sources
+required_inputs_for_step resolve_design_inputs validate_entry_inputs"""
+[exports."cli.project.manifest_flow"]
+"project.flow.manifest" = """
+attach_insert_steps declared_insert_steps entry_flow_config manifest_synthesis_lec"""
+[exports."cli.project.rtl_materialization"]
+"project.inputs.filelist" = """
+_contained_in_tree_rel _register_dest materialize_rtl_filelist render_rtl_filelist"""
+[exports."cli.project.workspace_registration"]
+"project.registration" = """
+ExistingWorkspaceMetadata WorkspaceRegistrationError _inspect_and_register
+import_managed_workspace inspect_existing_workspace is_ecc_workspace_directory
+register_existing_workspace"""
+[exports."data"]
+"data.tool.config_reads" = "step_config_keys"
+"data.workspace.logging" = "log_flow log_parameters log_workspace log_workspace_step"
+"data.workspace.models" = "OriginDesign Workspace WorkspaceStep"
+"data.workspace.paths" = """
+build_workspace_config_paths step_config_paths workspace_config_key_path workspace_config_paths"""
+"data.workspace.refresh" = "init_workspace_config refresh_workspace_config update_step_config"
+"storage.workspace" = "create_workspace load_workspace prepare_workspace_for_rerun"
+"data.checklist" = """
+Checklist ChecklistItem CheckOwner CheckPolicy CheckState workspace_checklist_path"""
+"data.parameter" = """
+Parameters get_design_parameters get_parameters load_parameter parameters_have_chip_identity
+reload_parameter save_parameter"""
+"data.pdk" = "DEFAULT_ABC_LOAD PDK get_pdk"
+"data.step" = """
+STEP_DIRECTORIES StepMetrics all_step_directories flow_step_directory load_metrics save_metrics
+step_directory_for_tool"""
+"data.types" = """
+ADVISORY_FLOW_STEPS DEFAULT_LEC_ENGINE DEFAULT_MAX_PARALLEL_STEPS DEFAULT_SKIP_STEPS
+FINISHED_STEP_STATES FLOW_STEP_CATEGORIES FLOW_STEP_POLICIES INSERTABLE_FLOW_STEPS
+LEC_STEP_TOOLS POST_HARDEN_GDS_STEPS POST_HARDEN_STEPS FlowInputSource FlowStepCategory
+FlowStepPolicy LECEngineEnum SkippableStepEnum StateEnum StepBaseEnum StepEnum ToolName
+default_flow_step_category flow_step_policy inserted_step_kind is_finished_step_state
+is_sta_step step_from_value"""
+"data.workspace.layout" = """
+AnalysisPaths ChecklistState EccAnalysis EccData EccFeature EccOutput EccReport EccScript
+EccStep KeplerFormalData KeplerFormalInput KeplerFormalReport KeplerFormalStep LecInput
+LogPaths OutputPaths ScriptPaths StepData StepFeature StepInput StepReport SubflowState
+WorkspaceStepBase YosysData YosysFeature YosysOutput YosysReport YosysStep"""
+"data.workspace.transaction" = "WorkspaceFileTransaction recover_workspace_file_transaction"
+[exports."data.handshake"]
+"data.handshake.codec" = "REQ_FILE RSP_FILE HandshakeError load_request load_response"
+"data.handshake.messages" = """
+ChangedInput DesignFiles ParasiticsSource ResponseStatus StaleStep StepInputs StepRequest
+StepResponse UpstreamResponse"""
+"storage.artifacts.handshake" = """
+clear_response link_requires_committed_verification load_verified_response
+resolve_verified_upstream_artifact resolve_verified_upstream_directory write_request
+write_response"""
+"storage.artifacts.readiness" = """
+analysis_available input_design_states missing_design_data parasitics_source power_source
+published_upstream"""
+"storage.artifacts.request" = "build_step_request"
+"storage.artifacts.response" = "build_step_response"
+"storage.artifacts.stale" = "stale_steps"
+[exports."data.step.causes"]
+"compat.step" = "missing_input_error recognize_cause"
+"data.step.failure_types" = "Cause FailureKind was_killed"
+"diagnostics.core.model" = "RemediationAction StructuredStepError make_action"
+"diagnostics.core.pressure" = "classify_kill_oom"
+[exports."data.step.failure"]
+"compat.step" = "checklist_gate_failure step_failure"
+"data.step.failure_types" = """
+MAX_CRASH_CLUES MAX_ERROR_LINES MAX_TAIL_LINES MAX_TEXT_LENGTH
+_FATAL_SIGNAL_BY_CODE _FATAL_SIGNAL_PATTERNS _KILLED_RE _NON_NEGATIVE_EXIT_RE FailureEvidence
+FailureKind StepFailure confirmed_fatal_signal was_killed"""
+"diagnostics.core.model" = "RemediationAction StructuredStepError make_action"
+[exports."data.step.notices"]
+"compat.step" = "log_notices run_notices step_notices"
+"data.step.notice_types" = "INFO TARGET_DENSITY_IGNORED WARNING Notice RunNotice StepNotice"
+[exports."data.step_config_reads"]
+"data.tool.config_reads" = "ConfigRead step_config_keys step_config_reads"
+[exports."data.tool.manifest"]
+"data.tool.model" = "ToolCapabilityProvision ToolManifest"
+[exports."data.workspace"]
+"data.flow.build" = "_flow_step_template build_dynamic_flow_data"
+"data.flow.document" = "FlowDocument FlowStepEntry load_flow_document"
+"data.flow.selection" = "_canonical_rtl2gds_flow_entries _selected_dynamic_flow_step_names"
+"data.parameter" = """
+Parameters get_parameters load_parameter reload_parameter save_parameter update_parameters"""
+"data.pdk" = "PDK get_pdk invalid_io_liberty_errors"
+"data.tool.config_reads" = "step_config_keys"
+"data.types" = "StateEnum StepBaseEnum StepEnum"
+"data.workspace.config" = "FLOW_POLICY_KEYS workspace_config_path:workspace_config_toml_path"
+"data.workspace.filelist_copy" = "copy_filelist_with_sources"
+"data.workspace.layout" = "EccData WorkspaceStepBase"
+"data.workspace.logging" = """
+log_flow log_parameters log_workspace log_workspace_step step_group_to_dict"""
+"data.workspace.macro_location" = "refresh_generated_macro_location"
+"data.workspace.models" = "Flow OriginDesign Workspace WorkspaceStep"
+"data.workspace.paths" = """
+_WORKSPACE_CONFIG_FILENAMES build_workspace_config_paths step_config_paths
+workspace_config_key_path workspace_config_paths"""
+"data.workspace.read" = "_persisted_golden_verilog"
+"data.workspace.refresh" = """
+_ensure_writable _has_new_floorplan_schema _load_default_floorplan_config _rcx_temperature_key
+_rcx_temperature_token _refresh_emir_config _refresh_floorplan_config _refresh_sta_config
+_reload_workspace_parameters init_workspace_config refresh_workspace_config update_step_config"""
+"storage.workspace" = "create_workspace load_workspace prepare_workspace_for_rerun"
+[exports."data.workspace.loader"]
+"storage.workspace" = "load_workspace"
+[exports."diagnostics.aggregate"]
+"analysis.diagnostics.causes" = "recognize_cause"
+"analysis.diagnostics.evidence" = "checklist_items item_blocked"
+"analysis.diagnostics.failure" = "checklist_gate_failure"
+"analysis.diagnostics.workspace" = "diagnose_workspace load_json"
+"compat.diagnostics" = "CommandContext aggregate workspace_check"
+"data.flow.document" = "STEP_RESULTS_DIGEST_FIELD"
+"data.step.directories" = "recorded_step_directory"
+"diagnostics.core.findings" = "finding"
+"diagnostics.core.model" = "DiagnosticEvidence DiagnosticRecord make_action"
+"diagnostics.core.parallel" = "checker_roots"
+"diagnostics.core.ranking" = "rank_diagnostics"
+"diagnostics.workflows.aggregate" = """
+_enrich_unclassified _gate_failure _persisted _prerequisite _project_records _summarize
+project_diagnosis"""
+"project.consistency" = "REFRESH_STAGING find_inconsistencies"
+"project.records.manifest" = "load_manifest"
+"storage.ledger.results" = "apply_step_results"
+"utility.tool_log" = "leveled_lines"
+[exports."diagnostics.bundle"]
+"data.step.directories" = "recorded_step_directory"
+"diagnostics.core.privacy" = """
+contains_secret_or_sentinel project_diagnostic_for_audience safe_redact_text"""
+"diagnostics.workflows.bundle" = "_SENSITIVE_NAME _SOURCE_LINE _redact write_bundle"
+"params.evidence" = "changed_parameters"
+"utility.version" = "version_payload"
+[exports."diagnostics.catalog"]
+"diagnostics.core.catalog" = "_CATALOG Guidance enrich_error_record"
+[exports."diagnostics.degradation"]
+"analysis.diagnostics.degradation" = "StepDiagnosticContext degradation"
+"data.step.notice_types" = "StepNotice"
+"utility.json" = "finite_number"
+[exports."diagnostics.findings"]
+"diagnostics.core.findings" = "Check Checks Scope Severity finding"
+"diagnostics.core.model" = "DiagnosticRecord RemediationAction build_diagnostic_record"
+[exports."diagnostics.jcs"]
+"diagnostics.core.jcs" = """
+MAX_SAFE_INTEGER _format_jcs_number _jcs_escape_string compute_diagnostic_fingerprint
+compute_security_digest_jcs jcs_canonicalize"""
+[exports."diagnostics.model"]
+"diagnostics.core.model" = """
+DIAGNOSTIC_SCHEMA_VERSION ECOS_ERROR_SCHEMA_VERSION ActionTier Confidence ContractError
+DiagnosticCorrelation DiagnosticEvidence DiagnosticProducer DiagnosticRecord DiagnosticRelation
+DiagnosticSeverity DiagnosticSummary EccError EcosError OutcomeFacts PrivacyTags
+RemediationAction RuleMaturity StepDiagnosticError StructuredStepError ToolInvocationError
+ToolLoadError WorkspaceError _normalize_severity _normalize_ui_target build_diagnostic_record
+build_ecos_error compute_diagnostic_fingerprint compute_security_digest_jcs
+diagnostic_fingerprint diagnostic_to_summary infer_category make_action make_occurrence_id"""
+[exports."diagnostics.origin"]
+"analysis.diagnostics.origin" = "harden_export missing_upstream reported_tool_error tool_error"
+"diagnostics.core.model" = "StepDiagnosticError StructuredStepError make_action"
+[exports."diagnostics.parallel"]
+"diagnostics.core.findings" = "finding"
+"diagnostics.core.model" = "ActionTier DiagnosticRecord make_action"
+"diagnostics.core.parallel" = "CHECKERS GENERIC UPSTREAM checker_roots"
+[exports."diagnostics.preflight"]
+"compat.diagnostics" = """
+CommandContext CommandResult effective_config iter_workspace_steps readiness run
+workspace_check"""
+"data.flow.plan" = "PlannedStep"
+"data.flow.policy" = "FlowInputStepError is_skipped_record"
+"data.types" = "ToolName"
+"data.workspace.models" = "Workspace WorkspaceStep"
+"diagnostics.core.findings" = "Checks finding"
+"diagnostics.core.model" = "make_action"
+"diagnostics.workflows.preflight" = "_inputs _issues _lock_check project_config"
+"diagnostics.workflows.snapshot" = "check_snapshot"
+"project.config" = "ProjectConfig"
+"project.inputs" = "required_inputs_for_step"
+"storage.workspace" = "load_workspace"
+[exports."diagnostics.pressure"]
+"diagnostics.core.pressure" = "classify_kill_oom"
+[exports."diagnostics.preview"]
+"compat.diagnostics" = """
+CommandContext WorkspaceCreateInput WorkspaceForkInput _create _fork preview readiness
+validate_effective"""
+"data.flow.policy" = "is_skipped_record"
+"data.workspace.errors" = "WorkspaceLifecycleError"
+"data.workspace.names" = "invalid_workspace_name"
+"data.workspace.range" = "bounded_indices validate_entry_outputs"
+"diagnostics.core.findings" = "Checks finding"
+"diagnostics.workflows.preflight" = "project_config"
+"diagnostics.workflows.preview" = "_target"
+"params" = "parse_cli_overrides"
+"project.flow.selection" = "cli_step_policy project_flow_plan"
+"project.records.manifest" = "load_manifest"
+"storage.workspace" = "load_workspace"
+[exports."diagnostics.privacy"]
+"diagnostics.core.privacy" = """
+_IDENTITY_PATTERNS _INDEPENDENT_SECRET_SENTINEL _MEM_ADDR_PATTERN _PATH_PATTERNS
+_SECRET_PATTERNS _TRACE_ID_RE _V2_FINGERPRINT_RE AUDIENCE_PURPOSE
+EXPORT_SAFE_FORBIDDEN_DATA_TYPES KNOWN_DATA_TYPES MAX_SENSITIVITY_BY_AUDIENCE SENSITIVITY_LEVEL
+_assert_no_leaked_secrets _sanitize_facts _scrub_leaked_secrets_in_tree
+contains_secret_or_sentinel project_diagnostic_for_audience project_ecos_error_for_audience
+safe_redact_text"""
+[exports."diagnostics.ranking"]
+"diagnostics.core.ranking" = """
+_D5_FATAL_CODES CONFIDENCE_RANK SCOPE_RANK SEVERITY_RANK RankedDiagnostics _source_priority
+rank_diagnostics"""
+[exports."diagnostics.repair"]
+"compat.diagnostics" = """
+CommandContext CommandResult ProjectDoctorInput ProjectReconcileInput WorkspaceCheckInput
+WorkspaceRefreshInput _execute _plan aggregate apply_workspace_parameters project_doctor
+project_reconcile read_engineering_snapshot_from_directory refresh_workspace repair
+workspace_context workspace_fork"""
+"data.flow.status" = "get_run_status read_flow_json"
+"data.parameter_schema" = "validate_schema_type"
+"data.step_parameters" = "is_step_scoped parse_step_key step_key"
+"data.workspace.config_manifest" = "modified_derived_configs"
+"data.workspace.models" = "Workspace"
+"data.workspace.names" = "invalid_workspace_name"
+"diagnostics.core.model" = "diagnostic_fingerprint"
+"diagnostics.workflows.aggregate" = "project_diagnosis"
+"diagnostics.workflows.repair" = "PROJECT TIERS Plan _parameters"
+"params" = "validate_value workspace_param_step workspace_param_value"
+"project.config" = "resolve_pdk_root"
+"project.records.import_journal" = "read_without_recovery"
+"project.records.locking" = "manifest_lock"
+"project.records.manifest" = "base_design_from_config load_manifest"
+"project.runtime_processes" = "identity_is_live"
+"storage.workspace" = "load_workspace"
+"utility" = "file_digest"
+"utility.workspace_lock" = "owns_workspace_lock workspace_lock"
+[exports."diagnostics.rules"]
+[exports."diagnostics.rules.context"]
+"analysis.diagnostics.context" = "StepDiagnosticContext"
+"analysis.qor.metrics_contract" = "index_metric_records"
+"data.artifacts.read" = "CHECKLIST_READ_MAX_BYTES"
+"data.checklist" = "CHECKLIST_FILENAME"
+"utility.bounded_json" = "read_bounded_json_object"
+"utility.tool_log" = "LeveledLine"
+[exports."diagnostics.rules.inputs"]
+"analysis.diagnostics.origin" = "tool_error"
+"compat.native" = "check_native_inputs"
+"data.workspace.layout" = "EccStep"
+"data.workspace.models" = "Workspace"
+"utility" = "json_read"
+[exports."diagnostics.rules.patterns"]
+"analysis.diagnostics.context" = "StepDiagnosticContext"
+"analysis.diagnostics.patterns" = "Pattern _suggested_core_util diagnosed"
+"data.step.failure_types" = "Cause FailureKind"
+"diagnostics.core.model" = "ActionTier make_action"
+"utility.json" = "finite_number"
+[exports."diagnostics.rules.physical"]
+"analysis.diagnostics.patterns" = "Pattern"
+"analysis.diagnostics.physical" = """
+COORD CTS FILLER FLOORPLAN LEGAL MACRO MACRO_PLACEMENT PLACEMENT POST ROUTING SITE SIZER
+SYNTHESIS UTILIZATION_OVERFLOW"""
+[exports."diagnostics.rules.registry"]
+"analysis.diagnostics" = "physical"
+"analysis.diagnostics.patterns" = "Pattern diagnosed"
+"analysis.diagnostics.registry" = """
+RULES StepDiagnosticContext StepDiagnosticRule _cts _cts_errors _patterns recognize"""
+"analysis.diagnostics.signoff" = "signoff"
+"data.step.failure_types" = "Cause"
+[exports."diagnostics.rules.reports"]
+"analysis.diagnostics.reports" = "clock_sinks drc_marker sta_scenarios"
+[exports."diagnostics.rules.signoff"]
+"analysis.diagnostics.context" = "StepDiagnosticContext"
+"analysis.diagnostics.patterns" = "Pattern diagnosed"
+"analysis.diagnostics.signoff" = "_INPUTS _SPEF _gate_value _location signoff"
+"data.checklist" = "CHECKLIST_FILENAME"
+"data.step.failure_types" = "Cause FailureKind"
+"diagnostics.core.model" = "ActionTier"
+"utility.json" = "finite_number"
+"utility.tool_log" = "LineLevel"
+[exports."diagnostics.snapshot"]
+"data.artifacts.identity" = "design_input_fingerprints file_fingerprint"
+"data.workspace.filelist_copy" = "prepare_filelist_freeze"
+"data.workspace.sdc" = "is_generated_sdc"
+"diagnostics.core.findings" = "Checks finding"
+"diagnostics.core.model" = "make_action"
+"diagnostics.workflows.snapshot" = "_declarations check_snapshot"
+"project.config" = "ProjectConfig"
+"project.inputs" = "resolve_design_inputs"
+"project.inputs.filelist" = "render_rtl_filelist"
+"utility.filelist" = "FILELIST_SUFFIXES"
+[exports."engine.signoff.report_extract"]
+"engine.signoff.inputs" = """
+parse_runtime_seconds format_duration _convert_unit_to_mw parse_power_rpt parse_qor_summary_rpt
+_is_record _norm_key _get_nested_value _find_metric_in_record _report_number _parse_number
+StepMetricStore _first_str _query _parse_corner_attributes _read_text _step_metric_payloads
+_sta_corner_reports collect_workspace_inputs"""
+"engine.signoff.summary" = "collect_workspace_report"
+[exports."engine.storage"]
+"storage.generation.store" = """
+ArtifactManifest ArtifactResolver CommitResult GenerationCommitError GenerationStore
+NfsCapabilityReport ReaderPin ReaderPinRegistry ResumeDecision evaluate_resume_eligibility
+probe_nfs_lock_capability"""
+"storage.schema" = """
+SchemaProbeReport assert_workspace_schema_compatible_readonly probe_workspace_schema_readonly"""
+[exports."params.registry"]
+"data.config_params.common" = "ConfigTarget ParamSchema"
+"data.param_keys" = "display_key_for knob_id_for"
+"data.parameter_schema" = """
+PARAM_REGISTRY ResolvedParam build_backend_overrides build_config_overrides build_pdk_overrides
+build_step_params is_known_key list_groups list_schemas lookup_schema parse_cli_overrides
+parse_toml_params parse_value resolve_parameters validate_schema_record validate_schema_type
+validate_value"""
+[exports."project"]
+"compat.project" = "create_project_workspace"
+"project.registration.manifest" = """
+create_project_manifest discover_project_manifest load_project_manifest mutate_project_manifest
+register_workspace_backup repoint_generation_pointers"""
+[exports."project.api"]
+"compat.project" = "create_project_workspace"
+"project.manifest_write" = """
+build_project_document check_workspace_registration manifest_lock manifest_workspace_entry
+update_manifest update_manifest_locked write_manifest_if_absent"""
+"project.records.manifest" = "MANIFEST_FILENAME PRESET_MANIFEST_RANGE validate_manifest_range"
+"project.registration.derived" = """
+apply_derived_fields derive_workspace_fields flow_range_from_ledger"""
+"project.registration.manifest" = """
+ManifestError _archive_workspace _delete_workspace _find_workspace _register_workspace
+_repoint_generation_pointers _required_string _resolve_workspace _select_workspace
+_workspace_document _workspace_range create_project_manifest discover_project_manifest
+load_manifest load_project_manifest mutate_project_manifest project_manifest_mutator
+register_workspace_backup repoint_generation_pointers workspace_backup_registration"""
+"project.retention" = "clear_workspace_unregistration"
+[exports."project.mpc"]
+"project.records.mpc.registry" = """
+load_init_mpc resolve_init_mpc_adapter resolve_manifest_mpc_adapter
+resolve_workspace_mpc_adapter validate_manifest_mpc"""
+"project.records.mpc.types" = """
+LEGACY_SPEC_CONTRACT_VERSION MPC66_V1_CONTRACT_VERSION MPC66_V1_INTERFACE MpcAdapter
+MpcInitError MpcValidationIssue"""
+[exports."replay"]
+"compat" = "replay:_defaults"
+[exports."tools.ecc.feature_evidence"]
+"analysis.qor.evidence" = "feature_data local_feature"
+"analysis.qor.physical" = """
+DR_FIELDS LA_FIELDS RouteIteration count lvs_count measured_la route_values select_dr
+wire_scale"""
+"data.artifacts.numbers" = "qor_number"
+[exports."tools.ecc.power_artifacts"]
+"analysis.qor.power" = """
+POWER_UNIT_TO_UW PowerGroup StaPowerSummary aggregate_worst_case_power parse_power_summary
+parse_power_summary_payload power_details read_sta_power_summary sta_power_summary_payload"""
+"data.artifacts.names" = "STA_POWER_REPORT_FILENAME STA_POWER_SUMMARY_FILENAME temperature_token"
+"data.artifacts.power" = """
+native_power_report_path power_dataset_path power_report_path power_report_source_path
+power_step_path power_summary_path published_power_report_path resolve_power_dataset
+step_power_summary_path"""
+"tools.ecc.power.publication" = """
+POWER_DATASET_COLUMNS POWER_DATASET_MODES discard_power_artifacts publish_power_dataset
+publish_power_report publish_power_summary write_power_step_artifact write_power_summary"""
+[exports."tools.ecc.sta_parallel"]
+"tools.ecc" = "runner"
+"tools.ecc.execution.parallel" = """
+_ParallelTiming get_sta_process_rss_mb run_corner_processes run_timing_corner
+sta_artifact_directory sta_workers track_sta_process_memory"""
+"tools.ecc.runner" = "run_parallel_sta"
+[exports."tools.ecc.sta_qor"]
+"analysis.qor.power" = """
+POWER_UNIT_TO_UW StaPowerSummary read_power_step_summary_json read_sta_power_summary
+read_sta_power_summary_json sta_power_summary_payload"""
+"analysis.qor.sta" = """
+StaQorSummary StaTimingPaths _nonnegative_int _safe_dir_name
+configured_sta_artifact_directories read_sta_qor_summary read_sta_timing_paths
+sta_artifact_directory sta_qor_summary_paths sta_timing_paths_paths target_frequency_record"""
+"data.artifacts.names" = """
+POST_SYNTHESIS_STA_CORNER STA_POWER_REPORT_FILENAME STA_POWER_SUMMARY_FILENAME
+STA_QOR_SUMMARY_FILENAME STA_REPORT_FILENAMES STA_TIMING_PATHS_FILENAME temperature_token"""

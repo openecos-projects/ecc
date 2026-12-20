@@ -1,4 +1,4 @@
-from chipcompiler.cli.inspection.evidence_summary import (
+from chipcompiler.analysis.diagnostics.evidence import (
     checklist_items,
     checklist_status,
     flow_status,

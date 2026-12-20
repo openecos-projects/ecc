@@ -11,8 +11,10 @@ import os
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace
 from chipcompiler.data.step import STEP_DIRECTORIES
+from chipcompiler.data.types import StepEnum, ToolName
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility.compressed_io import link_or_copy_atomic, verify_gzip_file
 
 from .spef_io import find_spef_files, is_spef_path, spef_logical_stem

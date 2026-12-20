@@ -19,22 +19,20 @@ from chipcompiler.analysis.signoff.gates import (
 from chipcompiler.analysis.signoff.gates import (
     quality_gate_items_from_summary as _quality_gate_items_from_summary,
 )
-from chipcompiler.data import (
-    ADVISORY_FLOW_STEPS,
-    POST_HARDEN_STEPS,
-    Checklist,
-    SkippableStepEnum,
-    StateEnum,
-    StepEnum,
-    Workspace,
-    WorkspaceStep,
-)
-from chipcompiler.data.checklist import CHECKLIST_FILENAME
+from chipcompiler.data.artifacts.names import QOR_SUMMARY_FILENAME
+from chipcompiler.data.checklist import CHECKLIST_FILENAME, Checklist
 from chipcompiler.data.flow.definition import rtl2gds_step_names
 from chipcompiler.data.signoff.models import SignoffLineageContext
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import (
+    ADVISORY_FLOW_STEPS,
+    POST_HARDEN_STEPS,
+    SkippableStepEnum,
+    StateEnum,
+    StepEnum,
+)
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.project.records.lineage import resolve_lineage_records
-from chipcompiler.tools.ecc.builder import QOR_SUMMARY_FILENAME
 from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
 from chipcompiler.tools.ecc.gds_merge import (
     reconcile_harden_gds_merge_items,
@@ -336,7 +334,7 @@ def rebuild_home_checklist(
     for item in items:
         if isinstance(item, dict):
             deduplicated[item.get("id")] = item
-    from chipcompiler.data import workspace_checklist_path
+    from chipcompiler.data.checklist import workspace_checklist_path
 
     checklist_path = workspace_checklist_path(workspace_dir)
     if persist:

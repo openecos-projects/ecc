@@ -5,12 +5,12 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data import Workspace
 from chipcompiler.data.handshake.messages import StepRequest
 from chipcompiler.data.step import (
     recorded_step_directory,
     unindexed_step_directory,
 )
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.artifacts.handshake import (
     link_requires_committed_verification,

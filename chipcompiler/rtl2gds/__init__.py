@@ -1,4 +1,4 @@
-from .builder import (
+from chipcompiler.data.flow.selection import (
     NoClockDecision,
     build_flow_range,
     build_rtl2gds_flow,

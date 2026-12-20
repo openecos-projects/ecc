@@ -33,7 +33,7 @@ def clock_sinks(feature: dict) -> int | None:
 
 
 def sta_scenarios(context: ReportContext, started_at: float) -> None:
-    from chipcompiler.analysis.diagnostics.sta import read_sta_qor_summary
+    from chipcompiler.analysis.qor.sta import read_sta_qor_summary
 
     directory = context.step_dir
     if directory is None:

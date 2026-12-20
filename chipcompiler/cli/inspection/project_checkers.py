@@ -3,11 +3,9 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY
 from chipcompiler.cli.core.output import flow_step_status
-from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
-from chipcompiler.data import LEC_STEP_TOOLS
-from chipcompiler.data.artifacts.read import CHECKLIST_READ_MAX_BYTES
+from chipcompiler.data.artifacts.read import CHECKLIST_READ_MAX_BYTES, read_workspace_artifact
 from chipcompiler.data.step import STEP_TOOLS, StepDirectories, recorded_step_directory
-from chipcompiler.data.types import ADVISORY_FLOW_STEPS
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS, LEC_STEP_TOOLS
 
 _CHECKER_METRICS = {
     "drc": ("drc_count",),

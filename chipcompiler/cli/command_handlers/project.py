@@ -11,7 +11,7 @@ from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, manifest_error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.project.run_preflight import _preflight_environment, _preflight_flow_range
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 
 
 def init(command_input: InitInput, ctx: CommandContext) -> CommandResult:
@@ -320,10 +320,7 @@ def _run_project(
             attach_project_no_clock,
         )
         from chipcompiler.cli.project.flow_selection import attach_klayout_signoff
-        from chipcompiler.cli.project.manifest_flow import (
-            attach_insert_steps,
-            declared_insert_steps,
-        )
+        from chipcompiler.project.flow.manifest import attach_insert_steps, declared_insert_steps
 
         skip_steps = (
             (

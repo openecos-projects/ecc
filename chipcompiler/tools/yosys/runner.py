@@ -5,7 +5,9 @@ import subprocess
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import StateEnum, Workspace, YosysStep
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports

@@ -23,7 +23,7 @@ class TestWorkspaceSelection:
         self, tmp_path, capsys, monkeypatch, plain_records
     ):
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: pytest.fail("read-only commands must not load a workspace"),
         )
 
@@ -48,7 +48,7 @@ class TestWorkspaceSelection:
         self, tmp_path, capsys, monkeypatch, plain_records
     ):
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: pytest.fail("read-only commands must not load a workspace"),
         )
 

@@ -76,8 +76,8 @@ def fork(
     from chipcompiler.engine.workspace.derive import derive_workspace
     from chipcompiler.engine.workspace.derive_plan import read_derive_summary
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
-    from chipcompiler.project.manifest import load_manifest
     from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+    from chipcompiler.project.records.manifest import load_manifest
     from chipcompiler.project.registration.manifest import project_manifest_mutator
 
     if invalid_workspace_name(target_id):
@@ -162,7 +162,7 @@ def _fork_interactively(command_input: WorkspaceForkInput, ctx: CommandContext) 
     from chipcompiler.cli.command_handlers.param_edit import edit_and_apply, workspace_context
     from chipcompiler.cli.interactive.terminal import interactive_terminal, terminal_keys
     from chipcompiler.cli.interactive.workspace_fork import choose_fork
-    from chipcompiler.project.manifest import ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
     if command_input.from_step is not None or command_input.to_step is not None:
         return CommandResult.err(

@@ -11,8 +11,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data import StepEnum, Workspace
-from chipcompiler.data.workspace import workspace_config_key_path
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.tools.klayout_tool.def_text import (
     extract_def_section,
     read_def_text,

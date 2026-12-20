@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data.types import StepEnum
 
 SIGNOFF_REQUIRED_QOR_STEPS = {
     StepEnum.HARDEN.value,

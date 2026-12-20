@@ -8,19 +8,6 @@ from pathlib import Path
 from chipcompiler.analysis.diagnostics.failure import (
     step_failure,
 )
-from chipcompiler.data import (
-    LEC_STEP_TOOLS,
-    EccOutput,
-    FlowStepCategory,
-    SkippableStepEnum,
-    StateEnum,
-    StepBaseEnum,
-    StepEnum,
-    ToolName,
-    Workspace,
-    WorkspaceStep,
-    default_flow_step_category,
-)
 from chipcompiler.data.flow.document import FlowStepEntry, load_flow_document
 from chipcompiler.data.flow.policy import (
     FlowInputResolver,
@@ -32,6 +19,18 @@ from chipcompiler.data.step import (
 )
 from chipcompiler.data.step.failure_types import FailureKind, StepFailure
 from chipcompiler.data.step.notice_types import StepNotice
+from chipcompiler.data.types import (
+    LEC_STEP_TOOLS,
+    FlowStepCategory,
+    SkippableStepEnum,
+    StateEnum,
+    StepBaseEnum,
+    StepEnum,
+    ToolName,
+    default_flow_step_category,
+)
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.signoff.collector import SignoffPackageCollector
@@ -229,7 +228,7 @@ class FlowWorkspace:
         """
         check all steps success
         """
-        from chipcompiler.data import StateEnum
+        from chipcompiler.data.types import StateEnum
 
         for step in self.workspace.flow.data.get("steps", []):
             if step["state"] != StateEnum.Success.value:

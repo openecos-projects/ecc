@@ -8,8 +8,12 @@ Every zero-denominator condition evaluates to NOT_APPLICABLE, never to
 division-by-zero or a fake perfect score.
 """
 
+from pathlib import Path
+
 from chipcompiler.analysis.qor.feasibility import corner_slack_check
 from chipcompiler.analysis.qor.models import Evidence
+from chipcompiler.data.workspace.models import WorkspaceStep
+from chipcompiler.utility import json_read
 
 _HIGH = "HIGH"
 _MODERATE = "MODERATE"
@@ -183,3 +187,28 @@ def _population_compatible(left, right) -> bool:
     if left is None or right is None:
         return True
     return left == right
+
+
+def local_feature(step: WorkspaceStep, path: Path | str | None) -> Path | None:
+    """Accept only the current step's own feature files, including after symlink resolution."""
+    if not step.directory or not path:
+        return None
+    try:
+        root = Path(step.directory).resolve() / "feature"
+        candidate = Path(path)
+        if (
+            candidate.is_relative_to(step.directory)
+            and ".." not in candidate.relative_to(step.directory).parts
+            and candidate.resolve().is_relative_to(root)
+            and candidate.is_file()
+        ):
+            return candidate
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def feature_data(step: WorkspaceStep, path: Path | str | None) -> dict:
+    candidate = local_feature(step, path)
+    value = json_read(candidate) if candidate else None
+    return value if isinstance(value, dict) else {}

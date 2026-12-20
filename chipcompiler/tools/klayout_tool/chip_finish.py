@@ -29,8 +29,9 @@ from pathlib import Path
 
 import klayout.db as db
 
-from chipcompiler.data import EccStep, Workspace
 from chipcompiler.data.pdk import PDK
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.gds_merge import MASTER_PREFIX
 from chipcompiler.tools.klayout_tool import step_io
 from chipcompiler.tools.klayout_tool.bondpads import BondpadTarget, PadKind, plan_bondpads

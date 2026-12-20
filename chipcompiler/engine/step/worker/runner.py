@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Protocol
 
 from chipcompiler.analysis.diagnostics.origin import missing_upstream
-from chipcompiler.data import LEC_STEP_TOOLS, POST_HARDEN_STEPS, EccOutput, Workspace, WorkspaceStep
 from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, load_request
 from chipcompiler.data.handshake.messages import StepRequest, StepResponse
-from chipcompiler.data.types import DesignData
+from chipcompiler.data.types import LEC_STEP_TOOLS, POST_HARDEN_STEPS, DesignData
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.engine.step.input_bindings import (
     _authoritative_request_upstream,
@@ -108,20 +109,31 @@ def run_step_worker(
     result: dict,
     flush,
     *,
-    operations: WorkerOperations,
+    operations: WorkerOperations | None = None,
     flow_factory,
     tool_runner,
 ) -> bool:
-    import chipcompiler.data as data_api
     from chipcompiler.replay.capture import clear_capture_environment
+    from chipcompiler.storage.workspace import load_workspace
 
+    if operations is None:
+        from chipcompiler.params import write_step_parameter_evidence
+        from chipcompiler.storage.artifacts.readiness import missing_design_data
+        from chipcompiler.storage.artifacts.response import build_step_response
+
+        operations = WorkerOperations(
+            build_step=_build_requested_step,
+            missing_design_data=missing_design_data,
+            write_step_parameter_evidence=write_step_parameter_evidence,
+            build_step_response=build_step_response,
+        )
     clear_capture_environment()
     result["schema_version"] = RESULT_SCHEMA_VERSION
 
     request = load_request(Path(payload["step_directory"]))
     if request.attempt_id != payload["attempt_id"]:
         raise RuntimeError(f"{REQ_FILE} belongs to another attempt: {request.attempt_id}")
-    workspace = data_api.load_workspace(directory=request.workspace_directory, read_only=True)
+    workspace = load_workspace(directory=request.workspace_directory, read_only=True)
     if workspace is None:
         raise RuntimeError("load workspace failed")
     workspace.flow.read_only = True
@@ -599,3 +611,25 @@ def run_step_worker(
     if not ok and not result.get("error"):
         result["error"] = f"step {request.step} reported failure"
     return ok
+
+
+def main(run=run_step_worker) -> int:
+    """Start the one-shot worker with the supplied request handler."""
+    from functools import partial
+
+    import chipcompiler.tools as tools_pkg
+    from chipcompiler.engine.flow.runner import EngineFlow
+    from chipcompiler.runtime.worker import process as worker
+    from chipcompiler.tools.eda import run_step as default_run_step
+    from chipcompiler.tools.eda import run_step_report as default_run_step_report
+
+    current_report_runner = getattr(tools_pkg, "run_step_report", default_run_step_report)
+    if (
+        tools_pkg.run_step is not default_run_step
+        and current_report_runner is default_run_step_report
+    ):
+        runner_fn = tools_pkg.run_step
+    else:
+        runner_fn = current_report_runner
+    handler = partial(run, flow_factory=EngineFlow, tool_runner=runner_fn)
+    return worker.worker_main(handler)

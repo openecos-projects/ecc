@@ -2,14 +2,10 @@
 import os
 from pathlib import Path
 
-from chipcompiler.data import (
-    Checklist,
-    CheckState,
-    StepEnum,
-    Workspace,
-    YosysStep,
-    workspace_checklist_path,
-)
+from chipcompiler.data.checklist import Checklist, CheckState, workspace_checklist_path
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
 from chipcompiler.utility import json_read

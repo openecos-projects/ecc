@@ -9,7 +9,7 @@ import difflib
 import re
 from pathlib import Path
 
-from chipcompiler.data import Workspace
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.sdc import is_generated_sdc
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.utility.gzip import read_text_maybe_gzip

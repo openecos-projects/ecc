@@ -11,8 +11,8 @@ from typing import Protocol
 
 from chipcompiler.analysis.qor.emir import EmirFacts as EmirFacts
 from chipcompiler.analysis.qor.emir import read_emir_facts as read_emir_facts
-from chipcompiler.data import StateEnum
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import StateEnum
 from chipcompiler.utility.json import JsonObject, finite_number, json_read_object
 from chipcompiler.utility.path import path_is_within
 

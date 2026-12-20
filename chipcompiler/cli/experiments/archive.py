@@ -21,7 +21,7 @@ from chipcompiler.analysis.diagnostics.evidence import (
     qor_score,
 )
 from chipcompiler.data.artifacts.identity import design_input_fingerprints, safe_relative
-from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 
 SCHEMA_VERSION = 1
 

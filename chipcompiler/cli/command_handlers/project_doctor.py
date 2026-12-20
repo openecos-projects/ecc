@@ -11,7 +11,7 @@ import os
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.project.manifest import MANIFEST_FILENAME, ManifestError, load_manifest
+from chipcompiler.project.records.manifest import MANIFEST_FILENAME, ManifestError, load_manifest
 
 
 def project_doctor(command_input, ctx: CommandContext) -> CommandResult:

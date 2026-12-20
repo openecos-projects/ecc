@@ -5,9 +5,9 @@ import os
 import shutil
 from pathlib import Path
 
-from chipcompiler.project.locking import manifest_lock
-from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import update_manifest_locked
+from chipcompiler.project.records.locking import manifest_lock
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.project.registration.errors import ProjectApplicationError
 from chipcompiler.project.retention import is_intentionally_unregistered
 
@@ -143,7 +143,7 @@ def reconcile_workspace_state(
     blocking: bool,
     repairs: list[str],
 ) -> None:
-    from chipcompiler.data import recover_workspace_file_transaction
+    from chipcompiler.data.workspace.transaction import recover_workspace_file_transaction
     from chipcompiler.project.runtime_processes import (
         RuntimeProcessError,
         identity_is_live,

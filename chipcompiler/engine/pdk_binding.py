@@ -32,7 +32,7 @@ def _selected_paths(spec: dict[str, Any], bindings: dict[str, Any]) -> list[Path
         ]
 
     try:
-        from chipcompiler.data import get_pdk
+        from chipcompiler.data.pdk import get_pdk
 
         pdk = get_pdk(
             spec.get("familyId", ""),

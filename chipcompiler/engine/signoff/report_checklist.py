@@ -10,8 +10,12 @@ reports the checklist as unavailable instead.
 import dataclasses
 from pathlib import Path
 
-from chipcompiler.data import ChecklistItem, CheckState
-from chipcompiler.data.checklist import checklist_records, summarize_checklist_records
+from chipcompiler.data.checklist import (
+    ChecklistItem,
+    CheckState,
+    checklist_records,
+    summarize_checklist_records,
+)
 from chipcompiler.tools.ecc.gds_merge import reconcile_harden_gds_merge_items
 from chipcompiler.utility.json import JsonObject, json_read
 

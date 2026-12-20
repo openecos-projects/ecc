@@ -2,9 +2,12 @@
 
 from collections.abc import Mapping
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.analysis.signoff.checklist import lineage_checklist_items as _lineage_items
+from chipcompiler.data.artifacts.names import QOR_SUMMARY_FILENAME
 from chipcompiler.data.signoff.models import (
     LineageIssue,
     ResolvedLineageStep,
@@ -12,6 +15,7 @@ from chipcompiler.data.signoff.models import (
 )
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.project.records.lineage import find_lineage_dependents, resolve_lineage_records
+from chipcompiler.tools.ecc.lec_gates import lec_artifact_items
 from chipcompiler.utility.filelist import resolve_initial_rtl
 
 __all__ = [
@@ -19,9 +23,15 @@ __all__ = [
     "ResolvedLineageStep",
     "SignoffLineageContext",
     "find_lineage_dependents",
+    "lineage_checklist_items",
     "resolve_signoff_lineage",
     "resolve_step_dir",
 ]
+
+
+lineage_checklist_items = partial(
+    _lineage_items, qor_summary_filename=QOR_SUMMARY_FILENAME, lec_items=lec_artifact_items
+)
 
 
 def _origin_rtl_for_workspace(workspace_dir: Path) -> Path | None:

@@ -115,8 +115,8 @@ def resolve_workspace_path(workspace_arg, project, workspace_id, run_dir):
 def _load_workspace_for_command(workspace_arg, project, workspace_id, run_dir):
     import inspect
 
-    from chipcompiler.data import load_workspace
     from chipcompiler.data.flow.document import FlowLedgerRecordError
+    from chipcompiler.storage.workspace import load_workspace
 
     path, error = resolve_workspace_path(workspace_arg, project, workspace_id, run_dir)
     if error is not None:

@@ -13,11 +13,6 @@ from chipcompiler.cli.project.config import (
     resolve_pdk_root,
     validate_project_config,
 )
-from chipcompiler.cli.project.config_fields import (
-    lookup_project_field,
-    parse_project_field_values,
-    update_design_rtl_list,
-)
 from chipcompiler.cli.project.param_edit import parameter_location, set_parameter, unset_parameter
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.engine.workspace.reconcile import (
@@ -26,12 +21,17 @@ from chipcompiler.engine.workspace.reconcile import (
     recover_missing_workspace_refresh_exchange,
 )
 from chipcompiler.params import parse_value, validate_value
-from chipcompiler.project.manifest import CONFIG_FILENAME, load_manifest
+from chipcompiler.project.config.fields import (
+    lookup_project_field,
+    parse_project_field_values,
+    update_design_rtl_list,
+)
 from chipcompiler.project.manifest_write import (
     base_design_from_config,
     manifest_lock,
     update_manifest_locked,
 )
+from chipcompiler.project.records.manifest import CONFIG_FILENAME, load_manifest
 from chipcompiler.project.registration.errors import ProjectApplicationError
 from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
 
@@ -412,7 +412,7 @@ def _apply_text(
 
 def _parse_field_value(field, raw: str) -> object:
     if field.list_value:
-        from chipcompiler.cli.project.config_fields import validate_project_field_value
+        from chipcompiler.project.config.fields import validate_project_field_value
 
         try:
             value = json.loads(raw)
