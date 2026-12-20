@@ -38,6 +38,7 @@ from .measurements import (
     parse_dual_corner_slack,
     parse_opensta_drv_summary,
 )
+from .preplace import order_preplace_nets
 from .subflow import SizerSubFlow, SizerSubFlowEnum
 from .utility import get_sizer_command, is_eda_exist, is_sizer_runtime_exist
 
@@ -450,6 +451,8 @@ def run_step(
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Ongoing)
         try:
+            if step.output.db and Path(step.output.db).suffix == ".edb":
+                order_preplace_nets(sizer_staging_def(step))
             move_file_atomic(
                 sizer_staging_def(step), require_path(step.output.def_, "sizer output DEF")
             )

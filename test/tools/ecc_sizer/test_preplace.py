@@ -1,3 +1,4 @@
+import gzip
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -6,13 +7,22 @@ import pytest
 
 from chipcompiler.data import StepEnum
 from chipcompiler.tools.ecc_sizer import builder, runner
+from chipcompiler.tools.ecc_sizer.preplace import order_preplace_nets
 
 from ._sizer_helpers import _sizer_runtime, _subflow_states, _workspace, _write_staging
 
+_HEADER = b'VERSION 5.8 ;\nBUSBITCHARS "[]" ;\nDESIGN demo ;\nNETS 3 ;\n'
+_BIT = b"    - valid[0] ( PIN valid[0] ) ;\n"
+_DERIVED = b"    - valid[0]_buf ( u Y )\n      ( v A ) + USE SIGNAL ;\n"
+_NEXT = b"    - valid[1] ( PIN valid[1] ) ;\n"
+_END = b"END NETS\nEND DESIGN\n"
+_STAGED = _HEADER + _BIT + _DERIVED + _NEXT + _END
+_ORDERED = _HEADER + _BIT + _NEXT + _DERIVED + _END
 
-@pytest.mark.parametrize("publish_failure", [False, True])
+
+@pytest.mark.parametrize("publish_failure,snapshot", [(False, True), (True, True), (False, False)])
 def test_preplace_publishes_native_pair_without_legalization(
-    tmp_path, monkeypatch, publish_failure
+    tmp_path, monkeypatch, publish_failure, snapshot
 ):
     monkeypatch.setenv("CHIPCOMPILER_ECC_SIZER_ROOT", str(_sizer_runtime(tmp_path)))
     workspace = _workspace(tmp_path)
@@ -20,6 +30,8 @@ def test_preplace_publishes_native_pair_without_legalization(
     step: Any = builder.build_step(
         workspace, StepEnum.PREPLACE.value, Path("input.def"), Path("input.v")
     )
+    if not snapshot:
+        step.output.db = None
     builder.build_step_space(step)
     builder.build_step_config(workspace, step)
     command = step.script.sizer_cmd.read_text()
@@ -30,13 +42,17 @@ def test_preplace_publishes_native_pair_without_legalization(
     monkeypatch.setattr(runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(runner, "is_dreamplace_exist", lambda: False)
 
+    def open_result(_workspace, result_step):
+        assert gzip.decompress(result_step.input.def_.read_bytes()) == _ORDERED
+        return SimpleNamespace(
+            save_data=lambda path, **_: path.write_bytes(b"EDB"),
+            close=lambda: None,
+        )
+
     monkeypatch.setattr(
         runner.ecc_runner,
         "create_db_engine",
-        lambda *_: SimpleNamespace(
-            save_data=lambda path, **_: path.write_bytes(b"EDB"),
-            close=lambda: None,
-        ),
+        open_result,
     )
 
     monkeypatch.setattr(runner, "prepare_timing_context", lambda *_: None)
@@ -52,6 +68,7 @@ def test_preplace_publishes_native_pair_without_legalization(
     def native_run(*args, **kwargs):
         native_calls.append(args)
         _write_staging(step)
+        builder.sizer_staging_def(step).write_bytes(gzip.compress(_STAGED))
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(runner.subprocess, "run", native_run)
@@ -74,7 +91,43 @@ def test_preplace_publishes_native_pair_without_legalization(
     if publish_failure:
         assert not step.output.def_.exists() and not step.output.verilog.exists()
     else:
-        assert (step.output.def_.read_text(), step.output.verilog.read_text()) == (
-            "def\n",
+        assert (
+            gzip.decompress(step.output.def_.read_bytes()),
+            step.output.verilog.read_text(),
+        ) == (
+            _ORDERED if snapshot else _STAGED,
             "module gcd; endmodule\n",
         )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _ORDERED,
+        _HEADER.replace(b"NETS 3", b"NETS 0") + _END,
+        _STAGED.replace(b'"[]"', b'"<>"'),
+        _STAGED.replace(b"NETS 3", b"NETS 4"),
+        _STAGED.replace(b"valid[0]_buf", rb"valid\[0\]_buf"),
+        _STAGED.replace(b" + USE SIGNAL", b' + PROPERTY expr "a;b"'),
+        _STAGED.replace(b"NETS 3", b"SPECIALNETS 3"),
+        _STAGED.replace(_DERIVED, b""),
+        _STAGED.replace(_NEXT, _BIT),
+        _STAGED.replace(b"valid[0]_buf", b"valid[0]a").replace(b"valid[1]", b"z"),
+    ],
+)
+def test_preplace_preserves_unaffected_or_noncanonical_def(tmp_path, source):
+    path = tmp_path / "sizer.def.gz"
+    original = gzip.compress(source, mtime=123)
+    path.write_bytes(original)
+    order_preplace_nets(path)
+    assert path.read_bytes() == original
+
+
+def test_preplace_preserves_negative_bit_and_reorders_literal_inner_index(tmp_path):
+    path = tmp_path / "sizer.def.gz"
+    bit = b"    - data[-1] ( PIN data[-1] ) ;\n"
+    scalar = b"    - data[-1][0] ( u Y ) ;\n"
+    sibling = b"    - data[0] ( PIN data[0] ) ;\n"
+    path.write_bytes(gzip.compress(_HEADER + bit + scalar + sibling + _END))
+    order_preplace_nets(path)
+    assert gzip.decompress(path.read_bytes()) == _HEADER + bit + sibling + scalar + _END
