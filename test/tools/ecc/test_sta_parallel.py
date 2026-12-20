@@ -294,7 +294,7 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
 
     def run(jobs, workers, check, *, initial_memory_mb):
         calls.append(jobs)
-        assert initial_memory_mb == 6144
+        assert initial_memory_mb == 7168
         assert workers == 2
         assert len(jobs) == 13
         assert {job[0] for job in jobs} == {snapshot}
@@ -499,7 +499,7 @@ def test_sta_rejects_standalone_technology_archive(tmp_path):
         sta._validate_sta_bundle(path)
 
 
-@pytest.mark.parametrize(("kind", "field_offset"), [(0x5, 4), (0x1001, 4), (0x9, 6)])
+@pytest.mark.parametrize(("kind", "field_offset"), [(0x5, 4), (0x1001, 4), (0x9, 6), (0xB, 6)])
 def test_sta_rejects_missing_or_wrong_schema_in_required_chunks(tmp_path, kind, field_offset):
     path = tmp_path / "design.edb"
     database_type().create_empty().write_binary(path)

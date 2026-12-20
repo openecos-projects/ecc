@@ -40,8 +40,8 @@ from chipcompiler.utility.path import MissingPathError, require_path
 from chipcompiler.utility.threads import env_thread_budget, thread_budget
 
 # SymbolTable, LibMastersPod, DesignGlobalPod, DesignInstancesPod,
-# DesignNetlistCsrPod and TechRulesOpaque. ChunkBuilder writes schema major 1 for all.
-_STA_CHUNKS = (0x1, 0x5, 0x6, 0x8, 0x9, 0x1001)
+# DesignNetlistCsrPod, DesignGeometryPod (entity table) and TechRulesOpaque.
+_STA_CHUNKS = (0x1, 0x5, 0x6, 0x8, 0x9, 0xB, 0x1001)
 
 
 def sta_workers(workspace, step) -> int:
