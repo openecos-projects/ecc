@@ -1,23 +1,21 @@
 """First-party ecc-tools ToolAdapter (S1 / S4)."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.engine.step.managed import InvocationSpec
-from chipcompiler.tools.ecc.extractor import EccDiagnosticExtractor
-from chipcompiler.tools.protocol import (
+from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
     ManagedToolRunner,
     PreparedStep,
     ProbeContext,
     ProbeReport,
     StepReport,
-    ToolManifest,
     safe_run_extractor,
 )
+from chipcompiler.tools.ecc.extractor import EccDiagnosticExtractor
 
 
 class EccToolAdapter:
@@ -86,16 +84,16 @@ class EccToolAdapter:
         """Production SPI entrypoint executing an ECC workspace step via this adapter (P0-N05)."""
         import os
 
-        from chipcompiler.engine.step.managed import ProcessManagedToolRunner
-        from chipcompiler.tools.ecc import build_step_config, run_step
-        from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.protocol import (
-            active_managed_runner,
+        from chipcompiler.runtime.protocol.termination import (
             child_termination_collector,
             deduplicate_child_terminations,
             get_active_attempt_id,
             get_active_upstream_generations,
         )
+        from chipcompiler.runtime.spi.tool import active_managed_runner
+        from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+        from chipcompiler.tools.ecc import build_step_config, run_step
+        from chipcompiler.tools.eda import log_workspace_step
 
         managed = runner if runner is not None else ProcessManagedToolRunner()
         step_id = str(getattr(step, "name", "ecc"))

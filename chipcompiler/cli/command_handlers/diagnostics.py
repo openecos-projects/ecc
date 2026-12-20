@@ -18,7 +18,7 @@ from chipcompiler.diagnostics.workflows.ports import (
     Inspection,
     RepairOperations,
 )
-from chipcompiler.engine.step.chain import iter_workspace_steps
+from chipcompiler.tools.chain import iter_workspace_steps
 from chipcompiler.tools.yosys.hierarchy import check_hierarchy
 
 

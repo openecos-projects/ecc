@@ -1,7 +1,7 @@
 """Which workspace configs a flow step reads, as each tool declares them.
 
 Every flow-step tool package declares ``STEP_CONFIG_READS`` (see
-:class:`chipcompiler.tools.protocol.ToolModule`): for each step it runs, the
+:class:`chipcompiler.runtime.spi.tool.ToolModule`): for each step it runs, the
 workspace configs (``config/<key>_ecc.json``) the step reads, each narrowed to
 the fields it reads when it reads only part of a shared config. Run preflight
 and ``ecc config`` use the config keys; parameter invalidation also matches

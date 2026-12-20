@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chipcompiler.data import is_sta_step
-from chipcompiler.engine.memory import get_process_rss_mb
+from chipcompiler.runtime.supervisor.memory import get_process_rss_mb
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.corner_runner import (
     check_cancelled,

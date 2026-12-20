@@ -11,12 +11,15 @@ from uuid import uuid4
 
 from chipcompiler.data.step.failure_types import FailureKind
 from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
-from chipcompiler.engine.step.arbitration import FATAL_NATIVE_SIGNAL_CODES
-from chipcompiler.engine.step.result_validation import (
+from chipcompiler.runtime.protocol.termination import (
+    FATAL_NATIVE_SIGNAL_CODES,
+    get_active_attempt_id,
+    record_child_termination,
+)
+from chipcompiler.runtime.supervisor.validation import (
     _validate_tool_result_file,
     _write_json_atomic,
 )
-from chipcompiler.tools.protocol import get_active_attempt_id, record_child_termination
 
 from .native_guard import crash_pipe_fd
 

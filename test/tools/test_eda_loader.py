@@ -172,7 +172,7 @@ def test_load_tool_returns_none_and_logs_when_the_import_fails(monkeypatch, capl
     monkeypatch.setattr(registry.importlib, "import_module", failing_import)
 
     assert eda.load_tool("ecc") is None
-    assert "Error load module ecc" in caplog.text
+    assert caplog.messages == ["Error loading module ecc: simulated missing package"]
 
 
 def test_load_tool_returns_none_and_logs_on_a_contract_mismatch(monkeypatch, caplog):

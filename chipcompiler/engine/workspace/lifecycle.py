@@ -300,7 +300,7 @@ def _create_workspace_step_workspaces(workspace: Any) -> None:
     build every step workspace; spec-based create and update paths must do the
     same or they leave a valid Flow ledger with no step directories.
     """
-    from chipcompiler.engine import EngineFlow
+    from chipcompiler.engine.flow.runner import EngineFlow
 
     engine_flow = EngineFlow(workspace=workspace)
     if not engine_flow.has_init():
@@ -485,7 +485,7 @@ def _require_readable_configuration(current: Any) -> None:
     """Refuse to rebuild a Workspace whose managed configuration is unreadable."""
     from chipcompiler.utility import JsonReadError
 
-    from .configuration import read_workspace_configuration
+    from .inspection import read_workspace_configuration
 
     try:
         read_workspace_configuration(current, strict=True)

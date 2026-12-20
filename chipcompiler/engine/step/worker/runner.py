@@ -1,25 +1,19 @@
-"""In-worker step execution, upstream provenance verification, and atomic Generation commit.
-
-Extracted from ``chipcompiler.engine.step.process`` to keep modules cohesive and under 700 lines.
-Looks up test-patchable hooks (``_build_requested_step``, ``missing_design_data``,
-``write_step_parameter_evidence``, ``build_step_response``) through
-``chipcompiler.engine.step.process`` so existing test doubles continue working transparently.
-"""
+"""Run the requested step in the worker and publish its response."""
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
-from dataclasses import replace
-from functools import partial
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol
 
 from chipcompiler.analysis.diagnostics.origin import missing_upstream
 from chipcompiler.data import LEC_STEP_TOOLS, POST_HARDEN_STEPS, EccOutput, Workspace, WorkspaceStep
 from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, load_request
 from chipcompiler.data.handshake.messages import StepRequest, StepResponse
+from chipcompiler.data.types import DesignData
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
-from chipcompiler.engine import worker
 from chipcompiler.engine.step.input_bindings import (
     _authoritative_request_upstream,
     bind_design_inputs,
@@ -28,9 +22,35 @@ from chipcompiler.engine.step.worker.arbitration import (
     _diagnostic_matches_attempt,
     _sanitize_termination_record,
 )
+from chipcompiler.runtime.protocol.worker import RESULT_SCHEMA_VERSION
 from chipcompiler.storage.artifacts.handshake import load_verified_response, write_response
 
-RESULT_SCHEMA_VERSION = 1
+
+class _CheckInputs(Protocol):
+    def __call__(
+        self, request: StepRequest, step: WorkspaceStep, *, declared_spef: Path | None
+    ) -> frozenset[DesignData]: ...
+
+
+class _BuildResponse(Protocol):
+    def __call__(
+        self,
+        request: StepRequest,
+        step: WorkspaceStep,
+        *,
+        succeeded: bool,
+        declared_spef: Path | None,
+    ) -> StepResponse: ...
+
+
+@dataclass(frozen=True)
+class WorkerOperations:
+    """Step-specific operations bound by the worker entry point for each request."""
+
+    build_step: Callable[[Workspace, StepRequest], WorkspaceStep]
+    missing_design_data: _CheckInputs
+    write_step_parameter_evidence: Callable[[Workspace, WorkspaceStep, Path], bool]
+    build_step_response: _BuildResponse
 
 
 def _write_staged_text_safe(target_path: Path, text: str) -> None:
@@ -88,11 +108,11 @@ def run_step_worker(
     result: dict,
     flush,
     *,
+    operations: WorkerOperations,
     flow_factory,
     tool_runner,
 ) -> bool:
     import chipcompiler.data as data_api
-    import chipcompiler.engine.step.process as proc_mod
     from chipcompiler.replay.capture import clear_capture_environment
 
     clear_capture_environment()
@@ -116,22 +136,21 @@ def run_step_worker(
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
     try:
         request = bind_design_inputs(request, pins)
-        step = proc_mod._build_requested_step(workspace, request)
+        step = operations.build_step(workspace, request)
         raw_init_upstream = getattr(step, "upstream_generation_ids", None)
         initial_step_upstream: dict[str, str] = (
             {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
             if isinstance(raw_init_upstream, Mapping)
             else {}
         )
-        if missing := proc_mod.missing_design_data(request, step, declared_spef=declared_spef):
+        if missing := operations.missing_design_data(request, step, declared_spef=declared_spef):
             raise missing_upstream(request, missing)
         authoritative_upstream = _authoritative_request_upstream(workspace, request)
         flow = flow_factory(workspace)
         workspace._runtime_flow_observer = _ResultFileObserver(result, flush)
 
-        from chipcompiler.tools.protocol import (
-            _TOOL_RESULT_STATUS_RANK,
-            StepReport,
+        from chipcompiler.runtime.protocol.canonical import _TOOL_RESULT_STATUS_RANK
+        from chipcompiler.runtime.protocol.termination import (
             active_attempt_id,
             active_upstream_generations,
             child_termination_collector,
@@ -140,6 +159,7 @@ def run_step_worker(
             is_valid_nonneg_safe_int,
             normalize_termination_exit,
         )
+        from chipcompiler.runtime.spi.tool import StepReport
         from chipcompiler.utility.log import capture_stdio_to_file
 
         os.environ["ECOS_ATTEMPT_ID"] = request.attempt_id
@@ -343,7 +363,7 @@ def run_step_worker(
         if step is None:
             raise
         if collected_terms:
-            from chipcompiler.tools.protocol import deduplicate_child_terminations
+            from chipcompiler.runtime.protocol.termination import deduplicate_child_terminations
 
             scoped_collected = [
                 clean
@@ -357,8 +377,8 @@ def run_step_worker(
                     attempt_id=request.attempt_id,
                 )
         result["committed"] = False
-        proc_mod.write_step_parameter_evidence(workspace, step, request.directory)
-        response = proc_mod.build_step_response(
+        operations.write_step_parameter_evidence(workspace, step, request.directory)
+        response = operations.build_step_response(
             request, step, succeeded=False, declared_spef=declared_spef
         )
         if isinstance(exc, StepDiagnosticError):
@@ -374,7 +394,7 @@ def run_step_worker(
             os.environ["ECOS_ATTEMPT_ID"] = prev_attempt_env
         pins.close()
 
-    proc_mod.write_step_parameter_evidence(workspace, step, request.directory)
+    operations.write_step_parameter_evidence(workspace, step, request.directory)
 
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
@@ -395,6 +415,7 @@ def run_step_worker(
         committed_pending_response: StepResponse | None = None
         try:
             from chipcompiler.data.handshake.codec import serialize_response
+            from chipcompiler.runtime.protocol.termination import merge_upstream_generations
             from chipcompiler.storage.generation.store import (
                 ArtifactResolver,
                 GenerationCommitError,
@@ -404,10 +425,9 @@ def run_step_worker(
                 copy_file_to_staging_nofollow,
                 write_staged_bytes_nofollow,
             )
-            from chipcompiler.tools.protocol import merge_upstream_generations
 
             step_dir = Path(step.directory)
-            pending_response = proc_mod.build_step_response(
+            pending_response = operations.build_step_response(
                 request, step, succeeded=True, declared_spef=declared_spef
             )
             step_upstream = getattr(step, "upstream_generation_ids", None)
@@ -552,7 +572,7 @@ def run_step_worker(
             with suppress(OSError):
                 write_response(
                     request.directory,
-                    proc_mod.build_step_response(
+                    operations.build_step_response(
                         request, step, succeeded=False, declared_spef=declared_spef
                     ),
                 )
@@ -572,28 +592,10 @@ def run_step_worker(
         result["committed"] = bool(outputs_complete)
         write_response(
             request.directory,
-            proc_mod.build_step_response(
+            operations.build_step_response(
                 request, step, succeeded=outputs_complete, declared_spef=declared_spef
             ),
         )
     if not ok and not result.get("error"):
         result["error"] = f"step {request.step} reported failure"
     return ok
-
-
-def main() -> int:
-    import chipcompiler.tools as tools_pkg
-    from chipcompiler.engine.flow.runner import EngineFlow
-    from chipcompiler.tools.eda import run_step as default_run_step
-    from chipcompiler.tools.eda import run_step_report as default_run_step_report
-
-    current_report_runner = getattr(tools_pkg, "run_step_report", default_run_step_report)
-    if (
-        tools_pkg.run_step is not default_run_step
-        and current_report_runner is default_run_step_report
-    ):
-        runner_fn = tools_pkg.run_step
-    else:
-        runner_fn = current_report_runner
-    handler = partial(run_step_worker, flow_factory=EngineFlow, tool_runner=runner_fn)
-    return worker.worker_main(handler)

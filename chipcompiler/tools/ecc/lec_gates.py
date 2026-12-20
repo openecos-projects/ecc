@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from chipcompiler.analysis.signoff.gates import checklist_item, file_state, path_text
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
     FlowStepCategory,
@@ -41,7 +42,26 @@ def latest_pnr_output(workspace: Workspace, suffix: str) -> Path | None:
 
 def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | None]:
     """(golden, gate) netlists the post-route LEC proof compares."""
-    from chipcompiler.engine.step.chain import build_workspace_step_for_info
+    step = _post_route_lec_step(workspace)
+    if step is not None:
+        return getattr(step.input, "golden_verilog", None), getattr(
+            step.input, "gate_verilog", None
+        )
+
+    # Without a built step, retain the legacy reference for inspection only.
+    design = getattr(getattr(workspace, "design", None), "name", "") or ""
+    golden = getattr(getattr(workspace, "design", None), "golden_verilog", None)
+    if golden is None and workspace.flow.has_step(StepEnum.SYNTHESIS):
+        golden = (
+            StepDirectories.of(workspace).path(StepEnum.SYNTHESIS.value)
+            / "output"
+            / f"{design}_synthesis.v.gz"
+        )
+    return golden or getattr(getattr(workspace, "design", None), "origin_verilog", None), None
+
+
+def _post_route_lec_step(workspace: Workspace):
+    from chipcompiler.tools.chain import build_workspace_step_for_info
 
     records = workspace.flow.steps()
     resolver = FlowInputResolver(records)
@@ -84,4 +104,45 @@ def requires_post_route_lec(workspace: Workspace) -> bool:
     if workspace.design.golden_verilog or (record.get("info") or {}).get("golden_verilog"):
         return True
     golden, gate = post_route_lec_netlists(workspace)
-    return all(path and (Path(workspace.directory) / path).is_file() for path in (golden, gate))
+    return bool(golden and Path(golden).is_file() and gate and Path(gate).is_file())
+
+
+def lec_artifact_items(
+    workspace: Workspace,
+    step_name: str,
+    result_json: Path | str | None,
+    golden_verilog: Path | str | None = None,
+    gate_verilog: Path | str | None = None,
+) -> list[dict]:
+    from chipcompiler.tools.lec_result import lec_result_status
+
+    status = lec_result_status(
+        result_json,
+        golden_verilog=golden_verilog,
+        gate_verilog=gate_verilog,
+    )
+    if status == "proven":
+        state, summary = "pass", "LEC proved equivalence."
+    elif status == "stale":
+        state = "failed"
+        summary = "LEC proof is stale; golden or gate netlist changed."
+    elif result_json and Path(result_json).is_file():
+        state = "failed"
+        summary = "LEC did not prove equivalence."
+    else:
+        state, summary = file_state(result_json)
+    result_path = path_text(workspace, result_json)
+    return [
+        checklist_item(
+            item_id=f"artifact.{step_name.lower()}.result",
+            step=step_name,
+            category="artifact",
+            owner="checklist",
+            policy="block",
+            state=state,
+            title="LEC result",
+            summary=summary,
+            source={"kind": "output", "path": result_path},
+            evidence=[{"kind": "output", "path": result_path}] if result_json else [],
+        )
+    ]

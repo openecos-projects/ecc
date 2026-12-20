@@ -1,11 +1,9 @@
 """First-party ecc-tools ToolDiagnosticExtractor (tool-result.v1.json & NativeToolError)."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from typing import Any
 
-from chipcompiler.tools.protocol import ExtractionContext, Finding
+from chipcompiler.runtime.spi.tool import ExtractionContext, Finding
 
 
 class EccDiagnosticExtractor:

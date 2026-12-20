@@ -1,25 +1,23 @@
 """Third-party Kepler-Formal ToolAdapter (ECC-side only; zero upstream edits)."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.engine.step.managed import InvocationSpec
-from chipcompiler.tools.kepler_formal.extractor import (
-    KeplerFormalDiagnosticExtractor,
-    classify_kepler_formal_output,
-)
-from chipcompiler.tools.protocol import (
+from chipcompiler.data.tool.manifest import ToolManifest
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
     ManagedToolRunner,
     PreparedStep,
     ProbeContext,
     ProbeReport,
     StepReport,
-    ToolManifest,
     safe_run_extractor,
+)
+from chipcompiler.tools.kepler_formal.extractor import (
+    KeplerFormalDiagnosticExtractor,
+    classify_kepler_formal_output,
 )
 
 
@@ -81,15 +79,15 @@ class KeplerFormalToolAdapter:
         """
         import os
 
-        from chipcompiler.engine.step.managed import ProcessManagedToolRunner
-        from chipcompiler.tools.eda import log_workspace_step
-        from chipcompiler.tools.kepler_formal import build_step_config, run_step
-        from chipcompiler.tools.protocol import (
-            active_managed_runner,
+        from chipcompiler.runtime.protocol.termination import (
             child_termination_collector,
             deduplicate_child_terminations,
             get_active_attempt_id,
         )
+        from chipcompiler.runtime.spi.tool import active_managed_runner
+        from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+        from chipcompiler.tools.eda import log_workspace_step
+        from chipcompiler.tools.kepler_formal import build_step_config, run_step
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)

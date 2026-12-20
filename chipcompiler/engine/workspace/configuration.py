@@ -2,7 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import StateEnum, StepEnum, load_workspace, save_parameter
+from chipcompiler.data import StateEnum, StepEnum, save_parameter
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
     check_parameter_step,
@@ -16,11 +16,18 @@ from chipcompiler.engine.rerun import invalidate_after, invalidate_from
 from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_FILENAME,
     STALE_SNAPSHOT_FILENAME,
-    EngineeringSnapshotError,
     ensure_engineering_snapshot,
     invalidate_engineering_snapshot,
-    open_workspace_snapshot,
     refresh_engineering_snapshot,
+)
+from chipcompiler.engine.workspace.inspection import (
+    _read_snapshot_metadata,
+)
+from chipcompiler.engine.workspace.inspection import (
+    read_workspace_configuration as read_workspace_configuration,
+)
+from chipcompiler.engine.workspace.inspection import (
+    read_workspace_configuration_from_directory as read_workspace_configuration_from_directory,
 )
 from chipcompiler.params import (
     FLOORPLAN_MODE_PARAMS,
@@ -431,12 +438,6 @@ def _update_workspace_configuration(
     return read_committed_workspace(target)
 
 
-def read_workspace_configuration(workspace: Any, *, strict: bool = False) -> dict[str, Any]:
-    projection = build_workspace_configuration_projection(workspace, strict=strict)
-    snapshot = _read_snapshot_metadata(workspace)
-    return {**snapshot, **projection}
-
-
 def read_step_configuration(workspace: Any, step_id: str) -> dict[str, Any]:
     step, schemas = step_catalog(workspace, step_id)
     snapshot = _read_snapshot_metadata(workspace)
@@ -637,27 +638,6 @@ def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any
         if value is not None:
             record[field] = list(value) if isinstance(value, tuple) else value
     return record
-
-
-def read_workspace_configuration_from_directory(
-    target_directory: str | Path,
-) -> dict[str, Any]:
-    target = Path(target_directory).expanduser().resolve()
-    workspace = load_workspace(target, read_only=True)
-    if workspace is None:
-        raise WorkspaceLifecycleError("workspace_missing", f"Workspace not found: {target}")
-    return read_workspace_configuration(workspace)
-
-
-def _read_snapshot_metadata(workspace: Any) -> dict[str, Any]:
-    try:
-        snapshot = open_workspace_snapshot(workspace)
-    except EngineeringSnapshotError as exc:
-        raise WorkspaceLifecycleError(exc.code, str(exc)) from exc
-    return {
-        "workspaceId": snapshot["workspaceId"],
-        "workspaceRevision": snapshot["workspaceRevision"],
-    }
 
 
 def _run_file_transaction(target: Path, apply):

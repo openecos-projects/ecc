@@ -1,11 +1,10 @@
 """Enforce storage ownership and the old import paths used for fault injection."""
 
-import ast
 from graphlib import TopologicalSorter
 from importlib import import_module
 from pathlib import Path
 
-from .imports import imports, under
+from .imports import check_exports, imports, under
 
 # These paths must share the canonical module's globals, including patched I/O.
 _STORAGE_ALIASES = {
@@ -54,22 +53,6 @@ _EXPORTS = {
 }
 
 
-def _check_exports(path: Path, *, alias: bool) -> None:
-    for node in ast.parse(path.read_bytes(), filename=str(path)).body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            assert isinstance(node.value.value, str)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            assert all(item.name != "*" for item in node.names)
-        else:
-            assert isinstance(node, ast.Assign) and len(node.targets) == 1, (path, node.lineno)
-            if ast.unparse(node.targets[0]) == "__all__":
-                names = ast.literal_eval(node.value)
-                assert isinstance(names, list) and all(isinstance(name, str) for name in names)
-            else:
-                assert alias and ast.unparse(node.targets[0]) == "sys.modules[__name__]"
-                assert isinstance(node.value, ast.Name)
-
-
 def test_storage_module_identity():
     for old, target in _ALIASES.items():
         assert import_module(f"chipcompiler.{old}") is import_module(f"chipcompiler.{target}")
@@ -101,7 +84,7 @@ def test_data_and_storage_dependencies(monkeypatch):
             continue
         graph[source] = deps
         if source in facades:
-            _check_exports(path, alias=source in _ALIASES)
+            check_exports(path, alias=source in _ALIASES)
             exported = deps if source in _ALIASES else {t for t in deps if not under(t, "data")}
             assert exported == facades[source], source
         else:

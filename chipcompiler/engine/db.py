@@ -53,7 +53,7 @@ class EngineDB:
         if eda_module is None:
             return False
 
-        from chipcompiler.tools.protocol import is_in_step_worker
+        from chipcompiler.runtime.protocol.termination import is_in_step_worker
 
         if is_in_step_worker():
             # The wrapper constructor imports this same singleton. Protect all

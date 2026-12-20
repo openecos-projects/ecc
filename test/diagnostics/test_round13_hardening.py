@@ -1,7 +1,5 @@
 """Round-13 deterministic regressions for R12-01 through R12-05."""
 
-from __future__ import annotations
-
 import errno
 import json
 import os
@@ -315,16 +313,16 @@ def test_r12_02_managed_tool_closes_result_dir_fd_on_termination_write_error(
     stg_dir.mkdir(parents=True)
     result_path = stg_dir / "tool-result.v1.json"
     captured_fds: list[int] = []
-    from chipcompiler.data.step import generation_lock as glock
+    from chipcompiler.utility import directory
 
-    orig_open_dir = glock.open_dir_nofollow
+    orig_open_dir = directory.open_dir_nofollow
 
     def _spy_open_dir(*a, **kw):
         fd = orig_open_dir(*a, **kw)
         captured_fds.append(fd)
         return fd
 
-    monkeypatch.setattr(glock, "open_dir_nofollow", _spy_open_dir)
+    monkeypatch.setattr(directory, "open_dir_nofollow", _spy_open_dir)
     monkeypatch.setattr(
         managed_mod,
         "_write_json_atomic",

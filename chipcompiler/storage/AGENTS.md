@@ -2,7 +2,8 @@
 
 Storage owns persisted workspaces, generation publication, verified artifact access and the
 flow ledger. Import domain records, schemas and pure projections from their data modules.
-Keep storage independent of engine, tools, CLI, project, analysis, replay, params and rtl2gds.
+Keep storage independent of runtime, engine, tools, CLI, project, analysis, replay, params
+and rtl2gds. Shared directory descriptor primitives live in utility.directory.
 
 - Keep generation paths and shared value types below the store, commit and cleanup modules.
   Preserve the lock order, descriptor checks, reader pins, durability barriers and rollback

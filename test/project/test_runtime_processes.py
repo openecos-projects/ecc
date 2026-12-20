@@ -169,9 +169,10 @@ def test_container_identity_changes_with_namespace_and_rejects_missing_boot(monk
     from types import SimpleNamespace
 
     from chipcompiler.project import runtime_processes
+    from chipcompiler.utility import host
 
     monkeypatch.setattr(Path, "read_bytes", lambda _path: b"")
-    monkeypatch.setattr(runtime_processes, "boot_id", lambda: "boot-a")
+    monkeypatch.setattr(host, "boot_id", lambda: "boot-a")
     monkeypatch.setattr(Path, "stat", lambda _path: SimpleNamespace(st_dev=1, st_ino=2))
     first = runtime_processes.host_id()
     monkeypatch.setattr(Path, "stat", lambda _path: SimpleNamespace(st_dev=1, st_ino=3))
@@ -180,7 +181,7 @@ def test_container_identity_changes_with_namespace_and_rejects_missing_boot(monk
     def unavailable():
         raise RuntimeProcessError("host_identity_unavailable", "boot ID unavailable")
 
-    monkeypatch.setattr(runtime_processes, "boot_id", unavailable)
+    monkeypatch.setattr(host, "boot_id", unavailable)
     with pytest.raises(RuntimeProcessError, match="boot ID unavailable"):
         runtime_processes.host_id()
 

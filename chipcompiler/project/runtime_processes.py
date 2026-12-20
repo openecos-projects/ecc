@@ -1,12 +1,8 @@
 """Durable identity records for manifest-managed ECC run processes."""
 
-from __future__ import annotations
-
-import hashlib
 import json
 import math
 import os
-import re
 import signal
 import time
 import uuid
@@ -17,18 +13,13 @@ from typing import Any, Literal
 
 from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.utility.host import SAFE_PROCESS_TOKEN as _SAFE_TOKEN
+from chipcompiler.utility.host import RuntimeProcessError, boot_id, host_id
 
 RUNTIME_PROCESS_SCHEMA_VERSION = 1
 MAX_RUNTIME_PROCESSES = 4096
-_SAFE_TOKEN = re.compile(r"[A-Za-z0-9._:@+-]{1,128}\Z")
 _RUN_RESULT_SUFFIX = ".run.json"
 _RUN_LOG_SUFFIX = ".log"
-
-
-class RuntimeProcessError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -495,30 +486,3 @@ def _process_start_id(pid: int) -> str:
     if not value.isdigit():
         raise RuntimeProcessError("invalid_process_identity", "invalid Linux process start ID")
     return value
-
-
-def boot_id() -> str:
-    try:
-        value = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise RuntimeProcessError("host_identity_unavailable", str(exc)) from exc
-    if not _SAFE_TOKEN.fullmatch(value):
-        raise RuntimeProcessError("host_identity_unavailable", "invalid Linux boot ID")
-    return value
-
-
-def host_id() -> str:
-    sources = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
-    for path in sources:
-        try:
-            value = path.read_bytes().strip()
-        except OSError:
-            continue
-        if value:
-            return hashlib.sha256(value).hexdigest()
-    try:
-        namespace = Path("/proc/self/ns/pid").stat()
-        identity = f"linux-boot:{boot_id()}:pidns:{namespace.st_dev}:{namespace.st_ino}"
-    except OSError as exc:
-        raise RuntimeProcessError("host_identity_unavailable", str(exc)) from exc
-    return hashlib.sha256(identity.encode("ascii")).hexdigest()

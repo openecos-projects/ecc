@@ -33,9 +33,9 @@ from chipcompiler.diagnostics.workflows import preflight
 from chipcompiler.diagnostics.workflows import preview as plans
 from chipcompiler.diagnostics.workflows import repair as repairs
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
-from chipcompiler.engine.step.chain import iter_workspace_steps
 from chipcompiler.engine.workspace.configuration import apply_workspace_parameters
 from chipcompiler.project.config import ProjectConfig
+from chipcompiler.tools.chain import iter_workspace_steps
 
 __all__ = [
     "CommandContext",
