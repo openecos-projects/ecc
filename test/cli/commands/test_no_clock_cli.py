@@ -466,7 +466,13 @@ def test_no_clock_cli_range_rejects_skipped_boundaries_before_creation(
 
 
 def test_existing_no_clock_workspace_reloads_without_resurrecting_clock_steps(
-    tmp_path, create_cli_project, minimal_ics55_pdk_factory, monkeypatch, capsys, plain_records
+    tmp_path,
+    create_cli_project,
+    minimal_ics55_pdk_factory,
+    monkeypatch,
+    capsys,
+    plain_records,
+    forbid_step_rebuild,
 ):
     from chipcompiler.data.workspace.config import (
         flow_section_from_flow_config,
@@ -506,14 +512,6 @@ def test_existing_no_clock_workspace_reloads_without_resurrecting_clock_steps(
         flow_section,
     )
 
-    class Flow:
-        def __init__(self, workspace):
-            self.workspace = workspace
-
-        def create_step_workspaces(self, **_kwargs):
-            raise AssertionError("a no-op reload must not rebuild step workspaces")
-
-    monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
     before_names = [
         step["name"] for step in json.loads(Path(run_dir, "home", "flow.json").read_text())["steps"]
     ]

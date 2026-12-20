@@ -122,6 +122,7 @@ class TestRunBlocksOnMissingPersistedRoot:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         monkeypatch.setenv("ECC_PDK_ROOT", str(pdk_root))
@@ -140,15 +141,6 @@ class TestRunBlocksOnMissingPersistedRoot:
         self._write_existing_workspace(
             run_dir, step_names, parameters=_base_parameters(pdk_root=str(pdk_root))
         )
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 

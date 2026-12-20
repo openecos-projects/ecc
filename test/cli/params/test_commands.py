@@ -215,13 +215,11 @@ class TestParamSet:
         assert 'mode = "die_size"' in content
 
     def test_pdk_path_param_writes_pdk_overrides(
-        self, tmp_path, monkeypatch, capsys, create_cli_project, plain_records
+        self, tmp_path, minimal_ics55_pdk_factory, capsys, create_cli_project, plain_records
     ):
-        project_dir = create_cli_project()
-        monkeypatch.setattr(
-            "chipcompiler.cli.project.config._validate_pdk_contents",
-            lambda name, root, overrides=None: None,
-        )
+        root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+        (root / "prtech/custom.lef").touch()
+        project_dir = create_cli_project(pdk_root=root)
 
         rc = cli_main.run(
             ["param", "set", "pdk.tech", "prtech/custom.lef", "--project", project_dir]

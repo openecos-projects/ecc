@@ -36,7 +36,8 @@ unstaged and untracked Python files.
 
 Import lower layers directly or use an acyclic dependency within one component.
 Components on the same layer remain independent. Local and type-only imports
-count. The graph includes registry and KLayout dispatch targets. When adding a
+count. Each module is cold-imported in its own interpreter. The graph includes
+registry and KLayout dispatch targets. When adding a
 tool, keep its descriptor, manifest and generated index in sync.
 
 `architecture/ownership.py` assigns canonical packages to components. Legacy
@@ -105,8 +106,9 @@ Verifies parameters reach tool configs correctly through builder/helper propagat
 
 Not z3-based: cross-language contract tests against the canonical fixtures in
 `fixtures/snapshot/` (ADR-0005). Asserts that a snapshot generated from a
-deterministic synthetic workspace matches `v6-valid.json` byte for byte, and
-that the reader rejects every `v6-invalid-*.json` fixture fail-closed. The GUI
+deterministic synthetic workspace matches `v7-valid.json` byte for byte, and
+that the reader rejects every `v7-invalid-*.json` fixture for its individual defect.
+The v6 files remain available for older Studio releases. The GUI
 consumes the same fixtures read-only through the parent repository's ECC
 submodule pin.
 

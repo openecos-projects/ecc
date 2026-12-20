@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from .invocation import probe
+
 MIN_YOSYS_VERSION: tuple[int, ...] = (0, 67)
 MIN_YOSYS_VERSION_STR = "0.67"
 _YOSYS_VERSION_RE = re.compile(r"^(?:Yosys\s+)?(\d+(?:\.\d+)+)(?:\+\d+)?(?=$|\s)")
@@ -151,25 +153,16 @@ def check_slang_support(
     ship it as a plugin loaded via `plugin -i slang`. Accept either form.
     """
     # `help` exits 0 even for unknown commands, so inspect the output text.
-    builtin_check = subprocess.run(
-        yosys_cmd + ["-Q", "-T", "-p", "help read_slang"],
-        cwd=cwd_dir,
-        env=yosys_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        timeout=timeout,
+    builtin_check = probe(
+        yosys_cmd + ["-Q", "-T", "-p", "help read_slang"], yosys_env, timeout, cwd=cwd_dir
     )
     if builtin_check.returncode == 0 and b"No such command" not in builtin_check.stdout:
         return True
 
-    plugin_check = subprocess.run(
-        yosys_cmd + ["-Q", "-T", "-p", "plugin -i slang"],
-        cwd=cwd_dir,
-        env=yosys_env,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        timeout=timeout,
+    plugin_check = probe(
+        yosys_cmd + ["-Q", "-T", "-p", "plugin -i slang"], yosys_env, timeout, cwd=cwd_dir
     )
+    log_file.write(plugin_check.stdout.decode("utf-8", errors="replace"))
     if plugin_check.returncode == 0:
         return True
 
@@ -207,14 +200,7 @@ def get_yosys_version_string(
 ) -> str | None:
     """Query ``yosys -V`` and return the extracted version token, or None on failure."""
     try:
-        result = subprocess.run(
-            yosys_cmd + ["-V"],
-            env=yosys_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout,
-        )
+        result = probe(yosys_cmd + ["-V"], yosys_env, timeout)
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:

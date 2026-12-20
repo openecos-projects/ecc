@@ -2,7 +2,6 @@ import logging
 import os
 import shutil
 import signal
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -100,114 +99,82 @@ def _run_sizer_pass(
     from chipcompiler.runtime.protocol.invocation import InvocationSpec
     from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
-        record_child_termination,
     )
     from chipcompiler.runtime.spi.tool import get_active_managed_runner
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 
     cmd = get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)]
     active_runner = get_active_managed_runner()
-    managed_tool_result_ok = True
-    managed_timed_out = False
-    invalid_result = False
+    attempt_id = str(
+        get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
+    )
+    tool_result_path = None
     if active_runner is not None:
-        attempt_id = str(
-            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
-        )
         from chipcompiler.storage.generation.store import GenerationStore
 
         step_root = Path(step.directory) if step.directory else Path(output_dir)
-        step_id = str(getattr(step, "name", "timing_optimization"))
+        step_id = step.name
         tool_result_path = GenerationStore(step_root, step_id).tool_result_path(
             attempt_id, pass_id, invocation_id
         )
-        spec = InvocationSpec(
-            argv=tuple(cmd),
-            cwd=Path(output_dir),
-            step_id=str(getattr(step, "name", "timing_optimization")),
-            step_kind="timing_optimization",
-            capability="timing.repair@1",
-            tool_id="sizer",
-            tool_version="0.1.0-alpha",
-            attempt_id=attempt_id,
-            invocation_id=invocation_id,
-            pass_id=pass_id,
-            expects_tool_result_json=True,
-            tool_result_path=tool_result_path,
-            log_dir=(Path(log_path).parent if log_path else Path(output_dir)) / invocation_id,
-        )
-        inv_report = active_runner.invoke(spec)
-        if log_path:
-            try:
-                lp = Path(log_path)
-                lp.parent.mkdir(parents=True, exist_ok=True)
-                chunks: list[str] = []
-                for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
-                    if src and src.is_file() and src.resolve() != lp.resolve():
-                        text = src.read_text(encoding="utf-8", errors="replace")
-                        if text:
-                            chunks.append(text)
-                if chunks:
-                    with lp.open("a", encoding="utf-8") as fh:
-                        fh.write("\n".join(chunks) + "\n")
-            except OSError:
-                pass
-        raw_rc = (
-            inv_report.raw_returncode
-            if inv_report.raw_returncode is not None
-            else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
-        )
-        result = subprocess.CompletedProcess(cmd, raw_rc)
-        managed_tool_result_ok = inv_report.tool_result_status == "ok"
-        invalid_result = inv_report.tool_result_status not in {"ok", "failed"}
-        term_rec = (
-            inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
-        )
-        managed_timed_out = bool(inv_report.timed_out) or any(
-            isinstance(ev, dict)
-            and ev.get("reason")
-            in {"step_timeout", "job_timeout", "wall_timeout", "startup_timeout"}
-            and ev.get("dispatch_state") in {"sent", "effective"}
-            for ev in (term_rec.get("stop_events") or ())
-        )
-        record_child_termination(
-            {
-                "attempt_id": inv_report.attempt_id,
-                "invocation_id": inv_report.invocation_id,
-                "tool_id": "sizer",
-                "raw_returncode": raw_rc,
-                "signal_number": inv_report.signal_number
-                if inv_report.signal_number is not None
-                else (-raw_rc if raw_rc < 0 else None),
-                "timed_out": inv_report.timed_out,
-                "stop_events": list(term_rec.get("stop_events") or []),
-                "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
-                "tool_result_status": inv_report.tool_result_status,
-            }
-        )
-    else:
-        result = subprocess.run(
-            cmd,
-            cwd=str(output_dir),
-            stdout=None,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-        # P0-15: Record per-invocation child wait-status into active context collector (NEVER mutate
-        # frozen EccStep!).
-        record_child_termination(
-            {
-                "attempt_id": get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID"),
-                "invocation_id": invocation_id,
-                "tool_id": "sizer",
-                "raw_returncode": result.returncode,
-                "signal_number": (-result.returncode if result.returncode < 0 else None),
-            }
-        )
-    if result.returncode < 0:
+    spec = InvocationSpec(
+        argv=tuple(cmd),
+        cwd=Path(output_dir),
+        step_id=step.name,
+        step_kind="timing_optimization",
+        capability="timing.repair@1",
+        tool_id="sizer",
+        tool_version="0.1.0-alpha",
+        attempt_id=attempt_id,
+        invocation_id=invocation_id,
+        pass_id=pass_id,
+        expects_tool_result_json=tool_result_path is not None,
+        tool_result_path=tool_result_path,
+        log_dir=(Path(log_path).parent if log_path else Path(output_dir)) / invocation_id,
+    )
+    # Standalone Sizer inherits the worker's live stdout. Only SPI attempts
+    # have a trusted staging directory and require tool-result.v1.json.
+    runner = (
+        active_runner
+        if active_runner is not None
+        else ProcessManagedToolRunner(merge_stderr=True, stdout_fd=1)
+    )
+    inv_report = runner.invoke(spec)
+    raw_rc = record_invocation(spec, inv_report)
+    if active_runner is not None and log_path:
+        try:
+            lp = Path(log_path)
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            chunks: list[str] = []
+            for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
+                if src and src.is_file() and src.resolve() != lp.resolve():
+                    text = src.read_text(encoding="utf-8", errors="replace")
+                    if text:
+                        chunks.append(text)
+            if chunks:
+                with lp.open("a", encoding="utf-8") as fh:
+                    fh.write("\n".join(chunks) + "\n")
+        except OSError:
+            pass
+    managed_tool_result_ok = (
+        not spec.expects_tool_result_json or inv_report.tool_result_status == "ok"
+    )
+    invalid_result = spec.expects_tool_result_json and inv_report.tool_result_status not in {
+        "ok",
+        "failed",
+    }
+    term_rec = inv_report.termination_record
+    managed_timed_out = bool(inv_report.timed_out) or any(
+        isinstance(ev, dict)
+        and ev.get("reason") in {"step_timeout", "job_timeout", "wall_timeout", "startup_timeout"}
+        and ev.get("dispatch_state") in {"sent", "effective"}
+        for ev in (term_rec.get("stop_events") or ())
+    )
+    if raw_rc < 0:
         from chipcompiler.data.step.failure_types import FailureKind
         from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 
-        signum = -result.returncode
+        signum = -raw_rc
         if managed_timed_out and signum not in FATAL_NATIVE_SIGNAL_CODES:
             code = "resource.step_timeout"
             err_kind = FailureKind.TOOL_ERROR.value
@@ -216,7 +183,7 @@ def _run_sizer_pass(
             code = FATAL_NATIVE_SIGNAL_CODES.get(signum, "step.killed")
             err_kind = FailureKind.TOOL_CRASH.value
             conf = "confirmed" if signum in FATAL_NATIVE_SIGNAL_CODES else "unknown"
-        reason = _termination_reason(result.returncode)
+        reason = _termination_reason(raw_rc)
         logger.error(
             "%s crashed for step %s: %s, fatal_log_line=%r",
             label,
@@ -232,7 +199,7 @@ def _run_sizer_pass(
                 substage=label,
                 confidence=conf,
                 facts={
-                    "raw_returncode": result.returncode,
+                    "raw_returncode": raw_rc,
                     "signal_number": signum,
                     "pass": label,
                 },
@@ -250,12 +217,12 @@ def _run_sizer_pass(
                 substage=invocation_id,
             )
         )
-    if result.returncode != 0 or not managed_tool_result_ok or not _has_staging_outputs(step):
+    if raw_rc != 0 or not managed_tool_result_ok or not _has_staging_outputs(step):
         logger.error(
             "%s failed for step %s: %s, tool_result_ok=%s, staging present=%s, fatal_log_line=%r",
             label,
             step.name,
-            _termination_reason(result.returncode),
+            _termination_reason(raw_rc),
             managed_tool_result_ok,
             _has_staging_outputs(step),
             _first_fatal_log_line(log_path),

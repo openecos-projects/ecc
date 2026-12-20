@@ -93,122 +93,80 @@ def run_klayout_batch(
     from chipcompiler.runtime.protocol.termination import (
         get_active_attempt_id,
         get_active_upstream_generations,
-        record_child_termination,
     )
     from chipcompiler.runtime.spi.tool import get_active_managed_runner
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 
     log_file = Path(log_path)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     active_runner = get_active_managed_runner()
-    if active_runner is not None:
-        attempt_id = str(
-            get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout"
-        )
-        step_id = step_id or _STEP.get()
-        spec = InvocationSpec(
-            argv=tuple(cmd),
-            cwd=log_file.parent,
-            step_id=step_id,
-            step_kind=step_id,
-            capability=step_capability(step_id),
-            upstream_generation_ids=get_active_upstream_generations(),
-            tool_id="klayout",
-            tool_version="unknown",
-            attempt_id=attempt_id,
-            invocation_id="klayout_batch",
-            timeout_sec=float(timeout_s),
-            log_dir=log_file.parent,
-        )
-        inv_report = active_runner.invoke(spec)
-        raw_rc = (
-            inv_report.raw_returncode
-            if inv_report.raw_returncode is not None
-            else (-inv_report.signal_number if inv_report.signal_number is not None else 1)
-        )
-        term_rec = (
-            inv_report.termination_record if isinstance(inv_report.termination_record, dict) else {}
-        )
-        record_child_termination(
-            {
-                "attempt_id": attempt_id,
-                "invocation_id": "klayout_batch",
-                "tool_id": "klayout",
-                "raw_returncode": raw_rc,
-                "signal_number": inv_report.signal_number
-                if inv_report.signal_number is not None
-                else (-raw_rc if raw_rc < 0 else None),
-                "timed_out": inv_report.timed_out,
-                "stop_events": list(term_rec.get("stop_events") or []),
-                "effective_stop_event_id": term_rec.get("effective_stop_event_id"),
-                "tool_result_status": inv_report.tool_result_status,
-            }
-        )
-        events = term_rec.get("stop_events") or []
-        effective = term_rec.get("effective_stop_event_id")
+    runner = active_runner if active_runner is not None else ProcessManagedToolRunner()
+    attempt_id = str(get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout")
+    step_id = step_id or _STEP.get()
+    spec = InvocationSpec(
+        argv=tuple(cmd),
+        cwd=log_file.parent if active_runner is not None else Path.cwd(),
+        step_id=step_id,
+        step_kind=step_id,
+        capability=step_capability(step_id),
+        upstream_generation_ids=get_active_upstream_generations(),
+        tool_id="klayout",
+        tool_version="unknown",
+        attempt_id=attempt_id,
+        invocation_id="klayout_batch",
+        timeout_sec=float(timeout_s),
+        log_dir=log_file.parent if active_runner is not None else log_file.parent / "klayout_batch",
+    )
+    inv_report = runner.invoke(spec)
+    raw_rc = record_invocation(spec, inv_report)
+    term_rec = inv_report.termination_record
+    events = term_rec.get("stop_events") or []
+    effective = term_rec.get("effective_stop_event_id")
+    reason = next(
+        (
+            event.get("reason")
+            for event in events
+            if isinstance(event, Mapping)
+            and (
+                (effective and event.get("event_id") == effective)
+                or (
+                    not effective
+                    and event.get("dispatch_state") in {"effective", "blocked_remaining_steps"}
+                )
+            )
+        ),
+        None,
+    )
+    if not effective and not reason and (raw_rc or inv_report.timed_out):
         reason = next(
             (
                 event.get("reason")
                 for event in events
-                if isinstance(event, Mapping)
-                and (
-                    (effective and event.get("event_id") == effective)
-                    or (
-                        not effective
-                        and event.get("dispatch_state") in {"effective", "blocked_remaining_steps"}
-                    )
-                )
+                if isinstance(event, Mapping) and event.get("dispatch_state") == "sent"
             ),
             None,
         )
-        if not effective and not reason and (raw_rc or inv_report.timed_out):
-            reason = next(
-                (
-                    event.get("reason")
-                    for event in events
-                    if isinstance(event, Mapping) and event.get("dispatch_state") == "sent"
-                ),
-                None,
-            )
-        stdout = _log_text(inv_report.stdout_log_path)
-        stderr = _log_text(inv_report.stderr_log_path)
-        completed = subprocess.CompletedProcess(cmd, raw_rc, stdout, stderr)
-        if inv_report.timed_out or effective or reason:
-            from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
-            from chipcompiler.runtime.protocol.termination import STOP_REASON_CODE
+    stdout = _log_text(inv_report.stdout_log_path)
+    stderr = _log_text(inv_report.stderr_log_path)
+    completed = subprocess.CompletedProcess(cmd, raw_rc, stdout, stderr)
+    if inv_report.timed_out or effective or reason:
+        from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
+        from chipcompiler.runtime.protocol.termination import STOP_REASON_CODE
 
-            with suppress(OSError):
-                _save_log(log_file, stdout, stderr)
-            if reason in {"step_timeout", "startup_timeout", "wall_timeout", "job_timeout"} or (
-                inv_report.timed_out and not reason
-            ):
-                raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout, stderr=stderr)
-            raise StepDiagnosticError(
-                StructuredStepError(
-                    code=STOP_REASON_CODE.get(str(reason), "worker.interrupted"),
-                    message=f"KLayout {step_id} stopped: {reason or effective}",
-                    kind="cancelled" if reason == "user_cancel" else "interrupted",
-                    substage=step_id,
-                    facts={"reason": reason, "effective_stop_event_id": effective},
-                )
+        with suppress(OSError):
+            _save_log(log_file, stdout, stderr)
+        if reason in {"step_timeout", "startup_timeout", "wall_timeout", "job_timeout"} or (
+            inv_report.timed_out and not reason
+        ):
+            raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout, stderr=stderr)
+        raise StepDiagnosticError(
+            StructuredStepError(
+                code=STOP_REASON_CODE.get(str(reason), "worker.interrupted"),
+                message=f"KLayout {step_id} stopped: {reason or effective}",
+                kind="cancelled" if reason == "user_cancel" else "interrupted",
+                substage=step_id,
+                facts={"reason": reason, "effective_stop_event_id": effective},
             )
-    else:
-        completed = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        record_child_termination(
-            {
-                "attempt_id": str(
-                    get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or "att_klayout"
-                ),
-                "invocation_id": "klayout_batch",
-                "tool_id": "klayout",
-                "raw_returncode": completed.returncode,
-                "signal_number": (-completed.returncode if completed.returncode < 0 else None),
-            }
         )
     _save_log(log_file, completed.stdout, completed.stderr)
     return completed

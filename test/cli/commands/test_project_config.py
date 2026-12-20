@@ -268,13 +268,13 @@ def test_project_set_does_not_warn_without_a_timing_input(
 
 
 def test_project_show_reads_nested_pdk_overrides_and_flow_fields(
-    tmp_path, capsys, create_cli_project, monkeypatch, plain_records
+    tmp_path, capsys, create_cli_project, minimal_ics55_pdk_factory, plain_records
 ):
-    project_dir = create_cli_project()
-    monkeypatch.setattr(
-        "chipcompiler.cli.project.config._validate_pdk_contents",
-        lambda name, root, overrides=None: None,
-    )
+    root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    for name in ("tech/custom.lef", "tech/layer.map", "gds/std.gds", "gds/io.gds"):
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).touch()
+    project_dir = create_cli_project(pdk_root=root)
 
     for args in (
         ["project", "set", "pdk.overrides.tech", "tech/custom.lef"],

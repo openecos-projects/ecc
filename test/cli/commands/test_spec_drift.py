@@ -99,23 +99,13 @@ class TestRunWarnsOnSpecDrift:
             run_dir, parameters or _base_parameters(), {"preset": "rtl2gds"}
         )
 
-    def _noop_run(self, project_dir, monkeypatch):
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-            def create_step_workspaces(self, *, executable_steps=None):
-                raise AssertionError("no-op run must not rebuild step workspaces")
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
-        return cli_main.run(["run", "--project", project_dir, "--plain"])
-
     def test_run_warns_when_params_drifted_from_the_snapshot(
         self,
         tmp_path,
         capsys,
         create_cli_project,
         minimal_ics55_pdk_factory,
+        forbid_step_rebuild,
         monkeypatch,
         plain_records,
     ):
@@ -139,7 +129,7 @@ class TestRunWarnsOnSpecDrift:
         params_mtime = os.path.getmtime(os.path.join(run_dir, "home", "params.toml"))
         _write_snapshot(run_dir, mtime=params_mtime - 100)
 
-        rc = self._noop_run(project_dir, monkeypatch)
+        rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 
         assert rc == 0
         records = plain_records(capsys.readouterr().out)
@@ -152,6 +142,7 @@ class TestRunWarnsOnSpecDrift:
         capsys,
         create_cli_project,
         minimal_ics55_pdk_factory,
+        forbid_step_rebuild,
         monkeypatch,
         plain_records,
     ):
@@ -175,7 +166,7 @@ class TestRunWarnsOnSpecDrift:
         params_mtime = os.path.getmtime(os.path.join(run_dir, "home", "params.toml"))
         _write_snapshot(run_dir, mtime=params_mtime + 100)
 
-        rc = self._noop_run(project_dir, monkeypatch)
+        rc = cli_main.run(["run", "--project", project_dir, "--plain"])
 
         assert rc == 0
         records = plain_records(capsys.readouterr().out)

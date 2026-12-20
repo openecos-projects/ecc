@@ -8,9 +8,11 @@ from pathlib import Path
 from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.layout import YosysStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
+from chipcompiler.tools.yosys.invocation import yosys_invocation
 from chipcompiler.tools.yosys.metrics import build_step_metrics
 from chipcompiler.tools.yosys.subflow import YosysSubFlow
 from chipcompiler.tools.yosys.utility import (
@@ -334,29 +336,16 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                     for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
                         if p.is_file():
                             p.unlink()
-            result = subprocess.run(
-                cmd,
-                cwd=cwd_dir,
-                env=yosys_env,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-            )
-            from chipcompiler.runtime.protocol.termination import record_child_termination
+            log_file.flush()
+            spec = yosys_invocation(cmd, Path(cwd_dir), yosys_env, "yosys_main")
+            runner = ProcessManagedToolRunner(merge_stderr=True, stdout_fd=log_file.fileno())
+            returncode = record_invocation(spec, runner.invoke(spec))
 
-            record_child_termination(
-                {
-                    "invocation_id": "yosys_main",
-                    "tool_id": "yosys",
-                    "raw_returncode": result.returncode,
-                    "signal_number": (-result.returncode if result.returncode < 0 else None),
-                }
-            )
-
-        if result.returncode != 0:
+        if returncode != 0:
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             logger.error(
                 "yosys exited with non-zero status (%s); refusing to accept output netlists",
-                result.returncode,
+                returncode,
             )
             return False
 
@@ -426,7 +415,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 "yosys exit code: %s",
                 step.output.verilog,
                 golden_path,
-                result.returncode,
+                returncode,
             )
             return False
 

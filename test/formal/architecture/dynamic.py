@@ -12,6 +12,7 @@ from .graph import ROOT, Edge
 TOOLS_ROOT = ROOT / "chipcompiler/tools"
 REGISTRY = "chipcompiler.tools.registry"
 KLAYOUT = "chipcompiler.tools.klayout_tool.runner"
+_CHIP_FINISH = "chipcompiler.tools.klayout_tool.chip_finish"
 BUILD_MODULE = "chipcompiler._build_info"
 
 # An entry matches the enclosing function and the exact expression at its load site.
@@ -24,6 +25,11 @@ SITES = {
 }
 # Each variable reaching a designated loader must still come from its declared source.
 _BINDINGS = {
+    (_CHIP_FINISH, "run_chip_finish"): {
+        "sealring_script": (
+            'sealring_script = step_io.pdk_file(workspace, "klayout_sealring_script")'
+        ),
+    },
     (REGISTRY, "_import_symbol"): {
         "mod_name": "mod_name, attr_name = _assert_trusted_entrypoint(tool_id, entrypoint)"
     },
@@ -41,43 +47,105 @@ _LOADERS = {
     "__import__",
     "import_module",
     "run_module",
+    "run_path",
+    "resolve_name",
     "spec_from_file_location",
     "SourceFileLoader",
     "SourcelessFileLoader",
 }
 
 
-def imports(tree: ast.Module) -> Iterator[tuple[str, ast.Call]]:
-    """Catch renamed imports too. Do not allow passing a loader around as a value."""
-    names = set(_LOADERS)
+_LOADER_MODULES = {
+    "__builtins__",
+    "builtins",
+    "importlib",
+    "importlib.util",
+    "importlib.machinery",
+    "runpy",
+    "pkgutil",
+}
+
+
+def _literal_name(expr: ast.expr) -> str | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left, right = _literal_name(expr.left), _literal_name(expr.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _loader_aliases(nodes: list[ast.AST], modules: set[str], getters: set[str]) -> None:
+    """Follow simple assignments, including those in functions defined before the import."""
+    bindings = []
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            bindings.extend((target, node.value) for target in node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            bindings.append((node.target, node.value))
+    while True:
+        count = len(modules) + len(getters)
+        for target, value in bindings:
+            if not isinstance(target, ast.Name):
+                continue
+            if isinstance(value, ast.Name):
+                if value.id in modules:
+                    modules.add(target.id)
+                if value.id in getters:
+                    getters.add(target.id)
+            elif isinstance(value, ast.Attribute):
+                if value.attr == "getattr":
+                    getters.add(target.id)
+                if ast.unparse(value) in _LOADER_MODULES:
+                    modules.add(target.id)
+        if count == len(modules) + len(getters):
+            return
+
+
+def imports(tree: ast.Module) -> Iterator[tuple[str, str, ast.Call]]:
+    """Resolve renamed loaders and reject indirect access through loader namespaces."""
+    names = {name: name for name in _LOADERS}
+    modules = set(_LOADER_MODULES)
+    getters = {"getattr"}
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parents[child] = node
-        if isinstance(node, ast.ImportFrom) and node.module in {
-            "builtins",
-            "importlib",
-            "importlib.util",
-            "importlib.machinery",
-            "runpy",
-        }:
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name in _LOADER_MODULES:
+                    modules.add(item.asname or item.name)
+        if isinstance(node, ast.ImportFrom) and node.module in _LOADER_MODULES:
             for item in node.names:
                 assert item.name != "*", f"Cannot resolve wildcard loader on line {node.lineno}"
+                alias = item.asname or item.name
                 if item.name in _LOADERS:
-                    names.add(item.asname or item.name)
+                    names[alias] = item.name
+                elif item.name == "getattr":
+                    getters.add(alias)
+                elif f"{node.module}.{item.name}" in _LOADER_MODULES:
+                    modules.add(alias)
+    _loader_aliases(list(parents), modules, getters)
     for node in parents:
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "getattr"
-            and len(node.args) > 1
-            and isinstance(node.args[1], ast.Constant)
-            and node.args[1].value in _LOADERS
-        ):
-            raise AssertionError(f"Indirect dynamic loader at line {node.lineno}")
-        direct = isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names
-        qualified = isinstance(node, ast.Attribute) and node.attr in _LOADERS
-        if not (direct or qualified):
+        if isinstance(node, ast.Call) and len(node.args) >= 2:
+            fn = node.func
+            if (isinstance(fn, ast.Name) and fn.id in getters) or (
+                isinstance(fn, ast.Attribute) and fn.attr == "getattr"
+            ):
+                name = _literal_name(node.args[1])
+                root = node.args[0]
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if name in _LOADERS or (
+                    isinstance(root, ast.Name) and root.id in modules and name is None
+                ):
+                    raise AssertionError(f"Indirect dynamic loader at line {node.lineno}")
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names:
+            loader = names[node.id]
+        elif isinstance(node, ast.Attribute) and node.attr in _LOADERS:
+            loader = node.attr
+        else:
             continue
         call = parents[node]
         assert isinstance(call, ast.Call) and call.func is node, (
@@ -88,7 +156,7 @@ def imports(tree: ast.Module) -> Iterator[tuple[str, ast.Call]]:
             enclosing, (ast.FunctionDef, ast.AsyncFunctionDef)
         ):
             enclosing = parents[enclosing]
-        yield getattr(enclosing, "name", "<module>"), call
+        yield getattr(enclosing, "name", "<module>"), loader, call
 
 
 def _check_bindings(tree: ast.Module, source: str, function: str, line: int) -> None:
@@ -110,21 +178,72 @@ def _check_bindings(tree: ast.Module, source: str, function: str, line: int) -> 
         assert any(ast.dump(n) == expected for n in definition.body), label
 
 
+def _external_sealring(tree: ast.Module, call: ast.Call) -> bool:
+    """Only the unmodified PDK script argument may reach run_path."""
+    expected = ast.parse('runpy.run_path(str(script_path), run_name="__main__")', mode="eval")
+    if ast.dump(call) != ast.dump(expected.body):
+        return False
+    helpers = [
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_sealring_script"
+    ]
+    if len(helpers) != 1:
+        return False
+    helper = helpers[0]
+    if not any(arg.arg == "script_path" for arg in helper.args.kwonlyargs):
+        return False
+    if any(
+        isinstance(n, ast.Name) and n.id == "script_path" and isinstance(n.ctx, ast.Store)
+        for n in ast.walk(helper)
+    ):
+        return False
+    caller = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_chip_finish"),
+        None,
+    )
+    if caller is None:
+        return False
+    references = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == helper.name]
+    if len(references) != 1:
+        return False
+    calls = [n for n in ast.walk(caller) if isinstance(n, ast.Call) and n.func is references[0]]
+    if not calls or not any(
+        kw.arg == "script_path"
+        and isinstance(kw.value, ast.Name)
+        and kw.value.id == "sealring_script"
+        for kw in calls[0].keywords
+    ):
+        return False
+    _check_bindings(tree, _CHIP_FINISH, caller.name, calls[0].lineno)
+    return True
+
+
 def loader_sites(source: str, tree: ast.Module) -> dict[str, int]:
     found = {}
-    for function, call in imports(tree):
+    external_script = False
+    for function, loader, call in imports(tree):
         label = f"{source}:{call.lineno} {ast.unparse(call)}"
-        assert len(call.args) == 1 and not call.keywords, label
+        if loader == "run_path":
+            assert (
+                source == _CHIP_FINISH
+                and function == "_run_sealring_script"
+                and not external_script
+                and _external_sealring(tree, call)
+            ), f"Undeclared dynamic import {label}"
+            external_script = True
+            continue
+        assert len(call.args) == 1 and not call.keywords, f"Undeclared dynamic import {label}"
         arg = call.args[0]
         if (
             isinstance(arg, ast.Constant)
             and isinstance(arg.value, str)
             and not arg.value.startswith(".")
-            and arg.value.partition(".")[0] != "chipcompiler"
+            and arg.value.partition(":")[0].partition(".")[0] != "chipcompiler"
         ):
             continue
         expected = SITES.get((source, function))
-        assert expected and function not in found, f"Undeclared dynamic import {label}"
+        assert loader == "import_module" and expected and function not in found, (
+            f"Undeclared dynamic import {label}"
+        )
         assert ast.dump(arg) == ast.dump(ast.parse(expected, mode="eval").body), label
         _check_bindings(tree, source, function, call.lineno)
         found[function] = call.lineno

@@ -1,10 +1,10 @@
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StateEnum, StepEnum, Workspace
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.tools.ecc_sizer import builder, runner
 from chipcompiler.tools.ecc_sizer.measurements import (
     DualCornerSlack,
@@ -12,6 +12,7 @@ from chipcompiler.tools.ecc_sizer.measurements import (
     parse_dual_corner_slack,
     parse_opensta_drv_summary,
 )
+from test.tools.managed import completed
 
 from ._sizer_helpers import _patch_success_legalize, _subflow_states, _workspace, _write_staging
 
@@ -184,13 +185,13 @@ def test_clean_or_missing_hold_summary_skips_recovery(timing_step, legalize, mon
     setup_log = _summary("Initial", 3, -0.44) + _summary("Final", 0, 0.154) + _slack(0, -0.1)
     logs = iter((setup_log, hold_log))
 
-    def fake_run(*args, **kwargs):
+    def fake_run(self, spec):
         with step.log.file.open("a") as stream:
             stream.write(next(logs))
         _write_staging(step)
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     assert runner.run_step(workspace, step)
     assert list(logs) == []
     assert not builder.sizer_post_dp_cmd(step).exists()
@@ -207,7 +208,8 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
     setup_v = builder.sizer_setup_staging_verilog(step)
     calls = []
 
-    def fake_run(command, cwd, **kwargs):
+    def fake_run(self, spec):
+        command, cwd = spec.argv, spec.cwd
         calls.append((Path(command[2]), Path(command[4])))
         number = len(calls)
         assert not output_def.exists() and not output_v.exists()
@@ -230,9 +232,9 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
         if number != fail_pass:
             output_def.write_text(f"def {number}")
             output_v.write_text(f"v {number}")
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     assert runner.run_step(workspace, step) is (fail_pass is None)
     hold = (step.script.sizer_hold_env, step.script.sizer_hold_cmd)
     expected = [
@@ -326,7 +328,8 @@ def test_pre_dp_hold_fallback(
         ]
     )
 
-    def fake_run(command, **kwargs):
+    def fake_run(self, spec):
+        command = spec.argv
         expected_cmd, stage, log = passes.pop(0)
         assert Path(command[4]) == expected_cmd
         assert not output_def.exists() and not output_v.exists()
@@ -342,10 +345,10 @@ def test_pre_dp_hold_fallback(
             stream.write(log)
         output_def.write_text(f"{stage} def")
         output_v.write_text(f"{stage} v")
-        return SimpleNamespace(returncode=returncode if stage == "pre" else 0)
+        return completed(spec, returncode if stage == "pre" else 0)
 
     monkeypatch.setattr(runner, "refine_layout_timing_dp", refine)
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
     assert runner.run_step(workspace, step)
     assert not passes
     assert legalize.seen == [(step, output_def, output_v, False)]

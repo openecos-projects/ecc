@@ -221,37 +221,28 @@ class TestStatus:
             f.write("not valid json{{{")
 
         rc = cli_main.run(["status", "--project", project_dir])
-        assert rc == 1
+        assert rc == 23
+        output = capsys.readouterr().out
+        assert "contract.workspace_schema_incompatible" in output
+        assert "home/flow.json is unreadable or corrupt" in output
 
 
 class TestCorruptFlowJson:
-    """Non-dict flow.json must be reported as corrupt, not missing."""
-
-    def test_array_flow_json_is_corrupt(self, tmp_path, capsys, create_cli_project, plain_records):
+    @pytest.mark.parametrize("payload", [[], "bad"], ids=["array", "string"])
+    def test_non_object_is_incompatible(self, capsys, create_cli_project, plain_records, payload):
         project_dir = create_cli_project()
-        run_dir = os.path.join(project_dir, "default")
-        home = os.path.join(run_dir, "home")
-        os.makedirs(home, exist_ok=True)
-        with open(os.path.join(home, "flow.json"), "w") as f:
-            json.dump([], f)
+        home = Path(project_dir, "default/home")
+        home.mkdir(parents=True)
+        flow = home / "flow.json"
+        contents = json.dumps(payload)
+        flow.write_text(contents)
 
-        rc = cli_main.run(["status", "--plain", "--project", project_dir])
-        assert rc == 1
-        records = plain_records(capsys.readouterr().out)
-        assert records[0].get("status") == "corrupt"
-
-    def test_string_flow_json_is_corrupt(self, tmp_path, capsys, create_cli_project, plain_records):
-        project_dir = create_cli_project()
-        run_dir = os.path.join(project_dir, "default")
-        home = os.path.join(run_dir, "home")
-        os.makedirs(home, exist_ok=True)
-        with open(os.path.join(home, "flow.json"), "w") as f:
-            json.dump("bad", f)
-
-        rc = cli_main.run(["status", "--plain", "--project", project_dir])
-        assert rc == 1
-        records = plain_records(capsys.readouterr().out)
-        assert records[0].get("status") == "corrupt"
+        assert cli_main.run(["status", "--plain", "--project", project_dir]) == 23
+        (record,) = plain_records(capsys.readouterr().out)
+        assert record["kind"] == "error"
+        assert record["code"] == "contract.workspace_schema_incompatible"
+        assert record["message"] == "Workspace home/flow.json must be a JSON object."
+        assert flow.read_text() == contents
 
 
 class TestRunStatusStates:

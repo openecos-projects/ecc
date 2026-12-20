@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from chipcompiler.cli import main as cli_main
+from test.flow_fixture import current_flow_document
 
 
 def test_repeated_workspace_create_does_not_resume_flow(
@@ -83,12 +84,12 @@ def _existing_workspace(capsys, create_cli_project, manifest_stubs, flow_mocks):
     flow_json = home / "flow.json"
     flow_json.write_text(
         json.dumps(
-            {
-                "steps": [
+            current_flow_document(
+                [
                     {"name": "synthesis", "tool": "yosys", "state": "Success"},
-                    {"name": "Floorplan", "tool": "ecc", "state": "Pending"},
+                    {"name": "post_floorplan", "tool": "ecc", "state": "Unstart"},
                 ]
-            }
+            )
         )
     )
     flow_mocks.flow.instances = []

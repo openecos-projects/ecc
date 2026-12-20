@@ -57,13 +57,9 @@ class EngineDB:
         from chipcompiler.runtime.protocol.termination import is_in_step_worker
 
         if is_in_step_worker():
-            # The wrapper constructor imports this same singleton. Protect all
-            # initialization, including init_config, before handing it to iDB.
-            from importlib import import_module
+            from chipcompiler.tools.ecc.runtime_contract import prepare_worker_binding
 
-            from chipcompiler.tools.ecc.native_guard import install_native_crash_guard
-
-            install_native_crash_guard(import_module("ecc_tools_bin.ecc_py"), tool_id="ecc")
+            prepare_worker_binding(step.name)
 
         from chipcompiler.tools.ecc import create_db_engine
         from chipcompiler.tools.ecc.runner import EccDesignReadError
