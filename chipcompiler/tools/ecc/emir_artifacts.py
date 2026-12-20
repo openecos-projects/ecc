@@ -1,8 +1,6 @@
 """Publication policy for iEMIR's native report artifacts."""
 
 import csv
-import hashlib
-import json
 from collections.abc import Iterator
 from heapq import nlargest
 from math import isfinite
@@ -14,60 +12,12 @@ from chipcompiler.utility.compressed_io import move_file_atomic
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
 
-def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path | None) -> None:
-    """Remove derived IR results before a rerun, including failed attempts."""
-    if geometry_manifest is not None:
-        root = Path(geometry_manifest).parent / "ir"
-        for name in ("ir_drop.json", ".ir_drop.json.tmp"):
-            (root / name).unlink(missing_ok=True)
+def discard_ir_snapshot(data_dir: str | Path) -> None:
+    """Remove derived IR/EM display artifacts before a rerun, including failed attempts."""
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    for pattern in ("ir_drop.json", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
+    for pattern in ("ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
         for path in reporter.glob(pattern):
             path.unlink(missing_ok=True)
-
-
-def publish_ir_snapshot(
-    data_dir: str | Path, geometry_manifest: str | Path, *, fallback_dir: str | Path | None = None
-) -> None:
-    """Bind native structured IR samples to the just-saved geometry snapshot."""
-    reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    if any(reporter.glob("*.gdisplay")):
-        return  # Native binary assets are bound by the shared geometry publisher.
-    source = reporter / "ir_drop.json"
-    if not source.is_file() and fallback_dir is not None:
-        candidate = Path(fallback_dir) / "ir_drop.json"
-        if candidate.is_file():
-            source = candidate
-    if not source.is_file():
-        return  # Older ecc-tools runtimes still publish their textual reports.
-    manifest = Path(geometry_manifest)
-    if not manifest.is_file():
-        raise FileNotFoundError(f"EMIR geometry snapshot is missing: {manifest}")
-    document = json.loads(source.read_text())
-    fields = dict(line.split("=", 1) for line in manifest.read_text().splitlines() if "=" in line)
-    if (
-        document.get("schema") != "ecos.emir.ir.v1"
-        or document.get("coordinate_unit") != "dbu"
-        or document.get("dbu_per_micron") != int(fields["dbu_per_micron"])
-    ):
-        raise ValueError("IR spatial data and geometry have incompatible units")
-    document["geometry_manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    target = manifest.parent / "ir" / source.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp")
-    temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False))
-    temporary.replace(target)
-
-
-def refresh_ir_snapshot(step) -> None:
-    """Rebind legacy IR when another reporter updated the shared geometry manifest."""
-    manifest = step.output.geometry_manifest
-    if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
-        publish_ir_snapshot(
-            step.data.steps["emir"],
-            manifest,
-            fallback_dir=getattr(getattr(step, "report", None), "dir", None),
-        )
 
 
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
@@ -80,24 +30,14 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     if not report_paths:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
-    has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
     published_names = {
-        path.name
-        for path in report_paths
-        if path.suffix not in {".gdisplay", ".tmp"}
-        and not (has_binary_display and path.name == "ir_drop.json")
+        path.name for path in report_paths if path.suffix not in {".gdisplay", ".tmp"}
     }
     report_root = Path(report_dir)
-    if report_root.is_dir():
-        for stale in report_root.glob("*.ir.worst"):
-            if stale.name not in published_names:
-                stale.unlink(missing_ok=True)
-        if "ir_windows.tsv" not in published_names:
-            (report_root / "ir_windows.tsv").unlink(missing_ok=True)
+    if report_root.is_dir() and "ir_windows.tsv" not in published_names:
+        (report_root / "ir_windows.tsv").unlink(missing_ok=True)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
-            continue
-        if has_binary_display and source_path.name == "ir_drop.json":
             continue
         target_path = report_root / source_path.relative_to(reporter_dir)
         move_file_atomic(source_path, target_path)
