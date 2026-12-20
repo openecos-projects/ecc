@@ -560,7 +560,6 @@ def test_checklist_gate_blocks_the_step_after_a_synced_blocked_prerequisite(tmp_
                     "tier": "guided",
                     "label_key": "diagnostic.action.inspect_checklist",
                     "label_fallback": "Inspect the checklist",
-                    "cli_command": "ecc report checklist",
                 }
             ],
             "hint": "The checklist of routing blocks the steps after it; ecc report checklist "
