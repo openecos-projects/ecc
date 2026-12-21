@@ -163,7 +163,7 @@ def _PDK_ICS55_V2(resolved_root: Path) -> PDK:
         stdcell_dir / f"ICsprout55_SC9T_BASIC_{vt}" / "lef" / f"ICsprout55_9T{vt}_basic.lef"
         for vt in variants
     ]
-    from .profiles import CORE, liberty_path
+    from .profile_catalog import CORE, liberty_path
 
     # Keep synthesis on MAX even when the installation has other corners.
     lib_paths = [resolved_root / liberty_path(vt, CORE[0]) for vt in variants]

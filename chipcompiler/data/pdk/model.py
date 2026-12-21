@@ -182,7 +182,7 @@ class PDK:
                 f"PDK CDL file not found: {path}" for path in self.cdl if not path.is_file()
             )
         if self.config_variant == "ics55-v2" and missing:
-            from .profiles import missing_tier
+            from .profile_catalog import missing_tier
 
             if tier := missing_tier(path for path in self.libs if path in missing):
                 errors.append(f"{tier.missing_pdk_tier}. Run `{tier.install_hint}`.")
