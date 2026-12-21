@@ -21,7 +21,6 @@ from chipcompiler.tools.ecc.emir_artifacts import (
     discard_ir_snapshot,
     emir_feature_summary,
     publish_emir_reports,
-    publish_ir_snapshot,
     technology_is_synthetic,
 )
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
@@ -42,7 +41,7 @@ def run_emir(
     ops: StepOperations,
 ) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
+    discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value])
     config = json_read(workspace.config[StepEnum.EMIR.value])
     allow_unmapped = config.get("allow_unmapped_pg_pins", False)
     if allow_unmapped:
@@ -114,12 +113,6 @@ def run_emir(
         return False
     native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
     report_dir = step.report.dir
-    try:
-        if step.output.geometry_manifest is not None:
-            publish_ir_snapshot(step.data.steps[StepEnum.EMIR.value], step.output.geometry_manifest)
-    except (OSError, ValueError, KeyError) as error:
-        workspace._runtime_publication_degraded = True
-        workspace.logger.warning("Failed to publish IR spatial data: %s", error)
     if report_dir is None:
         workspace._runtime_publication_degraded = True
         workspace.logger.warning("EMIR report directory is not configured")
