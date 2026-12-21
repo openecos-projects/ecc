@@ -22,6 +22,14 @@ from chipcompiler.storage.generation.verify import MANIFEST_NAME
 from .models import SealedAssembly
 
 _RENAME_NOREPLACE = 1
+_RENAMEAT2_FS_UNSUPPORTED_ERRNOS = frozenset(
+    {
+        errno.EINVAL,
+        errno.ENOSYS,
+        errno.EOPNOTSUPP,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
 
 # (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns, sha256_hex)
 StagingFileSnapshot = tuple[int, int, int, int, int, str]
@@ -86,6 +94,43 @@ def rename_dir_noreplace(
             f"Generation '{attempt_id}' already exists; generations are immutable.",
             category="concurrency",
         )
+    if err in _RENAMEAT2_FS_UNSUPPORTED_ERRNOS:
+        # NFSv3 and some network/FUSE mounts reject renameat2 flags with EINVAL/EOPNOTSUPP.
+        # Under the caller's exclusive generation-store lock, verify destination non-existence
+        # via dir_fd lstat so pre-existing empty directories survive untouched, then publish via
+        # POSIX dir_fd rename preserving the sealed directory inode.
+        try:
+            os.lstat(dst_name, dir_fd=dst_dir_fd)
+        except FileNotFoundError:
+            pass
+        except OSError as stat_exc:
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Destination probe before NFS fallback for generation '{attempt_id}' "
+                f"failed: {stat_exc}",
+                category="concurrency",
+            ) from stat_exc
+        else:
+            raise GenerationCommitError(
+                "artifact.generation_exists",
+                f"Generation '{attempt_id}' already exists; generations are immutable.",
+                category="concurrency",
+            )
+        try:
+            os.rename(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+            return
+        except OSError as rename_exc:
+            if rename_exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR):
+                raise GenerationCommitError(
+                    "artifact.generation_exists",
+                    f"Generation '{attempt_id}' already exists; generations are immutable.",
+                    category="concurrency",
+                ) from rename_exc
+            raise GenerationCommitError(
+                "workspace.revision_conflict",
+                f"Fallback publication of generation '{attempt_id}' failed: {rename_exc}",
+                category="concurrency",
+            ) from rename_exc
     raise GenerationCommitError(
         "workspace.revision_conflict",
         f"Atomic no-replace publication of generation '{attempt_id}' failed: "
