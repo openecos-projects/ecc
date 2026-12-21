@@ -624,3 +624,39 @@ def test_r22_04_repeated_sibling_moves_blocked_by_staging_quiescence(tmp_path: P
     assert (res.generation_dir / "d1" / "keep.v").read_bytes() == b"keep"
     assert (res.generation_dir / "d2" / "mover.v").read_bytes() == b"mover"
     assert evaluate_resume_eligibility(store).eligible is True
+
+
+def test_r20_04c_rename_dir_noreplace_nfsv3_einval_fallback(tmp_path: Path, monkeypatch):
+    """NFSv3 rejects renameat2(RENAME_NOREPLACE) with EINVAL; fallback must publish cleanly
+    when destination is absent while still preserving pre-existing empty directories."""
+    import ctypes
+    import errno
+
+    import chipcompiler.engine.storage.seal_cleanup as sc_mod
+
+    def _einval_renameat2(*_args):
+        ctypes.set_errno(errno.EINVAL)
+        return -1
+
+    monkeypatch.setattr(sc_mod, "_LIBC_RENAMEAT2", _einval_renameat2)
+
+    # (a) Clean commit succeeds when destination does not exist
+    store_ok = GenerationStore(tmp_path / "01_syn_nfs_ok", "synthesis")
+    write_staged_bytes_nofollow(store_ok.prepare_staging("N1"), ("out.v",), b"nfs-ok")
+    res = store_ok.commit_generation("N1")
+    assert (res.generation_dir / "out.v").read_bytes() == b"nfs-ok"
+    assert evaluate_resume_eligibility(store_ok).eligible is True
+
+    # (b) Pre-existing empty foreign directory still survives with artifact.generation_exists
+    store_col = GenerationStore(tmp_path / "01_syn_nfs_col", "synthesis")
+    write_staged_bytes_nofollow(store_col.prepare_staging("N2"), ("out.v",), b"new")
+    foreign_empty = store_col.generations_root / "N2"
+    foreign_empty.mkdir(parents=True)
+    foreign_ino = foreign_empty.lstat().st_ino
+    with pytest.raises(GenerationCommitError) as exc:
+        store_col.commit_generation("N2")
+    monkeypatch.undo()
+    assert exc.value.code == "artifact.generation_exists"
+    assert foreign_empty.is_dir() and foreign_empty.lstat().st_ino == foreign_ino
+    assert store_col.read_head() is None
+
