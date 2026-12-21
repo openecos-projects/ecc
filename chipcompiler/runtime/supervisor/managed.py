@@ -167,6 +167,7 @@ class ProcessManagedToolRunner:
     # Local I/O choices stay out of the serializable invocation contract.
     merge_stderr: bool = False
     stdout_fd: int | None = None
+    mirror_log_path: Path | None = None
     stdin_devnull: bool = False
     reply: Callable[[str], str | None] | None = None
 
@@ -335,35 +336,86 @@ class ProcessManagedToolRunner:
                 _child_preexec_setup()
 
             try:
+                use_mirror = (
+                    self.mirror_log_path is not None
+                    and self.reply is None
+                    and self.stdout_fd is None
+                )
                 with stdout_log.open("wb") as out_fh, stderr_log.open("wb") as err_fh:
-                    stdin = subprocess.DEVNULL if self.stdin_devnull else None
-                    stdout = self.stdout_fd if self.stdout_fd is not None else out_fh
-                    proc = subprocess.Popen(
-                        list(spec.argv),
-                        cwd=str(spec.cwd),
-                        env=env,
-                        stdin=subprocess.PIPE if self.reply is not None else stdin,
-                        stdout=subprocess.PIPE if self.reply is not None else stdout,
-                        stderr=subprocess.STDOUT if self.merge_stderr else err_fh,
-                        pass_fds=tuple(pass_fds),
-                        preexec_fn=prepare_child,
-                    )
-                    # Parent closes its copy of write end immediately after spawn, while retaining
-                    # result_dir_fd so post-exit tool-result validation reads ONLY the original
-                    # trusted directory inode and rejects post-spawn parent replacement (R11-02).
-                    os.close(crash_w_fd)
-                    crash_w_fd = -1
-                    pgid = proc.pid
-                    raw_rc, timed_out = self._wait(proc, spec, out_fh)
-                    if timed_out:
-                        stop_events.append(
-                            {
-                                "event_id": f"stop_timeout_{spec.invocation_id}",
-                                "reason": "step_timeout",
-                                "accepted_seq": 1,
-                                "dispatch_state": "sent",
-                            }
+                    mirror_fh: BinaryIO | None = None
+                    pump_thread: threading.Thread | None = None
+                    if use_mirror:
+                        assert self.mirror_log_path is not None
+                        self.mirror_log_path.parent.mkdir(parents=True, exist_ok=True)
+                        if self.mirror_log_path.is_symlink():
+                            raise ToolInvocationError(
+                                "tool.unsafe_mirror_log",
+                                "Refusing to mirror tool output to symlink: "
+                                f"{self.mirror_log_path}",
+                            )
+                        mirror_fh = self.mirror_log_path.open("wb")
+                    try:
+                        stdin = subprocess.DEVNULL if self.stdin_devnull else None
+                        stdout = (
+                            subprocess.PIPE
+                            if (self.reply is not None or use_mirror)
+                            else (self.stdout_fd if self.stdout_fd is not None else out_fh)
                         )
+                        proc = subprocess.Popen(
+                            list(spec.argv),
+                            cwd=str(spec.cwd),
+                            env=env,
+                            stdin=subprocess.PIPE if self.reply is not None else stdin,
+                            stdout=stdout,
+                            stderr=subprocess.STDOUT if self.merge_stderr else err_fh,
+                            pass_fds=tuple(pass_fds),
+                            preexec_fn=prepare_child,
+                        )
+                        # Parent closes its copy of write end immediately after spawn, while
+                        # retaining result_dir_fd so post-exit tool-result validation reads ONLY
+                        # the original trusted directory inode (R11-02).
+                        os.close(crash_w_fd)
+                        crash_w_fd = -1
+                        pgid = proc.pid
+                        if use_mirror and proc.stdout is not None and mirror_fh is not None:
+                            pipe_fd = proc.stdout.fileno()
+
+                            def _pump_mirror() -> None:
+                                try:
+                                    while True:
+                                        chunk = os.read(pipe_fd, 8192)
+                                        if not chunk:
+                                            break
+                                        out_fh.write(chunk)
+                                        out_fh.flush()
+                                        mirror_fh.write(chunk)
+                                        mirror_fh.flush()
+                                except OSError:
+                                    pass
+                                finally:
+                                    with suppress(OSError):
+                                        if proc.stdout is not None:
+                                            proc.stdout.close()
+
+                            pump_thread = threading.Thread(target=_pump_mirror, daemon=True)
+                            pump_thread.start()
+                        raw_rc, timed_out = self._wait(proc, spec, out_fh)
+                        if timed_out:
+                            stop_events.append(
+                                {
+                                    "event_id": f"stop_timeout_{spec.invocation_id}",
+                                    "reason": "step_timeout",
+                                    "accepted_seq": 1,
+                                    "dispatch_state": "sent",
+                                }
+                            )
+                    finally:
+                        if pump_thread is not None:
+                            pump_thread.join(timeout=5.0)
+                        if mirror_fh is not None:
+                            with suppress(OSError):
+                                mirror_fh.flush()
+                            mirror_fh.close()
                 # Drain non-blocking crash pipe after child exit
                 try:
                     crash_pipe_bytes = os.read(crash_r_fd, 4096)

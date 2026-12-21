@@ -86,7 +86,7 @@ class YosysToolAdapter:
         from chipcompiler.runtime.protocol.termination import get_active_attempt_id
         from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
         from chipcompiler.tools.yosys import build_step_config
-        from chipcompiler.tools.yosys.utility import get_yosys_runtime
+        from chipcompiler.tools.yosys.utility import get_yosys_runtime, yosys_temp_env
 
         build_step_config(workspace, step)
         log_workspace_step(step, workspace.logger)
@@ -120,20 +120,41 @@ class YosysToolAdapter:
             for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
                 if p.is_file():
                     p.unlink()
-        prepared = self.prepare(
-            {
-                "staging_dir": str(staging_dir),
-                "attempt_id": attempt_id,
-                "step_id": step_id,
-                "invocation_id": "yosys_main",
-                "argv": [*yosys_cmd, "yosys_synthesis.tcl"],
-                "env": dict(runtime_env) if isinstance(runtime_env, Mapping) else {},
-                "expected_outputs": expected_outputs,
-            },
-            {"upstream_generation_ids": {}},
-        )
-        managed = runner if runner is not None else ProcessManagedToolRunner()
-        report = self.execute(prepared, managed)
+        step_log_raw = getattr(getattr(step, "log", None), "file", None)
+        step_log_path = Path(str(step_log_raw)) if step_log_raw else None
+        base_env = dict(runtime_env) if isinstance(runtime_env, Mapping) else {}
+        with yosys_temp_env(base_env) as yosys_env:
+            prepared = self.prepare(
+                {
+                    "staging_dir": str(staging_dir),
+                    "attempt_id": attempt_id,
+                    "step_id": step_id,
+                    "invocation_id": "yosys_main",
+                    "argv": [*yosys_cmd, "yosys_synthesis.tcl"],
+                    "env": yosys_env,
+                    "expected_outputs": expected_outputs,
+                },
+                {"upstream_generation_ids": {}},
+            )
+            if runner is None:
+                managed: ManagedToolRunner = ProcessManagedToolRunner(
+                    merge_stderr=True, mirror_log_path=step_log_path
+                )
+            elif (
+                isinstance(runner, ProcessManagedToolRunner)
+                and runner.mirror_log_path is None
+                and runner.stdout_fd is None
+                and runner.reply is None
+                and step_log_path is not None
+            ):
+                managed = ProcessManagedToolRunner(
+                    merge_stderr=True,
+                    mirror_log_path=step_log_path,
+                    stdin_devnull=runner.stdin_devnull,
+                )
+            else:
+                managed = runner
+            report = self.execute(prepared, managed)
         if report.status != "ok":
             return report
         # Post-process gzip netlists & verify structural Verilog completeness (P1-14).
