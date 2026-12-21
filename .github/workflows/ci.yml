@@ -374,7 +374,7 @@ jobs:
           for asset in "${assets[@]}"; do
             test -s "$asset"
             awk -v asset="$asset" '$2 == asset {print; found = 1} END {if (!found) exit 1}' \
-              release-assets.sha256 >> ci-release-assets.sha256
+              sha256/release-assets.sha256 >> ci-release-assets.sha256
           done
           sha256sum --check ci-release-assets.sha256
 

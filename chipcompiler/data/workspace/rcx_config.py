@@ -54,6 +54,8 @@ def _migrate_legacy_ics55_v2_inputs(
         if not isinstance(corner, dict):
             continue
         name = corner.get("name")
+        if not isinstance(name, str):
+            continue
         suffix = _LEGACY_ICS55_V2_CORNERS.get(name)
         target = profile_corners.get(name)
         if not suffix or not target:
