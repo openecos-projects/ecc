@@ -595,3 +595,49 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
         assert fh.read() == "module top(); endmodule\n"
     with gzip.open(gz_sim, "rt", encoding="utf-8") as fh:
         assert fh.read() == "module top(); endmodule\n"
+
+
+def test_yosys_synthesis_tcl_always_skips_intermediate_fine_abc():
+    script = (
+        Path(runner.__file__).resolve().parent / "scripts" / "yosys_synthesis.tcl"
+    ).read_text(encoding="utf-8")
+    assert "synth -noabc -run fine:" in script
+    assert "\nsynth -run fine:" not in script
+    assert "  synth -run fine:" not in script
+
+
+def test_process_managed_tool_runner_mirrors_live_output_and_refuses_symlink(tmp_path):
+    import sys
+
+    from chipcompiler.runtime.protocol.invocation import InvocationSpec
+    from chipcompiler.runtime.supervisor.managed import ToolInvocationError
+
+    mirror = tmp_path / "log" / "synthesis.log"
+    spec = InvocationSpec(
+        argv=(
+            sys.executable,
+            "-c",
+            "import sys; print('yosys_out'); print('yosys_err', file=sys.stderr)",
+        ),
+        cwd=tmp_path,
+        step_id="synthesis",
+        step_kind="synthesis",
+        capability="synthesis.rtl@1",
+        tool_id="yosys",
+        tool_version="0.70+16",
+        attempt_id="att_mirror",
+        invocation_id="yosys_main",
+    )
+    report = ProcessManagedToolRunner(merge_stderr=True, mirror_log_path=mirror).invoke(spec)
+    assert report.raw_returncode == 0
+    assert "yosys_out" in mirror.read_text(encoding="utf-8")
+    assert "yosys_err" in mirror.read_text(encoding="utf-8")
+    assert "yosys_out" in report.stdout_log_path.read_text(encoding="utf-8")
+
+    target = tmp_path / "protected.txt"
+    target.write_text("safe\n", encoding="utf-8")
+    sym = tmp_path / "log" / "symlink.log"
+    sym.symlink_to(target)
+    with pytest.raises(ToolInvocationError):
+        ProcessManagedToolRunner(merge_stderr=True, mirror_log_path=sym).invoke(spec)
+    assert target.read_text(encoding="utf-8") == "safe\n"
