@@ -3,6 +3,7 @@ import os
 import shutil
 import signal
 import subprocess
+import zlib
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import replace
@@ -38,7 +39,7 @@ from .measurements import (
     parse_dual_corner_slack,
     parse_opensta_drv_summary,
 )
-from .preplace import order_preplace_nets
+from .net_order import order_sizer_nets
 from .subflow import SizerSubFlow, SizerSubFlowEnum
 from .utility import get_sizer_command, is_eda_exist, is_sizer_runtime_exist
 
@@ -114,6 +115,15 @@ def _run_sizer_pass(
             _first_fatal_log_line(log_path),
         )
         return False
+    # Normalize only fresh Sizer output, before any DP or hold retry can
+    # consume it. This keeps the same declaration order in DEF and EDB.
+    if step.output.db and Path(step.output.db).suffix == ".edb":
+        try:
+            order_sizer_nets(sizer_staging_def(step))
+        except (OSError, EOFError, zlib.error):
+            logger.exception("Cannot normalize %s output for %s", label, step.name)
+            _delete_pass_outputs(step)
+            return False
     return True
 
 
@@ -315,8 +325,8 @@ def _sizer_database(workspace: Workspace, step: EccStep, error: str):
         module.close()
 
 
-def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path:
-    """Use the physical Sizer result for hierarchy only when output names collide."""
+def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path | None:
+    """Select the timing view of the flat Sizer output for detailed placement."""
     staged = sizer_staging_verilog(step)
     bundle = step.input.db
     if not bundle or Path(bundle).suffix != ".edb":
@@ -330,6 +340,10 @@ def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path:
         aliases = module.eccdb_database.netlist.rename_detached_output_nets()
         if not aliases:
             return staged
+        if not _can_rename_output_nets(workspace):
+            # A flat Verilog port would shadow its namesake physical wire.
+            # Resolve custom constraints on the same DEF nets as Sizer.
+            return None
         hierarchy = staged.with_name("sizer_timing.v.gz")
         hierarchy.unlink(missing_ok=True)
         if not module.verilog_save(hierarchy) or not hierarchy.is_file():
@@ -450,8 +464,6 @@ def run_step(
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Ongoing)
         try:
-            if step.output.db and Path(step.output.db).suffix == ".edb":
-                order_preplace_nets(sizer_staging_def(step))
             move_file_atomic(
                 sizer_staging_def(step), require_path(step.output.def_, "sizer output DEF")
             )

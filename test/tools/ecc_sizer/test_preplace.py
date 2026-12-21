@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data import SkippableStepEnum, StepEnum
 from chipcompiler.tools.ecc_sizer import builder, runner
-from chipcompiler.tools.ecc_sizer.preplace import order_preplace_nets
+from chipcompiler.tools.ecc_sizer.net_order import order_sizer_nets
 
 from ._sizer_helpers import _sizer_runtime, _subflow_states, _workspace, _write_staging
 
@@ -115,19 +115,62 @@ def test_preplace_publishes_native_pair_without_legalization(
         _STAGED.replace(b"valid[0]_buf", b"valid[0]a").replace(b"valid[1]", b"z"),
     ],
 )
-def test_preplace_preserves_unaffected_or_noncanonical_def(tmp_path, source):
+def test_sizer_preserves_unaffected_or_noncanonical_def(tmp_path, source):
     path = tmp_path / "sizer.def.gz"
     original = gzip.compress(source, mtime=123)
     path.write_bytes(original)
-    order_preplace_nets(path)
+    order_sizer_nets(path)
     assert path.read_bytes() == original
 
 
-def test_preplace_preserves_negative_bit_and_reorders_literal_inner_index(tmp_path):
+def test_sizer_preserves_negative_bit_and_reorders_literal_inner_index(tmp_path):
     path = tmp_path / "sizer.def.gz"
     bit = b"    - data[-1] ( PIN data[-1] ) ;\n"
     scalar = b"    - data[-1][0] ( u Y ) ;\n"
     sibling = b"    - data[0] ( PIN data[0] ) ;\n"
     path.write_bytes(gzip.compress(_HEADER + bit + scalar + sibling + _END))
-    order_preplace_nets(path)
+    order_sizer_nets(path)
     assert gzip.decompress(path.read_bytes()) == _HEADER + bit + sibling + scalar + _END
+
+
+@pytest.mark.parametrize("snapshot", [True, False])
+@pytest.mark.parametrize("label", ["Sizer", "Sizer FF hold repair", "Sizer post-DP DRV repair"])
+def test_timing_pass_orders_only_fresh_snapshot_inputs(tmp_path, monkeypatch, label, snapshot):
+    step = builder.build_step(
+        _workspace(tmp_path), SkippableStepEnum.TIMING_OPT.value, Path("in.def"), Path("in.v")
+    )
+    if not snapshot:
+        step.output.db = None
+    staged = builder.sizer_staging_def(step)
+
+    def run(*args, **kwargs):
+        _write_staging(step)
+        staged.write_bytes(gzip.compress(_STAGED))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "get_sizer_command", lambda: ["sizer"])
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    assert runner._run_sizer_pass(
+        "env", "cmd", step=step, output_dir=tmp_path, log_path=tmp_path / "log", label=label
+    )
+    assert gzip.decompress(staged.read_bytes()) == (_ORDERED if snapshot else _STAGED)
+
+
+def test_corrupt_timing_pass_cannot_publish_a_partial_pair(tmp_path, monkeypatch):
+    step = builder.build_step(
+        _workspace(tmp_path), SkippableStepEnum.TIMING_OPT.value, Path("in.def"), Path("in.v")
+    )
+    staged = builder.sizer_staging_def(step)
+
+    def run(*args, **kwargs):
+        _write_staging(step)
+        staged.write_bytes(gzip.compress(_STAGED)[:-5])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner, "get_sizer_command", lambda: ["sizer"])
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    assert not runner._run_sizer_pass(
+        "env", "cmd", step=step, output_dir=tmp_path, log_path=tmp_path / "log", label="Sizer"
+    )
+    assert not staged.exists()
+    assert not builder.sizer_staging_verilog(step).exists()

@@ -1,4 +1,4 @@
-"""Keep physical net traversal stable across Sizer's preplacement handoff."""
+"""Keep physical net traversal stable across Sizer handoffs."""
 
 import gzip
 import logging
@@ -21,11 +21,11 @@ def _physical_name(name: bytes) -> bytes:
     return name[:end].replace(b"[", b"\\[").replace(b"]", b"\\]") + name[end:]
 
 
-def order_preplace_nets(staged: Path) -> None:
+def order_sizer_nets(staged: Path) -> None:
     """Normalize Sizer's lexical order before publishing both DEF and EDB.
 
     Sizer sorts by raw spelling. For example, a literal data[0]_buf can
-    precede data[1] and change the order of placement reductions. Only
+    precede data[1] and change the order of placement or routing. Only
     handle Sizer's plain, sorted NETS records, never arbitrary input DEF.
     """
     with gzip.open(staged, "rb") as source:
@@ -54,4 +54,5 @@ def order_preplace_nets(staged: Path) -> None:
         for record in ordered:
             output.write(record[0])
         output.write(data[end + 1 :])
-    logger.info("Normalized preplacement net order for literal DEF bus delimiters")
+    moved = sum(a != b for a, b in zip(records, ordered, strict=True))
+    logger.info("Normalized %d of %d Sizer DEF net positions in %s", moved, len(records), staged)

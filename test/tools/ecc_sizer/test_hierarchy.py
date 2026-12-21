@@ -69,7 +69,11 @@ def test_timing_dp_hierarchy_separates_only_conflicting_outputs(
     assert private.input.verilog is None
     module.close.assert_called_once_with()
     module.def_save.assert_not_called()
-    if collision:
+    if collision and scenario != "builtin":
+        assert result is None
+        module.verilog_save.assert_not_called()
+    elif collision:
+        assert result is not None
         assert result.read_bytes() == b"hierarchy"
         assert result != staged
     else:
@@ -79,9 +83,6 @@ def test_timing_dp_hierarchy_separates_only_conflicting_outputs(
 
 def test_missing_hierarchy_export_cannot_reuse_old_file(tmp_path, monkeypatch):
     workspace = _workspace(tmp_path)
-    workspace.parameters.data["sdc"]["timing_exception_txt"] = (
-        "set_false_path -through [get_nets OUT]"
-    )
     step = builder.build_step(
         workspace,
         SkippableStepEnum.TIMING_OPT.value,

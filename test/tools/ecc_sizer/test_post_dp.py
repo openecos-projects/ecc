@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,10 @@ from chipcompiler.tools.ecc_sizer.measurements import (
 )
 
 from ._sizer_helpers import _patch_success_legalize, _subflow_states, _workspace, _write_staging
+
+
+def _read_def(path: Path) -> str:
+    return gzip.decompress(path.read_bytes()).decode()
 
 
 def _slack(setup, hold) -> str:
@@ -213,7 +218,7 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
         assert not output_def.exists() and not output_v.exists()
         if number > 1:
             source = 3 if number == 4 else 1
-            assert (setup_def.read_text(), setup_v.read_text()) == (f"def {source}", f"v {source}")
+            assert (_read_def(setup_def), setup_v.read_text()) == (f"def {source}", f"v {source}")
         if number == 1:
             assert not post_dp.exists()
             _write_slew(Path(cwd), 5, 1)
@@ -228,7 +233,7 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
         with step.log.file.open("a") as stream:
             stream.write(text)
         if number != fail_pass:
-            output_def.write_text(f"def {number}")
+            output_def.write_bytes(gzip.compress(f"def {number}".encode()))
             output_v.write_text(f"v {number}")
         return SimpleNamespace(returncode=0)
 
@@ -248,7 +253,7 @@ def test_post_dp_recovery(timing_step, legalize, monkeypatch, fail_pass):
         assert legalize.seen == []
         return
     assert legalize.seen == [(step, output_def, output_v, False)]
-    assert (output_def.read_text(), output_v.read_text()) == ("def 4", "v 4")
+    assert (_read_def(output_def), output_v.read_text()) == ("def 4", "v 4")
     assert json.loads(step.feature.step.read_text())["sizer"] == {
         "scope": "optimizer_before_final_legalization",
         "before_slew_violating_pins": 5,
@@ -293,8 +298,8 @@ def test_pre_dp_hold_fallback(
         path.write_text("stale")
 
     def refine(workspace, step, input_def, input_v, *, output_def):
-        assert (pre_def.read_text(), pre_v.read_text()) == ("setup def", "setup v")
-        output_def.write_text("refined def")
+        assert (_read_def(pre_def), pre_v.read_text()) == ("setup def", "setup v")
+        output_def.write_bytes(gzip.compress(b"refined def"))
         return True
 
     hold = step.script.sizer_hold_cmd
@@ -333,14 +338,14 @@ def test_pre_dp_hold_fallback(
         if stage == "setup":
             assert not pre_def.exists() and not pre_v.exists()
         elif stage == "pre":
-            assert (setup_def.read_text(), setup_v.read_text()) == ("setup def", "setup v")
+            assert (_read_def(setup_def), setup_v.read_text()) == ("setup def", "setup v")
         elif stage == "post" and repair_drv:
-            assert (setup_def.read_text(), setup_v.read_text()) == ("repair def", "repair v")
+            assert (_read_def(setup_def), setup_v.read_text()) == ("repair def", "repair v")
         else:
-            assert (setup_def.read_text(), setup_v.read_text()) == ("refined def", "setup v")
+            assert (_read_def(setup_def), setup_v.read_text()) == ("refined def", "setup v")
         with step.log.file.open("a") as stream:
             stream.write(log)
-        output_def.write_text(f"{stage} def")
+        output_def.write_bytes(gzip.compress(f"{stage} def".encode()))
         output_v.write_text(f"{stage} v")
         return SimpleNamespace(returncode=returncode if stage == "pre" else 0)
 
@@ -350,7 +355,7 @@ def test_pre_dp_hold_fallback(
     assert not passes
     assert legalize.seen == [(step, output_def, output_v, False)]
     selected = "pre" if keep_pre else "post"
-    assert (output_def.read_text(), output_v.read_text()) == (f"{selected} def", f"{selected} v")
+    assert (_read_def(output_def), output_v.read_text()) == (f"{selected} def", f"{selected} v")
     assert not list(output_def.parent.glob("*.bak"))
     assert json.loads(step.feature.step.read_text())["sizer"] == {
         "scope": "optimizer_before_final_legalization",

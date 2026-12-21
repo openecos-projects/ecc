@@ -8,6 +8,7 @@ fake sizer runtime tree. Runner tests also share `_write_staging`,
 `_fake_sizer_run`, and `_patch_success_legalize`.
 """
 
+import gzip
 import json
 import os
 from pathlib import Path
@@ -84,7 +85,7 @@ def _write_staging(step: EccStep) -> None:
     staging_def = sizer_builder.sizer_staging_def(step)
     staging_verilog = sizer_builder.sizer_staging_verilog(step)
     staging_def.parent.mkdir(parents=True, exist_ok=True)
-    staging_def.write_text("def\n", encoding="utf-8")
+    staging_def.write_bytes(gzip.compress(b"def\n"))
     staging_verilog.write_text("module gcd; endmodule\n", encoding="utf-8")
 
 
