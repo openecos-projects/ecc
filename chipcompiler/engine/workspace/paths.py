@@ -37,6 +37,9 @@ def _is_skipped(relative: Path, skip_paths: frozenset[Path]) -> bool:
 def _workspace_json_paths(root: Path) -> Iterator[Path]:
     for directory, children, files in os.walk(root):
         path = Path(directory)
+        if ".generations" in children:
+            # Sealed generations retain their original provenance and manifest digests.
+            children.remove(".generations")
         if path.parts[-2:] == ("output", "geometry") and "replay" in children:
             # Replay packages contain hashes and absolute provenance from the source run.
             children.remove("replay")

@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 """Derive a fresh-identity Workspace copy from an existing Workspace."""
 
-import shutil
 import tempfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -19,8 +18,12 @@ from chipcompiler.engine.snapshot.store import (
     STALE_SNAPSHOT_FILENAME,
     create_engineering_snapshot,
 )
-from chipcompiler.engine.workspace.clone import copy_workspace_tree
 from chipcompiler.engine.workspace.derive_plan import DerivePlan, plan_derive
+from chipcompiler.engine.workspace.clone import (
+    STEP_GENERATION_ENTRIES,
+    copy_workspace_tree,
+    remove_workspace_copy,
+)
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     command_retry_matches,
@@ -148,8 +151,11 @@ def publish_copied_workspace(
                     return [
                         name
                         for name in names
-                        if name in {"output", "data", "feature", "analysis", "report", "log"}
-                        and (directory / name).is_dir()
+                        if name in STEP_GENERATION_ENTRIES
+                        or (
+                            name in {"output", "data", "feature", "analysis", "report", "log"}
+                            and (directory / name).is_dir()
+                        )
                     ]
                 if directory == source / "home":
                     return [name for name in names if name == _REPLAY_VIEW_FILENAME]
@@ -215,7 +221,7 @@ def publish_copied_workspace(
                         )
                     yield derived
                 except BaseException:
-                    shutil.rmtree(target)
+                    remove_workspace_copy(target)
                     raise
 
             if commit_workspace is not None:
@@ -223,7 +229,7 @@ def publish_copied_workspace(
             with publish() as derived:
                 return derived
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
+            remove_workspace_copy(staging)
 
 
 def derive_workspace(
@@ -465,7 +471,7 @@ def _sweep_stale_staging(target: Path) -> None:
     for sibling in target.parent.iterdir():
         if not sibling.name.startswith(prefix) or sibling.is_symlink() or not sibling.is_dir():
             continue
-        shutil.rmtree(sibling)
+        remove_workspace_copy(sibling)
         Path(f"{sibling}.lock").unlink(missing_ok=True)
 
 

@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+import stat
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -16,6 +17,7 @@ from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.project.runtime_processes import default_log_path, require_unused_run_id
+from chipcompiler.storage.generation.store import GenerationStore
 from test.flow_fixture import publish_response
 
 
@@ -167,8 +169,13 @@ def test_derive_plans_from_ledger_after_lock_acquisition(tmp_path, source_worksp
 def test_derive_sweeps_stale_staging_siblings(tmp_path, source_workspace):
     source = source_workspace.directory
     stale = tmp_path / ".branch.staging-crashed"
-    (stale / "home").mkdir(parents=True)
-    (stale / "home" / "engineering-snapshot.json").write_text("{}", encoding="utf-8")
+    sealed = stale / "step/.generations/step-attempt-old"
+    sealed.mkdir(parents=True)
+    artifact = source / "artifact.v"
+    artifact.write_bytes(b"sealed output")
+    artifact.chmod(0o444)
+    (sealed / artifact.name).hardlink_to(artifact)
+    sealed.chmod(0o555)
     Path(f"{stale}.lock").write_text("", encoding="utf-8")
     target = tmp_path / "branch"
 
@@ -178,6 +185,10 @@ def test_derive_sweeps_stale_staging_siblings(tmp_path, source_workspace):
     assert target.is_dir()
     assert not stale.exists()
     assert not Path(f"{stale}.lock").exists()
+    assert (artifact.read_bytes(), stat.S_IMODE(artifact.stat().st_mode)) == (
+        b"sealed output",
+        0o444,
+    )
 
 
 def test_derived_workspace_starts_with_its_own_run_history(tmp_path, source_workspace):
@@ -332,6 +343,7 @@ def test_derive_keeps_upstream_subflow_and_relocated_checklist(tmp_path, source_
     synthesis["state"] = "Success"
     synthesis["checklist_status"] = {"status": "passed", "source": str(source / checklist)}
     assert flow.save()
+    (source / folder).chmod(0o555)
 
     derive_workspace(source, target, reset_from_step="pre_floorplan")
 
@@ -345,6 +357,70 @@ def test_derive_keeps_upstream_subflow_and_relocated_checklist(tmp_path, source_
     assert read_engineering_snapshot_from_directory(target)["flow"] == ledger
     assert (target / checklist).read_bytes() == before
     assert json.loads((target / folder / "subflow.json").read_text())["steps"] == subflow["steps"]
+    assert stat.S_IMODE((source / folder).stat().st_mode) == 0o555
+    assert (target / folder).stat().st_mode & stat.S_IWUSR
+
+
+@pytest.mark.parametrize("start", ["pre_floorplan", ""])
+def test_derive_preserves_sealed_generations_only_for_retained_steps(
+    tmp_path, source_workspace, start
+):
+    source, target = source_workspace.directory, tmp_path / "branch"
+    flow = build_flow_for_workspace(source_workspace)
+    attempt_id = "step-attempt-test"
+    steps = source_workspace.flow.steps()[:2]
+    originals = {}
+    for step in steps:
+        directory = source / step["directory"]
+        store = GenerationStore(directory, step["name"])
+        attempt = store.prepare_staging(attempt_id)
+        (attempt / "subflow.json").write_text(json.dumps({"path": str(directory / "subflow.json")}))
+        (attempt / "commit-pointer.json").write_text(json.dumps({"attempt_id": attempt_id}))
+        (attempt / "netlist.v").write_bytes(b"module top; endmodule\n")
+        committed = store.commit_generation(attempt_id)
+        generation = committed.generation_dir
+        pointer = directory / "commit-pointer.json"
+        pointer.write_bytes((generation / pointer.name).read_bytes())
+        pointer.chmod(0o444)
+        (store.prepare_staging("step-attempt-incomplete") / "partial").touch()
+        step.update(
+            state="Success",
+            active_generation_id=attempt_id,
+            manifest_sha256=committed.head.manifest_sha256,
+        )
+        for path in (generation, *generation.iterdir(), store.head_path, pointer):
+            originals[path.relative_to(source)] = (
+                path.read_bytes() if path.is_file() else None,
+                path.stat(),
+            )
+    assert flow.save()
+
+    derived = derive_workspace(source, target, reset_from_step=start)
+
+    for index, step in enumerate(steps):
+        keep = bool(start and index == 0)
+        assert derived.flow.get_step(step["name"])["state"] == ("Success" if keep else "Unstart")
+        directory = target / step["directory"]
+        assert (directory / ".generations").exists() == keep
+        assert (directory / "commit-pointer.json").exists() == keep
+        assert (directory / ".staging").exists() == keep
+    for path, (content, before) in originals.items():
+        original = source / path
+        after = original.stat()
+        assert (after.st_mode, after.st_ino, after.st_ctime_ns) == (
+            before.st_mode,
+            before.st_ino,
+            before.st_ctime_ns,
+        )
+        if content is not None:
+            assert original.read_bytes() == content
+        copy = target / path
+        assert copy.exists() == bool(start and path.is_relative_to(steps[0]["directory"]))
+        if copy.exists():
+            assert copy.stat().st_mode == before.st_mode
+            assert not copy.samefile(original)
+            if content is not None:
+                assert copy.read_bytes() == content
 
 
 @pytest.mark.parametrize(
