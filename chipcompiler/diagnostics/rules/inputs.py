@@ -36,16 +36,25 @@ def check_native_inputs(workspace: Workspace, step: EccStep) -> None:
                     )
     elif step.name == "rcx":
         config = json_read(workspace.config.get("rcx", ""))
-        for record in [config, *config.get("corners", [])]:
-            for key in ("mapping_file", "process_file", "itf_file", "captab_file"):
+        mapping_file = config.get("mapping_file")
+        if not mapping_file or not Path(mapping_file).is_file():
+            raise tool_error(
+                "rcx.spef_or_tech_missing",
+                "read_tech",
+                "rcx",
+                f"RCX mapping_file is missing: {mapping_file}",
+                {"path": mapping_file or "", "field": "mapping_file", "corner": None},
+            )
+        for record in config.get("corners", []):
+            for key in ("process_file", "captab_file"):
                 path = record.get(key)
-                if path and not Path(path).is_file():
+                if not path or not Path(path).is_file():
                     raise tool_error(
                         "rcx.spef_or_tech_missing",
                         "read_tech",
                         "rcx",
                         f"RCX {key} is missing: {path}",
-                        {"path": path, "field": key, "corner": record.get("name")},
+                        {"path": path or "", "field": key, "corner": record.get("name")},
                     )
     elif step.name == "post_floorplan":
         path = workspace.config.get("macro_location")
