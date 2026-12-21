@@ -176,7 +176,7 @@ def relocated_rcx_config(config: Path) -> dict:
 
     payload = json_read_strict(config)
     for entry in (payload, *payload.get("corners", [])):
-        for key in ("process_file", "itf_file", "captab_file", "mapping_file", "output"):
+        for key in ("process_file", "captab_file", "mapping_file", "output"):
             if entry.get(key):
                 entry[key] = str(config.resolve().parent / entry[key])
     return payload
