@@ -104,7 +104,7 @@ class GenerationStore:
         self,
         *,
         proc_mounts_text: str | None = None,
-        has_distributed_mutex: bool = False,
+        has_distributed_mutex: bool | None = None,
     ) -> None:
         probe = probe_nfs_lock_capability(
             self.step_dir,
@@ -123,7 +123,7 @@ class GenerationStore:
         attempt_id: str,
         *,
         proc_mounts_text: str | None = None,
-        has_distributed_mutex: bool = False,
+        has_distributed_mutex: bool | None = None,
     ) -> Path:
         safe_attempt_id = _validate_generation_id(attempt_id, label="attempt_id")
         self.ensure_write_safe(
@@ -174,7 +174,7 @@ class GenerationStore:
         upstream_generation_ids: Mapping[str, str] | None = None,
         previous_active_generation_id: str | None = None,
         proc_mounts_text: str | None = None,
-        has_distributed_mutex: bool = False,
+        has_distributed_mutex: bool | None = None,
         keep_uncertain_for_ledger: bool = False,
     ) -> CommitResult:
         """Execute strict 5-step immutable generation commit with persistent Head CAS."""
