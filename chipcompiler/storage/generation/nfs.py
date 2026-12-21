@@ -19,6 +19,15 @@ from chipcompiler.storage.generation.verify import (
 
 PINS_DIR_NAME = ".pins"
 UNCERTAIN_DIR_NAME = ".uncertain"
+EXTERNAL_STORAGE_MUTEX_ENV = "ECC_STORAGE_EXTERNAL_MUTEX"
+
+
+def _external_distributed_mutex_enabled() -> bool:
+    return os.environ.get(EXTERNAL_STORAGE_MUTEX_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 class GenerationCommitError(WorkspaceError):
@@ -53,15 +62,20 @@ def probe_nfs_lock_capability(
     path: Path,
     *,
     proc_mounts_text: str | None = None,
-    has_distributed_mutex: bool = False,
+    has_distributed_mutex: bool | None = None,
 ) -> NfsCapabilityReport:
     """Inspect mount options for *path* and fail closed on unverified or nolock NFS (P0-N04)."""
+    effective_mutex = (
+        _external_distributed_mutex_enabled()
+        if has_distributed_mutex is None
+        else has_distributed_mutex
+    )
     resolved = str(path.resolve())
     if proc_mounts_text is None:
         try:
             proc_mounts_text = Path("/proc/mounts").read_text(encoding="utf-8")
         except OSError as exc:
-            if has_distributed_mutex:
+            if effective_mutex:
                 return NfsCapabilityReport(
                     is_nfs=False,
                     mount_point=None,
@@ -88,7 +102,7 @@ def probe_nfs_lock_capability(
             best_match = (mount_point, fs_type, tuple(opts_raw.split(",")))
 
     if best_match is None:
-        if has_distributed_mutex:
+        if effective_mutex:
             return NfsCapabilityReport(
                 is_nfs=False,
                 mount_point=None,
@@ -119,7 +133,7 @@ def probe_nfs_lock_capability(
     unsafe_local_lock = (
         "nolock" in opt_set or "local_lock=all" in opt_set or "local_lock=flock" in opt_set
     )
-    if unsafe_local_lock and not has_distributed_mutex:
+    if unsafe_local_lock and not effective_mutex:
         return NfsCapabilityReport(
             is_nfs=True,
             mount_point=mount_point,
@@ -128,7 +142,9 @@ def probe_nfs_lock_capability(
             reason=(
                 f"NFS mount '{mount_point}' uses unsupported lock mode "
                 f"({','.join(sorted(opt_set & {'nolock', 'local_lock=all', 'local_lock=flock'}))}) "
-                "without an external distributed mutex or single-writer proxy."
+                "without an external distributed mutex or single-writer proxy "
+                f"(set {EXTERNAL_STORAGE_MUTEX_ENV}=1 only when an external mutex/single-writer "
+                "coordinator guarantees mutual exclusion)."
             ),
         )
 

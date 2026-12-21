@@ -430,7 +430,9 @@ def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
     assert len(step_rep.invocations) == 2
 
 
-def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
+def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ADR-D2: 5-step commit, NFS nolock fail-closed, ReaderPin atomic mutex, 3-class GC, resume."""
     step_dir = tmp_path / "11_routing_ecc"
     store = GenerationStore(step_dir, "routing")
@@ -459,6 +461,15 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(tmp_path: Path) -> None:
         step_dir, proc_mounts_text=fake_mounts, has_distributed_mutex=True
     )
     assert probe_ok.has_cross_host_flock is True
+
+    # Opt-in env var allows external single-writer coordinators (e.g. ecc_web),
+    # while explicit has_distributed_mutex=False still fails closed.
+    monkeypatch.setenv("ECC_STORAGE_EXTERNAL_MUTEX", "1")
+    assert probe_nfs_lock_capability(step_dir, proc_mounts_text=fake_mounts).has_cross_host_flock
+    assert not probe_nfs_lock_capability(
+        step_dir, proc_mounts_text=fake_mounts, has_distributed_mutex=False
+    ).has_cross_host_flock
+    monkeypatch.delenv("ECC_STORAGE_EXTERNAL_MUTEX", raising=False)
 
     # Commit generation A, verify persistent head.json & cross-process ReaderPin on A, then commit B
     # (retiring A)
