@@ -157,3 +157,39 @@ def test_golden_name_keeps_entire_netlist_suffix(tmp_path, suffix):
         derive_golden_path(tmp_path / f"design_synthesis{suffix}")
         == tmp_path / f"design_synthesis_golden{suffix}"
     )
+
+
+def test_generation_backed_netlist_matches_materialized_step_output(tmp_path):
+    """Proof recorded against <step>/.generations/<id>/output/<file> stays proven when
+    checked against materialized <step>/output/<file> iff both hashes match, and goes stale
+    when materialized content diverges or belongs to another step."""
+    golden = tmp_path / "01_synthesis_yosys" / "output" / "gcd_synthesis.v.gz"
+    gen_gate = (
+        tmp_path
+        / "12_filler_ecc"
+        / ".generations"
+        / "step-attempt-1234"
+        / "output"
+        / "gcd_filler.v.gz"
+    )
+    mat_gate = tmp_path / "12_filler_ecc" / "output" / "gcd_filler.v.gz"
+    other_step_gate = tmp_path / "11_routing_ecc" / "output" / "gcd_filler.v.gz"
+    for path, content in (
+        (golden, "module gcd_gold; endmodule\n"),
+        (gen_gate, "module gcd_gate; endmodule\n"),
+        (mat_gate, "module gcd_gate; endmodule\n"),
+        (other_step_gate, "module gcd_gate; endmodule\n"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    result = _proven_result(tmp_path, golden, gen_gate, golden_kind="netlist")
+    assert lec_result_status(result, golden_verilog=golden, gate_verilog=mat_gate) == "proven"
+    assert (
+        lec_result_status(result, golden_verilog=golden, gate_verilog=other_step_gate) == "stale"
+    )
+
+    # Updating the materialized output must immediately invalidate the proof.
+    mat_gate.write_text("module gcd_gate_v2; endmodule\n")
+    assert lec_result_status(result, golden_verilog=golden, gate_verilog=mat_gate) == "stale"
+

@@ -198,17 +198,55 @@ def _netlist_is_current(
     recorded_size = data.get(f"{role}_size_bytes")
     if not isinstance(recorded_path, str) or not isinstance(recorded_sha, str):
         return False
-    if type(recorded_size) is not int:
-        return False
-    path = root / recorded_path
-    try:
-        if not path.is_file():
+    same_location = True
+    if expected_path:
+        same_location = _same_path(recorded_path, expected_path)
+        if not same_location and not _is_same_step_generation_artifact(
+            recorded_path, expected_path
+        ):
             return False
-        if expected_path:
-            expected = root / expected_path
-            if path.resolve(strict=True) != expected.resolve(strict=True):
-                return False
-    except (OSError, ValueError):
-        return False
     kind = str(data.get("golden_kind", "netlist")) if role == "golden" else "netlist"
-    return input_digest(path, kind=kind) == (recorded_sha, recorded_size)
+    digest = input_digest(recorded_path, kind=kind)
+    if digest is None or digest != (recorded_sha, recorded_size):
+        return False
+    if expected_path and not same_location:
+        expected_digest = input_digest(expected_path, kind=kind)
+        if expected_digest is None or expected_digest != (recorded_sha, recorded_size):
+            return False
+    return True
+
+
+def _same_path(left: Path | str, right: Path | str) -> bool:
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return False
+
+
+def _strip_generation_segment(path: Path) -> tuple[Path, tuple[str, ...]] | None:
+    """Split ``<step>/.generations/<id>/output/<rel...>`` into ``(<step>, ('output', ...))``."""
+    parts = path.parts
+    for idx, part in enumerate(parts):
+        if part == ".generations" and idx + 2 < len(parts) and parts[idx + 2] == "output":
+            step_root = Path(*parts[:idx]) if idx > 0 else Path(".")
+            return step_root, parts[idx + 2 :]
+    return None
+
+
+def _is_same_step_generation_artifact(left: Path | str, right: Path | str) -> bool:
+    """Return True when one path is ``<step>/output/<rel>`` and the other is
+    ``<step>/.generations/<attempt_id>/output/<rel>`` under the same step directory.
+    """
+    try:
+        left_res = Path(left).resolve()
+        right_res = Path(right).resolve()
+    except OSError:
+        return False
+    for gen_path, mat_path in ((left_res, right_res), (right_res, left_res)):
+        parsed = _strip_generation_segment(gen_path)
+        if parsed is None:
+            continue
+        step_root, rel_parts = parsed
+        if mat_path == step_root.joinpath(*rel_parts):
+            return True
+    return False
