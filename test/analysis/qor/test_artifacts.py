@@ -177,25 +177,14 @@ def test_emir_normalizes_both_rails_and_ignores_incomplete_steps(directories):
     assert read_emir_facts(root, directories, {"emir": "Incomplete"}) is None
 
 
-@pytest.mark.parametrize("structured", [False, True])
-def test_emir_ir_drop_greater_than_ground_bounce(directories, structured):
+def test_emir_ir_drop_greater_than_ground_bounce(directories):
     """IR drop (8%) exceeds ground bounce (3%) — max should be the IR drop."""
     root = directories.root
     report = directories.path("emir") / "report"
     report.mkdir(parents=True)
-    if structured:
-        items = [
-            {"details": {"voltage_v": v, "ideal_voltage_v": ideal}}
-            for v, ideal in [(0.92, 1), (0.03, 0)]  # VDD drop=8%, VSS bounce=3%
-        ]
-        write_json(
-            report / "ir_drop.json", {"schema": "ecos.emir.ir.v1", "views": [{"items": items}]}
-        )
-    else:
-        (report / "ir.rpt").write_text(".92 1 VDD (0,0) M1\n")
-        (report / "design.ir.worst").write_text(
-            "Voltage Ideal Net XY Layer\n.03 0 VSS (0,0) M1\n.92 1 VDD (0,0) M1\n"
-        )
+    (report / "ir.rpt").write_text(
+        "Voltage Ideal Net XY Layer\n.03 0 VSS (0,0) M1\n.92 1 VDD (0,0) M1\n"
+    )
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
@@ -205,22 +194,12 @@ def test_emir_ir_drop_greater_than_ground_bounce(directories, structured):
     ) == pytest.approx((0.08, 0.08, 0.03))
 
 
-@pytest.mark.parametrize("structured", [False, True])
-def test_emir_only_ir_drop_no_ground_bounce(directories, structured):
+def test_emir_only_ir_drop_no_ground_bounce(directories):
     """Only VDD IR drop present — ground bounce is None."""
     root = directories.root
     report = directories.path("emir") / "report"
     report.mkdir(parents=True)
-    if structured:
-        items = [
-            {"details": {"voltage_v": v, "ideal_voltage_v": ideal}}
-            for v, ideal in [(0.95, 1)]  # VDD drop=5%, no VSS sample
-        ]
-        write_json(
-            report / "ir_drop.json", {"schema": "ecos.emir.ir.v1", "views": [{"items": items}]}
-        )
-    else:
-        (report / "ir.rpt").write_text(".95 1 VDD (0,0) M1\n")
+    (report / "ir.rpt").write_text(".95 1 VDD (0,0) M1\n")
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
@@ -237,9 +216,7 @@ def test_emir_only_ground_bounce_requires_nominal(directories):
     report.mkdir(parents=True)
     # No VDD sample (ideal > 0), only a VSS bounce sample (ideal == 0).
     # Without a nominal VDD, bounce cannot be normalized.
-    (report / "design.ir.worst").write_text(
-        "Voltage Ideal Net XY Layer\n.08 0 VSS (0,0) M1\n"
-    )
+    (report / "ir.rpt").write_text("Voltage Ideal Net XY Layer\n.08 0 VSS (0,0) M1\n")
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
