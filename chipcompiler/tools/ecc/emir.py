@@ -86,7 +86,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
                 technology_file_path=technology_file,
                 ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
                 spef_path=spef_path,
-                supply_ground_pins=config.get("supply_ground_pins", {}),
+                supply_ground_nets=config.get("supply_ground_nets", {}),
                 allow_unmapped_pg_pins=allow_unmapped,
             )
             if not initialized:
