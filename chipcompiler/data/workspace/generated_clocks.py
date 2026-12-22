@@ -1,0 +1,138 @@
+"""Read the period of literal create_generated_clock commands without executing Tcl.
+
+The scenario scales limits by clock period. The engines that read the scenario
+offer no common query for it: iSTA has no attribute command, and OpenSTA reports
+a generated clock's period as zero until it has built the clock network.
+"""
+
+import re
+from collections.abc import Iterable
+
+from .primary_clocks import _WORD, PrimaryClock, _literal, _number
+
+_QUERY = rf"\[get_(?:ports|pins|nets|clocks)\s+(?:-quiet\s+)?(?P<object>{_WORD})\]"
+_TOKEN = re.compile(rf"(?:{_QUERY}|{_WORD})(?=\s|;|$)\s*")
+_VALUES = {
+    "-name",
+    "-source",
+    "-master_clock",
+    "-divide_by",
+    "-multiply_by",
+    "-duty_cycle",
+    "-edges",
+    "-edge_shift",
+    "-comment",
+}
+_FLAGS = {"-add", "-invert", "-preinvert", "-combinational"}
+
+
+def generated_clock_periods(
+    text: str, primary: Iterable[PrimaryClock]
+) -> tuple[tuple[str, float], ...]:
+    """Name and period (ns) of each generated clock, in declaration order."""
+    primary = tuple(primary)
+    periods = {clock.name: clock.period for clock in primary}
+    high_times = {
+        clock.name: clock.waveform[1] - clock.waveform[0] if clock.waveform else clock.period / 2
+        for clock in primary
+    }
+    sources = {clock.target: clock.name for clock in primary}
+    generated = []
+    for number, raw in enumerate(re.sub(r"\\\r?\n[ \t]*", " ", text).splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        prefix = f"generated_clocks line {number}"
+        options, targets = _options(line, prefix)
+        name = options.get("-name", "")
+        if not name or any(char.isspace() for char in name):
+            raise ValueError(f"{prefix}: -name must be one nonempty literal name")
+        if name in periods:
+            raise ValueError(f"{prefix}: duplicate clock name {name!r}")
+        master = options.get("-master_clock") or sources.get(options.get("-source", ""), "")
+        if not master and len(periods) == 1:
+            master = next(iter(periods))
+        if master not in periods:
+            raise ValueError(
+                f"{prefix}: no clock found for {master or options.get('-source', '')!r}; "
+                "name a clock declared above with -master_clock"
+            )
+        try:
+            period = _period(options, periods[master], high_times.get(master))
+        except ValueError as exc:
+            raise ValueError(f"{prefix}: {exc}") from exc
+        periods[name] = period
+        sources.update(dict.fromkeys(targets, name))
+        generated.append((name, period))
+    return tuple(generated)
+
+
+def _options(line: str, prefix: str) -> tuple[dict[str, str], list[str]]:
+    command, _, rest = line.partition(" ")
+    options: dict[str, str] = {}
+    targets: list[str] = []
+    position = 0
+    rest = rest.strip()
+    pending = ""
+    while match := _TOKEN.match(rest, position):
+        position = match.end()
+        word = _literal(match["object"] or match.group().strip())
+        if pending:
+            options[pending] = word
+            pending = ""
+        elif word in _VALUES:
+            if word in options:
+                raise ValueError(f"{prefix}: duplicate {word}")
+            pending = word
+        elif word in _FLAGS:
+            options[word] = ""
+        elif word.startswith("-"):
+            raise ValueError(f"{prefix}: unknown option {word}")
+        else:
+            targets.extend(word.split())
+    if (
+        command != "create_generated_clock"
+        or pending
+        or not targets
+        or not re.fullmatch(r"(?:;\s*(?:#.*)?)?", rest[position:])
+    ):
+        raise ValueError(
+            f"{prefix}: expected create_generated_clock -name NAME -source SOURCE "
+            "-divide_by N [get_pins PIN]; "
+            "use literal values and one command per line, not Tcl expressions"
+        )
+    return options, targets
+
+
+def _period(options: dict[str, str], master_period: float, high_time: float | None) -> float:
+    ratios = [key for key in ("-divide_by", "-multiply_by", "-edges") if key in options]
+    if len(ratios) > 1 or (not ratios and "-combinational" not in options):
+        raise ValueError("use exactly one of -divide_by, -multiply_by, -edges or -combinational")
+    if not ratios:
+        return master_period
+    if ratios == ["-edges"]:
+        edges = [_number(edge) for edge in options["-edges"].split()]
+        shifts = [_number(shift) for shift in options.get("-edge_shift", "").split()]
+        if len(edges) < 3 or len(edges) % 2 == 0 or (shifts and len(shifts) != len(edges)):
+            raise ValueError(
+                "-edges needs an odd number of edges, at least three, and one -edge_shift per edge"
+            )
+        if edges[0] < 1 or any(edge != int(edge) for edge in edges) or edges != sorted(edges):
+            raise ValueError("-edges must be increasing positive integers")
+        cycles, half = divmod(edges[-1] - edges[0], 2)
+        period = cycles * master_period
+        if half:
+            if high_time is None:
+                raise ValueError("-edges must start and end on the same edge of a generated master")
+            period += high_time if edges[0] % 2 else master_period - high_time
+        if shifts:
+            period += shifts[-1] - shifts[0]
+    else:
+        factor = _number(options[ratios[0]])
+        if factor < 1 or factor != int(factor):
+            raise ValueError(f"{ratios[0]} must be a positive integer")
+        divide = ratios == ["-divide_by"]
+        period = master_period * factor if divide else master_period / factor
+    if period <= 0:
+        raise ValueError("the generated period must be positive")
+    return period

@@ -69,13 +69,6 @@ proc create_generated_clock {args} {
     set ::periods($name) [expr {$::periods($::source_clock($source)) * $divide}]
     record create_generated_clock {*}$args
 }
-proc get_attribute {clock attribute} {
-    if {$attribute ne "period"} {error "unhandled clock attribute"}
-    return $::periods($clock)
-}
-proc foreach_in_collection {variable objects body} {
-    uplevel 1 [list foreach $variable $objects $body]
-}
 proc get_ports {args} {
     if {[lsearch -exact $args -filter] >= 0} {
         # Mirror OpenSTA: the direction property is input/output/tristate/

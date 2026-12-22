@@ -1,0 +1,78 @@
+import pytest
+
+from chipcompiler.data.workspace.generated_clocks import generated_clock_periods
+from chipcompiler.data.workspace.primary_clocks import PrimaryClock
+
+FAST = PrimaryClock("clk", 100, "CLK", "port")
+SLOW = PrimaryClock("aux", 25, "AUX", "port")
+
+
+@pytest.mark.parametrize(
+    "options, period",
+    [
+        ("-divide_by 2 -source [get_ports aux]", 80.0),
+        ("-multiply_by 4 -duty_cycle 50 -source [get_ports {aux}]", 10.0),
+        ("-divide_by 1 -invert -source aux", 40.0),
+        ("-combinational -source [get_ports aux]", 40.0),
+        ("-edges {1 3 5} -source [get_ports aux]", 80.0),
+        ("-edges {1 2 3} -edge_shift {0 1 2.5} -source [get_ports aux]", 42.5),
+        ("-divide_by 3 -add -master_clock AUX -source [get_pins u/CK]", 120.0),
+        ("-divide_by 3 -add -master_clock [get_clocks AUX] -source [get_pins u/CK]", 120.0),
+    ],
+)
+def test_period_follows_the_master_clock(options, period):
+    text = f"create_generated_clock -name DIV {options} [get_pins {{u_div/q[0]}}]; # divider"
+    assert generated_clock_periods(text, (FAST, SLOW)) == (("DIV", period),)
+
+
+def test_chained_dividers_and_continuation_lines():
+    text = """
+    # Two ripple stages.
+    create_generated_clock -name DIV2 -divide_by 2 \\
+        -source [get_ports aux] [get_pins u_a/Q]
+    create_generated_clock -name DIV4 -divide_by 2 -source [get_pins u_a/Q] [get_pins u_b/Q]
+    """
+    assert generated_clock_periods(text, (FAST, SLOW)) == (("DIV2", 80.0), ("DIV4", 160.0))
+
+
+@pytest.mark.parametrize("edges, period", [("1 2 4", 13.0), ("2 3 5", 17.0), ("2 3 4", 10.0)])
+def test_edges_follow_the_master_duty_cycle(edges, period):
+    master = PrimaryClock("clk", 100, "CLK", "port", (0.0, 3.0))
+    first = f"create_generated_clock -name A -edges {{{edges}}} -source clk a\n"
+    assert generated_clock_periods(first, (master,)) == (("A", period),)
+    second = "create_generated_clock -name B -edges {1 2 4} -source a b"
+    with pytest.raises(ValueError, match="line 2: .* same edge"):
+        generated_clock_periods(first + second, (master,))
+
+
+def test_only_an_unambiguous_master_is_inferred():
+    text = "create_generated_clock -name DIV -divide_by 2 -source [get_pins u/CK] [get_pins u/Q]"
+    assert generated_clock_periods(text, (FAST,)) == (("DIV", 20.0),)
+    with pytest.raises(ValueError, match="-master_clock"):
+        generated_clock_periods(text, (FAST, SLOW))
+    with pytest.raises(ValueError, match="no clock found for 'CPU'"):
+        generated_clock_periods(text.replace("-source", "-master_clock CPU -source"), (FAST,))
+
+
+@pytest.mark.parametrize(
+    "command, message",
+    [
+        ("create_generated_clock -divide_by 2 -source clk q", "-name must be"),
+        ("create_generated_clock -name CLK -divide_by 2 -source clk q", "duplicate clock name"),
+        ("create_generated_clock -name D -divide_by 0 -source clk q", "positive integer"),
+        ("create_generated_clock -name D -divide_by 1.5 -source clk q", "positive integer"),
+        ("create_generated_clock -name D -source clk q", "exactly one of"),
+        ("create_generated_clock -name D -divide_by 2 -multiply_by 2 -source clk q", "exactly one"),
+        ("create_generated_clock -name D -edges {1 2} -source clk q", "at least three"),
+        ("create_generated_clock -name D -edges {1 2 3 4} -source clk q", "odd number"),
+        ("create_generated_clock -name D -edges {3 2 1} -source clk q", "increasing positive"),
+        ("create_generated_clock -name D -divide_by 2 -phase 1 -source clk q", "unknown option"),
+        ("create_generated_clock -name D -divide_by $n -source clk q", "not Tcl expressions"),
+        ("create_generated_clock -name D -divide_by 2 -source clk", "expected create_generated"),
+        ("create_generated_clock -name D -divide_by 2 -source clk q; puts x", "one command"),
+        ("set n 2", "expected create_generated_clock"),
+    ],
+)
+def test_invalid_or_dynamic_generated_clock_is_not_guessed(command, message):
+    with pytest.raises(ValueError, match=message):
+        generated_clock_periods(command, (FAST,))
