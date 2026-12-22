@@ -3367,7 +3367,12 @@ def build_metrics_emir(workspace: Workspace, step: EccStep) -> StepMetrics | Non
         return None
     metrics = {
         key: fields[key]
-        for key in ("emir_ir_drop_ratio", "emir_em_violation_count")
+        for key in (
+            "emir_ir_drop_ratio",
+            "emir_vdd_worst_drop_ratio",
+            "emir_vss_worst_bounce_ratio",
+            "emir_em_violation_count",
+        )
         if key in fields
     }
     return _finish_step_metrics(workspace, step, StepMetrics(), metrics)

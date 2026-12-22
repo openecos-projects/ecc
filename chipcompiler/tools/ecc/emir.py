@@ -130,6 +130,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     # them independently.
     measurements = {
         "emir_ir_drop_ratio": facts.max_ir_drop_pct,
+        "emir_vdd_worst_drop_ratio": facts.vdd_worst_drop_pct,
+        "emir_vss_worst_bounce_ratio": facts.vss_worst_bounce_pct,
         "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
     }
     details = emir_feature_summary(

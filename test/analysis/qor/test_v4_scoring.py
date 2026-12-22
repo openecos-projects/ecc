@@ -123,6 +123,26 @@ def test_robustness_uses_skew_and_emir_with_independent_weights():
     )
 
 
+def test_emir_rail_specific_metrics_exposed_as_features():
+    """VDD drop and VSS bounce are exposed as separate QOR features."""
+    inputs = _inputs(clock_path_min_buffer=1, clock_path_max_buffer=2)
+    inputs.emir = EmirFacts(
+        max_ir_drop_pct=0.08,
+        vdd_worst_drop_pct=0.03,
+        vss_worst_bounce_pct=0.08,
+        em_violations=0,
+    )
+    bundle = compute_features(inputs)
+    assert bundle.emir_ir_drop_pct == pytest.approx(0.08)
+    assert bundle.emir_vdd_worst_drop_pct == pytest.approx(0.03)
+    assert bundle.emir_vss_worst_bounce_pct == pytest.approx(0.08)
+    assert bundle.emir_em_violations == 0
+    feature_ids = {f.feature_id for f in bundle.features.values()}
+    assert "F_EMIR_VDD_WORST_DROP_PCT" in feature_ids
+    assert "F_EMIR_VSS_WORST_BOUNCE_PCT" in feature_ids
+    assert "F_EMIR_IR_DROP_PCT" in feature_ids
+
+
 @pytest.mark.parametrize(
     ("values", "status"),
     [
