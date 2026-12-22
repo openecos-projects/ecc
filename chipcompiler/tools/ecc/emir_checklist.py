@@ -29,7 +29,9 @@ def emir_checklist_items(workspace: Workspace, directory: Path) -> list[dict]:
     if ir is not None:
         vdd_str = f"{vdd_drop:.2%}" if vdd_drop is not None else "N/A"
         vss_str = f"{vss_bounce:.2%}" if vss_bounce is not None else "N/A"
-        ir_summary = f"Worst voltage deviation {ir:.2%} (VDD drop: {vdd_str}, VSS bounce: {vss_str})"
+        ir_summary = (
+            f"Worst voltage deviation {ir:.2%} (VDD drop: {vdd_str}, VSS bounce: {vss_str})"
+        )
     else:
         ir_summary = "Voltage deviation measurement unavailable"
     em = facts.em_violations
