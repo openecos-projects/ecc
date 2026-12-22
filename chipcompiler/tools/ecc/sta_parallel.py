@@ -88,7 +88,7 @@ class _ParallelTiming:
         snapshot = self.root / "snapshot"
         self.module.save_data(snapshot)
         if not self.module.is_db_data_exists(snapshot):
-            raise RuntimeError("STA candidate database snapshot is incomplete")
+            raise RuntimeError("STA database snapshot is incomplete")
         tasks = []
         for index, original in enumerate(self.jobs):
             root = self.root / str(index)
@@ -142,7 +142,7 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
         try:
             data_dir = require_path(step.data.dir, "STA data directory")
             data_dir.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(prefix="agent-sta-", dir=data_dir) as directory:
+            with TemporaryDirectory(prefix="ecc-sta-", dir=data_dir) as directory:
                 proxy = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)
                 )

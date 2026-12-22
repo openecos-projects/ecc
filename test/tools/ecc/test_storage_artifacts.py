@@ -181,12 +181,26 @@ def test_execution_config_gates_gzip_and_preserves_process_paths(tmp_path, suppo
     from chipcompiler.utility import json_write
 
     path = tmp_path / "rcx.json"
-    original = {"compress_spef": True, "output": "work", "corners": [{"itf_file": "tech.itf"}]}
+    original = {
+        "compress_spef": True,
+        "output": "work",
+        "mapping_file": "layers.map",
+        "corners": [{"process_file": "tech.itf", "captab_file": "signoff.captab"}],
+    }
     assert json_write(path, original)
     scratch = tmp_path / "work"
     scratch.mkdir()
     result = execution_rcx_config(path, scratch, compress=supported)
-    expected = {"output": str(scratch), "corners": [{"itf_file": str(tmp_path / "tech.itf")}]}
+    expected = {
+        "output": str(scratch),
+        "mapping_file": str(tmp_path / "layers.map"),
+        "corners": [
+            {
+                "process_file": str(tmp_path / "tech.itf"),
+                "captab_file": str(tmp_path / "signoff.captab"),
+            }
+        ],
+    }
     if supported:
         expected["compress_spef"] = True
     assert json_read_strict(result) == expected

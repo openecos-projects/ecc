@@ -31,9 +31,9 @@ sha256 = "f8e0e728c23d5eff49a6eb89a9f5e0e8b17274dc07c09042dccd16cceb411bfa"
 # Public source commit and matching supplemental assets.
 repo = "openecos-projects/icsprout55-pdk"
 release = "v2-2026.10.28"
-git_commit = "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+git_commit = "525ac37736bc43223259d853e20314f5bf60fe33"
 
 [e2e-designs]
 repo = "openecos-projects/ecc-ci-designs"
-git_commit = "033ae82d010a9a96bc122c9f6da5eef1df1f78bc"
-sha256 = "96eb21d75051c398c14d76a196dba2a615b2df3e1e98866a2a6e7bd790bb5dd8"
+git_commit = "21c13c2c9912a3776c1768344a69e9b9009de10b"
+sha256 = "da7bcb84b7642594020ef6ae8ef270d3fbe9ab07590c20f2779a65e8151f7668"

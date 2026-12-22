@@ -249,10 +249,8 @@ def test_snapshot_indexes_emir_reports_and_antenna_feature(tmp_path):
 
     files = {
         "emir": [
-            "report/ir_drop.json",
             "report/ir.rpt",
             "report/supply_coverage.rpt",
-            "report/gcd.ir.worst",
             "report/em_summary.csv",
         ],
         "antenna_check": ["feature/antenna_check.step.json"],

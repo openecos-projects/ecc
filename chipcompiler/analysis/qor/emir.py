@@ -7,7 +7,7 @@ from pathlib import Path
 
 from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.utility.json import JsonObject, finite_number, json_read_object
+from chipcompiler.utility.json import finite_number
 from chipcompiler.utility.path import path_is_within
 
 
@@ -28,22 +28,6 @@ class EmirFacts:
 
 
 def _samples(path: Path) -> Iterator[tuple[float, float]]:
-    if path.suffix == ".json":
-        data = json_read_object(path)
-        views = data.get("views")
-        if data.get("schema") != "ecos.emir.ir.v1" or not isinstance(views, list):
-            return
-        for view in views:
-            items = JsonObject(view).get("items")
-            if isinstance(items, list):
-                for item in items:
-                    details = JsonObject(item).get_obj("details")
-                    v, ideal = (
-                        finite_number(details.get(k)) for k in ("voltage_v", "ideal_voltage_v")
-                    )
-                    if v is not None and ideal is not None:
-                        yield v, ideal
-        return
     with path.open() as stream:
         for line in stream:
             fields = line.split()
@@ -70,13 +54,8 @@ def _ir_facts(root: Path, path: Path) -> EmirFacts:
             elif ideal == 0:
                 bounce_v = max(bounce_v or 0.0, abs(voltage))
             # Native text is worst-first. Keep looking past the normal scan
-            # limit if the other rail has not appeared yet. JSON is unsorted.
-            if (
-                index >= 50_000
-                and path.suffix != ".json"
-                and drop is not None
-                and bounce_v is not None
-            ):
+            # limit if the other rail has not appeared yet.
+            if index >= 50_000 and drop is not None and bounce_v is not None:
                 break
     except (ValueError, OSError):
         return EmirFacts()
@@ -92,25 +71,7 @@ def _ir_facts(root: Path, path: Path) -> EmirFacts:
 def read_emir_report(root: Path, report: Path) -> EmirFacts:
     if not path_is_within(report, root):
         return EmirFacts()
-    paths = sorted(report.glob("*.ir.worst"))
-    if not paths:
-        paths = [report / "ir.rpt"] if (report / "ir.rpt").is_file() else [report / "ir_drop.json"]
-    candidates = [_ir_facts(root, path) for path in paths]
-    ir = max(
-        candidates,
-        key=lambda facts: facts.max_ir_drop_pct if facts.max_ir_drop_pct is not None else -1,
-    )
-    ir = replace(
-        ir,
-        vdd_worst_drop_pct=max(
-            (f.vdd_worst_drop_pct for f in candidates if f.vdd_worst_drop_pct is not None),
-            default=None,
-        ),
-        vss_worst_bounce_pct=max(
-            (f.vss_worst_bounce_pct for f in candidates if f.vss_worst_bounce_pct is not None),
-            default=None,
-        ),
-    )
+    ir = _ir_facts(root, report / "ir.rpt")
     path = report / "em_summary.csv"
     if path_is_within(path, root):
         try:

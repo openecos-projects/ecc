@@ -18,7 +18,6 @@ on:
   pull_request:
     paths:
       - 'chipcompiler/**'
-      - 'agent/**'
       - 'test/**'
       - 'scripts/**'
       - 'docs/examples/**'
@@ -249,9 +248,6 @@ jobs:
       - name: Pytest
         run: uv run --no-sync pytest test/ -v --basetemp=pytest-tmp --cov=chipcompiler --cov-report=
 
-      - name: Pytest (agent)
-        run: uv run --no-sync pytest agent/test -v --basetemp=pytest-agent-tmp
-
       - name: Prune test fixture symlinks before log upload
         if: failure()
         run: |
@@ -378,7 +374,7 @@ jobs:
           for asset in "${assets[@]}"; do
             test -s "$asset"
             awk -v asset="$asset" '$2 == asset {print; found = 1} END {if (!found) exit 1}' \
-              release-assets.sha256 >> ci-release-assets.sha256
+              sha256/release-assets.sha256 >> ci-release-assets.sha256
           done
           sha256sum --check ci-release-assets.sha256
 
@@ -830,10 +826,10 @@ jobs:
           build-all: ${{ inputs.build-all }}
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check chipcompiler test agent scripts/ci_queue
+        run: uv run --no-sync ruff format --check chipcompiler test scripts/ci_queue
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check --output-format=github chipcompiler test agent scripts/ci_queue
+        run: uv run --no-sync ruff check --output-format=github chipcompiler test scripts/ci_queue
 
       - name: Basedpyright
         run: |

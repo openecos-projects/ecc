@@ -1,17 +1,9 @@
 import json
-from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
-from chipcompiler.data.pdk import PDK
-from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.sta_qor import configured_sta_artifact_directories
-
-_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-
-
-def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
+from test.tools.ecc.sta_requests import sta_config
 
 
 def _write(path, payload):
@@ -74,24 +66,17 @@ def test_harden_signoff_source_reads_the_step_directory_table(tmp_path):
     assert source["status"] == "pass"
 
 
-def test_configured_sta_directories_follow_default_five_signoff_corners(tmp_path):
+def test_configured_sta_directories_follow_pdk_signoff_defaults(tmp_path, ics55_signoff):
+    version, scenarios = ics55_signoff
     config_path = tmp_path / "config" / "sta_ecc.json"
-    config_path.parent.mkdir()
-    config_path.write_text(json.dumps(_default_sta_config()), encoding="utf-8")
+    _write(config_path, sta_config(version))
     workspace = Workspace(directory=tmp_path, config={StepEnum.STA.value: config_path})
+    root = tmp_path / "sta_ecc" / "report"
 
-    directories = configured_sta_artifact_directories(
-        workspace,
-        tmp_path / "sta_ecc" / "report",
-    )
+    directories = configured_sta_artifact_directories(workspace, root)
 
-    assert [corner for corner, _path in directories] == [
-        "TYP_25/TYPICAL",
-        "MIN_m40/Cworst",
-        "MIN_m40/RCworst",
-        "MIN_m40/Cbest",
-        "MIN_m40/RCbest",
-    ]
+    expected = [f"{corner}_{str(temp).replace('-', 'm')}/{rc}" for corner, temp, rc in scenarios]
+    assert directories == [(name, root / name) for name in expected]
 
 
 def test_qor_metrics_conflicting_duplicate_is_unknown_for_that_metric_only(tmp_path):

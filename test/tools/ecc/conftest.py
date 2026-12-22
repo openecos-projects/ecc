@@ -1,15 +1,66 @@
-"""Shared fixtures for the ECC floorplan runner tests."""
+"""Shared fixtures for ECC runner tests."""
 
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import create_workspace
+from chipcompiler.data import PDK, OriginDesign, Parameters, Workspace, create_workspace
 from chipcompiler.data.parameter import get_design_parameters
+from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc import ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.utility import json_write
+from test.tools.ecc.sta_requests import sta_config
+
+
+@pytest.fixture(params=["v1", "v2"])
+def ics55_signoff(request):
+    typ_min = [
+        ("TYP", 25, "TYPICAL"),
+        ("MIN", -40, "Cworst"),
+        ("MIN", -40, "RCworst"),
+        ("MIN", -40, "Cbest"),
+        ("MIN", -40, "RCbest"),
+    ]
+    if request.param == "v1":
+        return "v1", typ_min
+    return "v2", [
+        ("MAX", 125, "Cworst"),
+        ("MAX", 125, "RCworst"),
+        ("WCL", -40, "Cworst"),
+        ("WCL", -40, "RCworst"),
+        *typ_min,
+        ("ML", 125, "Cworst"),
+        ("ML", 125, "RCworst"),
+        ("ML", 125, "Cbest"),
+        ("ML", 125, "RCbest"),
+    ]
+
+
+@pytest.fixture
+def timing_workspace(tmp_path):
+    config = sta_config()
+    for library in config["liberty"]:
+        library["path"] = [str(tmp_path / Path(path).name) for path in library["path"]]
+        for path in library["path"]:
+            Path(path).touch()
+    config_path = tmp_path / "config" / "sta_ecc.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps(config))
+    (tmp_path / "origin").mkdir()
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        pdk=PDK(
+            name="ics55", version="v2", libs=[Path(path) for path in config["liberty"][0]["path"]]
+        ),
+        config={"sta": config_path},
+        parameters=Parameters(data={"clock": "clk", "frequency_max": 100}),
+    )
+    generate_timing_scripts(workspace)
+    return workspace
 
 
 @pytest.fixture

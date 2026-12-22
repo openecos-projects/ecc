@@ -2,13 +2,12 @@
 
 import json
 import tomllib
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 import tomli_w
 
-from chipcompiler.data import PDK, OriginDesign, Parameters, StepEnum, Workspace
+from chipcompiler.data import StepEnum
 from chipcompiler.data.handshake import (
     DesignFiles,
     ResponseStatus,
@@ -22,43 +21,13 @@ from chipcompiler.data.handshake import (
 from chipcompiler.data.types import AnalysisData, DesignState
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts, timing_scenarios
-from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.sta_qor import configured_sta_artifact_directories
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from test.flow_fixture import publish_response
-
-_STA_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-
-
-def _default_sta_config():
-    return tool_config(_STA_CONFIGS_DIR, "sta_ecc.json", PDK(name="ics55", version="v2"))
-
-
-@pytest.fixture
-def timing_workspace(tmp_path):
-    config = _default_sta_config()
-    for library in config["liberty"]:
-        library["path"] = [str(tmp_path / Path(path).name) for path in library["path"]]
-        for path in library["path"]:
-            Path(path).touch()
-    config_path = tmp_path / "config" / "sta_ecc.json"
-    config_path.parent.mkdir()
-    config_path.write_text(json.dumps(config))
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(
-            name="ics55", version="v2", libs=[Path(path) for path in config["liberty"][0]["path"]]
-        ),
-        config={StepEnum.STA.value: config_path},
-        parameters=Parameters(data={"clock": "clk", "frequency_max": 100}),
-    )
-    generate_timing_scripts(workspace)
-    return workspace
+from test.tools.ecc.sta_requests import signoff_step
 
 
 @pytest.fixture
@@ -283,32 +252,9 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     workspace = timing_workspace
     config_path = workspace.config[StepEnum.STA.value]
     config = json.loads(config_path.read_text())
-    config["signoff"] = [{"MAX": ["Cworst"]}, {"TYP": ["TYPICAL"]}]
-    config_path.write_text(json.dumps(config))
     workspace.pdk.mapping_file = workspace.directory / "layer.map"
-    step = build_step(workspace, StepEnum.HARDEN.value, input_def=None, input_verilog=None)
-    build_step_space(step)
+    step = signoff_step(workspace, StepEnum.HARDEN)
     assert step.directory is not None
-    write_request(
-        StepRequest(
-            workspace_directory=workspace.directory,
-            step=StepEnum.HARDEN.value,
-            tool="ecc",
-            step_directory=step.directory.name,
-            attempt_id="attempt-harden",
-            inputs=StepInputs(),
-            design_source=None,
-            upstream={
-                AnalysisData.PARASITICS: publish_response(
-                    workspace.directory,
-                    "rcx_ecc",
-                    spefs=("gcd_Cworst_125C.spef", "gcd_TYPICAL_25C.spef"),
-                )
-            },
-            final_step=False,
-            layout_image=False,
-        )
-    )
     # Rerun a workspace from the version that recorded save data as mandatory.
     runner.EccSubFlow(workspace, step)
     subflow_path = step.subflow.path
@@ -381,8 +327,20 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         ("run harden", "Success"),
     ]
 
+    root = step.directory / "output/timing_models"
+    directories = configured_sta_artifact_directories(workspace, root)
+    assert len(directories) == 13
+    assert set(root.rglob("*.lib")) == {
+        path / filename for _, path in directories for filename in ("gcd.lib", "gcd_min.lib")
+    }
+    typical_model = root / "TYP_25/TYPICAL/gcd.lib"
+    assert (step.directory / "output/gcd_harden.lib").samefile(typical_model)
     typical = next(item for item in config["liberty"] if item["corner"] == "TYP")
-    timing_model = native_module.write_timing_model.call_args.kwargs
+    timing_model = next(
+        call.kwargs
+        for call in native_module.write_timing_model.call_args_list
+        if call.kwargs["output_lib_path"] == typical_model
+    )
     assert timing_model["lib_paths"] == typical["path"]
     assert timing_model["spef_path"] == str(
         workspace.directory / "rcx_ecc" / "output" / "gcd_TYPICAL_25C.spef"

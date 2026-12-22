@@ -151,24 +151,13 @@ def test_clock_skew_requires_measured_intra_clock_paths(directories):
     assert read_clock_skew_facts(root, directories, {}, {}) is None
 
 
-@pytest.mark.parametrize("structured", [False, True])
-def test_emir_normalizes_both_rails_and_ignores_incomplete_steps(directories, structured):
+def test_emir_normalizes_both_rails_and_ignores_incomplete_steps(directories):
     root = directories.root
     report = directories.path("emir") / "report"
     report.mkdir(parents=True)
-    if structured:
-        items = [
-            {"details": {"voltage_v": v, "ideal_voltage_v": ideal}}
-            for v, ideal in [(0.08, 0), (0.97, 1)]
-        ]
-        write_json(
-            report / "ir_drop.json", {"schema": "ecos.emir.ir.v1", "views": [{"items": items}]}
-        )
-    else:
-        (report / "ir.rpt").write_text(".80 1 VDD (0,0) M1\n")
-        (report / "design.ir.worst").write_text(
-            "Voltage Ideal Net XY Layer\n.08 0 VSS (0,0) M1\n.97 1 VDD (0,0) M1\n"
-        )
+    (report / "ir.rpt").write_text(
+        "Voltage Ideal Net XY Layer\n.08 0 VSS (0,0) M1\n.97 1 VDD (0,0) M1\n"
+    )
     (report / "em_summary.csv").write_text(
         "applicable,evaluated,violations,coverage_percent\n20,10,2,50\n"
     )

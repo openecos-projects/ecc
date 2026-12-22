@@ -156,10 +156,7 @@ def _execute_in_process(
             observer_installed = True
         with capture_stdio_to_file(log_file):
             try:
-                if worker_module == "agent.step_worker":
-                    from agent.tools import run_step
-                else:
-                    from chipcompiler.tools import run_step
+                from chipcompiler.tools import run_step
 
                 if request is not None:
                     from chipcompiler.data.handshake import missing_design_data
