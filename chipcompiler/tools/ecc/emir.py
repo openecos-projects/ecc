@@ -131,6 +131,10 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
             report_dir = None
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
     facts = read_emir_report(workspace.directory, report_dir or native)
+    # emir_ir_drop_ratio stores the worst-case aggregate of VDD IR drop and VSS
+    # ground bounce (max of the two). Rail-specific values (vdd_worst_drop_pct,
+    # vss_worst_bounce_pct) are available in EmirFacts for consumers that need
+    # them independently.
     measurements = {
         "emir_ir_drop_ratio": facts.max_ir_drop_pct,
         "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,

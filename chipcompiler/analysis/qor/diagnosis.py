@@ -331,7 +331,7 @@ def _advisories(bundle, inputs) -> list[Diagnosis]:
             "diag.emir.ir_drop_elevated",
             "robustness",
             "F_EMIR_IR_DROP_PCT",
-            "Power-grid voltage deviation exceeds 5%.",
+            "Worst power-grid voltage deviation (max of VDD IR drop and VSS ground bounce) exceeds 5%.",
             0.4,
         ),
     )

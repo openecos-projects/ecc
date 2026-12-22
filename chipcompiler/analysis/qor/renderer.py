@@ -239,7 +239,7 @@ def _robustness_note(analysis, inputs):
     parts = []
     for feature, label in (
         ("F_CTS_SKEW_RATIO", "Clock skew / period"),
-        ("F_EMIR_IR_DROP_PCT", "IR drop"),
+        ("F_EMIR_IR_DROP_PCT", "Worst voltage deviation"),
     ):
         value = _feature_value(analysis, "robustness", feature)
         if value is not None:

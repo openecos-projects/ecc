@@ -186,3 +186,90 @@ def test_emir_normalizes_both_rails_and_ignores_incomplete_steps(directories, st
         facts.em_coverage_percent,
     ) == (20, 10, 2, 50)
     assert read_emir_facts(root, directories, {"emir": "Incomplete"}) is None
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_emir_ir_drop_greater_than_ground_bounce(directories, structured):
+    """IR drop (8%) exceeds ground bounce (3%) — max should be the IR drop."""
+    root = directories.root
+    report = directories.path("emir") / "report"
+    report.mkdir(parents=True)
+    if structured:
+        items = [
+            {"details": {"voltage_v": v, "ideal_voltage_v": ideal}}
+            for v, ideal in [(0.92, 1), (0.03, 0)]  # VDD drop=8%, VSS bounce=3%
+        ]
+        write_json(
+            report / "ir_drop.json", {"schema": "ecos.emir.ir.v1", "views": [{"items": items}]}
+        )
+    else:
+        (report / "ir.rpt").write_text(".92 1 VDD (0,0) M1\n")
+        (report / "design.ir.worst").write_text(
+            "Voltage Ideal Net XY Layer\n.03 0 VSS (0,0) M1\n.92 1 VDD (0,0) M1\n"
+        )
+    facts = read_emir_facts(root, directories, {"emir": "Success"})
+    assert facts is not None
+    assert (
+        facts.max_ir_drop_pct,   # max(0.08, 0.03) = 0.08 (IR drop wins)
+        facts.vdd_worst_drop_pct,# 0.08
+        facts.vss_worst_bounce_pct, # 0.03
+    ) == pytest.approx((0.08, 0.08, 0.03))
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_emir_only_ir_drop_no_ground_bounce(directories, structured):
+    """Only VDD IR drop present — ground bounce is None."""
+    root = directories.root
+    report = directories.path("emir") / "report"
+    report.mkdir(parents=True)
+    if structured:
+        items = [
+            {"details": {"voltage_v": v, "ideal_voltage_v": ideal}}
+            for v, ideal in [(0.95, 1)]  # VDD drop=5%, no VSS sample
+        ]
+        write_json(
+            report / "ir_drop.json", {"schema": "ecos.emir.ir.v1", "views": [{"items": items}]}
+        )
+    else:
+        (report / "ir.rpt").write_text(".95 1 VDD (0,0) M1\n")
+    facts = read_emir_facts(root, directories, {"emir": "Success"})
+    assert facts is not None
+    assert (
+        facts.max_ir_drop_pct,   # 0.05 (only IR drop)
+        facts.vdd_worst_drop_pct,# 0.05
+        facts.vss_worst_bounce_pct, # None (no VSS sample)
+    ) == pytest.approx((0.05, 0.05, None))
+
+
+def test_emir_only_ground_bounce_requires_nominal(directories):
+    """Only VSS ground bounce sample with no VDD nominal — bounce is None."""
+    root = directories.root
+    report = directories.path("emir") / "report"
+    report.mkdir(parents=True)
+    # No VDD sample (ideal > 0), only a VSS bounce sample (ideal == 0).
+    # Without a nominal VDD, bounce cannot be normalized.
+    (report / "design.ir.worst").write_text(
+        "Voltage Ideal Net XY Layer\n.08 0 VSS (0,0) M1\n"
+    )
+    facts = read_emir_facts(root, directories, {"emir": "Success"})
+    assert facts is not None
+    assert (
+        facts.max_ir_drop_pct,   # None (no VDD drop, no nominal for bounce)
+        facts.vdd_worst_drop_pct,# None
+        facts.vss_worst_bounce_pct, # None (no nominal to normalize)
+    ) == (None, None, None)
+
+
+def test_emir_no_rail_samples(directories):
+    """No IR samples at all — both drop and bounce are None."""
+    root = directories.root
+    report = directories.path("emir") / "report"
+    report.mkdir(parents=True)
+    (report / "ir.rpt").write_text("Voltage Ideal Net XY Layer\n")  # header only
+    facts = read_emir_facts(root, directories, {"emir": "Success"})
+    assert facts is not None
+    assert (
+        facts.max_ir_drop_pct,
+        facts.vdd_worst_drop_pct,
+        facts.vss_worst_bounce_pct,
+    ) == (None, None, None)
