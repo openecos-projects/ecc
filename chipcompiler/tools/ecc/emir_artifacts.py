@@ -197,7 +197,7 @@ class SupplyCoverage(TypedDict):
     supplies_without_both_contacts: int | None
 
 
-def _supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
+def read_supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
     values: dict[str, str] = {}
     for line in _lines(path):
         fields = line.split()
@@ -255,7 +255,7 @@ def emir_feature_summary(
     """Read published reports, bounding hotspot memory even for full native dumps."""
     ir, em = report_dir / "ir.rpt", report_dir / "em.rpt"
     worst, by_net, nominal = _ir_hotspots(ir)
-    supply = _supply_coverage(
+    supply = read_supply_coverage(
         report_dir / "supply_coverage.rpt", allow_unmapped=allow_unmapped_pg_pins
     )
     return {
