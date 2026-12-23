@@ -9,6 +9,7 @@ from pathlib import Path
 from chipcompiler.utility.path import optional_path, path_list
 from chipcompiler.utility.version import PDK_SCHEMA
 
+from .profile_catalog import validate_ics55_cell_paths
 from .signoff import (
     SIGNOFF_CONTENT_PATH_FIELDS,
     SIGNOFF_OPTIONAL_PATH_LABELS,
@@ -143,6 +144,8 @@ class PDK:
 
     def validate(self, configured_fields: Iterable[str] = (), *, check_gds: bool = True) -> None:
         """Check the effective PDK after whole-field overrides have been applied."""
+        if self.name.lower() == "ics55":
+            validate_ics55_cell_paths([*self.lefs, *self.libs, *self.gds, *self.cdl])
         errors = []
         if self.root and not self.root.is_dir():
             errors.append(f"PDK root directory not found: {self.root}")

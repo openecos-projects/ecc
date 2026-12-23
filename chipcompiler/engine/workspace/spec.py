@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.flow.selection import BuiltStep
-from chipcompiler.data.pdk.builtins import validate_ics55_marker
 from chipcompiler.data.pdk.model import is_ics55_version
 from chipcompiler.data.types import DEFAULT_SKIP_STEPS, POST_HARDEN_STEPS, StepBaseEnum
 from chipcompiler.engine.pdk_binding import pdk_binding_content_hash
@@ -145,18 +144,6 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
     requested_version = pdk.get("version")
     bound_version = pdk_bindings.get("version")
     if str(pdk.get("familyId")).strip().lower() == "ics55":
-        if root_path is not None and root_path.is_dir():
-            try:
-                validate_ics55_marker(root_path)
-            except (OSError, ValueError) as exc:
-                issues.append(
-                    _issue(
-                        "pdk_binding_mismatch",
-                        "/bindings/pdk/root",
-                        expected=PDK_SCHEMA,
-                        reason=str(exc),
-                    )
-                )
         version = requested_version or bound_version
         if version and version != "unversioned" and not is_ics55_version(version):
             issues.append(
@@ -203,11 +190,19 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
     if any(issue["severity"] == "error" for issue in issues):
         return {"issues": issues}
 
+    try:
+        content_hash = pdk_binding_content_hash(pdk, pdk_bindings)
+    except (OSError, ValueError) as exc:
+        details = {"reason": str(exc)}
+        if pdk["familyId"].strip().lower() == "ics55":
+            details["expected"] = PDK_SCHEMA
+        return {"issues": [_issue("pdk_binding_mismatch", "/bindings/pdk/root", **details)]}
+
     resolved = deepcopy(spec)
     resolved["pdk"] = {
         **deepcopy(pdk),
         "version": requested_version or bound_version or "unversioned",
-        "contentHash": pdk_binding_content_hash(pdk, pdk_bindings),
+        "contentHash": content_hash,
     }
     return {"resolvedWorkspaceSpec": resolved, "issues": issues}
 

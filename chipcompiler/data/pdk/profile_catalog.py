@@ -24,6 +24,25 @@ EXTRA = (
 )
 CORNERS = {"lite": CORE, "standard": CORE + STA, "full": CORE + STA + EXTRA}
 VARIANTS = ("HVT", "LVT", "SVT")
+_CELL_DIRECTORIES = {
+    "STD_cell": {f"ICsprout55_SC9T_BASIC_{vt}" for vt in VARIANTS},
+    "IO": {"cdl", "gds", "lef", "liberty", "verilog"},
+}
+
+
+def validate_ics55_cell_paths(paths: Iterable[Path]) -> None:
+    """Check vendor cell directories even when a workspace overrides the built-in views.
+
+    User libraries, including hard macros, can live outside the two PDK cell trees.
+    """
+    for path in paths:
+        parts = path.parts
+        for i, part in enumerate(parts[:-3]):
+            if part != "IP":
+                continue
+            tree, entry = parts[i + 1 : i + 3]
+            if tree in _CELL_DIRECTORIES and entry not in _CELL_DIRECTORIES[tree]:
+                raise ValueError(f"Expected an ICS55 9T {tree} view, found {path}")
 
 
 def liberty_path(vt: str, corner: str, model: str = "nldm") -> Path:

@@ -18,31 +18,28 @@ def pdk_binding_content_hash(
 
 
 def _selected_paths(spec: dict[str, Any], bindings: dict[str, Any]) -> list[Path]:
-    if spec.get("mode") == "manual":
-        files = bindings.get("files")
-        if not isinstance(files, dict):
+    from chipcompiler.data.pdk import get_pdk
+
+    family = spec["familyId"].strip().lower()
+    manual = spec["mode"] == "manual"
+    if not manual or family == "ics55":
+        try:
+            pdk = get_pdk(
+                family,
+                pdk_root=bindings["root"],
+                overrides=pdk_overrides_from_binding(spec, bindings),
+            )
+        except (OSError, ValueError):
+            if family == "ics55":
+                # Never report a resolved binding with a hash of just the metadata.
+                raise
             return []
-        return [
-            Path(files[ref["fileId"]])
-            for ref in spec.get("files", [])
-            if isinstance(ref, dict)
-            and isinstance(ref.get("fileId"), str)
-            and ref["fileId"] in files
-            and Path(files[ref["fileId"]]).is_file()
-        ]
+        if not manual:
+            views = [pdk.tech, *pdk.lefs, *pdk.libs, pdk.mapping_file]
+            return [path for path in views if path is not None and path.is_file()]
 
-    try:
-        from chipcompiler.data.pdk import get_pdk
-
-        pdk = get_pdk(
-            spec.get("familyId", ""),
-            pdk_root=bindings.get("root", ""),
-            overrides=pdk_overrides_from_binding(spec, bindings),
-        )
-    except (OSError, ValueError):
-        return []
-    candidates = [pdk.tech, *pdk.lefs, *pdk.libs, pdk.mapping_file]
-    return [Path(path) for path in candidates if path is not None and Path(path).is_file()]
+    # The spec validator has already checked the complete manual file binding.
+    return [Path(bindings["files"][ref["fileId"]]) for ref in spec["files"]]
 
 
 def pdk_overrides_from_binding(spec: dict[str, Any], bindings: dict[str, Any]) -> dict[str, Any]:

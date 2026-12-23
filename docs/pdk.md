@@ -39,6 +39,10 @@ install the extracted Liberty and GDS views and select its path explicitly.
 - In an external ICS55 JSON description, omit `version` or set it to `"v2"`.
   `get_pdk()` also accepts `"ics55-v2"`, a v2 release identifier or a full
   source commit hash. These identifiers all select the same 9T tool configs.
+- Manual selections, stored database inputs and STA paths under `IP/STD_cell/`
+  and `IP/IO/` must follow the mainline directory layout. External macro
+  views can still be supplied separately. Recreate a workspace with fresh
+  9T inputs if its saved library paths point to another process.
 - A new workspace records the resolved absolute path in `home/params.toml`.
   An existing built-in PDK workspace missing that path stops with
   `pdk_root_not_persisted`. Verify the project root before rebuilding the

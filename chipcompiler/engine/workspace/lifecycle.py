@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.pdk import DEFAULT_ABC_LOAD, PDK, get_pdk
+from chipcompiler.data.pdk.model import is_ics55_version
 from chipcompiler.data.workspace.errors import (
     WorkspaceLifecycleError as WorkspaceLifecycleError,
 )
@@ -79,44 +80,43 @@ def assess_execution_readiness(
         workspace = read_committed_workspace(Path(workspace_directory).expanduser().resolve())
     except (OSError, ValueError, WorkspaceLifecycleError):
         return {"ready": False, "code": "workspace_invalid"}
-    binding_map = _string_keyed_dict(bindings)
-    pdk_binding = _string_keyed_dict(binding_map.get("pdk"))
-    root = pdk_binding.get("root")
-    if not isinstance(root, str) or not Path(root).is_dir():
-        return {"ready": False, "code": "pdk_binding_missing"}
     try:
-        if workspace.parameters.data.get("pdk_config"):
-            if workspace.pdk.root is None or Path(root).resolve() != workspace.pdk.root.resolve():
-                return {"ready": False, "code": "pdk_binding_mismatch"}
-            workspace.pdk.validate()
-        else:
-            get_pdk(
-                workspace.pdk.name,
-                pdk_root=root,
-                overrides=workspace.parameters.data.get("pdk_overrides", {}),
-            ).validate()
+        _execution_pdk(workspace, bindings)
+    except WorkspaceLifecycleError as exc:
+        return {"ready": False, "code": exc.code}
     except (OSError, ValueError):
         return {"ready": False, "code": "pdk_binding_mismatch"}
     return {"ready": True}
 
 
-def apply_workspace_bindings(workspace, bindings: object) -> None:
+def _execution_pdk(workspace, bindings: object) -> PDK:
     binding_map = _string_keyed_dict(bindings)
     pdk_binding = _string_keyed_dict(binding_map.get("pdk"))
     root = pdk_binding.get("root")
     if not isinstance(root, str) or not Path(root).is_dir():
         raise WorkspaceLifecycleError("pdk_binding_missing", "PDK binding root is required")
-    sdc, spef = workspace.pdk.sdc, workspace.pdk.spef
+    version = pdk_binding.get("version")
+    if (
+        workspace.pdk.name.lower() == "ics55"
+        and version not in (None, "", "unversioned")
+        and not is_ics55_version(version)
+    ):
+        raise WorkspaceLifecycleError("pdk_binding_mismatch", "Expected an ICS55 9T release")
     if workspace.parameters.data.get("pdk_config"):
         if workspace.pdk.root is None or Path(root).resolve() != workspace.pdk.root.resolve():
             raise WorkspaceLifecycleError("pdk_binding_mismatch", "PDK binding root does not match")
         workspace.pdk.validate()
-    else:
-        workspace.pdk = get_pdk(
-            workspace.pdk.name,
-            pdk_root=root,
-            overrides=workspace.parameters.data.get("pdk_overrides", {}),
-        )
+        return workspace.pdk
+    return get_pdk(
+        workspace.pdk.name,
+        pdk_root=root,
+        overrides=workspace.parameters.data.get("pdk_overrides", {}),
+    )
+
+
+def apply_workspace_bindings(workspace, bindings: object) -> None:
+    sdc, spef = workspace.pdk.sdc, workspace.pdk.spef
+    workspace.pdk = _execution_pdk(workspace, bindings)
     workspace.pdk.sdc, workspace.pdk.spef = sdc, spef
     from chipcompiler.data.workspace.refresh import refresh_workspace_config
 
