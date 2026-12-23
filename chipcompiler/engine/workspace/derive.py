@@ -318,6 +318,7 @@ def derive_workspace(
                 str(staging),
                 str(published),
             ),
+            inherited_steps=hardlink_top_dirs - {"origin"},
         )
         rewrite_workspace_tcl_paths(
             staging,

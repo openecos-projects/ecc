@@ -59,8 +59,9 @@ def rewrite_workspace_json_paths(
     relocate: Callable[[str], str],
     *,
     skip_paths: frozenset[Path] = frozenset(),
+    inherited_steps: frozenset[str] = frozenset(),
 ) -> set[Path]:
-    """Rewrite path strings in JSON files under *root*, returning changed relative paths."""
+    """Relocate staged paths without changing the age of inherited observations."""
     from chipcompiler.utility import json_write
 
     changed: set[Path] = set()
@@ -74,8 +75,14 @@ def rewrite_workspace_json_paths(
             continue
         rewritten = _rewrite_json_value(value, relocate)
         if rewritten != value:
+            # A path-only relocation is neither a new request nor a new
+            # measurement. Preserve both sides of the freshness check, even
+            # for stale evidence. Step JSON is privately copied, never linked.
+            before = path.stat() if relative.parts[0] in inherited_steps else None
             if not json_write(path, rewritten):
                 raise OSError(f"Failed to rewrite staged Workspace path: {path}")
+            if before:
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False)
             changed.add(relative)
     return changed
 
