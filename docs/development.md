@@ -161,7 +161,7 @@ The default timing optimization flow after placement is
 Set `[flow] skip_steps = []` to insert the optional `diff_opt` step
 between `placement` and `diff_sizing`. It runs the placement-parasitic discrete sizing/buffering controller,
 The controller's ordered mode/flow tuple configuration is documented in
-[the configuration reference](../chipcompiler/docs/ecc-config-ref.en.md).
+[the configuration reference](guides/ecc-config-ref.en.md).
 `diff_sizing` remains the DreamPlace standalone GR S50 lane; `timing_optimization`
 is the separate ECC-Sizer step after CTS and legalization.
 
@@ -382,7 +382,7 @@ chipcompiler/params/              # parameter catalog interface, targets, journa
 chipcompiler/data/config_params/  # step and PDK parameter schemas
 chipcompiler/cli/rendering/       # output rendering (render / renderers / pretty / progress)
 chipcompiler/engine/signoff/      # signoff collector + design/checklist reports (package, see below)
-chipcompiler/analysis/qor/ # canonical QoR V4 analysis, scoring, and report contract
+chipcompiler/analysis/qor/ # canonical QoR V5 analysis, scoring, and report contract
 chipcompiler/analysis/qor/report.py # CLI QoR facade delegating to analysis.qor
 ```
 
@@ -394,9 +394,15 @@ read-only probing under `cli/inspection/`, and rendering under
 importable. Put new files in the matching subpackage — do not create modules at
 the `cli/` root.
 
+Maintain the bilingual `config`, `ug` and `tutorial` sources in [guides/](guides/).
+`ecc init --example gcd` uses [the shared RTL example](examples/gcd/gcd.v).
+The wheel installs `docs/` under the data prefix. Keep `ecc.spec` and the Nix
+fileset in sync when adding CLI resources. Check both languages with
+`pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py`.
+
 Public command ownership is strict: `ecc signoff` owns package readiness and
-archive export (`inspect`, `export`); `ecc report` owns all report output
-(`summary`, `qor`, `checklist`, `step`); `ecc macro` owns manual macro
+archive export (`inspect`, `check`, `export`); `ecc report` owns all report output
+(`summary`, `qor`, `quality`, `checklist`, `step`, `snapshot`, `project`); `ecc macro` owns manual macro
 placement (`set`, `remove`, `show`, `import`); `ecc doc` renders the bundled
 guides in the terminal. `ecc config [STEP]` always returns
 resolved data, so it has no `--resolved` switch. Do not introduce an alias in
@@ -708,7 +714,7 @@ required by doctor.
   / `report_text.py` formatting), all exposed through the package `__init__`.
   Add a report section through an `_extract_<family>(q)` in
   `report_sections.py` (or the timing chain) and register it from `report.py`.
-- `analysis/qor/`: the canonical QoR V4 Engine. It owns metric loading,
+- `analysis/qor/`: the canonical QoR V5 Engine. It owns metric loading,
   feature and dimension evaluation, feasibility gates, evidence, scoring,
   diagnoses, interventions, the bounded report schema, and text rendering.
   New QoR conclusions belong here; do not copy thresholds or formulas into
@@ -1027,7 +1033,12 @@ ledger transaction, so the ledger lock is the only lock to order.
 
 ### Reports
 
-`ecc report qor` delegates to the canonical QoR V4 Engine in
+`ecc report quality` reads committed evidence through `chipcompiler.analysis.quality`.
+See [project quality](guides/quality.md) for preview and index behavior.
+`ecc report qor --compare` adds a workspace delta to the [QoR report](guides/ecc-qor-ref.en.md).
+The V5 extensions retain schema 3 and the `qor-v4` engine identifier.
+
+`ecc report qor` delegates to the canonical QoR V5 Engine in
 `chipcompiler.analysis.qor`. The v7 Engineering Snapshot carries metric evidence in `qorAssessment` and the workspace scoring projection in `qorSnapshotExtension`.
 `ecc report checklist` renders the signoff checklist status, and `ecc report
 summary` writes the GUI-parity text design summary. All three write to

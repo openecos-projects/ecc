@@ -9,7 +9,7 @@ from chipcompiler.cli.core.docs import guides_root
 
 
 def test_guides_root_points_at_repository_docs_in_dev_mode():
-    repo_docs = Path(__file__).parents[2] / "chipcompiler" / "docs"
+    repo_docs = Path(__file__).parents[2] / "docs" / "guides"
 
     assert guides_root() == repo_docs
     assert (guides_root() / "ecc-config-ref.en.md").is_file()
@@ -74,9 +74,13 @@ def test_rendered_output_survives_non_utf8_stdout_via_plain_fallback(tmp_path, m
     assert "Error:" in captured.err
 
 
-def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys):
-    guide = tmp_path / "docs" / "ecc-config-ref.en.md"
-    guide.parent.mkdir()
+@pytest.mark.parametrize("folder", ["docs", "docs/guides"])
+def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys, folder):
+    guide = tmp_path / folder / "ecc-config-ref.en.md"
+    guide.parent.mkdir(parents=True)
+    example = tmp_path / "docs/examples/gcd/gcd.v"
+    example.parent.mkdir(parents=True)
+    example.write_bytes(b"module gcd; endmodule")
     guide.write_text("# Packaged guide\n", encoding="utf-8")
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
 
@@ -85,6 +89,7 @@ def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert out == "# Packaged guide\n"
+    assert docs.bundled_example_path("gcd") == example
 
 
 def test_missing_guide_resource_fails_with_exit_1(tmp_path, monkeypatch, capsys):
@@ -171,6 +176,7 @@ def test_doc_pager_defaults_less_and_restores_the_environment(monkeypatch, capsy
     "argv",
     [
         ["doc", "bogus"],
+        ["doc", "agent"],
         ["doc", "dev"],
         ["doc", "CONFIG"],
         ["doc"],

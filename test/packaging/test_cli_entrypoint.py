@@ -48,10 +48,12 @@ class TestPackaging:
             source = f.read()
 
         assert "datas.extend(collect_doc_guides())" in source
-        assert '"chipcompiler/docs/examples/gcd"' in source
+        assert '"docs/examples/gcd"' in source
+        assert "docs/examples/gcd/gcd.v" in source
+        assert "agent-guide" not in source
         for stem in ("config-ref", "user-guide", "tutorial"):
             for lang in ("en", "cn"):
-                assert f"chipcompiler/docs/ecc-{stem}.{lang}.md" in source
+                assert f"docs/guides/ecc-{stem}.{lang}.md" in source
 
     def test_pyinstaller_spec_collects_rich_unicode_data_modules(self):
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))

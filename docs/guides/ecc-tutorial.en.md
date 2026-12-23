@@ -611,7 +611,7 @@ The gcd excerpt below shows the 13 default final STA scenarios for `ics55-v2`. U
 
 ### 5.4 QoR score: ecc report qor
 
-Runs ECC-QoR V4, which reports five quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. The scalar score combines 80% of the profile-weighted mean over evaluated dimensions with 20% of the lowest evaluated score, so the absence of both a power budget and a baseline leaves `power` unknown without depressing the other dimensions. Any failed blocking gate forces score 0 / `FAIL`; unexecuted or corrupt gate evidence produces `NOT_RATED`. Illustrative abridged output:
+Runs ECC-QoR V5, which reports five quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. The scalar score combines 80% of the profile-weighted mean over evaluated dimensions with 20% of the lowest evaluated score, so the absence of both a power budget and a baseline leaves `power` unknown without depressing the other dimensions. Any failed blocking gate forces score 0 / `FAIL`; unexecuted or corrupt gate evidence produces `NOT_RATED`. Illustrative abridged output:
 
 ```console
 $ ecc report qor
@@ -868,7 +868,7 @@ Common parameters mapped to PPA dimensions (defaults in parentheses; the complet
 |---|---|---|
 | Timing (P) | `design.frequency_mhz` (100.0) target frequency; clock tree `cts.max_fanout` (32), `cts.skew_bound` (0.08 ns), `cts.max_buf_tran` (0.5 ns), `cts.routing_layer` ([4,5]); `route.top_layer` (MET5 — higher metals have lower RC); `route.RT.-enable_timing` ("0", timing-driven routing switch) | Higher frequency → more synthesis and timing pressure, usually worse area/power; tighter clock-tree constraints → more buffers, higher insertion delay and power |
 | Area (A) | `floorplan.core_util` (0.4) core utilization; `floorplan.aspect_ratio` (1.0) and `floorplan.core_margin` ([2,2] µm); `place.target_density` (0.4) placement density | Higher utilization/density → smaller die but more congestion and timing/DRC risk |
-| Power (W) | No dedicated knob; driven indirectly by target frequency and clock structure: `design.frequency_mhz`, the `cts.*` buffer policy | To have QoR score power, declare a budget first: add `qor_power_budget_w = 0.5` (watts) to the `[params]` table of `<workspace>/home/params.toml` (see [QoR Reference §8](ecc-qor-ref.en.md)) |
+| Power (W) | No dedicated knob; driven indirectly by target frequency and clock structure: `design.frequency_mhz`, the `cts.*` buffer policy | To have QoR score power, set `ecc param set qor.power_budget_w 0.5 --workspace NAME` in watts (see [QoR Reference §8](ecc-qor-ref.en.md)) |
 | Routability | `place.cell_padding_sites` (1, site widths), `place.routability_opt_flag` (1), `route.top_layer` (more layers available higher up) | More padding → easier routing, larger area |
 
 Out-of-range values are rejected with `invalid_value` and nothing is written — so experiment freely.
@@ -885,7 +885,7 @@ ecc run --workspace exp-area --preset rtl2gds \
 
 # 2. Look at both workspaces' QoR
 ecc report qor --workspace default
-ecc report qor --workspace exp-area
+ecc report qor --workspace exp-area --compare default
 
 # 3. Numeric comparison: save the experiment snapshot, diff against 7.1's baseline
 ecc report snapshot --workspace exp-area -o comparisons/after-area.json

@@ -40,7 +40,6 @@ REQUIRED_DISTRIBUTION_METADATA = (
 )
 
 ECC_PACKAGE_RESOURCES = (
-    "chipcompiler/docs/examples/gcd",
     "chipcompiler/tools/ecc/configs",
     "chipcompiler/tools/yosys/scripts",
     "chipcompiler/tools/ecc_dreamplace/configs",
@@ -53,14 +52,12 @@ DREAMPLACE_THIRDPARTY_FILES = (
 )
 
 DOC_GUIDES = (
-    "chipcompiler/docs/ecc-config-ref.en.md",
-    "chipcompiler/docs/ecc-config-ref.cn.md",
-    "chipcompiler/docs/ecc-user-guide.en.md",
-    "chipcompiler/docs/ecc-user-guide.cn.md",
-    "chipcompiler/docs/ecc-tutorial.en.md",
-    "chipcompiler/docs/ecc-tutorial.cn.md",
-    "chipcompiler/docs/ecc-agent-guide.en.md",
-    "chipcompiler/docs/ecc-agent-guide.cn.md",
+    "docs/guides/ecc-config-ref.en.md",
+    "docs/guides/ecc-config-ref.cn.md",
+    "docs/guides/ecc-user-guide.en.md",
+    "docs/guides/ecc-user-guide.cn.md",
+    "docs/guides/ecc-tutorial.en.md",
+    "docs/guides/ecc-tutorial.cn.md",
 )
 
 LINUX_RUNTIME_LIBS = (
@@ -234,7 +231,7 @@ def collect_doc_guides():
     for relpath in DOC_GUIDES:
         src = ECC_DIR / relpath
         if src.is_file():
-            datas.append((str(src), "docs"))
+            datas.append((str(src), "docs/guides"))
         else:
             warnings.warn(
                 f"Required ECC runtime resource was not collected: {relpath}",
@@ -338,6 +335,7 @@ datas.extend(collect_dreamplace_thirdparty_files())
 xplace_datas, xplace_binaries = collect_xplace_runtime()
 datas.extend(xplace_datas)
 datas.extend(collect_doc_guides())
+datas.append((str(ECC_DIR / "docs/examples/gcd/gcd.v"), "docs/examples/gcd"))
 
 binaries = []
 binaries.extend(ecc_binaries)

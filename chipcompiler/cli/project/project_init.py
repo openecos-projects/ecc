@@ -7,9 +7,9 @@ import os
 import shutil
 import stat
 import tempfile
-from importlib.resources import files
 from pathlib import Path
 
+from chipcompiler.cli.core.docs import bundled_example_path
 from chipcompiler.cli.core.inputs import InitInput
 from chipcompiler.project.manifest_write import build_project_document
 from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
@@ -175,7 +175,7 @@ def _load_example(name: str | None, target: Path) -> str | None:
             "unknown_example", f"Unknown example {name!r}. Supported examples: gcd.", target
         )
     try:
-        return files("chipcompiler").joinpath("docs/examples/gcd/gcd.v").read_text(encoding="utf-8")
+        return bundled_example_path("gcd").read_text(encoding="utf-8")
     except OSError as exc:
         raise ProjectInitError(
             "example_unavailable", "Bundled gcd example (gcd.v) is unavailable", target

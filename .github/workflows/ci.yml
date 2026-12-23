@@ -21,6 +21,7 @@ on:
       - 'test/**'
       - 'scripts/**'
       - 'docs/examples/**'
+      - 'docs/guides/**'
       - 'ecc.spec'
       - 'packaging/**'
       - 'hooks/**'

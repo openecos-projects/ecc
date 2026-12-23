@@ -68,6 +68,7 @@ constraint-dependencies = [
   "numba>=0.57.0",
 ]
 build-backend.module-name = [ "chipcompiler" ]
+build-backend.data = { data = "docs" }
 build-backend.module-root = ""
 build-backend.source-exclude = [
   "/scripts/**",

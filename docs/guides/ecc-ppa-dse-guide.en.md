@@ -397,12 +397,11 @@ its guardband. Increasing saturated timing margin may not increase overall score
 Without a valid power budget or baseline, power quality is null and excluded from the weight
 denominator even when raw power was measured.
 
-The engine has balanced/timing_critical/low_power/area_optimized profile logic, but
-the current public schema does not include `qor_profile` or `qor_power_budget_w`.
-Query the installed version first; unavailable keys return `unknown_parameter`.
-**Do not set these through unsupported param interfaces or hand-edit managed files.**
-Use an external ledger to compare raw PPA against user goals. External weights/budgets
-are not native ECC QoR scores.
+Use `ecc param set qor.profile low_power --workspace NAME` to select a profile
+and `ecc param set qor.power_budget_w 0.5 --workspace NAME` to set a budget in watts.
+These change scoring without invalidating steps. Keep them fixed across comparisons.
+For a workspace comparison use `ecc report qor --workspace trial --compare baseline --json`.
+For measured PPA, resource history and parameter previews see [project quality](quality.md).
 
 ### 5.3 Structured report interfaces
 

@@ -1,6 +1,6 @@
 # ECC 逐步骤指标参考
 
-按 [RTL 到 GDS 主流程](../rtl2gds/builder.py) 的 22 个候选步骤查找指标。本文序号仅表示流程顺序。裁剪流程、无时钟模式、跳过步骤和插入的 `lec@<step>` 都会改变工作区的实际序号。先查 `home/flow.json` 的 `steps[].name`、`state` 和 `directory`，再打开对应目录。无时钟模式会跳过第 5、7、8、9 和 11 节对应的步骤。
+按 [RTL 到 GDS 主流程](../../chipcompiler/rtl2gds/builder.py) 的 22 个候选步骤查找指标。本文序号仅表示流程顺序。裁剪流程、无时钟模式、跳过步骤和插入的 `lec@<step>` 都会改变工作区的实际序号。先查 `home/flow.json` 的 `steps[].name`、`state` 和 `directory`，再打开对应目录。无时钟模式会跳过第 5、7、8、9 和 11 节对应的步骤。
 
 ## 从结果追到原始数据
 
@@ -273,4 +273,4 @@ ecc report step sta --project gcd --workspace default --section checklist --plai
 
 本例 iMJ 插入 579 个实例，共 1,331.64 µm²，剩余站点数为 0。填充占用了空白位置，逻辑面积和可用行容量保持不变。另一个值得对照的字段是 `routing.step.json` 的 `/routing/stage_measured/LA`。本例为 false，因此 LA 溢出量缺失，不能读成 0。
 
-维护时可核对 [基础指标映射](../tools/ecc/metrics.py)、[阶段指标与明细](../tools/ecc/phase_metrics.py)、[轮次和来源选择](../tools/ecc/feature_evidence.py) 与 [DEF 差量](../tools/ecc/phase_actions.py)。
+维护时可核对 [基础指标映射](../../chipcompiler/tools/ecc/metrics.py)、[阶段指标与明细](../../chipcompiler/tools/ecc/phase_metrics.py)、[轮次和来源选择](../../chipcompiler/tools/ecc/feature_evidence.py) 与 [DEF 差量](../../chipcompiler/tools/ecc/phase_actions.py)。

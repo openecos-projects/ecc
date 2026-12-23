@@ -1,6 +1,6 @@
 # ECC step metrics reference
 
-Use the 22 candidate steps in the [RTL-to-GDS flow](../rtl2gds/builder.py) to find a metric. Section numbers show chain order. Partial flows, no-clock mode, skips and inserted `lec@<step>` checks can change workspace numbering. Look up `steps[].name`, `state` and `directory` in `home/flow.json` before opening a step directory. No-clock mode skips the steps in sections 5, 7, 8, 9 and 11.
+Use the 22 candidate steps in the [RTL-to-GDS flow](../../chipcompiler/rtl2gds/builder.py) to find a metric. Section numbers show chain order. Partial flows, no-clock mode, skips and inserted `lec@<step>` checks can change workspace numbering. Look up `steps[].name`, `state` and `directory` in `home/flow.json` before opening a step directory. No-clock mode skips the steps in sections 5, 7, 8, 9 and 11.
 
 ## Trace a result to its source
 
@@ -273,4 +273,4 @@ These measurements come from one GCD run on ICS55 with a 40% target core utiliza
 
 iMJ inserted 579 instances totaling 1,331.64 µm² with zero remaining sites. Filling consumed free space while logical area and usable row capacity stayed constant. Compare this measured zero with `/routing/stage_measured/LA` in `routing.step.json`. It was false in this run, so LA overflow is absent and cannot be read as zero.
 
-For implementation details see [base metric mappings](../tools/ecc/metrics.py), [stage metrics and details](../tools/ecc/phase_metrics.py), [iteration and source selection](../tools/ecc/feature_evidence.py) and [DEF differences](../tools/ecc/phase_actions.py).
+For implementation details see [base metric mappings](../../chipcompiler/tools/ecc/metrics.py), [stage metrics and details](../../chipcompiler/tools/ecc/phase_metrics.py), [iteration and source selection](../../chipcompiler/tools/ecc/feature_evidence.py) and [DEF differences](../../chipcompiler/tools/ecc/phase_actions.py).

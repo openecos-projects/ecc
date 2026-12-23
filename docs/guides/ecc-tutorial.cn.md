@@ -596,7 +596,7 @@ $ ecc report summary
 
 ### 5.4 QoR 总分：ecc report qor
 
-运行 ECC-QoR V4，输出五个质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁和证据完整度。标量总分取可评估维度按 profile 加权归一化后的均值的 80%，再加上最低维度分的 20%；因此未声明功耗预算且没有基线参考时 `power` 为未知，不会拉低其余维度。任一阻断性门禁失败都使总分为 0 / `FAIL`；门禁未执行或证据损坏则为 `NOT_RATED`。下面是示意性的精简输出：
+运行 ECC-QoR V5，输出五个质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁和证据完整度。标量总分取可评估维度按 profile 加权归一化后的均值的 80%，再加上最低维度分的 20%；因此未声明功耗预算且没有基线参考时 `power` 为未知，不会拉低其余维度。任一阻断性门禁失败都使总分为 0 / `FAIL`；门禁未执行或证据损坏则为 `NOT_RATED`。下面是示意性的精简输出：
 
 ```console
 $ ecc report qor
@@ -849,7 +849,7 @@ ecc report snapshot --workspace default -o comparisons/before.json   # 冻结对
 |---|---|---|
 | 时序（P） | `design.frequency_mhz`（100.0）目标频率；时钟树 `cts.max_fanout`（32）、`cts.skew_bound`（0.08 ns）、`cts.max_buf_tran`（0.5 ns）、`cts.routing_layer`（[4,5]）；`route.top_layer`（MET5，更高层金属 RC 更低）；`route.RT.-enable_timing`（"0"，时序驱动布线开关） | 提频 → 综合与时序压力增大，面积功耗通常变差；时钟树约束更紧 → buffer 更多、插入延迟与功耗上升 |
 | 面积（A） | `floorplan.core_util`（0.4）核利用率；`floorplan.aspect_ratio`（1.0）与 `floorplan.core_margin`（[2,2] µm）；`place.target_density`（0.4）布局密度 | 利用率/密度更高 → die 更小，但布线拥挤、时序与 DRC 风险上升 |
-| 功耗（W） | 无独立旋钮，主要由目标频率与时钟结构间接决定：`design.frequency_mhz`、`cts.*` buffer 策略 | 想让 QoR 给功耗打分，需先申报预算：在 `<workspace>/home/params.toml` 的 `[params]` 表写 `qor_power_budget_w = 0.5`（单位瓦，见 [QoR 参考手册 §8](ecc-qor-ref.cn.md)） |
+| 功耗（W） | 无独立旋钮，主要由目标频率与时钟结构间接决定：`design.frequency_mhz`、`cts.*` buffer 策略 | 想让 QoR 给功耗打分，可用 `ecc param set qor.power_budget_w 0.5 --workspace NAME` 申报预算（单位瓦，见 [QoR 参考手册 §8](ecc-qor-ref.cn.md)） |
 | 可布线性 | `place.cell_padding_sites`（1，site 宽度倍数）、`place.routability_opt_flag`（1）、`route.top_layer`（可用层越高资源越多） | padding 越大 → 布线越容易、面积越大 |
 
 参数值超出允许范围会直接被 `invalid_value` 拒绝且什么都不写，所以可以放心尝试。
@@ -865,7 +865,7 @@ ecc run --workspace exp-area --preset rtl2gds \
 
 # ② 分别看两个 workspace 的 QoR
 ecc report qor --workspace default
-ecc report qor --workspace exp-area
+ecc report qor --workspace exp-area --compare default
 
 # ③ 数值对比：保存实验快照，与 7.1 的基线比较
 ecc report snapshot --workspace exp-area -o comparisons/after-area.json

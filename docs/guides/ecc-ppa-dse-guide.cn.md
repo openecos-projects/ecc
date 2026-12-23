@@ -340,10 +340,8 @@ QoR 门禁不包括所有 checklist 要求，也不等于 signoff package 的完
 时序质量在达到 guardband 后可能饱和。把已饱和时序再提高，未必继续增加总分。
 缺少有效功耗预算和基线参考时 power 维度为 null 并从总分权重分母中排除，即使实际功耗已经测得。
 
-当前引擎有 balanced/timing_critical/low_power/area_optimized 等 profile 逻辑，
-但当前公开 schema 不包含 `qor_profile` 与 `qor_power_budget_w`；调用前应查询实际版本，
-未暴露时会返回 `unknown_parameter`。**当前不能通过公开 param 设置这两个项，也不手改受管文件。**
-AI 大模型可以在外部台账按用户目标比较原始 PPA；外部权重/预算不能冒充 ECC 原生 QoR 分数。
+用 `ecc param set qor.profile low_power --workspace NAME` 选择权重，用 `ecc param set qor.power_budget_w 0.5 --workspace NAME` 设置功耗预算（瓦）。两者只改变评分，不使步骤失效。比较时保持设置一致。
+用 `ecc report qor --workspace trial --compare baseline --json` 对比工作区评分。实测 PPA、资源历史和参数预览见[项目芯片质量分析](quality.md)。
 
 ### 5.3 当前结构化报告入口
 

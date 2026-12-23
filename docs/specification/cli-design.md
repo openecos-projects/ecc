@@ -1,7 +1,7 @@
 # CLI Design Specification
 
 This document defines the design principles and staged roadmap for the ECC
-command line interface. See the [CLI User Guide](../../chipcompiler/docs/ecc-user-guide.en.md) for shipped commands. The roadmap below also contains proposed commands.
+command line interface. See the [CLI User Guide](../guides/ecc-user-guide.en.md) for shipped commands. The roadmap below also contains proposed commands.
 
 The CLI should be useful to both human flow developers and agent frameworks. It
 must expose a short default path for common flows, while every summary line must
@@ -118,8 +118,9 @@ step=routing tool=ecc status=failed runtime=0:03:42 log_cmd="ecc log routing"
 config=routing_ecc.json scope=step step=routing role=config path=gcd/default/config/routing_ecc.json inspect="ecc config routing"
 ```
 
-Text output and plain output describe the same objects: pretty text is the
-human interface, `--plain` is the strict machine interface.
+For record-oriented commands, use `--plain` for key-value output. `ecc doc --plain`
+returns Markdown and `ecc report quality --plain` returns the same text as the
+default view. Use `ecc report quality --json` for structured data.
 
 Common output options (see each subcommand’s help for its full interface):
 
@@ -134,7 +135,7 @@ Common output options (see each subcommand’s help for its full interface):
 | `ecc project set/unset/add/remove/show/doctor` | `--plain` |
 | `ecc workspace refresh/import` | `--plain` |
 | `ecc signoff inspect/export` | `--plain` |
-| `ecc report summary/qor/checklist/step` | `--plain` and `--json` |
+| `ecc report summary/qor/checklist/step/snapshot/project/quality` | `--plain` and `--json` |
 | `ecc doc` | `--plain` prints the raw Markdown |
 | `ecc macro set/remove/import/show` | `--plain` |
 | `ecc version` | `--json` (desktop app contract) |
@@ -190,57 +191,18 @@ agent-specific disclosure fields inside core flow APIs.
 
 ### Core Commands
 
-The current root surface is a Typer command graph. The project-first command
-surface stays small, with version reporting and layout rendering as explicit
-root entries:
+The Typer graph in `chipcompiler/cli/app.py` defines the root commands.
+Run `ecc --help` for the current list. The [user guide command index](../guides/ecc-user-guide.en.md)
+covers the subcommands and examples.
 
-```bash
-ecc --version
-ecc version
-ecc init
-ecc check
-ecc doctor
-ecc check-update
-ecc run
-ecc status
-ecc log
-ecc config
-ecc param
-ecc macro
-ecc pdk
-ecc project
-ecc workspace
-ecc signoff
-ecc report
-ecc doc
-ecc gdsview
-  ecc chipview
-```
-
-Responsibilities:
-
-| Command | Responsibility |
+| Task | Commands |
 | --- | --- |
-| `ecc --version` | Print a single `ecc <version>` line |
-| `ecc version` | Show ECC runtime and component versions |
-| `ecc init` | Create a project skeleton and `ecc.toml` |
-| `ecc check` | Validate RTL, constraints, PDK, tools, and config |
-| `ecc doctor` | Probe host environment (PDK, yosys+slang, bundled tools); optional failures do not exit non-zero |
-| `ecc check-update` | Compare the installed build against the latest nightly release and point to the ecos-installer pages; every status exits 0 (`--plain` supported) |
-| `ecc run` | Execute the configured flow (`--preset` overrides `[flow] preset` for one run) |
-| `ecc status` | Summarize run and step state |
-| `ecc log` | Show available logs or complete step log content; on request only a step log's error and warning lines (`--errors`) or the run event log (`--events`) |
-| `ecc config` | Show the resolved project or step configuration |
-| `ecc param` | List, inspect, set, unset, and diff parameter overrides |
-| `ecc macro` | Manage manual macro placement (`macro_location.tcl`): `set`, `remove`, `import`, `show` |
-| `ecc pdk` | `set-root` and `unset` manage the project path. `show` and `verify` inspect the selected installation. |
-| `ecc project` | Edit declared design, PDK, and flow resource fields in `ecc.toml`; `doctor` checks `project.json` against workspace directories (`--fix` repairs explicitly) |
-| `ecc workspace` | Refresh a declared workspace from current `ecc.toml` without running it |
-| `ecc signoff` | Inspect package readiness and export the tar.gz package |
-| `ecc report` | Write design-summary, QoR, and checklist reports; show step evidence |
-| `ecc doc` | Render a bundled guide (config reference, user guide, tutorial) in the terminal |
-| `ecc gdsview` | Open a workspace step's GDS in the KLayout viewer |
-| `ecc chipview` | Open a workspace step's saved geometry snapshot in Chip Viewer |
+| Version, discovery and documentation | `ecc --version`, `ecc version`, `ecc check-update`, `ecc doctor`, `ecc capabilities`, `ecc doc` |
+| Project inputs and estimates | `ecc init`, `ecc check`, `ecc project`, `ecc pdk`, `ecc fe`, `ecc rtl import`, `ecc area-estimate`, `ecc timing-estimate` |
+| Configuration and execution | `ecc config`, `ecc param`, `ecc flow`, `ecc macro`, `ecc workspace`, `ecc run`, `ecc process` |
+| Progress, evidence and delivery | `ecc status`, `ecc log`, `ecc report`, `ecc compare run`, `ecc signoff`, `ecc diagnose run` |
+| Layout inspection and editing | `ecc defview`, `ecc gdsview`, `ecc chipview`, `ecc edit` |
+| Experiments and replay | `ecc sweep`, `ecc explore`, `ecc receipt`, `ecc repro`, `ecc reproducible` |
 
 `ecc run` preflights the tools its preset needs (yosys for synthesis,
 kepler-formal for LEC steps, dreamplace for placement/legalization, sizer for timing
@@ -251,9 +213,10 @@ DreamPlace only for automatic placement with `macro.engine = "dreamplace"`. `ecc
 advisory — a blocked readiness review still exits 0; `ecc signoff export`
 enforces completeness (`signoff_incomplete` on missing required resources).
 
-The former standalone metrics, artifact listing, and diagnosis commands are no
-longer part of the public root command surface. Metrics files and generated
-artifacts remain part of the workspace data model and flow outputs.
+`ecc report step` inspects recorded evidence. `ecc diagnose run` proposes recovery
+actions. `ecc report qor --compare` writes a report with a workspace comparison.
+[Project quality](../guides/quality.md) reads committed evidence and previews
+parameter changes. Its only writes are explicit index operations.
 
 ### Interface Conventions
 
@@ -262,19 +225,20 @@ These command groups illustrate how the CLI divides work by resource. Use `ecc -
 | Group | Subcommands | Scope |
 | --- | --- | --- |
 | `ecc signoff` | `inspect`, `check`, `export` | Signoff package readiness and archive generation |
-| `ecc report` | `project`, `snapshot`, `summary`, `qor`, `checklist`, `step` | File reports and per-step evidence viewing |
-| `ecc pdk` | `set-root`, `show`, `verify`, `unset` | Project PDK configuration |
+| `ecc report` | `project`, `snapshot`, `summary`, `qor`, `quality`, `checklist`, `step` | File reports and per-step evidence viewing |
+| `ecc pdk` | `set-root`, `show`, `verify`, `inspect`, `unset` | Project PDK configuration |
 | `ecc param` | `list`, `show`, `set`, `unset`, `diff`, `apply`, `edit` | Project and workspace parameter overrides |
-| `ecc project` | `set`, `unset`, `add`, `remove`, `show`, `doctor` | Project design, PDK, and flow declarations in `ecc.toml`; manifest ↔ directory consistency |
-| `ecc workspace` | `list`, `create`, `import`, `refresh`, `fork`, `derive`, `execution`, `archive`, `delete`, `reconcile-deletes`, `reset-flow` | Manage workspace lifecycle and execution policy |
+| `ecc project` | `apply`, `baseline`, `reconcile`, `set`, `unset`, `add`, `remove`, `show`, `doctor` | Project design, PDK, and flow declarations in `ecc.toml`; manifest ↔ directory consistency |
+| `ecc workspace` | `list`, `check`, `repair`, `create`, `import`, `refresh`, `fork`, `execution`, `archive`, `delete`, `reconcile-deletes`, `reset-flow` | Manage workspace lifecycle and execution policy |
 
-Commands that consume a workspace use `--project DIR` (default: current
+Most workspace commands use `--project DIR` (default: current
 directory) and, when selection matters, `--workspace SELECTOR`. The selector
 is either a single-segment managed name resolved through the project's
 `project.json`, or a complete absolute path that creates or registers an
 external workspace at that exact directory.
 Run-scoped inspection and reporting commands (`run`, `status`, `log`,
-`config`, `report *`, `signoff *`) may combine the two options, and the read-only
+`config`, `report qor`, `signoff *`) may combine the two options. `report quality`
+accepts only project-local workspace IDs. `receipt` and `repro` take directories. The read-only
 commands (`status`, `log`, `config`, `report step`) never load or mutate the
 workspace. Record-producing commands use default human text and `--plain`
 for stable key-value records. Commands that only create, configure, or
@@ -291,7 +255,7 @@ The command graph follows these rules; new commands must follow them too:
   `signoff`, `report`).
 - **Subcommand verbs.** Mutable resources use the CRUD set
   (`list`, `show`, `set`, `unset`, `diff`). The `report`
-  group names its artifacts instead (`summary`, `qor`, `checklist`, `step`)
+  group names its artifacts instead (`summary`, `qor`, `quality`, `checklist`, `step`, `snapshot`, `project`)
   because `report <artifact>` reads as one action.
 - **Naming.** Lowercase single words; multi-word names use kebab-case
   (`set-root`, `gdsview`). Help strings start with an imperative verb.
@@ -755,7 +719,8 @@ Success criteria:
 - [x] Managed workspace selection for inspection commands with `--workspace NAME`
 - [x] Parameter overrides with `ecc param` and `ecc run --set`
 - [x] Versioned desktop CLI contract and process lifecycle commands
-- [ ] Run tags and run comparison basics
+- [x] Snapshot comparison with `ecc compare run`
+- [ ] Run tags
 
 Success criteria:
 
@@ -767,10 +732,10 @@ Success criteria:
 ### Phase 3: Exploration And Assistance
 
 - [ ] `ecc diff`
-- [ ] `ecc sweep`
+- [x] `ecc sweep` and `ecc explore`
 - [ ] `ecc explain`
 - [ ] `ecc suggest`
-- [ ] QoR dashboards or report export
+- [x] QoR report export and workspace comparison
 
 Success criteria:
 
