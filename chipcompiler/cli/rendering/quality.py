@@ -1,12 +1,42 @@
 """Concise evidence, trade-offs and sample counts for terminal reviews."""
 
+# Display order only. The analysis catalog owns units and optimization directions.
+_OVERVIEW = (
+    "sta_setup_wns",
+    "sta_hold_wns",
+    "power_analysis_computed_total_uw",
+    "active_std_cell_area",
+    "die_area",
+    "synthesis_cell_area",
+    "drc_count",
+    "lvs_count",
+)
+
 
 def _value(value: object) -> str:
     return "-" if value is None else str(value)
 
 
+def _measurement_rows(report: dict) -> list[str]:
+    data = report["comparison"]
+    units = {row["metric"]: row["unit"] for row in data["catalog"]}
+    metrics = report["metrics"]
+    keys = list(data["objectives"]) + [row["metric"] for row in data["constraints"]]
+    keys.extend(key for key in _OVERVIEW if key in metrics)
+    return [
+        f"Measured  {key}  {_value(metrics.get(key))} {units[key]}" for key in dict.fromkeys(keys)
+    ]
+
+
+def _amount(value: float | None) -> str:
+    return "-" if value is None else f"{value:.2f}"
+
+
 def _resource_rows(history: dict) -> list[str]:
-    rows = ["Step                      Median s (n)    RSS p90 MiB (n)   Reference"]
+    rows = [
+        "Step                      Current s   RSS MiB    "
+        "Median s (n)    RSS p90 MiB (n)   Reference"
+    ]
     for step in history["steps"]:
         elapsed = step["elapsedSeconds"]
         peak = step["peakRssMiB"]
@@ -19,7 +49,11 @@ def _resource_rows(history: dict) -> list[str]:
                 source += f" +{len(step['sourceIds']) - 3}"
         if step["failed"] or step["excluded"]:
             source += f"  failed={step['failed']} excluded={step['excluded']}"
-        rows.append(f"{step['step']:<25} {seconds:<15} {memory:<17} {source}")
+        current = _amount(step["currentSeconds"])
+        rss = _amount(step["currentPeakRssMiB"])
+        rows.append(
+            f"{step['step']:<25} {current:<11} {rss:<10} {seconds:<15} {memory:<17} {source}"
+        )
     return rows
 
 
@@ -34,6 +68,9 @@ def _comparison_rows(data: dict) -> list[str]:
             rows.append(f"{row['metric']}  {row['delta']:+.6g} {row['unit']}  {row['trend']}")
     if data["objectives"]:
         rows.append("Objectives  " + ", ".join(data["objectives"]))
+        for point in data["points"]:
+            if point["pareto"]:
+                rows.append(f"Pareto  {point['workspaceId']}  {point['status']}")
     for index, bound in enumerate(data["constraints"]):
         key, unit = bound["metric"], bound["unit"]
         rows.append(f"{key} {bound['operator']} {bound['value']} {unit}  margins")
@@ -48,6 +85,8 @@ def _comparison_rows(data: dict) -> list[str]:
             f"observed in {trial['workspaceId']}  repeats={trial['repeats']} "
             f"conflicts={trial['conflicts']}"
         )
+        if trial["improved"]:
+            rows.append("  Improved  " + ", ".join(trial["improved"]))
         if trial["regressed"]:
             rows.append("  Regressed  " + ", ".join(trial["regressed"]))
     return rows
@@ -62,15 +101,18 @@ def _preview_rows(preview: dict) -> list[str]:
         rows.append(f"  {change['key']}  {change['before']} -> {change['after']}")
     cost = preview["cost"]
     seconds, peak = cost["elapsedSeconds"], cost["peakRssMiB"]
-    time_text = f"{seconds:.2f}" if seconds is not None else "-"
-    memory_text = f"{peak:.2f}" if peak is not None else "-"
     rows.append(
-        f"Sum of measured step medians (s) {time_text}  Largest step p90 RSS (MiB) {memory_text}"
+        f"Sum of measured step medians (s) {_amount(seconds)}  "
+        f"Largest step p90 RSS (MiB) {_amount(peak)}"
     )
     for estimate in cost["estimates"]:
         if estimate["sourceIds"]:
             label = "matched" if estimate["matched"] else "historical only"
-            rows.append(f"  {estimate['step']}  {label}  {', '.join(estimate['sourceIds'])}")
+            rows.append(
+                f"  {estimate['step']}  {_amount(estimate['elapsedSeconds'])} s  "
+                f"{_amount(estimate['peakRssMiB'])} MiB  {label}  "
+                f"{', '.join(estimate['sourceIds'])}"
+            )
     if cost["missingSteps"]:
         rows.append(f"Incomplete estimates  {', '.join(cost['missingSteps'])}")
     return rows
@@ -86,6 +128,7 @@ def quality_text(report: dict) -> str:
         f"Completed {len(scope['completedSteps'])}/{len(scope['requestedSteps'])}",
         f"History {history['sampled']}/{history['total']}  Index {history['index']['status']}",
     ]
+    lines.extend(_measurement_rows(report))
     for item in report["findings"]:
         metric = ""
         if item["metric"] and item["value"] is not None:
@@ -93,7 +136,8 @@ def quality_text(report: dict) -> str:
             if item["operator"] and item["threshold"] is not None:
                 metric += f" (required {item['operator']} {item['threshold']})"
         lines.append(
-            f"[{item['severity']}] {item['step'] or 'workspace'}{metric}  {item['action']}"
+            f"[{item['severity']}] {item['step'] or 'workspace'}  "
+            f"{item['gate'] or item['code']}{metric}  {item['action']}"
         )
         if item["relatedKeys"]:
             lines.append("  Inspect  " + ", ".join(item["relatedKeys"]))
