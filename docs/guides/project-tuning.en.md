@@ -81,6 +81,8 @@ Optional benchmark evidence comes from `$PROJECT/analysis/agent_priors.json`. On
 
 Inspect one parameter with `ecc param show "$KEY" --json` or the full catalog with `ecc param list --all --json`. The report’s `parameters.records` also provides `firstAffected` and `support`.
 
+Clients using `ecc param list --plain` can decode each line as before and parse `support_literal` as the same JSON object. The line includes `first_affected` only when the earliest step is known. Missing fields in older catalogs cannot establish native support or consumption. Pass `--project` and `--workspace` to inspect a particular run.
+
 - `firstAffected` is the earliest affected step. Without a project it uses the default RTL2GDS flow. A project uses its selected flow, and an existing workspace uses its actual step ledger. For instance, in the full flow `route.bottom_layer` also affects early floorplanning, so invalidation starts at `pre_floorplan`.
 - `support.catalogued` indicates registration in ECC. `native` is `supported`, `unsupported` or `unknown`. A `basis` of `source` and a `sourceVersion` identify an audited native source revision. The audit covers iRT JSON options and Sizer’s Hold margin and RC mode. A known unsupported key disqualifies it from tuning and rejects the whole preview batch with `unsupported_native_parameter`.
 - `recommendable` describes static eligibility only. Native interface support still leaves two questions. Did this binary use the setting in this run? Did an independent control show a gain? `consumption=unknown` and `improved=null` leave those questions open. Generated configurations and step records alone cannot answer them.

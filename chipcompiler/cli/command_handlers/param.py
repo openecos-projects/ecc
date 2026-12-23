@@ -9,6 +9,7 @@ from chipcompiler.cli.command_handlers.param_step_values import (
     parameter_metadata,
     pdk_target_str,
     placement_record_resolver,
+    plain_support_fields,
     project_context,
     project_list_records,
     record_at_step,
@@ -147,7 +148,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
 
 def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
-    context = project_context(None, {}) if json_output else None
+    context = project_context(None, {})
     for schema in sorted(list_schemas(), key=lambda item: item.param):
         record: dict[str, object] = {
             "record": "parameter",
@@ -171,9 +172,11 @@ def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, o
             record["unit"] = schema.unit
         if schema.description:
             record["description"] = schema.description
-        if context is not None:
+        if json_output:
             record.update(parameter_metadata(schema, schema.default, None, context))
             record.update(param=schema.param, default=schema.default, source="default")
+        else:
+            record.update(plain_support_fields(schema, context, value=schema.default))
         records.append(record)
     return records
 

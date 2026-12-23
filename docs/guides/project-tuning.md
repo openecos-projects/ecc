@@ -81,6 +81,8 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 
 用 `ecc param show "$KEY" --json` 查看单个参数，或用 `ecc param list --all --json` 查看完整目录。调优报告的 `parameters.records` 也提供 `firstAffected` 和 `support`。
 
+读取 `ecc param list --plain` 的客户端可以按原行协议解码后，将 `support_literal` 解析为同一份 JSON 对象。`first_affected` 仅在确定了最早步骤时出现。缺少字段的旧目录无法证明原生支持或已消费该参数。需要核实本次执行时，请带上 `--project` 和 `--workspace`。
+
 - `firstAffected` 是最早受影响的步骤。无项目时按默认 RTL2GDS 流程推算。有项目时按所选流程，指定已有工作区时按实际步骤账本。例如，完整流程中的 `route.bottom_layer` 还影响前期布局，最早从 `pre_floorplan` 开始失效。
 - `support.catalogued` 表示 ECC 已登记参数。`native` 标明原生接口为 `supported`、`unsupported` 或 `unknown`。`basis=source` 和 `sourceVersion` 表示查验过对应版本的原生源码。目前核查覆盖 iRT 的 JSON 选项和 Sizer 的 Hold 余量、RC 模式。已知不支持的键无法用于调优，整批预览会返回 `unsupported_native_parameter`。
 - `recommendable` 仅表示通过静态筛选。即使原生接口支持该字段，也需核对本次工具是否读取了它，以及独立对照是否有收益。`consumption=unknown` 和 `improved=null` 表示尚无此类结论。生成配置和步骤记录本身无法证明两者。
