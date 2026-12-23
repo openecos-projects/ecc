@@ -176,6 +176,7 @@ def list_cmd(
         ),
         workspace_handlers.list_workspaces,
         render_key="workspace:list",
+        read_only=True,
     )
 
 

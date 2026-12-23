@@ -25,20 +25,28 @@ def list_workspaces(_command_input: WorkspaceListInput, ctx: CommandContext) -> 
     except ManifestError as exc:
         return CommandResult.err([error_record("manifest_invalid", reason=str(exc))])
 
+    from chipcompiler.cli.inspection.runtime import runtime_fields
+    from chipcompiler.project.workspace_state import project_workspace_state
+
     active = manifest.active_workspaces()
     default = active[0] if len(active) == 1 else None
-    return CommandResult.ok(
-        [
+    records = []
+    for entry in manifest.workspaces:
+        state = project_workspace_state(manifest, entry)
+        records.append(
             {
                 "workspace_id": entry.workspace_id,
-                "status": entry.status,
+                "status": state.status,
+                "archived": state.archived,
+                "flow_state": state.flow_state,
+                "run_state": state.run_state,
                 "path": entry.workspace_path,
-                "active": entry.status != "archived",
+                "active": not state.archived,
                 "default": entry is default,
+                **runtime_fields(state, manifest.project_dir),
             }
-            for entry in manifest.workspaces
-        ]
-    )
+        )
+    return CommandResult.ok(records)
 
 
 def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:

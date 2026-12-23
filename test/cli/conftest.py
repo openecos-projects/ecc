@@ -39,6 +39,34 @@ def _isolate_pdk_env(monkeypatch):
 
 
 @pytest.fixture
+def runtime_entry(monkeypatch):
+    """Valid registrations with deterministic host and process identity checks."""
+    from uuid import uuid4
+
+    from chipcompiler.project import runtime_processes as processes
+
+    monkeypatch.setattr(processes, "host_id", lambda: "local")
+    monkeypatch.setattr(processes, "boot_id", lambda: "current")
+    monkeypatch.setattr(processes, "_process_start_id", lambda pid: "123")
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+
+    def build(project, workspace_id, *, host="local", live=True):
+        run_id = str(uuid4())
+        return processes.build_runtime_entry(
+            project,
+            project / workspace_id,
+            run_id=run_id,
+            runtime_id="cli-test",
+            log_path=processes.default_log_path(run_id),
+            identity=processes.ProcessIdentity(
+                42, 42, "123", "current" if live else "previous", host
+            ),
+        )
+
+    return build
+
+
+@pytest.fixture
 def plain_records():
     return parse_plain_records
 

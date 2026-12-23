@@ -4,7 +4,9 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.cli.experiments.operations import diagnose_workspace
-from test.flow_fixture import step_fields
+from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
+from chipcompiler.data.step.results import persist_step_results, results_digest
+from test.flow_fixture import current_flow_document, step_fields
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -69,6 +71,33 @@ def test_diagnose_workspace_uses_current_flow_and_qor_schema(tmp_path):
         "next_actions": [
             f"ecc report checklist --project {project} --workspace ws_0001",
             f"ecc run --project {project} --workspace ws_0001 --resume",
+        ],
+    }
+
+
+def test_diagnose_workspace_uses_failure_saved_before_ledger_update(tmp_path):
+    workspace = tmp_path / "ws"
+    step = {
+        "name": "synthesis",
+        "tool": "yosys",
+        "state": "Ongoing",
+        **step_fields("synthesis", "yosys"),
+    }
+    flow = current_flow_document([step])
+    flow[STEP_RESULTS_DIGEST_FIELD] = results_digest([step])
+    _write_json(workspace / "home/flow.json", dict(flow))
+    (workspace / step["directory"]).mkdir()
+    failure = {"kind": "tool_error", "summary": "Module not found"}
+    persist_step_results(workspace, [{**step, "state": "Incomplete", "failure": failure}])
+
+    result = diagnose_workspace(tmp_path, "ws")
+
+    assert result["status"] == "failed"
+    assert result["flow"] == {
+        "status": "failed",
+        "failed_steps": ["synthesis"],
+        "failures": [
+            {"step": "synthesis", "failure_kind": "tool_error", "reason": "Module not found"}
         ],
     }
 

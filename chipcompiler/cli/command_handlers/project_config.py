@@ -15,6 +15,7 @@ from chipcompiler.cli.project.config_fields import (
 )
 from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
+from chipcompiler.project.import_journal import read_project_file_consistent
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
@@ -180,8 +181,8 @@ def _table_section(data: dict, table: str) -> dict:
 def project_show(args, ctx: CommandContext) -> CommandResult:
     config_path = _require_config_path(ctx)
     try:
-        with open(config_path, "rb") as file:
-            data = tomllib.load(file)
+        raw = read_project_file_consistent(ctx.project_dir, CONFIG_FILENAME)
+        data = tomllib.loads(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return CommandResult.err([_io_error(config_path, exc)])
     if args.key is not None:

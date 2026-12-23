@@ -25,8 +25,10 @@ from chipcompiler.cli.core.options import JsonOption, NoWaitOption, PlainOption,
 project_app = create_app(help="Edit project declarations in ecc.toml")
 
 
-def _finish(subcommand: str, command_input, handler) -> None:
-    execute_command("project", command_input, handler, render_key=f"project:{subcommand}")
+def _finish(subcommand: str, command_input, handler, *, read_only: bool = False) -> None:
+    execute_command(
+        "project", command_input, handler, render_key=f"project:{subcommand}", read_only=read_only
+    )
 
 
 @project_app.command("apply", help="Atomically apply multiple Project settings")
@@ -187,6 +189,7 @@ def show_cmd(
             key=key,
         ),
         handlers.project_show,
+        read_only=True,
     )
 
 
@@ -220,4 +223,5 @@ def doctor_cmd(
             fix=fix,
         ),
         doctor_handlers.project_doctor,
+        read_only=not fix,
     )

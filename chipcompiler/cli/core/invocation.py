@@ -2,6 +2,7 @@ import copy
 import os
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Protocol, TypeVar
 
 import typer
@@ -392,18 +393,22 @@ def execute_command(
     command_input: CommandInputT,
     handler: CommandHandler[CommandInputT],
     render_key: str | None = None,
+    *,
+    read_only: bool = False,
 ) -> None:
     from chipcompiler.cli.core.records import error_record
     from chipcompiler.cli.rendering.renderers import render_command_result
+    from chipcompiler.project.import_journal import read_without_recovery
 
     color = _should_colorize()
     selected_render_key = render_key or command
     try:
-        command_input = apply_location_defaults(command_input)
-        ctx = build_context(command_input)
-        result = _legacy_workspace_result(command, ctx)
-        if result is None:
-            result = handler(command_input, ctx)
+        with read_without_recovery() if read_only else nullcontext():
+            command_input = apply_location_defaults(command_input)
+            ctx = build_context(command_input)
+            result = _legacy_workspace_result(command, ctx)
+            if result is None:
+                result = handler(command_input, ctx)
     except BlockingIOError:
         mode = output_mode(
             plain=command_input.output.plain,
