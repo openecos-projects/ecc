@@ -642,7 +642,7 @@ filelist 模式下把 `design.rtl` 设为单个 filelist 路径，如 `rtl = ["r
 - `get_yosys_runtime()` 返回供子进程使用的 `(command, env)`；
 - `check_slang_support()` 执行 slang 前端预检：先探测内置前端（`yosys -p "help read_slang"`），再回退到旧式插件构建的 `yosys -p "plugin -i slang"`。
 
-找不到 Yosys 时，用 `ecosup install --channel alpha` 安装受管工具链（见 [README](../README.cn.md#安装)）。安装脚本的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`。指向已有的 OSS CAD Suite：
+受管后端按 [README](../README.cn.md#安装) 核对并安装 9T 签名快照。用 `ecosup exec --profile cli -- ecc doctor` 检查受管环境里的工具。手动安装时请指定 OSS CAD Suite 目录。
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite

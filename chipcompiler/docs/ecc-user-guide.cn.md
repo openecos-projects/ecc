@@ -7,58 +7,81 @@
 
 ## 0. 调用方式
 
-### 一键安装（推荐）
+### 使用已签名的 9T 快照
 
-在 Linux x86_64（glibc 2.34 及以上）上使用
-[ecosup](https://github.com/openecos-projects/ecos-installer) 安装受管后端。
-首次安装默认包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 主线 v2（9T）
-标准档。标准档提供 5 组 Liberty，覆盖默认 STA 的 13 个签核场景。
+以下命令适用于 Linux x86_64（glibc ≥ 2.34、fontconfig、libxcb）。使用已通过独立可信渠道核验
+发行版和根公钥的 [ecosup](https://github.com/openecos-projects/ecos-installer)。
+先向发行方确认可用的签名 9T 快照、完整 SHA-256 和对应的 ECC 提交号。
+如果还没有可信客户端或匹配的快照，请使用[源码构建方法](https://github.com/openecos-projects/ecc/blob/main/README.cn.md#源码构建)。
+旧的公开引导脚本可能安装不兼容的 PDK。
+
+先查看解析计划。标准档包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 v2（9T），
+5 组 Liberty 覆盖默认 STA 的 13 个签核场景。
 
 ```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-ecc version --json
-ecc pdk verify --profile standard --json
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-确认 `pdk_schema` 为 `ics55-v2`。wrapper 会设置工具链路径和 `ECC_PDK_ROOT`。
-如果之前只装了 ECC，可用 `ecosup install --with-toolchain --pdk-profile standard`
-补齐后端。使用 Nightly 时运行 `ecosup install --channel nightly --pdk-profile standard`。
+核对 `plan` 记录中的 `pdk_profile` 为 `ics55-9t-standard`、`disk_ok` 为 `true`，
+且 `snapshot_digest` 与发行方确认的摘要一致。匹配后在 Bash 中输入该摘要。
+请在 `resolve` 与 `install` 中使用相同的渠道和镜像选项。私有服务使用发行方提供的
+`--mirror URL`，若有独立的信任根，请在每次调用 `ecosup` 时都加上 `--trust-root FILE`。
+
+```bash
+read -r -p '已核对的快照 SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+安装和完整性检查均成功后，在项目和工作区之外检查刚激活的环境，避免已有的
+`ecc.toml` 覆盖受管 PDK 路径。
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+确认 `commit` 匹配上述 ECC 提交，`cli_protocol_version` 为 2，`workspace_schema_version` 为 3，
+`pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 包含 `ics55-9t-standard`。
+只有 PDK 验证通过后才继续。版本号本身无法区分支持的工艺。
+
+直接安装后可在当前 Bash 会话定义以下函数，后文的 `ecc` 命令就会使用已验证的工具链和
+`ECC_PDK_ROOT`。新终端中请重新定义该函数，或直接使用 `ecosup exec --profile cli -- ecc`。
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
 
 ### 预编译 CLI 包（手动安装）
 
-从 [GitHub Releases](https://github.com/openecos-projects/ecc/releases) 下载 `ecc-cli-linux-x86_64.tar.gz`，解压到空目录并确认 `pdk_schema` 为 `ics55-v2`。
+在新的 Bash 会话中操作。若发行方提供已核验的 9T 版本，可从
+[ECC 发布页](https://github.com/openecos-projects/ecc/releases) 的对应标签下载
+`ecc-cli-linux-x86_64.tar.gz`。将归档的 SHA-256 与可信发布记录核对，匹配后解压到空目录。
+如果没有已确认的构建，请使用源码方式。
 
 ```bash
-mkdir -p ~/.local/ecc
-tar -xzf ecc-cli-linux-x86_64.tar.gz -C ~/.local/ecc
-~/.local/ecc/ecc version --json
+sha256sum ecc-cli-linux-x86_64.tar.gz
 ```
 
-解压产物是 `ecc` 可执行文件 + `_internal/` 目录（PyInstaller 布局），**两者必须保持在一起**（不要把 `ecc` 单独拷到别处）。要在任意文件夹直接敲 `ecc`，把解压目录加入 `PATH`，任选其一：
+摘要匹配后继续。
 
 ```bash
-# 方式 A：写入 shell 配置（bash 用 ~/.bashrc，zsh 用 ~/.zshrc）
-echo 'export PATH="$HOME/.local/ecc:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-
-# 方式 B：软链接到已在 PATH 的 ~/.local/bin（Ubuntu 默认含此目录）
-mkdir -p ~/.local/bin
-ln -snf ~/.local/ecc/ecc ~/.local/bin/ecc   # -n 已存在时覆盖
-
-# 方式 C：系统级安装（多用户共享）
-sudo tar -xzf ecc-cli-linux-x86_64.tar.gz -C /opt/ecc
-sudo ln -s /opt/ecc/ecc /usr/local/bin/ecc
+mkdir -p "$HOME/.local" &&
+ecc_dir=$(mktemp -d "$HOME/.local/ecc.XXXXXXXX") &&
+tar -xzf ecc-cli-linux-x86_64.tar.gz -C "$ecc_dir" &&
+"$ecc_dir/ecc" version --json
 ```
 
-验证与升级：
+保持 `ecc` 和 `_internal/` 同目录。先核对提交号和上文的协议字段，再将该目录用于当前会话。
 
 ```bash
-which ecc && ecc --version          # 任意目录下应输出 ecc <版本号>
-# 升级时请将新包解压到空目录，验证通过后更新 PATH 或软链接，避免残留旧工艺配置。
+export PATH="$ecc_dir:$PATH"
 ```
 
-> 运行 ICS55 流程前，用 `ecc version --json` 确认 `pdk_schema` 为 `ics55-v2`，再执行 `ecc pdk verify --profile standard` 检查已安装的资源。
+手动安装还需要配套的 Yosys、Sizer、Kepler Formal 和 9T 资源。
+参照[教程第 2.3 节](ecc-tutorial.cn.md) 配置后运行 `ecc pdk verify --profile standard` 和 `ecc doctor`。
 
 > 注：`ecc` 的项目定位默认取当前目录（`ecc.toml` 所在处），所以「任意文件夹启动」是常态用法；在其他目录操作项目时加 `--project <dir>` 即可。
 
@@ -290,6 +313,7 @@ klayout 0.30.2
 ```
 
 `--json` 仅输出 ADR-D7 兼容性契约的七个字段。查看工具版本请运行 `ecc version`。
+下方是没有构建信息的本地包示例。验收发行包时，`commit` 必须与发行方公布的提交号一致。
 
 ```console
 $ ecc version --json
@@ -312,8 +336,11 @@ schema_version=1 status=update_available current_version=0.1.0a12 ...
 ## 3. init — 创建项目
 
 ```bash
-ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--plain]
+ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--example gcd] [--plain]
 ```
+
+`ecc init gcd --example gcd` 会写入 `rtl/gcd.v`，并自动登记为项目的 RTL 输入。
+下文的空白项目示例没有使用 `--example`。
 
 要在 `project.json` 中登记旧版 MPC 套件，请同时提供 `--mpc-resource-id`、
 `--mpc-display-name`、`--mpc-version`、`--mpc-root` 和 `--mpc-design-index`。
@@ -485,7 +512,7 @@ rc=1
 - `ecc doctor` 在项目中按第 10 节的顺序选择 PDK。项目外可通过 `ECC_PDK_ROOT` 或
   `CHIPCOMPILER_ICS55_PDK_ROOT` 指定目录。项目外两个变量都为空时，`doctor` 跳过 PDK 检查。
 - 综合步骤内部仍有 slang fail-fast（日志报 `yosys slang frontend check failed`），事后排查用 `ecc log synthesis`。
-- 重装/补齐工具链：重新运行第 0 节的安装脚本（加 `--with-toolchain`）。
+- 受管工具缺失时先用 `ecosup doctor --verify-integrity` 检查完整性，按第 0 节核对签名快照后再安装。
 
 ### 手动排查清单（无 doctor 时备用）
 

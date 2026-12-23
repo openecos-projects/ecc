@@ -29,12 +29,17 @@ def test_ug_guide_documents_the_doc_command_in_both_languages():
         assert "ecc doc config" in text
 
 
-def test_doc_config_plain_is_byte_identical_to_the_guide_file(capsysbinary):
-    rc = cli_main.run(["doc", "config", "--plain"])
+@pytest.mark.parametrize(("topic", "stem"), docs.GUIDE_STEMS.items())
+@pytest.mark.parametrize("lang", [None, "cn"])
+def test_doc_plain_is_byte_identical_to_the_guide_file(capsysbinary, topic, stem, lang):
+    args = ["doc", topic, "--plain"]
+    if lang is not None:
+        args.extend(["--lang", lang])
+    rc = cli_main.run(args)
 
     out = capsysbinary.readouterr().out
     assert rc == 0
-    assert out == (guides_root() / "ecc-config-ref.en.md").read_bytes()
+    assert out == (guides_root() / f"{stem}.{lang or 'en'}.md").read_bytes()
 
 
 def test_doc_plain_preserves_crlf_line_endings(tmp_path, monkeypatch, capsysbinary):

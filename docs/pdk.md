@@ -8,7 +8,7 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
 uses a nonempty `root` from `ecc.toml` first. Otherwise the CLI takes the
 first nonempty environment variable in this order.
 
-1. `ECC_PDK_ROOT` (set by the standard ecosup wrapper)
+1. `ECC_PDK_ROOT` (set by `ecosup exec` in a managed 9T environment)
 2. `CHIPCOMPILER_ICS55_PDK_ROOT`
 
 If the first nonempty variable points to an invalid directory, fix or unset
@@ -82,7 +82,9 @@ only complete Vt triples. Optional CCS packages are grouped by Vt and process.
 includes `ics55-9t-ccs` when all nine are present. A partially populated
 package fails verification. A project that selects extra signoff libraries
 also needs those files. Check `missing_files`, `missing_pdk_tier` and
-`install_hint` on failure, then use the suggested `ecosup pdk add` command.
+`install_hint` on failure. For a [verified 9T snapshot](../README.md#install-a-signed-9t-snapshot),
+use the suggested `ecosup pdk add` command to extend the managed installation.
+For an external checkout, extract the missing archives in that checkout.
 For example, adding `standard` supplies WCL and ML, `extra` adds low-voltage
 and 85 °C models, and `ccs` adds current-source models.
 

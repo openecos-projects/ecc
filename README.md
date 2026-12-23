@@ -30,23 +30,63 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 
 ## Installation
 
-### Install a test release with ecosup
+### Install a signed 9T snapshot
 
-Use [ecosup](https://github.com/openecos-projects/ecos-installer) on Linux
-x86_64 (glibc 2.34+, fontconfig, libxcb). Alpha is the default test channel.
-`stable` is an alias for `alpha`. Nightly publishes daily when components change.
-Choose one of these installs.
+Use an existing [ecosup](https://github.com/openecos-projects/ecos-installer)
+installation on Linux x86_64 (glibc 2.34+, fontconfig, libxcb). Verify the
+client release and root keys through an independent trusted channel. Obtain
+the signed 9T snapshot's SHA-256 and ECC commit from the release provider.
+If the trusted client or a compatible snapshot is unavailable, use the
+source build below. Older public bootstrap scripts may install an incompatible PDK.
 
-```sh
-ecosup install --channel alpha                       # default backend and standard 9T
-ecosup install --channel nightly --pdk-profile lite
-ecosup install --channel nightly --version v0.1.0-nightly.20261215 --pdk-profile full
+Review the plan first. The standard backend includes ECC, Yosys, Sizer,
+Kepler Formal and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
+13 default STA scenarios.
+
+```bash
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-Use a published tag for `--version`. Add `--ecc-only` for just the compiler.
-The managed backend includes Yosys, Sizer and Kepler Formal. Its wrapper sets
-the PDK root. See [development and distribution checks](docs/development.md#kepler-formal-lec-engine)
-for the Kepler Apache-2.0 history and the KLayout GPL audit.
+In the `plan` event, check that `pdk_profile` is `ics55-9t-standard`,
+`disk_ok` is `true` and `snapshot_digest` matches the approved SHA-256.
+Enter that digest in Bash only after checking it. Use the same channel
+and mirror options for `resolve` and `install`. For a private service, use
+its `--mirror URL` and pass `--trust-root FILE` on every `ecosup` command
+if the service uses separate root keys.
+
+```bash
+read -r -p 'Verified snapshot SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+After installation and integrity checks succeed, run these commands outside
+any project or workspace so an existing `ecc.toml` cannot override the managed PDK.
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+Confirm that `commit` matches the expected ECC commit, `cli_protocol_version`
+is 2, `workspace_schema_version` is 3, `pdk_schema` is `ics55-v2` and
+`supported_pdk_profiles` includes `ics55-9t-standard`. Continue only if the
+PDK check passes. The version number alone cannot identify the PDK schema.
+
+Define this function in the current Bash session so the `ecc` examples use
+the verified tools and `ECC_PDK_ROOT`. In a new shell, define it again or
+run `ecosup exec --profile cli -- ecc` directly.
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
+
+The default channel is `alpha`. For a Nightly release, add `--channel nightly
+--version TAG` to `resolve` and `install` using a tag from the signed channel history. See the
+[distribution checks](docs/development.md#kepler-formal-lec-engine) for
+Kepler and KLayout licensing.
 
 ### ICS55 9T profiles
 
@@ -120,25 +160,34 @@ ECOS_PYINSTALLER_MODE=onedir uv run --no-sync --managed-python \
   pyinstaller ecc.spec --clean --noconfirm
 # rebuilds dist/ecc/ (onedir, ~0.9G; the first run triggers dreamplace's cmake install, which is normal)
 
-# Install locally (overwrite your install location, e.g. ~/.local/ecc;
-# a PATH symlink pointing at it needs no change)
-rm -rf ~/.local/ecc && mkdir -p ~/.local/ecc && cp -a dist/ecc/. ~/.local/ecc/
-ecc --help            # verify the expected commands are listed
+# Check the new build before selecting it for the current shell.
+dist/ecc/ecc version --json
+```
+
+Confirm the protocol fields listed above. A local bundle without CI build
+metadata can report an `unknown` commit. For a local build, verify the source
+commit with `git rev-parse HEAD`. Keep the
+bundle together. In a fresh shell in the checkout, use
+`export PATH="$PWD/dist/ecc:$PATH"` for the local build. Set up the PDK
+and backend tools as in [tutorial §2.3](chipcompiler/docs/ecc-tutorial.en.md).
+
+```bash
+ecc doctor
 ```
 
 ## Quick Start
 
 The commands below use the installed `ecc`. Without installing, prefix each
-command with `nix run . --` (e.g. `nix run . -- init gcd`).
+command with `nix run . --` (e.g. `nix run . -- init gcd --example gcd`).
 
 The default ecosup backend configures Yosys and the ICS55 PDK.
 The Nix flake provides Yosys. Set `pdk.root` for an external PDK.
 
-Create a project and add your RTL:
+Create a project with the bundled GCD example. ECC writes the RTL and
+registers the source file.
 
 ```bash
-ecc init gcd
-ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/examples/gcd/gcd.v
+ecc init gcd --example gcd
 ```
 
 `ecc init` generates `gcd/ecc.toml` and a five-field timing template at
@@ -146,19 +195,21 @@ ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/example
 template for your design; complete SDC files must first be converted to this input format.
 `ecc init` leaves `pdk.root` empty. In that case, ECC uses the first nonempty
 variable in the order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`.
-The standard ecosup wrapper sets `ECC_PDK_ROOT`. To save the path for this
+`ecosup exec` sets `ECC_PDK_ROOT` in the managed environment. To save the path for this
 project, run `ecc pdk set-root /path/to/icsprout55-pdk --project gcd`.
 
 ```toml
 [design]
 name = "gcd"
 top = "gcd"
-rtl = ["/path/to/gcd.v"]
+rtl = ["rtl/gcd.v"]
+clock_port = "clk"
+frequency_mhz = 100.0
 sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"
-root = "/path/to/icsprout55-pdk"
+root = "" # use the managed environment or set an external PDK path
 
 [flow]
 preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
@@ -241,7 +292,7 @@ The full guides ship with the CLI and work offline: `ecc doc ug` (user guide,
 - **Complete RTL-to-GDS Flow** - Synthesis, placement, routing, timing optimization
 - **Open-Source EDA Integration** - Yosys (synthesis), ECC-DreamPlace (placement), ECC-Tools (CTS, routing, signoff), KLayout (viewer)
 - **CLI Automation** - Scriptable flow execution from command line
-- **Portable Deployment** - Installer or Nix
+- **Portable Deployment** - Signed ecosup snapshots or Nix
 
 ## 🛠️ Integrated Tools
 

@@ -28,30 +28,59 @@ graph LR
 | 项 | 要求 |
 |---|---|
 | 操作系统 | Linux x86_64（其他架构需自行交叉验证） |
-| 基础命令 | `bash`、`curl` 或 `wget`、`tar`、`git`、`make`、`bzip2` |
-| 磁盘空间 | 请为工具链、工作区和 PDK 预留空间。9T 标准档约 1.7 GiB，完整档约 5.2 GiB，均未计入可选的 CCS 库。 |
-| 网络 | 能访问 release.openecos.com（安装脚本）与 GitHub（PDK / OSS CAD Suite） |
+| 基础命令 | `bash`。手动安装还需要 `sha256sum`、`tar`、`git`、`make`、`curl` 和 `bzip2`。 |
+| 磁盘空间 | 首次安装标准档至少预留 6 GiB，完整档至少 15 GiB。按解析计划核对空间，另为工作区预留空间。 |
+| 网络 | 可访问签名快照的发行源。手动安装时需要访问 GitHub 上的 PDK 和 OSS CAD Suite。 |
 | Python / 依赖 | **无需**。ecc-tools、DreamPlace 等已捆绑在 CLI 包内 |
 
 ## 2. 安装 ecc CLI（从零）
 
-### 2.1 一键安装（推荐）
+### 2.1 使用已签名的 9T 快照
 
-在 Linux x86_64（glibc 2.34 及以上）上使用
-[ecosup](https://github.com/openecos-projects/ecos-installer) 安装受管后端。
-首次安装默认包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 主线 v2（9T）
-标准档。标准档提供 5 组 Liberty，覆盖默认 STA 的 13 个签核场景。
+以下命令适用于 Linux x86_64（glibc ≥ 2.34、fontconfig、libxcb）。使用已通过独立可信渠道核验
+发行版和根公钥的 [ecosup](https://github.com/openecos-projects/ecos-installer)。
+先向发行方确认可用的签名 9T 快照、完整 SHA-256 和对应的 ECC 提交号。
+如果还没有可信客户端或匹配的快照，请使用下文的源码构建方法。
+旧的公开引导脚本可能安装不兼容的 PDK。
+
+先查看解析计划。标准档包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 v2（9T），
+5 组 Liberty 覆盖默认 STA 的 13 个签核场景。
 
 ```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-ecc version --json
-ecc pdk verify --profile standard --json
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-确认 `pdk_schema` 为 `ics55-v2`。wrapper 会设置工具链路径和 `ECC_PDK_ROOT`。
-如果之前只装了 ECC，可用 `ecosup install --with-toolchain --pdk-profile standard`
-补齐后端。使用 Nightly 时运行 `ecosup install --channel nightly --pdk-profile standard`。
+核对 `plan` 记录中的 `pdk_profile` 为 `ics55-9t-standard`、`disk_ok` 为 `true`，
+且 `snapshot_digest` 与发行方确认的摘要一致。匹配后在 Bash 中输入该摘要。
+请在 `resolve` 与 `install` 中使用相同的渠道和镜像选项。私有服务使用发行方提供的
+`--mirror URL`，若有独立的信任根，请在每次调用 `ecosup` 时都加上 `--trust-root FILE`。
+
+```bash
+read -r -p '已核对的快照 SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+安装和完整性检查均成功后，在项目和工作区之外检查刚激活的环境，避免已有的
+`ecc.toml` 覆盖受管 PDK 路径。
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+确认 `commit` 匹配上述 ECC 提交，`cli_protocol_version` 为 2，`workspace_schema_version` 为 3，
+`pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 包含 `ics55-9t-standard`。
+只有 PDK 验证通过后才继续。版本号本身无法区分支持的工艺。
+
+直接安装后可在当前 Bash 会话定义以下函数，后文的 `ecc` 命令就会使用已验证的工具链和
+`ECC_PDK_ROOT`。新终端中请重新定义该函数，或直接使用 `ecosup exec --profile cli -- ecc`。
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
 
 ### 2.2 从源码运行（可选）
 
@@ -61,38 +90,72 @@ ecc pdk verify --profile standard --json
 git clone --recursive https://github.com/openecos-projects/ecc.git
 cd ecc
 uv sync --no-build-isolation-package ecc-dreamplace --no-build-isolation-package ecc-tools-bin
-uv run ecc --help
+source .venv/bin/activate
+ecc version --json
 ```
+
+核对 `git rev-parse HEAD` 与 `ecc version --json` 的提交号，按第 2.1 节检查协议字段。
+若检出的版本不支持 `ics55-v2`，请停在此处，改用已经核验的 9T 提交并重新同步子模块和工作区。
+继续使用已激活的虚拟环境，直接从第 2.3 节的 PDK 配置开始。
 
 ### 2.3 手动安装（可选）
 
-请将 CLI 解压到空目录，并在接入 PDK 前用 `ecc version --json` 确认 `pdk_schema` 为 `ics55-v2`。需要 Sizer 和 Kepler Formal 的步骤还需单独安装这些工具。
+在新的 Bash 会话中操作。若发行方提供已核验的 9T 版本，可从
+[ECC 发布页](https://github.com/openecos-projects/ecc/releases) 的对应标签下载
+`ecc-cli-linux-x86_64.tar.gz`。将归档的 SHA-256 与可信发布记录核对，匹配后解压到空目录。
+如果没有已确认的构建，请使用源码方式。
 
 ```bash
-# ① ecc CLI：从 Releases 下载预编译包
-mkdir -p ~/.local/ecc
-curl -fL -o ecc-cli.tar.gz \
-  https://github.com/openecos-projects/ecc/releases/latest/download/ecc-cli-linux-x86_64.tar.gz
-tar -xzf ecc-cli.tar.gz -C ~/.local/ecc
-mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/bin 需在 PATH 中
-ecc version --json
-
-# ② 安装完整档 9T PDK。v2-2026.10.28 的 7 个 Liberty/GDS 压缩包约 537 MiB。
-git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
-make -C ~/.local/icsprout55-pdk unzip
-export ECC_PDK_ROOT=~/.local/icsprout55-pdk
-ecc pdk verify --profile standard --json
-
-# ③ Yosys：OSS CAD Suite（需 yosys ≥ v0.67，内置 slang 前端）
-#    从 https://github.com/YosysHQ/oss-cad-suite-build/releases 下载 linux-x64 包后：
-tar -xzf oss-cad-suite-*.tgz -C ~/.local && mv ~/.local/oss-cad-suite* ~/.local/oss-cad-suite
-export CHIPCOMPILER_OSS_CAD_DIR=~/.local/oss-cad-suite
+sha256sum ecc-cli-linux-x86_64.tar.gz
 ```
 
-也可以在建项目后用 CLI 自带的 PDK 子命令接入已就绪的 PDK：
+摘要匹配后继续。
 
 ```bash
-ecc pdk set-root ~/pdk/icsprout55-pdk   # 已就绪的 PDK 直接接入（写入 ecc.toml）
+mkdir -p "$HOME/.local" &&
+ecc_dir=$(mktemp -d "$HOME/.local/ecc.XXXXXXXX") &&
+tar -xzf ecc-cli-linux-x86_64.tar.gz -C "$ecc_dir" &&
+"$ecc_dir/ecc" version --json
+```
+
+保持 `ecc` 和 `_internal/` 同目录。先核对提交号和上文的协议字段，再将该目录用于当前会话。
+
+```bash
+export PATH="$ecc_dir:$PATH"
+```
+
+**配置主线 PDK**。从源码运行时，也可从这一步开始。以下命令固定主线提交，
+检查 `VERSION`，再通过 `make unzip` 校验并解包七个 Liberty 和 GDS 补充包。
+
+```bash
+mkdir -p "$HOME/.local" &&
+pdk_dir=$(mktemp -d "$HOME/.local/ics55.XXXXXXXX") &&
+git clone --no-checkout https://github.com/openecos-projects/icsprout55-pdk.git "$pdk_dir" &&
+git -C "$pdk_dir" checkout --detach 525ac37736bc43223259d853e20314f5bf60fe33 &&
+test "$(cat "$pdk_dir/VERSION")" = ics55-v2 &&
+make -C "$pdk_dir" unzip &&
+export ECC_PDK_ROOT="$pdk_dir" &&
+ecc pdk verify --root "$ECC_PDK_ROOT" --pdk ics55 --profile standard --json
+```
+
+**配置后端工具**。从 [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases)
+获取带内置 slang 的 Linux x86_64 构建，使用 Yosys 0.67 或更高版本。
+核对归档后将其保存为 `oss-cad-suite.tgz`。
+
+```bash
+oss_dir=$(mktemp -d "$HOME/.local/oss-cad.XXXXXXXX") &&
+tar -xzf oss-cad-suite.tgz -C "$oss_dir" &&
+export CHIPCOMPILER_OSS_CAD_DIR="$oss_dir/oss-cad-suite" &&
+"$CHIPCOMPILER_OSS_CAD_DIR/bin/yosys" -V
+```
+
+完整流程还需与当前 ECC 构建匹配的 Sizer 和 Kepler Formal。按[开发指南](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md)
+配置后，用 `ecc doctor` 核对工具。
+
+如需为项目单独保存路径，在第 3 节建好项目后进入项目根目录，再运行以下命令。
+
+```bash
+ecc pdk set-root "$ECC_PDK_ROOT"   # 已就绪的 PDK 直接接入（写入 ecc.toml）
 ecc pdk show                     # 查看生效的 PDK root 与来源
 ecc pdk verify --profile standard # 检查标准档与项目所需资源
 # 如需恢复环境变量选择，运行 ecc pdk unset
@@ -142,7 +205,7 @@ $ ecc doctor
 `installed_at` 是由已解析安装路径的文件系统元数据推导出的 best-effort UTC
 时间；路径不可用时省略该字段。
 
-必需项（yosys、yosys-slang、ecc-tools、dreamplace、sizer、kepler-formal、pdk；可选 klayout）全部 `pass` 后，`ecc doctor` 才会成功。kepler-formal 负责等价性检查：布线后 LEC 与 §4.1 插入的综合级检查。就绪的 Sizer 同时需要可执行文件和 runtime root。完整 `rtl2gds` 流包含 Timing optimization 步骤；新建或 `--overwrite` 的 `rtl2gds` 会在启动预检中检查 Sizer，缺失时以 `env_not_ready` 失败。已有 workspace 或 `--workspace` 重跑不预检，缺 Sizer 时仍可能在流中段失败。缺组件时按 `ecc doctor` 的 remediation 提示补齐（如重新运行 §2.1 安装脚本加 `--with-toolchain`）。
+必需项（yosys、yosys-slang、ecc-tools、dreamplace、sizer、kepler-formal、pdk；可选 klayout）全部 `pass` 后，`ecc doctor` 才会成功。kepler-formal 负责等价性检查：布线后 LEC 与 §4.1 插入的综合级检查。就绪的 Sizer 同时需要可执行文件和 runtime root。完整 `rtl2gds` 流包含 Timing optimization 步骤；新建或 `--overwrite` 的 `rtl2gds` 会在启动预检中检查 Sizer，缺失时以 `env_not_ready` 失败。已有 workspace 或 `--workspace` 重跑不预检，缺 Sizer 时仍可能在流中段失败。缺组件时按 `ecc doctor` 的提示排查。使用受管后端时，按第 2.1 节重新核对工具链快照。
 
 ## 3. 创建第一个项目
 
@@ -150,7 +213,7 @@ $ ecc doctor
 
 ```console
 $ mkdir ~/ecc-demo && cd ~/ecc-demo
-$ ecc init gcd
+$ ecc init gcd --example gcd
 [init]
   project: gcd
   status: created
@@ -167,27 +230,18 @@ $ cd gcd
 gcd/
 ├── ecc.toml                         # 项目配置
 ├── project.json                     # 项目标识和 workspace 登记
+├── rtl/gcd.v                        # GCD RTL
 └── timing_constraints_template.tcl  # 五组时序输入模板，见 §3.3
 
 # workspace 由首个 ecc run 创建：缺省为 gcd/default/，并写入 project.json 登记；
 # 可用 ecc run --workspace <名称> 创建其他受管 workspace。旧布局 runs/<id>/ 不再迁移，请新建项目与 workspace。
 ```
 
-### 3.2 放入 RTL
+### 3.2 检查 RTL
 
-本教程用仓库自带的 gcd 示例——一个 16/16 bit 减法型 GCD 计算单元（FSM 控制器 + 数据通路，综合后数百个标准单元），小而完整，是验证后端流程的经典教学设计：
-
-```bash
-# 下载仓库自带的 gcd 示例（或任意你自己的 .v 文件）
-curl -fL -o gcd.v \
-  https://raw.githubusercontent.com/openecos-projects/ecc/main/docs/examples/gcd/gcd.v
-
-# 已 clone 仓库时直接拷贝也可以：
-# cp /path/to/ecc/docs/examples/gcd/gcd.v .
-
-# init 的 RTL 列表为空，需要指定下载后的文件：
-ecc project set design.rtl gcd.v
-```
+`--example gcd` 会将内置的 16 位减法型 GCD 示例写入 `rtl/gcd.v`，同时设置
+`design.rtl`，无需额外下载文件。若使用不带 `--example` 的 `ecc init gcd`，
+请自行准备源文件，再用 `ecc project set design.rtl rtl/gcd.v` 登记路径。
 
 源文件也可以留在项目外：`ecc project set design.rtl /path/to/filelist.f` 直接引用外部 filelist，不会复制到项目根目录；创建 workspace 时才把输入保存到其 `origin/`。语法见 [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) 与 [filelist 语法](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md)。
 
@@ -197,7 +251,9 @@ ecc project set design.rtl gcd.v
 [design]
 name = "gcd"
 top = "gcd"              # 顶层模块名
-rtl = ["gcd.v"]          # 在 §3.2 中设置；init 默认是 []
+rtl = ["rtl/gcd.v"]
+clock_port = "clk"
+frequency_mhz = 100.0
 sdc = "timing_constraints_template.tcl" # 修改该文件设置时钟
 # 非 RTL 范围可按需声明入口输入：
 # netlist = "inputs/gcd.v"
@@ -214,7 +270,9 @@ root = ""                # 留空时从环境变量读取目录
 preset = "rtl2gds"       # 本教程使用的完整 RTL-to-Harden 流程
 ```
 
-对 gcd 示例，按上一步设置 RTL 路径即可；默认顶层 `gcd` 和时序模板中的 `clk`/100 MHz 已匹配。换成自己的设计时，修改 `ecc.toml` 中的 `top`、`rtl`，并填写时序模板中的 `primary_clocks` 命令。
+内置 gcd 示例的默认顶层 `gcd` 和时序模板中的 `clk`/100 MHz 已匹配。换成自己的设计时，修改 `ecc.toml` 中的 `top`、`rtl`，并填写时序模板中的 `primary_clocks` 命令。
+
+以下命令演示如何改用自己的设计。继续运行 gcd 示例时请跳过这组命令。
 
 除了用编辑器改 `ecc.toml`，也可以用 `ecc project` 命令组直接改声明（写入 `ecc.toml`，保留注释；详见[用户指南 §8.5](ecc-user-guide.cn.md#85-project--workspace--编辑项目资源与刷新-workspace)（终端：`ecc doc ug --lang cn`））：
 
@@ -233,7 +291,7 @@ ecc project show                              # 查看 ecc.toml 里声明的字�
 - **时序输入**：`ecc init` 在 `timing_constraints_template.tcl` 中生成五个 TOML 字符串，默认 `clk`/100 MHz。直接修改这个文件，不在项目 TOML 中填约束。ECC 保存输入副本，再生成 `origin/pre_CTS/` 和 `origin/post_CTS/` 下的可执行 Tcl；完整 SDC 必须先转换。详见[五组时序输入格式](ecc-config-ref.cn.md#17-用户填写的五组时序输入)；
 - `ecc init` 将 `pdk.root` 留空。选择 **PDK 目录** 时，项目优先读取 `ecc.toml` 的 `pdk.root`，
   留空时依次读取 `ECC_PDK_ROOT` 和 `CHIPCOMPILER_ICS55_PDK_ROOT`，以首个非空变量为准。
-  一键安装的 wrapper 已设置 `ECC_PDK_ROOT`。用 `ecc pdk show` 核对来源，
+  受管环境中的 `ecosup exec` 会设置 `ECC_PDK_ROOT`。用 `ecc pdk show` 核对来源，
   若报 `pdk_root_unavailable`，请用 `ecc pdk set-root DIR` 指定目录或设置环境变量。
 
 ### 3.4 校验
@@ -247,7 +305,7 @@ $ ecc check
   inspect: ecc status
   run: ecc run
   rtl: pass
-    path: gcd.v
+    path: rtl/gcd.v
   inspect: ecc check
 rc=0
 ```
@@ -880,8 +938,8 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 
 | 症状 | 原因 | 处理 |
 |---|---|---|
-| `ecc: command not found` | PATH 未生效 | `export PATH="$HOME/.local/bin:$PATH"`；或重开终端 |
-| `[error] env_not_ready`（run 时） | preset 必需工具缺失 | 按 `ecc doctor` 输出补齐；通常是 yosys/slang，重新运行 §2.1 安装脚本加 `--with-toolchain` |
+| `ecc: command not found` | 当前终端没有命令入口 | 使用 `ecosup exec --profile cli -- ecc version --json`，或重新定义第 2.1 节的 Bash 函数 |
+| `[error] env_not_ready`（run 时） | 缺少流程所需工具 | 运行 `ecc doctor` 并按第 2.1 节核对受管环境，手动安装按第 2.3 节配置 |
 | `[error] run_exists` | workspace 目录已存在但不是有效 ECC workspace | `ecc run --overwrite`，或换 `--workspace NAME`。注意：**跑完再执行 `ecc run` 不会报这个错**——已成功时是 no_op，中断时自动续跑 |
 | `[error] workspace_required` | 项目里有多个活跃 workspace，没指明用哪个 | 按报错列出的名称传 `--workspace NAME` |
 | `[error] unknown_step` | 已有 workspace 的选择器没有精确匹配持久化名，或新建范围的边界名既不是持久化名也不是别名 | 照抄报错列出的可用步骤名；详见 §6.3 的「步骤名怎么写」 |
@@ -890,11 +948,11 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 | run 汇总带 `warning: ecc.toml values override different project.json base values`（`config_layer_diverged`） | `ecc.toml` 与首次运行记录到 `project.json` 的基线实际不一致：`pdk.root` 解析到了与首次运行不同的 PDK（如环境变量改指向），或 `flow.preset` 与 workspace 声明的范围不一致（如用 `--preset synthesis_lec` 建的 workspace 配 `rtl2gds` 的 ecc.toml） | 不影响执行结果，可忽略；对齐两边即消失（`ecc pdk set-root` 或修正 `flow.preset`） |
 | `[error] signoff_incomplete`（export 时） | 必需交付物缺失（如某步失败） | `ecc signoff inspect` 看 blocked 项；`ecc status`/`ecc log` 排查失败步骤后重跑 |
 | `ecc check` 报 `pdk.root is required` | 未找到 PDK | `ecc pdk set-root <路径>` 或设 `ECC_PDK_ROOT` |
-| PDK liberty 缺失 | 只 clone 了 PDK 没下数据 | `make -C ~/.local/icsprout55-pdk unzip`（可加 `PROXY_USE=true PROXY_URL=...`） |
-| 下载超时 | 网络受限 | 重试安装脚本或按 §2.3 手动安装（PDK 的 `make unzip` 支持 `PROXY_USE=true PROXY_URL=...`） |
+| PDK Liberty 缺失 | 9T 资源不全 | 用 `ecc pdk show` 核对路径。签名快照可用 `ecosup pdk add standard`，源码 PDK 按第 2.3 节解包 |
+| 下载超时 | 网络受限 | 用可用的可信镜像重新解析签名计划，核对摘要后再安装，或按第 2.3 节手动配置 |
 | doctor 显示 `sizer: fail` | 必需的 Sizer 组件未安装 | `ecc doctor` 返回非零。完整 `rtl2gds` 链含 Timing optimization 步骤，运行前应安装 Sizer。按 remediation 提示源码构建 |
 | synthesis 日志报 `yosys slang frontend check failed` | yosys 无 slang 前端 | 换 OSS CAD Suite ≥ v0.67 的 yosys，`ecc log synthesis` 排查 |
-| synthesis 在 DFFLIBMAP 报 `uncaught exception during Yosys command invoked from TCL` 后退出 | 当前 shell 未加载 ecc 环境（如非交互终端），ecc 回落到系统 PATH 里的旧版 yosys（解析 ics55 liberty 会直接崩溃，异常详情被 TCL 吞掉） | `which yosys` 确认指向 OSS CAD Suite；重开终端（或重跑安装脚本 `--with-toolchain`）后重跑 |
+| synthesis 在 DFFLIBMAP 报 `uncaught exception during Yosys command invoked from TCL` 后退出 | 当前 shell 未加载 ecc 环境（如非交互终端），ecc 回落到系统 PATH 里的旧版 yosys（解析 ics55 liberty 会直接崩溃，异常详情被 TCL 吞掉） | 用 `ecc doctor` 核对实际 Yosys 路径。受管环境使用第 2.1 节的入口，手动安装检查 `CHIPCOMPILER_OSS_CAD_DIR` |
 | placement 报 `ImportError: libxcb.so.1` | 极简系统缺少 DreamPlace draw_place 模块依赖的 X11 客户端库 | 安装 libxcb（Debian/Ubuntu：`apt install libxcb1`）后重跑，flow 会从失败步骤断点续跑 |
 
 ## 9. 下一步

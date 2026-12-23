@@ -1098,9 +1098,10 @@ Runtime handling:
   builtin frontend (`yosys -p "help read_slang"`), then falls back to
   `yosys -p "plugin -i slang"` for older plugin-based builds.
 
-Install the managed backend with `ecosup install --channel alpha` (see the
-[README](../README.md#installation)). Its wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and
-`ECC_PDK_ROOT`. To point at an existing OSS CAD Suite instead:
+Use the [signed 9T snapshot workflow](../README.md#installation) to set up
+the managed backend. Run `ecosup exec --profile cli -- ecc doctor` to inspect
+the tools in that environment. For a manual installation, set the path to
+the OSS CAD Suite directory.
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
@@ -1246,7 +1247,7 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 ### PDK
 
-The default `ecosup install` selects `ics55-9t-standard`.
+The [managed 9T setup](../README.md#installation) selects `ics55-9t-standard`.
 Run `ecc pdk verify --profile standard --json` for the default installation,
 or `ecc pdk verify --profile auto --json` to identify a local tree.
 The [9T validation guide](pdk.md#9t-installation-validation) describes
