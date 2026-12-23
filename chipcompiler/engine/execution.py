@@ -41,7 +41,9 @@ def execute(flow: Any, plan: ExecutionPlan, *, event_sink: Any = None) -> Execut
         )
     workspace = getattr(flow, "workspace", None)
     if event_sink is None:
-        event_sink = event_sink_for_workspace(workspace)
+        event_sink = event_sink_for_workspace(
+            workspace, max_parallel_steps=getattr(flow, "max_parallel_steps", None)
+        )
     rerun = plan.intent == "rerun"
     observer = execution_observer(event_sink)
     _notify_execution(event_sink, "on_execution_started", plan.intent, selected_ids)
@@ -61,7 +63,7 @@ def execute(flow: Any, plan: ExecutionPlan, *, event_sink: Any = None) -> Execut
         _notify_execution(event_sink, "on_execution_finished", "interrupted", str(exc))
         raise
     # Steps of a parallel wave complete in any order; report them in flow order.
-    order = selected_ids or tuple(
+    order: tuple[str | None, ...] = selected_ids or tuple(
         getattr(step, "name", None) for step in getattr(flow, "workspace_steps", ())
     )
     rank = {step_id: position for position, step_id in enumerate(order)}

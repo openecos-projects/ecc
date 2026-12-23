@@ -15,7 +15,8 @@ Every event has::
 reads. The events:
 
 * ``run.started``: ``data.intent`` (``run``/``rerun``), ``data.steps``,
-  ``data.ecc_version``, ``data.pid``;
+  ``data.ecc_version``, ``data.pid``, and, when known, ECC's ``build_commit``
+  and the ``execution_budget`` (limits, independent of actual utilization);
 * ``step.started``: ``data.log`` (the step log, relative to the workspace);
 * ``stage.updated``: a stage inside a step started or finished; ``data`` is
   the stage record (``name``, ``state``, ``runtime``, ``peak memory (mb)``);
@@ -26,6 +27,7 @@ reads. The events:
   with ``iteration``, ``hpwl`` and ``overflow`` for DreamPlace or
   ``completed_corners`` and ``total_corners`` for multi-corner analysis;
 * ``step.finished``: ``data.status``, ``runtime``, ``peak_memory_mb``,
+  ``active_generation_id`` for a committed success,
   ``checklist_status`` and, for a step that did not finish, ``failure`` (the
   ledger's failure record, see ``chipcompiler.data.step.failure``);
 * ``step.metrics``: after a step that succeeded and has metrics:
@@ -52,16 +54,18 @@ the run goes on and logs one warning.
 import json
 import logging
 import os
+import re
 import threading
 import time
-from dataclasses import dataclass
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.step.outcome import changed_parameters, step_metrics
-from chipcompiler.utility.tool_log import LogMark, progress_fields, read_log_tail_since
+from chipcompiler.utility import threads, version
+from chipcompiler.utility.tool_log import progress_fields, strip_ansi
 
 logger = logging.getLogger(__name__)
 
@@ -101,21 +105,34 @@ def events_path(workspace_dir: str | os.PathLike, run_id: str) -> Path:
     return Path(workspace_dir) / "log" / f"{run_id}.events.jsonl"
 
 
-@dataclass
-class _RunningStep:
-    step: Any
-    started_monotonic: float
-    log_file: str | os.PathLike | None
-    log_mark: LogMark | None
-    last_emitted_key: tuple[str, tuple[tuple[str, int | float], ...]] | None = None
+def _execution_facts(workspace: Any, max_parallel_steps: int | None) -> dict:
+    """Record the controller's own limits, without probing any native executable."""
+    from chipcompiler.engine.step.launch import is_enabled
+
+    budget: dict[str, int | bool] = {}
+    facts: dict[str, object] = {"execution_budget": budget}
+    with suppress(AttributeError, ImportError, OSError, ValueError):
+        commit = version.build_commit()
+        if isinstance(commit, str) and re.fullmatch("[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", commit):
+            facts["build_commit"] = commit.lower()
+    with suppress(ValueError, OSError):
+        explicit = threads.env_thread_budget()
+        budget["threads"] = explicit or threads.thread_budget()
+        budget["explicit_threads"] = explicit is not None
+    with suppress(AttributeError, ValueError):
+        budget["parallel_enabled"] = is_enabled(workspace)
+    if type(max_parallel_steps) is int and max_parallel_steps > 0:
+        budget["max_parallel_steps"] = max_parallel_steps
+    return facts
 
 
 class RunEventLog:
     """Translates the engine's execution callbacks into events of one run."""
 
-    def __init__(self, workspace: Any, run_id: str):
+    def __init__(self, workspace: Any, run_id: str, *, max_parallel_steps: int | None = None):
         self._workspace = workspace
         self._run_id = run_id
+        self._max_parallel_steps = max_parallel_steps
         self._path = events_path(workspace.directory, run_id)
         self._seq = 0
         self._writable = True
@@ -130,12 +147,28 @@ class RunEventLog:
     def on_execution_started(self, intent: str, step_ids: tuple[str, ...]) -> None:
         from chipcompiler import __version__
 
-        steps = list(step_ids) or [step.get("name") for step in self._ledger_steps()]
+        steps: list[Any] = list(step_ids) or [step.get("name") for step in self._ledger_steps()]
         span = f": {steps[0]} -> {steps[-1]}" if steps else ""
+        facts = _execution_facts(self._workspace, self._max_parallel_steps)
+        # Reading native code and Liberty files can be expensive on NFS. It is
+        # only requested by the invoking process, never by a saved design.
+        if os.environ.get("ECC_TUNING_VERIFY_INPUTS") == "1":
+            from chipcompiler.engine.identity.collect import collect_identities
+
+            tools = {
+                tool for row in self._ledger_steps() if isinstance(tool := row.get("tool"), str)
+            }
+            facts.update(collect_identities(self._workspace, tools))
         self._emit(
             "run.started",
             f"run started, {len(steps)} step{'s' if len(steps) != 1 else ''}{span}",
-            data={"intent": intent, "steps": steps, "ecc_version": __version__, "pid": os.getpid()},
+            data={
+                "intent": intent,
+                "steps": steps,
+                "ecc_version": __version__,
+                "pid": os.getpid(),
+                **facts,
+            },
         )
         self._progress = threading.Thread(
             target=self._report_progress, name="ecc-run-progress", daemon=True
@@ -187,6 +220,13 @@ class RunEventLog:
         if isinstance(checklist, dict) and checklist.get("status"):
             data["checklist_status"] = checklist["status"]
         if is_finished_step_state(state_value):
+            generation = record.get("active_generation_id")
+            if (
+                state_value == StateEnum.Success.value
+                and isinstance(generation, str)
+                and generation
+            ):
+                data["active_generation_id"] = generation
             self._executed.append(step.name)
             self._emit(
                 "step.finished",

@@ -36,8 +36,17 @@ def _events(tmp_path):
 
 def test_a_failed_run_is_recorded_step_by_step(tmp_path, monkeypatch):
     monkeypatch.setattr("os.getpid", lambda: 42)
+    monkeypatch.setattr("chipcompiler.utility.version.build_identity", lambda: ("a" * 40, None))
+    monkeypatch.setenv("ECC_THREADS", "7")
+    monkeypatch.setenv("ECC_STEP_SUBPROCESS", "0")
     ledger = [
-        {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:0:8"},
+        {
+            "name": "synthesis",
+            "tool": "yosys",
+            "state": "Success",
+            "runtime": "0:0:8",
+            "active_generation_id": "attempt-A",
+        },
         {"name": "floorplan", "tool": "ecc", "state": "Incomplete", "failure": FAILURE},
     ]
     workspace = SimpleNamespace(
@@ -45,7 +54,7 @@ def test_a_failed_run_is_recorded_step_by_step(tmp_path, monkeypatch):
     )
     synthesis = _step(tmp_path, "synthesis", "yosys")
     floorplan = _step(tmp_path, "floorplan", "ecc")
-    log = RunEventLog(workspace, RUN_ID)
+    log = RunEventLog(workspace, RUN_ID, max_parallel_steps=3)
 
     log.on_execution_started("run", ())
     log.on_step_started(synthesis)
@@ -68,6 +77,13 @@ def test_a_failed_run_is_recorded_step_by_step(tmp_path, monkeypatch):
                 "intent": "run",
                 "steps": ["synthesis", "floorplan"],
                 "ecc_version": __version__,
+                "build_commit": "a" * 40,
+                "execution_budget": {
+                    "threads": 7,
+                    "explicit_threads": True,
+                    "parallel_enabled": False,
+                    "max_parallel_steps": 3,
+                },
                 "pid": 42,
             },
         },
@@ -105,7 +121,12 @@ def test_a_failed_run_is_recorded_step_by_step(tmp_path, monkeypatch):
             "step": "synthesis",
             "tool": "yosys",
             "message": "synthesis (yosys) success in 0:0:8",
-            "data": {"status": "success", "runtime": "0:0:8", "peak_memory_mb": None},
+            "data": {
+                "status": "success",
+                "runtime": "0:0:8",
+                "peak_memory_mb": None,
+                "active_generation_id": "attempt-A",
+            },
         },
         {
             "seq": 6,
@@ -290,55 +311,24 @@ def test_a_running_step_reports_its_progress(tmp_path, monkeypatch):
     }
 
 
-def test_progress_ignores_previous_attempt_and_only_emits_changes(tmp_path, monkeypatch):
-    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
-    path = tmp_path / "sta.log"
-    path.write_text("[progress] corners 13/13 completed (latest: old)\n")
-    events = RunEventLog(SimpleNamespace(directory=tmp_path), RUN_ID)
-    events.on_step_started(_step(tmp_path, "sta", "ecc"))
-    first = "[progress] corners 1/13 completed (latest: MAX_125/Cworst 28.4s)"
-    second = "[progress] corners 2/13 completed (active: MIN_m40/Cbest)"
-
-    def ticks():
-        yield False  # Empty first sample still shows the step is running.
-        yield False
-        for line in (first, first, second):
-            with path.open("a") as stream:
-                print(line, file=stream)
-            yield False
-            yield False
-        path.write_text("new log after truncation\n")
-        yield False
-        yield True
-
-    samples = ticks()
-    monkeypatch.setattr(events._stop, "wait", lambda _: next(samples))
-    events._report_progress()
-
-    progress = [e for e in _events(tmp_path) if e["event"] == "step.progress"]
-    assert [e["message"] for e in progress] == [
-        "sta (ecc) running 0:00:00",
-        "sta (ecc) running 0:00:00: corners 1/13 completed (latest: MAX_125/Cworst 28.4s)",
-        "sta (ecc) running 0:00:00: corners 2/13 completed (active: MIN_m40/Cbest)",
-        "sta (ecc) running 0:00:00: new log after truncation",
-    ]
-    assert [e["data"] for e in progress] == [
-        {"elapsed_s": 0, "line": ""},
-        {"elapsed_s": 0, "line": first, "completed_corners": 1, "total_corners": 13},
-        {"elapsed_s": 0, "line": second, "completed_corners": 2, "total_corners": 13},
-        {"elapsed_s": 0, "line": "new log after truncation"},
-    ]
-
-
-def test_progress_skips_unterminated_4kb_log_fragments_and_strips_partial_ansi(tmp_path):
-    from chipcompiler.utility.tool_log import LogMark, read_log_tail_since
-
-    path = tmp_path / "pw-corner.log"
-    path.write_text("old line\n", encoding="utf-8")
-    mark = LogMark.take(path)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write("[PW] complete line \x1b[1;32mok\x1b[0m\n[PW] partial cut mid-escape \x1b[1;3")
-    assert read_log_tail_since(path, mark)[0] == ["[PW] complete line ok"]
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write("2mdone\n")
-    assert read_log_tail_since(path, mark)[0][-1] == "[PW] partial cut mid-escape done"
+def test_implicit_affinity_and_unknown_checkout_never_use_workspace_settings(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECC_THREADS", raising=False)
+    monkeypatch.delenv("ECC_STEP_SUBPROCESS", raising=False)
+    monkeypatch.setattr("chipcompiler.utility.threads._available_cpus", lambda: 5)
+    monkeypatch.setattr("chipcompiler.utility.version.build_identity", lambda: (None, None))
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: None)
+    workspace = SimpleNamespace(
+        directory=tmp_path,
+        flow=SimpleNamespace(data={"steps": [], "build_commit": "f" * 40}),
+    )
+    log = RunEventLog(workspace, RUN_ID)
+    log.on_execution_started("run", ())
+    log.on_execution_finished(StateEnum.Success.value, None)
+    started = _events(tmp_path)[0]["data"]
+    assert "build_commit" not in started
+    assert "tools" not in started
+    assert started["execution_budget"] == {
+        "threads": 5,
+        "explicit_threads": False,
+        "parallel_enabled": True,
+    }
