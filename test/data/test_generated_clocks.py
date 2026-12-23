@@ -45,6 +45,20 @@ def test_edges_follow_the_master_duty_cycle(edges, period):
         generated_clock_periods(first + second, (master,))
 
 
+def test_preinvert_swaps_the_master_phases():
+    master = PrimaryClock("clk", 100, "CLK", "port", (0.0, 3.0))
+    text = "create_generated_clock -name A -preinvert -edges {1 3 4} -source clk a"
+    assert generated_clock_periods(text, (master,)) == (("A", 17.0),)
+
+
+def test_edges_count_every_pulse_of_the_master():
+    text = """
+    create_generated_clock -name A -edges {1 2 3 4 7} -source clk a
+    create_generated_clock -name B -edges {1 3 5} -source a b
+    """
+    assert generated_clock_periods(text, (FAST,)) == (("A", 30.0), ("B", 30.0))
+
+
 def test_only_an_unambiguous_master_is_inferred():
     text = "create_generated_clock -name DIV -divide_by 2 -source [get_pins u/CK] [get_pins u/Q]"
     assert generated_clock_periods(text, (FAST,)) == (("DIV", 20.0),)
@@ -97,6 +111,38 @@ def test_second_clock_on_a_target_needs_add():
         ("create_generated_clock -name D -divide_by 2 -source clk", "expected create_generated"),
         ("create_generated_clock -name D -divide_by 2 -source clk q; puts x", "one command"),
         ("set n 2", "expected create_generated_clock"),
+        ("create_generated_clock -name D -divide_by 2 q", "-source must be"),
+        ("create_generated_clock -name D -divide_by 2 -source {} q", "-source must be"),
+        ("create_generated_clock -name D -divide_by 2 -source {a b} q", "-source must be"),
+        ("create_generated_clock -name D -divide_by 2 -source u* q", "-source must be"),
+        ("create_generated_clock -name D -combinational -divide_by 2 -source clk q", "exactly one"),
+        ("create_generated_clock -name D -divide_by 1e999 -source clk q", "not a finite"),
+        ("create_generated_clock -name D -edges {1 3 1e999} -source clk q", "not a finite"),
+        ("create_generated_clock -name D -divide_by 1e308 -source clk q", "must be finite"),
+        (
+            "create_generated_clock -name D -edges {1 3 5} -edge_shift {0 0 1e999} -source clk q",
+            "not a finite",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -edge_shift {0 0 0} -source clk q",
+            "-edge_shift requires -edges",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -duty_cycle 50 -source clk q",
+            "-duty_cycle requires -multiply_by",
+        ),
+        (
+            "create_generated_clock -name D -multiply_by 2 -duty_cycle 150 -source clk q",
+            "between 0 and 100",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -add -source clk q",
+            "-add requires -master_clock",
+        ),
+        (
+            "create_generated_clock -name D -edges {1 3 5} -invert -source clk q",
+            "-invert cannot be used",
+        ),
     ],
 )
 def test_invalid_or_dynamic_generated_clock_is_not_guessed(command, message):

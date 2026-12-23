@@ -5,6 +5,7 @@ offer no common query for it: iSTA has no attribute command, and OpenSTA reports
 a generated clock's period as zero until it has built the clock network.
 """
 
+import math
 import re
 from collections.abc import Iterable
 
@@ -24,6 +25,8 @@ _VALUES = {
     "-comment",
 }
 _FLAGS = {"-add", "-invert", "-preinvert", "-combinational"}
+_MODES = ("-divide_by", "-multiply_by", "-edges", "-combinational")
+_REQUIRES = {"-edge_shift": "-edges", "-duty_cycle": "-multiply_by", "-add": "-master_clock"}
 
 
 def generated_clock_periods(
@@ -36,6 +39,7 @@ def generated_clock_periods(
         clock.name: clock.waveform[1] - clock.waveform[0] if clock.waveform else clock.period / 2
         for clock in primary
     }
+    edge_counts = dict.fromkeys(periods, 2)  # Waveform edges per period.
     sources = {clock.target: [clock.name] for clock in primary}
     generated = []
     for number, raw in enumerate(re.sub(r"\\\r?\n[ \t]*", " ", text).splitlines(), 1):
@@ -50,6 +54,8 @@ def generated_clock_periods(
         if name in periods:
             raise ValueError(f"{prefix}: duplicate clock name {name!r}")
         source = options.get("-source", "")
+        if not source or any(char.isspace() or char in "*?" for char in source):
+            raise ValueError(f"{prefix}: -source must be one literal port or pin")
         master = options.get("-master_clock", "")
         if not master:
             candidates = sources.get(source) or list(periods)
@@ -65,10 +71,12 @@ def generated_clock_periods(
                 "name a clock declared above with -master_clock"
             )
         try:
-            period = _period(options, periods[master], high_times.get(master))
+            period = _period(options, periods[master], edge_counts[master], high_times.get(master))
         except ValueError as exc:
             raise ValueError(f"{prefix}: {exc}") from exc
         periods[name] = period
+        edges = options.get("-edges", "").split()
+        edge_counts[name] = len(edges) - 1 if edges else edge_counts[master]
         for target in dict.fromkeys(targets):
             existing = sources.setdefault(target, [])
             if existing and "-add" not in options:
@@ -118,35 +126,52 @@ def _options(line: str, prefix: str) -> tuple[dict[str, str], list[str]]:
     return options, targets
 
 
-def _period(options: dict[str, str], master_period: float, high_time: float | None) -> float:
-    ratios = [key for key in ("-divide_by", "-multiply_by", "-edges") if key in options]
-    if len(ratios) > 1 or (not ratios and "-combinational" not in options):
+def _period(
+    options: dict[str, str], master_period: float, master_edges: int, high_time: float | None
+) -> float:
+    modes = [key for key in _MODES if key in options]
+    if len(modes) != 1:
         raise ValueError("use exactly one of -divide_by, -multiply_by, -edges or -combinational")
-    if not ratios:
+    mode = modes[0]
+    for option, needed in _REQUIRES.items():
+        if option in options and needed not in options:
+            raise ValueError(f"{option} requires {needed}")
+    if "-invert" in options and ("-preinvert" in options or mode == "-edges"):
+        raise ValueError("-invert cannot be used with -preinvert or -edges")
+    if "-duty_cycle" in options and not 0 < _number(options["-duty_cycle"]) < 100:
+        raise ValueError("-duty_cycle must be between 0 and 100")
+    if mode == "-combinational":
         return master_period
-    if ratios == ["-edges"]:
-        edges = [_number(edge) for edge in options["-edges"].split()]
-        shifts = [_number(shift) for shift in options.get("-edge_shift", "").split()]
+    if mode == "-edges":
+        edges = [_finite(edge) for edge in options["-edges"].split()]
+        shifts = [_finite(shift) for shift in options.get("-edge_shift", "").split()]
         if len(edges) < 3 or len(edges) % 2 == 0 or (shifts and len(shifts) != len(edges)):
             raise ValueError(
                 "-edges needs an odd number of edges, at least three, and one -edge_shift per edge"
             )
         if edges[0] < 1 or any(edge != int(edge) for edge in edges) or edges != sorted(edges):
             raise ValueError("-edges must be increasing positive integers")
-        cycles, half = divmod(edges[-1] - edges[0], 2)
+        cycles, partial = divmod(edges[-1] - edges[0], master_edges)
         period = cycles * master_period
-        if half:
+        if partial:
             if high_time is None:
                 raise ValueError("-edges must start and end on the same edge of a generated master")
-            period += high_time if edges[0] % 2 else master_period - high_time
+            starts_high = (edges[0] % 2 == 1) != ("-preinvert" in options)
+            period += high_time if starts_high else master_period - high_time
         if shifts:
             period += shifts[-1] - shifts[0]
     else:
-        factor = _number(options[ratios[0]])
+        factor = _finite(options[mode])
         if factor < 1 or factor != int(factor):
-            raise ValueError(f"{ratios[0]} must be a positive integer")
-        divide = ratios == ["-divide_by"]
-        period = master_period * factor if divide else master_period / factor
-    if period <= 0:
-        raise ValueError("the generated period must be positive")
+            raise ValueError(f"{mode} must be a positive integer")
+        period = master_period * factor if mode == "-divide_by" else master_period / factor
+    if not math.isfinite(period) or period <= 0:
+        raise ValueError("the generated period must be finite and positive")
     return period
+
+
+def _finite(value: str) -> float:
+    number = _number(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{value} is not a finite number")
+    return number
