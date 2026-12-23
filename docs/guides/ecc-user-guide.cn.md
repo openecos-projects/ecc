@@ -2544,7 +2544,8 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" --compare "$BASE
 ```
 
 使用同一项目中登记的工作区 ID。默认文本和 `--plain` 展示 PPA 实测、调参依据和资源估算。兼容别名 `ecc report quality` 使用相同参数和输出格式。`--json` 的 `[0].quality.tuning` 给出下一步动作和理由，`selection` 至多提供一个待预览的参数变化。没有该字段的旧报告只能用作参考。
-`--set` 仅做预览。命令不启动 EDA 或应用参数。评分见 `ecc report qor`，签核仍使用 `ecc signoff`。
+`--set` 仅做预览。命令不启动 EDA 或应用参数。先用 `ecc param show KEY --project "$PROJECT" --workspace "$WORKSPACE" --json` 核对 `support` 与 `firstAffected`。`parameters.preview.valid=true` 只表示输入合法。若 `tuning.selection=null`，应停止沿用上次建议。
+复验时从准备派生的工作区重新预览，以 `parameters.preview.firstAffected` 为起点创建独立候选。需要核对工具和工艺身份时，在基线和候选启动前都设置 `ECC_TUNING_VERIFY_INPUTS=1`。评分见 `ecc report qor`，签核仍使用 `ecc signoff`。
 `--objective METRIC` 最多指定三个目标，`--constraint` 最多指定 16 个含 `metric`、`operator`、`value`、`unit` 的 JSON 对象，`--set KEY=VALUE` 最多预览 16 个不同参数。
 `--history-limit` 指定其他工作区数量（1–64，默认 16）。仅 `--refresh-index` 或 `--clear-index` 会修改本地索引。集成端可传隐藏选项 `--expected-revision N`，过期预览会返回 `QUALITY_STALE`（退出码 1）。比较规则和采样限制见[项目调优](project-tuning.md)，可离线运行 `ecc doc tuning --lang cn`。
 

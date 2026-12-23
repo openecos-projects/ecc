@@ -58,6 +58,32 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 - 在相同证据等级内看 Pareto 前沿。多参数共同变化只作整体对比。无目标时可以查实测和成本，无法据此对目标排序。
 - 工作区执行范围不同时，`comparison.parameterChangeCount` 只统计两侧均有记录的已知差异。例如只跑到 STA 无法核对后续 EMIR 参数。出现 `parameter_evidence_incomplete` 时，对应的 `points[].parameterChanges` 为 `null`，即便仅列出一项差异也无法确认是单参数实验。
 
+### 实例，为什么同一个参数会被选中又被撤回
+
+`timing_opt.hold_margin` 是 Sizer 的优化输入。`sta_hold_wns` 是 STA 测到的最差 Hold 余量。两个量的单位都是 ns，修改前者并不能保证后者达标。
+
+在一次 picorv32a 实验中，综合后有 13,962 个单元，采用 ICS55 v2 9T、100 MHz、核心利用率 0.45。对照与候选复用同一份前 9 步结果，从 `timing_optimization` 分别执行后 12 步。只改 Hold 优化余量。下表以候选为当前工作区，差值为候选减对照。
+
+| 指标 | 对照 0.10 ns | 候选 0.05 ns | 差值 |
+|---|---:|---:|---:|
+| 13 角最差 Setup 余量 | +0.037 ns | +0.599 ns | +562 ps |
+| 13 角最差 Hold 余量 | +0.095 ns | +0.051 ns | −44 ps |
+| 填充前标准单元面积 | 58,603.32 μm² | 56,546.28 μm² | −2,057.04 μm² |
+| 估算总功耗 | 1,055.5826 μW | 1,043.9831 μW | −11.5995 μW |
+
+两组裸片面积相同，DRC 与 LVS 均为 0，仍有电气告警。功耗沿用同一活动假设。再次从相同前缀验证 0.05 ns，13 个角摘要和 21 项指标一致。换设计、时钟或布局后需要重新验证。
+
+要从基线规划下一次实验，把 `BASELINE` 设为当前工作区，把已完成的试验 ID `TRIAL` 传给 `--compare`。这里的差值方向与上表相反。`comparison.baselineId` 固定了差值的参照，`tuning.selection.workspaceId` 则指向 ECC 从项目历史中选出的建议来源，两者可以不同。
+
+```bash
+ecc report tuning --project "$PROJECT" --workspace "$BASELINE" \
+  --compare "$TRIAL" --objective sta_setup_wns \
+  --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}' \
+  --set timing_opt.hold_margin=0.05 --json
+```
+
+同一批实测在 Hold 下限为 0 ns 时给出 `verify_project`，建议独立复验 0.05 ns。上面的 0.095 ns 下限要求至少 95 ps，候选只有 51 ps。此时 `parameters.preview.valid=true`，但 `tuning.action=review_constraints` 且 `tuning.selection=null`。保留原基线，清除上次推荐。始终按项目实际约束选择候选。
+
 ## 第三步，解读下一轮实验
 
 先读 `tuning.action` 和 `tuning.reasons`，再看 `tuning.selection`。一次查询只有一个动作，至多选中一个参数变化。选中项给出 `key`、`from`、`to` 和来源。为空时，先处理原因，不从其他参考值自动填入参数。
@@ -132,18 +158,45 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 
 普通执行会在原有事件流中记录 ECC 构建、线程数、并行配置和完成步骤的代次。需要严格对照时，在基线和候选的启动进程都设置 `ECC_TUNING_VERIFY_INPUTS=1`。使用同一进程级 PDK 根、工具、线程与并发限制。以下命令会创建并执行工作区，仅在准备开展新实验时使用。
 
+已有基线时跳过下面的首次运行。
+
 ```bash
 ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" --workspace "$BASELINE"
+```
+
+在准备派生的基线上重新预览，带上当前项目的目标和约束。下面继续使用示例目标，下限和待试值都需换成项目实际值。
+
+```bash
+ecc param show "$KEY" --project "$PROJECT" --workspace "$BASELINE" --json
+ecc report tuning --project "$PROJECT" --workspace "$BASELINE"   --objective sta_setup_wns   --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}'   --set "$KEY=$VALUE" --json
+```
+
+使用 `parameters.preview.firstAffected` 作为 `FIRST_STEP`，核对 `valid=true`、实际变化、保留步骤、预算和约束。没有有效变化或起点时不要派生。`CANDIDATE` 必须是未使用的新 ID。先确认前一条命令成功再执行下一条。
+
+```bash
 ecc workspace fork "$BASELINE" "$CANDIDATE" --from "$FIRST_STEP" --project "$PROJECT"
 ecc param apply --project "$PROJECT" --workspace "$CANDIDATE" --set "$KEY=$VALUE"
 ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" --workspace "$CANDIDATE" --resume
 ```
 
-从预览的 `firstAffected` 取得 `FIRST_STEP`。已有基线时跳过首行。继承步骤沿用原代次，后段启动时的记录无法替代前段缺失的凭据。若核验资料不足，保留测量和不完整原因。旧记录不会用当前安装的版本回填。
+继承步骤沿用原代次，后段启动时的记录无法替代前段缺失的凭据。若核验资料不足，保留测量和不完整原因。旧记录不会用当前安装的版本回填。
 
 开启核验后，`run.started.data` 中的 `tool_identity_schema=1` 与 `tools` 记录可核实的原生程序内容摘要，`process_identity` 记录标准 PDK、技术文件和有序 Liberty 输入。需要进程通过 `ECC_PDK_ROOT` 或 `CHIPCOMPILER_ICS55_PDK_ROOT` 明确绑定同一标准 ICS55 v2 根目录。自定义模型、无法识别的构建或文件变化会留下缺口。该记录仅覆盖启动时核对的文件，未覆盖系统库、GPU 驱动和全部 Python 依赖。无波形功耗在分析器、约束和活动模式可核实时仅按估算值比较。
 
 这项核验会增加启动读取量。一次 ICS55 v2 9T 全流程读取约 2 GB 的工具和工艺文件，摘要约 2.3 KB，原文件不复制到分析目录。普通报告查询不进行该读取。支持的 iRT 选项有独立的小型消费记录，随路由代次封存。线程数、报告开关和中间结果导出可以手动修改，但不参加 PPA 候选排序。
+
+### 从中间步骤复跑
+
+`--resume` 从首个未成功的步骤继续。若预览确认起点为 `routing`，且只需验证到 STA，可在新候选上用下列命令替换 `--resume` 那行。两种入口选一种。只跑到 STA 时，后续功耗或交付信息可能缺失。
+
+```bash
+ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" \
+  --workspace "$CANDIDATE" --from routing --to sta
+```
+
+完成后用相同目标和约束重新查询候选，传入 `--compare "$BASELINE"`。检查 `scope.completedSteps`、各项测量和 `states.delivery`。需要验证修改收益时，另建一个保留原值的对照，从相同起点运行相同范围。
+
+派生保留起点之前的已提交结果。封存响应可能记有原工作区路径，ECC 会校验来源链、代次、清单和摘要后再使用候选中的副本。遇到 `Invalid committed design path` 或校验失败时，先核对 `ecc version --json`、来源工作区和缺失或损坏的产物。修复来源后从可信基线重新派生。请勿改写 `.generations` 中的响应、清单或设计文件。
 
 ## 如何读资源估算
 
@@ -190,9 +243,11 @@ python3 bench.py calibrate-priors --calibration-results "$CALIBRATION" \
 
 对照和变体必须是不同运行，只有一个参数发生变化。版本、构建、工具、PDK、基线设置、指标、单位和测量条件都需可核实。只有同一工作区、运行、步骤结果摘要和测量代次的原始发布记录可以补全缺失的构建信息。变体在指定目标上须同时优于对照和当前工作区。身份不明、同设置出现反例、预览不通过或有项目反例时，不会据此选取基准参数。多个候选值同时成立时，`review_tradeoffs` 提示人工权衡。
 
+替换基准文件后重新查询，检查 `tuning.action`、`selection`、`reasons` 和 `decisionDigest`。仅当 `action=inspect_benchmark` 且 `selection.source=benchmark` 时，本轮才选中基准试验供核查。文件变化可以只改变决策摘要，已有项目测量和索引仍然相同。
+
 ## 接口和错误
 
-`ecc report tuning` 与兼容别名 `ecc report quality` 共用参数和输出。成功的 `--json` 返回单元素数组，`[0].report` 仍为 `"quality"`，`[0].quality.schemaVersion` 为 1。CLI 的 JSON 记录预算为 4 MiB。旧版报告没有 `tuning` 时，仅展示历史事实及参考信息，不从 `comparison.nextAction` 或旧实验列表推导参数建议。
+`ecc report tuning` 与兼容别名 `ecc report quality` 共用参数和输出。成功的 `--json` 返回单元素数组，`[0].report` 仍为 `"quality"`，`[0].quality.schemaVersion` 为 1，`analysisVersion` 为 `ecc.quality/1`。CLI 的 JSON 记录预算为 4 MiB。旧版报告没有 `tuning` 时，仅展示历史事实及参考信息，不从 `comparison.nextAction` 或旧实验列表推导参数建议。
 
 `comparison.dataDigest` 标识本次对照数据，`comparison.policyDigest` 标识规则、目标和约束。`tuning.ruleVersion` 为 `ecc.tuning/1`，`tuning.decisionDigest` 用于追踪证据和本次选择。调整约束可改变下一步动作，保留原始测量。
 

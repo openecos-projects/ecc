@@ -303,6 +303,21 @@ Use `ecc doc ug`, `ecc doc config`, `ecc doc tutorial` and `ecc doc tuning`
 to read the bundled guides offline. Add `--lang cn` for Chinese.
 `ecc report quality` remains an alias for `ecc report tuning`.
 
+### Plan a trial from a completed workspace
+
+Run `ecc report tuning` in a registered workspace to inspect measured PPA and
+per-step costs. To improve setup slack while protecting hold slack, preview one
+edit with a minimum measured hold slack.
+
+```bash
+ecc report tuning --objective sta_setup_wns \
+  --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}' \
+  --set timing_opt.hold_margin=0.05
+```
+
+Both values are examples. Here `--set` only previews an edit. A valid edit can
+still miss the target in a measured trial. See [the worked example and rerun
+instructions](docs/guides/project-tuning.en.md) or run `ecc doc tuning`.
 
 ## Features
 

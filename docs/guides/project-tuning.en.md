@@ -58,6 +58,32 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 - Inspect Pareto frontiers within the same evidence category. Treat a multi-parameter experiment as a combined result. Without objectives you can inspect measurements and costs without ranking the workspaces by a goal.
 - When execution ranges differ, `comparison.parameterChangeCount` counts known differences only where both runs recorded the parameter. A run ending at STA lacks records for later EMIR settings. With `parameter_evidence_incomplete`, the corresponding `points[].parameterChanges` is `null`. A single displayed difference cannot establish a controlled experiment in this case.
 
+### Worked example with two hold requirements
+
+`timing_opt.hold_margin` is an input to Sizer. `sta_hold_wns` is the worst hold slack measured by STA. Both use ns. Setting a margin cannot guarantee the measured slack.
+
+A picorv32a experiment used 13,962 synthesized cells, ICS55 v2 9T, 100 MHz and core utilization 0.45. The control and trial reused the same first nine steps, then each ran 12 steps from `timing_optimization`. Only the hold margin changed. This table uses the trial as the current workspace and subtracts the control.
+
+| Metric | Control at 0.10 ns | Trial at 0.05 ns | Trial minus control |
+|---|---:|---:|---:|
+| Worst setup slack across 13 corners | +0.037 ns | +0.599 ns | +562 ps |
+| Worst hold slack across 13 corners | +0.095 ns | +0.051 ns | −44 ps |
+| Pre-fill standard cell area | 58,603.32 μm² | 56,546.28 μm² | −2,057.04 μm² |
+| Estimated total power | 1,055.5826 μW | 1,043.9831 μW | −11.5995 μW |
+
+Die area stayed constant. Both runs had zero DRC and LVS violations and retained electrical warnings. Power estimates used the same activity assumptions. A repeat at 0.05 ns from the same prefix reproduced the 13 corner summaries and 21 metrics. Verify other designs, clocks and placements independently.
+
+To plan from the baseline, make `BASELINE` the current workspace and pass the completed trial ID `TRIAL` to `--compare`. This reverses the sign of the table's deltas. `comparison.baselineId` identifies the comparison workspace. `tuning.selection.workspaceId` can point to a different project run that supports the next trial.
+
+```bash
+ecc report tuning --project "$PROJECT" --workspace "$BASELINE" \
+  --compare "$TRIAL" --objective sta_setup_wns \
+  --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}' \
+  --set timing_opt.hold_margin=0.05 --json
+```
+
+With a hold floor of 0 ns, these measurements produced `verify_project` for a separate trial at 0.05 ns. The 0.095 ns floor above requires 95 ps. The trial delivers only 51 ps. The preview still has `parameters.preview.valid=true`, but `tuning.action=review_constraints` and `tuning.selection=null`. Keep the original baseline and clear the previous suggestion. Use your project's actual requirements when choosing a trial.
+
 ## 3. Understand the next experiment
 
 Read `tuning.action` and `tuning.reasons` before inspecting `tuning.selection`. There is one action per query and at most one parameter change to preview. A selection identifies `key`, `from`, `to` and its source. When the selection is null, review the reasons and leave the preview empty.
@@ -132,18 +158,45 @@ Use normal project commands to create an independent trial. Keep other condition
 
 The regular event stream records the ECC build, thread and concurrency limits, and the generation of each successful step. For a controlled experiment, set `ECC_TUNING_VERIFY_INPUTS=1` in both launch processes and use the same PDK root, toolchain and resource limits. The following commands create and run workspaces. Use them only when starting an experiment.
 
+Skip this first run if a baseline already exists.
+
 ```bash
 ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" --workspace "$BASELINE"
+```
+
+Preview on the workspace you will fork, keeping the current objectives and constraints. Substitute your own bound and edit in this example.
+
+```bash
+ecc param show "$KEY" --project "$PROJECT" --workspace "$BASELINE" --json
+ecc report tuning --project "$PROJECT" --workspace "$BASELINE"   --objective sta_setup_wns   --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}'   --set "$KEY=$VALUE" --json
+```
+
+Set `FIRST_STEP` from `parameters.preview.firstAffected`. Confirm `valid=true`, a real change, the retained steps, budget and constraints. Skip the fork if the edit has no effect or no known starting step. Use an unused ID for `CANDIDATE`. Proceed only after each command succeeds.
+
+```bash
 ecc workspace fork "$BASELINE" "$CANDIDATE" --from "$FIRST_STEP" --project "$PROJECT"
 ecc param apply --project "$PROJECT" --workspace "$CANDIDATE" --set "$KEY=$VALUE"
 ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" --workspace "$CANDIDATE" --resume
 ```
 
-Use the preview's `firstAffected` for `FIRST_STEP`. Skip the first line if a baseline already exists. Inherited steps retain their original generation. Each reused step needs evidence from its own execution. Missing evidence stays visible and ECC keeps older measurements without reconstructing build IDs from today's installation.
+Inherited steps retain their original generation. Each reused step needs evidence from its own execution. Missing evidence stays visible and ECC keeps older measurements without reconstructing build IDs from today's installation.
 
 With verification enabled, the `run.started` event includes `data.tool_identity_schema=1` and `data.tools` for identified native program contents. `data.process_identity` covers the standard release, technology views and ordered Liberty files. Bind the standard ICS55 v2 root using the process environment `ECC_PDK_ROOT` or `CHIPCOMPILER_ICS55_PDK_ROOT`. Custom models, unrecognized tools or changing files can leave gaps. Launch evidence excludes general system libraries, GPU drivers and the full Python dependency graph. Vectorless power comparisons still describe estimates when the analyzer, constraints and activity mode are verified.
 
 One ICS55 v2 9T full-flow launch read about 2 GB of tool and process files and recorded about 2.3 KB of digests. The optional check avoids extra copies. A normal report query skips those reads. Supported iRT options have a separate small consumption record within the committed routing generation. Execution limits, reporting switches and intermediate exports remain editable and are excluded from PPA trials.
+
+### Rerun from an intermediate step
+
+`--resume` continues at the first unsuccessful step. If the preview confirms `routing` as the starting step and you only need STA, replace the `--resume` line with the following command on the new trial. Choose one entry point. A run ending at STA can lack power and delivery evidence.
+
+```bash
+ECC_TUNING_VERIFY_INPUTS=1 ecc run --project "$PROJECT" \
+  --workspace "$CANDIDATE" --from routing --to sta
+```
+
+Query the completed trial with the same objectives and constraints and `--compare "$BASELINE"`. Check `scope.completedSteps`, the measurements and `states.delivery`. To isolate the effect of the edit, create a separate control that keeps the old value and runs the same range from the same starting step.
+
+A fork keeps committed results before its starting step. Sealed responses can retain paths from the source workspace. ECC verifies the lineage, generation, manifest and digests before using the trial's local copy. For `Invalid committed design path` or a failed integrity check, inspect `ecc version --json`, the source workspace and any missing or damaged artifacts. Once the source is sound, fork again from a trusted baseline. Leave the responses, manifests and designs in `.generations` intact.
 
 ## Estimate elapsed time and memory
 
@@ -189,9 +242,11 @@ Benchmark matching requires exactly one objective and no additional user constra
 
 A control and variant must be distinct runs with one changed parameter. The release, build, tools, PDK, baseline settings, metric, unit and measurement context must be verifiable. Only an original release receipt for the same workspace, run, step-results digest and measurement generation can supply missing build details. The variant must improve on both the control and the current workspace for that objective. Uncertain identity, a failed preview or counterexamples at the same setting in the benchmark or project prevent selection. Multiple competing values yield `review_tradeoffs` for manual review.
 
+After replacing a benchmark file, query again and inspect `tuning.action`, `selection`, `reasons` and `decisionDigest`. A benchmark trial has been selected for review only when `action=inspect_benchmark` and `selection.source=benchmark`. A file update can change the decision digest while the project measurements and index stay the same.
+
 ## Compatibility and errors
 
-`ecc report tuning` and its alias `ecc report quality` accept the same options and return identical results. Successful `--json` output is a one-element array. `[0].report` remains `"quality"` and `[0].quality.schemaVersion` is 1. The CLI JSON budget is 4 MiB. Older reports without `tuning` provide observations and references only. Do not prefill from `comparison.nextAction` or old experiment lists.
+`ecc report tuning` and its alias `ecc report quality` accept the same options and return identical results. Successful `--json` output is a one-element array. `[0].report` remains `"quality"` and `[0].quality.schemaVersion` is 1 with `analysisVersion=ecc.quality/1`. The CLI JSON budget is 4 MiB. Older reports without `tuning` provide observations and references only. Do not prefill from `comparison.nextAction` or old experiment lists.
 
 `comparison.dataDigest` identifies comparison data. `comparison.policyDigest` tracks rules, objectives and constraints. `tuning.ruleVersion` is `ecc.tuning/1`. `tuning.decisionDigest` tracks evidence and the selected action. Changing a bound can change the action while preserving measurements.
 
