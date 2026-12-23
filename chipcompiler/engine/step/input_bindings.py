@@ -117,7 +117,14 @@ def _authoritative_request_upstream(
 
 
 def _output_path(path: Path, directory: Path) -> str:
-    if not path.is_relative_to(directory / "output") or ".." in path.parts:
+    # The verified response has already accounted for any recorded fork.
+    # Do not strip an arbitrary parent path or resolve against a live ancestor.
+    if (
+        directory.is_symlink()
+        or not path.is_relative_to(directory / "output")
+        or path == directory / "output"
+        or ".." in path.parts
+    ):
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
             f"Invalid committed design path {path}",

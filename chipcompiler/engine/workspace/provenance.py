@@ -138,13 +138,22 @@ def _inherited_step_map(
         prior_attempt_id = (
             prior_entry.get("attempt_id") if isinstance(prior_entry, Mapping) else None
         )
-        origin_ws = (
-            str(prior_entry.get("source_workspace_id"))
-            if isinstance(prior_entry, Mapping)
+        # A previously inherited step may have been rerun in this parent.
+        # Carry the original producer forward only for the same generation.
+        identity = {
+            key: record[key]
+            for key in ("active_generation_id", "manifest_sha256")
+            if record.get(key)
+        }
+        origin_ws = source_workspace_id
+        if (
+            isinstance(prior_entry, Mapping)
             and prior_entry.get("source_workspace_id")
             and (not prior_attempt_id or prior_attempt_id == attempt_id)
-            else source_workspace_id
-        )
+            and prior_entry.get("directory") == step_dir_name
+            and all(prior_entry.get(key) == value for key, value in identity.items())
+        ):
+            origin_ws = str(prior_entry["source_workspace_id"])
         entry: dict[str, Any] = {
             "source_workspace_id": origin_ws,
             "state": state,
@@ -153,6 +162,7 @@ def _inherited_step_map(
         if attempt_id:
             entry["attempt_id"] = attempt_id
         if state == StateEnum.Success.value:
+            entry.update(identity)
             digests = _step_output_digests(workspace, step_name, step_dir_name)
             if digests:
                 entry["outputs"] = digests

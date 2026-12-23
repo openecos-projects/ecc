@@ -1,0 +1,218 @@
+"""A continuation must consume local pinned copies of the exact accepted generation."""
+
+import json
+from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from chipcompiler.data.handshake.messages import (
+    DesignFiles,
+    ResponseStatus,
+    StepInputs,
+    StepRequest,
+    StepResponse,
+    UpstreamResponse,
+)
+from chipcompiler.data.types import AnalysisData
+from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.engine.step.input_bindings import bind_design_inputs
+from chipcompiler.engine.workspace.derive import derive_workspace
+from chipcompiler.engine.workspace.reset import build_flow_for_workspace
+from chipcompiler.storage.artifacts.handshake import write_response
+from chipcompiler.storage.artifacts.readiness import power_source
+from chipcompiler.storage.generation.store import GenerationStore
+from test.engine import test_workspace_derive as fixtures
+
+source_workspace = fixtures.source_workspace
+
+
+def _publish(workspace, *, origin=None, power=False):
+    """Commit genuine generation metadata and leave a different mutable mirror."""
+    flow = build_flow_for_workspace(workspace)
+    step = "power_analysis" if power else "timing_optimization"
+    record = workspace.flow.get_step(step)
+    directory = workspace.directory / record["directory"]
+    store = GenerationStore(directory, step)
+    attempt = "trial-" + workspace.directory.name
+    staging = store.prepare_staging(attempt)
+    output = (origin or directory) / "output"
+    name = "power.tsv.gz" if power else "placed.def.gz"
+    (staging / "output").mkdir()
+    (staging / "output" / name).write_text("committed")
+    (directory / "output" / name).write_text("mirror")
+    response = StepResponse(
+        step=step,
+        tool=record["tool"],
+        attempt_id=attempt,
+        status=ResponseStatus.SUCCESS,
+        design=DesignFiles() if power else DesignFiles(def_=output / name),
+        design_states=frozenset(),
+        outputs={AnalysisData.POWER: (output / name,)} if power else {},
+        design_source=None,
+        upstream={},
+        warnings=frozenset(),
+    )
+    write_response(staging, response)
+    write_response(directory, response)
+    head = store.commit_generation(attempt).head
+    record.update(
+        state="Success",
+        active_generation_id=attempt,
+        manifest_sha256=head.manifest_sha256,
+    )
+    assert flow.save()
+    return UpstreamResponse(directory.name, attempt, head.manifest_sha256, require_committed=True)
+
+
+def _request(child: Path, link: UpstreamResponse, *, power=False):
+    return StepRequest(
+        workspace_directory=child,
+        step="emir" if power else "routing",
+        tool="ecc",
+        step_directory="check_ecc",
+        attempt_id="next",
+        inputs=StepInputs(
+            design=DesignFiles(def_=child / link.step_directory / "output/placed.def.gz")
+        ),
+        design_source=None if power else link,
+        upstream={AnalysisData.POWER: link} if power else {},
+        final_step=True,
+        layout_image=False,
+    )
+
+
+def _bound(request):
+    with ExitStack() as pins:
+        path = bind_design_inputs(request, pins).inputs.design.def_
+        assert path is not None
+        assert path.read_text() == "committed"
+        return path
+
+
+def _sealed(root, link):
+    return root / link.step_directory / ".generations" / link.attempt_id
+
+
+@pytest.mark.parametrize("power", [False, True])
+def test_fork_reads_only_the_pinned_copy_after_two_hops(source_workspace, tmp_path, power):
+    link = _publish(source_workspace, power=power)
+    source = source_workspace.directory
+    before = {p.name: p.read_bytes() for p in _sealed(source, link).iterdir() if p.is_file()}
+    branch, child = tmp_path / "branch", tmp_path / "child"
+    reset = "emir" if power else "routing"
+    derive_workspace(source, branch, reset_from_step=reset, source_workspace_id="source-id")
+    derive_workspace(branch, child, reset_from_step=reset, source_workspace_id="branch-id")
+    for root in (source, branch, child):
+        assert {
+            p.name: p.read_bytes() for p in _sealed(root, link).iterdir() if p.is_file()
+        } == before
+    assert str(child) in (child / link.step_directory / "rsp.json").read_text()
+    # Never consult the relocated mutable response or require a mounted ancestor.
+    (child / link.step_directory / "rsp.json").unlink()
+    branch.rename(tmp_path / "offline-branch")
+    source.rename(tmp_path / "offline-source")
+    request = _request(child, link, power=power)
+    if power:
+        assert power_source(request) == _sealed(child, link) / "output/power.tsv.gz"
+    else:
+        assert _bound(request) == _sealed(child, link) / "output/placed.def.gz"
+
+
+@pytest.mark.parametrize("fault", ["sibling", "other-step", "traversal"])
+def test_matching_filename_cannot_authorize_another_origin(source_workspace, tmp_path, fault):
+    step = source_workspace.flow.get_step("timing_optimization")["directory"]
+    source = source_workspace.directory
+    origin = {
+        "sibling": tmp_path / "elsewhere" / step,
+        "other-step": source / "different_step",
+        "traversal": source / step / "output" / "..",
+    }[fault]
+    link = _publish(source_workspace, origin=origin)
+    target = tmp_path / "copy"
+    derive_workspace(source, target, reset_from_step="routing")
+    with pytest.raises(WorkspaceError):
+        _bound(_request(target, link))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "head",
+        "manifest",
+        "file",
+        "symlink",
+        "deleted",
+        "missing",
+        "state",
+        "source_workspace_id",
+        "source_workspace_path",
+        "directory",
+        "active_generation_id",
+        "manifest_sha256",
+        "chain",
+        "mode",
+    ],
+)
+def test_invalid_fork_cannot_recover_from_a_mutable_mirror(source_workspace, tmp_path, fault):
+    link = _publish(source_workspace)
+    target = tmp_path / "copy"
+    derive_workspace(source_workspace.directory, target, reset_from_step="routing")
+    proof = target / "home/upstream_provenance.json"
+    saved = json.loads(proof.read_text())
+    record = saved["inherited_steps"]["timing_optimization"]
+    artifact = _sealed(target, link) / "output/placed.def.gz"
+    if fault == "head":
+        link = replace(link, attempt_id="different")
+    elif fault == "manifest":
+        link = replace(link, manifest_sha256="0" * 64)
+    elif fault in ("file", "symlink", "deleted"):
+        artifact.parent.chmod(0o755)
+        artifact.unlink()
+        if fault == "file":
+            artifact.write_text("corrupted")
+        elif fault == "symlink":
+            artifact.symlink_to(_sealed(source_workspace.directory, link) / "output/placed.def.gz")
+    elif fault == "missing":
+        proof.unlink()
+    else:
+        if fault == "chain":
+            saved["lineage_chain"][-1]["workspace_path"] = str(tmp_path / "elsewhere")
+        elif fault in ("source_workspace_path", "mode"):
+            saved[fault] = "invalid"
+        else:
+            record[fault] = "wrong"
+        proof.write_text(json.dumps(saved))
+    with pytest.raises(WorkspaceError):
+        _bound(_request(target, link))
+
+
+def test_fork_rejects_symlink_in_source_generation(source_workspace, tmp_path):
+    from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+
+    link = _publish(source_workspace)
+    source = source_workspace.directory
+    sealed = _sealed(source, link) / "output/placed.def.gz"
+    sealed.parent.chmod(0o755)
+    target = tmp_path / "copy"
+    original = tmp_path / "same-bytes"
+    sealed.rename(original)
+    sealed.symlink_to(original)
+    with pytest.raises(WorkspaceLifecycleError, match="Linked generation"):
+        derive_workspace(source, target, reset_from_step="routing")
+    assert not target.exists()
+    assert sealed.is_symlink() and original.read_text() == "committed"
+
+
+def test_new_generation_in_immediate_parent_has_a_new_origin(source_workspace, tmp_path):
+    source = source_workspace.directory
+    previous = _publish(source_workspace)
+    parent = derive_workspace(source, tmp_path / "intermediate", reset_from_step="routing")
+    accepted = _publish(parent)
+    assert previous.attempt_id != accepted.attempt_id
+    child = tmp_path / "result"
+    derive_workspace(parent.directory, child, reset_from_step="routing")
+    assert _bound(_request(child, accepted)) == _sealed(child, accepted) / "output/placed.def.gz"
+    with pytest.raises(WorkspaceError):
+        _bound(_request(child, previous))
