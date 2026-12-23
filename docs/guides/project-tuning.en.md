@@ -56,6 +56,7 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 - `--compare` names another workspace in this project. A delta is current minus baseline. Choose up to three distinct `--objective` metrics with known optimization directions. Supply up to 16 `--constraint` bounds using `>=` or `<=`. Each metric and operator pair must be unique. A negative margin indicates a violated bound.
 - `comparison.points` lists comparability, reasons, measurements and margins. Check RTL, frozen inputs, clock constraints, PDK, models, process corners, flow, tool builds, measurement methods, activity, seeds and budgets. Incompatible conditions stay separate. Missing evidence limits comparisons. ECC omits deltas across incompatible measurements. Reusing the same step generation adds no independent observation.
 - Inspect Pareto frontiers within the same evidence category. Treat a multi-parameter experiment as a combined result. Without objectives you can inspect measurements and costs without ranking the workspaces by a goal.
+- When execution ranges differ, `comparison.parameterChangeCount` counts known differences only where both runs recorded the parameter. A run ending at STA lacks records for later EMIR settings. With `parameter_evidence_incomplete`, the corresponding `points[].parameterChanges` is `null`. A single displayed difference cannot establish a controlled experiment in this case.
 
 ## 3. Understand the next experiment
 

@@ -64,6 +64,15 @@ def _status(states: dict, match: str, blockers: list[str], caveats: list[str]) -
     return "screen"
 
 
+def _paired(current: dict, other: dict) -> bool:
+    """Complete per-run journals can cover different execution ranges."""
+    return (
+        current["parametersComplete"]
+        and other["parametersComplete"]
+        and current["parameters"].keys() == other["parameters"].keys()
+    )
+
+
 def _point(
     current: dict,
     sample: dict,
@@ -80,7 +89,7 @@ def _point(
     targets = {item.id for item in goals} | {item.metric for item in bounds}
     blockers.extend(sorted({denied[key] for key in targets & denied.keys()}))
     count = None
-    if sample["parametersComplete"] and current["parametersComplete"]:
+    if _paired(current, sample):
         count = len(changes(current, sample))
     else:
         caveats.append("parameter_evidence_incomplete")
@@ -197,8 +206,8 @@ def compare(
     match, reasons = match_context(current, baseline) if baseline else ("none", [])
     denied = unavailable(current, baseline) if baseline else {}
     reasons.extend(sorted(set(denied.values()) - set(reasons)))
-    diff = changes(baseline, current) if baseline else []
-    if baseline and not (current["parametersComplete"] and baseline["parametersComplete"]):
+    diff = changes(baseline, current, paired_only=True) if baseline else []
+    if baseline and not _paired(current, baseline):
         reasons.append("parameter_evidence_incomplete")
     samples = [current, *others]
     points = {row["workspaceId"]: _point(current, row, goals, bounds) for row in samples}
