@@ -120,8 +120,8 @@ uv run ecc --help
 ## 1. General conventions
 
 - Global: `ecc --version` (single version line), `ecc --help`.
-- Project location: project-scoped commands accept `--project <dir>` (when the option is not given, the current directory is used). `--workspace <path>` accepts either a tool-managed, non-empty simple folder name or a complete absolute filesystem path. The path of a workspace whose flow has a Sizer step (`preplace`, `timing_optimization`; the default `rtl2gds` chain has both) must not contain whitespace, in the project directory or in the workspace name: Sizer cannot read such a path, so creating the workspace is refused with `workspace_path_whitespace` and `ecc check` warns about it beforehand; a flow without these steps (`syn_sta`) is not limited. A name keeps the project-local `<project>/<workspace-id>` layout; an absolute path creates or selects an external workspace and uses its basename as the new ID unless the path is already registered. A fresh project creates `default` on bare `ecc run`; a project with one active workspace auto-selects it, while one with multiple active workspaces requires `--workspace`. A named workspace is created and registered in `project.json` before its files are created. Legacy `runs/` projects are not migrated; create a new project and workspace. Each project has one `ecc.toml`; workspace inputs are copied to its own `origin/` directory at creation time.
-- Structured output: `init`, `check`, `run`, `status`, `log`, `config`, `doctor`, `rtl`, `param`, `macro`, `pdk`, `project`, `workspace`, `process`, `flow`, `signoff`, `report`, `compare`, `chipview`, and `gdsview` accept `--plain` where documented, with human-readable TEXT by default. The experiment groups do not share one output switch: `sweep create/list/run/verify`, `explore rank/promote`, and `reproducible export` emit JSON directly; `sweep compare`, `reproducible report`, and `diagnose run` default to text and accept `--json`; `sweep show` and `reproducible inspect/verify` emit JSON (their `--json` option is accepted but does not change the payload); `explore export` prints the selected JSON/CSV/Markdown content, or a one-line JSON status when `--output` is supplied. None of these groups supports `--plain`.
+- Project location: most project commands default to the current directory. `area-estimate` and `timing-estimate` require `--project DIR`. `--workspace <path>` accepts either a tool-managed, non-empty simple folder name or a complete absolute filesystem path. The path of a workspace whose flow has a Sizer step (`preplace`, `timing_optimization`; the default `rtl2gds` chain has both) must not contain whitespace, in the project directory or in the workspace name: Sizer cannot read such a path, so creating the workspace is refused with `workspace_path_whitespace` and `ecc check` warns about it beforehand; a flow without these steps (`syn_sta`) is not limited. A name keeps the project-local `<project>/<workspace-id>` layout; an absolute path creates or selects an external workspace and uses its basename as the new ID unless the path is already registered. A fresh project creates `default` on bare `ecc run`; a project with one active workspace auto-selects it, while one with multiple active workspaces requires `--workspace`. A named workspace is created and registered in `project.json` before its files are created. Legacy `runs/` projects are not migrated; create a new project and workspace. Each project has one `ecc.toml`; workspace inputs are copied to its own `origin/` directory at creation time.
+- Structured output: `init`, `check`, `run`, `status`, `log`, `config`, `doctor`, `rtl`, `param`, `macro`, `pdk`, `project`, `workspace`, `process`, `flow`, `signoff`, `report`, `compare`, `edit`, `defview`, `chipview`, and `gdsview` accept `--plain` where documented, with human-readable TEXT by default. The experiment groups do not share one output switch: `sweep create/list/run/verify`, `explore rank/promote`, and `reproducible export` emit JSON directly; `sweep compare`, `reproducible report`, and `diagnose run` default to text and accept `--json`; `sweep show` and `reproducible inspect/verify` emit JSON (their `--json` option is accepted but does not change the payload); `explore export` prints the selected JSON/CSV/Markdown content, or a one-line JSON status when `--output` is supplied. None of these groups supports `--plain`.
 - Values in `--plain` records: a boolean is written `true` / `false`; a list or mapping is written as JSON (for example `invalidated_steps='["place", "route"]'` once the shell-style quoting is undone), so a script parses it with a JSON parser and never evaluates it. A value that contains whitespace, `=`, `"` or `\` is wrapped in double quotes with `\"`, `\\`, `\n`, `\r` and `\t` escapes.
 - Exit codes: 0 on success; 1 on business failure (error records look like `[error] error=<machine-readable-code>`). Complete registry:
 
@@ -133,7 +133,7 @@ uv run ecc --help
 | 6 | a required gate of a read-only quality check failed | `signoff check`, `sweep verify`, `diagnose run`, `reproducible verify` |
 | 7 | at least one required gate is `unknown` and none failed, or no verified Pareto front was produced | `signoff check`, `explore promote --pareto` |
 | 20 | `workspace_busy`: the target workspace is in use without `--no-wait` | mutating commands |
-| 21 | `revision_conflict`: `--expected-revision` disagrees with the manifest revision | commands taking `--expected-revision` |
+| 21 | `revision_conflict`: `--expected-revision` disagrees with the manifest revision | mutations with revision checks |
 | 22 | `process_not_found`: the registered run process is stale and no live process holds the workspace lock | `ecc process` group |
 | 23 | contract incompatible (reserved: the CLI itself never emits it; the GUI-side contract gate uses it when the runtime/CLI contract is unsupported) | — |
 - Step names are the flow step names recorded in `home/flow.json`; `ecc status` / `ecc log` / `ecc report step` show and accept the same names: `synthesis / pre_floorplan / macro_placement / post_floorplan / preplace / placement / diff_opt / diff_sizing / cts / legalization / timing_optimization / routing / filler / lvs / drc / antenna_check / post_route_lec / rcx / sta / power_analysis / emir / harden`. Commands also accept aliases (`synth`, `place`, `route`, `timingopt`, `antenna`, `postlec`, …) and resolve them to these names. An inserted LEC (`[flow] insert_steps`) is named `lec@<step>` (`lec@synthesis`, `lec@timing_optimization`).
@@ -166,41 +166,7 @@ the project root to edit project settings. At a workspace root, `process` comman
 infer the workspace. `process cancel` still requires `--run-id`. Positional
 workspace names, such as the target of `workspace create`, remain required.
 
-Command overview:
-
-```
-$ ecc --help
-Commands:
-  version       Show ECC runtime, component, and installed tool versions
-  doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
-  chipview       Open a workspace step's saved geometry snapshot in Chip Viewer
-  gdsview       Open a workspace step's GDS in the KLayout viewer
-  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
-  init          Create a new ECC project
-  check         Validate the current project setup
-  run           Run the configured RTL-to-GDS flow
-  status        Show a quick run/step progress summary (full evidence: 'ecc report step')
-  log           Show available logs or step log content
-  config        Show resolved project or step configuration
-  doctor        Check host environment: PDK, tools, and components
-  check-update  Check whether a newer nightly build is available
-  fe            Run the ECC-FE RTL frontend: every argument goes to ecc-fe unchanged
-  rtl           Import project RTL sources
-  param         Manage EDA parameters
-  flow          Inspect available ECC flows and the project's step selection
-  macro         Manage manual macro placement (macro_location.tcl)
-  pdk           Show and configure the PDK path used by this project
-  project       Edit project declarations in ecc.toml
-  process       Inspect, cancel, or reconcile ECC run processes
-  workspace     Import or refresh managed workspaces
-  signoff       Inspect and export signoff packages
-  report        Generate design-summary, QoR score, checklist, step reports, and saved snapshots
-  compare       Compare saved Engineering Snapshots without running EDA tools
-  reproducible  Export and verify reproducible ECC evidence packages
-  sweep         Run deterministic parameter sweeps
-  explore       Rank and select sweep candidates
-  diagnose      Diagnose workspace flow, checklist, QoR, and recovery actions
-```
+Run `ecc --help` for the command list or `ecc <command> --help` for options. See §1.7 for the command index.
 
 ## 1.5. doc — read the bundled guides in the terminal
 
@@ -210,10 +176,10 @@ Commands:
 ecc doc config              # full configuration reference (rendered)
 ecc doc ug --lang cn        # this guide, Chinese edition
 ecc doc config --plain      # raw markdown, byte-for-byte
-ecc doc agent --plain       # the guide for coding agents that drive ecc
+ecc doc tutorial
 ```
 
-- Topics: `config` (config reference), `ug` (user guide), `tutorial`, `agent` (for coding agents: output modes, what to do per failure kind, log queries, commands that discard work); `--lang` selects `en` (default) or `cn`.
+- Choose `config` (configuration reference), `ug` (user guide) or `tutorial`. `--lang` selects `en` (default) or `cn`.
 - On a terminal the rendered guide opens in a pager with highlighting (`$PAGER`, falling back to `less`/`more`; `LESS=FRX` is defaulted when unset so colors survive `less`). When piped it prints in full without colors.
 - Invalid topic/language values are rejected by argument validation (exit 2).
 - Default output keeps the rendered unicode layout even when piped; `--plain` prints the raw markdown unchanged (script-friendly).
@@ -249,18 +215,25 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc status` | quick run/step progress summary | §6 |
 | `ecc log [STEP]` | list or view logs | §7 |
 | `ecc config [STEP]` | view resolved project/step configuration | §8 |
-| `ecc doctor` | environment self-check (9 components) | §4 |
+| `ecc doctor` | environment self-check | §4 |
 | `ecc check-update` | check whether a newer nightly build is available | §2.5 |
+| `ecc capabilities` | List discovered tool adapters and flows | §4.5 |
+| `ecc area-estimate` | Estimate mapped cell area with Yosys | §4.5 |
+| `ecc timing-estimate` | Measure mapped area and zero-wireload timing | §4.5 |
+| `ecc receipt` | Summarize saved experiment evidence | §6.6 |
+| `ecc repro` | Replay a quarantined attempt in isolation | §6.6 |
+| `ecc edit inspect / show / verify / apply / export / reset / pdn / net` | Inspect and edit layout wires and vias | §13.6 |
 | `ecc rtl import` | import RTL/filelist into the project's `rtl/` | §8.5 |
 | `ecc param edit / apply / list / show / set / unset / diff` | parameter management (project/workspace scopes); `edit` in the terminal | §9 |
 | `ecc flow list / show / validate / status / edit` | inspect and validate registered flows; check and choose the project's steps (`skip_steps`) | §8.6 |
 | `ecc macro set / remove / import / show` | manual macro placement | §9.5 |
-| `ecc pdk set-root / show / verify / unset` | PDK path configuration and content verification | §10 |
+| `ecc pdk set-root / show / verify / inspect / unset` | PDK path configuration and content verification | §10 |
 | `ecc project apply / baseline / reconcile / set / unset / add / remove / show / doctor` | edit `ecc.toml` declarations, select the QoR baseline, manifest health check | §8.5 |
 | `ecc process inspect / cancel / reconcile` | inspect, cancel, or reconcile run processes | §6.5 |
-| `ecc workspace create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace lifecycle management; `fork` continues an existing workspace from a step | §8.5 |
+| `ecc workspace list / check / repair / execution / create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace lifecycle management; `fork` continues an existing workspace from a step | §8.5 |
 | `ecc signoff inspect / check / export` | signoff readiness, quality gates, package export | §11 |
 | `ecc report summary / qor / checklist / step / snapshot / project` | design summary, QoR score, checklist, per-step evidence, snapshots, project matrix | §12 |
+| `ecc report quality` | compare measured PPA and preview changes | §12.8 |
 | `ecc compare run` | compare two Engineering Snapshots | §12.6 |
 | `ecc reproducible export / inspect / verify / report` | export/inspect/verify/summarize reproducible evidence packages | §11.5 |
 | `ecc sweep create / show / list / run / compare / verify` | deterministic parameter sweeps | §11.5 |
@@ -530,6 +503,22 @@ Notes:
 - Check the selected root and its source with `ecc pdk show`, then check the
   standard ICS55 installation with `ecc pdk verify --profile standard`.
 - ECC-Tools / DreamPlace ship as Python wheels (`ecc-tools-bin`, `ecc-dreamplace`) bundled in the CLI package; a normal install is all they need.
+
+## 4.5. Tool discovery and early estimates
+
+`ecc capabilities --json` lists the discovered adapters, capabilities and flow catalog.
+Use these estimates to screen a design before running the physical flow.
+
+```bash
+ecc area-estimate --project gcd --json
+ecc timing-estimate --project gcd --top-paths 10 --json
+```
+
+Both require `--project DIR` and accept `--top`, `--clock`, `--frequency-mhz` and
+`--output-dir`. `area-estimate` uses Yosys (`fast-estimate-v1`) without creating
+a workspace. Resolve any black boxes before trusting an area estimate.
+`timing-estimate` (`fast-timing-v1`) adds zero-wireload post-synthesis timing
+and accepts `--sdc FILE`. Routed delays still require post-route STA.
 
 ## 5. run — execute a flow
 
@@ -932,6 +921,14 @@ $ ecc process inspect --workspace trial     # no registered run process
   process_not_found No runtime process is registered
 rc=22
 ```
+
+## 6.6. Saved experiments and isolated replay
+
+`ecc receipt --workspace DIR` reads saved evidence without executing steps.
+Markdown goes to stdout by default. Use `--format json` or `--output FILE` for automation.
+`ecc repro ATTEMPT_ID --workspace DIR --dry-run` inspects a quarantined attempt's
+replay manifest. Select a specific `--invocation ID` if needed. Omit `--dry-run`
+to execute in an isolated sandbox (`--out DIR`, `--json`). Both commands use workspace directories.
 
 ## 7. log — view logs
 
@@ -1357,6 +1354,14 @@ $ ecc workspace fork trial branch_a --from placement
   workspace revision: 1
   run: ecc run --workspace branch_a
 ```
+
+### Workspace health and execution
+
+`ecc workspace list` reads the project registry. Use `ecc workspace check NAME`
+to inspect flow inputs and the environment. Preview a proposed repair with
+`ecc workspace repair NAME --action ACTION --dry-run` and review the report
+before using `--apply`. `ecc workspace execution NAME` shows execution settings
+and uses `--step-subprocess` or `--no-step-subprocess` to enable or disable parallel checks without resetting results.
 
 ## 8.6. flow — inspect the registered flow catalog
 
@@ -1889,6 +1894,8 @@ Use `ecc pdk set-root` for the root directory. For individual paths,
 `ecc param set KEY VALUE` writes `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`,
 `pdk.mapping_file`, `pdk.sdc` or `pdk.spef` to `[pdk.overrides]`.
 
+`ecc pdk inspect [--pdk NAME] [--json]` reads geometry and mapping references from the active PDK.
+
 ## 11. signoff — signoff package
 
 `ecc signoff export` requires a ready Harden signoff package. `ecc signoff inspect` can assess a partially completed workspace. Both subcommands accept `--project DIR` and an optional managed `--workspace NAME`, plus `--plain`.
@@ -2179,7 +2186,8 @@ completion and blocked checklist results are reported separately.
 
 ```bash
 ecc report summary    [-o PATH] [--project DIR] [--workspace NAME] [--plain]
-ecc report qor        [-o PATH] [--project DIR] [--workspace NAME] [--plain]
+ecc report qor [--compare BASELINE] [-o PATH] [--project DIR] [--workspace NAME] [--plain|--json]
+ecc report quality [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
 ecc report checklist  [-o PATH] [same selector and output options]
 ecc report step       [STEP] [--section feature|analysis|checklist|outputs]... [same selector and output options]
 ecc report snapshot --output PATH [--project DIR] [--workspace NAME] [--plain|--json]
@@ -2223,7 +2231,7 @@ the report extracts the current state by default (the engine API
 
 ### 12.2 qor — overall QoR score report
 
-Runs the ECC-QoR V4 engine over the current workspace. It separates three questions: five physical-quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. ECOS Studio consumes the same versioned `home/qor_report.json`; it does not maintain a second scoring table.
+Runs the ECC-QoR V5 engine over the current workspace. It separates three questions: five physical-quality coordinates (`timing`, `interconnect`, `area`, `power`, `robustness`), blocking and advisory feasibility gates, and evidence completeness. ECOS Studio consumes the same versioned `home/qor_report.json`; it does not maintain a second scoring table.
 
 The scalar score uses the selected `qor_profile` weights (balanced by default) and **renormalizes over dimensions that can actually be evaluated**. Thus the absence of both a power budget and a baseline makes `power` null without compressing the remaining score. A failed blocking gate forces score `0` / `FAIL`; an unexecuted gate stage or corrupt gate evidence produces `NOT_RATED` instead of a fabricated score. Initial bands are `GREEN >= 90`, `YELLOW >= 75`, `ORANGE >= 60`, and `RED < 60`. Weak dimensions or low coverage can lower the final band (§4 of the QoR reference). The text report is written to `<workspace>/signoff/<design>_qor_report.txt` by default. Illustrative abridged `--plain` output:
 
@@ -2236,6 +2244,12 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 ```
 
 The report contains the composite/profile, five-dimension breakdown, feasibility gates, evidence state, deterministic diagnoses, and prioritized intervention hypotheses. See the [ECC QoR Reference](ecc-qor-ref.en.md) for formulas, profiles, thresholds, and the JSON contract.
+
+`ecc report qor --compare baseline --workspace trial --json` compares the current
+workspace with a baseline name or path. The text report includes the differences
+(current minus baseline). Read `[0].qor` for the full analysis, `[0].compare_verdict`
+for the outcome and `[0].delta` for the comparison. By default the command also
+refreshes `home/qor_report.json`. Use `-o PATH` to redirect the text and skip that refresh.
 
 ### 12.3 checklist — signoff checklist report
 
@@ -2317,10 +2331,6 @@ a new one.
 - `availability` is `available`, `missing`, or `outside_workspace`; external references are not touched on the filesystem.
 - `validity` is `not_current` for a step that did not succeed; even a successful step is only `unknown` — file existence plus step success do not prove hash, corner, or input consistency.
 - This release only queries DEF/Verilog outputs registered in the snapshot; it does not promise a complete GDS, log, or report listing.
-
-`report qor --json` currently still returns a report-generation summary and writes the report
-file; it is not a read-only complete metrics API. Do not treat that output as the full QoR
-schema.
 
 ### 12.5 snapshot — save a committed run snapshot
 
@@ -2446,6 +2456,23 @@ checker_count and warning records. Workspace-local gaps retain the row and yield
 status with exit 0; invalid project metadata returns 1; argument errors return 2.
 `--workspace` is not accepted by this project-wide report.
 
+### 12.8 quality — project evidence and parameter previews
+
+```bash
+ecc report quality --project gcd --workspace trial --compare baseline \
+  --objective active_std_cell_area --set timing_opt.hold_margin=0.05 --json
+```
+
+Use registered IDs in the same project. The command reads committed evidence
+without running tools or applying changes. Default text and `--plain` show
+measurements and resource estimates. `--json` returns `[0].quality`.
+Repeat `--objective METRIC` up to three times, `--constraint` up to 16 times
+(JSON with `metric`, `operator`, `value`, `unit`) and `--set KEY=VALUE` for up
+to 16 distinct previews. `--history-limit` selects 1–64 other workspaces
+(default 16). Only `--refresh-index` or `--clear-index` changes the local index.
+Integrations can pass the hidden `--expected-revision N` to reject a stale preview
+with `QUALITY_STALE` (exit 1). See the [project quality guide](quality.md) for comparisons and sampling limits.
+
 ## 13. gdsview — open a step GDS in KLayout
 
 ```bash
@@ -2482,6 +2509,15 @@ ecc defview --def layout.def.gz --workspace baseline --json
 Pass a `.def` or `.def.gz` file to `--def`. ECC uses the selected workspace's LEF and
 parameters to write geometry under `<workspace>/defview/`. On success, the JSON record
 includes paths for `geometry`, `geometry_manifest`, and `log`.
+
+## 13.6. edit — inspect or change layout routing
+
+Start with `ecc edit inspect --workspace NAME --step routing`. Select a completed
+`post_floorplan`, `routing` or `filler` step. Use `show` for the edit history, `verify FILE`
+to validate patch JSON, and `apply FILE` to apply it (`-` reads stdin).
+`ecc edit pdn` targets power and ground, while `ecc edit net` targets regular nets.
+Both groups can add, move and remove wires or vias, resize wires and set status.
+`export --output FILE` exports edits and `reset` clears them. Changes commit to step output by default. Use `--no-commit-step-output` to opt out.
 
 ## 14. chipview — open a saved geometry snapshot
 
@@ -2605,7 +2641,7 @@ ecc run --workspace exp1 --preset rtl2gds --set placement:place.target_density=0
 ecc status --workspace exp1
 ecc log --workspace exp1
 ecc report qor --workspace baseline    # compare the QoR reports of the two runs
-ecc report qor --workspace exp1
+ecc report qor --workspace exp1 --compare baseline
 
 # With a ready-made synthesis netlist, a range workspace can also start from an
 # intermediate step (entry-input requirements in §5.1):

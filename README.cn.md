@@ -153,7 +153,7 @@ dist/ecc/ecc version --json
 核对上文列出的协议字段。未写入构建信息的本地包可能显示 `commit` 为 `unknown`，
 此时使用 `git rev-parse HEAD` 核对本地源码提交。保持打包目录完整，在仓库根目录的新终端中运行
 `export PATH="$PWD/dist/ecc:$PATH"` 选择本地构建。
-按[教程第 2.3 节](chipcompiler/docs/ecc-tutorial.cn.md) 配置 PDK 和后端工具。
+按[教程第 2.3 节](docs/guides/ecc-tutorial.cn.md) 配置 PDK 和后端工具。
 
 ```bash
 ecc doctor
@@ -221,40 +221,56 @@ ecc run --project gcd --workspace recovered --resume
 
 运行 `ecc --help`（或 `ecc <command> --help`）查看完整用法。常用命令：
 
+旧版 `runs/` 项目与旧 workspace 格式不再迁移，请使用当前 ECC 新建项目和 workspace。
+
 | 命令 | 说明 |
 | --- | --- |
 | `ecc init <name>` | 创建项目骨架和 `ecc.toml` |
 | `ecc check` | 校验 RTL、约束、PDK、工具和配置 |
 | `ecc doctor` | 检查主机环境：PDK、yosys（含 slang）和内置工具 |
 | `ecc doc <topic>` | 在终端阅读内置文档（`config` 配置参考、`ug` 用户指南、`tutorial` 教程） |
-| `ecc run` | 运行配置的 RTL-to-GDS 流程 |
+| `ecc rtl import` | 导入 RTL、filelist 或前端交接文件 |
+| `ecc capabilities` | 列出已发现的工具适配器与流程 |
+| `ecc area-estimate` | 用 Yosys 估算映射后的标准单元面积 |
+| `ecc timing-estimate` | 测量映射面积和零线负载综合后时序 |
+| `ecc run` | 运行配置的 RTL-to-GDS 流程（`--preset` 仅覆盖本次运行） |
 | `ecc status` | 快速查看 run/步骤进度概要 |
 | `ecc log [step]` | 显示可用日志或步骤日志内容 |
 | `ecc config [step]` | 显示解析后的项目或步骤配置 |
-| `ecc migrate` | 将旧版 `runs/` 项目迁移到 manifest 布局 |
 | `ecc param` | 管理参数覆盖（`list`、`show`、`set`、`unset`、`diff`） |
-| `ecc pdk` | 管理路径和校验 PDK（`set-root`、`show`、`verify`、`unset`） |
+| `ecc pdk` | 管理路径和校验 PDK（`set-root`、`show`、`verify`、`inspect`、`unset`） |
 | `ecc project` | 编辑 `ecc.toml` 中的项目声明（`set`、`unset`、`add`、`remove`、`show`） |
-| `ecc workspace` | 导入已有 workspace，或从项目配置刷新受管 workspace |
+| `ecc flow` | 查看、校验流程或编辑步骤选择 |
+| `ecc macro` | 管理手工宏单元摆放 |
+| `ecc process` | 检查、取消或核对运行进程 |
+| `ecc workspace` | 创建、分支、检查、修复或刷新 workspace |
+| `ecc edit` | 查看和编辑版图走线与过孔 |
+| `ecc defview` | 从 DEF 生成几何数据 |
 | `ecc signoff` | 检查签核就绪度并导出签核包 |
-| `ecc report` | 生成设计总结、QoR、签核清单和步骤报告 |
+| `ecc report` | 生成设计总结、QoR 对比和签核清单，查看步骤证据 |
 | `ecc report snapshot` | 将已提交的 Engineering Snapshot 保存为工作区外的新 JSON 文件 |
 | `ecc report project` | 按已有 QoR 分数降序列出全部工作区及 flow、step、checker 状态矩阵 |
-| `ecc report quality` | [分析步骤证据、比较项目工作区、预览调参和资源开销](docs/quality.md) |
+| `ecc report quality` | [分析步骤证据、比较项目工作区、预览调参和资源开销](docs/guides/quality.md) |
 | `ecc compare run` | 只读比较两份保存的 Engineering Snapshot JSON，不启动 EDA |
+| `ecc sweep` | 执行确定性参数扫描 |
+| `ecc explore` | 排序、导出或提升扫描候选方案 |
+| `ecc diagnose run` | 诊断工作区故障并查看恢复建议 |
+| `ecc receipt` | 汇总已有实验证据 |
+| `ecc repro` | 在沙箱中重放被隔离的执行记录 |
+| `ecc reproducible` | 导出、检查或验证可复现证据包 |
 | `ecc version` | 显示 ECC 运行时和组件版本 |
 | `ecc gdsview` | 打开 workspace 指定 step 的 GDS 版图查看器 |
 | `ecc chipview` | 打开 workspace 指定 step 的 geometry 版图数据 |
 | `ecc check-update` | 检查指定测试渠道是否有更新 |
 | `ecc fe ...` | 运行 ECC-FE RTL 前端；参数原样交给 `ecc-fe` |
 
-项目命令均接受 `--project <dir>`（默认为当前目录）。大多数命令支持
+两条估算命令都必须指定 `--project <dir>`。大多数命令支持
 `--plain` 输出，便于脚本化。
 
 在项目根目录执行时，`--project` 默认当前目录；在工作区根目录执行时，自动识别
 父级项目与当前工作区，显式参数优先。外部工作区无法发现所属项目时，请显式传
 `--project`。参数命令在工作区内默认操作该工作区；要操作项目级参数，请在项目
-根目录执行。详见内置用户指南 `chipcompiler/docs/ecc-user-guide.cn.md` §1.1。
+根目录执行。详见[用户指南 §1.1](docs/guides/ecc-user-guide.cn.md)。
 
 完整指南随 CLI 分发、可离线阅读：`ecc doc ug --lang cn`（用户指南）、
 `ecc doc config --lang cn`（配置参考）、`ecc doc tutorial --lang cn`（从零上手的教程）。

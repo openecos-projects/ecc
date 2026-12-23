@@ -92,6 +92,7 @@
           ./README.md
           ./chipcompiler
           ./docs/examples/gcd/gcd.v
+          ./docs/guides
           ./pyproject.toml
           ./uv.lock
         ];

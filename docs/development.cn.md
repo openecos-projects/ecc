@@ -294,13 +294,15 @@ chipcompiler/params/              # 参数注册表接口、目标、覆盖记�
 chipcompiler/data/config_params/  # 步骤及 PDK 参数定义
 chipcompiler/cli/rendering/       # 输出渲染（render / renderers / pretty / progress）
 chipcompiler/engine/signoff/      # 签核收集器 + 设计/checklist 报告（包，见下文）
-chipcompiler/analysis/qor/ # QoR V4 唯一分析、评分与报告契约
+chipcompiler/analysis/qor/ # QoR V5 唯一分析、评分与报告契约
 chipcompiler/analysis/qor/report.py # CLI QoR facade，委托 analysis.qor
 ```
 
 模块归属由 `test/cli/test_cli_module_layout.py` 强制：核心框架必须在 `cli/core/`、命令注册在 `cli/commands/`、全部处理器在唯一的 `cli/command_handlers/` 包、只读探查在 `cli/inspection/`、渲染在 `cli/rendering/`；旧的 `chipcompiler/cli/*.py` 平铺模块必须不可导入。新增文件时放进对应子包，不要在 `cli/` 根下新建模块。
 
-公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`checklist`、`step`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
+`config`、`ug`、`tutorial` 的双语源文件放在 [guides/](guides/)。`ecc init --example gcd` 使用[共享 RTL 示例](examples/gcd/gcd.v)。wheel 将 `docs/` 的内容安装到数据前缀下。增加 CLI 资源时同步更新 `ecc.spec` 和 Nix 文件集，并运行 `pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py` 检查两种语言。
+
+公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`check`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`quality`、`checklist`、`step`、`snapshot`、`project`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
 
 ### 一次命令调用的完整链路
 
@@ -458,7 +460,7 @@ config_param(
 #### 扩展报告（`ecc report summary/qor/checklist/step`）
 
 - **设计总结**：`ecc report summary` 调用 `chipcompiler.engine.signoff.generate_text_report`。其实现按职责分模块（`report.py` 编排 / `report_data.py` 数据契约 / `report_extract.py` 解析器+workspace 收集 / `report_sections.py` 分区抽取 / `report_timing.py` timing 链 / `report_text.py` 格式化），全部经包 `__init__` 对外暴露。新增报告分区时，在 `report_sections.py`（或 timing 链）增加 `_extract_<family>(q)`，并在 `report.py` 编排处注册。
-- `analysis/qor/`：QoR V4 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
+- `analysis/qor/`：QoR V5 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
 - `analysis/qor/report.py`：CLI `ecc report qor` facade，委托 `analysis.qor`，不拥有第二套评分实现。
 - `engine/snapshot/metrics.py`：Snapshot `qorAssessment` 收集器——只做合法指标记录与 Success 步摘要的透传，不计分。分数只经 `analysis/qor/` 的 `qorSnapshotExtension` 进入 Snapshot（旧 `qor_scoring.py` 打分器已删除）。
 - `engine/signoff/report_checklist.py`：只读渲染 `home/checklist.json`（不合法时报 unavailable，绝不回写文件）。
@@ -581,7 +583,10 @@ insert_steps = ["lec@synthesis"]
 
 ### 报告
 
-`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V4 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
+`ecc report quality` 通过 `chipcompiler.analysis.quality` 读取已提交的证据，预览和索引行为见[项目芯片质量分析](guides/quality.md)。
+`ecc report qor --compare` 在 [QoR 报告](guides/ecc-qor-ref.cn.md)中增加工作区差异。V5 扩展保留 schema 3 和 `qor-v4` 引擎标识。
+
+`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V5 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
 
 ```bash
 uv run ecc report qor --project gcd

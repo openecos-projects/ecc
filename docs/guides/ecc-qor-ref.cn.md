@@ -2,7 +2,7 @@
 
 下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
 
-本文整理 ECC 当前 QoR 方案（**ECC-QoR V4**，报告 `schema_version: 3`），面向使用 ECC CLI 与 ECOS Studio 的工程师：分数怎么算、报告怎么读、参数怎么配、诊断怎么用。全部公式、阈值与默认值均与当前实现一致。
+本文整理 ECC 当前 QoR 方案（**ECC-QoR V5**，报告 `schema_version: 3`），面向使用 ECC CLI 与 ECOS Studio 的工程师：分数怎么算、报告怎么读、参数怎么配、诊断怎么用。全部公式、阈值与默认值均与当前实现一致。
 
 - 命令用法与安装 → [ECC CLI 用户指南](ecc-user-guide.cn.md)；从零上手 → [入门教程](ecc-tutorial.cn.md)
 - 每步工具配置参数 → [ECC Flow 工具配置参考](ecc-config-ref.cn.md)
@@ -13,7 +13,7 @@
 
 ```mermaid
 graph LR
-    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V4 引擎<br/>（唯一计算方）"]
+    A["各步骤产物<br/>qor_metrics.json / qor_summary.json<br/>power_analysis.step.json"] --> B["ECC QoR V5 引擎<br/>（唯一计算方）"]
     B --> C["home/qor_report.json<br/>每步成功后自动刷新"]
     C --> D["ECOS Studio<br/>（渲染方：五维分解/门禁/诊断）"]
     B --> E["ecc report qor<br/>文本报告 → signoff/*.txt"]
@@ -32,7 +32,7 @@ graph LR
 | 入口 | 产物 | 刷新时机 |
 |---|---|---|
 | flow 引擎自动写 | `<workspace>/home/qor_report.json`（机器可读，schema_version 3，见 §10） | 每个步骤成功后（含跳过已成功步骤时）自动刷新 |
-| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt`（人类可读文本报告） | 每次执行都按当前产物现算快照 |
+| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt`（人类可读文本报告） | 每次按当前产物计算快照。未指定 `-o` 时还会同步刷新 `home/qor_report.json`，写入 JSON 失败仅告警 |
 | ECOS Studio | 项目看板 QoR 卡、五维分解、诊断列表 | 读取 `home/qor_report.json`，无报告或陈旧时显示 NOT_RATED（§10.2） |
 
 ```bash
@@ -93,7 +93,7 @@ PHYSICAL_FAIL（任一阻断门禁 failed）≻ UNKNOWN（证据损坏）≻ NOT
 
 取 `sta_setup_wns` 的有符号最差 setup 裕量 WS，时钟周期 T 必须为正，单位 ns。钳位后的 WNS = min(0, WS)。WS ≥ 0 时按 (WS/T, 分数) 三点 (0, 50)、(0.05, 90)、(0.10, 100) 分段线性插值，之后保持 100。WS < 0 时令 w = max(0, 1 − |WS|/(0.20T))。有 setup TNS 时 setup 分为 50·(0.7w + 0.3/(1 + ln(1 + |TNS|/T)))，缺失 TNS 时为 50w。
 
-hold 直接使用物理时间，与 T 无关。按 (−0.20 ns, 0)、(0 ns, 50)、(+0.05 ns, 100) 插值，两端截断。缺少 hold 时仅用 setup 分。两种裕量均非负时按 setup 75%、hold 25% 加权，只要一方为负就取较低分。最后乘以 1 − P_drv。令 D 为转换时间、电容、扇出违规数之和，P_drv = min(0.30, 0.04·ln(1+D) + 0.5D/max(100, 网络数))，缺少网络数时分母取 100。没有正违规数时惩罚为零。负裕量或维度分低于 60 为 FAIL。setup 或 hold 余量偏小或维度分低于 80 为 WATCH。通过这些检查后，setup WS 超过 0.20T 为 OPPORTUNITY。
+hold 直接使用物理时间，与 T 无关。按 (−0.20 ns, 0)、(0 ns, 50)、(+0.03 ns, 100) 插值，两端截断。缺少 hold 时仅用 setup 分。两种裕量均非负时按 setup 75%、hold 25% 加权，只要一方为负就取较低分。最后乘以 1 − P_drv。令 D 为转换时间、电容、扇出违规数之和，P_drv = min(0.30, 0.04·ln(1+D) + 0.5D/max(100, 网络数))，缺少网络数时分母取 100。没有正违规数时惩罚为零。负裕量或维度分低于 60 为 FAIL。setup 或 hold 余量偏小或维度分低于 80 为 WATCH。通过这些检查后，setup WS 超过 0.20T 为 OPPORTUNITY。
 
 ### 3.2 互连质量（Q_I）
 
@@ -120,11 +120,13 @@ EGR 优先使用仅覆盖核心区的测量；缺少核心区数据时使用布�
 
 ### 3.3 面积质量（Q_A）
 
-利用率取填充前标准单元逻辑面积 /（核心面积 − 宏单元面积），缺少对应版图数据时使用报告中的核心利用率。该计算排除 IO 焊盘和填充单元的干扰。下限 L 默认为 0.45，当焊盘面积大于核心面积，或有焊盘且裸片面积大于核心面积的 2.5 倍时，自动放宽到 0.30。Q_util 从利用率 0 时的 0 分线性升至 L 时的 100 分，至 0.75 保持满分，再线性降至 0.95 时的 0 分。有相对于初始标准单元逻辑面积的后端面积增长倍数时，Q_grow = 100·C(增长倍数; 1.10, 1.50)，Q_A = 0.60 Q_util + 0.40 Q_grow。否则只取 Q_util。
+利用率取填充前标准单元逻辑面积 /（核心面积 − 宏单元面积），缺少对应版图数据时使用报告中的核心利用率。该计算排除 IO 焊盘和填充单元的干扰。下限 L 默认为 0.45，当焊盘面积大于核心面积，或有焊盘且裸片面积大于核心面积的 2.5 倍时，自动放宽到 0.30。Q_util 从利用率 0 时的 0 分线性升至 L 时的 100 分，至 0.78 保持满分，再线性降至 0.90 时的 0 分。有相对于初始标准单元逻辑面积的后端面积增长倍数时，Q_grow = 100·C(增长倍数; 1.20, 1.60)，Q_A = 0.60 Q_util + 0.40 Q_grow。否则只取 Q_util。
+
+综合单元数小于 1,000 时，增长阈值分别提高到至少 1.35 和 1.85。按内置先验，MPC66 综合单元数小于 2,000 时，若受焊盘限制，或标准单元利用率、核心利用率任一不超过 0.25，则 L 降到 0.12。
 
 ### 3.4 功耗质量（Q_P）
 
-用总功耗（动态功耗 + 漏电功耗）除以正的申报预算，两者需使用相同单位（`qor_power_budget_w` 单位为瓦）。缺少预算时可使用 `power_baseline` 作为参考。两种参考均缺失或总功耗未知时 Q_P 为 null。功耗不超过参考值的 70% 得 100 分，之后线性降至 100% 时的 60 分，再降至 130% 时的 0 分，超过 130% 仍为 0 分。报告记录功耗来源（签核测量或综合估计）。
+用总功耗（动态功耗 + 漏电功耗）除以正的申报预算，两者需使用相同单位（`qor_power_budget_w` 单位为瓦）。缺少预算时可使用 `qor_power_baseline_w` 作为参考。两种参考均缺失或总功耗未知时 Q_P 为 null。功耗不超过参考值的 70% 得 100 分，之后线性降至 100% 时的 60 分，再降至 130% 时的 0 分，超过 130% 仍为 0 分。报告记录功耗来源（签核测量或综合估计）。
 
 ### 3.5 鲁棒性质量（Q_R）
 
@@ -132,8 +134,8 @@ EGR 优先使用仅覆盖核心区的测量；缺少核心区数据时使用布�
 
 | 分项 | 权重 | 分数 |
 |---|---:|---|
-| CTS | 0.30 | 优先取 100·C(skew/T; 0.02, 0.10)。缺失时取 100·(1−clip(不平衡度))，不平衡度 = max(0, B_max−B_min−1)/max(4, B_max)。 |
-| PVT | 0.30 | 对可用的 setup 和 hold 跨角极差分取平均。setup 用 100·C((max WS−min WS)/(T−min WS); 0.50, 0.85)，分母为最慢路径延迟，仅改变周期不会改变该比值。hold 用 100·C(max hold−min hold; 0.10, 0.35)，单位 ns。 |
+| CTS | 0.30 | 优先取 100·C(skew/T; 0.05, 0.12)。缺失时取 100·(1−clip(不平衡度))，不平衡度 = max(0, B_max−B_min−1)/max(4, B_max)。 |
+| PVT | 0.30 | 对可用的 setup 和 hold 跨角极差分取平均。setup 用 100·C((max WS−min WS)/(T−min WS); 0.50, 0.85)，分母为最慢路径延迟，仅改变周期不会改变该比值。hold 用 100·C(max hold−min hold; 0.20, 0.50)，单位 ns。 |
 | IR/EM | 0.25 | EMIR 压降占电源电压的比例得分为 100·C(压降比例; 0.02, 0.10)。EM 违规数 E 为正时再乘以 1−min(0.50, 0.15·ln(1+E))。 |
 | SI | 0.15 | RCX 耦合电容占总电容的比例得分为 100·C(比例; 0.45, 0.75)。 |
 
@@ -171,11 +173,11 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 `GREEN ≥90` / `YELLOW ≥75` / `ORANGE ≥60` / `RED <60`；阻断门禁失败 → `FAIL`（分数 0）；未评级 → `NOT_RATED`（分数 null）。ECOS Studio Home 的 pass/fail 线是 60 分，恰与 RED 边界重合。
 
-任一已评估维度低于 60，状态色最高为 ORANGE；时序或互连低于 40，状态色为 RED；已评估权重覆盖率低于 0.70，最高为 YELLOW。同时满足多个条件时取最严格的上限。数值总分仍由加权平均与最低维度分混合得到。
+时序和互连是主要维度。`low_power` 还优先考虑功耗，`area_optimized` 还优先考虑面积。时序或互连低于 40 时为 RED。主要维度低于 60 或次要维度低于 40 时最高为 ORANGE。次要维度在 [40, 60) 时，若已评估的时序与互连均不低于 75，最高为 YELLOW，否则最高为 ORANGE。覆盖率低于 0.70 也会将 GREEN 限制为 YELLOW。这些上限只影响等级。
 
 ### 4.4 计算示例
 
-若可行性为 PASS，采用 balanced 权重，各维分数为 (100, 100, 100, null, 50)，则覆盖率为 0.85，加权平均为 77.5/0.85 = 91.18。总分为 0.80·91.18 + 0.20·50 = 82.94。鲁棒性仅 50 分，状态色最高为 ORANGE。若可行性为 NOT_VERIFIED 或 UNKNOWN，`scalar_summary` 的分数仍为 null，状态为 NOT_RATED；可选的 `interim_summary` 可根据已评估维度给出进度分。阻断性物理签核失败时最终分数仍为 0。
+若可行性为 PASS，采用 balanced 权重，各维分数为 (100, 100, 100, null, 50)，则覆盖率为 0.85，加权平均为 77.5/0.85 = 91.18。总分为 0.80·91.18 + 0.20·50 = 82.94。鲁棒性为 50 分，状态色最高为 YELLOW。若可行性为 NOT_VERIFIED 或 UNKNOWN，`scalar_summary` 的分数仍为 null，状态为 NOT_RATED；可选的 `interim_summary` 可根据已评估维度给出进度分。阻断性物理签核失败时最终分数仍为 0。
 
 ## 5. 可行性门禁（12 条）
 
@@ -196,7 +198,7 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 要点：
 
-- **修复归属**（`gate_catalog.GATE_REPAIR_OWNERS`）：Stage 列给出的是**测量**门禁的步骤；四个 setup/hold 门禁（`GATE_SETUP_SLACK`、`GATE_HOLD_SLACK`、`GATE_SETUP_NVP`、`GATE_HOLD_NVP`）的**修复**归属于 `timing_optimization`——Sizer 的 setup 与 FF hold 两个 pass 都在布线前执行，因此存活到布线后的违例只能通过从 `timing_optimization` 连同调整后的 `timing_opt.*` 参数重跑来修复，而不是修改报告。诊断条目会写出归属步骤与该修复路径。
+- STA 测量 setup 和 hold 门禁，`timing_optimization` 负责相应的 Sizer 修复。选择措施前应先核对路径和约束（§11）。
 - **RCX 不是门禁**——寄生提取的 corner 覆盖进**证据指数**（§6），提取缺失会压低证据等级或触发 UNKNOWN，但本身不构成物理失败。
 - 门禁不可用（`unavailable`）分两种：`not_verified`（该步骤未成功执行）与 `corrupt`（步骤成功但证据缺失/损坏）。前者 → 总体 NOT_VERIFIED，后者 → UNKNOWN，都不是 FAIL。
 - 中间步骤的异常（布线中的 DR 违规、布局拥塞溢出）只触发特征级 WATCH/FAIL 诊断，不触发 PHYSICAL_FAIL——只有**最终签核检查**持续失败才算。
@@ -230,27 +232,21 @@ I_E = 100 × E_integrity × E_coverage × E_consistency（乘性合成，故意�
 
 诊断是**对观测的确定性分类**（对当前指标确定成立）；干预永远只是**假设**（correlates with，不承诺因果），每条带 `validation_procedure` 要求试跑验证。所有文案使用非因果措辞（"margin was consumed across placement"，不写 "placement caused"）。
 
-严重度闭式计算，Tier 1 恒 ≥ 0.80，严格压过质量瓶颈：
+同一优先级内按下表的严重度排序（见 §11）。
 
 | 诊断类型 | diagnosis_id | 触发 | 严重度 |
 |---|---|---|---|
-| 签核门禁违规 | `diag.signoff.<gate_id>` | 对应门禁 failed | 0.80 + 0.20·µ（µ 为归一化违规幅度） |
-| 质量瓶颈 | `diag.quality.<dimension>` | 维度分 < 80 | (100 − Q_d)/100 |
+| 签核门禁违规 | `diag.signoff.<gate_id>` | 对应门禁 failed | 阻断 0.80 + 0.20·µ，建议 0.50 + 0.25·µ（µ 为归一化违规幅度） |
+| 质量瓶颈 | `diag.quality.<dimension>` | 维度分 < 80 | min(0.79, (100 − Q_d)/100) |
 | 时序过约束 | `diag.timing.over_provisioned` | WS > 0.20·T_clk | (WS − τ_over)/(T_clk − τ_over) |
 | 布局拥塞 | `diag.place.congestion` | 布线前 S_cong > 0.25，布线后 S_cong > 0.15 | min(1, S_cong) |
 | 布线拥塞 | `diag.route.congestion` | `route_la_total_overflow > 0` 或 `route_dr_total_violation_count > 0` | 0.79 |
 
 µ 的归一基准：建立时间裕量取 `|WS| / (0.20 · T_clk)`，保持时间裕量取 `|WS_hold| / 0.20 ns`（与时钟周期无关）；DRC count/100；LVS count/50；Harden missing/3；NVP 无端点总数数据，任意违规取满带（evidence-limited，已知限制）。
 
-干预假设按三层字典序排序输出：
-
-1. **Tier 1（可行性阻断）**：按门禁严重度降序——最严重的物理缺陷排最前；
-2. **Tier 2（质量瓶颈）**：按瓶颈严重度降序，先于优化机会；
-3. **Tier 3（优化机会）**：过约束裕量的降驱动/缩尺寸建议。
-
 示例干预与公开参数旋钮（`parameter_knob` 字段）：互连瓶颈 → `route.bottom_layer` / `route.top_layer` 或 `place.route_area_adjust_stop_ratio`（需试跑重布线验证）；面积 → floorplan 利用率目标；鲁棒性 → cts 平衡与多 corner skew 目标。这些仍是待验证假设；`route.dr_search_depth` 不是公开的 `ecc param` 键。
 
-每个 DRV 门禁的违规幅度取 clip(违规数 / max(20, 0.01·布线网络数))，网络数未知时分母取 20。非负 hold 裕量小于 0.05 ns（默认值）、漏电占总功耗超过 40%、IR 压降超过 5% 时分别触发 WATCH 诊断。相同的干预建议去重后输出。EMIR 清单项 `qor.emir.ir_drop` 和 `qor.emir.em_clean` 均采用 `policy="warn"`。EMIR 步骤成功后，电压偏差超过 5% 或已评估的 EM 违规数为正时触发警告，缺少测量时该项标记为不可用。
+每个 DRV 门禁的违规幅度取 clip(违规数 / max(20, 0.01·布线网络数))，网络数未知时分母取 20。非负 hold 裕量小于 0.03 ns（默认值）、漏电占总功耗超过 40%、IR 压降超过 5% 时分别触发 WATCH 诊断。相同的干预建议去重后输出。EMIR 清单项 `qor.emir.ir_drop` 和 `qor.emir.em_clean` 均采用 `policy="warn"`。EMIR 步骤成功后，电压偏差超过 5% 或已评估的 EM 违规数为正时触发警告，缺少测量时该项标记为不可用。
 
 ## 8. 用户可配置参数
 
@@ -265,19 +261,17 @@ QoR 读取工作区参数（`<workspace>/home/params.toml` 的 `[params]` 表，
 | `qor_agent_priors_path` | 文件路径（或环境变量 `ECC_AGENT_PRIORS_PATH`） | 加载 Schema v1 `agent_priors.json` 经验先验校准叠加层 | 内置 ICS55 9T 常量 |
 | `frequency_max` | 正数，MHz | 目标频率 → T_clk = 1000/frequency_max，Q_T/Q_R 及 guardband 的基准 | 综合已有参数（见 [配置参考](ecc-config-ref.cn.md)） |
 
-设置方式（当前版本，参数为工作区局部）：
+通过 CLI 设置两个公开的评分参数。
 
-```toml
-# <workspace>/home/params.toml
-[params]
-qor_profile = "timing_critical"
-qor_power_budget_w = 0.5
+```bash
+ecc param set qor.profile timing_critical --workspace trial
+ecc param set qor.power_budget_w 0.5 --workspace trial
 ```
 
 - 非法值（未知 profile、非正预算）不报错中断：降级为默认并写入报告的 `CONFIG WARNING` 行与 `config_warnings` 字段。
 - 物理范围之外的指标输入（如 `core_utilization` 不在 `(0, 1]`、计数/面积/线长为负）会被丢弃：该指标变为 UNKNOWN（不参与评分）并生成 `CONFIG WARNING`。
 - 若单步 `qor_metrics.json` 对同一指标 id 给出两条数值不同的记录，该指标判为 UNKNOWN（对应门禁不通过验证）并写入 `config_warnings`；数值相同的重复记录则接受。各步 runner（`QorMetrics`）对单指标采用同一规则。
-- `qor_profile` / `qor_power_budget_w` 已纳入 `ecc param` 参数表（`qor.profile`、`qor.power_budget_w`；仅用于分析，设置后不作废任何步骤）。功耗预算为 0 或未设置时功耗维度不参与评分。
+- `qor_profile` / `qor_power_budget_w` 已纳入 `ecc param` 参数表（`qor.profile`、`qor.power_budget_w`；仅用于分析，设置后不作废任何步骤）。预算为 0 时功耗不计分。只有未设置预算时才回退到基线。
 - 可选的校准预设用于选择阈值组，profile 单独决定维度权重。
 
 ## 9. 数据来源与指标目录
@@ -393,7 +387,7 @@ Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required
     "power":        {"key": "power",        "value": null,  "state": "UNKNOWN",     "features": ["…F_PWR_LEAK_FRAC…"]},
     "robustness":   {"key": "robustness",   "value": 50.0,  "state": "FAIL",        "features": ["…"]}
   },
-  "scalar_summary": {"score": 82.94, "status": "ORANGE", "profile": "balanced", "coverage": 0.85, "band_provisional": true,
+  "scalar_summary": {"score": 82.94, "status": "YELLOW", "profile": "balanced", "coverage": 0.85, "band_provisional": true,
                      "weights": {"timing": 0.30, "interconnect": 0.25, "area": 0.15,
                                  "power": 0.15, "robustness": 0.15}},
   "diagnoses": ["…§7 结构的诊断记录…"],
@@ -424,18 +418,26 @@ Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required
 - **陈旧检测**：报告内 `flow_steps` 快照与当前 `home/flow.json` 不一致（如手改/重跑后报告未刷新）→ 视同无报告，一律 **NOT_RATED**——宁可缺分，不可错分。重跑任意一步即恢复。
 - 逐步指标明细、跨 workspace 指标对比、趋势与回归检测仍读各步 `qor_metrics.json`，仅作数据展示，不产生分数。
 
-## 11. 从 V3/V4 演进到 V5 增量契约
+## 11. QoR V5 增量契约
 
-工作区报告继续使用 `schema_version: 3` 与 `scoring_engine: "qor-v4"`，所有 V5 增强均作为向后兼容的可选增量字段发布（不破坏下游消费方）：
+工作区报告保留 `schema_version: 3` 和 `scoring_engine: "qor-v4"`。读取端接受 `qor-v3` 和 `qor-v4`。V5 新增字段均为可选。快照 `qorSnapshotExtension` 仍使用 `schemaVersion: 1`。比较前请核对权重、阈值预设和先验是否一致。
 
-- **可行性细分与收敛距离**：`feasibility.verdict`（区分纯时序失败 `TIMING_FAIL` 与物理失败 `PHYSICAL_FAIL`）、`feasibility.failure_domain`（`none` / `timing_only` / `physical_only` / `physical_and_timing` / `artifacts_only`）、`feasibility.closure_gap` 与 `GATE_LEC` 阻断门禁。
-- **被阻断时的连续质量潜力与细化评级封顶**：`quality_potential_summary` 在 `PHYSICAL_FAIL`（`scalar_summary.score == 0.0`）时仍给出连续质量分；核心维度（`timing`/`interconnect` ≥ 75）健康时，次要维度位于 `[40, 60)` 仅封顶至 `YELLOW` 而非 `ORANGE`。
-- **ICS55 9T 校准与先验叠加层**：默认及 `ics55_9t` 预设放宽 `hold_guardband_ns=0.03`、`tau_area_max=0.78`、`tau_area_hard_max=0.90`、`tau_area_growth_pref=1.20`、`tau_skew_pref=0.05`、`tau_pvt_hold_pref_ns=0.20`，支持小规模/MPC66 面积放宽，识别并排除占位合成 EMIR（`ics55_synthetic.tech`）对 `Q_R` 的虚高加权，并支持通过 `qor_agent_priors_path` / `ECC_AGENT_PRIORS_PATH` 叠加 `agent_priors.json`（记录于 `priors_source`）。
-- **归一化功耗参考与轨迹/路径剖析**：未声明功耗预算时 `Q_P` 保持 `UNKNOWN`，同时发布 `power.normalized_uw_per_mhz_kgate` 与 `advisory_band`；新增 `critical_path_anatomy`、`stage_trajectory`、`pre_route_early_warning`。
-- **7 级物理优先分诊与可执行处方**：诊断按 `priority_tier`（P0 面积不可行/MPC66 溢出 → P1 物理 DRC/LVS/LEC/拥塞悬崖 → P2 Hold → P3 TDRC → P4 Setup 4 路归因 → P5 面积/功耗/鲁棒性 → P6 过约束机会）排序并合并重复的 NVP 噪声，输出带合法 ECC CLI 参数补丁和护栏的 `prescriptions`。
-- **跨工作区对比**：`ecc report qor --compare <baseline>` 计算并渲染与基线工作区的指标和分数 Delta（`--json` 输出含 `delta` 字段）。
+### 11.1 分诊与证据
 
-读取端同时接受 `"qor-v3"` 和 `"qor-v4"`。可选的 `calibration_preset` 取值为 `default`、`ics55_9t`、`aggressive` 或 `conservative`。Snapshot 的 `qorSnapshotExtension` 保持 `schemaVersion: 1` 完全兼容。
+- 阻断门禁失败时，`feasibility.status` 仍为 `PHYSICAL_FAIL`，最终分数为 0。仅时序失败时 `feasibility.verdict` 为 `TIMING_FAIL`。`failure_domain` 取 `none`、`timing_only`、`physical_only`、`physical_and_timing` 或 `artifacts_only`。`closure_gap` 汇总待修复的违例。有可评估维度时，`quality_potential_summary` 展示被阻断时的质量潜力。进度分 `interim_summary` 与等级上限见 §4。
+- `default` 和 `ics55_9t` 使用 §3 的 ICS55 9T 阈值。鲁棒性评分排除合成 EMIR（`ics55_synthetic.tech`）。`qor_agent_priors_path` 或 `ECC_AGENT_PRIORS_PATH` 指定的相对路径以工作区为基准。仅指纹匹配为 `exact` 或 `compatible` 时启用外部先验，来源见 `priors_source`。
+- 预算和基线都缺失时功耗为 UNKNOWN。数据足够时，`power.normalized_uw_per_mhz_kgate` 将总功耗（µW）除以目标频率（MHz）和以千为单位的综合单元数。`power.advisory_band` 仅供参考。
+- `critical_path_anatomy` 剖析关键路径，`stage_trajectory` 记录各阶段变化。布线前高利用率可单独提示风险。一旦布线成功或已有布线后证据，`pre_route_early_warning` 返回 `triggered=false`、严重度 `NONE` 和空原因列表。将 setup 失败归因于拥塞前，先核对实际布线违规、分层溢出、线长膨胀和 DRC/LVS。
+
+### 11.2 优先级、处方与对比
+
+诊断先按 `priority_tier` 排序，同级按严重度降序，再按诊断 ID 排序。裕量与对应 NVP 门禁同时失败时合并诊断。优先级依次为 P0 面积不可行或早期布局失败，P1 物理缺陷（DRC、LVS、天线、LEC、交付缺件或布线拥塞），P2 hold，P3 **阻断性**电气违例，P4 setup 或频率不足，P5 建议性 DRV 及面积、功耗、鲁棒性优化，P6 裕量过大。当前转换时间、电容和扇出门禁均为建议性。调整尺寸后应复查扇出、setup 和 hold。
+
+Setup 假设包括 I/O 约束、拥塞、hold 修复开销、转换时间、逻辑深度和其他时序不足。遇到 `setup.io_constraints`，按接口规范核对时钟与外部延迟预算，保持约定约束不变并复查 STA。此项不生成参数补丁和重跑命令。
+
+试验前先核查 `prescriptions` 及其限制条件。同时有参数补丁和重跑步骤时，设置 `PROJECT`、`WORKSPACE` 和新的 `CANDIDATE`。生成的命令从指定步骤派生工作区，在候选上执行 `ecc param apply --set`，再执行 `ecc run --resume`。续跑时不能使用仅限创建时的 `ecc run --set`。
+
+`ecc report qor --compare BASELINE --json` 接受工作区名称或路径。文本报告追加对比结果。首条 JSON 记录含 `qor`、`compare_verdict` 和 `delta`，包括可行性、最终分与潜力分、各维度和指标差值（当前减基线）、改善与退化项。任一侧缺测时差值为 null。
 
 ## 12. 排查评分问题
 

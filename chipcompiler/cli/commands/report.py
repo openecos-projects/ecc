@@ -26,7 +26,7 @@ from chipcompiler.cli.core.project_report_inputs import ReportProjectInput
 from chipcompiler.cli.core.snapshot_inputs import ReportSnapshotInput
 
 report_app = create_app(
-    help="Generate design-summary, QoR score, checklist, step reports, and saved snapshots"
+    help="Review project quality, QoR, checklists and step evidence or save reports and snapshots"
 )
 
 report_app.command("quality")(quality_cmd)
@@ -83,7 +83,7 @@ def snapshot_cmd(
     _finish("snapshot", command_input, snapshot_handlers.snapshot)
 
 
-@report_app.command("qor", help="Show the overall QoR score report")
+@report_app.command("qor", help="Write a QoR report and optionally compare a baseline workspace")
 def qor_cmd(
     *,
     output_path: OutputPathOption = None,

@@ -25,7 +25,9 @@ def quality_cmd(
         list[str] | None,
         typer.Option("--constraint", help="JSON object with metric, operator, value and unit"),
     ] = None,
-    expected_revision: Annotated[int | None, typer.Option("--expected-revision")] = None,
+    expected_revision: Annotated[
+        int | None, typer.Option("--expected-revision", hidden=True)
+    ] = None,
     history_limit: Annotated[
         int, typer.Option("--history-limit", help="Other project workspaces to inspect (1-64)")
     ] = 16,

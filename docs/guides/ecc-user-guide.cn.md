@@ -110,8 +110,8 @@ uv run ecc --help
 ## 1. 通用约定
 
 - 全局：`ecc --version`（单行版本号）、`ecc --help`。
-- 项目定位：项目级命令接受 `--project <dir>`（缺少参数指定即为当前目录）。`--workspace <路径指定>` 可以是受工具管理的非空简单文件夹路径，也可以是完整绝对路径。flow 含 Sizer 步骤（`preplace`、`timing_optimization`；默认的 `rtl2gds` 链两者都有）的 workspace，其路径不能包含空白字符，项目目录和 workspace 名称都算在内：Sizer 读不了这样的路径，因此创建 workspace 会以 `workspace_path_whitespace` 被拒绝，`ecc check` 会提前给出警告；不含这些步骤的 flow（`syn_sta`）不受此限制。名称继续使用项目内的 `<project>/<workspace-id>` 布局；绝对路径创建或选择项目外 workspace，新路径默认以目录 basename 作为 workspace ID，已登记路径沿用清单中的 ID。新项目裸执行 `ecc run` 创建 `default`；只有一个活跃 workspace 时自动选择，多个活跃 workspace 时必须指定 `--workspace`。命名 workspace 会在创建文件前登记到 `project.json`。遗留的 `runs/` 项目不再迁移，请新建项目与 workspace。每个项目只有一个 `ecc.toml`；创建时会把声明的输入复制到各 workspace 的 `origin/`。
-- 结构化输出：`init`、`check`、`run`、`status`、`log`、`config`、`doctor`、`rtl`、`param`、`macro`、`pdk`、`project`、`workspace`、`process`、`flow`、`signoff`、`report`、`compare`、`chipview`、`gdsview` 在相应命令中支持 `--plain`，缺省为人类可读 TEXT。实验命令组没有统一的输出开关：`sweep create/list/run/verify`、`explore rank/promote` 和 `reproducible export` 直接输出 JSON；`sweep compare`、`reproducible report` 和 `diagnose run` 默认 TEXT、可用 `--json` 切换；`sweep show` 与 `reproducible inspect/verify` 始终输出 JSON（其 `--json` 选项可传但不会改变结果）；`explore export` 输出所选 JSON/CSV/Markdown 内容，提供 `--output` 时只输出一行 JSON 状态。这些命令组均不支持 `--plain`。
+- 项目定位：大多数项目命令默认使用当前目录。`area-estimate` 和 `timing-estimate` 必须指定 `--project DIR`。`--workspace <路径指定>` 可以是受工具管理的非空简单文件夹路径，也可以是完整绝对路径。flow 含 Sizer 步骤（`preplace`、`timing_optimization`；默认的 `rtl2gds` 链两者都有）的 workspace，其路径不能包含空白字符，项目目录和 workspace 名称都算在内：Sizer 读不了这样的路径，因此创建 workspace 会以 `workspace_path_whitespace` 被拒绝，`ecc check` 会提前给出警告；不含这些步骤的 flow（`syn_sta`）不受此限制。名称继续使用项目内的 `<project>/<workspace-id>` 布局；绝对路径创建或选择项目外 workspace，新路径默认以目录 basename 作为 workspace ID，已登记路径沿用清单中的 ID。新项目裸执行 `ecc run` 创建 `default`；只有一个活跃 workspace 时自动选择，多个活跃 workspace 时必须指定 `--workspace`。命名 workspace 会在创建文件前登记到 `project.json`。遗留的 `runs/` 项目不再迁移，请新建项目与 workspace。每个项目只有一个 `ecc.toml`；创建时会把声明的输入复制到各 workspace 的 `origin/`。
+- 结构化输出：`init`、`check`、`run`、`status`、`log`、`config`、`doctor`、`rtl`、`param`、`macro`、`pdk`、`project`、`workspace`、`process`、`flow`、`signoff`、`report`、`compare`、`edit`、`defview`、`chipview`、`gdsview` 在相应命令中支持 `--plain`，缺省为人类可读 TEXT。实验命令组没有统一的输出开关：`sweep create/list/run/verify`、`explore rank/promote` 和 `reproducible export` 直接输出 JSON；`sweep compare`、`reproducible report` 和 `diagnose run` 默认 TEXT、可用 `--json` 切换；`sweep show` 与 `reproducible inspect/verify` 始终输出 JSON（其 `--json` 选项可传但不会改变结果）；`explore export` 输出所选 JSON/CSV/Markdown 内容，提供 `--output` 时只输出一行 JSON 状态。这些命令组均不支持 `--plain`。
 - `--plain` 记录里的值：布尔值写作 `true` / `false`；列表和映射写作 JSON（去掉 shell 风格的引号之后例如 `invalidated_steps='["place", "route"]'`），脚本用 JSON 解析器解析，不要求值。含有空白、`=`、`"` 或 `\` 的值用双引号包裹，并使用 `\"`、`\\`、`\n`、`\r`、`\t` 转义。
 - 退出码：成功 0；业务失败 1（错误记录形如 `[error] error=<机器可读错误码>`）。完整注册表：
 
@@ -123,7 +123,7 @@ uv run ecc --help
 | 6 | 只读质量门禁的必需项失败 | `signoff check`、`sweep verify`、`diagnose run`、`reproducible verify` |
 | 7 | 至少一个必需门禁为 `unknown` 且没有门禁失败，或没有产生经核验的 Pareto 前沿 | `signoff check`、`explore promote --pareto` |
 | 20 | `workspace_busy`：目标 workspace 被占用且未传 `--no-wait` | 变更类命令 |
-| 21 | `revision_conflict`：`--expected-revision` 与 manifest revision 不一致 | 带 `--expected-revision` 的命令 |
+| 21 | `revision_conflict`：`--expected-revision` 与 manifest revision 不一致 | 校验版本的变更命令 |
 | 22 | `process_not_found`：登记的运行进程已失效且无存活进程持有 workspace 锁 | `ecc process` 组 |
 | 23 | 契约不兼容（保留值：CLI 自身不发射，由 GUI 侧契约门禁在 runtime/CLI 契约不受支持时使用） | — |
 - 步骤名即 `home/flow.json` 中记录的 flow 步骤名，`ecc status` / `ecc log` / `ecc report step` 的输出与入参都用同一套名字：`synthesis / pre_floorplan / macro_placement / post_floorplan / preplace / placement / diff_opt / diff_sizing / cts / legalization / timing_optimization / routing / filler / lvs / drc / antenna_check / post_route_lec / rcx / sta / power_analysis / emir / harden`。命令也接受别名（`synth`、`place`、`route`、`timingopt`、`antenna`、`postlec` 等）并归一化为这些名字。插入的 LEC（`[flow] insert_steps`）命名为 `lec@<step>`（`lec@synthesis`、`lec@timing_optimization`）。
@@ -188,41 +188,7 @@ workspace create/import/delete/fork/archive/reset-flow 等的显式位置参数�
 
 默认值重复应用保持幂等，不修改 manifest、workspace 状态、配置或文件。
 
-命令总览：
-
-```
-$ ecc --help
-Commands:
-  version       Show ECC runtime, component, and installed tool versions
-  doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
-  chipview      Open a workspace step's saved geometry snapshot in Chip Viewer
-  gdsview       Open a workspace step's GDS in the KLayout viewer
-  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
-  init          Create a new ECC project
-  check         Validate the current project setup
-  run           Run the configured RTL-to-GDS flow
-  status        Show a quick run/step progress summary (full evidence: 'ecc report step')
-  log           Show available logs or step log content
-  config        Show resolved project or step configuration
-  doctor        Check host environment: PDK, tools, and components
-  check-update  Check whether a newer nightly build is available
-  fe            Run the ECC-FE RTL frontend: every argument goes to ecc-fe unchanged
-  rtl           Import project RTL sources
-  param         Manage EDA parameters
-  flow          Inspect available ECC flows and the project's step selection
-  macro         Manage manual macro placement (macro_location.tcl)
-  pdk           Show and configure the PDK path used by this project
-  project       Edit project declarations in ecc.toml
-  process       Inspect, cancel, or reconcile ECC run processes
-  workspace     Import or refresh managed workspaces
-  signoff       Inspect and export signoff packages
-  report        Generate design-summary, QoR score, checklist, step reports, and saved snapshots
-  compare       Compare saved Engineering Snapshots without running EDA tools
-  reproducible  Export and verify reproducible ECC evidence packages
-  sweep         Run deterministic parameter sweeps
-  explore       Rank and select sweep candidates
-  diagnose      Diagnose workspace flow, checklist, QoR, and recovery actions
-```
+用 `ecc --help` 查看命令列表，用 `ecc <command> --help` 查看选项。命令索引见 §1.7。
 
 ## 1.5. doc — 在终端阅读内置指南
 
@@ -232,10 +198,10 @@ Commands:
 ecc doc config              # 完整配置参考（渲染输出）
 ecc doc ug --lang cn        # 本指南的中文版
 ecc doc config --plain      # 原始 markdown，逐字节输出
-ecc doc agent --plain       # 面向驱动 ecc 的编程 Agent 的指南
+ecc doc tutorial
 ```
 
-- 主题：`config`（配置参考）、`ug`（用户指南，即 user guide）、`tutorial`（教程）、`agent`（面向编程 Agent：输出模式、各失败类型的处理、日志查询、会丢弃成果的命令）；`--lang` 选择 `en`（默认）或 `cn`。
+- 主题有 `config`（配置参考）、`ug`（用户指南）和 `tutorial`（教程）。`--lang` 选择 `en`（默认）或 `cn`。
 - 终端下渲染输出带高亮并进入分页器翻阅（`$PAGER`，回退到 `less`/`more`；未设置 `LESS` 时默认 `LESS=FRX`，保证 `less` 下颜色生效）；管道场景全量直出、不带颜色。
 - 非法的主题/语言取值由参数校验拒绝（退出码 2）。
 - 管道输出保留 unicode 渲染版式；`--plain` 原样输出原始 markdown，适合脚本处理。
@@ -271,18 +237,25 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | `ecc status` | run 与步骤进度速查 | §6 |
 | `ecc log [STEP]` | 列出或查看日志 | §7 |
 | `ecc config [STEP]` | 查看解析后的项目/步骤配置 | §8 |
-| `ecc doctor` | 环境体检（9 项组件） | §4 |
+| `ecc doctor` | 环境体检 | §4 |
 | `ecc check-update` | 检查是否有更新的 nightly 构建 | §2.5 |
+| `ecc capabilities` | 列出已发现的工具适配器与流程 | §4.5 |
+| `ecc area-estimate` | 用 Yosys 估算映射后的标准单元面积 | §4.5 |
+| `ecc timing-estimate` | 测量映射面积和零线负载综合后时序 | §4.5 |
+| `ecc receipt` | 汇总已有实验证据 | §6.6 |
+| `ecc repro` | 在隔离环境中复现已隔离的尝试 | §6.6 |
+| `ecc edit inspect / show / verify / apply / export / reset / pdn / net` | 查看和编辑版图走线与过孔 | §13.6 |
 | `ecc rtl import` | 把 RTL/filelist 导入项目 `rtl/` | §8.5 |
 | `ecc param edit / apply / list / show / set / unset / diff` | 参数管理（项目/工作区双作用域）；`edit` 在终端中编辑 | §9 |
 | `ecc flow list / show / validate / status / edit` | 查看与校验已注册 flow；检查并选择项目要运行的步骤（`skip_steps`） | §8.6 |
 | `ecc macro set / remove / import / show` | 手工宏单元摆放 | §9.5 |
-| `ecc pdk set-root / show / verify / unset` | PDK 路径配置与内容校验 | §10 |
+| `ecc pdk set-root / show / verify / inspect / unset` | PDK 路径配置与内容校验 | §10 |
 | `ecc project apply / baseline / reconcile / set / unset / add / remove / show / doctor` | 编辑 `ecc.toml` 声明、选 QoR 基线、清单健康检查 | §8.5 |
 | `ecc process inspect / cancel / reconcile` | 运行进程的查看/取消/恢复 | §6.5 |
-| `ecc workspace create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace 生命周期管理；`fork` 从某一步骤延续已有 workspace | §8.5 |
+| `ecc workspace list / check / repair / execution / create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace 生命周期管理；`fork` 从某一步骤延续已有 workspace | §8.5 |
 | `ecc signoff inspect / check / export` | 签核就绪度、质量门禁、导出签核包 | §11 |
 | `ecc report summary / qor / checklist / step / snapshot / project` | 设计总结、QoR 计分、清单、单步证据、快照、项目矩阵 | §12 |
+| `ecc report quality` | 比较实测 PPA 并预览参数变化 | §12.8 |
 | `ecc compare run` | 比较两份 Engineering Snapshot | §12.6 |
 | `ecc reproducible export / inspect / verify / report` | 可复现证据包的导出/查看/校验/汇总 | §11.5 |
 | `ecc sweep create / show / list / run / compare / verify` | 确定性参数扫描 | §11.5 |
@@ -544,6 +517,19 @@ yosys -Q -T -p "help read_slang" 2>&1 | grep -q "No such command" \
 
 - 先用 `ecc pdk show` 核对目录和来源，再用 `ecc pdk verify --profile standard` 检查 ICS55 标准档。
 - ECC-Tools / DreamPlace 以 Python wheel（`ecc-tools-bin`、`ecc-dreamplace`）形式捆绑在 CLI 包内，正常安装即就绪。
+
+## 4.5. 工具发现与早期估算
+
+`ecc capabilities --json` 列出已发现的适配器、工具能力和流程目录。物理实现前可先做估算。
+
+```bash
+ecc area-estimate --project gcd --json
+ecc timing-estimate --project gcd --top-paths 10 --json
+```
+
+两条命令都必须指定 `--project DIR`，支持 `--top`、`--clock`、`--frequency-mhz` 和 `--output-dir`。
+`area-estimate` 使用 Yosys（`fast-estimate-v1`）估算映射后的标准单元面积，不创建工作区。先排除黑盒再采用估算值。
+`timing-estimate`（`fast-timing-v1`）还测量零线负载下的综合后时序，支持 `--sdc FILE`。实际布线延迟仍需布线后 STA 验证。
 
 ## 5. run — 执行 flow
 
@@ -957,6 +943,11 @@ $ ecc process inspect --workspace trial     # 没有登记的运行进程时
 rc=22
 ```
 
+## 6.6. 实验记录与隔离复现
+
+`ecc receipt --workspace DIR` 仅读取已保存的证据，不执行步骤，默认向终端输出 Markdown。可用 `--format json` 或 `--output FILE`。
+`ecc repro ATTEMPT_ID --workspace DIR --dry-run` 查看已隔离尝试的复现清单，可用 `--invocation ID` 选择具体调用。去掉 `--dry-run` 即在独立沙箱中执行，支持 `--out DIR` 和 `--json`。两条命令都使用工作区目录。
+
 ## 7. log — 查看日志
 
 ```bash
@@ -1308,6 +1299,12 @@ $ ecc workspace fork trial branch_a --from placement
   workspace revision: 1
   run: ecc run --workspace branch_a
 ```
+
+### 工作区检查与执行设置
+
+`ecc workspace list` 列出项目登记的工作区。用 `ecc workspace check NAME` 检查流程输入与运行环境。
+先通过 `ecc workspace repair NAME --action ACTION --dry-run` 预览修复并核对报告，再用 `--apply` 应用。
+`ecc workspace execution NAME` 查看执行设置，用 `--step-subprocess` 或 `--no-step-subprocess` 开关并行检查并保留已有结果。
 
 ## 8.6. flow — 查看已注册的 flow 目录
 
@@ -1797,6 +1794,8 @@ $ ecc pdk set-root ~/pdk/icsprout55-pdk
 用 `ecc pdk set-root` 设置根目录。单独指定 `pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、
 `pdk.mapping_file`、`pdk.sdc` 或 `pdk.spef` 时，`ecc param set KEY VALUE` 将其写入 `[pdk.overrides]`。
 
+`ecc pdk inspect [--pdk NAME] [--json]` 读取当前 PDK 的几何与映射参考数据。
+
 ## 11. signoff — 签核包
 
 `ecc signoff export` 需要就绪的 Harden 签核包。`ecc signoff inspect` 可审阅尚未完成的 workspace。两个子命令都接受 `--project DIR` 与可选的受管 `--workspace NAME`，以及 `--plain`。
@@ -2073,7 +2072,8 @@ signoff 的 QoR gate 使用同样的分数读取规则。缺失、未评级或�
 
 ```bash
 ecc report summary [-o PATH] [--project DIR] [--workspace NAME] [--plain]
-ecc report qor     [-o PATH] [--project DIR] [--workspace NAME] [--plain]
+ecc report qor [--compare BASELINE] [-o PATH] [--project DIR] [--workspace NAME] [--plain|--json]
+ecc report quality [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
 ecc report checklist [-o PATH] [同样的 selector 与输出选项]
 ecc report step    [STEP] [--section feature|analysis|checklist|outputs]... [同样的 selector 与输出选项]
 ecc report snapshot --output PATH [--project DIR] [--workspace NAME] [--plain|--json]
@@ -2115,7 +2115,7 @@ PDK / Node         : ics55
 
 ### 12.2 qor — QoR 总体计分报告
 
-对当前 workspace 运行 ECC-QoR V4 引擎。它把三个问题分开：五个物理质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁，以及证据完整度。ECOS Studio 直接消费同一份带版本的 `home/qor_report.json`，不另维护计分表。
+对当前 workspace 运行 ECC-QoR V5 引擎。它把三个问题分开：五个物理质量坐标（`timing`、`interconnect`、`area`、`power`、`robustness`）、阻断性和建议性可行性门禁，以及证据完整度。ECOS Studio 直接消费同一份带版本的 `home/qor_report.json`，不另维护计分表。
 
 标量总分使用 `qor_profile` 选中的权重（缺省为 `balanced`），并且**只在可评估维度上重新归一化**。因此未声明功耗预算且没有基线参考时 `power` 为 null，不会压缩其余维度的分数。任一阻断性门禁失败都把总分置为 `0` / `FAIL`；门禁依赖的步骤未执行，或门禁证据损坏，则返回 `NOT_RATED`，不伪造分数。初始区间为 `GREEN >= 90`、`YELLOW >= 75`、`ORANGE >= 60`、`RED < 60`；弱维度或低覆盖率可降低最终等级（见 QoR 参考 §4）。文本报告默认写入 `<workspace>/signoff/<design>_qor_report.txt`。下面是精简的 `--plain` 输出示例：
 
@@ -2128,6 +2128,8 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 ```
 
 报告包含总分与 profile、五维分解、可行性门禁、证据状态、确定性诊断和按优先级排列的干预假设。公式、profile、阈值和 JSON 契约见 [ECC QoR 参考手册](ecc-qor-ref.cn.md)。
+
+`ecc report qor --compare baseline --workspace trial --json` 按名称或路径选择基线工作区。文本报告附上当前值减基线值的差异。`[0].qor` 是完整分析，`[0].compare_verdict` 是对比结论，`[0].delta` 是具体差异。默认还会刷新 `home/qor_report.json`。用 `-o PATH` 指定文本路径可跳过该刷新。
 
 ### 12.3 checklist — 签核清单报告
 
@@ -2209,9 +2211,6 @@ ecc report step sta --workspace <workspace> --section outputs --json
 - `validity`：未成功的 step 为 not_current；成功也只标记 unknown，文件存在和
   step 成功不足以证明 hash、corner 或输入一致性。
 - 本版本仅查询 snapshot 已登记的 DEF/Verilog，不承诺完整 GDS、日志或报告清单。
-
-`report qor --json` 当前仍返回报告生成摘要，且会生成报告文件；它不是只读的完整
-metrics API。不要把该输出当作完整 QoR schema。
 
 ### 12.5 snapshot — 保存已有运行快照
 
@@ -2527,6 +2526,17 @@ workspace_step、checker_count、warning。关联以 workspace_id 与 step/tool 
 项目正在运行时并不锁定所有工作区，不承诺跨文件/工作区原子视图；可在运行结束
 后重新查询。要生成或保存单工作区结果，继续使用已有 run/report/snapshot 命令。
 
+### 12.8 quality — 项目证据与调参预览
+
+```bash
+ecc report quality --project gcd --workspace trial --compare baseline \
+  --objective active_std_cell_area --set timing_opt.hold_margin=0.05 --json
+```
+
+使用同一项目中登记的工作区 ID。命令读取已提交的证据，不启动工具或应用更改。默认文本和 `--plain` 展示实测与资源估算，`--json` 读取 `[0].quality`。
+`--objective METRIC` 最多指定三个目标，`--constraint` 最多指定 16 个含 `metric`、`operator`、`value`、`unit` 的 JSON 对象，`--set KEY=VALUE` 最多预览 16 个不同参数。
+`--history-limit` 指定其他工作区数量（1–64，默认 16）。仅 `--refresh-index` 或 `--clear-index` 会修改本地索引。集成端可传隐藏选项 `--expected-revision N`，过期预览会返回 `QUALITY_STALE`（退出码 1）。比较规则和采样限制见[项目芯片质量分析](quality.md)。
+
 ## 13. gdsview — 在 KLayout 中打开 GDS
 
 ```bash
@@ -2559,6 +2569,13 @@ ecc defview --def layout.def.gz --workspace baseline --json
 用 `--def` 指定 `.def` 或 `.def.gz` 文件。ECC 使用所选工作区的 LEF 和参数，
 将几何数据写入 `<workspace>/defview/`。成功时，JSON 记录的 `geometry`、
 `geometry_manifest` 和 `log` 分别给出几何数据、几何清单和日志的路径。
+
+## 13.6. edit — 查看或编辑版图布线
+
+先运行 `ecc edit inspect --workspace NAME --step routing`。`--step` 可选已完成的 `post_floorplan`、`routing` 或 `filler`。
+用 `show` 查看编辑历史，`verify FILE` 校验 JSON 补丁，`apply FILE` 应用补丁（`-` 从标准输入读取）。
+`ecc edit pdn` 操作电源与地线，`ecc edit net` 操作普通网络。两组命令都能增删、移动走线或过孔，调整线宽和设置状态。
+用 `export --output FILE` 导出编辑结果，`reset` 清空编辑。更改默认提交到步骤输出，可用 `--no-commit-step-output` 关闭。
 
 ## 14. chipview — 打开保存的 geometry 版图
 
@@ -2675,7 +2692,7 @@ ecc run --workspace exp1 --preset rtl2gds --set placement:place.target_density=0
 ecc status --workspace exp1
 ecc log --workspace exp1
 ecc report qor --workspace baseline    # 两个 run 的 QoR 报告分别对比
-ecc report qor --workspace exp1
+ecc report qor --workspace exp1 --compare baseline
 
 # 已有现成综合网表时，也可以从中间步骤起建范围 workspace（入口输入要求见 §5.1）：
 ecc run --workspace pnr --from prefloorplan --to routing
