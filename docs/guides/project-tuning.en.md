@@ -78,6 +78,8 @@ Optional benchmark evidence comes from `$PROJECT/analysis/agent_priors.json`. On
 
 `tuning.references` explains which project measurements, benchmarks, QoR hints or defaults support a selection, conflict with it, were deferred or provide context. `origin` can identify a release or a QoR cause. `samples` gives the sample count when available. The report lists up to 48 references and counts additional ones in `omitted`.
 
+When `tuning.reasons` includes `qor_coupled_parameters`, a QoR recipe changes several parameters together. ECC excludes the group and its individual settings from single-parameter QoR hints. The original diagnosis remains available. Independent, controlled project trials can still be evaluated.
+
 ### Check parameter support
 
 Inspect one parameter with `ecc param show "$KEY" --json` or the full catalog with `ecc param list --all --json`. The report’s `parameters.records` also provides `firstAffected` and `support`.

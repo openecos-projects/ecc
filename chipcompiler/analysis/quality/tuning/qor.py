@@ -323,34 +323,43 @@ def _references(report: dict, ws: Workspace, parameters: dict) -> tuple[list[dic
     }
     pdk = mapping(ws.snapshot.get("parameters")).get("pdk")
     pdk = pdk if isinstance(pdk, str) else None
-    # A diagnosis sometimes repeats a single member of a coupled prescription.
-    # Never turn part of a recipe, or contradictory duplicates, into a hint.
-    candidates: dict[object, dict | None] = {}
-    coupled: set[str] = set()
-    for rx in report.get("prescriptions", []):
-        values = rx["param_patch"]
-        if len(values) > 1:
-            coupled.update(split_step_key(k)[1] for k in values if isinstance(k, str))
-        code = rx["root_cause_code"]
-        if code in candidates:
-            candidates[code] = None
-        else:
-            candidates[code] = _single(rx, code, catalog, flow, pdk)
+    prescriptions = report.get("prescriptions", [])
+    edits: list[tuple[object, object, dict]] = [
+        (rx["root_cause_code"], rx["root_cause_code"], rx) for rx in prescriptions
+    ]
     for diagnosis in report["diagnoses"]:
         cause = diagnosis.get("root_cause_code")
         group = cause or ("diagnosis", diagnosis["diagnosis_id"])
         for item in diagnosis["interventions"]:
-            if not item.get("param_patch"):
-                continue
-            row = _single(item, cause, catalog, flow, pdk)
-            if row and split_step_key(row["key"])[1] in coupled and group not in candidates:
-                # Older diagnoses can omit their cause even when they repeat
-                # one setting of a multi-variable prescription.
-                row = None
-            if candidates.setdefault(group, row) != row:
-                candidates[group] = None
+            if item.get("param_patch"):
+                edits.append((group, cause, item))
+
+    # A legacy diagnosis may repeat only part of a recipe, even under
+    # another cause. Check both sources before accepting any single edit.
+    coupled = {
+        split_step_key(key)[1]
+        for _, _, item in edits
+        if len(item["param_patch"]) > 1
+        for key in item["param_patch"]
+        if isinstance(key, str)
+    }
+    candidates: dict[object, dict | None] = {}
+    unverified = False
+    for pos, (group, cause, item) in enumerate(edits):
+        row = _single(item, cause, catalog, flow, pdk)
+        duplicate = pos < len(prescriptions) and group in candidates
+        if row and split_step_key(row["key"])[1] in coupled:
+            row = None
+        if duplicate or candidates.setdefault(group, row) != row:
+            candidates[group] = None
+            unverified = True
+        elif row is None and len(item["param_patch"]) <= 1:
+            unverified = True
     rows = [item for item in candidates.values() if item is not None]
-    return rows, [_UNVERIFIED] if None in candidates.values() else []
+    notes = ["qor_coupled_parameters"] if coupled else []
+    if unverified:
+        notes.append(_UNVERIFIED)
+    return rows, notes
 
 
 def qor_hints(ws: Workspace, parameters: dict) -> tuple[list[dict], list[str]]:

@@ -78,6 +78,8 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 
 `tuning.references` 解释哪些项目、基准、QoR 或默认值支持选中项、发生冲突、暂缓采用或仅供参考。`origin` 可标明基准版本或 QoR 原因代码，`samples` 说明样本量。最多展示 48 条，`omitted` 给出未展示数量。
 
+当 `tuning.reasons` 出现 `qor_coupled_parameters` 时，QoR 处方包含多项联动调整。ECC 会排除这组处方及其中单项的提示，保留完整诊断。独立的项目单参数对照仍可参与评估。
+
 ### 核对参数是否受支持
 
 用 `ecc param show "$KEY" --json` 查看单个参数，或用 `ecc param list --all --json` 查看完整目录。调优报告的 `parameters.records` 也提供 `firstAffected` 和 `support`。

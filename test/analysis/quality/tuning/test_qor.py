@@ -106,7 +106,32 @@ def test_scoped_patches_resolve_only_in_the_named_step(ws, parameters):
 
 def test_multifield_prescription_cannot_fall_back_to_a_single_diagnosis(ws, parameters):
     ws.qor["prescriptions"][0]["param_patch"][_SCOPED] = 0
-    assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
+    assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters", "qor_unverified"])
+
+
+def test_matching_combined_edits_are_intentionally_excluded_without_a_provenance_warning(
+    ws, parameters
+):
+    rx = ws.qor["prescriptions"][0]
+    rx["param_patch"][_SCOPED] = 1
+    ws.qor["diagnoses"][0]["interventions"][0]["param_patch"] = dict(rx["param_patch"])
+    assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters"])
+    del ws.qor["prescriptions"]
+    assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters"])
+
+
+def test_grouped_diagnosis_blocks_an_independent_prescription_for_just_one_member(ws, parameters):
+    diagnosis = ws.qor["diagnoses"][0]
+    diagnosis.pop("root_cause_code")
+    diagnosis["interventions"][0]["param_patch"][_SCOPED] = 1
+    assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters", "qor_unverified"])
+
+
+def test_grouped_diagnosis_keeps_a_distinct_single_parameter_reference(ws, parameters):
+    diagnosis = ws.qor["diagnoses"][0]
+    diagnosis.pop("root_cause_code")
+    diagnosis["interventions"][0]["param_patch"] = {_SCOPED: 1, "cts.max_fanout": 16}
+    assert qor_hints(ws, parameters) == (_expected()[0], ["qor_coupled_parameters"])
 
 
 @pytest.mark.parametrize(
@@ -250,7 +275,7 @@ def test_failed_advisory_is_not_a_blocker(ws, parameters):
 def test_legacy_single_diagnosis_without_cause_does_not_split_a_recipe(ws, parameters):
     ws.qor["prescriptions"][0]["param_patch"][_SCOPED] = 1
     ws.qor["diagnoses"][0].pop("root_cause_code")
-    assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
+    assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters", "qor_unverified"])
 
 
 def test_conflicting_single_values_do_not_escape_as_independent_hints(ws, parameters):
