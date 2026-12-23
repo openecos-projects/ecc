@@ -45,8 +45,12 @@ def reference_geometry(source: Path, *, display: Path | None = None) -> dict:
         )
 
         manifest = display
-        toc = inspect_binary_v3(source)
-        embedded_clock_tree = toc.domain == BUNDLE_DOMAIN and toc.has_chunk(PACK_CLOCK_TREE_POD)
+        try:
+            toc = inspect_binary_v3(source)
+        except (OSError, ValueError):
+            embedded_clock_tree = False
+        else:
+            embedded_clock_tree = toc.domain == BUNDLE_DOMAIN and toc.has_chunk(PACK_CLOCK_TREE_POD)
     text = manifest.read_text(encoding="utf-8") if manifest is not None else ""
     fields = {
         key.strip(): value.strip()

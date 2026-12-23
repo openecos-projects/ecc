@@ -216,3 +216,20 @@ def test_reference_geometry_reports_embedded_clock_tree(tmp_path, domain, chunk,
             "clock_tree": embedded,
         }
     }
+
+
+def test_reference_geometry_preserves_non_v3_edb_and_display(tmp_path):
+    source = tmp_path / "design.edb"
+    source.write_bytes(b"EDB")
+    display = tmp_path / "display.manifest"
+    display.write_text("display.power=power.gdisplay\n")
+    asset = tmp_path / "power.gdisplay"
+    asset.write_bytes(b"power")
+
+    assert reference_geometry(source, display=display) == {
+        "shared_geometry": {
+            "manifest": source.name,
+            "files": {path.name: fingerprint(path) for path in (source, display, asset)},
+            "clock_tree": False,
+        }
+    }
