@@ -8,12 +8,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.analysis.qor.context import fixed_outline
+from chipcompiler.data.config_params.capabilities import native_support
+from chipcompiler.data.config_params.sizer import is_model_input
 from chipcompiler.data.flow.status import get_run_status, read_flow_json
 from chipcompiler.data.parameter_schema import validate_schema_type
 from chipcompiler.data.step_parameters import is_step_scoped, parse_step_key, step_key
 from chipcompiler.data.workspace.config_manifest import modified_derived_configs
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.names import invalid_workspace_name
+from chipcompiler.data.workspace.sizer import check_workspace_rc
 from chipcompiler.diagnostics.core.model import diagnostic_fingerprint
 from chipcompiler.params import (
     validate_value,
@@ -58,6 +62,7 @@ def _parameters(
     ws: Workspace, values: Mapping[str, object], names: list[str], plan: Plan, requested: str
 ) -> None:
     starts = []
+    edits = []
     for key, raw in values.items():
         scope, schema, error = parse_step_key(key)
         if schema and is_step_scoped(schema) and scope is None:
@@ -66,6 +71,14 @@ def _parameters(
             scope, schema, error = parse_step_key(key)
         if error or schema is None or schema.output_only:
             raise ValueError(error or f"Parameter cannot be set: {key}")
+        if native_support(schema) == "unsupported":
+            raise ValueError(f"Unsupported native parameter: {key}")
+        if is_model_input(schema):
+            raise ValueError(f"Edit calibrated model inputs in the workspace configuration: {key}")
+        if schema.param == "floorplan.core_util" and (
+            fixed_outline(Path(ws.directory), ws.parameters.data) is not False
+        ):
+            raise ValueError("Core utilization cannot change a fixed or unknown outline")
         value, problem = validate_schema_type(raw, schema)
         if problem:
             raise ValueError(problem)
@@ -81,6 +94,7 @@ def _parameters(
                 raise ValueError(f"Duplicate candidate parameter {key}")
             starts.append(names.index(restart))
             plan.values[key] = value
+            edits.append((schema, value))
             plan.changes.append(
                 {
                     "target": schema.param,
@@ -90,6 +104,7 @@ def _parameters(
                     **({"step": scope} if scope else {}),
                 }
             )
+    check_workspace_rc(ws.config.get("sizer"), edits, require_active=True)
     if starts:
         plan.invalidates = names[min(starts) :]
 
@@ -141,6 +156,8 @@ def _plan(
             raise ValueError("set_param requires key and value")
         _parameters(ws, {params["key"]: params["value"]}, names, plan, requested)
     elif action == "fork_candidate":
+        if "params" in params and params.keys() - {"params", "from_step", "step"}:
+            raise ValueError("Use either nested or flat candidate parameters")
         values = params.get(
             "params", {k: v for k, v in params.items() if k not in {"from_step", "step"}}
         )

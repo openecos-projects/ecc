@@ -4,6 +4,8 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from chipcompiler.analysis.qor.context import fixed_outline
+from chipcompiler.analysis.qor.triage import next_core_util
 from chipcompiler.data.step.failure_types import Cause, FailureKind
 from chipcompiler.data.workspace.config import workspace_config_path
 from chipcompiler.diagnostics.core.model import make_action
@@ -47,8 +49,11 @@ def overflow_cause(
     }:
         return None
     facts = dict(prior or {})
-    if facts.get("classification") == "UTILIZATION_OVERFLOW":
-        return None
+    # A carried failure may include an old area recommendation. Re-evaluate the
+    # measured failure against the current target without changing its evidence.
+    previous = facts.get("classification") == "UTILIZATION_OVERFLOW" and code == _CODE
+    for key in ("currentCoreUtil", "suggestedCoreUtil", "estimatedCoreAreaExpansionRatio"):
+        facts.pop(key, None)
     measured = finite_number(facts.get("utilization_pct", facts.get("measuredUtilizationPct")))
     limit = finite_number(facts.get("limit_pct", facts.get("limitPct")))
     if match := _MEASURED.search(text):
@@ -58,7 +63,11 @@ def overflow_cause(
         facts["evidence"] = fallback.group()
         if measured is None and "DPL-0038" in fallback.group().upper():
             limit = 100
-    elif code != "physical.utilization_overflow" and (measured is None or code != _CODE):
+    elif (
+        not previous
+        and code != "physical.utilization_overflow"
+        and (measured is None or code != _CODE)
+    ):
         return None
     if limit is None:
         limit = 99
@@ -76,25 +85,31 @@ def overflow_cause(
     if measured is not None:
         facts.update(utilization_pct=measured, limit_pct=limit)
         hint = f"Cell area exceeded core capacity ({measured:.2f}% > {limit:.2f}% limit)."
-    label = "Fork a lower-utilization candidate from pre_floorplan"
+    label = "Review cell area and outline constraints at pre_floorplan"
+    suggested = None
     if workspace is not None:
-        current = core_utilization(read_toml(workspace_config_path(workspace)).get_obj("params"))
+        parameters = read_toml(workspace_config_path(workspace)).get_obj("params")
+        current = core_utilization(parameters)
         if current is not None:
             facts["currentCoreUtil"] = current
-            # Hold cell area constant. Leave headroom for sizing and legalization.
-            suggested = round(max(0.35, min(0.55, current - 0.15)), 2)
-            if suggested < current:
+            if measured is not None and fixed_outline(workspace, parameters) is False:
+                suggested = next_core_util(current)
+            if suggested is not None:
+                # A geometric ratio at constant cell area. No backend growth multiplier.
                 ratio = round(current / suggested, 4)
                 facts.update(suggestedCoreUtil=suggested, estimatedCoreAreaExpansionRatio=ratio)
-                label += f" with floorplan.core_util={suggested} (estimated core area {ratio}x)"
+                label = (
+                    f"Review a candidate from pre_floorplan with floorplan.core_util={suggested} "
+                    f"(core area ratio {ratio}x at unchanged cell area)"
+                )
     action = make_action(
-        "fork_candidate",
+        "fork_candidate" if suggested is not None else "inspect_inputs",
         label,
         params={"from_step": "pre_floorplan"},
-        allowed_knobs=["floorplan.core_util"],
+        allowed_knobs=["floorplan.core_util"] if suggested is not None else None,
         ui_target="step_config",
         rerun_from_step="pre_floorplan",
-        prefer_fork=True,
+        prefer_fork=True if suggested is not None else None,
     )
     return Cause(
         _CODE,

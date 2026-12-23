@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from copy import deepcopy
+from pathlib import Path
 
 from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.parameter_schema import ResolvedParam, build_config_overrides
@@ -10,6 +11,7 @@ from chipcompiler.data.tool.sizer_rc import (
     placement_wire_rc,
     validate_global_routing_rc,
 )
+from chipcompiler.utility.json import JsonReadError, json_read_strict
 
 from .config_overrides import merge_config_patch
 
@@ -38,6 +40,20 @@ def rc_edits(changes: Iterable[tuple[ParamSchema, object]]) -> list[ResolvedPara
         ):
             edits.append(ResolvedParam(schema.param, value, schema.default, "workspace", schema))
     return edits
+
+
+def check_workspace_rc(
+    path: Path | None, changes: Iterable[tuple[ParamSchema, object]], *, require_active: bool
+) -> None:
+    """Read a profile only if the patch affects the parasitic model."""
+    edits = rc_edits(changes)
+    if not edits:
+        return
+    try:
+        config = json_read_strict(path) if path else None
+    except (OSError, JsonReadError, RecursionError) as exc:
+        raise ValueError("Cannot read the Sizer RC configuration") from exc
+    validate_rc_edits(config, edits, require_active=require_active)
 
 
 def validate_rc_edits(

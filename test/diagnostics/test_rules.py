@@ -164,7 +164,10 @@ def test_terminal_evidence(tmp_path, step, text, code, restart):
     if step == "legalization" and code == "legalization.overlap_or_fixed_conflict":
         assert {"instance", "x", "y"} <= failure.get("facts", {}).keys()
     if code == "placement.area_or_density_infeasible" and restart == "pre_floorplan":
-        assert action.get("id") == "fork_candidate" and action.get("prefer_fork")
+        # A terminal capacity failure identifies the stage. Its text supplies
+        # neither the current target nor evidence that the outline can change.
+        assert action.get("id") == "inspect_inputs" and not action.get("prefer_fork")
+        assert "suggestedCoreUtil" not in failure.get("facts", {})
     if code == "macro.manual_placement_required":
         assert failure.get("kind") == FailureKind.GATE_BLOCKED.value
         assert action.get("id") == "open_macro_editor"
