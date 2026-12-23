@@ -1199,7 +1199,7 @@ The remaining `ecc workspace` subcommands manage the declared lifecycle without 
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # create and register an empty managed workspace (no run)
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # continue a new workspace from an existing one's state;
                                     # without TARGET, chosen in the terminal
 ecc workspace archive <NAME>        # mark the workspace archived: kept on disk, out of auto-selection
@@ -1233,13 +1233,24 @@ step is a chain of forks: fork, change parameters, run, compare, and fork the be
 again. `--from STEP` resets that step and all later steps, retaining earlier
 completed states and outputs. To continue from a selected output, pass the **next runnable
 step**; for example, `ecc workspace fork source trial --from pre_floorplan` retains the
-Synthesis output. Without `--from`, all steps are reset.
-Adding `--to STEP` creates a bounded flow: `home/flow.json` contains only the inclusive
-`--from`/`--to` range (or starts at the source's first step if `--from` is omitted).
-The entry step's inherited netlist/DEF and constraints are copied into `origin/`, so the
-flow can resume without putting earlier steps back into the ledger. For example,
+Synthesis output. Omitting `--from` or naming the first step resets all steps by default.
+The fork skips copying historical artifacts of steps it resets.
+
+`--to STEP` normally creates a bounded flow: `home/flow.json` contains only the inclusive
+`--from`/`--to` range (starting at the first step if `--from` is omitted). When `harden` is
+the source flow's final step, `--to harden` behaves like omitting `--to` unless you add
+`--bounded`. A bounded fork freezes the entry netlist, DEF and constraints in `origin/`
+and removes out-of-range step directories except those still needed as inputs, such as
+RCX's corner SPEFs for STA. For example,
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement` creates
 exactly those two steps, using the source Synthesis output as input.
+
+The fork result reports `mode` (`full_reset`, `continuation` or `bounded`), `preserved_steps`
+(steps whose state is kept) and `reset_steps` (steps prepared for rerun), in flow order.
+A bounded fork reports an empty `preserved_steps` and only the selected range in `reset_steps`;
+retaining input directories does not restore upstream ledger rows. Retrying the same request
+with the same `--command-id` returns the original summary.
+
 The fork's snapshot uses the target
 Workspace ID and starts at revision 1. Workspace-local parameter changes can then be applied
 with `ecc param edit --workspace trial` or `ecc param apply --workspace trial --set KEY=VALUE ...`,

@@ -234,10 +234,15 @@ def fork_cmd(
     ] = None,
     project: ProjectOption = None,
     from_step: Annotated[
-        str | None, typer.Option("--from", help="Rerun from STEP, keeping the steps before it")
+        str | None,
+        typer.Option(
+            "--from",
+            help="Rerun from STEP, keeping steps before it "
+            "(omitting --from resets all steps for a full rerun)",
+        ),
     ] = None,
     to_step: Annotated[
-        str | None, typer.Option("--to", help="Create only the inclusive --from/--to range")
+        str | None, typer.Option("--to", help="End the requested range at STEP (inclusive)")
     ] = None,
     bounded: Annotated[
         bool,
@@ -255,9 +260,10 @@ def fork_cmd(
 ) -> None:
     """Fork a workspace into a new one that continues from a step.
 
-    The new workspace copies the source with its parameters, keeps the
-    results of the steps before --from and reruns that step and the steps
-    after it (only up to --to when given). The source is not modified, and
+    The new workspace inherits the source parameters. Without --from, all
+    steps are reset for a full rerun. With --from, earlier results are kept
+    unless --to selects a bounded range. A terminal --to harden keeps earlier
+    results unless --bounded is given. The source is not modified, and
     project.json records which workspace and step the fork came from.
 
     Without TARGET, a terminal picker asks for the source (unless given),
