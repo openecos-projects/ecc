@@ -6,12 +6,18 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 from chipcompiler.analysis.diagnostics.origin import missing_upstream
 from chipcompiler.data.handshake.codec import REQ_FILE, RSP_FILE, load_request
 from chipcompiler.data.handshake.messages import StepRequest, StepResponse
-from chipcompiler.data.types import LEC_STEP_TOOLS, POST_HARDEN_STEPS, DesignData
+from chipcompiler.data.types import (
+    LEC_STEP_TOOLS,
+    POST_HARDEN_STEPS,
+    DesignData,
+    StepEnum,
+    ToolName,
+)
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
@@ -143,6 +149,7 @@ def run_step_worker(
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
     collected_terms: list[dict] = []
     precommitted_gen_id: str | None = None
+    log_start: os.stat_result | None = None
     report_upstream_gen_ids: dict[str, str] = {}
     authoritative_upstream: dict[str, str] = {}
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
@@ -203,6 +210,9 @@ def run_step_worker(
                 else {}
             )
 
+            if request.step == StepEnum.ROUTING.value and request.tool == ToolName.ECC.value:
+                with suppress(OSError):
+                    log_start = os.fstat(1)
             raw_outcome = tool_runner(
                 workspace=workspace,
                 step=step,
@@ -349,7 +359,7 @@ def run_step_worker(
                 if not has_stop and isinstance(raw_term_stops, list):
                     has_stop = any(
                         isinstance(ev, dict)
-                        and ev.get("dispatch_state")
+                        and cast(dict[str, object], ev).get("dispatch_state")
                         in {"sent", "effective", "blocked_remaining_steps"}
                         for ev in raw_term_stops
                     )
@@ -406,7 +416,7 @@ def run_step_worker(
             os.environ["ECOS_ATTEMPT_ID"] = prev_attempt_env
         pins.close()
 
-    operations.write_step_parameter_evidence(workspace, step, request.directory)
+    recorded = operations.write_step_parameter_evidence(workspace, step, request.directory)
 
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
@@ -513,6 +523,18 @@ def run_step_worker(
                             src_file,
                             mode=0o444,
                             error_cls=GenerationCommitError,
+                        )
+                if recorded and log_start is not None and step.log.file is not None:
+                    # Optional telemetry must never change the outcome of routing.
+                    with suppress(Exception):
+                        from chipcompiler.engine.step.worker.parameter_receipt import stage_receipt
+
+                        stage_receipt(
+                            step_dir,
+                            Path(step.log.file),
+                            log_start,
+                            request.attempt_id,
+                            staging_dir,
                         )
                 if step.name in POST_HARDEN_STEPS:
                     from chipcompiler.tools.ecc.post_harden_checklist import (

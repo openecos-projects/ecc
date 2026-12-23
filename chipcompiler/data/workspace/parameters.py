@@ -1,9 +1,11 @@
 """Workspace-local parameter persistence shared by Engine and CLI."""
 
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
+from typing import cast
 
-from chipcompiler.data.config_params.common import WORKSPACE_WIDE, ConfigTarget
+from chipcompiler.data.config_params.common import WORKSPACE_WIDE, ConfigTarget, ParamSchema
 from chipcompiler.data.config_params.floorplan import (
     FLOORPLAN_MODE_PARAMS,
     floorplan_mode_defaults,
@@ -53,9 +55,22 @@ def workspace_param_step(schema, workspace=None, step: str | None = None) -> str
         raise ValueError(f"{schema.param} requires a full workspace refresh")
     if is_step_scoped(schema) and step is not None:
         return check_parameter_step(schema, step)
-    flow = _flow_steps(workspace)
+    first = first_parameter_reader(schema, parameter_flow_steps(workspace))
+    if first is not None:
+        return first
+    return WORKSPACE_WIDE if schema.workspace_wide else schema.steps[0]
+
+
+def first_parameter_reader(
+    schema: ParamSchema, flow: Sequence[tuple[str, str | None]], step: str | None = None
+) -> str | None:
+    """The first affected step in a concrete plan, or None outside the plan."""
+    if schema.output_only or schema.pdk_target is not None or not flow:
+        return None
     if schema.workspace_wide:
-        return flow[0][0] if flow else WORKSPACE_WIDE
+        return flow[0][0]
+    if step is not None and is_step_scoped(schema):
+        return step if schema.applies_to(step) and any(name == step for name, _ in flow) else None
     targets = () if is_step_scoped(schema) else schema.config_targets
     for name, tool in flow:
         reads = step_config_reads(name, tool)
@@ -65,10 +80,10 @@ def workspace_param_step(schema, workspace=None, step: str | None = None) -> str
             for target in targets
         ):
             return name
-    return schema.steps[0]
+    return None
 
 
-def _flow_steps(workspace) -> list[tuple[str, str | None]]:
+def parameter_flow_steps(workspace) -> list[tuple[str, str | None]]:
     """``(name, tool)`` of each step of *workspace*'s flow, in order."""
     if workspace is None:
         return []
@@ -279,7 +294,7 @@ def unset_workspace_param(
 def _checked_scope(workspace, schema, step: str | None) -> str | None:
     """The validated journal scope of an edit; a step value's step must be in the flow."""
     scope = check_parameter_step(schema, _scope(schema, step))
-    if scope is not None and scope not in {name for name, _tool in _flow_steps(workspace)}:
+    if scope is not None and scope not in {name for name, _tool in parameter_flow_steps(workspace)}:
         raise ParameterStepError(
             "unknown_flow_step",
             schema.param,
@@ -366,7 +381,7 @@ def _nested_value(data: object, path: tuple[str, ...]) -> object:
     for key in path:
         if not isinstance(current, dict) or key not in current:
             return _MISSING
-        current = current[key]
+        current = cast(dict[str, object], current)[key]
     return deepcopy(current)
 
 

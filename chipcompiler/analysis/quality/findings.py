@@ -6,6 +6,7 @@ from chipcompiler.analysis.qor.gate_catalog import (
     QOR_STEP_GATE_IDS,
     step_gate_policy,
 )
+from chipcompiler.data.config_params.capabilities import recommendation_allowed
 from chipcompiler.data.config_params.scope import split_step_key
 from chipcompiler.data.parameter_schema import lookup_schema
 
@@ -207,7 +208,14 @@ def relate(findings: list[dict], timing: dict, parameters: dict) -> None:
         key = row["key"]
         scope, name = split_step_key(key)
         schema = lookup_schema(name)
-        if not schema or row["outputOnly"] or not row.get("firstAffected") or scope != row["step"]:
+        if (
+            not schema
+            or row["outputOnly"]
+            or not row.get("firstAffected")
+            or scope != row["step"]
+            or not recommendation_allowed(key)
+            or mapping(row.get("support")).get("recommendable") is False
+        ):
             continue
         for index, subject in enumerate(schema.quality_topics):
             topics.setdefault(subject, []).append((index, key))

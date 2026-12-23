@@ -7,6 +7,7 @@ import pytest
 from chipcompiler.analysis.quality.project import Project
 from chipcompiler.analysis.quality.report import Query, quality_report
 from chipcompiler.analysis.quality.scope import scope
+from chipcompiler.data.config_params.capabilities import DIE_MODE
 
 
 def _set_run(ws, names: list[str], failure=None):
@@ -332,9 +333,36 @@ def test_diagnosis_scopes_catalogued_settings_to_the_failure(chip_project):
     assert not any("thread" in key for key in geometry["relatedKeys"])
 
 
-def test_scoped_capacity_keys_come_from_schema_metadata(chip_project):
+@pytest.mark.parametrize("mode", ["die_util", "die_size", None])
+def test_scoped_capacity_keys_come_from_schema_metadata(chip_project, mode):
     root, add = chip_project
     ws = add(steps=("pre_floorplan", "placement"))
+    if mode is not None:
+        # The fixture's generic solver does not read ECC's die-builder config.
+        folder = ws / "result-pre_floorplan"
+        for path in (folder / "state.json", folder / "analysis/qor_metrics.json"):
+            document = json.loads(path.read_bytes())
+            document["tool"] = "ecc"
+            path.write_text(json.dumps(document))
+        flow = ws / "home/flow.json"
+        document = json.loads(flow.read_bytes())
+        document["steps"][0]["tool"] = "ecc"
+        flow.write_text(json.dumps(document))
+        snapshot = ws / "home/engineering-snapshot.json"
+        document = json.loads(snapshot.read_bytes())
+        document["workspaceSpec"]["parameters"] = {DIE_MODE: mode}
+        document["parameters"] = {"die": {"size": []}}
+        snapshot.write_text(json.dumps(document))
+        (folder / "params.json").write_text(
+            json.dumps(
+                {
+                    "step": "pre_floorplan",
+                    "tool": "ecc",
+                    "parameters": [{"param": DIE_MODE, "value": mode}],
+                    "config": {"floorplan": {"die_builder.mode": mode}},
+                }
+            )
+        )
     _set_run(
         ws,
         ["pre_floorplan", "placement"],
@@ -345,5 +373,6 @@ def test_scoped_capacity_keys_come_from_schema_metadata(chip_project):
     )
     report = quality_report(root, Query("base"))
     keys = report["findings"][0]["relatedKeys"]
-    assert "floorplan.core_util" in keys and "placement:place.target_density" in keys
+    assert "placement:place.target_density" in keys
+    assert ("floorplan.core_util" in keys) == (mode == "die_util")
     assert not any(key.startswith(("route.", "timing_opt.")) for key in keys)

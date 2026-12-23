@@ -3,7 +3,12 @@
 from contextlib import contextmanager
 from pathlib import Path
 
-from chipcompiler.cli.command_handlers.param_step_values import parameter_metadata
+from chipcompiler.cli.command_handlers.param_step_values import (
+    ParameterContext,
+    parameter_metadata,
+    support_fields,
+    workspace_context,
+)
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
@@ -67,11 +72,16 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
     try:
         with _query_workspace(ctx) as workspace:
             value = workspace_param_value(workspace, schema, step=step)
+            record = _record(ctx, _key(schema, step), value, "workspace")
+            if ctx.output_mode == OutputMode.JSON:
+                record.update(
+                    support_fields(schema, workspace_context(workspace), step, value=value)
+                )
     except ValueError as exc:
         return CommandResult.err(
             [error_record("workspace_param_refresh_required", param=args.key, reason=str(exc))]
         )
-    return CommandResult.ok([_record(ctx, _key(schema, step), value, "workspace")])
+    return CommandResult.ok([record])
 
 
 @command_handler
@@ -108,6 +118,7 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
         return CommandResult.err([error_record("unknown_step", step=args.step)], exit_code=1)
     first_step = str(flow_steps[0]["name"]) if flow_steps else ""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
+    context = workspace_context(workspace) if ctx.output_mode == OutputMode.JSON else None
     records = []
     for schema in list_schemas():
         if schema.pdk_target is not None:
@@ -115,7 +126,9 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
         if not selected_step and is_step_scoped(schema):
             # Without a step, a step-scoped parameter lists its step values.
             for step in _listed_steps(workspace, schema, show_all=bool(args.all)):
-                records.append(_list_row(ctx, workspace, schema, step, pdk, qualified=True))
+                records.append(
+                    _list_row(ctx, workspace, schema, step, pdk, context, qualified=True)
+                )
             continue
         if not args.all and schema.param not in overrides:
             continue
@@ -129,6 +142,7 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
                     schema,
                     canonical_step or None,
                     pdk,
+                    context,
                     status="workspace" if schema.param in overrides else "base",
                 )
             )
@@ -441,6 +455,7 @@ def _list_row(
     schema,
     step: str | None,
     pdk: str | None,
+    context: ParameterContext | None,
     *,
     status: str | None = None,
     qualified: bool = False,
@@ -455,8 +470,8 @@ def _list_row(
         status = "workspace" if edited else "base"
     if ctx.output_mode != OutputMode.PLAIN:
         record = _record(ctx, _key(schema, step if qualified else None), value, status)
-        if ctx.output_mode == OutputMode.JSON:
-            record.update(parameter_metadata(schema, value, pdk))
+        if context is not None:
+            record.update(parameter_metadata(schema, value, pdk, context, step))
             record["default"] = workspace_param_default(workspace, schema)
             record["source"] = status
         return record

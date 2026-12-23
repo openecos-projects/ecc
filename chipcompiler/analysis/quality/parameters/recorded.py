@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import cast
@@ -20,6 +21,8 @@ from ..files import MIB
 from ..reader import Workspace, mapping, records
 from .values import Fingerprints, configured, normalized
 
+CandidateChecker = Callable[[str, object], bool]
+
 
 @dataclass(frozen=True)
 class ParameterSnapshot:
@@ -28,6 +31,8 @@ class ParameterSnapshot:
     reasons: list[str]
     by_step: dict[str, str] = field(default_factory=dict)
     preview_by_step: dict[str, str] = field(default_factory=dict)
+    # The callback belongs to the current read attempt, never the report or its digest.
+    checker: CandidateChecker | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

@@ -26,8 +26,8 @@ def inspect_parameters(
     if not details:
         return snapshot, {}
     catalog = Catalog(ws, run)
-    report, prefixes = preview(catalog, overrides, snapshot)
-    return replace(snapshot, preview_by_step=prefixes), {
+    report, prefixes, checker = preview(catalog, overrides, snapshot)
+    return replace(snapshot, preview_by_step=prefixes, checker=checker), {
         "records": catalog.rows(),
         "complete": snapshot.complete,
         "reasons": snapshot.reasons,

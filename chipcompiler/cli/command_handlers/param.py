@@ -9,8 +9,10 @@ from chipcompiler.cli.command_handlers.param_step_values import (
     parameter_metadata,
     pdk_target_str,
     placement_record_resolver,
+    project_context,
     project_list_records,
     record_at_step,
+    support_fields,
 )
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
@@ -145,6 +147,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
 
 def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
+    context = project_context(None, {}) if json_output else None
     for schema in sorted(list_schemas(), key=lambda item: item.param):
         record: dict[str, object] = {
             "record": "parameter",
@@ -168,8 +171,8 @@ def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, o
             record["unit"] = schema.unit
         if schema.description:
             record["description"] = schema.description
-        if json_output:
-            record.update(parameter_metadata(schema, schema.default, None))
+        if context is not None:
+            record.update(parameter_metadata(schema, schema.default, None, context))
             record.update(param=schema.param, default=schema.default, source="default")
         records.append(record)
     return records
@@ -237,6 +240,8 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
         record["choices"] = ", ".join(choices)
     if schema.unit is not None:
         record["unit"] = schema.unit
+    if ctx.output_mode == OutputMode.JSON:
+        record.update(support_fields(schema, project_context(ctx.config, toml_overrides), step))
 
     return CommandResult.ok([record])
 

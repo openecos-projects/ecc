@@ -37,6 +37,14 @@ def configured(value: object, schema: ParamSchema) -> object:
     return normalized(value, schema)
 
 
+def numeric_text(value: object) -> float | None:
+    if isinstance(value, str) and len(value) <= 96 and _NUMBER.fullmatch(value):
+        number = float(value)
+        if math.isfinite(number):
+            return number
+    return None
+
+
 def display(value: object, schema: ParamSchema) -> object:
     """No command strings, file paths, raw JSON or arbitrary text in browser data."""
     if value is None or isinstance(value, bool):
@@ -48,7 +56,7 @@ def display(value: object, schema: ParamSchema) -> object:
     if isinstance(value, str) and len(value) <= 96:
         if value == "" or value == schema.default or value in (schema.choices or ()):
             return value
-        if _NUMBER.fullmatch(value) and math.isfinite(float(value)):
+        if numeric_text(value) is not None:
             return value
         if any(value in (variant.choices or ()) for variant in schema.pdk_variants.values()):
             return value
