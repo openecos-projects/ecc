@@ -138,7 +138,7 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
     "macro_overlap_weight": "initial weight of macro overlap cost",
     "macro_pin_halo_x": "horizontal halo applied to macro pins for pin-aware macro shaping",
     "macro_pin_halo_y": "vertical halo applied to macro pins for pin-aware macro shaping",
-    "macro_place_flag": "whether enable two-stage macro placement",
+    "macro_place_flag": "Enable two-stage macro placement (0, 1, or auto for movable macros)",
     "max_net_weight": (
         'maximum net weight for timing optimization; negative values or "inf" mean no limit'
     ),
@@ -210,7 +210,9 @@ DREAMPLACE_PARAMETER_DESCRIPTIONS = {
     "unit_horizontal_capacity": "number of horizontal routing tracks per unit distance",
     "unit_pin_capacity": "number of pins per unit area",
     "unit_vertical_capacity": "number of vertical routing tracks per unit distance",
-    "use_bb": "whether to use Barzilai-Borwein step-size updates in Nesterov optimization",
+    "use_bb": (
+        "Use Barzilai-Borwein steps in Nesterov optimization (0, 1, or auto for movable macros)"
+    ),
     "with_sta": (
         "enable integrated STA initialization and differentiable timing updates during placement"
     ),

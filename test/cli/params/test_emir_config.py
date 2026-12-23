@@ -27,16 +27,16 @@ def test_emir_external_ploc_parameter_round_trip(ready_project):
 
 def test_emir_supply_returns_round_trip(ready_project):
     project = ["--project", str(ready_project)]
-    mapping = {"VDD": "VSS", "VDDD": "VSSD"}
+    mapping = {"VDD": "VSS", "VDDIO": "VSSIO"}
     assert (
-        cli_main.run(["param", "set", "emir.supply_ground_pins", json.dumps(mapping), *project])
+        cli_main.run(["param", "set", "emir.supply_ground_nets", json.dumps(mapping), *project])
         == 0
     )
     config = tomllib.loads((ready_project / "ecc.toml").read_text())
-    assert config["params"]["emir"] == {"supply_ground_pins": mapping}
-    assert cli_main.run(["param", "unset", "emir.supply_ground_pins", *project]) == 0
+    assert config["params"]["emir"] == {"supply_ground_nets": mapping}
+    assert cli_main.run(["param", "unset", "emir.supply_ground_nets", *project]) == 0
     config = tomllib.loads((ready_project / "ecc.toml").read_text())
-    assert "supply_ground_pins" not in config.get("params", {}).get("emir", {})
+    assert "supply_ground_nets" not in config.get("params", {}).get("emir", {})
 
 
 def test_emir_exploratory_contact_policy_round_trip(ready_project):

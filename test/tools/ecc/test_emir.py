@@ -24,7 +24,7 @@ from chipcompiler.tools.ecc.emir import technology_is_synthetic
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
-from test.flow_fixture import publish_response
+from test.flow_fixture import current_flow_document, publish_response
 
 
 def test_emir_default_technology_path_uses_workspace_config_copy(
@@ -58,7 +58,7 @@ def test_emir_input_overrides_survive_workspace_refresh(
     override = json_read(template) | {
         "technology_file_path": str(technology_path),
         "ploc_file_path": str(tmp_path / "imported grid" / "power.ploc") if external_ploc else "",
-        "supply_ground_pins": {"VDD": "VSS", "VDDD": "VSSD"},
+        "supply_ground_nets": {"VDD": "VSS", "VDDIO": "VSSIO"},
         "allow_unmapped_pg_pins": True,
     }
     workspace = create_workspace(
@@ -141,7 +141,7 @@ def write_native_emir_reports(step, *files: str) -> None:
 
 @pytest.mark.parametrize("external_ploc", [False, True])
 @pytest.mark.parametrize("upstream_pdn", [False, True])
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
+@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDIO": "VSSIO"}])
 @pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
 def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     emir_case, external_ploc, upstream_pdn, supply_returns, allow_unmapped_pg_pins
@@ -151,7 +151,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ploc_path = workspace.directory / pdn_directory / "data" / "fp" / "pdn_generator" / "power.ploc"
     config_path = workspace.config[StepEnum.EMIR.value]
     config = json_read(config_path)
-    config["supply_ground_pins"] = supply_returns
+    config["supply_ground_nets"] = supply_returns
     config["allow_unmapped_pg_pins"] = allow_unmapped_pg_pins
     if external_ploc:
         ploc_path = str(workspace.directory.parent / "imported grid" / "power.ploc")
@@ -177,7 +177,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
             technology_file_path=str(workspace.directory / "process.tech"),
             ploc_file_path=Path(ploc_path),
             spef_path="",
-            supply_ground_pins=supply_returns,
+            supply_ground_nets=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         ),
         call.run_emir(),
@@ -319,7 +319,7 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
     ]
 
 
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
+@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDIO": "VSSIO"}])
 @pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
 def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
     tmp_path, supply_returns, allow_unmapped_pg_pins
@@ -336,7 +336,7 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
             tmp_path / "power.tsv",
             tmp_path / "process.tech",
             tmp_path / "power.ploc",
-            supply_ground_pins=supply_returns,
+            supply_ground_nets=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )
         is True
@@ -350,7 +350,7 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
             temp_directory_path=tmp_path / "emir",
             technology_file_path=tmp_path / "process.tech",
             ploc_files=[tmp_path / "power.ploc"],
-            supply_ground_pins=supply_returns,
+            supply_ground_nets=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         ),
         call.run_emir(),
@@ -448,7 +448,7 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
         design=OriginDesign(name="gcd"),
         config={StepEnum.EMIR.value: config_path},
     )
-    step = EccStep(name=StepEnum.EMIR.value)
+    step = EccStep(name=StepEnum.EMIR.value, directory=tmp_path / "emir_ecc")
 
     json_write(
         config_path,
@@ -462,13 +462,58 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
     assert "not foundry signoff data" in items["quality.emir.technology"]["summary"]
     assert items["quality.emir.supply_coverage"]["state"] == "warning"
 
+    # Strict config on an incomplete/failed EMIR step must NEVER report pass.
     json_write(
         config_path,
         {"technology_file_path": "/foundry/ics55_tech.tf", "allow_unmapped_pg_pins": False},
     )
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Imcomplete"}]
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.technology"]["state"] == "pass"
+    assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+
+    # Even after step Success, missing supply_coverage.rpt stays unavailable.
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Success"}]
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+
+    # Omitted contacts in supply_coverage.rpt warn instead of passing.
+    assert step.directory is not None
+    report_dir = step.directory / "report"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    coverage_rpt = report_dir / "supply_coverage.rpt"
+    coverage_rpt.write_text(
+        "allow_unmapped_pg_pins 0\n"
+        "total_explicit_supply_power_w 0.002\n"
+        "power_side_analyzed_w 0.001\n"
+        "incomplete_supply_power_w 0.001\n"
+        "unmapped_power_current_a 0.001\n"
+        "unmapped_ground_current_a 0.001\n"
+        "supplies_without_both_contacts 1\n"
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.supply_coverage"]["state"] == "warning"
+
+    # Strict Success with verified zero unmapped contacts/currents passes with file evidence.
+    coverage_rpt.write_text(
+        "allow_unmapped_pg_pins 0\n"
+        "total_explicit_supply_power_w 0.002\n"
+        "power_side_analyzed_w 0.002\n"
+        "incomplete_supply_power_w 0\n"
+        "unmapped_power_current_a 0\n"
+        "unmapped_ground_current_a 0\n"
+        "supplies_without_both_contacts 0\n"
+    )
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "pass"
+    assert items["quality.emir.supply_coverage"]["evidence"] == [
+        {"kind": "file", "path": "emir_ecc/report/supply_coverage.rpt"}
+    ]
 
 
 def test_completed_emir_saves_measured_qor(emir_case):
