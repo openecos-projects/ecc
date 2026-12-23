@@ -35,7 +35,9 @@ from chipcompiler.cli.inspection.failure import (
 )
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
 from chipcompiler.data import ADVISORY_FLOW_STEPS
+from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.parameter_schema import is_known_key, list_schemas
+from chipcompiler.data.step.results import apply_step_results
 from chipcompiler.project.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 
 SCHEMA_VERSION = 1
@@ -157,6 +159,7 @@ def diagnose_workspace(
     flow_value = load_json(workspace / "home" / "flow.json", {})
     checklist_value = load_json(workspace / "home" / "checklist.json", {})
     flow = flow_value if isinstance(flow_value, dict) else {}
+    apply_step_results(flow, workspace, digest_field=STEP_RESULTS_DIGEST_FIELD)
     checklist = checklist_value if isinstance(checklist_value, dict) else {}
     steps = flow.get("steps", [])
     failed_steps = []
@@ -788,18 +791,23 @@ def collect_candidate_evidence(project: Path, workspace: Path, exit_code: int) -
     blocked = any(
         step["status"] == "blocked" or step["checklist"] == "blocked" for step in step_statuses
     )
-    failed = exit_code != 0 or signoff_code not in {0, 7}
-    status = (
-        "blocked"
-        if blocked
-        else "failed"
-        if failed
-        else "unknown"
-        if any(step["status"] not in {"success", "passed"} for step in step_statuses)
-        else "passed"
-        if step_statuses or status_code == 0
-        else "unknown"
+    summary = status_payload[0] if isinstance(status_payload, list) and status_payload else None
+    unsettled = isinstance(summary, dict) and (
+        summary.get("status") in {"running", "orphaned", "missing", "corrupt"}
+        or summary.get("run_state") not in {None, "idle"}
     )
+    if blocked:
+        status = "blocked"
+    elif exit_code != 0 or signoff_code not in {0, 7}:
+        status = "failed"
+    elif (
+        unsettled
+        or not step_statuses
+        or any(step["status"] not in {"success", "passed"} for step in step_statuses)
+    ):
+        status = "unknown"
+    else:
+        status = "passed"
     qor_score = None
     for report in workspace.rglob("*.json"):
         qor_score = _first_number(load_json(report), {"qor_score", "score", "ppa_score"})

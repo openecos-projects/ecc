@@ -7,6 +7,7 @@ import pytest
 
 import chipcompiler.engine.workspace.derive_range as derive_range
 from chipcompiler.data import Workspace
+from chipcompiler.engine.workspace.derive_plan import plan_derive
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from test.flow_fixture import step_fields
 
@@ -42,7 +43,19 @@ def _derived(tmp_path, monkeypatch, *, ledger=_LEDGER, flow_policy=None) -> tupl
 def test_a_range_ending_at_a_step_keeps_its_inserted_check(tmp_path, monkeypatch):
     workspace, flow = _derived(tmp_path, monkeypatch)
 
-    derive_range.bound_derived_flow(workspace, flow, "", "cts")
+    plan = plan_derive(
+        tmp_path,
+        workspace.flow.steps(),
+        reset_from_step="",
+        through_step="cts",
+        bounded=None,
+        prior_provenance=None,
+    )
+    assert plan.reset_steps == ("synthesis", "cts", "lec@cts")
+    downstream = tmp_path / workspace.flow.steps()[-1]["directory"]
+    downstream.mkdir()
+    derive_range.bound_derived_flow(workspace, flow, "", "cts", pruned_dirs=plan.pruned_dirs)
+    assert not downstream.exists()
 
     assert (
         [step["name"] for step in workspace.flow.data["steps"]],

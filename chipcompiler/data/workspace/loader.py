@@ -11,12 +11,31 @@ from ..schema_versions import PARAMS_TOML, require_file_schema_version
 from .config import (
     workspace_config_path as workspace_config_toml_path,
 )
+from .provenance import read_upstream_provenance
+
+
+def _origin_input(
+    origin: Path,
+    patterns: tuple[str, ...],
+    configured: str | None,
+    *,
+    exclude: frozenset[Path] = frozenset(),
+) -> Path | None:
+    """Prefer the configured basename, then format priority and stable path order."""
+    preferred = Path(configured or "").name
+    candidates = (
+        path
+        for pattern in patterns
+        for path in sorted(origin.rglob(pattern))
+        if path not in exclude and path.is_file()
+    )
+    return min(candidates, key=lambda p: p.name != preferred, default=None)
 
 
 def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
     from . import (
         Workspace,
-        _persisted_golden_verilog,
+        _persisted_golden_verilogs,
         build_workspace_config_paths,
         log_parameters,
         log_workspace,
@@ -54,8 +73,8 @@ def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
         overrides=parameters.data.get("pdk_overrides", {}),
         validate=not read_only,
     )
-    db_json = json_read(workspace.config.get("db", ""))
-    configured_sdc = db_json.get("INPUT", {}).get("sdc_path", "")
+    inputs = json_read(workspace.config.get("db", "")).get("INPUT", {})
+    configured_sdc = inputs.get("sdc_path", "")
     if configured_sdc:
         pdk.sdc = Path(configured_sdc)
         # A copied/derived workspace must use its own frozen timing inputs.
@@ -72,7 +91,7 @@ def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
             pdk.sdc = sdc_path[0]
     from chipcompiler.tools.ecc.spef_io import is_spef_path
 
-    configured_spef = db_json.get("INPUT", {}).get("spef")
+    configured_spef = inputs.get("spef")
     spef_path = sorted(
         (p for p in origin_dir.rglob("*.spef*") if is_spef_path(p) and p.is_file()),
         key=lambda p: (p.name != Path(configured_spef or "").name, p.suffix != ".gz", p),
@@ -80,36 +99,46 @@ def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
     if spef_path:
         pdk.spef = spef_path[0]
 
-    if db_json.get("INPUT", {}).get("tech_lef_path", "") != "":
-        pdk.tech = Path(db_json["INPUT"]["tech_lef_path"])
-    if db_json.get("INPUT", {}).get("lef_paths", []) != []:
-        pdk.lefs = [Path(path) for path in db_json["INPUT"]["lef_paths"]]
-    if db_json.get("INPUT", {}).get("lib_path", []) != []:
-        pdk.libs = [Path(path) for path in db_json["INPUT"]["lib_path"]]
+    if inputs.get("tech_lef_path", "") != "":
+        pdk.tech = Path(inputs["tech_lef_path"])
+    if inputs.get("lef_paths", []) != []:
+        pdk.lefs = [Path(path) for path in inputs["lef_paths"]]
+    if inputs.get("lib_path", []) != []:
+        pdk.libs = [Path(path) for path in inputs["lib_path"]]
     workspace.pdk = pdk
 
     workspace.design.name = parameters.data.get("design", "")
     workspace.design.top_module = parameters.data.get("top_module", "")
-    def_path = list(origin_dir.rglob("*.def"))
-    def_gz_path = list(origin_dir.rglob("*.def.gz"))
-    if def_path:
-        workspace.design.origin_def = def_path[0]
-    if def_gz_path:
-        workspace.design.origin_def = def_gz_path[0]
-
-    golden = _persisted_golden_verilog(workspace_dir)
-
-    verilog_path = [path for path in origin_dir.rglob("*.v") if path != golden]
-    verilog_gz_path = [path for path in origin_dir.rglob("*.v.gz") if path != golden]
-    systemverilog_path = [path for path in origin_dir.rglob("*.sv") if path != golden]
-    if verilog_path:
-        workspace.design.origin_verilog = verilog_path[0]
-    if verilog_gz_path:
-        workspace.design.origin_verilog = verilog_gz_path[0]
-    elif systemverilog_path:
-        workspace.design.origin_verilog = systemverilog_path[0]
-    if golden is not None:
-        workspace.design.golden_verilog = golden
+    workspace.design.origin_def = _origin_input(
+        origin_dir, ("*.def.gz", "*.def"), inputs.get("def_path")
+    )
+    # A staging ledger still names the source's origin until publication.
+    goldens = []
+    for path in _persisted_golden_verilogs(workspace_dir):
+        local = origin_dir / path.name
+        goldens.append(local if path.parent.name == "origin" and local.is_file() else path)
+    if goldens:
+        workspace.design.golden_verilog = goldens[0]
+    provenance = read_upstream_provenance(workspace_dir)
+    entry_inputs = provenance.get("entry_inputs", {}) if isinstance(provenance, dict) else {}
+    verilog_entry = entry_inputs.get("verilog", {}) if isinstance(entry_inputs, dict) else {}
+    bound = verilog_entry.get("path") if isinstance(verilog_entry, dict) else None
+    entry = workspace_dir / bound if isinstance(bound, str) else None
+    if (
+        isinstance(provenance, dict)
+        and provenance.get("mode") == "bounded"
+        and entry is not None
+        and entry.parent == origin_dir
+        and entry.is_file()
+    ):
+        workspace.design.origin_verilog = entry
+    else:
+        workspace.design.origin_verilog = _origin_input(
+            origin_dir,
+            ("*.v.gz", "*.sv", "*.v"),
+            inputs.get("verilog_path"),
+            exclude=frozenset(goldens),
+        )
 
     persisted_filelist = parameters.data.get("file_list", "")
     if persisted_filelist:

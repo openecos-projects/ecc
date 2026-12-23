@@ -84,7 +84,7 @@ def _check_entry(manifest: ProjectManifest, entry) -> ConsistencyFinding | None:
         WorkspaceRegistrationError,
         inspect_existing_workspace,
     )
-    from chipcompiler.project.runtime_processes import identity_is_live
+    from chipcompiler.project.workspace_state import inspect_runtime_process_state
 
     path = entry.workspace_path
     if not os.path.isdir(path):
@@ -96,15 +96,9 @@ def _check_entry(manifest: ProjectManifest, entry) -> ConsistencyFinding | None:
         )
     if entry.status == "archived":
         return None
-    runtime_entry = (manifest.raw.get("runtime_processes") or {}).get(entry.workspace_id)
-    if isinstance(runtime_entry, dict):
-        try:
-            if identity_is_live(runtime_entry):
-                # Live processes can be replacing workspace files during inspection.
-                return None
-        except Exception:
-            # Invalid or stale registrations must be inspected like any other workspace.
-            pass
+    if inspect_runtime_process_state(manifest, entry).is_live_local:
+        # Live processes can be replacing workspace files during inspection.
+        return None
     try:
         inspect_existing_workspace(
             path,

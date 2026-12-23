@@ -277,7 +277,7 @@ def status_cmd(
         project=project_options(project),
         workspace=workspace,
     )
-    execute_command("status", command_input, inspect_handlers.status)
+    execute_command("status", command_input, inspect_handlers.status, read_only=True)
 
 
 def log_cmd(

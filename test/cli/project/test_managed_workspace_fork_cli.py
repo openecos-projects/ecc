@@ -7,8 +7,11 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.cli import main as cli_main
+from chipcompiler.cli.command_handlers.workspace_fork import _sources
+from chipcompiler.cli.interactive.workspace_fork import SourceRow, StepRow
 from chipcompiler.data import EccStep, load_workspace
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.step.results import persist_step_results
 from chipcompiler.engine import create_workspace_from_spec
 from chipcompiler.engine.snapshot.store import (
     create_engineering_snapshot,
@@ -16,6 +19,7 @@ from chipcompiler.engine.snapshot.store import (
 )
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.project import load_project_manifest, mutate_project_manifest
+from chipcompiler.project.manifest import load_manifest
 from test.flow_fixture import publish_response
 
 
@@ -623,6 +627,46 @@ def test_a_fork_without_target_is_chosen_only_in_a_terminal(completed_source, ca
 
     assert cli_main.run(["workspace", "fork", *args, "--project", str(project)]) == 1
     assert error in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("step_state", "status", "remaining"),
+    [("Skipped", "success", 0), ("Ongoing", "orphaned", 1)],
+)
+def test_fork_picker_projects_saved_step_results(completed_source, step_state, status, remaining):
+    project, source, steps = completed_source
+    manifest = load_manifest(str(project))
+    assert manifest.workspaces[0].status == "not_started"
+    last = json.loads((source / "home" / "flow.json").read_text())["steps"][-1]
+    persist_step_results(source, [{**last, "state": step_state}])
+
+    rows, flows, _ = _sources(manifest)
+
+    assert rows == [SourceRow("source", status, len(steps) - remaining, len(steps))]
+    assert flows["source"] == [
+        *(StepRow(step.name, "Success") for step in steps[:-1]),
+        StepRow(steps[-1].name, step_state),
+    ]
+
+
+def test_fork_picker_distinguishes_corrupt_and_missing_sources(completed_source):
+    project, source, _ = completed_source
+    manifest = load_manifest(str(project))
+    ledger = source / "home" / "flow.json"
+    ledger.write_text("{")
+    assert _sources(manifest)[0] == [
+        SourceRow("source", "corrupt", 0, 0, blocked="it cannot be opened")
+    ]
+
+    ledger.unlink()
+    assert _sources(manifest)[0] == [
+        SourceRow("source", "missing", 0, 0, blocked="it has no flow steps")
+    ]
+
+    source.rename(project / "moved")
+    assert _sources(manifest)[0] == [
+        SourceRow("source", "missing", 0, 0, blocked="it cannot be opened")
+    ]
 
 
 def test_without_source_the_picker_offers_every_workspace(completed_source, scripted_terminal):

@@ -225,6 +225,7 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc init NAME` | create a project skeleton | §3 |
 | `ecc check` | validate project config, RTL sources, and PDK contents | §4 |
 | `ecc run` | execute a flow (fresh/resume/range/single-step; project and workspace modes) | §5 |
+| `ecc workspace list` | current state of every declared workspace | §6 |
 | `ecc status` | quick run/step progress summary | §6 |
 | `ecc log [STEP]` | list or view logs | §7 |
 | `ecc config [STEP]` | view resolved project/step configuration | §8 |
@@ -805,8 +806,11 @@ The file can be followed while the run goes (`tail -f`). Writing it never fails 
 ## 6. status — show run and step status
 
 ```bash
+ecc workspace list [--project DIR] [--plain|--json]
 ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 ```
+
+`ecc workspace list` derives each `status` from the runtime registry and the saved flow ledger, not the legacy `workspaces[].status` in `project.json`. Archived entries show `archived` first. Otherwise `running` or `orphaned` takes precedence over `flow_state` (`not_started`, `in_progress`, `ongoing`, `success`, `failed`, `missing` or `corrupt`). `--json` and `--plain` expose both `flow_state` and `run_state` even for archives. `active` means not archived, not necessarily running. A missing or damaged workspace affects only its row.
 
 `status` is the lightweight progress check; for the full per-step evidence
 report use `ecc report step` (§12.4). `--workspace` is the name of an existing
@@ -842,13 +846,19 @@ $ ecc status
     ...
 
 $ ecc status --plain
-workspace_id=default status=failed workspace=/tmp/gcd/default inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
+workspace_id=default status=failed workspace=/tmp/gcd/default flow_state=failed run_state=idle inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
 step=synthesis tool=yosys status=success runtime=0:0:17 log_cmd="ecc log synthesis --workspace default"
 step=lec@synthesis tool=kepler_formal status=success runtime=0:0:1 log_cmd="ecc log lec@synthesis --workspace default"
 ...
 ```
 
-The run-level status aggregates all steps: `success / partial / failed / ongoing / unstart` (`missing / corrupt` when flow.json is absent or damaged; `partial` when a bounded rerun leaves a mix of successful and unstarted steps); the step-level states are `success / incomplete / unstart / ongoing / pending / invalid`. An unproven synthesis-level LEC fails the step and stops the flow.
+The first `ecc status` record separates `run_state` from `flow_state`. It reports execution even for an archived workspace (`archived=true`):
+
+- `running`: a live local process or a remote registration (`running_remote`, not verified locally). Before the first `flow.json` appears, the command returns 0 with `flow_state=missing`.
+- `orphaned`: a stale local registration, a recoverable `Ongoing` step without a registration in a managed workspace, or an invalid registration (`invalid_runtime`). Check `runtime_issue` and use `reconcile_cmd` only when offered. Queries never repair state.
+- `idle`: `status` retains the ledger aggregate `success / partial / failed / ongoing / unstart` (`partial` means successful and unstarted steps coexist), or `missing / corrupt` for an unavailable ledger. A readable ledger returns 0 and includes step details even for an orphan; an unavailable ledger returns 1 except during startup as described above.
+
+Step states are `success / incomplete / unstart / ongoing / pending / invalid`. An unproven synthesis-level LEC fails the step and stops the flow.
 
 ## 6.5. process — inspect, cancel, or reconcile run processes
 
@@ -1189,7 +1199,7 @@ The remaining `ecc workspace` subcommands manage the declared lifecycle without 
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # create and register an empty managed workspace (no run)
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # continue a new workspace from an existing one's state;
                                     # without TARGET, chosen in the terminal
 ecc workspace archive <NAME>        # mark the workspace archived: kept on disk, out of auto-selection
@@ -1223,13 +1233,24 @@ step is a chain of forks: fork, change parameters, run, compare, and fork the be
 again. `--from STEP` resets that step and all later steps, retaining earlier
 completed states and outputs. To continue from a selected output, pass the **next runnable
 step**; for example, `ecc workspace fork source trial --from pre_floorplan` retains the
-Synthesis output. Without `--from`, all steps are reset.
-Adding `--to STEP` creates a bounded flow: `home/flow.json` contains only the inclusive
-`--from`/`--to` range (or starts at the source's first step if `--from` is omitted).
-The entry step's inherited netlist/DEF and constraints are copied into `origin/`, so the
-flow can resume without putting earlier steps back into the ledger. For example,
+Synthesis output. Omitting `--from` or naming the first step resets all steps by default.
+The fork skips copying historical artifacts of steps it resets.
+
+`--to STEP` normally creates a bounded flow: `home/flow.json` contains only the inclusive
+`--from`/`--to` range (starting at the first step if `--from` is omitted). When `harden` is
+the source flow's final step, `--to harden` behaves like omitting `--to` unless you add
+`--bounded`. A bounded fork freezes the entry netlist, DEF and constraints in `origin/`
+and removes out-of-range step directories except those still needed as inputs, such as
+RCX's corner SPEFs for STA. For example,
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement` creates
 exactly those two steps, using the source Synthesis output as input.
+
+The fork result reports `mode` (`full_reset`, `continuation` or `bounded`), `preserved_steps`
+(steps whose state is kept) and `reset_steps` (steps prepared for rerun), in flow order.
+A bounded fork reports an empty `preserved_steps` and only the selected range in `reset_steps`;
+retaining input directories does not restore upstream ledger rows. Retrying the same request
+with the same `--command-id` returns the original summary.
+
 The fork's snapshot uses the target
 Workspace ID and starts at revision 1. Workspace-local parameter changes can then be applied
 with `ecc param edit --workspace trial` or `ecc param apply --workspace trial --set KEY=VALUE ...`,
@@ -2304,7 +2325,8 @@ ecc report project --plain
 
 Lists all manifest-declared workspaces, including archived entries, in descending saved
 QoR score order, with overall flow, manifest status and per-step/tool state columns.
-For run progress, read **Flow** (`flow_status`) from `home/flow.json`. **Manifest**
+For the current workspace state, read **Status** (`status`), as in `ecc workspace list`.
+**Flow** (`flow_status`) shows the ledger aggregate. **Manifest**
 (`manifest_status`) shows the legacy status stored in `project.json`. This field
 can still read `not_started` after the flow finishes.
 

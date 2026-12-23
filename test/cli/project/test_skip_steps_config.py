@@ -19,7 +19,7 @@ from chipcompiler.cli.project.effective_config import (
     skip_steps_shadow_warning,
 )
 from chipcompiler.project.manifest import ManifestError, load_manifest
-from chipcompiler.project.manifest_write import write_back_workspace_status
+from chipcompiler.project.manifest_write import append_workspace_entry
 
 
 def _write_manifest(project_dir, workspaces):
@@ -83,10 +83,21 @@ class TestManifestSkipSteps:
         with pytest.raises(ManifestError, match=r"workspaces\[0\].*skip_steps"):
             load_manifest(str(tmp_path))
 
-    def test_status_write_back_preserves_raw_spelling(self, tmp_path):
+    def test_reregistration_preserves_raw_spelling(self, tmp_path, create_flow_json):
         _write_manifest(tmp_path, [_workspace(tmp_path, skip_steps=["LEC", "lec"])])
-
-        assert write_back_workspace_status(str(tmp_path), "ws_0001", "running")
+        create_flow_json(tmp_path / "ws_0001", [{"name": "cts", "tool": "ecc", "state": "Ongoing"}])
+        assert (
+            append_workspace_entry(
+                str(tmp_path),
+                workspace_id="ws_0001",
+                name="ws_0001",
+                workspace_path="ws_0001",
+                start_step="cts",
+                end_step="cts",
+                status="not_started",
+            )
+            == "existing"
+        )
 
         document = json.loads((tmp_path / "project.json").read_text())
         assert document["workspaces"][0]["skip_steps"] == ["LEC", "lec"]

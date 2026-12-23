@@ -1307,7 +1307,7 @@ present, the signoff package includes the report once at
 ### 13.5 emir (iEMIR)
 
 `emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`, and
-`supply_ground_pins`. When the
+`supply_ground_nets`. When the
 technology path is empty, workspace refresh fills it with the workspace-local
 `config/ics55_synthetic.tech` copy created from the packaged resource. Explicit
 paths are preserved. Preflight for an `emir` selection requires the configured
@@ -1318,8 +1318,8 @@ ecc param list --step emir
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
 # For a flow entered after floorplanning, supply its matching PLOC explicitly.
 ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
-# Only after confirming these pin pairs against the design's power plan:
-ecc param set emir.supply_ground_pins '{"VDD":"VSS","VDDD":"VSSD"}' --workspace NAME
+# Only after confirming these DEF net pairs against the design's power plan:
+ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspace NAME
 ```
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
@@ -1333,14 +1333,15 @@ Changing project parameters alone does not update an existing workspace:
 select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
 The bundled synthetic technology is flow-test data, not foundry signoff data.
 
-`supply_ground_pins` defaults to `{}`. It supplies return-ground **pin names**
-only where Liberty leaves them unspecified; it neither overrides a known
-Liberty association nor changes voltages, power, or DEF connectivity. Nonzero
+`supply_ground_nets` defaults to `{}`. It maps DEF power-net names to
+return-ground **net names** only where Liberty leaves them unspecified; it
+neither overrides a known Liberty association nor changes voltages, power, or
+DEF connectivity, and resolves only to routing-metal PG ground pins. Nonzero
 per-supply current without a known return is rejected. iPW's native V2 TSV
 preserves each supply's voltage and power; ECC forwards it without conversion.
-iEMIR writes `NN_emir_ecc/data/emir/ir_analyzer/supply_coverage.tsv` to show which
-rails have analyzed power and ground contacts. A successful run with omitted
-PLOC domains is not a full-chip power signoff.
+iEMIR writes `NN_emir_ecc/report/supply_coverage.rpt` and `supply_gaps.tsv` to
+show which rails have analyzed power and ground contacts. An exploratory run
+with omitted PLOC domains is not a full-chip power signoff.
 
 Sub-phases are load data → run
 EMIR → save data. Native reports under

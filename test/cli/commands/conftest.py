@@ -135,6 +135,32 @@ def manifest_stubs(capsys, plain_records):
 
 
 @pytest.fixture
+def write_workspace_qor():
+    """Save a rated report matching the supplied ledger before any test corruption."""
+    from chipcompiler.analysis.qor import build_qor_analysis
+    from chipcompiler.analysis.qor.schema import validate_report
+
+    def write(root, flow, score, *, profile="balanced"):
+        workspace = SimpleNamespace(
+            directory=root,
+            flow=SimpleNamespace(data=flow),
+            parameters=SimpleNamespace(data={"design": "gcd"}),
+            design=SimpleNamespace(name="gcd"),
+        )
+        report = build_qor_analysis(workspace).to_dict()
+        report["scalar_summary"].update(
+            score=score,
+            status="NOT_RATED" if score is None else "FAIL" if score == 0 else "GREEN",
+            profile=profile,
+        )
+        assert validate_report(report) == []
+        (root / "home" / "qor_report.json").write_text(json.dumps(report))
+        return report
+
+    return write
+
+
+@pytest.fixture
 def spy_mutations(monkeypatch):
     """Factory installing chmod/rmtree spies AT CALL TIME.
 

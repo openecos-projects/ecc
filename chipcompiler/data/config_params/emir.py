@@ -32,14 +32,15 @@ SCHEMAS = (
         ),
     ),
     config_param(
-        "emir.supply_ground_pins",
+        "emir.supply_ground_nets",
         "emir",
-        ("supply_ground_pins",),
+        ("supply_ground_nets",),
         {},
         applies="emir",
         description=(
-            "Power-pin to return-ground-pin mapping, used only when Liberty omits the return. "
-            "Confirm these connections against the chip power plan."
+            'DEF power-net to return-ground-net mapping (e.g. {"VDD": "VSS", '
+            '"VDDIO": "VSSIO"}), used only when Liberty omits the return ground pin. '
+            "Confirm these net pairs against the chip power plan."
         ),
     ),
 )

@@ -1,17 +1,14 @@
 import json
-from types import SimpleNamespace
 
 import pytest
 
-from chipcompiler.analysis.qor import build_qor_analysis
-from chipcompiler.analysis.qor.schema import validate_report
 from chipcompiler.cli import main as cli_main
 from chipcompiler.data.step import step_directory_for_tool
 from test.flow_fixture import current_flow_document
 
 
 @pytest.fixture
-def matrix_project(tmp_path, manifest_stubs):
+def matrix_project(tmp_path, manifest_stubs, write_workspace_qor):
     project = tmp_path / "project"
     project.mkdir()
     entries = []
@@ -31,20 +28,7 @@ def matrix_project(tmp_path, manifest_stubs):
         )
         flow = current_flow_document(steps)
         (root / "home" / "flow.json").write_text(json.dumps(flow))
-        workspace = SimpleNamespace(
-            directory=root,
-            flow=SimpleNamespace(data=flow),
-            parameters=SimpleNamespace(data={"design": "gcd"}),
-            design=SimpleNamespace(name="gcd"),
-        )
-        report = build_qor_analysis(workspace).to_dict()
-        report["scalar_summary"].update(
-            score=score,
-            status="NOT_RATED" if score is None else "FAIL" if score == 0 else "GREEN",
-            profile=profile,
-        )
-        assert validate_report(report) == []
-        (root / "home" / "qor_report.json").write_text(json.dumps(report))
+        report = write_workspace_qor(root, flow, score, profile=profile)
         entry = manifest_stubs.entry(project, workspace_id, status)
         entry["workspace_path"] = str(root)
         entries.append(entry)
@@ -356,6 +340,28 @@ def test_missing_or_corrupt_flow_does_not_hide_workspace(matrix_project, capsys,
     assert row["qor"]["score"] is None
 
 
+def test_unknown_step_state_invalidates_only_its_workspace(matrix_project, capsys):
+    project, add = matrix_project
+    root, _ = add("broken", 90)
+    add("healthy", 80)
+    path = root / "home/flow.json"
+    flow = json.loads(path.read_text())
+    flow["steps"][0]["state"] = "Unexpected"
+    path.write_text(json.dumps(flow))
+
+    report = _run(project, capsys)
+    rows = {row["workspace_id"]: row for row in report["workspaces"]}
+    broken = rows["broken"]
+    assert (broken["flow_state"], broken["flow_status"], broken["steps"]) == (
+        "corrupt",
+        "invalid",
+        [],
+    )
+    assert broken["qor"]["availability"] == "stale"
+    assert "broken: flow invalid" in report["warnings"]
+    assert (rows["healthy"]["flow_status"], rows["healthy"]["qor"]["score"]) == ("success", 80)
+
+
 def test_archived_and_external_workspaces_are_included(matrix_project, capsys):
     project, add = matrix_project
     add("archived", 90, status="archived")
@@ -363,6 +369,13 @@ def test_archived_and_external_workspaces_are_included(matrix_project, capsys):
 
     rows = _run(project, capsys)["workspaces"]
 
+    assert [
+        (row["status"], row["archived"], row["flow_state"], row["run_state"]) for row in rows
+    ] == [
+        ("archived", True, "success", "idle"),
+        ("success", False, "success", "idle"),
+    ]
+    assert all("runtime" not in row for row in rows)
     assert [(row["workspace_id"], row["manifest_status"]) for row in rows] == [
         ("archived", "archived"),
         ("external", "success"),
@@ -422,9 +435,21 @@ def test_all_output_modes_are_read_only(
             "workspace_step",
             "checker_count",
         ]
+        expected = {
+            "status": "success",
+            "archived": "false",
+            "flow_state": "success",
+            "run_state": "idle",
+            "manifest_status": "success",
+            "flow_status": "success",
+        }
+        assert {key: records[3][key] for key in expected} == expected
         assert records[-1]["count"] == "0"
     else:
-        assert "Workspace" in captured.out
+        assert all(
+            label in captured.out
+            for label in ("Rank", "Workspace", "Status", "QoR", "Flow", "Manifest")
+        )
         assert "90.00" in captured.out
         assert "clean (0)" in captured.out
 
@@ -536,6 +561,45 @@ def test_invalid_metric_selector_cannot_report_clean(matrix_project, capsys):
 
     assert checker["availability"] == "invalid"
     assert checker["has_violations"] is None
+
+
+@pytest.mark.parametrize(
+    "run_state", ["idle", "running", "running_remote", "orphaned", "invalid_runtime"]
+)
+def test_project_status_agrees_with_list_and_status(
+    matrix_project, runtime_entry, capsys, run_state
+):
+    project, add = matrix_project
+    add("trial", 80, status="not_started")
+    if run_state != "idle":
+        path = project / "project.json"
+        document = json.loads(path.read_text())
+        host = "other" if run_state == "running_remote" else "local"
+        entry = runtime_entry(project, "trial", host=host, live=run_state != "orphaned")
+        document["runtime_processes"] = {"trial": None if run_state == "invalid_runtime" else entry}
+        path.write_text(json.dumps(document))
+    before = _files(project)
+    report = _run(project, capsys)
+    row = report["workspaces"][0]
+    assert row["manifest_status"] == "not_started"
+    running = run_state in {"running", "running_remote"}
+    assert row["qor"]["provisional"] is running
+    expected = "running" if running else "success" if run_state == "idle" else "orphaned"
+    if expected == "orphaned":
+        assert any(f"trial: {run_state}" in warning for warning in report["warnings"])
+    if run_state != "idle":
+        assert row["runtime"]["can_reconcile"] is (run_state == "orphaned")
+    assert (row["status"], row["flow_state"], row["run_state"]) == (expected, "success", run_state)
+    for command in (["workspace", "list"], ["status"]):
+        assert cli_main.run([*command, "--project", str(project), "--json"]) == 0
+        summary = json.loads(capsys.readouterr().out)[0]
+        for key in ("status", "flow_state", "run_state"):
+            assert summary[key] == row[key]
+        runtime = row.get("runtime", {})
+        assert runtime.get("issue") == summary.get("runtime_issue")
+        for key in ("run_id", "pid", "orphan_reason", "reconcile_cmd"):
+            assert runtime.get(key) == summary.get(key)
+    assert _files(project) == before
 
 
 def test_running_workspace_marks_score_as_provisional(matrix_project, capsys):

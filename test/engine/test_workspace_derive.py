@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -109,6 +110,58 @@ def source_workspace(tmp_path, minimal_ics55_pdk_factory):
     }
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     return create_workspace_from_spec(tmp_path / "source", payload["workspaceSpec"], bindings)
+
+
+def test_full_reset_never_copies_step_artifacts(tmp_path, source_workspace, monkeypatch):
+    import chipcompiler.engine.workspace.derive as derive
+
+    source = source_workspace.directory
+    build_flow_for_workspace(source_workspace)
+    folders = ("output", "data", "feature", "analysis", "report", "log")
+    artifacts = [
+        Path(record["directory"]) / folder
+        for record in source_workspace.flow.steps()
+        for folder in folders
+    ]
+    for relative in artifacts:
+        (source / relative).mkdir(exist_ok=True)
+        (source / relative / "historical").write_text("old result")
+    copy_tree = derive.copy_workspace_tree
+    copied = []
+
+    def inspect_staging(root, staging, **kwargs):
+        copy_tree(root, staging, **kwargs)
+        # Inspect before prepare_workspace_for_rerun can delete any evidence.
+        copied.append([path for path in artifacts if (staging / path).exists()])
+
+    monkeypatch.setattr(derive, "copy_workspace_tree", inspect_staging)
+    derive_workspace(source, tmp_path / "reset")
+    assert copied == [[]]
+
+
+def test_derive_plans_from_ledger_after_lock_acquisition(tmp_path, source_workspace, monkeypatch):
+    import chipcompiler.utility.workspace_lock as locks
+
+    source = source_workspace.directory
+    target = tmp_path / "branch"
+    flow = build_flow_for_workspace(source_workspace)
+    rcx = source_workspace.flow.get_step("rcx")
+    artifact = Path(rcx["directory"]) / "output/corner.spef"
+    lock = locks.workspace_lock
+
+    @contextmanager
+    def finish_rcx_before_lock(path, **kwargs):
+        if path == source:
+            (source / artifact).write_text("*SPEF")
+            rcx["state"] = "Success"
+            publish_response(source, rcx["directory"])
+            assert flow.save()
+        with lock(path, **kwargs):
+            yield
+
+    monkeypatch.setattr(locks, "workspace_lock", finish_rcx_before_lock)
+    derive_workspace(source, target, reset_from_step="sta")
+    assert (target / artifact).samefile(source / artifact)
 
 
 def test_derive_sweeps_stale_staging_siblings(tmp_path, source_workspace):

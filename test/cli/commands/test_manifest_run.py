@@ -218,20 +218,14 @@ class TestManifestRunCommand:
         manifest = json.loads((project_dir / "project.json").read_text())
         assert manifest["workspaces"][0]["status"] == "success"
 
-    def test_run_does_not_call_legacy_status_write_back(
-        self, tmp_path, capsys, flow_mocks, manifest_stubs, monkeypatch
+    def test_successful_run_clears_registry_but_preserves_declared_running_status(
+        self, tmp_path, capsys, flow_mocks, manifest_stubs
     ):
         """Runtime registry and flow.json replace manifest status writes."""
         project_dir = tmp_path / "proj"
         project_dir.mkdir()
         manifest_stubs.write(
             project_dir, [manifest_stubs.entry(project_dir, "ws_0001", status="running")]
-        )
-        monkeypatch.setattr(
-            "chipcompiler.cli.project.manifest_write.write_back_workspace_status",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                AssertionError("legacy status write-back must not be called")
-            ),
         )
 
         rc = cli_main.run(["run", "--project", str(project_dir), "--plain"])

@@ -256,6 +256,7 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | `ecc init NAME` | 创建项目骨架 | §3 |
 | `ecc check` | 校验项目配置、RTL 源与 PDK 内容 | §4 |
 | `ecc run` | 执行 flow（新建/续跑/范围/单步，项目与 workspace 模式） | §5 |
+| `ecc workspace list` | 查看清单中所有工作区的当前状态 | §6 |
 | `ecc status` | run 与步骤进度速查 | §6 |
 | `ecc log [STEP]` | 列出或查看日志 | §7 |
 | `ecc config [STEP]` | 查看解析后的项目/步骤配置 | §8 |
@@ -837,8 +838,11 @@ $ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
 ## 6. status — 查看 run 与步骤状态
 
 ```bash
+ecc workspace list [--project DIR] [--plain|--json]
 ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 ```
+
+`ecc workspace list` 根据运行进程登记和流程账本推导每行的 `status`，不直接采用 `project.json` 的旧字段 `workspaces[].status`。已归档的工作区优先显示 `archived`；其余工作区优先显示 `running` 或 `orphaned`，否则显示 `flow_state`（`not_started`、`in_progress`、`ongoing`、`success`、`failed`、`missing` 或 `corrupt`）。`--json` 和 `--plain` 始终给出 `flow_state` 和 `run_state`，包括归档行。`active` 仅表示未归档，不表示正在运行。单个工作区缺失或损坏只影响该行。
 
 `status` 是轻量进度速查；完整的分步证据报告用 `ecc report step`（§12.4）。
 `--workspace` 是已存在的受管 workspace 名称，可与 `--project` 组合。`--json`
@@ -873,13 +877,19 @@ $ ecc status
     ...
 
 $ ecc status --plain
-workspace_id=default status=failed workspace=/tmp/gcd/default inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
+workspace_id=default status=failed workspace=/tmp/gcd/default flow_state=failed run_state=idle inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
 step=synthesis tool=yosys status=success runtime=0:0:17 log_cmd="ecc log synthesis --workspace default"
 step=lec@synthesis tool=kepler_formal status=success runtime=0:0:1 log_cmd="ecc log lec@synthesis --workspace default"
 ...
 ```
 
-run 级状态取全部步骤的聚合：`success / partial / failed / ongoing / unstart`（flow.json 缺失/损坏时为 `missing / corrupt`；`partial` 表示范围重跑后成功与未开始步骤并存）；步骤级状态为 `success / incomplete / unstart / ongoing / pending / invalid`。新 workspace 还可能在 step 记录中包含 `checklist_status`、`checklist_blocked` 和 `checklist_failed_items`；旧 workspace 没有这些字段时保持原输出。综合级 LEC 未证明时步骤失败并终止流程。
+`ecc status` 的首条记录分别给出 `run_state` 和 `flow_state`。即使工作区已归档（`archived=true`），也会报告执行情况：
+
+- `running`：本机进程存活，或登记在远端（`running_remote`，本机无法确认存活）。启动后尚未产生 `flow.json` 时返回 0，`flow_state=missing`。
+- `orphaned`：本机登记进程已失效、受管工作区存在未登记且可恢复的 `Ongoing` 步骤，或登记信息损坏（`invalid_runtime`）。请查看 `runtime_issue`，仅在给出 `reconcile_cmd` 时按提示恢复。查询本身不会修复状态。
+- `idle` 时，`status` 保留账本聚合值 `success / partial / failed / ongoing / unstart`（`partial` 表示成功与未开始步骤并存），账本缺失或损坏时为 `missing / corrupt`。账本可读时返回 0 并列出步骤明细，即使存在孤儿运行；不可用时除上述启动场景外返回 1。
+
+步骤级状态为 `success / incomplete / unstart / ongoing / pending / invalid`。新 workspace 还可能在 step 记录中包含 `checklist_status`、`checklist_blocked` 和 `checklist_failed_items`；旧 workspace 没有这些字段时保持原输出。综合级 LEC 未证明时步骤失败并终止流程。
 
 ## 6.5. process — 查看、取消或恢复运行进程
 
@@ -1169,7 +1179,7 @@ $ ecc workspace refresh default --keep-backup   # 被替换的目录保留为归
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # 创建并登记空的受管 workspace（不运行）
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # 从已有 workspace 的状态延续出新 workspace；
                                     # 不给 TARGET 时在终端中选择
 ecc workspace archive <NAME>        # 标记归档：保留在磁盘上，但退出自动选择
@@ -1197,12 +1207,20 @@ workspace（`status=refreshed`），已保存的流程保持不变，带 `--from
 因此反复调整某一步骤就是一串 fork：fork、改参数、运行、比较，再从较好的那个继续 fork。`--from STEP` 会重置该步骤及后续步骤，保留此前
 步骤的完成状态和输出。从选定输出继续时，应传入**下一个可运行步骤**；例如
 `ecc workspace fork source trial --from pre_floorplan` 会保留 Synthesis 的输出。
-不传 `--from` 时重置全部步骤。
-增加 `--to STEP` 后，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
-时从源工作区的首步开始。入口步骤原本使用的网表、DEF 和约束会复制到新工作区的 `origin/`，
-因此无需将此前步骤重新加入流程。例如，
+不传 `--from` 或指定首步时，默认重置全部步骤，不复制待重置步骤的历史产物。
+
+`--to STEP` 通常会创建有界流程，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
+时从源工作区的首步开始。如果 `harden` 是源流程的终点，`--to harden` 默认等同于省略 `--to`；
+要强制裁剪范围，请加 `--bounded`。有界 fork 将入口所需的网表、DEF 和约束冻结到 `origin/`，
+并移除范围外的步骤目录，只保留范围内步骤仍需读取的上游依赖目录（例如 STA 所需的 RCX 各角 SPEF）。例如，
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement`
 只生成这两个步骤，并使用源 Synthesis 输出作为输入。
+
+fork 结果中的 `mode` 表示全量重置（`full_reset`）、从指定步骤继续（`continuation`）或有界流程（`bounded`）。
+`preserved_steps` 和 `reset_steps` 按流程顺序列出保留状态和重置的步骤。有界流程的 `preserved_steps`
+为空，`reset_steps` 只列出所选范围；保留依赖目录不会把上游步骤加回流程。
+使用同一 `--command-id` 重试相同请求时，返回首次提交的摘要。
+
 fork 的快照使用目标 workspace ID，初始 revision 为 1。
 随后可用 `ecc param edit --workspace trial` 或
 `ecc param apply --workspace trial --set KEY=VALUE ...` 修改目标参数，不影响源 workspace。
@@ -2360,7 +2378,8 @@ ecc report project --project /path/to/project --plain
 
 读取清单中全部工作区，包括 archived 和合法外部工作区，不扫描无关项目子目录。
 每行包含 workspace、QoR 分数、flow 总状态、清单状态，以及 step/tool 状态列。
-判断运行进度请看 **Flow**（`flow_status`），它读取工作区的 `home/flow.json`。
+工作区当前状态看 **Status**（`status`），与 `ecc workspace list` 一致。
+**Flow**（`flow_status`）显示流程账本的聚合状态。
 **Manifest**（`manifest_status`）显示 `project.json` 中为兼容旧版保留的登记状态。
 运行过程不会更新这个字段，因此流程结束后它仍可能显示 `not_started`。
 
@@ -2371,7 +2390,7 @@ ecc report project --project /path/to/project --plain
 - 缺失、损坏、NOT_RATED、身份不匹配或陈旧分数为 null，排在末尾，rank=null。
 - QoR 使用既有 home/qor_report.json 与 QoR v3 校验，不创建另一套评分算法。
 - QoR flow_steps 必须匹配当前 flow 状态；运行中的记录带 provisional=true。
-- flow 总状态复用 ecc status，与 manifest_status 分开。局部重跑可能为 partial，
+- flow 总状态与进程登记、manifest_status 分开。局部重跑可能为 partial，
   checker 运行 success 不意味着无违例。
 - 确定不在该 flow 的步骤显示 N/A；flow 无法读取时，缺失列显示 unknown。
 - 不同评分 profile 会警告不可直接比较；排序不是签核、tapeout 或最佳设计结论。
@@ -2426,7 +2445,7 @@ report=project
 schema_version=1
 project, design, status, sort
 columns=[{step, token, tool}, ...]
-workspaces=[{workspace_id, workspace, manifest_status, flow_status, rank, qor, steps}, ...]
+workspaces=[{workspace_id, workspace, status, archived, flow_state, run_state, runtime?, manifest_status, flow_status, rank, qor, steps}, ...]
 warnings=[...]
 ```
 
