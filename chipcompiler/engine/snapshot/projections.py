@@ -150,7 +150,7 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                 root=root,
             )
         )
-        report_names = (
+        report_names: tuple[str, ...] = (
             (f"{step_id}_stat.json", f"{step_id}_check.rpt")
             if tool_id.lower() == "yosys"
             else ("run_lec_status.rpt", "equiv_status.rpt")

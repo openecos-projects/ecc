@@ -72,7 +72,7 @@ def collect_results(
     *,
     published_spefs: SpefReader | None = None,
 ) -> dict:
-    unavailable = []
+    unavailable: list[str] = []
     terminal_metrics = directory / "capture/placement/metrics.json"
     metrics = current_metrics(
         step,
