@@ -1,6 +1,8 @@
 """Workspace facts from the ledger, scoped to one immutable read attempt."""
 
+import hashlib
 import json
+import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -10,10 +12,12 @@ from pathlib import Path
 from typing import TypeGuard
 
 from chipcompiler.analysis.qor.physical import count
-from chipcompiler.data.signoff.evidence import (
-    UPSTREAM_PROVENANCE_FILENAME,
-    UPSTREAM_PROVENANCE_SCHEMA_VERSION,
-)
+from chipcompiler.data.artifacts.manifest import HEAD_NAME, MANIFEST_NAME, parse_manifest_bytes
+from chipcompiler.data.handshake.codec import RSP_FILE, parse_response_bytes
+from chipcompiler.data.handshake.messages import ResponseStatus
+from chipcompiler.data.signoff.evidence import UPSTREAM_PROVENANCE_FILENAME
+from chipcompiler.data.signoff.lineage import inherited_directory, original_outputs, response_paths
+from chipcompiler.diagnostics.core.model import WorkspaceError
 
 from .files import MIB, ArtifactTree
 
@@ -167,6 +171,67 @@ class Workspace(ArtifactTree):
             and self.generation_ok(step)
         )
 
+    def _inherited_response(self, doc: dict, step: dict) -> bool:
+        """Check a sealed response locally, without reading its potentially large outputs."""
+        folder = self.step_dir(step)
+        attempt = step.get("active_generation_id")
+        if not folder or not identifier(attempt) or not self.generation_ok(step):
+            return False
+        source = inherited_directory(
+            doc,
+            self.steps,
+            step=step["name"],
+            directory=folder.name,
+            generation_id=attempt,
+            manifest_sha256=step.get("manifest_sha256"),
+        )
+        if not source:
+            return False
+        generations = folder / ".generations"
+        sealed = generations / attempt
+        head = mapping(self.read_json(generations / HEAD_NAME, limit=MIB))
+        raw = self.read_bytes(sealed / MANIFEST_NAME)
+        data = self.read_bytes(sealed / RSP_FILE, limit=MIB)
+        if not raw or not data:
+            return False
+        try:
+            manifest = parse_manifest_bytes(raw)
+            response = parse_response_bytes(data)
+        except (WorkspaceError, ValueError, RecursionError):
+            return False
+        files = {item.relative_path: item for item in manifest.files}
+        paths = response_paths(response)
+        if (
+            manifest.step_id != step["name"]
+            or manifest.attempt_id != attempt
+            or type(head.get("writer_generation")) is not int
+            or manifest.writer_generation != head["writer_generation"]
+            or manifest.manifest_sha256 != step["manifest_sha256"]
+            or RSP_FILE not in files
+            or files[RSP_FILE].size_bytes != len(data)
+            or files[RSP_FILE].sha256 != hashlib.sha256(data).hexdigest()
+            or response.step != step["name"]
+            or response.attempt_id != attempt
+            or response.status is not ResponseStatus.SUCCESS
+            or response.tool != step.get("tool")
+            or not original_outputs(paths, source)
+        ):
+            return False
+        # The execution layer verifies output bytes when pinning them. Check
+        # only their local presence and length here, never the recorded path.
+        for path in paths:
+            relative = path.relative_to(source)
+            item = files.get(str(relative))
+            if item is None:
+                return False
+            try:
+                with self._open(sealed / relative, item.size_bytes) as handle:
+                    if os.fstat(handle.fileno()).st_size != item.size_bytes:
+                        return False
+            except (OSError, ValueError):
+                return False
+        return True
+
     @cached_property
     def inherited_starts(self) -> dict[str, dict]:
         """Match a continuation's immutable prefix to its retained original run logs."""
@@ -175,20 +240,9 @@ class Workspace(ArtifactTree):
         if not identifier(source) or source != branch.get("source_workspace_id"):
             return {}
         doc = mapping(self.read_json(Path("home") / UPSTREAM_PROVENANCE_FILENAME, limit=MIB))
-        entry = doc.get("entry_step")
-        names = [step["name"] for step in self.steps]
         inherited = mapping(doc.get("inherited_steps"))
-        chain = records(doc.get("lineage_chain"))
-        if not (
-            type(doc.get("schema_version")) is int
-            and doc.get("schema_version") == UPSTREAM_PROVENANCE_SCHEMA_VERSION
-            and doc.get("mode") == "continuation"
-            and doc.get("source_workspace_id") == source
-            and entry == branch.get("source_step") == doc.get("branch_step")
-            and entry in names
-            and set(inherited) == set(names[: names.index(entry)])
-            and chain
-            and chain[-1].get("workspace_id") == source
+        if doc.get("source_workspace_id") != source or doc.get("entry_step") != branch.get(
+            "source_step"
         ):
             return {}
         members = {
@@ -196,8 +250,10 @@ class Workspace(ArtifactTree):
             for row in records(self.project.get("workspaces"))
             if identifier(row.get("workspace_id")) and row.get("status") != "archived"
         }
-        owners = {row["workspace_id"] for row in chain if identifier(row.get("workspace_id"))}
-        if source not in members or self.workspace_id in owners:
+        if source not in members or any(
+            hop.get("workspace_id") == self.workspace_id
+            for hop in records(doc.get("lineage_chain"))
+        ):
             return {}
         pending = {}
         executed = self.executed_steps
@@ -210,12 +266,7 @@ class Workspace(ArtifactTree):
             if (
                 not identifier(owner)
                 or owner not in members
-                or owner not in owners
-                or any(
-                    prior.get(key) != step.get(key)
-                    for key in ("state", "directory", "active_generation_id", "manifest_sha256")
-                )
-                or not self.generation_ok(step)
+                or not self._inherited_response(doc, step)
             ):
                 return {}
             pending[name] = owner
@@ -334,7 +385,7 @@ class Workspace(ArtifactTree):
         if state and (state.get("step") != step["name"] or not self._agrees(step, state)):
             return False
         generations = folder / ".generations"
-        head = mapping(self.read_json(generations / "head.json"))
+        head = mapping(self.read_json(generations / HEAD_NAME))
         if not attempt and not expected and not head:
             if self.flow.get("schema_version") == 3:
                 return False
@@ -348,7 +399,7 @@ class Workspace(ArtifactTree):
             or head.get("manifest_sha256") != expected
         ):
             return False
-        return self.digest(generations / attempt / "artifact-manifest.v1.json") == expected
+        return self.digest(generations / attempt / MANIFEST_NAME) == expected
 
 
 def quantity(value: object) -> int | None:

@@ -42,6 +42,7 @@ from chipcompiler.engine.workspace.provenance import (
     build_upstream_provenance,
     entry_input_digests,
     read_upstream_provenance,
+    validate_retained_lineage,
     write_upstream_provenance,
 )
 from chipcompiler.project.runtime_processes import is_run_history_file
@@ -52,6 +53,19 @@ _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
 WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
+
+
+def _validate_fork_metadata(source: Path) -> None:
+    home = source / "home"
+    for path in (
+        home,
+        source / "log",
+        home / "flow.json",
+        home / SNAPSHOT_FILENAME,
+        home / UPSTREAM_PROVENANCE_FILENAME,
+    ):
+        if path.is_symlink():
+            raise WorkspaceLifecycleError("workspace_invalid", f"Linked workspace metadata: {path}")
 
 
 def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> None:
@@ -88,7 +102,7 @@ def publish_copied_workspace(
     source_workspace_id: str = "",
     target_workspace_id: str = "",
     prepare_workspace: Callable[[Any, DerivePlan, dict[str, Any] | None], None],
-    rewrite_target: Callable[[Path, Path], None] | None = None,
+    rewrite_target: Callable[[Path, Path, DerivePlan], None] | None = None,
     commit_workspace: WorkspacePublisher | None = None,
 ) -> Any:
     """Copy ``source_directory`` into a staged sibling, snapshot, and atomically publish.
@@ -124,6 +138,7 @@ def publish_copied_workspace(
                         return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
+        _validate_fork_metadata(source)
         if not (source / "home" / SNAPSHOT_FILENAME).is_file():
             raise WorkspaceLifecycleError(
                 "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
@@ -139,6 +154,7 @@ def publish_copied_workspace(
             bounded=command_spec.get("bounded"),
             prior_provenance=prior_provenance,
         )
+        validate_retained_lineage(source, records, plan.hardlink_dirs)
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -161,19 +177,21 @@ def publish_copied_workspace(
                 # must never become a seemingly valid regular copy that way.
                 sealed = ".generations" in directory.relative_to(source).parts
                 proof = directory == source / "home"
+                history = directory == source / "log"
                 if any(
                     (directory / name).is_symlink()
                     for name in names
                     if sealed
                     or name == ".generations"
                     or (proof and name == UPSTREAM_PROVENANCE_FILENAME)
+                    or (history and name.endswith(".events.jsonl"))
                 ):
                     raise WorkspaceLifecycleError(
                         "workspace_invalid", f"Linked generation or lineage in {directory}"
                     )
                 if directory == source / "home":
                     return [name for name in names if name == _REPLAY_VIEW_FILENAME]
-                if directory == source / "log":
+                if history:
                     return [name for name in names if is_run_history_file(name)]
                 return []
 
@@ -205,7 +223,7 @@ def publish_copied_workspace(
                 workspace, workspace_id=target_workspace_id or None, cause=cause
             )
             if rewrite_target is not None:
-                rewrite_target(staging, target)
+                rewrite_target(staging, target, plan)
             if command_id:
                 write_workspace_command(
                     staging,
@@ -309,7 +327,7 @@ def derive_workspace(
 
             save_step_subprocess(workspace.flow, value=step_subprocess)
 
-    def rewrite_target(staging: Path, published: Path) -> None:
+    def rewrite_target(staging: Path, published: Path, plan: DerivePlan) -> None:
         clean_configs = unmodified_derived_configs(staging)
         rewritten = rewrite_workspace_json_paths(
             staging,
@@ -318,7 +336,7 @@ def derive_workspace(
                 str(staging),
                 str(published),
             ),
-            inherited_steps=hardlink_top_dirs - {"origin"},
+            inherited_steps=plan.hardlink_dirs - {"origin"},
         )
         rewrite_workspace_tcl_paths(
             staging,

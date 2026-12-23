@@ -3,6 +3,11 @@
 from functools import partial
 from pathlib import Path
 
+from chipcompiler.data.artifacts.manifest import HEAD_NAME as HEAD_NAME
+from chipcompiler.data.artifacts.manifest import MANIFEST_NAME as MANIFEST_NAME
+from chipcompiler.data.artifacts.manifest import (
+    normalize_artifact_relpath as normalize_artifact_relpath,
+)
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.utility import directory
 from chipcompiler.utility.directory import _raise_dir_open_error as _raise_dir_open_error
@@ -13,36 +18,6 @@ ensure_subdir_nofollow = partial(directory.ensure_subdir_nofollow, error_cls=Wor
 open_dir_nofollow = partial(directory.open_dir_nofollow, error_cls=WorkspaceError)
 validate_single_component = partial(directory.validate_single_component, error_cls=WorkspaceError)
 verify_dir_fd_identity = partial(directory.verify_dir_fd_identity, error_cls=WorkspaceError)
-
-MANIFEST_NAME = "artifact-manifest.v1.json"
-HEAD_NAME = "head.json"
-
-
-def normalize_artifact_relpath(relative_path: str) -> str:
-    """Normalize a relative artifact path while preserving dot-prefixed filenames (R8-05)."""
-    if not isinstance(relative_path, str) or "\x00" in relative_path:
-        raise WorkspaceError(
-            "artifact.path_traversal",
-            f"Artifact path must be a valid relative string: {relative_path!r}",
-            category="auth_security",
-        )
-    raw = relative_path.replace("\\", "/")
-    while raw.startswith("./"):
-        raw = raw[2:]
-    if not raw or raw.startswith("/"):
-        raise WorkspaceError(
-            "artifact.path_traversal",
-            f"Artifact path must be relative and non-empty: {relative_path!r}",
-            category="auth_security",
-        )
-    parts = [part for part in raw.split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        raise WorkspaceError(
-            "artifact.path_traversal",
-            f"Artifact path escapes generation root: {relative_path!r}",
-            category="auth_security",
-        )
-    return "/".join(parts)
 
 
 def ensure_no_symlink_components(

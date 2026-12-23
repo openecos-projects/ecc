@@ -21,6 +21,7 @@ from chipcompiler.data.types import AnalysisData
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.step.input_bindings import bind_design_inputs
 from chipcompiler.engine.workspace.derive import derive_workspace
+from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.storage.artifacts.handshake import write_response
 from chipcompiler.storage.artifacts.readiness import power_source
@@ -226,8 +227,6 @@ def test_invalid_fork_cannot_recover_from_a_mutable_mirror(source_workspace, tmp
 
 
 def test_fork_rejects_symlink_in_source_generation(source_workspace, tmp_path):
-    from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
-
     link = _publish(source_workspace)
     source = source_workspace.directory
     sealed = _sealed(source, link) / "output/placed.def.gz"
@@ -253,3 +252,97 @@ def test_new_generation_in_immediate_parent_has_a_new_origin(source_workspace, t
     assert _bound(_request(child, accepted)) == _sealed(child, accepted) / "output/placed.def.gz"
     with pytest.raises(WorkspaceError):
         _bound(_request(child, previous))
+
+
+def test_invalid_proof_cannot_be_reissued_by_refork(source_workspace, tmp_path):
+    link = _publish(source_workspace)
+    source = source_workspace.directory
+    parent, child = tmp_path / "parent", tmp_path / "child"
+    derive_workspace(source, parent, reset_from_step="routing")
+    proof = parent / "home/upstream_provenance.json"
+    original = proof.read_bytes()
+    source_bytes = (_sealed(source, link) / "rsp.json").read_bytes()
+
+    def derive_child(**kwargs):
+        return derive_workspace(
+            parent, child, reset_from_step="routing", command_id="retry", **kwargs
+        )
+
+    def assert_refused():
+        with pytest.raises(WorkspaceError):
+            _bound(_request(parent, link))
+        with pytest.raises(WorkspaceLifecycleError) as exc:
+            derive_child()
+        assert exc.value.code == "workspace_invalid"
+        assert not child.exists() and not list(tmp_path.glob(".child.staging-*"))
+
+    for field in ("state", "branch_step", "entry_step", "mode", "source_workspace_path"):
+        doc = json.loads(original)
+        record = doc["inherited_steps"]["timing_optimization"] if field == "state" else doc
+        record[field] = "changed"
+        proof.write_text(json.dumps(doc))
+        assert_refused()
+    proof.write_bytes(b"{")
+    assert_refused()
+    proof.write_bytes(original)
+    moved = tmp_path / "moved-home"
+    proof.parent.rename(moved)
+    proof.parent.symlink_to(moved, target_is_directory=True)
+    assert_refused()
+    proof.parent.unlink()
+    moved.rename(proof.parent)
+    event = parent / "log/prior.events.jsonl"
+    event.parent.mkdir(exist_ok=True)
+    event.symlink_to(proof)
+    with pytest.raises(WorkspaceLifecycleError, match="Linked generation"):
+        derive_child()
+    assert not child.exists() and not list(tmp_path.glob(".child.staging-*"))
+    event.unlink()
+
+    def fail_registration(publish):
+        with publish():
+            assert _bound(_request(child, link)).is_file()
+            raise OSError("registration failed")
+
+    with pytest.raises(OSError, match="registration failed"):
+        derive_child(commit_workspace=fail_registration)
+    assert not child.exists() and not list(tmp_path.glob(".child.staging-*"))
+    assert proof.read_bytes() == original
+    assert (_sealed(source, link) / "rsp.json").read_bytes() == source_bytes
+    assert _bound(_request(parent, link)).is_file()
+    derive_child()
+    sealed = _sealed(child, link) / "rsp.json"
+    original_inode = sealed.stat().st_ino
+    derive_child()
+    assert sealed.stat().st_ino == original_inode
+    assert _bound(_request(child, link)).is_file()
+
+
+def test_each_generation_only_crosses_hops_that_retained_its_step(source_workspace, tmp_path):
+    source = source_workspace.directory
+    timing = _publish(source_workspace)
+    branch, later, earlier = (tmp_path / name for name in ("branch", "later", "earlier"))
+    workspace = derive_workspace(source, branch, reset_from_step="routing")
+    source.rename(tmp_path / "offline-source")
+    power = _publish(workspace, power=True)
+    derive_workspace(branch, later, reset_from_step="emir")
+    branch.rename(tmp_path / "offline-branch")
+    assert _bound(_request(later, timing)).is_file()
+    assert power_source(_request(later, power, power=True)) == (
+        _sealed(later, power) / "output/power.tsv.gz"
+    )
+    derive_workspace(later, earlier, reset_from_step="routing")
+    assert _bound(_request(earlier, timing)).is_file()
+    assert not _sealed(earlier, power).exists()
+    proof = earlier / "home/upstream_provenance.json"
+    doc = json.loads(proof.read_text())
+    doc["lineage_chain"][1]["branch_step"] = "timing_optimization"
+    proof.write_text(json.dumps(doc))
+    with pytest.raises(WorkspaceError):
+        _bound(_request(earlier, timing))
+    with pytest.raises(WorkspaceLifecycleError, match="Cannot verify"):
+        derive_workspace(earlier, tmp_path / "invalid", reset_from_step="routing")
+    # A replacement run beginning at that step does not reuse the damaged proof.
+    fresh = tmp_path / "replace"
+    derive_workspace(earlier, fresh, reset_from_step="timing_optimization")
+    assert not _sealed(fresh, timing).exists()

@@ -4,9 +4,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.handshake import HandshakeError, ResponseStatus, load_response
-from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
 )
@@ -23,6 +21,11 @@ from chipcompiler.data.workspace.provenance import (
     write_upstream_provenance as write_upstream_provenance,
 )
 from chipcompiler.utility import file_digest
+from chipcompiler.data.signoff.lineage import inherited_directory
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
+from chipcompiler.storage.artifacts.handshake import load_verified_response
 
 _LAYOUT_INTEGRITY_ROLES = (
     ("verilog", "_filler.v.gz"),
@@ -31,24 +34,58 @@ _LAYOUT_INTEGRITY_ROLES = (
 )
 
 
-def bounded_origin(provenance: dict[str, Any]) -> dict[str, Any] | None:
-    """Recover the frozen handoff, excluding later continuations and their restart inputs."""
-    if provenance.get("mode") == "bounded":
-        return provenance
-    chain = provenance.get("lineage_chain") or []
-    for index in reversed(range(len(chain))):
-        hop = chain[index]
-        if isinstance(hop, Mapping) and hop.get("mode") == "bounded" and hop.get("workspace_id"):
-            return {
-                "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
-                "mode": "bounded",
-                "source_workspace_id": hop["workspace_id"],
-                "source_workspace_path": hop.get("workspace_path"),
-                "branch_step": hop.get("branch_step"),
-                "lineage_chain": chain[: index + 1],
-                "inherited_steps": provenance.get("inherited_steps", {}),
-            }
-    return None
+def validate_retained_lineage(
+    source: Path, steps: Sequence[Mapping[str, Any]], retained: frozenset[str]
+) -> None:
+    """Check inherited generations before a second fork can issue a fresh proof."""
+    if not retained.difference({"origin"}) or not upstream_provenance_path(source).exists():
+        return
+    prior = read_upstream_provenance(source)
+    if not prior:
+        raise WorkspaceLifecycleError("workspace_invalid", "Invalid upstream provenance")
+    inherited = prior.get("inherited_steps")
+    for step in steps:
+        name, directory = step["name"], step["directory"]
+        attempt = step.get("active_generation_id")
+        manifest = step.get("manifest_sha256")
+        if directory not in retained or step["state"] != StateEnum.Success.value:
+            continue
+        if not attempt and not manifest:
+            continue  # Legacy ledgers retain their original, unverified status.
+        entry = inherited.get(name) if isinstance(inherited, Mapping) else None
+        same_generation = isinstance(entry, Mapping) and (
+            entry.get("active_generation_id") == attempt or entry.get("manifest_sha256") == manifest
+        )
+        # A freshly rerun step is local. For carried generations also require
+        # the previous proof, even for responses with no named output files.
+        if (
+            not attempt
+            or not manifest
+            or (
+                same_generation
+                and inherited_directory(
+                    prior,
+                    steps,
+                    step=name,
+                    directory=directory,
+                    generation_id=attempt,
+                    manifest_sha256=manifest,
+                )
+                is None
+            )
+            or load_verified_response(
+                source / directory,
+                expected_step=name,
+                expected_attempt_id=attempt,
+                expected_manifest_sha256=manifest,
+                require_committed=True,
+                require_success=True,
+            )
+            is None
+        ):
+            raise WorkspaceLifecycleError(
+                "workspace_invalid", f"Cannot verify retained generation for step {name}"
+            )
 
 
 def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:

@@ -1,19 +1,17 @@
 """Atomic req/rsp publication and verification of immutable upstream responses."""
 
-import json
 from pathlib import Path
 
 from chipcompiler.data.handshake.codec import (
     REQ_FILE,
     RSP_FILE,
-    SCHEMA_VERSION,
     HandshakeError,
-    _response_from_json,
-    _table,
     load_response,
+    parse_response_bytes,
     serialize_request,
     serialize_response,
 )
+from chipcompiler.data.handshake.codec import SCHEMA_VERSION as SCHEMA_VERSION
 from chipcompiler.data.handshake.codec import load_request as load_request
 from chipcompiler.data.handshake.messages import (
     ResponseStatus,
@@ -90,11 +88,7 @@ def _load_verified_generation_response(
         rsp_path, rsp_bytes = read_verified_artifact_bytes(
             gen_dir, head.active_generation_id, rsp_entry
         )
-        parsed = json.loads(rsp_bytes.decode("utf-8"))
-        table = _table(parsed, str(rsp_path))
-        if table.get("schema_version") != SCHEMA_VERSION:
-            return (True, None)
-        response = _response_from_json(table)
+        response = parse_response_bytes(rsp_bytes, source=str(rsp_path))
     except (WorkspaceError, OSError, UnicodeDecodeError, ValueError, HandshakeError):
         return (True, None)
     if response.attempt_id != head.active_generation_id:
