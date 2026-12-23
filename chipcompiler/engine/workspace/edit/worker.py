@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
 from chipcompiler.runtime.worker.process import (
     spawn,
@@ -52,9 +53,7 @@ def execute(request, stage):
         stage / "geometry", thumbnail_path=thumbnail, clock_tree_stage=request["clock_stage"]
     ):
         raise OSError("Could not export geometry")
-    if not (stage / "geometry/geometry.manifest").is_file() or (
-        thumbnail and not thumbnail.is_file()
-    ):
+    if not (stage / GEOMETRY_MANIFEST_PATH).is_file() or (thumbnail and not thumbnail.is_file()):
         raise OSError("Geometry exporter did not produce the requested outputs")
     return result
 

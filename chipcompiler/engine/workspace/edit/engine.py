@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.transaction import (
@@ -32,7 +33,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
-from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
+from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.utility.workspace_lock import workspace_lock
 

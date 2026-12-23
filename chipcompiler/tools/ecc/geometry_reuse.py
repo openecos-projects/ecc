@@ -6,13 +6,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.storage.artifacts.handshake import load_verified_response
-from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic
 

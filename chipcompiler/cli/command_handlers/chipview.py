@@ -14,6 +14,7 @@ from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_workspace_path
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.step import recorded_step_directory
 
 _GEOMETRY_SCHEMA_VERSION = 1
@@ -104,7 +105,7 @@ def _resolve_step_geometry(workspace_dir: Path, requested: str) -> dict:
             "tool": tool,
             "directory": step_dir,
             "output": output_dir,
-            "manifest": output_dir / "geometry" / "geometry.manifest",
+            "manifest": output_dir / GEOMETRY_MANIFEST_PATH,
             "drc_statis": step_dir / "analysis" / "drc_statis.csv",
             "map_root": step_dir / "feature",
         }

@@ -4,6 +4,7 @@ import logging
 import shutil
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.replay.analysis import collect_analysis
 from chipcompiler.replay.artifacts import reference_geometry
@@ -85,7 +86,7 @@ def collect_results(
         geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
         output_dir = getattr(getattr(step, "output", None), "dir", None)
         if geometry_manifest is None and output_dir:
-            geometry_manifest = Path(output_dir) / "geometry/geometry.manifest"
+            geometry_manifest = Path(output_dir) / GEOMETRY_MANIFEST_PATH
         if geometry_manifest:
             manifest_path = Path(geometry_manifest)
             try:

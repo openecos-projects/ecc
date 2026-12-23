@@ -35,7 +35,7 @@ _ARTIFACT_OWNERS = {
     "qor_metrics.json": {"tools/ecc/builder.py", "tools/yosys/builder.py"},
     "qor_hotspots.json": {"tools/ecc/builder.py", "tools/yosys/builder.py"},
     "sta_timing_issues.json": {"tools/ecc/builder.py"},
-    "geometry.manifest": {"tools/ecc/builder.py"},
+    "geometry.manifest": {"data/artifacts/names.py"},
     "subflow.json": {
         "tools/ecc/builder.py",
         "tools/yosys/builder.py",
@@ -66,7 +66,6 @@ _STEP_DIR_ALLOWLIST = {
 _ARTIFACT_ALLOWLIST = {
     "cli/inspection/step_view.py": "CLI reads per-step analysis/checklist artifacts for display",
     "cli/inspection/project_checkers.py": "CLI reads checker QoR metrics",
-    "cli/command_handlers/chipview.py": "CLI reads the exported geometry manifest",
     "cli/command_handlers/signoff_check.py": "CLI reads the workspace checklist",
     "cli/experiments/operations.py": "experiment records read exported checklists",
     "engine/signoff/report_extract.py": "design-report extraction reads analysis/report artifacts",
@@ -241,6 +240,20 @@ def test_guard_rejects_an_artifact_name_outside_its_owner(tmp_path):
     ]
 
 
+def test_geometry_manifest_name_has_one_owner(tmp_path):
+    for module in (
+        "data/artifacts/names.py",
+        "tools/ecc/builder.py",
+        "cli/command_handlers/chipview.py",
+    ):
+        _write(tmp_path, module, 'NAME = "geometry.manifest"\n')
+
+    assert scan(tmp_path) == [
+        ("cli/command_handlers/chipview.py", 1, "artifact-name", "geometry.manifest"),
+        ("tools/ecc/builder.py", 1, "artifact-name", "geometry.manifest"),
+    ]
+
+
 def test_guard_rejects_a_direct_ledger_write_outside_the_owners(tmp_path):
     _write(
         tmp_path,
@@ -320,7 +333,6 @@ _ARTIFACT_ALLOWLIST_CEILING = frozenset(
     {
         "cli/inspection/step_view.py",
         "cli/inspection/project_checkers.py",
-        "cli/command_handlers/chipview.py",
         "cli/command_handlers/signoff_check.py",
         "cli/experiments/operations.py",
         "engine/signoff/report_extract.py",
