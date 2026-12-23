@@ -25,6 +25,7 @@ SCHEMAS = (
         "0",
         applies="routing",
         description="Export routing metrics as CSV.",
+        reporting_only=True,
         choices=("0", "1"),
     ),
     config_param(
@@ -34,6 +35,7 @@ SCHEMAS = (
         "0",
         applies="routing",
         description="Export routing intermediate results.",
+        reporting_only=True,
         choices=("0", "1"),
     ),
 )
