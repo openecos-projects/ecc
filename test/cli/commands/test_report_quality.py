@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from chipcompiler.analysis.qor.metrics_contract import QOR_METRICS_SCHEMA_VERSION
 from chipcompiler.cli import main
+from chipcompiler.data.artifacts.names import QOR_METRICS_PATH
 
 
 @pytest.fixture
@@ -99,6 +101,45 @@ def test_text_output_infers_managed_workspace(example_project, capsys, monkeypat
     text = capsys.readouterr().out
     assert "baseline @ 12" in text and "synthesis" in text and "12.00" in text
     assert not (example_project / "analysis").exists()
+
+
+def test_single_run_text_shows_measured_zero_and_missing_objective(example_project, capsys):
+    path = example_project / "baseline" / "01_synthesis" / QOR_METRICS_PATH
+    path.parent.mkdir()
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": QOR_METRICS_SCHEMA_VERSION,
+                "status": "success",
+                "step": "synthesis",
+                "tool": "example",
+                "metrics": [
+                    {"id": "synthesis_cell_area", "value": 14.2, "unit": "um^2"},
+                    {"id": "synthesis_wire_count", "value": 0, "unit": "count"},
+                ],
+            }
+        )
+    )
+    args = [
+        "report",
+        "quality",
+        "--plain",
+        "--project",
+        str(example_project),
+        "--objective",
+        "die_area",
+        "--constraint",
+        '{"metric":"synthesis_wire_count","operator":"<=","value":2,"unit":"count"}',
+    ]
+    assert main.run(args) == 0
+    rows = capsys.readouterr().out.splitlines()
+    assert [row.split() for row in rows if row.startswith("Measured")] == [
+        ["Measured", "die_area", "-", "um^2"],
+        ["Measured", "synthesis_wire_count", "0", "count"],
+        ["Measured", "synthesis_cell_area", "14.2", "um^2"],
+    ]
+    current = next(row for row in rows if row.startswith("synthesis "))
+    assert current.split()[1:3] == ["12.00", "-"]
 
 
 @pytest.mark.parametrize(
