@@ -62,6 +62,41 @@ def _write_report(report_name, default_filename, content, command_input, ctx, ex
     return CommandResult.ok([record])
 
 
+def _resolve_compare_workspace_dir(compare_arg: str, ctx: CommandContext) -> str | None:
+    expanded = os.path.expanduser(compare_arg)
+    if os.path.isdir(expanded):
+        return os.path.abspath(expanded)
+    if ctx.project:
+        from chipcompiler.project.manifest import load_manifest
+
+        try:
+            manifest = load_manifest(ctx.project)
+        except Exception:
+            manifest = None
+        if manifest is not None:
+            for ws_entry in getattr(manifest, "workspaces", ()):
+                ws_id = getattr(ws_entry, "workspace_id", None)
+                ws_name = getattr(ws_entry, "name", None)
+                ws_path = getattr(ws_entry, "workspace_path", None)
+                if compare_arg in (ws_id, ws_name) and ws_path and os.path.isdir(ws_path):
+                    return ws_path
+        direct = os.path.join(ctx.project, compare_arg)
+        if os.path.isdir(direct):
+            return os.path.abspath(direct)
+    return None
+
+
+def _load_compare_workspace(baseline_dir: str):
+    import inspect
+
+    from chipcompiler.storage.workspace import load_workspace
+
+    load_kwargs = (
+        {"read_only": True} if "read_only" in inspect.signature(load_workspace).parameters else {}
+    )
+    return load_workspace(baseline_dir, **load_kwargs)
+
+
 def qor(command_input, ctx: CommandContext) -> CommandResult:
     workspace, failure = resolve_loaded_workspace(command_input, ctx)
     if failure is not None:
@@ -77,6 +112,51 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
         content = generate_qor_report(workspace, report)
     except Exception as exc:
         return CommandResult.err([error_record("report_failed", reason=str(exc))])
+
+    delta_obj = None
+    compare_arg = getattr(command_input, "compare", None)
+    if compare_arg:
+        baseline_dir = _resolve_compare_workspace_dir(compare_arg, ctx)
+        if baseline_dir is None:
+            return CommandResult.err(
+                [
+                    error_record(
+                        "compare_workspace_missing",
+                        baseline=compare_arg,
+                        reason=f"baseline workspace not found: {compare_arg}",
+                    )
+                ]
+            )
+        try:
+            from chipcompiler.analysis.qor.delta import compare_qor_analyses, render_qor_delta
+            from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
+
+            baseline_ws = _load_compare_workspace(baseline_dir)
+            if baseline_ws is None:
+                raise ValueError(f"failed to load baseline workspace: {baseline_dir}")
+            baseline_report = build_qor_report(baseline_ws)
+            try:
+                cur_inputs = load_workspace_qor_inputs(workspace)
+                base_inputs = load_workspace_qor_inputs(baseline_ws)
+            except Exception:
+                cur_inputs = base_inputs = None
+            delta_obj = compare_qor_analyses(
+                report,
+                baseline_report,
+                current_inputs=cur_inputs,
+                baseline_inputs=base_inputs,
+            )
+            content = content + "\n\n" + render_qor_delta(delta_obj)
+        except Exception as exc:
+            return CommandResult.err(
+                [
+                    error_record(
+                        "compare_workspace_failed",
+                        baseline=compare_arg,
+                        reason=str(exc),
+                    )
+                ]
+            )
 
     extra = {
         "design": report.design,
@@ -94,6 +174,8 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
         ],
         "inspect": disclosure_cmd("ecc signoff inspect", ctx.project, ctx.run_id),
     }
+    if delta_obj is not None:
+        extra["compare_verdict"] = delta_obj.verdict
     if command_input.output.json:
         to_dict = getattr(report, "to_dict", None)
         if not callable(to_dict):
@@ -101,6 +183,8 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
                 [error_record("report_failed", reason="QoR report has no JSON serializer")]
             )
         extra["qor"] = to_dict()
+        if delta_obj is not None:
+            extra["delta"] = delta_obj.to_dict()
 
     result = _write_report(
         "qor",

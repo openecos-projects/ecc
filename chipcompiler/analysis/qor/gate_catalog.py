@@ -100,6 +100,15 @@ WORKSPACE_GATES = (
         only_if_in_flow=True,
     ),
     WorkspaceGateSpec(
+        "GATE_LEC",
+        "LEC",
+        SkippableStepEnum.POST_ROUTE_LEC.value,
+        "",
+        (),
+        only_if_in_flow=True,
+        blocks_tapeout=True,
+    ),
+    WorkspaceGateSpec(
         "GATE_SETUP_SLACK",
         "STA",
         "sta",

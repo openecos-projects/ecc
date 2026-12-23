@@ -202,15 +202,172 @@ def _count_gate(spec: WorkspaceGateSpec, inputs) -> FeasibilityGate:
     )
 
 
+def _lec_gate(spec: WorkspaceGateSpec, inputs) -> FeasibilityGate:
+    state = inputs.step_state(spec.step)
+    predicate = "lec_status == 'proven'"
+    if state != StateEnum.Success.value:
+        return FeasibilityGate(
+            id=spec.id,
+            stage=spec.stage,
+            state="unavailable",
+            predicate=predicate,
+            blocks_tapeout=spec.blocks_tapeout,
+            metrics=[],
+            availability="not_verified",
+        )
+    lec_status = getattr(inputs, "lec_status", None)
+    lec_reason = getattr(inputs, "lec_reason", None)
+    if lec_status == "proven":
+        return FeasibilityGate(
+            id=spec.id,
+            stage=spec.stage,
+            state="passed",
+            predicate=predicate,
+            blocks_tapeout=spec.blocks_tapeout,
+            metrics=[],
+        )
+    if lec_status in ("not_equivalent", "failed", "falsified", "incomplete", "stale"):
+        return FeasibilityGate(
+            id=spec.id,
+            stage=spec.stage,
+            state="failed",
+            predicate=predicate,
+            blocks_tapeout=spec.blocks_tapeout,
+            metrics=[],
+            reason=lec_reason or f"post_route_lec status is {lec_status!r}",
+        )
+    return FeasibilityGate(
+        id=spec.id,
+        stage=spec.stage,
+        state="unavailable",
+        predicate=predicate,
+        blocks_tapeout=spec.blocks_tapeout,
+        metrics=[],
+        availability="corrupt",
+        reason=lec_reason or "post_route_lec result is missing or unparseable",
+    )
+
+
+def _should_include_gate(spec: WorkspaceGateSpec, inputs) -> bool:
+    if not spec.only_if_in_flow:
+        return True
+    state = inputs.step_state(spec.step)
+    if state is None:
+        return False
+    if spec.id == "GATE_LEC":
+        skipped_steps = getattr(inputs, "skipped_steps", ())
+        if state == StateEnum.Skipped.value or spec.step in skipped_steps:
+            return False
+    return True
+
+
+def _gate_slack_ws(
+    gates: list[FeasibilityGate], gate_id: str, inputs, metric_id: str
+) -> float | None:
+    for gate in gates:
+        if (
+            gate.id == gate_id
+            and gate.timing_slack is not None
+            and gate.timing_slack.ws_ns is not None
+        ):
+            return gate.timing_slack.ws_ns
+    return inputs.value(metric_id)
+
+
+def _build_closure_gap(
+    failure_domain: str,
+    blocking_gates: list[FeasibilityGate],
+    inputs,
+) -> str | None:
+    if failure_domain == "none":
+        return None
+    failed_ids = {gate.id for gate in blocking_gates if gate.state == "failed"}
+    drc = inputs.value("drc_count")
+    lvs = inputs.value("lvs_count")
+    ant = inputs.value("antenna_violation_count")
+    harden = inputs.value("harden_artifact_missing_count")
+    setup_ws = _gate_slack_ws(blocking_gates, "GATE_SETUP_SLACK", inputs, "sta_setup_wns")
+    hold_ws = _gate_slack_ws(blocking_gates, "GATE_HOLD_SLACK", inputs, "sta_hold_wns")
+    setup_nvp = inputs.value("sta_setup_violation_count")
+    hold_nvp = inputs.value("sta_hold_violation_count")
+
+    if failure_domain == "timing_only":
+        parts = []
+        if setup_ws is not None and setup_ws < 0:
+            parts.append(f"Setup {setup_ws:.3f} ns")
+        elif "GATE_SETUP_NVP" in failed_ids:
+            count = int(setup_nvp) if setup_nvp is not None else 0
+            parts.append(f"Setup NVP {count}")
+        if hold_ws is not None and hold_ws < 0:
+            parts.append(f"Hold {hold_ws:.3f} ns")
+        elif "GATE_HOLD_NVP" in failed_ids:
+            count = int(hold_nvp) if hold_nvp is not None else 0
+            parts.append(f"Hold NVP {count}")
+        clean_phys = []
+        if drc == 0:
+            clean_phys.append("0 DRC")
+        if lvs == 0:
+            clean_phys.append("0 LVS")
+        suffix = f" ({', '.join(clean_phys)})" if clean_phys else ""
+        return (", ".join(parts) or "Timing violation") + suffix
+
+    if failure_domain == "physical_only":
+        parts = []
+        if "GATE_DRC" in failed_ids and drc is not None:
+            n = int(drc)
+            parts.append(f"{n} DRC violation{'s' if n != 1 else ''}")
+        if "GATE_LVS" in failed_ids and lvs is not None:
+            n = int(lvs)
+            parts.append(f"{n} LVS violation{'s' if n != 1 else ''}")
+        if "GATE_ANTENNA" in failed_ids and ant is not None:
+            n = int(ant)
+            parts.append(f"{n} Antenna violation{'s' if n != 1 else ''}")
+        if "GATE_LEC" in failed_ids:
+            parts.append("LEC failed")
+        suffix = f" (+{setup_ws:.3f} ns setup)" if setup_ws is not None and setup_ws >= 0 else ""
+        return (", ".join(parts) or "Physical violation") + suffix
+
+    if failure_domain == "artifacts_only":
+        if harden is not None:
+            n = int(harden)
+            return f"{n} missing harden artifact{'s' if n != 1 else ''}"
+        return "Harden artifacts missing"
+
+    # physical_and_timing
+    parts = []
+    if "GATE_DRC" in failed_ids and drc is not None:
+        parts.append(f"DRC {int(drc)}")
+    if "GATE_LVS" in failed_ids and lvs is not None:
+        parts.append(f"LVS {int(lvs)}")
+    if "GATE_ANTENNA" in failed_ids and ant is not None:
+        parts.append(f"Antenna {int(ant)}")
+    if "GATE_LEC" in failed_ids:
+        parts.append("LEC failed")
+    if "GATE_HARDEN_ARTIFACTS" in failed_ids and harden is not None:
+        parts.append(f"Harden missing {int(harden)}")
+    if setup_ws is not None and setup_ws < 0:
+        parts.append(f"Setup {setup_ws:.3f} ns")
+    elif "GATE_SETUP_NVP" in failed_ids and setup_nvp is not None:
+        parts.append(f"Setup NVP {int(setup_nvp)}")
+    if hold_ws is not None and hold_ws < 0:
+        parts.append(f"Hold {hold_ws:.3f} ns")
+    elif "GATE_HOLD_NVP" in failed_ids and hold_nvp is not None:
+        parts.append(f"Hold NVP {int(hold_nvp)}")
+    return ", ".join(parts) if parts else "Physical and timing violations"
+
+
 def evaluate_feasibility(inputs) -> Feasibility:
     gates = [
-        _slack_gate(spec, inputs) if spec.tns_metric else _count_gate(spec, inputs)
+        _lec_gate(spec, inputs)
+        if spec.id == "GATE_LEC"
+        else (_slack_gate(spec, inputs) if spec.tns_metric else _count_gate(spec, inputs))
         for spec in WORKSPACE_GATES
-        if not (spec.only_if_in_flow and inputs.step_state(spec.step) is None)
+        if _should_include_gate(spec, inputs)
     ]
 
     blocking_gates = [gate for gate in gates if gate.blocks_tapeout]
-    if any(gate.state == "failed" for gate in blocking_gates):
+    failed_blocking = [gate for gate in blocking_gates if gate.state == "failed"]
+    if failed_blocking:
         status = _PHYSICAL_FAIL
     elif any(gate.availability == "corrupt" for gate in blocking_gates):
         status = _UNKNOWN
@@ -218,4 +375,32 @@ def evaluate_feasibility(inputs) -> Feasibility:
         status = _NOT_VERIFIED
     else:
         status = _PASS
-    return Feasibility(status=status, gates=gates)
+
+    if status == _PHYSICAL_FAIL:
+        failed_sta = [g for g in failed_blocking if g.stage == "STA"]
+        failed_phys = [g for g in failed_blocking if g.stage in ("DRC", "LVS", "ANTENNA", "LEC")]
+        failed_harden = [g for g in failed_blocking if g.stage == "HARDEN"]
+        if failed_sta and not failed_phys and not failed_harden:
+            verdict = "TIMING_FAIL"
+            failure_domain = "timing_only"
+        elif (failed_phys or failed_harden) and failed_sta:
+            verdict = _PHYSICAL_FAIL
+            failure_domain = "physical_and_timing"
+        elif failed_harden and not failed_phys and not failed_sta:
+            verdict = _PHYSICAL_FAIL
+            failure_domain = "artifacts_only"
+        else:
+            verdict = _PHYSICAL_FAIL
+            failure_domain = "physical_only"
+    else:
+        verdict = status
+        failure_domain = "none"
+
+    closure_gap = _build_closure_gap(failure_domain, blocking_gates, inputs)
+    return Feasibility(
+        status=status,
+        gates=gates,
+        verdict=verdict,
+        failure_domain=failure_domain,
+        closure_gap=closure_gap,
+    )

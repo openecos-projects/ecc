@@ -37,6 +37,7 @@ graph LR
 
 ```bash
 ecc report qor --project gcd          # 写 signoff/gcd_qor_report.txt
+ecc report qor --compare ws_0001      # 对比基线工作区并输出 QoR Delta
 ecc report qor --plain                # key=value 摘要（脚本可解析）
 ecc report qor -o /tmp/qor.txt        # 自定义输出路径
 ```
@@ -176,13 +177,14 @@ Q_summary = 0.0                          若 Feasibility = PHYSICAL_FAIL（否�
 
 若可行性为 PASS，采用 balanced 权重，各维分数为 (100, 100, 100, null, 50)，则覆盖率为 0.85，加权平均为 77.5/0.85 = 91.18。总分为 0.80·91.18 + 0.20·50 = 82.94。鲁棒性仅 50 分，状态色最高为 ORANGE。若可行性为 NOT_VERIFIED 或 UNKNOWN，`scalar_summary` 的分数仍为 null，状态为 NOT_RATED；可选的 `interim_summary` 可根据已评估维度给出进度分。阻断性物理签核失败时最终分数仍为 0。
 
-## 5. 可行性门禁（11 条）
+## 5. 可行性门禁（12 条）
 
 | 门禁 | 阶段 | 输入指标 | 通过谓词 |
 |---|---|---|---|
 | GATE_DRC | DRC | `drc_count` | == 0 |
 | GATE_LVS | LVS | `lvs_count` | == 0 |
 | GATE_ANTENNA | Antenna | `antenna_violation_count` | == 0（要求 `antenna_signal_net_count > 0`、`antenna_gate_pin_count > 0`；仅当流程含 `antenna_check` 时评估） |
+| GATE_LEC | LEC | `post_route_lec` 结果 JSON | `status == "proven"`（仅当流程含 `post_route_lec` 且未 `Skipped` 时评估） |
 | GATE_SETUP_SLACK | STA | `sta_setup_wns`（WS） | ≥ 0.0 ns |
 | GATE_HOLD_SLACK | STA | `sta_hold_wns`（WS） | ≥ 0.0 ns |
 | GATE_SETUP_NVP | STA | `sta_setup_violation_count` | == 0 |
@@ -259,7 +261,8 @@ QoR 读取工作区参数（`<workspace>/home/params.toml` 的 `[params]` 表，
 | `qor_profile` | `balanced` / `timing_critical` / `low_power` / `area_optimized` | 总分权重档案（§4.2） | `balanced` |
 | `qor_power_budget_w` | 正数，单位**瓦**（如 `0.5`） | 申报功耗预算，激活 Q_P（§3.4） | 基线回退见 §3.4 |
 | `qor_power_baseline_w` | 正数，单位瓦 | 缺预算时的可选功耗参考 | 未声明 |
-| `qor_calibration_preset` | `default` / `aggressive` / `conservative` | 阈值预设，记录到 `calibration_preset` | `default` |
+| `qor_calibration_preset` | `default` / `ics55_9t` / `aggressive` / `conservative` | 阈值预设，记录到 `calibration_preset` | `default` |
+| `qor_agent_priors_path` | 文件路径（或环境变量 `ECC_AGENT_PRIORS_PATH`） | 加载 Schema v1 `agent_priors.json` 经验先验校准叠加层 | 内置 ICS55 9T 常量 |
 | `frequency_max` | 正数，MHz | 目标频率 → T_clk = 1000/frequency_max，Q_T/Q_R 及 guardband 的基准 | 综合已有参数（见 [配置参考](ecc-config-ref.cn.md)） |
 
 设置方式（当前版本，参数为工作区局部）：
@@ -421,11 +424,18 @@ Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required
 - **陈旧检测**：报告内 `flow_steps` 快照与当前 `home/flow.json` 不一致（如手改/重跑后报告未刷新）→ 视同无报告，一律 **NOT_RATED**——宁可缺分，不可错分。重跑任意一步即恢复。
 - 逐步指标明细、跨 workspace 指标对比、趋势与回归检测仍读各步 `qor_metrics.json`，仅作数据展示，不产生分数。
 
-## 11. 从 V3 迁移到 V4
+## 11. 从 V3/V4 演进到 V5 增量契约
 
-工作区报告继续使用 `schema_version: 3`，写入端用 `scoring_engine: "qor-v4"` 标识新算法。读取端同时接受 `"qor-v3"` 和 `"qor-v4"`，展示记录中的分数。比较历史结果时应按引擎、profile 和校准预设分组，或在相同设置下重新生成两份报告。相同工件在两版算法下可能因时序裕量、布线证据或最低分维度而得到不同分数。
+工作区报告继续使用 `schema_version: 3` 与 `scoring_engine: "qor-v4"`，所有 V5 增强均作为向后兼容的可选增量字段发布（不破坏下游消费方）：
 
-可选的 `calibration_preset` 取值为 `default`、`aggressive` 或 `conservative`。读取旧记录时允许缺少预设和 `interim_summary`。Snapshot 的 `qorSnapshotExtension` 使用 `schemaVersion: 1`，可选字段为 `interimScore`、`interimStatus`、`calibrationPreset`。进度分与最终签核评分应分别展示。
+- **可行性细分与收敛距离**：`feasibility.verdict`（区分纯时序失败 `TIMING_FAIL` 与物理失败 `PHYSICAL_FAIL`）、`feasibility.failure_domain`（`none` / `timing_only` / `physical_only` / `physical_and_timing` / `artifacts_only`）、`feasibility.closure_gap` 与 `GATE_LEC` 阻断门禁。
+- **被阻断时的连续质量潜力与细化评级封顶**：`quality_potential_summary` 在 `PHYSICAL_FAIL`（`scalar_summary.score == 0.0`）时仍给出连续质量分；核心维度（`timing`/`interconnect` ≥ 75）健康时，次要维度位于 `[40, 60)` 仅封顶至 `YELLOW` 而非 `ORANGE`。
+- **ICS55 9T 校准与先验叠加层**：默认及 `ics55_9t` 预设放宽 `hold_guardband_ns=0.03`、`tau_area_max=0.78`、`tau_area_hard_max=0.90`、`tau_area_growth_pref=1.20`、`tau_skew_pref=0.05`、`tau_pvt_hold_pref_ns=0.20`，支持小规模/MPC66 面积放宽，识别并排除占位合成 EMIR（`ics55_synthetic.tech`）对 `Q_R` 的虚高加权，并支持通过 `qor_agent_priors_path` / `ECC_AGENT_PRIORS_PATH` 叠加 `agent_priors.json`（记录于 `priors_source`）。
+- **归一化功耗参考与轨迹/路径剖析**：未声明功耗预算时 `Q_P` 保持 `UNKNOWN`，同时发布 `power.normalized_uw_per_mhz_kgate` 与 `advisory_band`；新增 `critical_path_anatomy`、`stage_trajectory`、`pre_route_early_warning`。
+- **7 级物理优先分诊与可执行处方**：诊断按 `priority_tier`（P0 面积不可行/MPC66 溢出 → P1 物理 DRC/LVS/LEC/拥塞悬崖 → P2 Hold → P3 TDRC → P4 Setup 4 路归因 → P5 面积/功耗/鲁棒性 → P6 过约束机会）排序并合并重复的 NVP 噪声，输出带合法 ECC CLI 参数补丁和护栏的 `prescriptions`。
+- **跨工作区对比**：`ecc report qor --compare <baseline>` 计算并渲染与基线工作区的指标和分数 Delta（`--json` 输出含 `delta` 字段）。
+
+读取端同时接受 `"qor-v3"` 和 `"qor-v4"`。可选的 `calibration_preset` 取值为 `default`、`ics55_9t`、`aggressive` 或 `conservative`。Snapshot 的 `qorSnapshotExtension` 保持 `schemaVersion: 1` 完全兼容。
 
 ## 12. 排查评分问题
 

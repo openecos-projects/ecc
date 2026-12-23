@@ -20,6 +20,9 @@ class TestSchemaParity:
             "source_path": None,
             "source_kind": None,
             "corner": None,
+            "normalized_uw_per_mhz_kgate": None,
+            "advisory_band": "UNKNOWN",
+            "reference_kind": "none",
         }
 
     def test_supplementary_features_are_published_and_validated(self):

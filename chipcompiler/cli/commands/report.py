@@ -84,6 +84,13 @@ def snapshot_cmd(
 def qor_cmd(
     *,
     output_path: OutputPathOption = None,
+    compare: Annotated[
+        str | None,
+        typer.Option(
+            "--compare",
+            help="Baseline workspace name or path to compare QoR delta against",
+        ),
+    ] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -94,6 +101,7 @@ def qor_cmd(
         project=project_options(project),
         workspace=workspace,
         output_path=output_path,
+        compare=compare,
     )
     _finish("qor", command_input, report_handlers.qor)
 
