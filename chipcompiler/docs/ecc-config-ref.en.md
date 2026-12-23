@@ -1333,6 +1333,11 @@ Changing project parameters alone does not update an existing workspace:
 select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
 The bundled synthetic technology is flow-test data, not foundry signoff data.
 
+For older projects and workspace JSON, remove `supply_ground_pins`. If the
+old mapping was nonempty, verify each power and return-ground **net** in the
+DEF before setting `supply_ground_nets`. Pin names can differ from net names.
+ECC rejects nonempty legacy mappings even if both keys are present.
+
 `supply_ground_nets` defaults to `{}`. It maps DEF power-net names to
 return-ground **net names** only where Liberty leaves them unspecified; it
 neither overrides a known Liberty association nor changes voltages, power, or

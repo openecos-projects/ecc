@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
+from chipcompiler.data.config_params.emir import LEGACY_SUPPLY_MESSAGE
 from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
 from chipcompiler.data.config_params.klayout import SCHEMAS as KLAYOUT_SCHEMAS
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
@@ -632,6 +633,9 @@ def parse_toml_params(params_table, pdk: str | None = None):
 
     def visit(path, value, step=None):
         key = ".".join(path)
+        if key == "emir.supply_ground_pins" and value:
+            errors.append(LEGACY_SUPPLY_MESSAGE)
+            return
         schema = lookup_schema(key)
         if schema:
             if step is not None:

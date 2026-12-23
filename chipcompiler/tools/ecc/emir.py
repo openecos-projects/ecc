@@ -6,6 +6,7 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.data.config_params.emir import LEGACY_SUPPLY_MESSAGE
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
@@ -41,6 +42,10 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     discard_ir_snapshot(step.data.steps[StepEnum.EMIR.value])
     config = json_read(workspace.config[StepEnum.EMIR.value])
+    if config.get("supply_ground_pins"):
+        workspace.logger.error(LEGACY_SUPPLY_MESSAGE)
+        sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
+        return False
     allow_unmapped = config.get("allow_unmapped_pg_pins", False)
     if allow_unmapped:
         workspace.logger.warning(

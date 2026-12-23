@@ -6,6 +6,7 @@ import pytest
 from chipcompiler.data import (
     EccStep,
     OriginDesign,
+    StateEnum,
     StepEnum,
     Workspace,
     build_workspace_config_paths,
@@ -24,7 +25,7 @@ from chipcompiler.tools.ecc.emir import technology_is_synthetic
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
-from test.flow_fixture import publish_response
+from test.flow_fixture import current_flow_document, publish_response
 
 
 def test_emir_default_technology_path_uses_workspace_config_copy(
@@ -194,6 +195,24 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ]
 
 
+@pytest.mark.parametrize("nets", [{}, {"VDDIO": "VSSIO"}])
+def test_emir_requires_explicit_migration_of_legacy_workspace_pins(
+    emir_case, caplog, monkeypatch, nets
+):
+    workspace, step, module, save_data = emir_case
+    path = workspace.config[StepEnum.EMIR.value]
+    config = json_read(path)
+    config["supply_ground_pins"] = {"VDDD": "VSSD"}
+    config["supply_ground_nets"] = nets
+    assert json_write(path, config)
+    monkeypatch.setattr(workspace.logger.logger, "propagate", True)
+
+    assert runner.run_step(workspace, step, module) is False
+    assert "emir.supply_ground_nets" in caplog.text
+    assert module.method_calls == []
+    save_data.assert_not_called()
+
+
 def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkeypatch):
     import shlex
 
@@ -358,6 +377,19 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
     ]
 
 
+def test_emir_net_pairs_reach_native_file_validation(tmp_path):
+    # An obsolete keyword fails in pybind before it can check the power file.
+    pytest.importorskip("ecc_tools_bin.ecc_py")
+    with pytest.raises(ValueError, match="missing-power.tsv"):
+        ECCToolsModule().init_emir(
+            tmp_path / "emir",
+            tmp_path / "missing-power.tsv",
+            tmp_path / "process.tech",
+            tmp_path / "power.ploc",
+            supply_ground_nets={"VDDIO": "VSSIO"},
+        )
+
+
 def test_emir_without_an_upstream_power_analysis_fails_before_native_init(emir_case, tmp_path):
     workspace, step, module, _save_data = emir_case
     write_request(_emir_request(tmp_path, power=False))
@@ -448,7 +480,8 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
         design=OriginDesign(name="gcd"),
         config={StepEnum.EMIR.value: config_path},
     )
-    step = EccStep(name=StepEnum.EMIR.value, directory=tmp_path / "emir_ecc")
+    step_dir = tmp_path / "emir_ecc"
+    step = EccStep(name=StepEnum.EMIR.value, directory=step_dir)
 
     json_write(
         config_path,
@@ -467,24 +500,20 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
         config_path,
         {"technology_file_path": "/foundry/ics55_tech.tf", "allow_unmapped_pg_pins": False},
     )
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Imcomplete"}],
-    }
+    workspace.flow.data = current_flow_document(
+        [{"name": step.name, "tool": "ecc", "state": StateEnum.Imcomplete.value}]
+    )
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
 
     # Even after step Success, missing supply_coverage.rpt stays unavailable.
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Success"}],
-    }
+    workspace.flow.steps()[0]["state"] = StateEnum.Success.value
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
 
     # Omitted contacts in supply_coverage.rpt warn instead of passing.
-    report_dir = step.directory / "report"
+    report_dir = step_dir / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
     coverage_rpt = report_dir / "supply_coverage.rpt"
     coverage_rpt.write_text(

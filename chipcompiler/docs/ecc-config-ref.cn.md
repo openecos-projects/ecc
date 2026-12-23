@@ -1235,6 +1235,10 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 `--workspace NAME`，然后执行 `ecc run --workspace NAME --only emir`。
 打包的 synthetic 工艺仅用于流程测试，不是 foundry 签核数据。
 
+旧工程和工作区 JSON 需要移除 `supply_ground_pins`。如果旧映射非空，
+请逐对核实 DEF 中的电源和返回地**网络名**，再填写 `supply_ground_nets`。
+引脚名可能与网络名不同。两个键同时存在时，非空的旧映射仍会导致检查失败。
+
 `supply_ground_nets` 默认 `{}`，按 DEF 电源/地**网络名**补齐 Liberty 未指定的返回地，
 不会覆盖已知的 Liberty 配对，也不改变电压、功耗或 DEF 连接，并自动排除衬底井引脚等非金属地脚。
 非零分电源电流没有明确返回地时会报错。iPW 的原生 V2 TSV 保留每个电源

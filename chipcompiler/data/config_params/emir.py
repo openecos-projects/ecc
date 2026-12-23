@@ -1,5 +1,10 @@
 from .common import config_param
 
+LEGACY_SUPPLY_MESSAGE = (
+    "emir.supply_ground_pins uses pin names. Remove it and set emir.supply_ground_nets "
+    "using the power and return-ground net names verified in the DEF."
+)
+
 SCHEMAS = (
     config_param(
         "emir.allow_unmapped_pg_pins",
