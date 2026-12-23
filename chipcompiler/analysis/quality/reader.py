@@ -171,12 +171,11 @@ class Workspace(ArtifactTree):
             and self.generation_ok(step)
         )
 
-    def _inherited_response(self, doc: dict, step: dict) -> bool:
-        """Check a sealed response locally, without reading its potentially large outputs."""
+    def _inherited_outputs(self, doc: dict, step: dict) -> dict[Path, int] | None:
         folder = self.step_dir(step)
         attempt = step.get("active_generation_id")
-        if not folder or not identifier(attempt) or not self.generation_ok(step):
-            return False
+        if not folder or not identifier(attempt):
+            return None
         source = inherited_directory(
             doc,
             self.steps,
@@ -185,20 +184,42 @@ class Workspace(ArtifactTree):
             generation_id=attempt,
             manifest_sha256=step.get("manifest_sha256"),
         )
-        if not source:
+        return self._sealed_outputs(step, source) if source else None
+
+    def _inherited_response(self, doc: dict, step: dict) -> bool:
+        """Check a sealed response locally, without reading its potentially large outputs."""
+        files = self._inherited_outputs(doc, step)
+        if files is None:
             return False
+        # The execution layer verifies output bytes when pinning them. Check
+        # only their local presence and length here, never the recorded path.
+        for path, size in files.items():
+            try:
+                with self._open(path, size) as handle:
+                    if os.fstat(handle.fileno()).st_size != size:
+                        return False
+            except (OSError, ValueError):
+                return False
+        return True
+
+    def _sealed_outputs(self, step: dict, source: Path) -> dict[Path, int] | None:
+        """Verify the sealed output names against a source label without opening it."""
+        folder = self.step_dir(step)
+        attempt = step.get("active_generation_id")
+        if not folder or not identifier(attempt) or not self.generation_ok(step):
+            return None
         generations = folder / ".generations"
         sealed = generations / attempt
         head = mapping(self.read_json(generations / HEAD_NAME, limit=MIB))
         raw = self.read_bytes(sealed / MANIFEST_NAME)
         data = self.read_bytes(sealed / RSP_FILE, limit=MIB)
         if not raw or not data:
-            return False
+            return None
         try:
             manifest = parse_manifest_bytes(raw)
             response = parse_response_bytes(data)
         except (WorkspaceError, ValueError, RecursionError):
-            return False
+            return None
         files = {item.relative_path: item for item in manifest.files}
         paths = response_paths(response)
         if (
@@ -216,35 +237,107 @@ class Workspace(ArtifactTree):
             or response.tool != step.get("tool")
             or not original_outputs(paths, source)
         ):
-            return False
-        # The execution layer verifies output bytes when pinning them. Check
-        # only their local presence and length here, never the recorded path.
+            return None
+        outputs = {}
         for path in paths:
             relative = path.relative_to(source)
             item = files.get(str(relative))
             if item is None:
-                return False
-            try:
-                with self._open(sealed / relative, item.size_bytes) as handle:
-                    if os.fstat(handle.fileno()).st_size != item.size_bytes:
-                        return False
-            except (OSError, ValueError):
-                return False
-        return True
+                return None
+            outputs[sealed / relative] = item.size_bytes
+        return outputs
 
     @cached_property
-    def inherited_starts(self) -> dict[str, dict]:
-        """Match a continuation's immutable prefix to its retained original run logs."""
+    def recorded_workspace_path(self) -> Path | None:
+        """Authenticate the old directory name of a copied project for comparison only."""
+        key = self.workspace_id
+        root = self.project.get("root_path")
+        if (
+            not identifier(key)
+            or not isinstance(root, str)
+            or not root.startswith("/")
+            or root.startswith("//")
+            or not Path(root).name
+        ):
+            return None
+        original = Path(root) / key
+        members = [
+            row
+            for row in records(self.project.get("workspaces"))
+            if row.get("workspace_id") == key or row.get("workspace_path") == str(original)
+        ]
+        if (
+            type(self.project.get("schema_version")) is not int
+            or self.project["schema_version"] != 1
+            or self.entry.get("workspace_id") != key
+            or self.path.name != key
+            or original == self.path
+            or ".." in original.parts
+            or "\0" in root
+            or str(original.parent) != root
+            or members != [self.entry]
+            or self.entry.get("status") == "archived"
+            or self.entry.get("workspace_path") != str(original)
+            or self.run_meta.get("workspace_id") != key
+            or self.started.get("workspace_id", key) != key
+        ):
+            return None
+        # Only the current run can attest this workspace's old root. The
+        # retained prefix of a fork was produced under an ancestor's name.
+        executed = self.executed_steps
+        if not executed or self._run_events[1].keys() != executed:
+            return None
+        selected = set(self.started["steps"])
+        witnessed = False
+        for step in self.steps:
+            name = step["name"]
+            if step.get("state") != "Success":
+                continue
+            if name not in selected:
+                # An omitted receipt is not a fork. Each retained step must
+                # still have an independent, generation-bound original name.
+                if self._inherited_outputs(self._continuation, step) is None:
+                    return None
+                continue
+            folder = self.step_dir(step)
+            if name not in executed or folder is None:
+                return None
+            request = mapping(self.read_json(folder / "req.json", limit=MIB))
+            if (
+                request.get("workspace_directory") != str(original)
+                or request.get("step_directory") != folder.name
+                or request.get("step") != name
+                or request.get("tool") != step.get("tool")
+                or request.get("attempt_id") != step.get("active_generation_id")
+            ):
+                return None
+            outputs = self._sealed_outputs(step, original / folder)
+            if outputs is None:
+                return None
+            witnessed |= bool(outputs)
+        return original if witnessed else None
+
+    @cached_property
+    def _continuation(self) -> dict:
         source = self.entry.get("source_workspace_id")
         branch = mapping(self.entry.get("branch_from"))
         if not identifier(source) or source != branch.get("source_workspace_id"):
             return {}
         doc = mapping(self.read_json(Path("home") / UPSTREAM_PROVENANCE_FILENAME, limit=MIB))
-        inherited = mapping(doc.get("inherited_steps"))
         if doc.get("source_workspace_id") != source or doc.get("entry_step") != branch.get(
             "source_step"
         ):
             return {}
+        return doc
+
+    @cached_property
+    def inherited_starts(self) -> dict[str, dict]:
+        """Match a continuation's immutable prefix to its retained original run logs."""
+        doc = self._continuation
+        if not doc:
+            return {}
+        source = doc["source_workspace_id"]
+        inherited = mapping(doc.get("inherited_steps"))
         members = {
             row["workspace_id"]
             for row in records(self.project.get("workspaces"))
