@@ -7,20 +7,12 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from chipcompiler.data.artifacts import names
 from chipcompiler.utility.compressed_io import move_file_atomic
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
-
-
-#: The packaged placeholder technology file the workspace injects when none is
-#: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
-#: with it verify execution and data handoff only: they are not foundry data.
-SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
-
-
-def technology_is_synthetic(technology_file: str | Path | None) -> bool:
-    """Whether *technology_file* is the packaged placeholder, not foundry data."""
-    return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
+SYNTHETIC_TECHNOLOGY_NAME = names.SYNTHETIC_TECHNOLOGY_NAME
+technology_is_synthetic = names.technology_is_synthetic
 
 
 def discard_ir_snapshot(data_dir: str | Path) -> None:
@@ -235,7 +227,7 @@ def read_supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
         "unmapped_power_current_a": measure("unmapped_power_current_a"),
         "unmapped_ground_current_a": measure("unmapped_ground_current_a"),
         "supplies_without_both_contacts": int(missing)
-        if missing is not None and missing.is_integer()
+        if missing is not None and float(missing).is_integer()
         else None,
     }
 

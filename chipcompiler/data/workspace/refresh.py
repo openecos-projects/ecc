@@ -4,6 +4,7 @@ from pathlib import Path
 
 from chipcompiler.utility.path import path_text
 
+from ..artifacts.names import SYNTHETIC_TECHNOLOGY_NAME
 from ..parameter import reload_parameter
 from ..pdk.profile_catalog import validate_ics55_cell_paths
 from ..types import StepEnum
@@ -38,7 +39,7 @@ def _refresh_emir_config(workspace: Workspace) -> None:
     if not isinstance(config, dict):
         raise FileNotFoundError(f"EMIR config missing or corrupt: {config_path}")
 
-    technology_path = config_path.parent / "ics55_synthetic.tech"
+    technology_path = config_path.parent / SYNTHETIC_TECHNOLOGY_NAME
     if config.get("technology_file_path"):
         return
 

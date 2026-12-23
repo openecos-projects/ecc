@@ -5,8 +5,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import technology_is_synthetic
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.utility.json import finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
@@ -105,7 +108,7 @@ def _detect_synthetic_emir(workspace_root: Path, emir_dir: Path) -> bool:
         if isinstance(emir, dict) and emir.get("technology_is_synthetic") is True:
             return True
 
-    checklist = emir_dir / "checklist.json"
+    checklist = emir_dir / CHECKLIST_FILENAME
     if path_is_within(checklist, workspace_root) and checklist.is_file():
         data = json_read(checklist)
         items = data.get("checklist") if isinstance(data, dict) else None
@@ -122,14 +125,12 @@ def _detect_synthetic_emir(workspace_root: Path, emir_dir: Path) -> bool:
                     ):
                         return True
 
-    emir_cfg = workspace_root / "config" / "emir_ecc.json"
-    if path_is_within(emir_cfg, workspace_root) and emir_cfg.is_file():
+    emir_cfg = workspace_config_key_path(workspace_root, StepEnum.EMIR.value)
+    if emir_cfg and path_is_within(emir_cfg, workspace_root) and emir_cfg.is_file():
         data = json_read(emir_cfg)
-        if isinstance(data, dict):
-            from chipcompiler.tools.ecc.emir_artifacts import technology_is_synthetic
-
-            if technology_is_synthetic(data.get("technology_file_path")):
-                return True
+        technology = data.get("technology_file_path") if isinstance(data, dict) else None
+        if isinstance(technology, str) and technology_is_synthetic(technology):
+            return True
 
     return False
 

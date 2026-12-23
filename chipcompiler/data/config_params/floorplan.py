@@ -16,6 +16,8 @@ CORE_MARGIN = ParamSchema(
     "pre_floorplan",
     "Core margin in micrometers [horizontal, vertical]",
     {"core": "margin"},
+    unit="um",
+    quality_topics=("capacity",),
     example="[2, 2]",
     pdk_variants={"sg13g2": PdkVariant([17.5, 17.5])},
     config_target=ConfigTarget("floorplan", ("die_builder", "margin", "left_micron"), element=0),
@@ -127,6 +129,7 @@ SCHEMAS = (
         ("die_builder", "die_size", "width_micron"),
         100.1,
         applies="pre_floorplan",
+        unit="um",
         description="Die width in micrometers when die_builder.mode is die_size.",
     ),
     config_param(
@@ -135,6 +138,7 @@ SCHEMAS = (
         ("die_builder", "die_size", "height_micron"),
         246.6,
         applies="pre_floorplan",
+        unit="um",
         description="Die height in micrometers when die_builder.mode is die_size.",
     ),
     config_param(
@@ -216,6 +220,7 @@ SCHEMAS = (
         ("io_placer", "io_cell", "power", "target_group_spacing"),
         1000.0,
         applies="pre_floorplan",
+        unit="um",
         description="Target spacing between IO power groups in micrometers; must be positive.",
     ),
     config_param(
@@ -240,6 +245,7 @@ SCHEMAS = (
         ("macro_placer", "macro_placement_halo"),
         3.0,
         applies="pre_floorplan",
+        unit="um",
         description=(
             "Placement halo around macros in micrometers where standard cells cannot be placed."
         ),
@@ -250,6 +256,7 @@ SCHEMAS = (
         ("macro_placer", "macro_routing_halo"),
         3.0,
         applies="pre_floorplan",
+        unit="um",
         description="Routing halo around macros in micrometers where routing is prohibited.",
     ),
     config_param(
@@ -359,6 +366,7 @@ SCHEMAS = (
         ("phy_placer", "well_tap", "distance_micron"),
         58.0,
         applies="pre_floorplan",
+        unit="um",
         description="Well-tap insertion pitch in micrometers.",
     ),
     config_param(
@@ -415,6 +423,7 @@ SCHEMAS = (
         ("phy_placer", "boundary_tap", "rule_micron"),
         30.0,
         applies="pre_floorplan",
+        unit="um",
         description="Rule distance for boundary-tap insertion in micrometers.",
     ),
 )

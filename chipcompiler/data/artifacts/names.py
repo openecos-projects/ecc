@@ -1,4 +1,4 @@
-"""Names of structured STA and power reports."""
+"""Names and step-relative paths of structured QoR, STA and power reports."""
 
 from pathlib import Path
 
@@ -14,6 +14,9 @@ STA_REPORT_FILENAMES = (
     "timing_max_reg2reg.rpt",
 )
 QOR_SUMMARY_FILENAME = f"{STA_SUMMARY_STEM}.json"
+# Relative to the step directory, independently of the tool or flow preset.
+QOR_SUMMARY_PATH = Path("analysis") / QOR_SUMMARY_FILENAME
+QOR_METRICS_PATH = Path("analysis/qor_metrics.json")
 STA_QOR_SUMMARY_FILENAME = QOR_SUMMARY_FILENAME
 STA_TIMING_PATHS_FILENAME = "timing_paths.json"
 # iPW writes power.rpt from the separate power_analysis step, so it is not an
@@ -21,6 +24,16 @@ STA_TIMING_PATHS_FILENAME = "timing_paths.json"
 STA_POWER_REPORT_FILENAME = "power.rpt"
 STA_POWER_SUMMARY_FILENAME = "power_summary.json"
 POST_SYNTHESIS_STA_CORNER = "post_synthesis"
+
+
+# The workspace uses this placeholder to verify execution and data handoff
+# when no foundry technology has been supplied for EMIR.
+SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
+
+
+def technology_is_synthetic(technology_file: str | Path | None) -> bool:
+    """Whether *technology_file* is the packaged placeholder, not foundry data."""
+    return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
 
 
 def temperature_token(temperature) -> str:

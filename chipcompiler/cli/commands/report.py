@@ -5,6 +5,7 @@ import typer
 from chipcompiler.cli.command_handlers import report as report_handlers
 from chipcompiler.cli.command_handlers import report_project as project_handlers
 from chipcompiler.cli.command_handlers import report_snapshot as snapshot_handlers
+from chipcompiler.cli.commands.quality import quality_cmd
 from chipcompiler.cli.core.apps import create_app
 from chipcompiler.cli.core.inputs import (
     ReportChecklistInput,
@@ -27,6 +28,8 @@ from chipcompiler.cli.core.snapshot_inputs import ReportSnapshotInput
 report_app = create_app(
     help="Generate design-summary, QoR score, checklist, step reports, and saved snapshots"
 )
+
+report_app.command("quality")(quality_cmd)
 
 OutputPathOption = Annotated[
     str | None,

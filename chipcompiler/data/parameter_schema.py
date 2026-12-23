@@ -66,6 +66,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="0.45",
         config_target=ConfigTarget("floorplan", ("die_builder", "die_util", "utilization")),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
+        quality_topics=("capacity",),
     ),
     CORE_MARGIN,
     ParamSchema(
@@ -80,6 +81,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         range=(0.1, 10.0),
         example="1.0",
         config_target=ConfigTarget("floorplan", ("die_builder", "die_util", "aspect_ratio")),
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "cts.max_fanout",
@@ -93,6 +95,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="16",
         config_target=ConfigTarget("cts", ("max_fanout",)),
         fork=True,
+        quality_topics=("drv",),
     ),
     ParamSchema(
         "place.target_density",
@@ -107,6 +110,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("dreamplace", ("target_density",)),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
         fork=True,
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "place.cell_padding_sites",
@@ -121,6 +125,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("dreamplace", ("cell_padding_sites",)),
         pdk_variants={"sg13g2": PdkVariant(0)},
         fork=True,
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "route.bottom_layer",
@@ -141,6 +146,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
             "sg13g2": PdkVariant("Metal2", ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5"))
         },
         fork=True,
+        quality_topics=("routing",),
     ),
     ParamSchema(
         "route.top_layer",
@@ -156,6 +162,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         extra_config_targets=(ConfigTarget("dreamplace", ("gpugr_top_routing_layer",)),),
         pdk_variants={"sg13g2": PdkVariant("Metal5", ("Metal2", "Metal3", "Metal4", "Metal5"))},
         fork=True,
+        quality_topics=("routing",),
     ),
     ParamSchema(
         "sta.max_paths",
@@ -366,7 +373,8 @@ def resolve_parameters(
         (manifest_overrides or {}, "project.json"),
     )
     pdk_name = pdk.name if isinstance(pdk, PDK) else pdk
-    resolved, errors = [], []
+    resolved: list[ResolvedParam] = []
+    errors: list[str] = []
     for schema in PARAM_REGISTRY:
         default = schema.default_for(pdk_name)
         found = _resolve_key(schema.param, schema, layers, pdk_name, errors)

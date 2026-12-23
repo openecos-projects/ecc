@@ -7,12 +7,10 @@ disk, and stale suffixes must not report obsolete metrics as current.
 """
 
 import dataclasses
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
 
-from chipcompiler.analysis.qor import artifacts
+from chipcompiler.analysis.qor import artifacts, context
 from chipcompiler.analysis.qor.calibration import (
     CalibrationConfig,
     apply_priors_to_calibration,
@@ -32,14 +30,16 @@ from chipcompiler.analysis.qor.trajectory import (
     extract_critical_path_anatomy,
     extract_stage_trajectory,
 )
-from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER, STA_POWER_SUMMARY_FILENAME
+from chipcompiler.data.artifacts.lec import lec_result_status
+from chipcompiler.data.artifacts.names import (
+    POST_SYNTHESIS_STA_CORNER,
+    QOR_METRICS_PATH,
+    STA_POWER_SUMMARY_FILENAME,
+)
 from chipcompiler.data.artifacts.power import power_step_path
-from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.policy import is_skipped_record
-from chipcompiler.data.flow.selection import resolve_no_clock
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
-from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
 from chipcompiler.utility.json import JsonObject, finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
@@ -112,7 +112,7 @@ class QorInputs:
     lec_status: str | None = None
     lec_reason: str | None = None
     is_mpc66: bool = False
-    current_hold_margin: float = 0.10
+    current_hold_margin: float = context.DEFAULT_HOLD_MARGIN
     current_core_util_param: float | None = None
     current_cts_max_fanout: int | None = None
     lvt_active: bool = False
@@ -131,48 +131,6 @@ class QorInputs:
 
     def step_state(self, step_value):
         return self.flow_states.get(step_value)
-
-
-def _flow_records(workspace, workspace_root: Path) -> list[FlowStepEntry]:
-    flow = getattr(workspace, "flow", None)
-    data = getattr(flow, "data", None)
-    if not isinstance(data, dict) or not data:
-        # load_workspace leaves flow.data empty; the persisted ledger is the
-        # source of truth and enforces the current schema.
-        from chipcompiler.data.flow.document import load_flow_document
-
-        path = workspace_root / "home/flow.json"
-        data = load_flow_document(path) if path_is_within(path, workspace_root) else {}
-    steps = data.get("steps") if isinstance(data, dict) else None
-    if not isinstance(steps, list):
-        return []
-    return [
-        cast(FlowStepEntry, raw)
-        for raw in steps
-        if isinstance(raw, dict) and isinstance(raw.get("name"), str)
-    ]
-
-
-def _flow_states(records: list[FlowStepEntry]) -> dict:
-    states = {}
-    for raw in records:
-        state = raw.get("state")
-        states[raw["name"]] = state if isinstance(state, str) else ""
-    return states
-
-
-def _parameters(workspace, workspace_root: Path) -> dict:
-    parameters = getattr(getattr(workspace, "parameters", None), "data", None)
-    if isinstance(parameters, dict):
-        return parameters
-    from chipcompiler.data.workspace.config import load_workspace_config
-
-    try:
-        if path_is_within(workspace_root / "home/params.toml", workspace_root):
-            return load_workspace_config(workspace_root)
-        return {}
-    except (OSError, ValueError):
-        return {}
 
 
 def _payload_metrics(payload: dict) -> list:
@@ -502,96 +460,6 @@ def _egr_overflow_grid(placement_payload: dict | None) -> tuple[int | None, int 
     return total, overflowed, source
 
 
-def _is_no_clock_parameters(parameters: dict) -> bool:
-    raw_flow = parameters.get("_flow")
-    flow_config = raw_flow if isinstance(raw_flow, Mapping) else None
-    materials = parameters if ("clock" in parameters or "clock_port" in parameters) else None
-    try:
-        return resolve_no_clock(flow_config, materials=materials).enabled
-    except ValueError:
-        return False
-
-
-def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
-    """Resolve (tclk_ns, profile, power_budget_uw) from flat parameters."""
-    tclk_ns = None
-    frequency_max = parameters.get("frequency_max")
-    no_clock_enabled = _is_no_clock_parameters(parameters)
-    if frequency_max is not None:
-        freq = finite_number(frequency_max)
-        if freq is not None and freq > 0:
-            tclk_ns = 1000.0 / float(freq)
-        elif no_clock_enabled and freq == 0:
-            tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
-        elif isinstance(frequency_max, (int, float)) and not isinstance(frequency_max, bool):
-            warnings.append("frequency_max must be positive; timing quality is UNKNOWN")
-    elif no_clock_enabled:
-        tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
-
-    profile = parameters.get("qor_profile")
-    if profile is None or profile == "":
-        profile = "balanced"
-    elif profile not in ("balanced", "timing_critical", "low_power", "area_optimized"):
-        warnings.append(f"unknown qor_profile {profile!r}; using 'balanced'")
-        profile = "balanced"
-
-    budget = parameters.get("qor_power_budget_w")
-    power_budget_uw = None
-    if budget is not None:
-        finite_budget = finite_number(budget)
-        if finite_budget is not None and finite_budget > 0:
-            power_budget_uw = float(finite_budget) * 1e6
-        elif finite_budget != 0:
-            # 0 disables the budget; anything else non-positive is invalid.
-            warnings.append("qor_power_budget_w must be a positive number; power quality UNKNOWN")
-    return tclk_ns, profile, power_budget_uw
-
-
-def _read_raw_params_toml(workspace_root: Path) -> dict:
-    path = workspace_root / "home" / "params.toml"
-    if not path_is_within(path, workspace_root) or not path.is_file():
-        return {}
-    try:
-        with path.open("rb") as stream:
-            data = tomllib.load(stream)
-            return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _detect_pdk_identity(workspace, raw_toml: Mapping) -> tuple[str | None, str | None]:
-    pdk_table = raw_toml.get("pdk")
-    pdk_map = pdk_table if isinstance(pdk_table, Mapping) else {}
-    pdk_id = pdk_map.get("name")
-    if not isinstance(pdk_id, str) or not pdk_id.strip():
-        pdk_obj = getattr(workspace, "pdk", None)
-        pdk_id = getattr(pdk_obj, "name", None)
-    pdk_id_str = pdk_id.strip() if isinstance(pdk_id, str) and pdk_id.strip() else None
-
-    pdk_version: str | None = None
-    raw_root = pdk_map.get("root")
-    if isinstance(raw_root, str) and raw_root.strip():
-        pdk_version = Path(raw_root.strip()).name
-    return pdk_id_str, pdk_version
-
-
-def _detect_mpc66(workspace_root: Path, design: str) -> bool:
-    if design.lower().startswith("mpc66"):
-        return True
-    project_json = workspace_root.parent / "project.json"
-    if project_json.is_file():
-        data = json_read(project_json)
-        if isinstance(data, dict) and isinstance(data.get("mpc"), dict):
-            mpc = data["mpc"]
-            text = " ".join(
-                str(mpc.get(k) or "")
-                for k in ("contract_version", "interface_name", "display_name", "resource_id")
-            ).lower()
-            if "mpc66" in text or "mpc" in text:
-                return True
-    return False
-
-
 def _read_lec_status(
     workspace_root: Path,
     directories: StepDirectories,
@@ -641,8 +509,6 @@ def _read_lec_status(
     # When full netlist identity hashes are recorded, verify freshness if the
     # referenced netlists reside on disk under the current workspace.
     if data.get("golden_sha256") and data.get("gate_sha256"):
-        from chipcompiler.tools.lec_result import lec_result_status
-
         checked = lec_result_status(result_path)
         if checked == "proven":
             return "proven", None
@@ -653,94 +519,15 @@ def _read_lec_status(
     return "proven", None
 
 
-def _extract_knobs_and_vt(workspace_root: Path, raw_toml: Mapping, parameters: Mapping):
-    params_table = raw_toml.get("params")
-    params_map = params_table if isinstance(params_table, Mapping) else {}
-    config_overrides = params_map.get("config_overrides")
-    cfg_map = config_overrides if isinstance(config_overrides, Mapping) else {}
-
-    cli_overrides_path = workspace_root / "home" / "cli-param-overrides.json"
-    cli_overrides = (
-        json_read(cli_overrides_path)
-        if path_is_within(cli_overrides_path, workspace_root) and cli_overrides_path.is_file()
-        else {}
-    )
-    cli_map = cli_overrides if isinstance(cli_overrides, Mapping) else {}
-
-    # hold_margin
-    hold_margin = 0.10
-    raw_hm = cli_map.get("timing_opt.hold_margin")
-    if raw_hm is None:
-        sizer_ov = cfg_map.get("sizer")
-        hold_stage = sizer_ov.get("hold_stage") if isinstance(sizer_ov, Mapping) else None
-        if isinstance(hold_stage, Mapping):
-            raw_hm = hold_stage.get("hold_margin")
-    if raw_hm is None:
-        sizer_cfg = workspace_root / "config" / "sizer_ecc.json"
-        if path_is_within(sizer_cfg, workspace_root) and sizer_cfg.is_file():
-            data = json_read(sizer_cfg)
-            hs = data.get("hold_stage") if isinstance(data, Mapping) else None
-            if isinstance(hs, Mapping):
-                raw_hm = hs.get("hold_margin")
-    hm_num = finite_number(raw_hm)
-    if hm_num is not None and hm_num >= 0:
-        hold_margin = float(hm_num)
-
-    # core_util
-    core_util: float | None = None
-    raw_cu = cli_map.get("floorplan.core_util")
-    if raw_cu is None:
-        core_table = params_map.get("core")
-        if isinstance(core_table, Mapping):
-            raw_cu = core_table.get("utilitization") or core_table.get("utilization")
-    cu_num = finite_number(raw_cu)
-    if cu_num is not None and 0 < cu_num <= 1.0:
-        core_util = float(cu_num)
-
-    # cts.max_fanout
-    cts_max_fanout: int | None = None
-    raw_mf = cli_map.get("cts.max_fanout")
-    if raw_mf is None:
-        cts_ov = cfg_map.get("cts")
-        if isinstance(cts_ov, Mapping):
-            raw_mf = cts_ov.get("max_fanout")
-    if raw_mf is None:
-        cts_cfg = workspace_root / "config" / "cts_ecc.json"
-        if path_is_within(cts_cfg, workspace_root) and cts_cfg.is_file():
-            data = json_read(cts_cfg)
-            if isinstance(data, Mapping):
-                raw_mf = data.get("max_fanout")
-    mf_num = finite_number(raw_mf)
-    if mf_num is not None and mf_num > 0:
-        cts_max_fanout = int(round(mf_num))
-
-    # LVT detection from sta_ecc.json liberty paths or parameters
-    lvt_active = False
-    sta_cfg = workspace_root / "config" / "sta_ecc.json"
-    if path_is_within(sta_cfg, workspace_root) and sta_cfg.is_file():
-        data = json_read(sta_cfg)
-        if isinstance(data, Mapping):
-            for entry in data.get("liberty") or []:
-                if isinstance(entry, Mapping):
-                    text = str(entry.get("file") or entry.get("path") or "").upper()
-                    if "LVT" in text or "9TLVT" in text:
-                        lvt_active = True
-                        break
-    if not lvt_active and parameters.get("lvt_active") is True:
-        lvt_active = True
-
-    return hold_margin, core_util, cts_max_fanout, lvt_active
-
-
 def load_workspace_qor_inputs(workspace) -> QorInputs:
     workspace_root = Path(workspace.directory)
     design = getattr(getattr(workspace, "design", None), "name", "") or getattr(
         workspace, "name", ""
     )
     warnings: list = []
-    raw_toml = _read_raw_params_toml(workspace_root)
-    persisted = artifacts.workspace_params(workspace_root)
-    parameters = _parameters(workspace, workspace_root)
+    raw_toml = context.read_raw_params_toml(workspace_root)
+    persisted = JsonObject(raw_toml.get("params"))
+    parameters = context.parameters(workspace, workspace_root)
     parameters = {**persisted, **JsonObject(parameters.get("params")), **parameters}
     if not design:
         design_table = raw_toml.get("design")
@@ -763,7 +550,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     preset, calibration, warning = resolve_calibration(parameters.get("qor_calibration_preset"))
     if warning:
         warnings.append(warning)
-    pdk_id, pdk_version = _detect_pdk_identity(workspace, raw_toml)
+    pdk_id, pdk_version = context.detect_pdk_identity(workspace, raw_toml)
     priors = load_priors_overlay(
         parameters,
         workspace_root=workspace_root,
@@ -775,7 +562,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     baseline_uw = baseline * 1e6 if baseline is not None and baseline > 0 else None
     if "qor_power_baseline_w" in parameters and baseline_uw is None:
         warnings.append("qor_power_baseline_w must be a positive number")
-    tclk_ns, profile, power_budget_uw = _resolve_parameters(parameters, warnings)
+    tclk_ns, profile, power_budget_uw = context.resolve_parameters(parameters, warnings)
     has_explicit_budget = parameters.get("qor_power_budget_w") is not None
     if has_explicit_budget and power_budget_uw is not None:
         resolved_budget_uw = power_budget_uw
@@ -787,8 +574,8 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         resolved_budget_uw = None
         power_budget_source = "none"
 
-    records = _flow_records(workspace, workspace_root)
-    flow_states = _flow_states(records)
+    records = context.flow_records(workspace, workspace_root)
+    flow_states = context.flow_states(records)
     skipped_steps = frozenset(
         raw["name"]
         for raw in records
@@ -805,7 +592,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         if flow_states.get(step_value) != StateEnum.Success.value:
             continue
         step_dir = directories.path(step_value)
-        cache = step_dir / "analysis" / "qor_metrics.json"
+        cache = step_dir / QOR_METRICS_PATH
         payload = json_read(cache) if path_is_within(cache, workspace_root) else {}
         if step_value == StepEnum.PLACEMENT.value and isinstance(payload, dict):
             placement_payload = payload
@@ -835,8 +622,8 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     )
     egr_gcells, egr_overflowed, egr_source = _egr_overflow_grid(placement_payload)
     lec_status, lec_reason = _read_lec_status(workspace_root, directories, flow_states, design)
-    hold_margin, core_util_param, cts_max_fanout, lvt_active = _extract_knobs_and_vt(
-        workspace_root, raw_toml, parameters
+    hold_margin, core_util_param, cts_max_fanout, lvt_active = context.extract_knobs_and_vt(
+        workspace_root, parameters
     )
     anatomy = extract_critical_path_anatomy(workspace, directories, flow_states, tclk_ns=tclk_ns)
     trajectory = extract_stage_trajectory(workspace_root, directories, flow_states)
@@ -884,7 +671,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         skipped_steps=skipped_steps,
         lec_status=lec_status,
         lec_reason=lec_reason,
-        is_mpc66=_detect_mpc66(workspace_root, design),
+        is_mpc66=context.detect_mpc66(workspace_root, design),
         current_hold_margin=hold_margin,
         current_core_util_param=core_util_param,
         current_cts_max_fanout=cts_max_fanout,
