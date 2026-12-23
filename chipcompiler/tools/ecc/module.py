@@ -921,6 +921,7 @@ class ECCToolsModule:
         supply_ground_nets: dict[str, str] | None = None,
         *,
         allow_unmapped_pg_pins: bool = False,
+        io_rail_boxes_um: dict[str, list[float]] | None = None,
     ):
         normalized_spef = os.fspath(spef_path)
         if normalized_spef and not init_spef(self.ecc, normalized_spef):
@@ -932,6 +933,7 @@ class ECCToolsModule:
             ploc_files=[ploc_file_path],
             supply_ground_nets={} if supply_ground_nets is None else supply_ground_nets,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
+            **({"io_rail_boxes_um": io_rail_boxes_um} if io_rail_boxes_um else {}),
         )
 
     def run_emir(self):

@@ -22,6 +22,7 @@ from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read, json_write
 
 from .artifact_resolvers import resolve_power_ploc
+from .io_rails import io_rail_boxes
 
 #: The packaged placeholder technology file the workspace injects when none is
 #: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
@@ -85,14 +86,19 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     try:
         with ExitStack() as resources:
             pdn_directory, power_file = _upstream_directories(workspace, step)
+            ploc = resolve_power_ploc(pdn_directory, config.get("ploc_file_path"))
+            widths = config.get("io_rail_widths", {})
+            rails = io_rail_boxes(workspace, step, ploc, widths) if widths != {} else {}
+            rail_features = {"io_rail_boxes_um": rails} if rails else {}
             initialized = ecc_module.init_emir(
                 output_dir=step.data.steps[StepEnum.EMIR.value],
                 power=power_file,
                 technology_file_path=technology_file,
-                ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
+                ploc_file_path=ploc,
                 spef_path=spef_path,
                 supply_ground_nets=config.get("supply_ground_nets", {}),
                 allow_unmapped_pg_pins=allow_unmapped,
+                **rail_features,
             )
             if not initialized:
                 workspace.logger.error("Failed to initialize EMIR")
@@ -138,11 +144,16 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         technology_is_synthetic=synthetic,
         allow_unmapped_pg_pins=allow_unmapped,
     )
+    if rails:
+        details["exploratory"] = True
     from chipcompiler.tools.ecc.metrics import build_metrics_emir
 
     saved = (
         step.feature.step is not None
-        and json_write(step.feature.step, {"emir": {**measurements, **details}})
+        and json_write(
+            step.feature.step,
+            {"emir": {**measurements, **details, **rail_features}},
+        )
         and build_metrics_emir(workspace, step) is not None
     )
     return finalize_save_stage(

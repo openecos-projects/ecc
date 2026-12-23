@@ -37,6 +37,17 @@ SCHEMAS = (
         ),
     ),
     config_param(
+        "emir.io_rail_widths",
+        "emir",
+        ("io_rail_widths",),
+        {},
+        applies="emir",
+        description=(
+            "Opt-in straight IO rail model for pad supplies. Map nets to rail widths in microns. "
+            "Requires dedicated PLOC pads and a verified merged Filler GDS. Analysis only."
+        ),
+    ),
+    config_param(
         "emir.supply_ground_nets",
         "emir",
         ("supply_ground_nets",),

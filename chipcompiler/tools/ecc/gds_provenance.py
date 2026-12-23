@@ -55,6 +55,24 @@ def record_filler_provenance(workspace: Workspace, step: EccStep) -> None:
         workspace.logger.warning("Filler GDS reuse unavailable: %s", exc)
 
 
+def verified_filler_merge(
+    workspace: Workspace, layout: Path, source: Path
+) -> tuple[dict, dict] | None:
+    """Verify layout, technology, merge status and GDS digest before reusing any geometry."""
+    if (
+        source.is_symlink()
+        or not source.is_file()
+        or not source.stat().st_size
+        or harden_gds_merge_advisory(source) is not None
+    ):
+        return None
+    merge = json_read(gds_merge_metadata_path(source))
+    identity = _identity(workspace, layout, merge)
+    if json_read(provenance_path(source)) != identity:
+        return None
+    return identity, merge
+
+
 def reuse_filler_gds(workspace: Workspace, step: EccStep) -> bool:
     target = step.output.gds
     if not target or not step.input.def_:
@@ -65,17 +83,10 @@ def reuse_filler_gds(workspace: Workspace, step: EccStep) -> bool:
         return False
     source = output / f"{workspace.design.name}_filler.gds"
     try:
-        if (
-            source.is_symlink()
-            or not source.is_file()
-            or not source.stat().st_size
-            or harden_gds_merge_advisory(source) is not None
-        ):
+        verified = verified_filler_merge(workspace, step.input.def_, source)
+        if verified is None:
             return False
-        merge = json_read(gds_merge_metadata_path(source))
-        identity = _identity(workspace, step.input.def_, merge)
-        if json_read(provenance_path(source)) != identity:
-            return False
+        identity, merge = verified
         link_or_copy_atomic(source, target)
         if not json_write(provenance_path(target), identity) or not json_write(
             gds_merge_metadata_path(target), merge

@@ -1306,8 +1306,8 @@ present, the signoff package includes the report once at
 
 ### 13.5 emir (iEMIR)
 
-`emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`, and
-`supply_ground_nets`. When the
+`emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`,
+`io_rail_widths`, and `supply_ground_nets`. When the
 technology path is empty, workspace refresh fills it with the workspace-local
 `config/ics55_synthetic.tech` copy created from the packaged resource. Explicit
 paths are preserved. Preflight for an `emir` selection requires the configured
@@ -1332,6 +1332,19 @@ does not copy or regenerate it. The PLOC must match the input power grid.
 Changing project parameters alone does not update an existing workspace:
 select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
 The bundled synthetic technology is flow-test data, not foundry signoff data.
+
+If DEF omits power bands inside IO cells, opt in to the straight rail model.
+Keep the core `nets` and strict checks in `floorplan.pdn_generator.io_core_connect`.
+Add `io_rail_nets` listing the supplies to model and regenerate PLOC with iFP.
+Set `emir.io_rail_widths` to the measured width of each band in microns, for
+example `{"VDDIO":3.5,"VSSIO":3.5}`. The default empty map preserves the DEF-only flow.
+
+ECC verifies the merged Filler GDS against the input DEF, PDK libraries and layer
+map. Each `<pad>:rail` contact anchors one uninterrupted, full-width rectangle.
+For pads also supplying the core, the `METn` and `VIAn` map must confirm local
+connectivity to the original contact. The two contacts represent one ideal pad.
+The model omits corners, parallel metal and internal pad resistance. Results
+are marked exploratory and are intended only for flow validation.
 
 For older projects and workspace JSON, remove `supply_ground_pins`. If the
 old mapping was nonempty, verify each power and return-ground **net** in the

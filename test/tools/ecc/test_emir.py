@@ -713,3 +713,17 @@ def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
 
     assert (report_dir / "ir.rpt").is_file()
     assert not (report_dir / "ir_windows.tsv").exists()
+
+
+def test_missing_gds_blocks_rail_model_before_native_init(emir_case):
+    workspace, step, module, save_data = emir_case
+    workspace.pdk.mapping_file = workspace.directory / "mapping"
+    config_path = workspace.config[StepEnum.EMIR.value]
+    config = json_read(config_path)
+    config["io_rail_widths"] = {"IOVDD": 2}
+    assert json_write(config_path, config)
+    write_request(_emir_request(workspace.directory, power=True))
+    with pytest.raises(ValueError, match="verified merged Filler GDS"):
+        runner.run_step(workspace, step, module)
+    module.init_emir.assert_not_called()
+    save_data.assert_not_called()

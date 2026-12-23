@@ -1,6 +1,7 @@
 {
     "technology_file_path": "",
     "ploc_file_path": "",
+    "io_rail_widths": {},
     "supply_ground_nets": {},
     "allow_unmapped_pg_pins": false
 }

@@ -1211,8 +1211,8 @@ manifest 的 `path` 和 `min_path` 分别记录两份模型。最终 iSTA 按分
 
 ### 13.5 emir（iEMIR）
 
-`emir_ecc.json` 提供 `technology_file_path`、`ploc_file_path` 和
-`supply_ground_nets`。工艺路径为空时，
+`emir_ecc.json` 提供 `technology_file_path`、`ploc_file_path`、
+`io_rail_widths` 和 `supply_ground_nets`。工艺路径为空时，
 workspace 刷新会填入 workspace 内的 `config/ics55_synthetic.tech`（创建
 workspace 时从打包资源复制）。旧 workspace 中指向打包路径的默认值会在刷新时
 迁移到该副本。选择 `emir` 步骤时，预检要求配置的路径实际存在。修改方式：
@@ -1234,6 +1234,17 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定
 `--workspace NAME`，然后执行 `ecc run --workspace NAME --only emir`。
 打包的 synthetic 工艺仅用于流程测试，不是 foundry 签核数据。
+
+若 IO 单元内部供电带未写入 DEF，可按设计实际情况启用直线电源带模型。
+在原有 `floorplan.pdn_generator.io_core_connect` 中保留 `nets`、严格检查等配置，
+增加 `io_rail_nets`，填入需要供电带的网名。由 iFP 重新生成带有
+`<焊盘实例名>:rail` 接触点的 PLOC。再设置 `emir.io_rail_widths`，按网名给出经过
+核实的实际带宽（µm），例如 `{"VDDIO":3.5,"VSSIO":3.5}`。默认为空，原流程不变。
+
+ECC 校验 Filler 的合并 GDS 与当前 DEF、PDK 和层映射是否匹配，按指定宽度提取
+连续金属，遇到缺口即停止延伸。核心与 IO 共用焊盘时，还会使用 `METn`、`VIAn`
+映射核验两个接触点的局部连通性。对应的两个接触点视为同一理想焊盘。
+模型忽略转角、并联金属和焊盘内部电阻，结果标为探索性分析，仅用于流程验证。
 
 旧工程和工作区 JSON 需要移除 `supply_ground_pins`。如果旧映射非空，
 请逐对核实 DEF 中的电源和返回地**网络名**，再填写 `supply_ground_nets`。
