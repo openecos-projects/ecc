@@ -10,9 +10,9 @@ on:
         type: boolean
         default: false
       tag_name:
-        description: 'Tag to release (e.g., v0.1.0-alpha.12)'
-        required: false
-        default: 'v0.1.0-alpha.12'
+        description: 'Tag to release from the validated release branch'
+        required: true
+        type: string
 
 permissions:
   actions: read

@@ -354,6 +354,7 @@ jobs:
           git -C pdk fetch --depth 1 origin "$PDK_GIT_COMMIT"
           git -C pdk checkout --detach FETCH_HEAD
           test "$(git -C pdk rev-parse HEAD)" = "$PDK_GIT_COMMIT"
+          test "$(cat pdk/VERSION)" = "ics55-v2"
           echo "revision=$PDK_GIT_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Unpack PDK
@@ -395,6 +396,7 @@ jobs:
           done
           mkdir -p IP/IO
           tar -xjf "$io_asset" -C IP/IO
+          sha256sum --check sha256/release-files.sha256
           rm -- "${assets[@]}" ci-release-assets.sha256
           echo "release=$PDK_RELEASE" >> "$GITHUB_OUTPUT"
 
@@ -568,6 +570,7 @@ jobs:
           tar -xjf "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" -C "$pdk_root"
           rm "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2"
           test -s "$pdk_root/techfile/icsprout55.layermap"
+          dist/ecc-bundle/ecc pdk verify --root "$pdk_root" --profile full --json
           echo "ECC_PDK_ROOT=$pdk_root" >> "$GITHUB_ENV"
 
       - name: Setup OSS CAD Suite
