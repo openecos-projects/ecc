@@ -67,7 +67,7 @@ def _resolve_compare_workspace_dir(compare_arg: str, ctx: CommandContext) -> str
     if os.path.isdir(expanded):
         return os.path.abspath(expanded)
     if ctx.project:
-        from chipcompiler.project.manifest import load_manifest
+        from chipcompiler.project.records.manifest import load_manifest
 
         try:
             manifest = load_manifest(ctx.project)

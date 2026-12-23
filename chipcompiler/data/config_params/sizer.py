@@ -10,6 +10,7 @@ SCHEMAS = (
         [],
         applies="timing_optimization",
         description="Ordered VT cell-name suffixes, slow to fast, for the Sizer hold-only pass.",
+        quality_topics=("hold",),
     ),
     config_param(
         "timing_opt.setup_global_routing_rc",
@@ -22,6 +23,7 @@ SCHEMAS = (
             "use ohm/um, pF/um and ohm. An empty object keeps techLEF RC."
         ),
         type="json",
+        quality_topics=("setup", "drv"),
     ),
     config_param(
         "timing_opt.hold_margin",
@@ -29,7 +31,9 @@ SCHEMAS = (
         ("hold_stage", "hold_margin"),
         0.1,
         applies="timing_optimization",
+        unit="ns",
         description="Additional hold slack margin in ns for the Sizer hold-only pass.",
+        quality_topics=("hold", "setup"),
     ),
     config_param(
         "timing_opt.hold_rc_mode",
@@ -39,6 +43,7 @@ SCHEMAS = (
         applies="timing_optimization",
         choices=("global_routing", "placement"),
         description="Parasitic model used by the Sizer hold-only pass.",
+        quality_topics=("hold",),
     ),
     config_param(
         "timing_opt.global_routing_rc",
@@ -52,6 +57,7 @@ SCHEMAS = (
             "from the PDK release in use."
         ),
         type="json",
+        quality_topics=("hold",),
     ),
     config_param(
         "timing_opt.placement_wire_rc_corner",
@@ -70,6 +76,7 @@ SCHEMAS = (
         ("hold_stage", "placement_wire_rc", "resistance_ohm_per_um"),
         0.0,
         applies="timing_optimization",
+        unit="ohm/um",
         description=(
             "Placement wire resistance in ohm/um for the selected hold-pass parasitic model."
         ),
@@ -80,6 +87,7 @@ SCHEMAS = (
         ("hold_stage", "placement_wire_rc", "capacitance_pf_per_um"),
         0.0,
         applies="timing_optimization",
+        unit="pF/um",
         description=(
             "Placement wire capacitance in pF/um for the selected hold-pass parasitic model."
         ),

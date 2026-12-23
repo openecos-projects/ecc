@@ -14,9 +14,10 @@ from chipcompiler.analysis.qor.models import (
 )
 from chipcompiler.analysis.qor.priors import PriorsOverlay
 from chipcompiler.analysis.qor.sta import read_sta_timing_paths, sta_timing_paths_paths
+from chipcompiler.data.artifacts.names import QOR_METRICS_PATH
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
-from chipcompiler.utility.json import finite_number, json_read
+from chipcompiler.utility.json import JsonObject, finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
 TRAJECTORY_STEPS: tuple[str, ...] = (
@@ -204,13 +205,8 @@ def extract_critical_path_anatomy(
 
 
 def _step_metric_map(payload: object) -> dict[str, float]:
-    if not isinstance(payload, dict):
-        return {}
-    metrics = payload.get("metrics")
-    if not isinstance(metrics, list):
-        return {}
     result: dict[str, float] = {}
-    for item in metrics:
+    for item in JsonObject(payload).get_list("metrics"):
         if not isinstance(item, dict):
             continue
         metric_id = item.get("id")
@@ -252,7 +248,7 @@ def extract_stage_trajectory(
     for step in TRAJECTORY_STEPS:
         if flow_states.get(step) != StateEnum.Success.value:
             continue
-        cache = directories.path(step) / "analysis" / "qor_metrics.json"
+        cache = directories.path(step) / QOR_METRICS_PATH
         if not path_is_within(cache, workspace_root) or not cache.is_file():
             continue
         metric_map = _step_metric_map(json_read(cache))

@@ -7,7 +7,9 @@ SCHEMAS = (
         ("skew_bound",),
         "0.08",
         applies="cts",
+        unit="ns",
         description="Allowed clock skew upper bound in ns.",
+        quality_topics=("setup", "hold"),
     ),
     config_param(
         "cts.max_buf_tran",
@@ -15,7 +17,9 @@ SCHEMAS = (
         ("max_buf_tran",),
         "0.5",
         applies="cts",
+        unit="ns",
         description="Maximum transition time of clock buffers in ns.",
+        quality_topics=("drv",),
     ),
     config_param(
         "cts.root_input_slew",
@@ -23,6 +27,7 @@ SCHEMAS = (
         ("root_input_slew",),
         "0.0",
         applies="cts",
+        unit="ns",
         description="Input slew at the clock root in ns.",
     ),
     config_param(
@@ -31,7 +36,9 @@ SCHEMAS = (
         ("max_sink_tran",),
         "0.5",
         applies="cts",
+        unit="ns",
         description="Maximum slew at clock sinks in ns.",
+        quality_topics=("drv",),
     ),
     config_param(
         "cts.max_cap",
@@ -39,7 +46,9 @@ SCHEMAS = (
         ("max_cap",),
         "0.15",
         applies="cts",
+        unit="pF",
         description="Maximum clock-buffer load capacitance in pF.",
+        quality_topics=("drv",),
     ),
     config_param(
         "cts.routing_layer",
@@ -59,5 +68,6 @@ SCHEMAS = (
         applies="cts",
         description="Candidate clock-buffer cells, ordered by drive strength.",
         type="list[str]",
+        quality_topics=("drv", "setup", "hold"),
     ),
 )

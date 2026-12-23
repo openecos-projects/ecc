@@ -1,0 +1,136 @@
+"""The public command must work against a read-only checkout with no local PDK."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from chipcompiler.cli import main
+
+
+@pytest.fixture
+def example_project(tmp_path: Path) -> Path:
+    project = tmp_path / "counter"
+    workspace = project / "baseline"
+    home = workspace / "home"
+    folder = workspace / "01_synthesis"
+    home.mkdir(parents=True)
+    folder.mkdir()
+    manifest = {
+        "schema_version": 1,
+        "workspaces": [
+            {
+                "workspace_id": "baseline",
+                "workspace_path": "baseline",
+                "start_step": "synthesis",
+                "end_step": "synthesis",
+            }
+        ],
+    }
+    (project / "project.json").write_text(json.dumps(manifest))
+    step = {
+        "name": "synthesis",
+        "state": "Success",
+        "tool": "example",
+        "runtime": "0:00:12",
+        "directory": folder.name,
+    }
+    flow = {"steps": [step], "schema_version": 1}
+    (home / "flow.json").write_text(json.dumps(flow))
+    (folder / "state.json").write_text(json.dumps({"step": "synthesis", **step}))
+    (home / "engineering-snapshot.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 7,
+                "workspaceId": "baseline",
+                "workspaceRevision": 12,
+                "flow": flow,
+            }
+        )
+    )
+    return project
+
+
+def _read(project: Path, capsys, *opts):
+    status = main.run(["report", "quality", "--project", str(project), "--json", *opts])
+    output = capsys.readouterr()
+    return status, json.loads(output.out)[0]
+
+
+def test_cli_is_read_only_with_an_invalid_parameter_preview(example_project, capsys, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Quality review must never run EDA, recover an import or build a new snapshot.")
+
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", forbidden)
+    monkeypatch.setattr("chipcompiler.engine.snapshot.store.create_engineering_snapshot", forbidden)
+    monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow.run_steps", forbidden)
+    monkeypatch.setattr(
+        "chipcompiler.project.records.import_journal.run_project_read_consistent", forbidden
+    )
+
+    def contents():
+        return {p: p.read_bytes() for p in example_project.rglob("*") if p.is_file()}
+
+    before = contents()
+    result, record = _read(
+        example_project,
+        capsys,
+        "--workspace",
+        "baseline",
+        "--expected-revision",
+        "12",
+        "--set",
+        "unknown.knob=4",
+        "--objective",
+        "die_area",
+    )
+    assert result == 0 and record["report"] == "quality"
+    report = record["quality"]
+    assert report["workspaceId"] == "baseline" and report["workspaceRevision"] == 12
+    assert report["history"]["steps"][0]["currentSeconds"] == 12
+    assert report["parameters"]["preview"]["valid"] is False
+    assert report["comparison"]["objectives"] == ["die_area"]
+    assert contents() == before
+
+
+def test_text_output_infers_managed_workspace(example_project, capsys, monkeypatch):
+    monkeypatch.chdir(example_project / "baseline")
+    assert main.run(["report", "quality", "--plain"]) == 0
+    text = capsys.readouterr().out
+    assert "baseline @ 12" in text and "synthesis" in text and "12.00" in text
+    assert not (example_project / "analysis").exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "code"),
+    [
+        (["--expected-revision", "10"], "QUALITY_STALE"),
+        (["--workspace", "../outside"], "QUALITY_INVALID"),
+        (["--compare", "baseline"], "QUALITY_INVALID"),
+        (["--set", "p=1", "--set", "p=2"], "QUALITY_INVALID"),
+        (["--set", "p=/untrusted"], "QUALITY_INVALID"),
+        (["--set", "mode=../untrusted"], "QUALITY_INVALID"),
+        (["--history-limit", "0"], "QUALITY_INVALID"),
+        (["--history-limit", "65"], "QUALITY_INVALID"),
+        (["--objective", "unknown"], "QUALITY_INVALID"),
+        (["--constraint", "not-json"], "QUALITY_INVALID"),
+        (
+            ["--constraint", '{"metric":"die_area","operator":"<=","value":1,"unit":"ns"}'],
+            "QUALITY_INVALID",
+        ),
+        (["--constraint", "[]"], "QUALITY_INVALID"),
+        (["--refresh-index", "--clear-index"], "QUALITY_INVALID"),
+    ],
+)
+def test_command_errors_are_bounded_and_never_publish(example_project, capsys, argv, code):
+    status, error = _read(example_project, capsys, *argv)
+    assert status != 0 and error["error"] == code
+    assert str(example_project) not in json.dumps(error)
+    assert not (example_project / "analysis").exists()
+
+
+def test_explicit_project_index_lifecycle(example_project, capsys):
+    for flag, expected in (("--refresh-index", "current"), ("--clear-index", "absent")):
+        status, result = _read(example_project, capsys, flag)
+        assert status == 0 and result["quality"]["history"]["index"]["status"] == expected
+    assert not list((example_project / "analysis").iterdir())
