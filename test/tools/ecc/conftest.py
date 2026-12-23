@@ -15,23 +15,18 @@ from chipcompiler.utility import json_write
 from test.tools.ecc.sta_requests import sta_config
 
 
-@pytest.fixture(params=["v1", "v2"])
-def ics55_signoff(request):
-    typ_min = [
+@pytest.fixture
+def ics55_signoff():
+    return [
+        ("MAX", 125, "Cworst"),
+        ("MAX", 125, "RCworst"),
+        ("WCL", -40, "Cworst"),
+        ("WCL", -40, "RCworst"),
         ("TYP", 25, "TYPICAL"),
         ("MIN", -40, "Cworst"),
         ("MIN", -40, "RCworst"),
         ("MIN", -40, "Cbest"),
         ("MIN", -40, "RCbest"),
-    ]
-    if request.param == "v1":
-        return "v1", typ_min
-    return "v2", [
-        ("MAX", 125, "Cworst"),
-        ("MAX", 125, "RCworst"),
-        ("WCL", -40, "Cworst"),
-        ("WCL", -40, "RCworst"),
-        *typ_min,
         ("ML", 125, "Cworst"),
         ("ML", 125, "RCworst"),
         ("ML", 125, "Cbest"),

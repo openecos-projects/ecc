@@ -91,6 +91,9 @@ def _merge_builtin_pdk_with_external_config(
     """Overlay only explicitly configured external fields on a built-in PDK."""
     configured = {field.name for field in fields(PDK)} & set(data)
     configured -= {"name", "root"}
+    if builtin.name == "ics55":
+        # A package identifier must not replace the built-in tool configuration key.
+        configured.discard("version")
     result = replace(builtin, **{field: getattr(external, field) for field in configured})
     result._configured_views = VIEW_FIELDS & configured
     return result

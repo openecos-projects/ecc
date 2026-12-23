@@ -668,11 +668,7 @@ opt_clean -purge
 clean -purge
 opt_clean -purge
 
-# Generate public names for the various nets, resulting in very long names that include
-# the full heirarchy, which is preferable to the internal names that are simply
-# sequential numbers such as `_000019_`. Renamed net names can be very long, such as:
-#     io_master_rvalid_AOI21X0P5H7R_A1_Y_NOR3BX0P5H7R_C_Y_ \
-#     NAND4X1P4H7L_D_Y_NOR2X0P5H7R_A_Y_ICGX0P5H7R_E/E
+# Use hierarchical public net names in place of sequential internal IDs.
 autoname
 
 # Write plain Verilog when the target ends in .gz so runner.py can stream-compress

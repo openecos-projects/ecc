@@ -24,7 +24,7 @@ def installed_pdk():
 
 @pytest.fixture
 def estimate(installed_pdk, monkeypatch, tmp_path):
-    if not complete_ics55_pdk_available(installed_pdk, release="v2"):
+    if not complete_ics55_pdk_available(installed_pdk):
         pytest.skip("ICS55 9T PDK unavailable")
     if not get_yosys_runtime()[0] or not importlib.util.find_spec("ecc_tools_bin"):
         pytest.skip("Yosys or ECC Tools unavailable")

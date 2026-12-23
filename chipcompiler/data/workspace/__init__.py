@@ -24,7 +24,6 @@ from chipcompiler.data.parameter import (
 from chipcompiler.data.pdk import (
     PDK,
     get_pdk,
-    invalid_io_liberty_errors,
 )
 from chipcompiler.data.tool.config_reads import step_config_keys
 from chipcompiler.data.types import (
@@ -119,7 +118,6 @@ __all__ = [
     "get_parameters",
     "get_pdk",
     "init_workspace_config",
-    "invalid_io_liberty_errors",
     "load_flow_document",
     "load_parameter",
     "load_workspace",
