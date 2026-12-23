@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
+from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandContext, OutputMode
 from chipcompiler.cli.project.config import ProjectConfig
@@ -142,6 +143,17 @@ def support_fields(
     }
 
 
+def plain_support_fields(
+    schema, context: ParameterContext, step: str | None = None, *, value: object = None
+) -> dict[str, object]:
+    """Append the same evidence as JSON to one legacy plain row."""
+    fields = support_fields(schema, context, step, value=value)
+    result: dict[str, object] = {"support_literal": json_literal(fields["support"])}
+    if fields["firstAffected"]:
+        result["first_affected"] = fields["firstAffected"]
+    return result
+
+
 def project_list_records(
     ctx: CommandContext,
     resolved: Sequence[ResolvedParam],
@@ -156,7 +168,11 @@ def project_list_records(
     first_flow_step = flow_step_names[0] if flow_step_names else ""
     if selected_step and selected_step != "pdk" and flow_steps and selected_step not in flow_steps:
         return []
-    context = project_context(ctx.config, overrides) if ctx.output_mode == OutputMode.JSON else None
+    context = (
+        project_context(ctx.config, overrides)
+        if ctx.output_mode in (OutputMode.JSON, OutputMode.PLAIN)
+        else None
+    )
     by_key = {rp.key: rp for rp in resolved}
     resolve = placement_record_resolver(ctx.config, overrides)
     records = []
@@ -229,7 +245,10 @@ def list_record(
     if s.unit is not None:
         record["unit"] = s.unit
     if context is not None:
-        record.update(parameter_metadata(s, rp.value, pdk, context, step))
+        if ctx.output_mode == OutputMode.PLAIN:
+            record.update(plain_support_fields(s, context, step, value=rp.value))
+        else:
+            record.update(parameter_metadata(s, rp.value, pdk, context, step))
     return record
 
 

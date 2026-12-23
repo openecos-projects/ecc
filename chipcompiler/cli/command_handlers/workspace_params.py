@@ -6,6 +6,7 @@ from pathlib import Path
 from chipcompiler.cli.command_handlers.param_step_values import (
     ParameterContext,
     parameter_metadata,
+    plain_support_fields,
     support_fields,
     workspace_context,
 )
@@ -118,7 +119,11 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
         return CommandResult.err([error_record("unknown_step", step=args.step)], exit_code=1)
     first_step = str(flow_steps[0]["name"]) if flow_steps else ""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
-    context = workspace_context(workspace) if ctx.output_mode == OutputMode.JSON else None
+    context = (
+        workspace_context(workspace)
+        if ctx.output_mode in (OutputMode.JSON, OutputMode.PLAIN)
+        else None
+    )
     records = []
     for schema in list_schemas():
         if schema.pdk_target is not None:
@@ -480,6 +485,8 @@ def _list_row(
     )
     if step is not None:
         record["step_id"] = step
+    if context is not None:
+        record.update(plain_support_fields(schema, context, step, value=value))
     return record
 
 
