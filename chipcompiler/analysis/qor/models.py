@@ -86,6 +86,11 @@ class FeasibilityGate:
 class Feasibility:
     status: str  # PASS | PHYSICAL_FAIL | NOT_VERIFIED | UNKNOWN
     gates: list
+    verdict: str = ""  # PASS | TIMING_FAIL | PHYSICAL_FAIL | NOT_VERIFIED | UNKNOWN
+    failure_domain: str = (
+        "none"  # none | timing_only | physical_only | physical_and_timing | artifacts_only
+    )
+    closure_gap: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,6 +109,8 @@ class Intervention:
     confidence: str  # HIGH | MEDIUM | LOW
     parameter_knob: str | None = None
     validation_procedure: str | None = None
+    rerun_from_step: str | None = None
+    param_patch: dict | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +134,8 @@ class Diagnosis:
     interventions: list
     intervention_confidence: str
     validation_required: str | None = None
+    priority_tier: int = 5
+    root_cause_code: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -168,6 +177,89 @@ class PowerObservation:
     source_path: str | None
     source_kind: str | None  # signoff | synthesis
     corner: str | None
+    normalized_uw_per_mhz_kgate: float | None = None
+    advisory_band: str = "UNKNOWN"  # LOW | TYPICAL | ELEVATED | HIGH | UNKNOWN
+    reference_kind: str = "none"  # user_budget | user_baseline | pdk_normalized | none
+
+
+@dataclasses.dataclass(frozen=True)
+class CriticalPathAnatomy:
+    """Anatomy of the worst signoff setup path across corners."""
+
+    analysis_type: str  # setup | hold
+    worst_corner: str | None
+    path_id: str
+    path_group: str
+    start_point: str
+    end_point: str
+    slack_ns: float
+    arrival_ns: float | None
+    required_ns: float | None
+    logic_levels: int
+    buffer_count: int
+    cell_delay_ns: float
+    net_delay_ns: float
+    total_data_delay_ns: float
+    cell_delay_pct: float
+    net_delay_pct: float
+    is_io_path: bool
+    bottleneck_class: str  # io_constrained | logic_dominated | interconnect_dominated | balanced
+
+
+@dataclasses.dataclass(frozen=True)
+class StageTrajectoryPoint:
+    """One flow stage snapshot for cross-stage growth and density tracking."""
+
+    step: str
+    cell_count: int | None = None
+    cell_growth_vs_synth: float | None = None
+    std_ut: float | None = None
+    setup_wns_ns: float | None = None
+    hold_wns_ns: float | None = None
+    congestion_severity: float | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class StageTrajectory:
+    """Cross-stage cell growth, utilization, and timing trajectory."""
+
+    points: list
+    final_cell_growth: float | None = None
+    sharpest_growth_step: str | None = None
+    sharpest_growth_delta: float | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class PreRouteEarlyWarning:
+    """Calibrated pre-route early-warning / prune assessment."""
+
+    triggered: bool
+    severity: str  # NONE | WATCH | PRUNE
+    reasons: list
+    std_ut_guard: float
+    congestion_limit: float
+    setup_wns_period_ratio_guard: float
+    recommended_action: str | None = None
+    rerun_from_step: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class ActionablePrescription:
+    """Prioritized, parameter-validated engineering prescription."""
+
+    priority_rank: int
+    priority_tier: int  # 0..6
+    root_cause_code: str
+    title: str
+    summary: str
+    rerun_from_step: str | None
+    recommended_recipe: str
+    param_patch: dict
+    cli_command: str
+    expected_impact: str
+    guardrails: list
+    escalation: str | None = None
+    confidence: str = "MEDIUM"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -193,6 +285,12 @@ class QorAnalysis:
 
     calibration_preset: str = "default"
     interim_summary: ScalarSummary | None = None
+    quality_potential_summary: ScalarSummary | None = None
+    critical_path_anatomy: CriticalPathAnatomy | None = None
+    stage_trajectory: StageTrajectory | None = None
+    pre_route_early_warning: PreRouteEarlyWarning | None = None
+    prescriptions: list = dataclasses.field(default_factory=list)
+    priors_source: dict | None = None
 
     def to_dict(self) -> dict:
         result = to_dict(self)

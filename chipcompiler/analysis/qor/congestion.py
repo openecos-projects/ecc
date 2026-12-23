@@ -40,5 +40,5 @@ def congestion_severity(
             )
         effective = max(clamp01(la / scale), history)
     elif post_route and dr == 0 and place is not None:
-        effective = min(0.25, 0.5 * place)
+        effective = min(cfg.hist_egr_cap_clean_route, cfg.hist_egr_scale_clean_route * (place or 0))
     return fraction, place, effective

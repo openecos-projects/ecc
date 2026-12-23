@@ -49,6 +49,16 @@ PROFILES = {
 _PHYSICAL_FAIL = "PHYSICAL_FAIL"
 _COVERAGE_TOLERANCE = 1e-9
 
+# Core + profile-prioritized dimensions whose weakness (< 60) still caps the
+# overall band to ORANGE. Secondary dimensions in [40, 60) only cap to YELLOW
+# when core timing and interconnect are both >= 75.
+_PROFILE_PRIMARY_DIMS: dict[str, tuple[str, ...]] = {
+    _BALANCED: ("timing", "interconnect"),
+    _TIMING_CRITICAL: ("timing", "interconnect"),
+    _LOW_POWER: ("timing", "interconnect", "power"),
+    _AREA_OPTIMIZED: ("timing", "interconnect", "area"),
+}
+
 
 def evaluate_scalar_summary(feasibility, dimensions, profile: str) -> ScalarSummary:
     weights = PROFILES.get(profile, PROFILES[_BALANCED])
@@ -63,6 +73,16 @@ def evaluate_scalar_summary(feasibility, dimensions, profile: str) -> ScalarSumm
 
 def evaluate_interim_summary(feasibility, dimensions, profile: str) -> ScalarSummary | None:
     if feasibility.status not in ("UNKNOWN", "NOT_VERIFIED"):
+        return None
+    summary = _projection(dimensions, profile)
+    return summary if summary.score is not None else None
+
+
+def evaluate_quality_potential_summary(
+    feasibility, dimensions, profile: str
+) -> ScalarSummary | None:
+    """Continuous quality projection when blocked by a feasibility veto."""
+    if feasibility.status != _PHYSICAL_FAIL:
         return None
     summary = _projection(dimensions, profile)
     return summary if summary.score is not None else None
@@ -88,11 +108,28 @@ def _projection(dimensions, profile: str) -> ScalarSummary:
     score = min(100.0, 0.80 * weighted_mean + 0.20 * min(evaluated.values()))
     coverage = min(used_weight / sum(weights.values()), 1.0)
     status = _status(score)
-    if any(evaluated.get(key, 100) < 40 for key in ("timing", "interconnect")):
+    primary_dims = _PROFILE_PRIMARY_DIMS.get(profile, ("timing", "interconnect"))
+    core_strong = (
+        evaluated.get("timing", 100.0) >= 75.0 and evaluated.get("interconnect", 100.0) >= 75.0
+    )
+    primary_weak = any(evaluated.get(key, 100.0) < 60.0 for key in primary_dims)
+    secondary_severe = any(
+        value < 40.0 for key, value in evaluated.items() if key not in primary_dims
+    )
+    secondary_moderate = any(
+        40.0 <= value < 60.0 for key, value in evaluated.items() if key not in primary_dims
+    )
+
+    if any(evaluated.get(key, 100.0) < 40.0 for key in ("timing", "interconnect")):
         status = "RED"
-    elif min(evaluated.values()) < 60 and status in ("GREEN", "YELLOW"):
+    elif (
+        primary_weak or secondary_severe or (secondary_moderate and not core_strong)
+    ) and status in (
+        "GREEN",
+        "YELLOW",
+    ):
         status = "ORANGE"
-    elif coverage < 0.70 and status == "GREEN":
+    elif (secondary_moderate and core_strong or coverage < 0.70) and status == "GREEN":
         status = "YELLOW"
     return ScalarSummary(
         score=score,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
-from chipcompiler.utility.json import finite_number
+from chipcompiler.utility.json import finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
 
@@ -25,6 +25,7 @@ class EmirFacts:
     em_applicable: int | None = None
     em_coverage_percent: float | None = None
     em_source_path: str | None = None
+    is_synthetic: bool = False
 
 
 def _samples(path: Path) -> Iterator[tuple[float, float]]:
@@ -95,9 +96,50 @@ def read_emir_report(root: Path, report: Path) -> EmirFacts:
     return ir
 
 
+def _detect_synthetic_emir(workspace_root: Path, emir_dir: Path) -> bool:
+    """Detect whether EMIR used the packaged placeholder technology file."""
+    step_json = emir_dir / "feature" / "emir.step.json"
+    if path_is_within(step_json, workspace_root) and step_json.is_file():
+        data = json_read(step_json)
+        emir = data.get("emir") if isinstance(data, dict) else None
+        if isinstance(emir, dict) and emir.get("technology_is_synthetic") is True:
+            return True
+
+    checklist = emir_dir / "checklist.json"
+    if path_is_within(checklist, workspace_root) and checklist.is_file():
+        data = json_read(checklist)
+        items = data.get("checklist") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("id") == "quality.emir.technology":
+                    summary = str(item.get("summary") or "").lower()
+                    if (
+                        item.get("state") == "warning"
+                        or "placeholder" in summary
+                        or "synthetic" in summary
+                    ):
+                        return True
+
+    emir_cfg = workspace_root / "config" / "emir_ecc.json"
+    if path_is_within(emir_cfg, workspace_root) and emir_cfg.is_file():
+        data = json_read(emir_cfg)
+        if isinstance(data, dict):
+            from chipcompiler.tools.ecc.emir_artifacts import technology_is_synthetic
+
+            if technology_is_synthetic(data.get("technology_file_path")):
+                return True
+
+    return False
+
+
 def read_emir_facts(
     workspace_root: Path, directories: StepDirectories, flow_states: Mapping[str, str]
 ) -> EmirFacts | None:
     if flow_states.get(StepEnum.EMIR.value) != StateEnum.Success.value:
         return None
-    return read_emir_report(workspace_root, directories.path(StepEnum.EMIR.value) / "report")
+    emir_dir = directories.path(StepEnum.EMIR.value)
+    facts = read_emir_report(workspace_root, emir_dir / "report")
+    is_synthetic = _detect_synthetic_emir(workspace_root, emir_dir)
+    return replace(facts, is_synthetic=is_synthetic) if is_synthetic else facts

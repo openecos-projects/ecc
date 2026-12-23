@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from chipcompiler.analysis.qor import schema as qor_schema
+from chipcompiler.analysis.qor.delta import compare_qor_analyses, render_qor_delta
 from chipcompiler.analysis.qor.diagnosis import build_diagnoses
 from chipcompiler.analysis.qor.dimensions import evaluate_dimensions
 from chipcompiler.analysis.qor.evidence import evaluate_evidence
@@ -23,10 +24,63 @@ from chipcompiler.analysis.qor.models import (
     PowerObservation,
     QorAnalysis,
 )
-from chipcompiler.analysis.qor.scoring import evaluate_interim_summary, evaluate_scalar_summary
+from chipcompiler.analysis.qor.prescriptions import build_prescriptions
+from chipcompiler.analysis.qor.scoring import (
+    evaluate_interim_summary,
+    evaluate_quality_potential_summary,
+    evaluate_scalar_summary,
+)
+from chipcompiler.analysis.qor.trajectory import evaluate_pre_route_early_warning
 from chipcompiler.utility.json import json_write
 
 REPORT_FILENAME = "qor_report.json"
+
+
+def _build_power_observation(inputs) -> PowerObservation:
+    total_uw = inputs.power_total_uw
+    tclk_ns = inputs.tclk_ns
+    synth_cells = inputs.value("synthesis_cell_count")
+    normalized: float | None = None
+    advisory_band = "UNKNOWN"
+    if (
+        total_uw is not None
+        and tclk_ns is not None
+        and tclk_ns > 0
+        and synth_cells is not None
+        and synth_cells > 0
+    ):
+        freq_mhz = 1000.0 / tclk_ns
+        norm_val = total_uw / (freq_mhz * (synth_cells / 1000.0))
+        normalized = norm_val
+        if norm_val <= 1.2:
+            advisory_band = "LOW"
+        elif norm_val <= 2.5:
+            advisory_band = "TYPICAL"
+        elif norm_val <= 4.5:
+            advisory_band = "ELEVATED"
+        else:
+            advisory_band = "HIGH"
+
+    budget_source = getattr(inputs, "power_budget_source", "none")
+    if budget_source in ("user_budget", "user_baseline"):
+        reference_kind = budget_source
+    elif inputs.power_budget_uw is not None:
+        reference_kind = "user_budget"
+    elif normalized is not None:
+        reference_kind = "pdk_normalized"
+    else:
+        reference_kind = "none"
+
+    return PowerObservation(
+        total_uw=total_uw,
+        budget_uw=inputs.power_budget_uw,
+        source_path=inputs.power_source_path,
+        source_kind=inputs.power_source_kind,
+        corner=inputs.power_corner,
+        normalized_uw_per_mhz_kgate=normalized,
+        advisory_band=advisory_band,
+        reference_kind=reference_kind,
+    )
 
 
 def build_qor_analysis(workspace) -> QorAnalysis:
@@ -37,7 +91,18 @@ def build_qor_analysis(workspace) -> QorAnalysis:
     feasibility = evaluate_feasibility(inputs)
     evidence = evaluate_evidence(inputs, bundle)
     scalar = evaluate_scalar_summary(feasibility, dimensions, inputs.profile)
+    interim = evaluate_interim_summary(feasibility, dimensions, inputs.profile)
+    potential = evaluate_quality_potential_summary(feasibility, dimensions, inputs.profile)
     diagnoses = build_diagnoses(feasibility, dimensions, bundle, inputs)
+    early_warning = evaluate_pre_route_early_warning(inputs, bundle, inputs.priors)
+    prescriptions = build_prescriptions(
+        feasibility,
+        dimensions,
+        bundle,
+        inputs,
+        anatomy=inputs.critical_path_anatomy,
+    )
+    priors_meta = inputs.priors.metadata() if getattr(inputs, "priors", None) is not None else None
 
     return QorAnalysis(
         schema_version=SCHEMA_VERSION,
@@ -51,7 +116,8 @@ def build_qor_analysis(workspace) -> QorAnalysis:
         evidence=evidence,
         qor_record=dimensions,
         scalar_summary=scalar,
-        interim_summary=evaluate_interim_summary(feasibility, dimensions, inputs.profile),
+        interim_summary=interim,
+        quality_potential_summary=potential,
         calibration_preset=inputs.calibration_preset,
         diagnoses=diagnoses,
         inflation=InflationView(
@@ -63,16 +129,15 @@ def build_qor_analysis(workspace) -> QorAnalysis:
                 bundle.compatibility.status if bundle.compatibility else "INCOMPATIBLE"
             ),
         ),
-        power=PowerObservation(
-            total_uw=inputs.power_total_uw,
-            budget_uw=inputs.power_budget_uw,
-            source_path=inputs.power_source_path,
-            source_kind=inputs.power_source_kind,
-            corner=inputs.power_corner,
-        ),
+        power=_build_power_observation(inputs),
         flow_steps=dict(inputs.flow_states),
         config_warnings=list(inputs.config_warnings),
         supplementary_features=list(bundle.supplementary.values()),
+        critical_path_anatomy=inputs.critical_path_anatomy,
+        stage_trajectory=inputs.stage_trajectory,
+        pre_route_early_warning=early_warning,
+        prescriptions=prescriptions,
+        priors_source=priors_meta,
     )
 
 
@@ -106,7 +171,9 @@ def render_qor_analysis(analysis, inputs=None) -> str:
 
 __all__ = [
     "build_qor_analysis",
+    "compare_qor_analyses",
     "render_qor_analysis",
+    "render_qor_delta",
     "refresh_workspace_qor_report",
     "report_path",
     "write_qor_report",

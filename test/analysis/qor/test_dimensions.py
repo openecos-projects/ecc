@@ -84,7 +84,7 @@ class TestAreaQuality:
         metrics = gcd_metrics()
         metrics["core_utilization"].value = 0.85
         _, dims = _dimensions(make_inputs(metrics))
-        assert dims["area"].value == pytest.approx(50.0)
+        assert dims["area"].value == pytest.approx(100.0 * (0.90 - 0.85) / (0.90 - 0.78))
         assert dims["area"].state == "FAIL"
 
     def test_area_score_reaches_zero_only_at_hard_utilization_bound(self):
@@ -134,7 +134,7 @@ class TestPowerQuality:
 class TestRobustnessQuality:
     def test_spec_reference_value(self):
         _, dims = _dimensions(make_inputs(gcd_metrics(), corners=gcd_corners(), tclk_ns=20.0))
-        assert dims["robustness"].value == pytest.approx(82.763, abs=0.01)
+        assert dims["robustness"].value == pytest.approx(88.683, abs=0.01)
 
     def test_missing_pvt_renormalizes_to_cts_weight(self):
         metrics = gcd_metrics()
@@ -190,8 +190,8 @@ class TestScoreBounds:
         metrics["clock_path_max_buffer"].value = 4
         metrics["clock_path_min_buffer"].value = 50
         _, dims = _dimensions(make_inputs(metrics, corners=gcd_corners(), tclk_ns=20.0))
-        assert dims["robustness"].value == pytest.approx(71.272, abs=0.001)
-        assert dims["robustness"].state == "WATCH"
+        assert dims["robustness"].value == pytest.approx(81.138, abs=0.001)
+        assert dims["robustness"].state == "PASS"
 
     def test_every_dimension_is_clamped_to_unit_scale(self, monkeypatch):
         from chipcompiler.analysis.qor import dimensions as dims_mod

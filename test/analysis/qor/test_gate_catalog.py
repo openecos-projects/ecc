@@ -24,6 +24,7 @@ def test_workspace_gate_order_is_the_feasibility_evaluation_order():
         "GATE_DRC",
         "GATE_LVS",
         "GATE_ANTENNA",
+        "GATE_LEC",
         "GATE_SETUP_SLACK",
         "GATE_HOLD_SLACK",
         "GATE_SETUP_NVP",

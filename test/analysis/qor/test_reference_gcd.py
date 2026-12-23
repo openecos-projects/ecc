@@ -217,10 +217,10 @@ class TestReferenceGcd:
         assert analysis.qor_record["power"].value is None
 
     def test_qr_spec_value(self, analysis):
-        assert analysis.qor_record["robustness"].value == pytest.approx(78.454, abs=0.01)
+        assert analysis.qor_record["robustness"].value == pytest.approx(85.854, abs=0.01)
 
     def test_scalar_summary_ladder_value(self, analysis):
-        assert analysis.scalar_summary.score == pytest.approx(92.649, abs=0.01)
+        assert analysis.scalar_summary.score == pytest.approx(95.174, abs=0.01)
         assert analysis.scalar_summary.status == "GREEN"
 
     def test_over_provision_diagnosis_present(self, analysis):

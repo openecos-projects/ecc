@@ -121,10 +121,11 @@ def test_robustness_uses_skew_and_emir_with_independent_weights():
     inputs.clock_skew = ClockSkewFacts(0.6, "cts")
     inputs.emir = EmirFacts(max_ir_drop_pct=0.06, em_violations=3)
     bundle = compute_features(inputs)
+    q_cts = 100 * (0.12 - 0.06) / (0.12 - 0.05)
     q_ir = 50 * (1 - 0.15 * log1p(3))
     assert bundle.clock_skew_ratio == pytest.approx(0.06)
     assert evaluate_dimensions(bundle, inputs)["robustness"].value == pytest.approx(
-        (0.3 * 50 + 0.25 * q_ir) / 0.55
+        (0.3 * q_cts + 0.25 * q_ir) / 0.55
     )
 
 
@@ -215,7 +216,7 @@ def test_emir_rail_split_reaches_metrics_and_rendering(tmp_path):
         ({"timing": 39, "interconnect": 100, "area": 100, "power": 100, "robustness": 100}, "RED"),
         (
             {"timing": 100, "interconnect": 100, "area": 55, "power": 100, "robustness": 100},
-            "ORANGE",
+            "YELLOW",
         ),
     ],
 )

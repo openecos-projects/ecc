@@ -138,14 +138,35 @@ def _interconnect(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
 
 def _area(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
     cfg = inputs.calibration
+    priors = getattr(inputs, "priors", None)
     util = bundle.std_cell_utilization
     if util is None:
         util = inputs.value("core_utilization")
     value = None
     if util is not None:
         minimum = cfg.tau_area_min_pad_limited if bundle.pad_limited else cfg.tau_area_min
+        synth_cells = inputs.value("synthesis_cell_count")
+        growth_pref = cfg.tau_area_growth_pref
+        growth_fail = cfg.tau_area_growth_fail
+        if synth_cells is not None and synth_cells < 1000:
+            growth_pref = max(growth_pref, 1.35)
+            growth_fail = max(growth_fail, 1.85)
+        mpc66_max_cells = getattr(priors, "mpc66_max_cells", 2000)
+        mpc66_max_util = getattr(priors, "mpc66_max_recommended_core_util", 0.25)
+        core_util_metric = inputs.value("core_utilization")
+        if (
+            getattr(inputs, "is_mpc66", False)
+            and synth_cells is not None
+            and synth_cells < mpc66_max_cells
+            and (
+                bundle.pad_limited
+                or util <= mpc66_max_util
+                or (core_util_metric is not None and core_util_metric <= mpc66_max_util)
+            )
+        ):
+            minimum = min(minimum, 0.12)
         value = 100 * psi_target(util, minimum, cfg.tau_area_max, cfg.tau_area_hard_max)
-        growth = _cost(bundle.area_growth, cfg.tau_area_growth_pref, cfg.tau_area_growth_fail)
+        growth = _cost(bundle.area_growth, growth_pref, growth_fail)
         if growth is not None:
             value = 0.60 * value + 0.40 * growth
     return _dimension(
@@ -182,14 +203,12 @@ def _robustness(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
         setup = 100 * (1 - clamp01(bundle.pvt_setup_disp))
     hold = _cost(bundle.pvt_hold_spread_ns, cfg.tau_pvt_hold_pref_ns, cfg.tau_pvt_hold_fail_ns)
     pvt = _weighted((1.0, setup), (1.0, hold))
-    ir = _cost(bundle.emir_ir_drop_pct, cfg.tau_ir_drop_pref, cfg.tau_ir_drop_fail)
-    # POLICY: QOR robustness uses the worst-case voltage deviation (max of VDD IR drop
-    # and VSS ground bounce) as the IR-related input. This is a deliberate choice:
-    # ground bounce is treated as equally detrimental to robustness as IR drop because
-    # both reduce effective supply margin. Rail-specific values
-    # (emir_vdd_worst_drop_pct, emir_vss_worst_bounce_pct) are exposed as separate
-    # features (F_EMIR_VDD_WORST_DROP_PCT, F_EMIR_VSS_WORST_BOUNCE_PCT) for consumers
-    # that need to distinguish them.
+    emir_synthetic = bool(inputs.emir and getattr(inputs.emir, "is_synthetic", False))
+    ir = (
+        None
+        if emir_synthetic
+        else _cost(bundle.emir_ir_drop_pct, cfg.tau_ir_drop_pref, cfg.tau_ir_drop_fail)
+    )
     if ir is not None and bundle.emir_em_violations:
         ir *= 1 - min(0.50, 0.15 * log1p(bundle.emir_em_violations))
     si = _cost(bundle.features["F_RCX_CPL_FRAC"].value, cfg.tau_si_cpl_pref, cfg.tau_si_cpl_fail)

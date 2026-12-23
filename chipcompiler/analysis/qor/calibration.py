@@ -18,7 +18,7 @@ are engineering defaults, not physical laws; every consumer must present
 them as calibrated policy.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 
 
@@ -72,7 +72,7 @@ class CalibrationConfig:
     timing_full_fraction: float = 0.10
     timing_fail_fraction: float = 0.20
     over_provision_fraction: float = 0.20
-    hold_guardband_ns: float = 0.05
+    hold_guardband_ns: float = 0.03
     hold_fail_ns: float = 0.20
     drv_penalty_cap: float = 0.30
     tau_i_pref: float = 1.25
@@ -92,19 +92,19 @@ class CalibrationConfig:
     dr_penalty_cap: float = 0.80
     tau_area_min: float = 0.45
     tau_area_min_pad_limited: float = 0.30
-    tau_area_max: float = 0.75
-    tau_area_hard_max: float = 0.95
-    tau_area_growth_pref: float = 1.10
-    tau_area_growth_fail: float = 1.50
+    tau_area_max: float = 0.78
+    tau_area_hard_max: float = 0.90
+    tau_area_growth_pref: float = 1.20
+    tau_area_growth_fail: float = 1.60
     power_pref_ratio: float = 0.70
     power_budget_score: float = 60.0
     power_fail_ratio: float = 1.30
-    tau_skew_pref: float = 0.02
-    tau_skew_fail: float = 0.10
+    tau_skew_pref: float = 0.05
+    tau_skew_fail: float = 0.12
     tau_pvt_setup_pref: float = 0.50
     tau_pvt_setup_fail: float = 0.85
-    tau_pvt_hold_pref_ns: float = 0.10
-    tau_pvt_hold_fail_ns: float = 0.35
+    tau_pvt_hold_pref_ns: float = 0.20
+    tau_pvt_hold_fail_ns: float = 0.50
     tau_ir_drop_pref: float = 0.02
     tau_ir_drop_fail: float = 0.10
     tau_si_cpl_pref: float = 0.45
@@ -113,6 +113,17 @@ class CalibrationConfig:
 
 CALIBRATION_PRESETS = {
     "default": CalibrationConfig(),
+    "ics55_9t": CalibrationConfig(
+        hold_guardband_ns=0.03,
+        tau_area_max=0.78,
+        tau_area_hard_max=0.90,
+        tau_area_growth_pref=1.20,
+        tau_area_growth_fail=1.60,
+        tau_skew_pref=0.05,
+        tau_skew_fail=0.12,
+        tau_pvt_hold_pref_ns=0.20,
+        tau_pvt_hold_fail_ns=0.50,
+    ),
     "aggressive": CalibrationConfig(
         guardband_fraction=0.08,
         timing_full_fraction=0.15,
@@ -121,6 +132,8 @@ CALIBRATION_PRESETS = {
         tau_cong_frac_fail=0.01,
         tau_area_max=0.70,
         tau_area_hard_max=0.90,
+        tau_area_growth_pref=1.10,
+        tau_area_growth_fail=1.50,
         tau_ir_drop_pref=0.015,
         tau_ir_drop_fail=0.06,
         tau_skew_pref=0.015,
@@ -141,6 +154,24 @@ CALIBRATION_PRESETS = {
         tau_skew_fail=0.12,
     ),
 }
+
+
+def apply_priors_to_calibration(cfg: CalibrationConfig, priors) -> CalibrationConfig:
+    """Apply an active empirical priors overlay onto area calibration thresholds."""
+    if priors is None or not getattr(priors, "active", False):
+        return cfg
+    hard_max = max(0.84, min(0.96, float(priors.cliff_std_ut)))
+    area_max = min(cfg.tau_area_max, round(hard_max - 0.02, 4))
+    area_max = max(area_max, cfg.tau_area_min)
+    growth_pref = max(float(priors.base_growth_factor), 1.15)
+    growth_fail = max(cfg.tau_area_growth_fail, round(growth_pref + 0.30, 4))
+    return replace(
+        cfg,
+        tau_area_max=area_max,
+        tau_area_hard_max=hard_max,
+        tau_area_growth_pref=growth_pref,
+        tau_area_growth_fail=growth_fail,
+    )
 
 
 def resolve_calibration(preset_name: str | None) -> tuple[str, CalibrationConfig, str | None]:

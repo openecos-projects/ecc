@@ -244,6 +244,7 @@ class ReportQorInput:
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
     output_path: str | None = None
+    compare: str | None = None
 
 
 @dataclass(frozen=True)
