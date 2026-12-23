@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
@@ -15,6 +16,7 @@ from chipcompiler.data.types import (
     LEC_STEP_TOOLS,
     POST_HARDEN_STEPS,
     DesignData,
+    SkippableStepEnum,
     StepEnum,
     ToolName,
 )
@@ -150,6 +152,7 @@ def run_step_worker(
     collected_terms: list[dict] = []
     precommitted_gen_id: str | None = None
     log_start: os.stat_result | None = None
+    sizer_started_ns: int | None = None
     report_upstream_gen_ids: dict[str, str] = {}
     authoritative_upstream: dict[str, str] = {}
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
@@ -213,6 +216,8 @@ def run_step_worker(
             if request.step == StepEnum.ROUTING.value and request.tool == ToolName.ECC.value:
                 with suppress(OSError):
                     log_start = os.fstat(1)
+            elif request.step == SkippableStepEnum.TIMING_OPT and request.tool == ToolName.SIZER:
+                sizer_started_ns = time.time_ns()
             raw_outcome = tool_runner(
                 workspace=workspace,
                 step=step,
@@ -535,6 +540,17 @@ def run_step_worker(
                             log_start,
                             request.attempt_id,
                             staging_dir,
+                        )
+                elif recorded and sizer_started_ns is not None:
+                    with suppress(Exception):
+                        from chipcompiler.engine.step.worker.hold_evidence import stage_hold_receipt
+
+                        stage_hold_receipt(
+                            step_dir,
+                            staging_dir,
+                            request.attempt_id,
+                            sizer_started_ns,
+                            result.get("child_terminations"),
                         )
                 if step.name in POST_HARDEN_STEPS:
                     from chipcompiler.tools.ecc.post_harden_checklist import (

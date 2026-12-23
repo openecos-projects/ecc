@@ -214,3 +214,22 @@ def test_same_rendered_value_or_disjoint_step_targets_are_safe(parameter_workspa
     )
     result = analyze_parameters(ws, edits)["preview"]
     assert result["valid"] and len(result["changes"]) == 2
+
+
+def test_hold_preview_honors_sizer_nonnegative_limit(parameter_workspace):
+    from chipcompiler.data.config_params import sizer_native
+
+    ws = parameter_workspace()
+    result = analyze_parameters(ws, ["timing_opt.hold_margin=-0.01"])
+    preview = result["preview"]
+    assert not preview["valid"]
+    assert preview["errors"][0]["code"] == "invalid_parameter"
+    assert not preview["affected"] and not preview["invalidated"]
+    for key in ("timing_opt.hold_margin", "timing_opt.hold_rc_mode"):
+        row = next(r for r in result["records"] if r["key"] == key)
+        assert row["support"]["native"] == "supported"
+        assert row["support"]["sourceVersion"] == sizer_native.SOURCE_VERSION
+        assert row["support"]["consumption"] == "unknown"
+    assert analyze_parameters(parameter_workspace(name="zero"), ["timing_opt.hold_margin=0"])[
+        "preview"
+    ]["valid"]

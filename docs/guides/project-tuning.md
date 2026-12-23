@@ -82,8 +82,10 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 用 `ecc param show "$KEY" --json` 查看单个参数，或用 `ecc param list --all --json` 查看完整目录。调优报告的 `parameters.records` 也提供 `firstAffected` 和 `support`。
 
 - `firstAffected` 是最早受影响的步骤。无项目时按默认 RTL2GDS 流程推算。有项目时按所选流程，指定已有工作区时按实际步骤账本。例如，完整流程中的 `route.bottom_layer` 还影响前期布局，最早从 `pre_floorplan` 开始失效。
-- `support.catalogued` 表示 ECC 已登记参数。`native` 标明原生接口为 `supported`、`unsupported` 或 `unknown`。`basis=source` 和 `sourceVersion` 表示查验过对应版本的原生源码。目前此核查覆盖 iRT 的 JSON 选项。已知不支持的键无法用于调优，整批预览会返回 `unsupported_native_parameter`。
+- `support.catalogued` 表示 ECC 已登记参数。`native` 标明原生接口为 `supported`、`unsupported` 或 `unknown`。`basis=source` 和 `sourceVersion` 表示查验过对应版本的原生源码。目前核查覆盖 iRT 的 JSON 选项和 Sizer 的 Hold 余量、RC 模式。已知不支持的键无法用于调优，整批预览会返回 `unsupported_native_parameter`。
 - `recommendable` 仅表示通过静态筛选。即使原生接口支持该字段，也需核对本次工具是否读取了它，以及独立对照是否有收益。`consumption=unknown` 和 `improved=null` 表示尚无此类结论。生成配置和步骤记录本身无法证明两者。
+- `consumption=observed` 要求当前已提交代次有对应尝试的回执，且步骤参数、生成配置和原生选项报告一致。iRT 核对 JSON 输入。Sizer 按参数核对本次全部成功的 Hold 调用。Setup 和驱动修复的同名行、合并日志、其他代次回执不能用来证明当前 Hold 设置。原生使用 SPEF 回退时不能据此认定指定的 RC 模式生效。缺少回执时保留未知。
+- `timing_opt.hold_margin` 以 ns 为单位，允许为零，拒绝负值。完整流程中此参数和 `timing_opt.hold_rc_mode` 的最早失效步骤均为 `timing_optimization`。
 
 以下是 `ecc param show route.RT.-enable_timing --json` 在一个 ECC 构建中的首条记录节选。`sourceVersion` 标识核查过的 ecc-tools 源码版本。升级后请重新查询。
 

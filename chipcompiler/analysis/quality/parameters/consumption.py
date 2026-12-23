@@ -1,21 +1,43 @@
-"""Only a committed, attempt-specific iRT printConfig receipt proves consumption."""
+"""Only a committed, attempt-specific report of native inputs proves consumption."""
 
 import hashlib
 import json
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
-from chipcompiler.data.config_params import irt
+from chipcompiler.data.config_params import irt, sizer_native
 from chipcompiler.data.config_params.capabilities import native_support
 from chipcompiler.data.parameter_schema import list_schemas
-from chipcompiler.data.types import StepEnum, ToolName
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
+from chipcompiler.utility.json import finite_number
 
 from ..files import MIB
 from ..reader import Workspace, identifier, mapping, records
 
 RECEIPT = Path("analysis/parameter-consumption.v1.json")
-_STEP = StepEnum.ROUTING.value
-_TOOL = ToolName.ECC.value
+
+
+class _Contract(NamedTuple):
+    step: str
+    tool: str
+    config: str
+    source: str
+    version: str
+
+
+_ROUTING = _Contract(
+    StepEnum.ROUTING.value, ToolName.ECC.value, "routing", "irt.printConfig", irt.SOURCE_VERSION
+)
+_SIZING = _Contract(
+    SkippableStepEnum.TIMING_OPT.value,
+    ToolName.SIZER.value,
+    "sizer",
+    "sizer.ReportOptions.hold",
+    sizer_native.SOURCE_VERSION,
+)
+
 _CONFIG = re.compile(
     rb"^\[RT [^\]\r\n]{1,150} DataManager\.cpp:\d+ Info printConfig\] ([^\r\n]*)\r?$", re.M
 )
@@ -56,38 +78,49 @@ def _object(raw: bytes) -> dict:
         return {}
 
 
-def _verified_values(params: bytes, inputs: dict[str, str] | None = None) -> dict[str, str]:
+def _verified_values(
+    contract: _Contract, params: bytes, inputs: Mapping[str, str | float] | None = None
+) -> dict[str, str | float]:
     document = _object(params)
-    if document.get("tool") != _TOOL or document.get("step") != _STEP:
+    if document.get("tool") != contract.tool or document.get("step") != contract.step:
         return {}
     rows = records(document.get("parameters"))
     configs = mapping(document.get("config"))
-    result: dict[str, str] = {}
+    result: dict[str, str | float] = {}
     for schema in list_schemas():
         target = schema.config_target
-        if not target or native_support(schema) != "supported":
+        if (
+            not target
+            or target.config_key != contract.config
+            or native_support(schema) != "supported"
+        ):
             continue
         config = mapping(configs.get(target.config_key))
         value = config.get(".".join(target.json_path))
-        if not isinstance(value, str) or not value:
+        if schema.type == "float":
+            if (quantity := finite_number(value)) is None or quantity < 0:
+                continue
+            value = quantity
+        elif not isinstance(value, str) or not value:
             continue
         if inputs is not None and inputs.get(target.json_path[-1]) != value:
             continue
-        if [row.get("value") for row in rows if row.get("param") == schema.param] == [value]:
+        recorded = [row.get("value") for row in rows if row.get("param") == schema.param]
+        if recorded == [value] and not isinstance(recorded[0], bool):
             result[schema.param] = value
     return result
 
 
-def _receipt(attempt: str, params: bytes, keys: list[str]) -> bytes:
+def _receipt(contract: _Contract, attempt: str, params: bytes, keys: list[str]) -> bytes:
     # No log content, paths or parameter values are duplicated in the receipt.
     return json.dumps(
         {
             "schema_version": 1,
-            "step": _STEP,
-            "tool": _TOOL,
+            "step": contract.step,
+            "tool": contract.tool,
             "attempt_id": attempt,
-            "source": "irt.printConfig",
-            "source_version": irt.SOURCE_VERSION,
+            "source": contract.source,
+            "source_version": contract.version,
             "params_sha256": hashlib.sha256(params).hexdigest(),
             "keys": sorted(keys),
         },
@@ -98,14 +131,25 @@ def _receipt(attempt: str, params: bytes, keys: list[str]) -> bytes:
 
 def build_receipt(attempt: str, params: bytes, output: bytes) -> bytes | None:
     fields = _inputs(output)
-    values = _verified_values(params, fields) if fields else {}
-    return _receipt(attempt, params, list(values)) if values else None
+    values = _verified_values(_ROUTING, params, fields) if fields else {}
+    return _receipt(_ROUTING, attempt, params, list(values)) if values else None
 
 
-def observed_parameters(ws: Workspace) -> dict[str, str]:
+def build_hold_receipt(
+    attempt: str, params: bytes, passes: Sequence[Mapping[str, str | float]]
+) -> bytes | None:
+    if not passes:
+        return None
+    matched = set(_verified_values(_SIZING, params, passes[0]))
+    for observed in passes[1:]:
+        matched.intersection_update(_verified_values(_SIZING, params, observed))
+    return _receipt(_SIZING, attempt, params, sorted(matched)) if matched else None
+
+
+def _observed(ws: Workspace, contract: _Contract) -> dict[str, str | float]:
     """Read only the receipt bound to the successful generation and its params."""
-    step = ws.step(_STEP)
-    if not step or step.get("tool") != _TOOL:
+    step = ws.step(contract.step)
+    if not step or step.get("tool") != contract.tool:
         return {}
     attempt = step.get("active_generation_id")
     folder = ws.step_dir(step)
@@ -125,7 +169,7 @@ def observed_parameters(ws: Workspace) -> dict[str, str]:
     if (
         document.get("schema_version") != 1
         or document.get("attempt_id") != attempt
-        or document.get("step_id") != _STEP
+        or document.get("step_id") != contract.step
         or len(entries) != 1
         or entries[0].get("size_bytes") != len(raw)
         or entries[0].get("sha256") != hashlib.sha256(raw).hexdigest()
@@ -136,14 +180,18 @@ def observed_parameters(ws: Workspace) -> dict[str, str]:
     if (
         not params
         or request.get("attempt_id") != attempt
-        or request.get("step") != _STEP
-        or request.get("tool") != _TOOL
+        or request.get("step") != contract.step
+        or request.get("tool") != contract.tool
     ):
         return {}
     keys = _object(raw).get("keys")
     if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
         return {}
-    values = {k: v for k, v in _verified_values(params).items() if k in keys}
+    values = {k: v for k, v in _verified_values(contract, params).items() if k in keys}
     # The canonical serialization also checks the source revision, schema,
     # attempt and uniqueness of keys. Older builds remain unobserved.
-    return values if _receipt(attempt, params, list(values)) == raw else {}
+    return values if _receipt(contract, attempt, params, list(values)) == raw else {}
+
+
+def observed_parameters(ws: Workspace) -> dict[str, str | float]:
+    return _observed(ws, _ROUTING) | _observed(ws, _SIZING)

@@ -32,6 +32,7 @@ SCHEMAS = (
         0.1,
         applies="timing_optimization",
         unit="ns",
+        range=(0.0, None),
         description="Additional hold slack margin in ns for the Sizer hold-only pass.",
         quality_topics=("hold", "setup"),
     ),

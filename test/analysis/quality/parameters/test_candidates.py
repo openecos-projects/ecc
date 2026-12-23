@@ -45,6 +45,7 @@ def test_checker_uses_the_existing_read_and_stays_out_of_reports(parameter_works
         ("floorplan.core_util", True),
         ("floorplan.core_util", "0.55"),
         ("timing_opt.hold_margin", None),
+        ("timing_opt.hold_margin", -0.01),
         ("timing_opt.hold_margin", float("nan")),
         ("timing_opt.hold_margin", float("inf")),
         ("timing_opt.hold_margin", 10**400),
