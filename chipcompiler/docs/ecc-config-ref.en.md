@@ -593,6 +593,15 @@ parameters default to empty strings, retaining native inference for a single
 power/ground pair; native iFP requires explicit selection for multiple domains.
 Add `--workspace NAME` when changing an existing workspace.
 
+`floorplan.pdn_generator.source_mode` controls how `post_floorplan` exports
+`power.ploc`: `"mesh"` (default for core-only blocks) exports top-stripe mesh
+intersections, `"io_pads"` (default in ICS55 v2 `io_cell` mode) exports only
+the external supply pad landings declared with `"source": {"layer", "anchor_um"}`
+(cell-local coordinates in `io_cell_definition.json`; custom definition files
+must declare `"source"` explicitly or override `source_mode`), and `"external"`
+skips native `power.ploc` generation (requiring an explicit `emir.ploc_file_path`
+when running `emir`).
+
 ### phy_placer (physical cell insertion)
 
 | Parameter | Default | Meaning |
@@ -1323,8 +1332,12 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 ```
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
-PDN location file (`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`), and
-the per-instance power from `power_analysis`. An empty `ploc_file_path` keeps
+PDN location file (`NN_post_floorplan_ecc/output/power.ploc`), and
+the per-instance power from `power_analysis`. When the PDK provides GDS
+libraries (`pdk.gds` or LEF-derived GDS) together with `pdk.mapping_file`, ECC
+forwards both to iEMIR for runtime GDS IO-master extraction on IO-ring designs;
+if `pdk.mapping_file` is unset, GDS IO extraction is skipped with a warning so
+core-only PDKs without a layer map remain unaffected. An empty `ploc_file_path` keeps
 this upstream lookup. A nonempty value overrides it, allowing an imported
 floorplan's PLOC to be used in a separate continuation workspace. Use an
 absolute path outside EMIR's output directory; ECC passes it unchanged and

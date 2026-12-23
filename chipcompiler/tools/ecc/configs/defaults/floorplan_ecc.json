@@ -64,6 +64,7 @@
   "pdn_generator": {
         "core_power_net": "",
         "core_ground_net": "",
+        "source_mode": "mesh",
     "io_core_connect": {
       "enable": false
     },

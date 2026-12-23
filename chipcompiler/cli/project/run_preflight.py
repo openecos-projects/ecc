@@ -255,7 +255,8 @@ def config_issues(workspace, selected_steps) -> list[dict]:
                 except (JsonReadError, OSError) as exc:
                     issues.append(_issue("config", str(path), str(exc)))
 
-    if any(step.name == "emir" for step in selected_steps):
+    selected_names = {step.name for step in selected_steps}
+    if "emir" in selected_names:
         emir_path = config.get("emir")
         emir = json_read(emir_path) if emir_path else {}
         technology_file = emir.get("technology_file_path") if isinstance(emir, dict) else ""
@@ -275,6 +276,24 @@ def config_issues(workspace, selected_steps) -> list[dict]:
                     "Restore the EMIR technology file or update config/emir_ecc.json.",
                 )
             )
+        if (
+            "post_floorplan" in selected_names
+            and isinstance(emir, dict)
+            and not emir.get("ploc_file_path")
+        ):
+            floorplan_path = config.get("floorplan")
+            floorplan = json_read(floorplan_path) if floorplan_path else {}
+            pdn = floorplan.get("pdn_generator", {}) if isinstance(floorplan, dict) else {}
+            if isinstance(pdn, dict) and pdn.get("source_mode") == "external":
+                issues.append(
+                    _issue(
+                        "config-emir",
+                        str(emir_path or "emir_ecc.json"),
+                        "floorplan.pdn_generator.source_mode is 'external' so post_floorplan "
+                        "skips power.ploc generation; set emir.ploc_file_path or choose "
+                        "another source_mode.",
+                    )
+                )
     return issues
 
 

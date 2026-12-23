@@ -12,6 +12,7 @@ FLOORPLAN_MODE_PARAMS = (
     "floorplan.io_placer.io_cell.definition_file_path",
     "floorplan.pdn_generator.core_power_net",
     "floorplan.pdn_generator.core_ground_net",
+    "floorplan.pdn_generator.source_mode",
     "floorplan.pdn_generator.io_core_connect",
     "floorplan.pdn_generator.global_connect",
     "floorplan.pdn_generator.stripe",
@@ -75,6 +76,7 @@ def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str,
         ),
         "floorplan.pdn_generator.core_power_net": pdn["core_power_net"],
         "floorplan.pdn_generator.core_ground_net": pdn["core_ground_net"],
+        "floorplan.pdn_generator.source_mode": pdn.get("source_mode", "mesh"),
         "floorplan.pdn_generator.io_core_connect": pdn["io_core_connect"],
         "floorplan.pdn_generator.global_connect": pdn["global_connect"],
         "floorplan.pdn_generator.stripe": pdn["stripe"],
@@ -256,6 +258,19 @@ SCHEMAS = (
         description=(
             "Core GROUND net for rails and stripes; required when multiple ground domains exist."
         ),
+    ),
+    config_param(
+        "floorplan.pdn_generator.source_mode",
+        "floorplan",
+        ("pdn_generator", "source_mode"),
+        "mesh",
+        applies="pre_floorplan",
+        description=(
+            "Power-source export mode for power.ploc: mesh exports top-stripe mesh intersections "
+            "(core-only blocks), io_pads exports designated external IO pad landings from "
+            "io_cell_definition.json, and external skips native power.ploc generation."
+        ),
+        choices=("mesh", "io_pads", "external"),
     ),
     config_param(
         "floorplan.pdn_generator.io_core_connect",
