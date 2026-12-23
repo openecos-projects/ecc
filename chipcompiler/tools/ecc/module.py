@@ -918,7 +918,7 @@ class ECCToolsModule:
         technology_file_path: PathArg,
         ploc_file_path: PathArg,
         spef_path: PathArg = "",
-        supply_ground_pins: dict[str, str] | None = None,
+        supply_ground_nets: dict[str, str] | None = None,
         *,
         allow_unmapped_pg_pins: bool = False,
     ):
@@ -930,7 +930,7 @@ class ECCToolsModule:
             temp_directory_path=output_dir,
             technology_file_path=technology_file_path,
             ploc_files=[ploc_file_path],
-            supply_ground_pins={} if supply_ground_pins is None else supply_ground_pins,
+            supply_ground_nets={} if supply_ground_nets is None else supply_ground_nets,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )
 
