@@ -24,10 +24,10 @@ from chipcompiler.data import (
     Workspace,
     workspace_checklist_path,
 )
-from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.signoff.analysis import CollectorAnalysisMixin
-from chipcompiler.engine.signoff.discovery import CollectorDiscoveryMixin
+from chipcompiler.engine.signoff.discovery import CollectorDiscoveryMixin, filler_netlist_path
+from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
 from chipcompiler.engine.signoff.models import (
     SignoffPackageIssue,
     SignoffPackageOptions,
@@ -180,55 +180,9 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             )
         )
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
-        filler_verilog = (filler_dir / "output") / f"{design}_filler.v.gz"
-        # The gate netlist follows the flow policy's input chain. A workspace
-        # whose ledger has no post_route_lec (skipped at creation) never requires
-        # it, so the gate is only resolved when the step is in the ledger or
-        # resolved from a verified ancestor workspace.
-        post_route_lec = next(
-            (
-                step
-                for step in flow_steps
-                if step.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value
-            ),
-            None,
-        )
-        resolved_lec = (
-            lineage.resolved_steps.get(SkippableStepEnum.POST_ROUTE_LEC.value)
-            if post_route_lec is None
-            else None
-        )
-        post_route_lec_skipped = post_route_lec is not None and is_skipped_record(post_route_lec)
-        lec_golden = lec_gate = None
-        if post_route_lec is not None and not post_route_lec_skipped:
-            # Both identities belong to the local execution chain, independently
-            # of any ancestor synthesis deliverable included in the package.
-            try:
-                from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
-
-                lec_golden, lec_gate = post_route_lec_netlists(self.workspace)
-            except (ImportError, OSError, TypeError, ValueError, FlowInputStepError) as error:
-                issues.append(
-                    SignoffPackageIssue(
-                        kind="resource",
-                        label="final/reports/post_route_lec/result.json",
-                        location=SkippableStepEnum.POST_ROUTE_LEC.value,
-                        reason=f"Could not resolve the post_route_lec gate netlist: {error}",
-                        required=True,
-                        destination="final/reports/post_route_lec/result.json",
-                    )
-                )
-        # A ledger without post_route_lec, or one that deliberately skipped it,
-        # never requires the proof regardless of inherited artifacts on disk.
-        require_lec = (
-            post_route_lec is not None
-            and not post_route_lec_skipped
-            and (
-                post_route_lec.get("state") == StateEnum.Success.value
-                or self._requires_post_route_lec(lec_golden, lec_gate)
-            )
-        ) or resolved_lec is not None
-        required_steps = self._required_step_states(require_lec=require_lec, lineage=lineage)
+        filler_verilog = filler_netlist_path(filler_dir, design)
+        lec = evaluate_post_route_lec(workspace_dir, workspace=self.workspace, lineage=lineage)
+        required_steps = self._required_step_states(require_lec=lec.required, lineage=lineage)
         for step_name, state in required_steps.items():
             if state != StateEnum.Success.value:
                 missing_required.append(f"flow step {step_name} is {state or 'missing'}")
@@ -491,19 +445,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 inherited=synthesis_inherited,
             )
 
-        if resolved_lec is not None:
-            lec_dir = resolved_lec.step_dir
-            lec_ws_id: str | None = resolved_lec.workspace_id
-            lec_inherited = True
-        else:
+        if lec.required:
             lec_dir, lec_ws_id, lec_inherited = step_source(SkippableStepEnum.POST_ROUTE_LEC.value)
-        lec_result = (
-            lec_dir / "output" / f"{design}_{SkippableStepEnum.POST_ROUTE_LEC.value}_result.json"
-        )
-        if require_lec:
             add_file(
                 role="lec.result",
-                source=lec_result,
+                source=lec.result_json,
                 destination="final/reports/post_route_lec/result.json",
                 required=True,
                 source_workspace_id=lec_ws_id,
@@ -525,29 +471,26 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 source_workspace_id=lec_ws_id,
                 inherited=lec_inherited,
             )
-            from chipcompiler.tools.lec_result import lec_result_status
-
-            lec_status = lec_result_status(
-                lec_result,
-                golden_verilog=None if resolved_lec is not None else lec_golden,
-                gate_verilog=None if resolved_lec is not None else lec_gate,
-            )
-            if lec_result.is_file() and lec_status != "proven":
-                missing_required.append("final/reports/post_route_lec/result.json")
+            # An explicit input_step can prove a different path from the exported filler.
+            reason = None
+            if lec.status != "proven":
+                reason = {
+                    "stale": "LEC proof is stale; golden or gate netlist changed",
+                    "not_proven": "LEC did not prove equivalence",
+                }.get(lec.status, "LEC evidence is unavailable or invalid")
+            elif (
+                filler_verilog != lec.gate_verilog
+                and filler_verilog.is_file()
+                and file_digest(filler_verilog) != file_digest(lec.gate_verilog)
+            ):
+                reason = "Final netlist differs from the LEC-proven gate netlist"
+            if lec.result_json and reason:
                 issues.append(
                     SignoffPackageIssue(
                         kind="resource",
                         label="lec.result",
-                        location=self._review_source_path(
-                            workspace_dir,
-                            lec_result,
-                            "final/reports/post_route_lec/result.json",
-                        ),
-                        reason=(
-                            "LEC proof is stale; golden or gate netlist changed"
-                            if lec_status == "stale"
-                            else "LEC did not prove equivalence"
-                        ),
+                        location=lec.source or "final/reports/post_route_lec/result.json",
+                        reason=reason,
                         required=True,
                         destination="final/reports/post_route_lec/result.json",
                     )
@@ -860,10 +803,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "missing_optional": missing_optional,
             "warnings": warnings,
         }
-        if require_lec:
-            lec_payload = self._read_json(lec_result)
+        if lec.required:
+            lec_payload = self._read_json(lec.result_json) if lec.result_json else {}
             lec_summary = {
-                "status": lec_payload.get("status", ""),
+                "status": lec.status,
                 "result": "final/reports/post_route_lec/result.json",
                 "golden_verilog": lec_payload.get("golden_verilog", ""),
                 "gate_verilog": lec_payload.get("gate_verilog", ""),

@@ -620,11 +620,13 @@ def file_digest(path: Path | str | None) -> tuple[str, int] | None:
         return None
     value = Path(path)
     try:
-        size_bytes = value.stat().st_size
+        st = value.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
         digest = hashlib.sha256()
         with value.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError:
         return None
-    return digest.hexdigest(), size_bytes
+    return digest.hexdigest(), st.st_size

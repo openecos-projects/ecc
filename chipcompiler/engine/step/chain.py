@@ -65,7 +65,7 @@ def chain_inputs(workspace, record, source, synthesis) -> StepChainInputs:
     if record["tool"] in LEC_STEP_TOOLS:
         inserted = inserted_step_kind(record["name"]) is not None
         if explicit := (record.get("info") or {}).get("golden_verilog"):
-            db = explicit
+            db = Path(workspace.directory) / explicit
         elif source is None and design.golden_verilog:
             db = design.golden_verilog
         elif inserted and source and source.name == StepEnum.SYNTHESIS.value:
