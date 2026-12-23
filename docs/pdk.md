@@ -4,11 +4,34 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
 
 ## Root and release
 
-- The CLI checks `ECC_PDK_ROOT` then `CHIPCOMPILER_ICS55_PDK_ROOT`. A project's
-  `[pdk] root` (or `--pdk-root`/`pdk_root` parameter where accepted) takes
-  precedence over it; for ICS55 the source-tree fallback is
-  `<ecc checkout>/../pdk/icsprout55-pdk`. Install the extracted Liberty and GDS
-  views in that tree or point `ECC_PDK_ROOT` at a populated installation.
+`ecc init` creates an `ics55` project with `root = ""` in `[pdk]`. The project
+uses a nonempty `root` from `ecc.toml` first. Otherwise the CLI takes the
+first nonempty environment variable in this order.
+
+1. `ECC_PDK_ROOT` (set by the standard ecosup wrapper)
+2. `CHIPCOMPILER_ICS55_PDK_ROOT`
+
+If the first nonempty variable points to an invalid directory, fix or unset
+it. `ecc pdk set-root DIR` saves an existing directory as an absolute path,
+even if the installation is incomplete. `ecc pdk unset` removes the project
+setting and returns to environment selection.
+
+`ecc pdk show` reports the selected directory, its source and a contents
+check. `ecc pdk verify` exits 1 on a failed check. Outside a project both
+commands read the environment directly. With no root selected, they report
+`pdk_root_unavailable`. Use `ecc pdk verify --root DIR` to check a directory
+independently of the project, its overrides and the environment.
+
+With `--root` or outside a project, ECC infers the family from the selected
+directory. A `libs.ref/sg13g2_stdcell/` directory selects `sg13g2`. Otherwise
+ECC selects `ics55`. Use `ecc pdk verify --root DIR --pdk ics55` to select the
+family explicitly.
+
+The Python API has a source-tree fallback. Calling `get_pdk("ics55")` with
+no explicit root uses `ECC_PDK_ROOT` if set, then
+`<ecc checkout>/../pdk/icsprout55-pdk`. To use this checkout for CLI projects,
+install the extracted Liberty and GDS views and select its path explicitly.
+
 - For ICS55, ECC supports only the mainline v2 (9T) layout. If present,
   `<root>/VERSION` must contain `ics55-v2`. Unmarked local trees use the same
   9T paths and checks. The built-in `ics55` PDK uses `ics55-v2` for
@@ -16,10 +39,10 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
 - In an external ICS55 JSON description, omit `version` or set it to `"v2"`.
   `get_pdk()` also accepts `"ics55-v2"`, a v2 release identifier or a full
   source commit hash. These identifiers all select the same 9T tool configs.
-- An existing built-in PDK workspace without an external PDK config that never persisted a `[pdk] root` hard-errors on
-  re-run (`pdk_root_not_persisted`) instead of silently re-resolving against
-  whatever `ECC_PDK_ROOT` happens to be set to; rerun with `ecc run
-  --overwrite` to pin the resolved root into the workspace.
+- A new workspace records the resolved absolute path in `home/params.toml`.
+  An existing built-in PDK workspace missing that path stops with
+  `pdk_root_not_persisted`. Verify the project root before rebuilding the
+  workspace with `ecc run --overwrite`.
 
 ## 9T installation validation
 

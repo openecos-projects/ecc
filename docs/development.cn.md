@@ -496,17 +496,20 @@ uv run ecc run --project gcd
 `ecc doctor` 探查宿主环境（PDK、yosys 含 slang 前端、捆绑的 ecc-tools/dreamplace、必需的 sizer、可选的 klayout），逐项报告 pass/fail/skip 与修复建议；只有必需项失败才返回非零。`ecc run` 对所选 preset 需要的工具做同样的探查，并在创建 workspace 之前以 `env_not_ready` 快速失败：
 
 ```bash
-uv run ecc doctor                  # 在项目目录内执行（PDK 探针需要）
+uv run ecc doctor                  # 项目外可通过环境变量指定 PDK
 uv run ecc doctor --project gcd --plain
 ```
 
 ### PDK 路径
 
-`ecc pdk set-root <path>` 把已就绪的 ics55 PDK 接入项目（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；内容不完整只提示不阻断）。`ecc pdk show` 报告生效的 root、命中的解析来源（ecc.toml / `ECC_PDK_ROOT` / 仓库默认）以及内容校验；`ecc pdk unset` 清除该覆盖：
+`ecc pdk set-root DIR` 将已有目录的绝对路径写入 `ecc.toml`，资源不全时也会保存并提示缺失内容。
+如果 `[pdk] root` 为空或缺失，CLI 依次读取 `ECC_PDK_ROOT` 和 `CHIPCOMPILER_ICS55_PDK_ROOT`，
+使用首个非空变量。`ecc pdk unset` 可恢复环境变量选择。`show` 用于核对来源，`verify` 用于检查所需档位。
 
 ```bash
 uv run ecc pdk set-root ~/pdk/icsprout55-pdk
 uv run ecc pdk show
+uv run ecc pdk verify --profile standard
 ```
 
 ### Flow Preset 覆盖
@@ -706,18 +709,18 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 对于 ICS55，ECC 仅支持[主线 v2（9T）](pdk.md)。若 PDK 根目录存在 `VERSION` 文件，内容必须为 `ics55-v2`。没有该文件的本地目录也按 9T 布局校验。
 
-`chipcompiler/data/pdk/load.py` 中 `get_pdk("ics55")` 的解析优先级：
+直接调用 Python API `get_pdk("ics55")` 时，显式 `pdk_root` 优先于 `ECC_PDK_ROOT`。
+两者均为空时，Python 数据层会尝试 ECC 检出目录旁的 `../pdk/icsprout55-pdk`。
+CLI 项目需要显式配置目录或环境变量。`ecc init` 将 `pdk.root` 留空。
 
-1. 显式的 `pdk_root` 参数；
-2. `ECC_PDK_ROOT` 环境变量；
-3. 默认：ecc 检出目录旁的 `../pdk/icsprout55-pdk`（ecos-studio 工作区布局）。
-
-Project 使用 `ecc pdk set-root` 或 `ecc project apply` 配置运行时路径。Workspace 创建时会把解析出的 root（绝对路径）持久化到 `home/params.toml` 的 `[pdk] root`，因此同一 Workspace 在任何机器上解析结果一致。加载持久化 root 为空/缺失的已有 Workspace（且使用内置 ics55/sg13g2 PDK）时会以 `pdk_root_not_persisted` 硬错误阻断运行，而不是静默回退环境变量；执行 `ecc run --overwrite` 可把解析出的 root 固化进 Workspace。执行 `ecc workspace refresh` 可把当前 Project 配置投影到 Workspace。
-
-示例：
+工作区在创建时将绝对路径保存到 `home/params.toml` 的 `[pdk] root`。
+使用内置 PDK 的旧工作区若缺少这一路径，重跑时会报 `pdk_root_not_persisted`。
+先核对项目的 PDK 目录，再用 `ecc run --overwrite` 重建工作区。
 
 ```bash
-ECC_PDK_ROOT=/path/to/pdk uv run ecc
+uv run ecc init demo
+uv run ecc pdk set-root /path/to/pdk --project demo
+uv run ecc pdk verify --profile standard --project demo
 ```
 
 ## 常见工作流

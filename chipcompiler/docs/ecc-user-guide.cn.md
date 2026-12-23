@@ -347,7 +347,8 @@ $ ecc init gcd
   run: ecc run --project gcd
 ```
 
-生成的 `ecc.toml`（后续按需修改 `design.*` 与 `pdk.root`）：
+`ecc init` 默认选择 `ics55`，将 `pdk.root` 留空。即使初始化时已设置环境变量，
+生成的 `ecc.toml` 也不会写入该路径。需要固定目录时，在项目中运行 `ecc pdk set-root DIR`。
 
 ```toml
 [design]
@@ -363,7 +364,7 @@ sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"           # 使用主线 ICS55 v2（9T）PDK
-root = ""                # icsprout55-pdk 路径；留空则用 ECC_PDK_ROOT 环境变量
+root = ""                # 留空时按第 10 节说明读取环境变量
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
@@ -421,7 +422,7 @@ ecc doctor [--project DIR] [--plain|--json]
 ```
 
 ```console
-$ ecc doctor          # 在项目目录内执行（PDK 探测需要 ecc.toml 或 --project）
+$ ecc doctor          # 在项目目录内执行，项目外可通过环境变量指定 PDK
 [status]
   doctor: environment
   status: attention          # ok=全过 / attention=仅可选项失败(rc=0) / failed=必需项失败(rc=1)
@@ -481,7 +482,8 @@ rc=1
 
 补充说明：
 
-- PDK 根目录解析优先级：`ecc.toml` 的 `pdk.root` > 环境变量 `ECC_PDK_ROOT` > 仓库默认 `<ecc 检出目录>/../pdk/icsprout55-pdk`（ecos-studio workspace 布局；数据层与 `ecc pdk show` 使用。`ecc check`/`ecc run` 仍要求前三者之一，未设置时报 `pdk.root is required`）。
+- `ecc doctor` 在项目中按第 10 节的顺序选择 PDK。项目外可通过 `ECC_PDK_ROOT` 或
+  `CHIPCOMPILER_ICS55_PDK_ROOT` 指定目录。项目外两个变量都为空时，`doctor` 跳过 PDK 检查。
 - 综合步骤内部仍有 slang fail-fast（日志报 `yosys slang frontend check failed`），事后排查用 `ecc log synthesis`。
 - 重装/补齐工具链：重新运行第 0 节的安装脚本（加 `--with-toolchain`）。
 
@@ -513,7 +515,7 @@ yosys -Q -T -p "help read_slang" 2>&1 | grep -q "No such command" \
 
 说明：
 
-- PDK 根目录解析优先级：`ecc.toml` 的 `pdk.root` > 环境变量 `ECC_PDK_ROOT` > 仓库默认 `<ecc 检出目录>/../pdk/icsprout55-pdk`（`ecc check`/`ecc run` 仍要求前三者之一）。
+- 先用 `ecc pdk show` 核对目录和来源，再用 `ecc pdk verify --profile standard` 检查 ICS55 标准档。
 - ECC-Tools / DreamPlace 以 Python wheel（`ecc-tools-bin`、`ecc-dreamplace`）形式捆绑在 CLI 包内，正常安装即就绪。
 
 ## 5. run — 执行 flow
@@ -1724,26 +1726,36 @@ ecc run --workspace default                 # 跳过自动宏摆放，post_floor
 ## 10. pdk — PDK 路径配置
 
 ICS55 可使用受管的 9T 安装目录，也可使用已补齐资源的主线 v2 仓库。若目录包含 `VERSION` 文件，其内容必须是 `ics55-v2`。
-用 `ecc pdk set-root` 将已有目录的绝对路径写入 `ecc.toml` 的 `[pdk] root`。
-有 `project.json` 的项目里，`set-root` 与 `unset` 分别等同于 `ecc project set pdk.root` 与 `ecc project unset pdk.root`，项目记录会同步更新。
-如果资源尚未补齐，命令会保存路径并提示缺失内容。运行 `ecc pdk verify` 可检查资源是否就绪。
 
-全部 `pdk` 子命令都支持 `--project DIR` 和 `--plain`。
+项目优先使用 `ecc.toml` 的 `[pdk] root`。该字段为空或缺失时，依次读取
+`ECC_PDK_ROOT`、`CHIPCOMPILER_ICS55_PDK_ROOT`，使用首个非空变量。如果它指向无效目录，
+请修正或清空该变量。项目外的 `ecc pdk show` 和 `ecc pdk verify` 直接读取这两个变量。
+未选定目录时，两条命令均报 `pdk_root_unavailable`，退出码为 1。
+
+`ecc pdk set-root DIR` 将已有目录的绝对路径写入 `ecc.toml`，资源不全时也会保存路径并提示缺失内容。
+`ecc pdk unset` 删除项目的根目录设置，后续命令重新读取环境变量。有 `project.json` 时，
+两条命令会同步更新项目记录。已有工作区继续使用创建时保存的路径。
+
+下列四个子命令都支持 `--project DIR` 和 `--plain`。`show` 和 `verify` 还支持 `--json`。
 
 ```bash
 ecc pdk set-root ~/pdk/icsprout55-pdk   # 接入已就绪的 PDK checkout
-ecc pdk show                             # 查看生效 root 与来源（ecc.toml / 环境变量 / 仓库默认）及内容校验
+ecc pdk show                             # 查看生效目录、来源和内容检查结果
 ecc pdk show --json                      # 同上，JSON 记录数组
 ecc pdk verify                           # 只读校验解析出的 PDK 内容，不修改配置
 ecc pdk verify --root ./pdk --pdk ics55 --json
-ecc pdk unset                            # 清空 root，回落环境变量 / 仓库默认
+ecc pdk unset                            # 删除项目设置，恢复使用环境变量
 ecc pdk set-root /bad/path               # → [error] invalid_pdk_path（目录不存在）
 ```
 
-`pdk verify` 只读重跑解析 PDK 的内容校验（即 `pdk show`、`pdk set-root`、`ecc doctor`、`ecc check`
-报告的同一探测；在项目内还会像 `ecc run` 一样检查项目流程目标所需的资源），但会强制
-结果：内容校验未通过时退出码为 1（解析 root 不可用时报 `pdk_contents_unavailable`）
-——打包 smoke 测试用的就是这一形式。`show` 与 `verify` 都支持 `--json`。
+选定目录后，`show` 会报告内容检查结果，资源不完整时仍可返回 0。
+`verify` 在校验失败时返回 1，适合用于 CI。ICS55 默认校验 `standard` 档。
+在项目内直接运行 `ecc pdk verify` 还会检查当前流程所需的资源。
+
+`ecc pdk verify --root DIR` 只检查指定目录，忽略项目配置及其覆盖项，也不会修改项目。
+使用 `--root` 或在项目外运行时，若未指定工艺，ECC 会检查目录中是否存在
+`libs.ref/sg13g2_stdcell/`，存在时选择 `sg13g2`，否则选择 `ics55`。
+这两条命令需要先确定目录，才能识别工艺。
 
 ```console
 $ ecc pdk set-root ~/pdk/icsprout55-pdk
@@ -1755,7 +1767,8 @@ $ ecc pdk set-root ~/pdk/icsprout55-pdk
   check: ecc check
 ```
 
-解析优先级不变：`ecc.toml [pdk] root` > `ECC_PDK_ROOT` > 仓库默认 `<ecc 检出目录>/../pdk/icsprout55-pdk`（ecos-studio workspace 布局）。除 root 使用 `ecc pdk set-root` 外，`pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、`pdk.mapping_file`、`pdk.sdc` 和 `pdk.spef` 可由 `ecc param set KEY VALUE` 管理，写入 `[pdk.overrides]`。
+用 `ecc pdk set-root` 设置根目录。单独指定 `pdk.tech`、`pdk.lefs`、`pdk.libs`、`pdk.gds`、
+`pdk.mapping_file`、`pdk.sdc` 或 `pdk.spef` 时，`ecc param set KEY VALUE` 将其写入 `[pdk.overrides]`。
 
 ## 11. signoff — 签核包
 

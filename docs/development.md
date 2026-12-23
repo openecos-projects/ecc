@@ -790,21 +790,22 @@ exit non-zero. `ecc run` performs the same probes for the tools the chosen
 preset needs and fails fast with `env_not_ready` before creating a workspace:
 
 ```bash
-uv run ecc doctor                  # inside a project for the PDK probe
+uv run ecc doctor                  # outside a project, set a PDK environment variable for this probe
 uv run ecc doctor --project gcd --plain
 ```
 
 ### PDK Path
 
-`ecc pdk set-root <path>` wires an already-ready ics55 PDK into the
-project (writes `[pdk] root` in `ecc.toml` as an absolute path; incomplete
-contents are advisory). `ecc pdk show` reports the effective root, which
-resolver won (ecc.toml / `ECC_PDK_ROOT` /
-repo default), and a contents check; `ecc pdk unset` clears the override:
+`ecc pdk set-root DIR` saves an existing directory as an absolute path in
+`ecc.toml` and reports missing content. With `[pdk] root` empty or absent,
+the CLI uses the first nonempty variable in the order `ECC_PDK_ROOT`,
+`CHIPCOMPILER_ICS55_PDK_ROOT`. `ecc pdk unset` returns to that selection.
+Use `show` to check the source and `verify` to enforce the required profile.
 
 ```bash
 uv run ecc pdk set-root ~/pdk/icsprout55-pdk
 uv run ecc pdk show
+uv run ecc pdk verify --profile standard
 ```
 
 ### Flow Preset Override
@@ -1256,7 +1257,9 @@ ICS55 v2 (9T) layout, the `VERSION` marker and point-tool
 `configs/defaults` + `configs/pdk/<variant>` overrides.
 
 ```sh
-ECC_PDK_ROOT=/path/to/pdk ecc init /path/to/project
+ecc init demo
+ecc pdk set-root /path/to/pdk --project demo
+ecc pdk verify --profile standard --project demo
 ```
 
 ## Common Workflows
