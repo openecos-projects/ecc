@@ -13,7 +13,6 @@ from textwrap import dedent
 import pytest
 
 from chipcompiler.tools.ecc.eco import (
-    EcoApplyError,
     EcoPlanError,
     InsertBuffer,
     insert_buffer,
@@ -233,7 +232,7 @@ def test_insert_buffer_rejects_a_load_declared_as_the_driver(ecc):
     assert _netlist(module, tmp_path, "after.v") == before
 
 
-def test_insert_buffer_undoes_a_failed_edit_so_it_can_be_retried(ecc):
+def test_insert_buffer_rejects_an_unknown_pin_before_touching_the_design(ecc):
     module, tmp_path = ecc
     before = _netlist(module, tmp_path, "before.v")
     edit = InsertBuffer(
@@ -246,7 +245,9 @@ def test_insert_buffer_undoes_a_failed_edit_so_it_can_be_retried(ecc):
         output_pin="ZZ",
     )
 
-    with pytest.raises(EcoApplyError, match=r"ECO stopped at connect_pin_to_net\(eco_buf0 ZZ"):
+    # ZZ is not a BUF2 pin, so the native preflight refuses the batch now
+    # instead of letting the wire step discover it mid-edit.
+    with pytest.raises(EcoPlanError, match="signal output of the master"):
         insert_buffer(module, edit)
 
     assert _netlist(module, tmp_path, "after.v") == before
@@ -257,3 +258,46 @@ def test_insert_buffer_undoes_a_failed_edit_so_it_can_be_retried(ecc):
         "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
         "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
     }
+
+
+def test_insert_buffer_rejects_reversed_pins_before_touching_the_design(ecc):
+    """BUF2 drives on Y and loads on A; swapping them must not be applied."""
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    edit = InsertBuffer(
+        name="eco_buf0",
+        cell_master="BUF2",
+        net="n1",
+        driver_pin="u0/Y",
+        x=3000,
+        y=0,
+        input_pin="Y",
+        output_pin="A",
+    )
+
+    with pytest.raises(EcoPlanError, match="signal input of the master"):
+        insert_buffer(module, edit)
+
+    # The design is untouched: no second driver on the input net and no
+    # undriven output net, because neither net was ever created.
+    assert _netlist(module, tmp_path, "after.v") == before
+
+
+def test_insert_buffer_rejects_identical_pins_before_touching_the_design(ecc):
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    edit = InsertBuffer(
+        name="eco_buf0",
+        cell_master="BUF2",
+        net="n1",
+        driver_pin="u0/Y",
+        x=3000,
+        y=0,
+        input_pin="A",
+        output_pin="A",
+    )
+
+    with pytest.raises(EcoPlanError, match="must differ"):
+        insert_buffer(module, edit)
+
+    assert _netlist(module, tmp_path, "after.v") == before

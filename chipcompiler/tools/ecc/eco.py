@@ -78,6 +78,8 @@ def insert_buffer_errors(edit: InsertBuffer) -> list[str]:
     ):
         if not _valid_name(value):
             errors.append(f"buffer insert {label} is not a valid name: {value!r}")
+    if _native_pin(edit.input_pin) == _native_pin(edit.output_pin):
+        errors.append("buffer insert input_pin and output_pin must differ")
     for label, value in (("input_net", edit.nets[0]), ("output_net", edit.nets[1])):
         if not _valid_name(value):
             errors.append(f"buffer insert {label} is not a valid name: {value!r}")
@@ -138,8 +140,8 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     driver = _split_pin(edit.driver_pin)
     run("connect_pin_to_net", *driver, input_net)
     moved.append(driver)
-    run("connect_pin_to_net", edit.name, edit.input_pin, input_net)
-    run("connect_pin_to_net", edit.name, edit.output_pin, output_net)
+    run("connect_pin_to_net", edit.name, _native_pin(edit.input_pin), input_net)
+    run("connect_pin_to_net", edit.name, _native_pin(edit.output_pin), output_net)
     for pin in pins:
         if pin == edit.driver_pin:
             continue
@@ -198,6 +200,10 @@ def _buffer_action(edit: InsertBuffer, pins: list[str]) -> dict:
         "driver_pin_name": _native_pin(edit.driver_pin),
         "downstream_pin_names": [_native_pin(pin) for pin in pins if pin != edit.driver_pin],
         "buffer_master_name": edit.cell_master,
+        # Declared so the native preflight can resolve both pins against the
+        # master instead of trusting the caller's spelling at wire time.
+        "buffer_input_pin_name": _native_pin(edit.input_pin),
+        "buffer_output_pin_name": _native_pin(edit.output_pin),
         "candidate_location_x_dbu": edit.x,
         "candidate_location_y_dbu": edit.y,
         # Segment-tree metadata the preflight does not consult.

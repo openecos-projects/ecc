@@ -159,3 +159,7 @@ def test_insert_buffer_validates_names_and_orientations():
     assert any("name" in error for error in insert_buffer_errors(_edit(cell_master="")))
     assert any("orient" in error for error in insert_buffer_errors(_edit(orient="X")))
     assert any("input_net" in error for error in insert_buffer_errors(_edit(input_net="a b")))
+    assert any(
+        "must differ" in error
+        for error in insert_buffer_errors(_edit(input_pin="A", output_pin="A"))
+    )
