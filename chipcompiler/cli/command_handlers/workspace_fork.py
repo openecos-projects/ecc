@@ -22,6 +22,7 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMod
 
 if TYPE_CHECKING:
     from chipcompiler.cli.interactive.workspace_fork import SourceRow, StepRow
+    from chipcompiler.project.ledger import FlowLedgerReadResult
     from chipcompiler.project.manifest import ProjectManifest
 
 
@@ -280,6 +281,8 @@ def _sources(
 ) -> "tuple[list[SourceRow], dict[str, list[StepRow]], dict[str, str]]":
     """The project's active workspaces as fork sources, their steps and directories."""
     from chipcompiler.cli.interactive.workspace_fork import SourceRow
+    from chipcompiler.project.ledger import read_workspace_flow_ledger
+    from chipcompiler.project.workspace_state import project_workspace_state
 
     rows: list[SourceRow] = []
     steps: dict[str, list[StepRow]] = {}
@@ -287,14 +290,16 @@ def _sources(
     for entry in manifest.active_workspaces():
         directory = entry.workspace_path or os.path.join(manifest.project_dir, entry.workspace_id)
         directories[entry.workspace_id] = directory
-        flow = _steps(directory)
+        ledger = read_workspace_flow_ledger(directory)
+        state = project_workspace_state(manifest, entry, ledger=ledger)
+        flow = _steps_from_ledger(ledger)
         steps[entry.workspace_id] = flow or []
         rows.append(
             SourceRow(
                 workspace_id=entry.workspace_id,
-                status=entry.status,
-                done=sum(step.state == "Success" for step in flow or []),
-                total=len(flow or []),
+                status=state.status,
+                done=state.flow.steps_completed,
+                total=state.flow.steps_total,
                 forked_from=_lineage(entry.raw),
                 blocked=_blocked(directory, flow),
             )
@@ -317,20 +322,23 @@ def _blocked(directory: str, flow: "list[StepRow] | None") -> str | None:
 
 def _steps(directory: str) -> "list[StepRow] | None":
     """The steps of the workspace in *directory* and their states, or None when unreadable."""
-    from chipcompiler.cli.interactive.workspace_fork import StepRow
-    from chipcompiler.data import load_workspace
+    from chipcompiler.project.ledger import read_workspace_flow_ledger
 
-    try:
-        workspace = load_workspace(directory)
-        if workspace is None:
-            return None
+    return _steps_from_ledger(read_workspace_flow_ledger(directory))
+
+
+def _steps_from_ledger(ledger: "FlowLedgerReadResult") -> "list[StepRow] | None":
+    from chipcompiler.cli.interactive.workspace_fork import StepRow
+
+    if ledger.availability == "available":
         return [
             StepRow(str(step.get("name", "")), str(step.get("state", "")))
-            for step in workspace.flow.steps()
+            for step in ledger.steps
             if step.get("name")
         ]
-    except (OSError, ValueError):
-        return None
+    if ledger.availability == "missing" and ledger.directory_exists:
+        return []
+    return None
 
 
 def _lineage(entry: dict) -> str:

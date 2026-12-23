@@ -23,7 +23,9 @@ _CHECKER_METRICS = {
 }
 
 
-def checker_evidence(root: Path, step: dict, design: str) -> dict:
+def checker_evidence(
+    root: Path, step: dict, design: str, *, directories: StepDirectories | None = None
+) -> dict:
     record = {
         "availability": "not_verified",
         "verdict": "unknown",
@@ -41,11 +43,15 @@ def checker_evidence(root: Path, step: dict, design: str) -> dict:
     if name in STEP_TOOLS and tool not in LEC_STEP_TOOLS and STEP_TOOLS[name] != tool:
         record["availability"] = "unsupported_tool"
         return record
-    step_root = root / (
-        recorded_step_directory(step)
-        if "directory" in step
-        else StepDirectories.at(root).name(name)
-    )
+    try:
+        if "directory" in step or (directories is not None and name not in directories.by_step):
+            directory = recorded_step_directory(step)
+        else:
+            directory = (directories or StepDirectories.at(root)).name(name)
+    except ValueError:
+        record["availability"] = "invalid"
+        return record
+    step_root = root / directory
     metric_ids = _CHECKER_METRICS.get(name)
     if metric_ids is None:
         if tool in LEC_STEP_TOOLS:

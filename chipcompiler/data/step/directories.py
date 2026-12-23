@@ -173,6 +173,11 @@ class StepDirectories:
     present: frozenset[str]
 
     @classmethod
+    def empty(cls, root: Path) -> "StepDirectories":
+        """An empty lookup without scanning for inherited artifacts."""
+        return cls(root, MappingProxyType({}), (), MappingProxyType({}), frozenset())
+
+    @classmethod
     def from_records(cls, root: Path, records: Iterable[object]) -> "StepDirectories":
         by_step: dict[str, str] = {}
         recorded: list[str] = []

@@ -623,7 +623,7 @@ def _run_workspace(command_input: RunInput, ctx: CommandContext) -> CommandResul
 
     from chipcompiler.cli.project import run_workspace
 
-    # Only manifest projects carry a project.json status to write back.
+    # Only managed projects register runtime processes.
     project_dir = ctx.project_dir if ctx.project_state == "manifest" else None
     return run_workspace.execute_workspace_run(
         command_input,

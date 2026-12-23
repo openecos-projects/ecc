@@ -3,10 +3,11 @@
 import json
 
 from chipcompiler.project.manifest_write import (
+    append_workspace_entry,
     build_manifest_document,
     pre_register_workspace,
+    remove_workspace_registration,
     update_manifest,
-    write_back_workspace_status,
     write_manifest_if_absent,
 )
 
@@ -80,7 +81,7 @@ def test_update_manifest_missing_file_returns_false(tmp_path):
     assert update_manifest(str(tmp_path), lambda doc: None) is False
 
 
-def test_write_back_workspace_status(tmp_path):
+def test_rollback_of_unknown_workspace_keeps_existing_entries(tmp_path):
     document = build_manifest_document(
         str(tmp_path),
         design_name="gcd",
@@ -92,12 +93,9 @@ def test_write_back_workspace_status(tmp_path):
     )
     write_manifest_if_absent(str(tmp_path), document)
 
-    assert write_back_workspace_status(str(tmp_path), "default", "failed") is True
+    assert remove_workspace_registration(str(tmp_path), "unknown") is True
     written = json.loads((tmp_path / "project.json").read_text())
-    assert written["workspaces"][0]["status"] == "failed"
-
-    # Unknown workspace ids degrade to a no-op, not an error.
-    assert write_back_workspace_status(str(tmp_path), "unknown", "failed") is True
+    assert written["workspaces"] == document["workspaces"]
 
 
 def test_pre_register_workspace_writes_a_manifest_entry_before_workspace_creation(tmp_path):
@@ -162,7 +160,7 @@ def test_update_manifest_preserves_interleaved_unrelated_change(tmp_path):
     assert written["custom_gui_field"] == {"concurrent": True}
 
 
-def test_status_write_back_touches_only_target_entry(tmp_path):
+def test_reregistration_updates_only_target_status_and_timestamps(tmp_path, create_flow_json):
     document = build_manifest_document(
         str(tmp_path),
         design_name="gcd",
@@ -172,22 +170,34 @@ def test_status_write_back_touches_only_target_entry(tmp_path):
         start_step="synthesis",
         end_step="filler",
     )
+    document["workspaces"].append(
+        {"workspace_id": "other", "workspace_path": "other", "status": "failed"}
+    )
     write_manifest_if_absent(str(tmp_path), document)
-    before = json.loads((tmp_path / "project.json").read_text())
-
-    assert write_back_workspace_status(str(tmp_path), "default", "success") is True
-
-    after = json.loads((tmp_path / "project.json").read_text())
-    changed = []
-    for key in after:
-        if after[key] != before[key]:
-            changed.append(key)
-    # Only the workspaces array changes, and within it only status/updated_at.
-    assert changed == ["workspaces"]
-    entry_before, entry_after = before["workspaces"][0], after["workspaces"][0]
-    changed_entry_keys = [k for k in entry_after if entry_after[k] != entry_before.get(k)]
-    assert sorted(changed_entry_keys) == ["status", "updated_at"]
-    assert entry_after["status"] == "success"
+    create_flow_json(
+        tmp_path / "default",
+        [
+            {"name": "synthesis", "tool": "yosys", "state": "Success"},
+            {"name": "filler", "tool": "ecc", "state": "Success"},
+        ],
+    )
+    timestamp = "2026-03-01T00:00:00Z"
+    assert (
+        append_workspace_entry(
+            str(tmp_path),
+            workspace_id="default",
+            name="default",
+            workspace_path="default",
+            start_step="synthesis",
+            end_step="filler",
+            status="not_started",
+            now=timestamp,
+        )
+        == "existing"
+    )
+    document["updated_at"] = timestamp
+    document["workspaces"][0].update(status="success", updated_at=timestamp)
+    assert json.loads((tmp_path / "project.json").read_text()) == document
 
 
 def test_update_manifest_degrades_when_lock_is_unopenable(tmp_path):

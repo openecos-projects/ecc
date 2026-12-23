@@ -13,6 +13,35 @@ def _workspace(tmp_path, flow):
     return workspace
 
 
+@pytest.mark.parametrize(
+    "summary,exit_code,expected",
+    [
+        ({"status": "running", "run_state": "running"}, 0, "unknown"),
+        ({"status": "orphaned"}, 0, "unknown"),
+        ({"status": "missing"}, 0, "unknown"),
+        ({"status": "corrupt"}, 0, "unknown"),
+        ({"status": "success", "run_state": "running_remote"}, 0, "unknown"),
+        ({"status": "success", "run_state": "idle"}, 0, "unknown"),
+        ({"status": "running"}, 1, "failed"),
+    ],
+)
+def test_empty_step_list_is_not_evidence_of_success(
+    tmp_path, monkeypatch, summary, exit_code, expected
+):
+    workspace = _workspace(tmp_path, {"schema_version": 3, "steps": []})
+    monkeypatch.setattr(operations, "_json_command", lambda *_args: (0, [summary]))
+    assert (
+        operations.collect_candidate_evidence(tmp_path, workspace, exit_code)["status"] == expected
+    )
+
+
+@pytest.mark.parametrize("summary", [{"status": "orphaned"}, {"run_state": "running_remote"}])
+def test_previous_success_does_not_rate_an_unsettled_run(tmp_path, monkeypatch, summary):
+    workspace = _workspace(tmp_path, {"steps": [{"name": "sta", "state": "Success"}]})
+    monkeypatch.setattr(operations, "_json_command", lambda *_args: (0, [summary]))
+    assert operations.collect_candidate_evidence(tmp_path, workspace, 0)["status"] == "unknown"
+
+
 def test_collect_candidate_evidence_reads_a_blocked_flow_projection(tmp_path, monkeypatch):
     workspace = _workspace(
         tmp_path,
