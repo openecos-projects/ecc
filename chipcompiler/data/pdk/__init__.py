@@ -10,7 +10,6 @@ from .model import (
     PDK_CONTENT_PATH_FIELDS,
     STRING_LIST_FIELDS,
     apply_pdk_overrides,
-    invalid_io_liberty_errors,
 )
 
 __all__ = [
@@ -26,5 +25,4 @@ __all__ = [
     "STRING_LIST_FIELDS",
     "apply_pdk_overrides",
     "get_pdk",
-    "invalid_io_liberty_errors",
 ]

@@ -25,7 +25,7 @@ def pdk_root():
 
 @pytest.fixture(autouse=True)
 def real_pdk(pdk_root, monkeypatch):
-    if not complete_ics55_pdk_available(pdk_root, release="v2"):
+    if not complete_ics55_pdk_available(pdk_root):
         pytest.skip("ICS55 9T PDK unavailable")
     if pdk_root:
         monkeypatch.setenv("ECC_PDK_ROOT", pdk_root)

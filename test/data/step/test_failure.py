@@ -80,7 +80,7 @@ def test_an_early_error_does_not_replace_the_one_the_tool_stopped_on(tmp_path):
 
 def test_a_message_the_log_repeats_is_not_the_reason(tmp_path):
     """Lines of a real Sizer run that succeeded, which printed 3448 of them."""
-    noise = [f"Error: pin u{n}_BUFX20H7L_Y/B has no spef" for n in range(200)]
+    noise = [f"Error: pin u{n}_BUFX24_9TLVT_Y/B has no spef" for n in range(200)]
 
     stopped = _failure(tmp_path, *noise, "ERROR: cannot write the def", *noise[:5])
     only_noise = _failure(tmp_path, *noise)

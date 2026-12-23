@@ -52,10 +52,8 @@ def synthesis_libraries(paths: list[Path]) -> list[str]:
     for path in paths:
         if not path or not path.is_file():
             continue
-        # HVT is backend-only for ICS55; keep the legacy H7CH spelling and
-        # recognize the v2 9T library name without coupling to its directory.
-        name = path.name.lower()
-        if "h7ch" in name or "_9thvt_" in name:
+        # ICS55 HVT libraries are backend-only.
+        if "_9thvt_" in path.name.lower():
             continue
         abs_path = os.path.abspath(path)
         if abs_path in seen:

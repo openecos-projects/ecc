@@ -143,8 +143,7 @@ def _workspace(tmp_path):
     return SimpleNamespace(directory=tmp_path / "workspace", config={"db": "db.json"})
 
 
-@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
-def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch, version, limit):
+def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch, ics55_signoff):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
@@ -156,10 +155,10 @@ def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatc
     step: Any = SimpleNamespace(tool="ecc", name="sta")
     assert sta.sta_workers(workspace, step) == 1
     monkeypatch.setenv("ECOS_AGENT_STA_WORKERS", "4")
-    for value in (1, 2, 3, 4, 13):
-        config = sta_config(version, max_parallel_corners=value)
+    for value in (1, 2, 3, 4, 13, 16):
+        config = sta_config(max_parallel_corners=value)
         config_path.write_text(json.dumps(config))
-        assert sta.sta_workers(workspace, step) == min(value, limit)
+        assert sta.sta_workers(workspace, step) == min(value, len(ics55_signoff))
     for value in (0, -1, True, 2.5, "2"):
         config_path.write_text(json.dumps({"max_parallel_corners": value}))
         with pytest.raises(ValueError, match="positive integer"):
@@ -219,11 +218,10 @@ def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
     assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 2
 
 
-@pytest.mark.parametrize("workers", [1, 2, 3, 4, 13])
-@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
-def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, version, limit):
+@pytest.mark.parametrize("workers", [1, 2, 3, 4, 13, 16])
+def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, ics55_signoff):
     config_path = tmp_path / "sta.json"
-    config = sta_config(version, max_parallel_corners=workers)
+    config = sta_config(max_parallel_corners=workers)
     config_path.write_text(json.dumps(config))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     step: Any = SimpleNamespace(name="sta", tool="ecc")
@@ -236,7 +234,7 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, v
     monkeypatch.setattr(runner, "run_sta", lambda **_: calls.append(1) or True)
     monkeypatch.setattr(runner, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
     assert runner.run_step(workspace, step) is True
-    assert calls == [min(workers, limit)]
+    assert calls == [min(workers, len(ics55_signoff))]
 
 
 @pytest.mark.parametrize("fail", [False, True])

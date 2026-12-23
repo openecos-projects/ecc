@@ -47,53 +47,34 @@ def pytest_collection_modifyitems(config, items):
             continue
         if pdk_root:
             pdk_root = f"{repo_root}/{pdk_root}"
-        if not complete_ics55_pdk_available(pdk_root, release="v2"):
+        if not complete_ics55_pdk_available(pdk_root):
             item.add_marker(skip_missing_pdk)
 
 
-def create_minimal_ics55_pdk(root, release="v2"):
+def create_minimal_ics55_pdk(root):
     root = Path(root)
     tech_path = root / "prtech" / "techLEF" / "N551P6M_ecos.lef"
     tech_path.parent.mkdir(parents=True, exist_ok=True)
     tech_path.write_text("VERSION 5.8 ;\n")
 
-    if release == "v1":
-        stdcell_root = root / "IP" / "STD_cell" / "ics55_LLSC_H7C_V1p10C100"
-        for flavor in ("ics55_LLSC_H7CR", "ics55_LLSC_H7CL", "ics55_LLSC_H7CH"):
-            lef_path = stdcell_root / flavor / "lef" / f"{flavor}_ecos.lef"
-            lef_path.parent.mkdir(parents=True, exist_ok=True)
-            lef_path.write_text("VERSION 5.8 ;\n")
-
-            lib_path = stdcell_root / flavor / "liberty" / f"{flavor}_ss_rcworst_1p08_125_nldm.lib"
-            lib_path.parent.mkdir(parents=True, exist_ok=True)
-            lib_path.write_text("library(test) { }\n")
-    elif release == "v2":
-        (root / "VERSION").write_text("ics55-v2\n")
-        stdcell_root = root / "IP" / "STD_cell"
-        for vt in ("SVT", "LVT", "HVT"):
-            flavor_dir = stdcell_root / f"ICsprout55_SC9T_BASIC_{vt}"
-            lef_path = flavor_dir / "lef" / f"ICsprout55_9T{vt}_basic.lef"
-            lef_path.parent.mkdir(parents=True, exist_ok=True)
-            lef_path.write_text("VERSION 5.8 ;\n")
-    else:
-        raise ValueError(f"unknown ICS55 release fixture: {release!r}")
-
     from chipcompiler.data.pdk import PDK_ICS55
     from chipcompiler.data.pdk.profiles import rcx_paths
     from chipcompiler.data.workspace.tool_configs import tool_config
 
+    (root / "VERSION").write_text("ics55-v2\n")
     pdk = PDK_ICS55(root)
-    paths = list(pdk.gds)
-    if release == "v2":
-        sta = tool_config(TEST_DIR.parent / "chipcompiler/tools/ecc/configs", "sta_ecc.json", pdk)
-        for group in sta["liberty"]:
-            for path in group["path"]:
-                library = root / path.lstrip("/")
-                library.parent.mkdir(parents=True, exist_ok=True)
-                library.write_text("library(test) { }\n")
-        paths.extend(root / path for path in rcx_paths(pdk))
+    for path in pdk.lefs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("VERSION 5.8 ;\n")
 
-    for path in paths:
+    sta = tool_config(TEST_DIR.parent / "chipcompiler/tools/ecc/configs", "sta_ecc.json", pdk)
+    for group in sta["liberty"]:
+        for path in group["path"]:
+            library = root / path.lstrip("/")
+            library.parent.mkdir(parents=True, exist_ok=True)
+            library.write_text("library(test) { }\n")
+
+    for path in [*pdk.gds, *(root / path for path in rcx_paths(pdk))]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 

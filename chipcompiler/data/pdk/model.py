@@ -1,11 +1,13 @@
 """The PDK model: its fields, overrides and validation."""
 
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 from chipcompiler.utility.path import optional_path, path_list
+from chipcompiler.utility.version import PDK_SCHEMA
 
 from .signoff import (
     SIGNOFF_CONTENT_PATH_FIELDS,
@@ -19,23 +21,14 @@ DEFAULT_ABC_LOAD = 0.015
 
 VIEW_FIELDS = {"tech", "lefs", "libs", "gds"}
 
-# ICS55 IO Liberty views whose rise delay/transition tables still carry
-# ~200 ns values; the PDK corrected only the SS/125 C, TT/25 C and FF/0 C
-# views. Each maps to the corrected view of the same process corner.
-_ICS55_INVALID_IO_LIBS = {
-    "ICSIOA_N55_3P3_ss_1p08_2p97_m40c.lib": "ICSIOA_N55_3P3_ss_1p08_2p97_125c.lib",
-    "ICSIOA_N55_3P3_ff_1p32_3p63_125c.lib": "ICSIOA_N55_3P3_ff_1p32_3p63v_0c.lib",
-    "ICSIOA_N55_3P3_ff_1p32_3p63_m40c.lib": "ICSIOA_N55_3P3_ff_1p32_3p63v_0c.lib",
-}
 
-
-def invalid_io_liberty_errors(paths: Iterable[str | Path]) -> list[str]:
-    """Return one error per ICS55 IO Liberty view with known-bad timing tables."""
-    return [
-        f"ICS55 IO liberty has invalid rise timing tables: {path}; use {replacement} instead"
-        for path in paths
-        if (replacement := _ICS55_INVALID_IO_LIBS.get(Path(path).name))
-    ]
+def is_ics55_version(version: object) -> bool:
+    """Match the data version, a 9T package release or a pinned source commit."""
+    return isinstance(version, str) and (
+        version == PDK_SCHEMA
+        or re.fullmatch(r"v?2(?:\.[0-9]+){0,2}(?:-[0-9a-zA-Z.-]+)?|[0-9a-f]{40}", version)
+        is not None
+    )
 
 
 @dataclass
@@ -94,6 +87,12 @@ class PDK:
     bondpad_gds: Path | None = None
 
     def __post_init__(self) -> None:
+        if self.name.lower() == "ics55" and self.version not in ("", "unversioned"):
+            if not is_ics55_version(self.version):
+                raise ValueError(
+                    f"unsupported ICS55 version {self.version!r}, expected {PDK_SCHEMA}"
+                )
+            self.version = "v2"
         # Readiness checks revalidate the resolved PDK without the original overrides.
         self._configured_views: set[str] = set()
         self.root = optional_path(self.root)
@@ -127,7 +126,7 @@ class PDK:
             and "gds" not in configured
         ):
             return False
-        return bool(self.gds) or (self.name == "ics55" and self.version in {"v1", "v2"})
+        return bool(self.gds) or self.config_variant == PDK_SCHEMA
 
     def missing_files(self, configured_fields: Iterable[str] = ()) -> list[Path]:
         """Declared technology and cell views missing from this installation."""
@@ -181,12 +180,11 @@ class PDK:
             errors.extend(
                 f"PDK CDL file not found: {path}" for path in self.cdl if not path.is_file()
             )
-        if self.config_variant == "ics55-v2" and missing:
+        if self.config_variant == PDK_SCHEMA and missing:
             from .profile_catalog import missing_tier
 
             if tier := missing_tier(path for path in self.libs if path in missing):
                 errors.append(f"{tier.missing_pdk_tier}. Run `{tier.install_hint}`.")
-        errors.extend(invalid_io_liberty_errors(self.libs))
         _raise_pdk_validation_error(errors)
 
 

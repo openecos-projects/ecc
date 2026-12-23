@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.flow.selection import BuiltStep
+from chipcompiler.data.pdk.builtins import validate_ics55_marker
+from chipcompiler.data.pdk.model import is_ics55_version
 from chipcompiler.data.types import DEFAULT_SKIP_STEPS, POST_HARDEN_STEPS, StepBaseEnum
 from chipcompiler.engine.pdk_binding import pdk_binding_content_hash
 from chipcompiler.params import (
@@ -13,6 +15,7 @@ from chipcompiler.params import (
 from chipcompiler.project.records.mpc import resolve_workspace_mpc_adapter
 from chipcompiler.rtl2gds import get_flow_builders, preset_flow
 from chipcompiler.utility.filelist import validate_filelist
+from chipcompiler.utility.version import PDK_SCHEMA
 
 SCHEMA_VERSION = 1
 _INPUT_ROLES = frozenset({"rtl", "filelist", "netlist", "goldenNetlist", "def", "sdc", "spef"})
@@ -135,11 +138,35 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
             issues.append(_issue("invalid_type", "/pdk/overrides/abc_load", expected="number"))
     pdk_bindings = _mapping(bindings.get("pdk"), "/bindings/pdk", issues)
     root = pdk_bindings.get("root")
-    if not isinstance(root, str) or not root.strip() or not Path(root).is_dir():
+    root_path = Path(root) if isinstance(root, str) and root.strip() else None
+    if root_path is None or not root_path.is_dir():
         issues.append(_issue("pdk_binding_missing", "/bindings/pdk/root"))
     _validate_pdk_files(pdk, pdk_bindings, issues)
     requested_version = pdk.get("version")
     bound_version = pdk_bindings.get("version")
+    if str(pdk.get("familyId")).strip().lower() == "ics55":
+        if root_path is not None and root_path.is_dir():
+            try:
+                validate_ics55_marker(root_path)
+            except (OSError, ValueError) as exc:
+                issues.append(
+                    _issue(
+                        "pdk_binding_mismatch",
+                        "/bindings/pdk/root",
+                        expected=PDK_SCHEMA,
+                        reason=str(exc),
+                    )
+                )
+        version = requested_version or bound_version
+        if version and version != "unversioned" and not is_ics55_version(version):
+            issues.append(
+                _issue(
+                    "pdk_binding_mismatch",
+                    "/pdk/version" if requested_version else "/bindings/pdk/version",
+                    expected=PDK_SCHEMA,
+                    actual=version,
+                )
+            )
     if requested_version and bound_version and requested_version != bound_version:
         issues.append(
             _issue(

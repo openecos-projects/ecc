@@ -182,13 +182,13 @@ def test_lists_are_emitted_as_tcl_lists_without_split(tmp_path):
     assert "set clk_period_ps [expr {1000000.0 / $clk_freq_mhz}]" in text
 
 
-@pytest.mark.parametrize(("release", "hvt_marker"), [("v1", "_H7CH_"), ("v2", "_9THVT_")])
 @pytest.mark.parametrize("library_source", ["pdk", "db", "both"])
 def test_hvt_is_excluded_from_synthesis_but_preserved_for_backend(
-    tmp_path, minimal_ics55_pdk_factory, library_source, release, hvt_marker
+    tmp_path, minimal_ics55_pdk_factory, library_source
 ):
+    hvt_marker = "_9THVT_"
     workspace, step, _ = _build_workspace_and_step(tmp_path)
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk", release=release)
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
     workspace.pdk = get_pdk("ics55", pdk_root=pdk_root)
     workspace.pdk.libs = [path for path in workspace.pdk.libs if hvt_marker not in path.name]
     baseline = yosys_builder.generate_global_var_tcl(workspace, step)

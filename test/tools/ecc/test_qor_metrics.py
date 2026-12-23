@@ -67,15 +67,16 @@ def test_harden_signoff_source_reads_the_step_directory_table(tmp_path):
 
 
 def test_configured_sta_directories_follow_pdk_signoff_defaults(tmp_path, ics55_signoff):
-    version, scenarios = ics55_signoff
     config_path = tmp_path / "config" / "sta_ecc.json"
-    _write(config_path, sta_config(version))
+    _write(config_path, sta_config())
     workspace = Workspace(directory=tmp_path, config={StepEnum.STA.value: config_path})
     root = tmp_path / "sta_ecc" / "report"
 
     directories = configured_sta_artifact_directories(workspace, root)
 
-    expected = [f"{corner}_{str(temp).replace('-', 'm')}/{rc}" for corner, temp, rc in scenarios]
+    expected = [
+        f"{corner}_{str(temp).replace('-', 'm')}/{rc}" for corner, temp, rc in ics55_signoff
+    ]
     assert directories == [(name, root / name) for name in expected]
 
 

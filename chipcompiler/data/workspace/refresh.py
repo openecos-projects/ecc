@@ -5,7 +5,6 @@ from pathlib import Path
 from chipcompiler.utility.path import path_text
 
 from ..parameter import reload_parameter
-from ..pdk import invalid_io_liberty_errors
 from ..types import StepEnum
 from .layout import EccData
 from .macro_location import refresh_generated_macro_location
@@ -94,15 +93,6 @@ def _refresh_sta_config(workspace: Workspace) -> None:
                     )
                     for path in liberty[path_key]
                 ]
-    errors = invalid_io_liberty_errors(
-        path
-        for liberty in sta.get("liberty", [])
-        for path_key in ("path", "min_path")
-        for path in liberty.get(path_key, [])
-    )
-    if errors:
-        raise ValueError("STA liberty validation failed:\n  " + "\n  ".join(errors))
-
     json_write(workspace.config[f"{StepEnum.STA.value}"], sta)
 
 

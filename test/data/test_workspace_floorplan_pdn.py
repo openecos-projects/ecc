@@ -63,15 +63,10 @@ def floorplan(pdk):
     return _load_default_floorplan_config(pdk)
 
 
-@pytest.mark.parametrize("pdk_name", ["ics55", "ics55-v1", "sg13g2", "custom", None])
+@pytest.mark.parametrize("pdk_name", ["ics55", "sg13g2", "custom", None])
 @pytest.mark.parametrize("mode", ["auto", "file", "io_cell"])
 def test_resolved_defaults_match_workspace_floorplan(pdk_name, mode):
-    if pdk_name == "ics55":
-        pdk = PDK(name="ics55", version="v2")
-    elif pdk_name == "ics55-v1":
-        pdk = PDK(name="ics55", version="v1")
-    else:
-        pdk = get_pdk(pdk_name or "", validate=False)
+    pdk = get_pdk(pdk_name or "", validate=False)
     floorplan = _load_default_floorplan_config(pdk)
     resolved, errors = resolve_parameters(
         toml_overrides={"floorplan.io_placer.mode": mode}, pdk=pdk
