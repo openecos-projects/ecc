@@ -6,17 +6,30 @@ A step-scoped (DreamPlace) parameter holds one project value per step,
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import cache
+from pathlib import Path
 
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.types import CommandContext, OutputMode
 from chipcompiler.cli.project.config import ProjectConfig
-from chipcompiler.cli.project.flow_selection import project_preset_step_names
+from chipcompiler.cli.project.flow_selection import project_flow_plan, project_preset_step_names
 from chipcompiler.cli.project.params import placement_overrides, project_placement_parameters
-from chipcompiler.data.parameter_schema import ResolvedParam
+from chipcompiler.data.config_params.capabilities import (
+    DIE_MODE,
+    is_fixed_outline,
+    parameter_support,
+    workspace_outline,
+)
+from chipcompiler.data.flow.plan import preset_chain
+from chipcompiler.data.parameter_schema import ResolvedParam, lookup_schema
 from chipcompiler.data.step_parameters import is_step_scoped, step_key
 from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.parameters import (
+    first_parameter_reader,
+    parameter_flow_steps,
+    workspace_param_value,
+)
 
 
 def record_at_step(by_key: dict, rp, step: str | None):
@@ -67,6 +80,68 @@ def placement_record_resolver(
     return resolve
 
 
+@dataclass(frozen=True)
+class ParameterContext:
+    readers: Sequence[tuple[str, str | None]]
+    fixed_outline: bool | None
+    observed: Mapping[str, str] = field(default_factory=dict)
+
+
+def _project_readers(config: ProjectConfig | None) -> tuple[tuple[str, str], ...]:
+    """Use the selected project chain, or the canonical chain for a standalone catalog."""
+    if config is None:
+        return preset_chain(StepEnum.RTL2GDS.value)
+    try:
+        plan = project_flow_plan(config, None)
+    except ValueError:
+        return ()
+    if plan is None:
+        return ()
+    return tuple((step.name, step.tool) for step in plan.steps if step.enabled)
+
+
+def project_context(
+    config: ProjectConfig | None, overrides: Mapping[str, object]
+) -> ParameterContext:
+    mode = lookup_schema(DIE_MODE)
+    assert mode is not None
+    active = overrides.get(DIE_MODE, mode.default)
+    return ParameterContext(_project_readers(config), is_fixed_outline(active))
+
+
+def workspace_context(workspace) -> ParameterContext:
+    from chipcompiler.analysis.quality.parameters.consumption import observed_parameters
+    from chipcompiler.analysis.quality.reader import Workspace
+
+    mode = lookup_schema(DIE_MODE)
+    assert mode is not None
+    try:
+        active = workspace_param_value(workspace, mode, strict=True)
+    except (OSError, ValueError):
+        active = None
+    path = Path(workspace.directory)
+    evidence = Workspace(path, path.name, {}, {}, project_params={})
+    observed = observed_parameters(evidence)
+    return ParameterContext(
+        parameter_flow_steps(workspace),
+        workspace_outline(active, workspace.parameters.data),
+        observed if observed and evidence.unchanged() else {},
+    )
+
+
+def support_fields(
+    schema, context: ParameterContext, step: str | None = None, *, value: object = None
+) -> dict[str, object]:
+    return {
+        "firstAffected": first_parameter_reader(schema, context.readers, step),
+        "support": parameter_support(
+            schema,
+            fixed_outline=context.fixed_outline,
+            observed=schema.param in context.observed and context.observed[schema.param] == value,
+        ),
+    }
+
+
 def project_list_records(
     ctx: CommandContext,
     resolved: Sequence[ResolvedParam],
@@ -81,6 +156,7 @@ def project_list_records(
     first_flow_step = flow_step_names[0] if flow_step_names else ""
     if selected_step and selected_step != "pdk" and flow_steps and selected_step not in flow_steps:
         return []
+    context = project_context(ctx.config, overrides) if ctx.output_mode == OutputMode.JSON else None
     by_key = {rp.key: rp for rp in resolved}
     resolve = placement_record_resolver(ctx.config, overrides)
     records = []
@@ -100,7 +176,14 @@ def project_list_records(
             shown = record_at_step(by_key, rp, step)
             if selected_step or show_all or not schema.has_direct_target or shown.is_explicit:
                 records.append(
-                    list_record(ctx, resolve(shown, step), pdk, step=step, qualified=qualified)
+                    list_record(
+                        ctx,
+                        resolve(shown, step),
+                        pdk,
+                        step=step,
+                        qualified=qualified,
+                        context=context,
+                    )
                 )
     return records
 
@@ -112,6 +195,7 @@ def list_record(
     *,
     step: str | None = None,
     qualified: bool = False,
+    context: ParameterContext | None = None,
 ) -> dict:
     """One ``param list`` row of *rp*.
 
@@ -144,8 +228,8 @@ def list_record(
         record["choices"] = ", ".join(choices)
     if s.unit is not None:
         record["unit"] = s.unit
-    if ctx.output_mode == OutputMode.JSON:
-        record.update(parameter_metadata(s, rp.value, pdk))
+    if context is not None:
+        record.update(parameter_metadata(s, rp.value, pdk, context, step))
     return record
 
 
@@ -166,7 +250,9 @@ def pdk_target_str(target: str) -> str:
     return f"pdk.overrides:{target}"
 
 
-def parameter_metadata(schema, value: object, pdk: str | None) -> dict[str, object]:
+def parameter_metadata(
+    schema, value: object, pdk: str | None, context: ParameterContext, step: str | None = None
+) -> dict[str, object]:
     """Typed catalog metadata shared by project and workspace JSON rows."""
     return {
         "group": schema.group,
@@ -178,4 +264,5 @@ def parameter_metadata(schema, value: object, pdk: str | None) -> dict[str, obje
         "step_scoped": is_step_scoped(schema),
         "description": schema.description,
         "current_value": value,
+        **support_fields(schema, context, step, value=value),
     }

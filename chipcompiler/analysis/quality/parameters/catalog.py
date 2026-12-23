@@ -4,6 +4,11 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from chipcompiler.data.config_params.capabilities import (
+    DIE_MODE,
+    parameter_support,
+    workspace_outline,
+)
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema
 from chipcompiler.data.config_params.floorplan import CORE_MARGIN, is_explicit_core_margin
 from chipcompiler.data.config_params.scope import step_key
@@ -23,6 +28,7 @@ from chipcompiler.data.workspace.paths import workspace_config_paths
 
 from ..files import MIB
 from ..reader import Workspace, mapping
+from .consumption import observed_parameters
 from .recorded import Observation, Run
 from .values import display, normalized
 
@@ -120,6 +126,21 @@ class Catalog:
             key: self._setting(binding.schema, binding.scope, key, binding.first)
             for key, binding in run.bindings.items()
         }
+        self.fixed_outline = self._fixed_outline()
+        self.observed = observed_parameters(ws)
+
+    def _fixed_outline(self) -> bool | None:
+        """Any fixed or ambiguous outline prevents automatic area edits."""
+        mode = self.settings.get(DIE_MODE)
+        obs = self.run.observations.get(DIE_MODE)
+        if not mode or mode.drift or (obs and (obs.conflicts or obs.config != mode.current)):
+            return None
+        snapshot = mapping(self.ws.snapshot.get("parameters"))
+        for values in (snapshot, self.parameters.data):
+            state = workspace_outline(mode.current, values)
+            if state is not False:
+                return state
+        return False
 
     def _load_configs(self) -> None:
         path = Path("home") / DERIVED_CONFIG_MANIFEST_FILENAME
@@ -237,6 +258,17 @@ class Catalog:
             "unit": schema.unit or "",
             "firstAffected": item.first,
             "outputOnly": schema.output_only,
+            "support": parameter_support(
+                schema,
+                fixed_outline=self.fixed_outline,
+                observed=(
+                    obs is not None
+                    and not item.drift
+                    and not obs.conflicts
+                    and key in self.observed
+                    and self.observed[key] == obs.config == obs.value == item.current
+                ),
+            ),
             "source": source,
             "status": item.status(obs, creation, source),
         }

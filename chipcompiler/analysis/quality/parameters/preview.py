@@ -6,7 +6,9 @@ import re
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cache
 
+from chipcompiler.data.config_params.capabilities import native_support, recommendation_allowed
 from chipcompiler.data.config_params.scope import (
     STEP_PARAMS_KEY,
     STEP_SCOPED_CONFIG,
@@ -35,8 +37,8 @@ from chipcompiler.data.workspace.sdc_inputs import validate_frequency_edit
 
 from ..reader import mapping, records
 from .catalog import Catalog, Setting
-from .recorded import ParameterSnapshot
-from .values import Fingerprints, configured, display
+from .recorded import CandidateChecker, ParameterSnapshot
+from .values import REDACTED, Fingerprints, configured, display, numeric_text
 
 _KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9_.:@-]{0,127}")
 
@@ -74,6 +76,8 @@ def _check(catalog: Catalog, key: str, raw: str) -> Change | str:
         return "unknown_parameter"
     if schema.pdk_target is not None:
         return "parameter_requires_refresh"
+    if native_support(schema) == "unsupported":
+        return "unsupported_native_parameter"
     if scope is not None and not is_step_scoped(schema):
         return "parameter_not_applicable"
     try:
@@ -198,6 +202,95 @@ def _parse(catalog: Catalog, overrides: Sequence[str]) -> tuple[list[Change], li
     return changes, errors
 
 
+def _profile_value(item: Setting, profile: dict) -> object:
+    target = item.schema.config_target
+    if not target or target.element is not None:
+        return MISSING
+    node: object = profile
+    for name in target.json_path:
+        node = mapping(node).get(name, MISSING)
+    if node is MISSING:
+        return MISSING
+    try:
+        return configured(target.parse(node), item.schema)
+    except (TypeError, ValueError, OverflowError):
+        return MISSING
+
+
+def _candidate_text(item: Setting, target: object, pdk: str | None) -> str | None:
+    """Match the typed values a browser can faithfully send as one CLI override."""
+    schema = item.schema
+    if type(target) not in (str, int, float, bool) or schema.type not in {
+        "str",
+        "int",
+        "float",
+        "bool",
+    }:
+        return None
+    if isinstance(target, str):
+        if not target or schema.type != "str":
+            return None
+        if not schema.choices_for(pdk):
+            # Older templates store some numeric controls as text. Free-form
+            # strings and formatting-only edits cannot become recommendations.
+            before, after = numeric_text(item.current), numeric_text(target)
+            if (
+                numeric_text(schema.default_for(pdk)) is None
+                or before is None
+                or after is None
+                or before == after
+            ):
+                return None
+    elif schema.type == "str" or isinstance(target, bool) != (schema.type == "bool"):
+        return None
+    elif isinstance(target, float) and schema.type == "int" and target.is_integer():
+        target = int(target)
+    return None if display(target, schema) == REDACTED else str(target)
+
+
+def _candidate_checker(
+    catalog: Catalog, snapshot: ParameterSnapshot, changes: Sequence[Change], profile: dict
+) -> CandidateChecker:
+    """Validate one measured input at a time against this immutable workspace read."""
+    prior = changes[0] if len(changes) == 1 else None
+
+    @cache
+    def evaluate(key: str, raw: str) -> bool:
+        proposed, errors = _parse(catalog, [f"{key}={raw}"])
+        if errors or not proposed[0].changed:
+            return False
+        change = proposed[0]
+        item = change.item
+        if item.scope != StepEnum.PLACEMENT.value:
+            return True
+        # A profile can mask an explicit edit. Check the generated field too.
+        if prior and prior.item is item and prior.value == change.value:
+            resolved = profile
+        else:
+            resolved, error = _placement(catalog, proposed)
+            if error:
+                return False
+        return _profile_value(item, resolved) == change.value
+
+    def check(key: str, target: object) -> bool:
+        item = catalog.settings.get(key) if isinstance(key, str) else None
+        if (
+            not item
+            or not item.first
+            or item.first not in snapshot.by_step
+            or not recommendation_allowed(key, fixed_outline=catalog.fixed_outline)
+            or item.drift
+            or item.current is MISSING
+            or item.current is None
+            or snapshot.values.get(key, MISSING) != item.current
+        ):
+            return False
+        raw = _candidate_text(item, target, catalog.pdk)
+        return raw is not None and evaluate(key, raw)
+
+    return check
+
+
 def _apply_profile(
     catalog: Catalog, profile: dict, values: dict[str, object], fingerprints: Fingerprints
 ) -> bool:
@@ -205,17 +298,8 @@ def _apply_profile(
     for item in catalog.settings.values():
         if item.scope != StepEnum.PLACEMENT.value:
             continue
-        target = item.schema.config_target
-        if not target or target.element is not None or item.key not in values:
-            return False
-        node: object = profile
-        for name in target.json_path:
-            node = mapping(node).get(name, MISSING)
-        if node is MISSING:
-            return False
-        try:
-            value = configured(target.parse(node), item.schema)
-        except (TypeError, ValueError, OverflowError):
+        value = _profile_value(item, profile)
+        if value is MISSING or item.key not in values:
             return False
         encoded = fingerprints.comparable(value, item.schema)
         if encoded is MISSING:
@@ -272,7 +356,7 @@ def _projected_prefixes(
 
 def preview(
     catalog: Catalog, overrides: Sequence[str], snapshot: ParameterSnapshot
-) -> tuple[dict, dict[str, str]]:
+) -> tuple[dict, dict[str, str], CandidateChecker]:
     """Project the same suffix invalidation as ECC's parameter apply operation.
 
     A batch containing only unchanged values leaves the flow intact. For a
@@ -305,4 +389,8 @@ def preview(
         "invalidated": [name for name in completed if name in affected],
         "retained": [name for name in completed if name not in affected],
     }
-    return result, _projected_prefixes(catalog, changes, snapshot, profile)
+    return (
+        result,
+        _projected_prefixes(catalog, changes, snapshot, profile),
+        _candidate_checker(catalog, snapshot, changes, profile),
+    )
