@@ -43,13 +43,14 @@ def safe_scalar(value: object) -> bool | float | str | None:
     return finite_number(value)
 
 
-def changes(before: dict, after: dict) -> list[dict]:
-    """Count all differences, including redacted and unpaired knobs."""
+def changes(before: dict, after: dict, *, paired_only: bool = False) -> list[dict]:
+    """Use shared inputs for display and include unpaired inputs in attribution checks."""
     first, second = before["parameters"], after["parameters"]
     if not first or not second:
         return []
     rows = []
-    for key in sorted(first.keys() | second.keys()):
+    keys = first.keys() & second.keys() if paired_only else first.keys() | second.keys()
+    for key in sorted(keys):
         a, b = first.get(key), second.get(key)
         same_type = isinstance(a, bool) == isinstance(b, bool)
         if key in first and key in second and same_type and a == b:

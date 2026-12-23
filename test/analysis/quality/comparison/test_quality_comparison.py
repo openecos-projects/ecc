@@ -203,11 +203,27 @@ def test_confounded_unpaired_and_redacted_values_are_never_suggested(trial):
     assert {p["workspaceId"]: p["parameterChanges"] for p in result["points"]} == {
         "current": 0,
         "many": 2,
-        "missing": 1,
+        "missing": None,
         "hidden": 1,
         "opaque": 1,
         "unknown": None,
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unrun_steps_are_not_parameter_edits_or_single_edit_evidence(trial, reverse):
+    full = trial("harden")
+    full["parameters"]["emir.allow_unmapped_pg_pins"] = False
+    full["parameters"]["emir.technology_file_path"] = "sha256:" + "e" * 64
+    partial = trial("sta", setup=0.6, knob=0.05)
+    current, peer = (full, partial) if reverse else (partial, full)
+    result = _compare(current, [peer], before=peer["workspaceId"])
+    assert result["parameterChangeCount"] == 1
+    assert [change["key"] for change in result["parameterChanges"]] == [_KNOB]
+    assert "parameter_evidence_incomplete" in result["reasons"]
+    assert result["points"][1]["parameterChanges"] is None
+    assert result["points"][1]["status"] == "observation"
+    assert not result["experiments"]
 
 
 def test_repeats_exclude_cloned_measurements_and_keep_counterevidence(trial):

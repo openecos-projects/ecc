@@ -56,6 +56,7 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 - `--compare` 指向同一项目的另一条记录。差值为当前减基线。`--objective` 最多指定三个有明确优化方向的不同指标。最多指定十六条 `--constraint`，支持 `>=` 与 `<=`。相同指标和比较符的组合只能出现一次。约束余量为负时表示越界。
 - `comparison.points` 记录可比性、原因、实测和约束余量。先核对 RTL、冻结输入、时钟约束、PDK、模型、工艺角、流程、工具构建、测量方法、活动、种子和预算。确认不同的条件分开处理，关键资料缺失时限制比较。不同口径的测量不求差。复用同一代次不会增加独立样本数。
 - 在相同证据等级内看 Pareto 前沿。多参数共同变化只作整体对比。无目标时可以查实测和成本，无法据此对目标排序。
+- 工作区执行范围不同时，`comparison.parameterChangeCount` 只统计两侧均有记录的已知差异。例如只跑到 STA 无法核对后续 EMIR 参数。出现 `parameter_evidence_incomplete` 时，对应的 `points[].parameterChanges` 为 `null`，即便仅列出一项差异也无法确认是单参数实验。
 
 ## 第三步，解读下一轮实验
 
