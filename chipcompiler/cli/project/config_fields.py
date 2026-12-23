@@ -40,6 +40,7 @@ PROJECT_FIELDS = (
     ProjectField("pdk.overrides.spef", "pdk.overrides", "spef", "str"),
     ProjectField("flow.preset", "flow", "preset", "str"),
     ProjectField("flow.no_clock", "flow", "no_clock", "bool"),
+    ProjectField("flow.klayout_signoff", "flow", "klayout_signoff", "bool"),
     ProjectField("flow.lec_engine", "flow", "lec_engine", "str"),
     ProjectField("flow.skip_steps", "flow", "skip_steps", "str", list_value=True, allow_empty=True),
     ProjectField(
@@ -86,6 +87,7 @@ def project_field_type_errors(data: dict) -> dict[str, str]:
         # Flow policy and PDK overrides already have their own validators.
         if field.table == "pdk.overrides" or field.key in {
             "flow.no_clock",
+            "flow.klayout_signoff",
             "flow.max_parallel_steps",
         }:
             continue
@@ -112,9 +114,9 @@ def validate_project_field_value(field: ProjectField, value: str | list[str]) ->
 
         return resolve_lec_engine({"lec_engine": value}).value
     if field.key == "flow.skip_steps":
-        from chipcompiler.rtl2gds import resolve_skip_steps
+        from chipcompiler.rtl2gds import normalize_skip_steps
 
-        return list(resolve_skip_steps({"skip_steps": value}))
+        return list(normalize_skip_steps(value))
     if field.key == "flow.insert_steps":
         from chipcompiler.rtl2gds import resolve_insert_steps
 

@@ -1,45 +1,34 @@
 """Persisted upstream lineage and artifact fingerprint metadata for derived workspaces."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import StateEnum, StepEnum
+from chipcompiler.data.handshake import HandshakeError, ResponseStatus, load_response
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.utility import file_digest, json_read, json_write
-
-UPSTREAM_PROVENANCE_FILENAME = "upstream_provenance.json"
-UPSTREAM_PROVENANCE_SCHEMA_VERSION = 1
+from chipcompiler.data.workspace.provenance import (
+    UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
+)
+from chipcompiler.data.workspace.provenance import (
+    UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+)
+from chipcompiler.data.workspace.provenance import (
+    read_upstream_provenance as read_upstream_provenance,
+)
+from chipcompiler.data.workspace.provenance import (
+    upstream_provenance_path as upstream_provenance_path,
+)
+from chipcompiler.data.workspace.provenance import (
+    write_upstream_provenance as write_upstream_provenance,
+)
+from chipcompiler.utility import file_digest
 
 _LAYOUT_INTEGRITY_ROLES = (
     ("verilog", "_filler.v.gz"),
     ("def", "_filler.def.gz"),
     ("gds", "_filler.gds"),
 )
-
-
-def upstream_provenance_path(workspace_dir: Path | str) -> Path:
-    return Path(workspace_dir) / "home" / UPSTREAM_PROVENANCE_FILENAME
-
-
-def read_upstream_provenance(workspace_dir: Path | str) -> dict[str, Any] | None:
-    path = upstream_provenance_path(workspace_dir)
-    if not path.is_file():
-        return None
-    data = json_read(path)
-    if (
-        not isinstance(data, dict)
-        or data.get("schema_version") != UPSTREAM_PROVENANCE_SCHEMA_VERSION
-    ):
-        return None
-    return data
-
-
-def write_upstream_provenance(workspace_dir: Path | str, payload: Mapping[str, Any]) -> None:
-    path = upstream_provenance_path(workspace_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not json_write(path, dict(payload)):
-        raise OSError(f"Failed to write upstream provenance: {path}")
 
 
 def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:
@@ -86,12 +75,23 @@ def _step_output_digests(workspace: Any, step_name: str, step_dir_name: str) -> 
     return outputs
 
 
+def _accepted_attempt_id(step_dir: Path) -> str | None:
+    try:
+        response = load_response(step_dir)
+    except (HandshakeError, OSError):
+        return None
+    if response is not None and response.status is ResponseStatus.SUCCESS and response.attempt_id:
+        return response.attempt_id
+    return None
+
+
 def _inherited_step_map(
     workspace: Any,
     *,
     source_workspace_id: str,
     inherited_step_names: Sequence[str],
     prior_provenance: Mapping[str, Any] | None,
+    attempt_workspace_dir: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     prior_steps = (
         prior_provenance.get("inherited_steps", {}) if isinstance(prior_provenance, Mapping) else {}
@@ -112,9 +112,17 @@ def _inherited_step_map(
         state = str(record.get("state", ""))
         step_dir_name = directories.name(step_name)
         prior_entry = prior_steps.get(step_name)
+        attempt_id = _accepted_attempt_id(
+            (attempt_workspace_dir or Path(workspace.directory)) / step_dir_name
+        )
+        prior_attempt_id = (
+            prior_entry.get("attempt_id") if isinstance(prior_entry, Mapping) else None
+        )
         origin_ws = (
             str(prior_entry.get("source_workspace_id"))
-            if isinstance(prior_entry, Mapping) and prior_entry.get("source_workspace_id")
+            if isinstance(prior_entry, Mapping)
+            and prior_entry.get("source_workspace_id")
+            and (not prior_attempt_id or prior_attempt_id == attempt_id)
             else source_workspace_id
         )
         entry: dict[str, Any] = {
@@ -122,6 +130,8 @@ def _inherited_step_map(
             "state": state,
             "directory": step_dir_name,
         }
+        if attempt_id:
+            entry["attempt_id"] = attempt_id
         if state == StateEnum.Success.value:
             digests = _step_output_digests(workspace, step_name, step_dir_name)
             if digests:
@@ -163,6 +173,24 @@ def _extend_lineage_chain(
     return chain
 
 
+def entry_input_digests(
+    workspace_dir: Path,
+    entry_verilog: Path | None,
+    entry_def: Path | None,
+    golden_verilog: Path | None,
+) -> dict[str, Any]:
+    entry_inputs: dict[str, Any] = {}
+    for key, path in (
+        ("verilog", entry_verilog),
+        ("def", entry_def),
+        ("golden_verilog", golden_verilog),
+    ):
+        digest = _digest_entry(workspace_dir, path)
+        if digest is not None:
+            entry_inputs[key] = digest
+    return entry_inputs
+
+
 def build_upstream_provenance(
     workspace: Any,
     *,
@@ -177,19 +205,9 @@ def build_upstream_provenance(
     entry_def: Path | None = None,
     golden_verilog: Path | None = None,
     prior_provenance: Mapping[str, Any] | None = None,
+    attempt_workspace_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build the ``home/upstream_provenance.json`` document for a derived workspace."""
-    workspace_dir = Path(workspace.directory)
-    entry_inputs: dict[str, Any] = {}
-    for key, path in (
-        ("verilog", entry_verilog),
-        ("def", entry_def),
-        ("golden_verilog", golden_verilog),
-    ):
-        digest = _digest_entry(workspace_dir, path)
-        if digest is not None:
-            entry_inputs[key] = digest
-
     return {
         "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
         "mode": mode,
@@ -198,12 +216,15 @@ def build_upstream_provenance(
         "branch_step": branch_step,
         "entry_step": entry_step,
         "end_step": end_step,
-        "entry_inputs": entry_inputs,
+        "entry_inputs": entry_input_digests(
+            Path(workspace.directory), entry_verilog, entry_def, golden_verilog
+        ),
         "inherited_steps": _inherited_step_map(
             workspace,
             source_workspace_id=source_workspace_id,
             inherited_step_names=inherited_step_names,
             prior_provenance=prior_provenance,
+            attempt_workspace_dir=attempt_workspace_dir,
         ),
         "lineage_chain": _extend_lineage_chain(
             prior_provenance,
@@ -213,6 +234,23 @@ def build_upstream_provenance(
             mode=mode,
         ),
     }
+
+
+def drop_inherited_steps(workspace_dir: Path | str, step_names: Iterable[str]) -> None:
+    """Forget inherited producers for steps whose local evidence was invalidated."""
+    provenance = read_upstream_provenance(workspace_dir)
+    if provenance is None:
+        return
+    inherited = provenance.get("inherited_steps")
+    if not isinstance(inherited, dict):
+        return
+    removed = set(step_names).intersection(inherited)
+    if not removed:
+        return
+    provenance["inherited_steps"] = {
+        name: entry for name, entry in inherited.items() if name not in removed
+    }
+    write_upstream_provenance(workspace_dir, provenance)
 
 
 def verify_inherited_layout_integrity(
@@ -225,7 +263,10 @@ def verify_inherited_layout_integrity(
     valid while the filler DEF/Verilog/GDS remain byte-identical to what was
     inherited from the source workspace.
     """
-    if not isinstance(provenance, Mapping) or provenance.get("mode") != "continuation":
+    if not isinstance(provenance, Mapping) or provenance.get("mode") not in {
+        "continuation",
+        "bounded",
+    }:
         return []
     inherited_steps = provenance.get("inherited_steps")
     if not isinstance(inherited_steps, Mapping):
@@ -237,6 +278,12 @@ def verify_inherited_layout_integrity(
     if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
         return []
     workspace_dir = Path(workspace.directory)
+    # Pure bounded ranges can record an upstream filler without retaining it locally.
+    if (
+        provenance["mode"] == "bounded"
+        and StepEnum.FILLER.value not in StepDirectories.at(workspace_dir).by_step
+    ):
+        return []
     mismatches: list[dict[str, str]] = []
     for role, expected in recorded_outputs.items():
         if not isinstance(expected, Mapping):

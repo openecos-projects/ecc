@@ -22,7 +22,9 @@ def _lec_chain(monkeypatch):
     ]
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [entry for entry in chain if entry[0] not in set(skip)],
+        lambda *, skip=(), lec_engine=None, **_: [
+            entry for entry in chain if entry[0] not in set(skip)
+        ],
     )
     return chain
 

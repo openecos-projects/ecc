@@ -398,18 +398,6 @@ def _write_manifest_in_dir(path: str, leaf_name: str, document: dict, dir_fd: in
         raise
 
 
-def write_back_workspace_status(project_dir: str, workspace_id: str, status: str) -> bool:
-    """Update one workspace entry's status (and updated_at) after a run."""
-
-    def mutate(document: dict) -> None:
-        for entry in document.get("workspaces", []):
-            if isinstance(entry, dict) and entry.get("workspace_id") == workspace_id:
-                entry["status"] = status
-                entry["updated_at"] = now_iso()
-
-    return update_manifest(project_dir, mutate)
-
-
 def remove_workspace_registration(project_dir: str, workspace_id: str) -> bool:
     """Roll back a pre-registration: drop the freshly added entry.
 

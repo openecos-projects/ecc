@@ -50,9 +50,19 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
 #: The workspace configs each ECC-Tools step reads (``ToolModule``).
 STEP_CONFIG_READS = {
     StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan")),
+    StepEnum.MACRO_PLACEMENT: (
+        ConfigRead("db"),
+        ConfigRead("floorplan", ("macro_placer",)),
+        ConfigRead("floorplan", ("io_placer",)),
+        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+        ConfigRead("routing", ("RT", "-top_routing_layer")),
+        ConfigRead("macro_location"),
+    ),
     StepEnum.POST_FLOORPLAN: (
         ConfigRead("db"),
         ConfigRead("floorplan"),
+        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+        ConfigRead("routing", ("RT", "-top_routing_layer")),
         ConfigRead("macro_location"),
     ),
     StepEnum.PLACEMENT: (ConfigRead("db"),),

@@ -8,6 +8,7 @@ import csv
 import hashlib
 import logging
 import math
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
@@ -15,6 +16,13 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_k
 from chipcompiler.replay.harden import lef_views, liberty_views
 from chipcompiler.replay.reports import deliverables, formal, rcx
 from chipcompiler.replay.storage import atomic_json, read_json, sanitize_floats, within
+from chipcompiler.tools.ecc.artifact_resolvers import (
+    ANTENNA_VIOLATIONS,
+    resolve_drc_violations,
+    resolve_lvs_detail,
+    resolve_power_dataset,
+)
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 
 logger = logging.getLogger(__name__)
 
@@ -145,13 +153,45 @@ def timing(path):
     ]
 
 
-def power(path):
-    with path.open(encoding="utf-8") as stream:
+def power(path, *, digest=None):
+    with open_text_maybe_gzip(path, digest=digest) as stream:
         reader = csv.DictReader(
-            (line for line in stream if not line.startswith("#")), delimiter="\t"
+            (line for line in stream if line.strip() and not line.lstrip().startswith("#")),
+            delimiter="\t",
         )
         columns = reader.fieldnames or []
-        rows = list(reader)
+        derive_total = "total_power_w" not in columns and {
+            "internal_power_w",
+            "switching_power_w",
+            "leakage_power_w",
+        } <= set(columns)
+        components = {
+            key: []
+            for key in ("total", "internal", "switching", "leakage")
+            if f"{key}_power_w" in columns or (key == "total" and derive_total)
+        }
+        has_window = "window_index" in columns
+        for row in reader:
+            if has_window and row["window_index"] != "0":
+                break
+            if "lx" in columns:
+                _box([int(row[key]) for key in ("lx", "ly", "hx", "hy")])
+            if derive_total:
+                values = {
+                    key: _number(row[f"{key}_power_w"])
+                    for key in ("internal", "switching", "leakage")
+                }
+                values["total"] = values["internal"] + values["switching"] + values["leakage"]
+                for component, items in components.items():
+                    items.append({"label": row["instance_name"], "value": values[component]})
+            else:
+                for component, items in components.items():
+                    items.append(
+                        {
+                            "label": row["instance_name"],
+                            "value": _number(row[f"{component}_power_w"]),
+                        }
+                    )
     metadata_path = path.with_name("metadata.json")
     metadata = (
         read_json(metadata_path, optional_floats=True)
@@ -159,23 +199,7 @@ def power(path):
         else {}
     )
     views = []
-    # Coordinates are already in the step's geometry. Validate a spatial report
-    # if supplied, but keep only names/values; the native viewer orders the sweep.
-    if "lx" in columns:
-        for row in rows:
-            _box([int(row[key]) for key in ("lx", "ly", "hx", "hy")])
-    for component in ("total", "internal", "switching", "leakage"):
-        column = f"{component}_power_w"
-        if column not in columns:
-            continue
-
-        items = [
-            {
-                "label": row["instance_name"],
-                "value": _number(row[column]),
-            }
-            for row in rows
-        ]
+    for component, items in components.items():
         views.append(
             _view(
                 f"Instance {component} power",
@@ -253,32 +277,33 @@ def collect_analysis(
             )
             return {"analysis": relative, "analysis_view_count": native_views}
     root = Path(step.directory).resolve() if getattr(step, "directory", None) else None
-    emir_pattern = "data/emir/emir_reporter/ir_drop.json"
-    if step_kind == StepEnum.EMIR and (directory / "capture/analysis/emir.json").is_file():
-        root = (directory / "capture/analysis").resolve()
-        emir_pattern = "emir.json"
+    if root is None:
+        return {}
+
+    def candidate(resolve):
+        return resolve(root).relative_to(root).as_posix()
+
     patterns = {
-        StepEnum.DRC: [("data/drc/violation_map.json", lambda p: violations(p, "drc"))],
-        StepEnum.LVS: [("data/lvs/lvs_reporter/ilvs.json", lambda p: violations(p, "lvs"))],
+        StepEnum.DRC: [(candidate(resolve_drc_violations), lambda p: violations(p, "drc"))],
+        StepEnum.LVS: [(candidate(resolve_lvs_detail), lambda p: violations(p, "lvs"))],
         StepEnum.ANTENNA_CHECK: [
-            ("data/mj/antenna_checker/antenna_violations.json", lambda p: violations(p, "antenna")),
-            ("feature/*.step.json", lambda p: violations(p, "antenna")),
+            (name, lambda p: violations(p, "antenna"))
+            for name in (*ANTENNA_VIOLATIONS, "feature/*.step.json")
         ],
         StepEnum.STA: [("feature/**/timing_paths.json", timing)],
         StepEnum.POWER_ANALYSIS: [
             ("output/geometry/power/instance_power_geometry.tsv", power),
-            ("data/pw/power_reporter/instance_power.tsv", power),
+            (candidate(resolve_power_dataset), power),
         ],
-        StepEnum.RCX: [("output/*.spef", rcx)],
+        StepEnum.RCX: [("output/*.spef*", rcx)],
         StepEnum.LEC: [("output/*_result.json", formal)],
         SkippableStepEnum.POST_ROUTE_LEC: [("output/*_result.json", formal)],
         StepEnum.HARDEN: [
             ("output/*.lef", lambda p: lef_views(p, Path(step.input.def_))),
             ("output/*.lib", liberty_views),
         ],
-        StepEnum.EMIR: [(emir_pattern, lambda p: read_json(p)["views"])],
     }
-    if step_kind not in patterns or root is None:
+    if step_kind not in patterns:
         return {}
     relative = "subflows/analysis/overlays"
     destination = directory / relative
@@ -288,15 +313,21 @@ def collect_analysis(
             views.append(deliverables(step, started_unix_ns, workspace_dir or root, unavailable))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             unavailable.append(f"Harden deliverables: {error}")
+    single_source = step_kind in {StepEnum.POWER_ANALYSIS, StepEnum.ANTENNA_CHECK}
+    parsed_source = False
     for pattern, parse in patterns[step_kind]:
-        if (
-            step_kind == StepEnum.POWER_ANALYSIS
-            and pattern == "data/pw/power_reporter/instance_power.tsv"
-            and views
-        ):
-            continue
-        paths = sorted(root.glob(pattern))
+        if parse is rcx:
+            from chipcompiler.tools.ecc.spef_io import published_spefs
+
+            try:
+                paths = published_spefs(root / "output")
+            except ValueError as error:
+                unavailable.append(str(error))
+                break
+        else:
+            paths = sorted(root.glob(pattern))
         fresh = False
+        parsed_source = False
         for path in paths:
             try:
                 if not path.is_file() or path.stat().st_mtime_ns < started_unix_ns:
@@ -305,11 +336,14 @@ def collect_analysis(
                 source = within(root, path)
                 if workspace_dir is not None:
                     within(Path(workspace_dir), source)
-                parsed = parse(source)
-                # The parsed display payload is self-contained. Provenance does
-                # not require another full copy of SPEF/TSV/JSON/LEF/LIB reports.
-                with source.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if parse is power:
+                    raw_hash = hashlib.sha256()
+                    parsed = power(source, digest=raw_hash)
+                    digest = raw_hash.hexdigest()
+                else:
+                    parsed = parse(source)
+                    with source.open("rb") as stream:
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 if not isinstance(parsed, list) or any(
                     not isinstance(view, dict) or "kind" not in view or "items" not in view
                     for view in parsed
@@ -321,12 +355,27 @@ def collect_analysis(
                         "sha256": digest,
                     }
                     view["basis"] = "final"
+                parsed_source = True
                 views.extend(parsed)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                if single_source:
+                    break
+            except (
+                OSError,
+                EOFError,
+                zlib.error,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+            ) as error:
                 unavailable.append(f"{path.relative_to(root)}: {error}")
                 logger.warning("Replay analysis unavailable: %s", unavailable[-1])
-        if not fresh:
+        if single_source and parsed_source:
+            break
+        if not fresh and step_kind != StepEnum.RCX and not single_source:
             unavailable.append(f"No current report: {pattern}")
+    if single_source and not parsed_source:
+        unavailable.append(f"No current report: {step_kind}")
     if step_kind in {StepEnum.LEC, SkippableStepEnum.POST_ROUTE_LEC}:
         for path in sorted((directory / "capture").glob("kepler-*.json")):
             try:

@@ -5,6 +5,7 @@ import math
 import tempfile
 from pathlib import Path
 
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -18,7 +19,7 @@ def _finite_float(value: str) -> float:
 
 def read_json(path: Path, *, optional_floats: bool = False):
     """Read strict JSON unless the caller validates values and sanitizes optional fields."""
-    with path.open(encoding="utf-8") as stream:
+    with open_text_maybe_gzip(path) as stream:
         if optional_floats:
             return json.load(stream)
         return json.load(stream, parse_float=_finite_float, parse_constant=_finite_float)
@@ -96,4 +97,20 @@ def current_artifact(path: Path, started_ns: int, *, workspace_dir=None) -> Path
         return None
     if workspace_dir is not None:
         path = within(Path(workspace_dir), path)
-    return path if path.stat().st_mtime_ns >= started_ns else None
+    if path.stat().st_mtime_ns >= started_ns:
+        return path
+    if path.suffix == ".gds":
+        from chipcompiler.tools.ecc.gds_merge import (
+            gds_merge_metadata_path,
+            harden_gds_merge_advisory,
+        )
+
+        metadata = gds_merge_metadata_path(path)
+        if (
+            not metadata.is_symlink()
+            and metadata.is_file()
+            and metadata.stat().st_mtime_ns >= started_ns
+            and harden_gds_merge_advisory(path) is None
+        ):
+            return path
+    return None

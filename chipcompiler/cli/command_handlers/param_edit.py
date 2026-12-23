@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from chipcompiler.cli.core.inputs import ParamApplyInput, ParamEditInput
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
+from chipcompiler.cli.project.flow_selection import project_preset_step_names
 from chipcompiler.data.step_parameters import is_step_scoped, split_step_key, step_key
 
 if TYPE_CHECKING:
@@ -176,7 +177,6 @@ def project_rows(ctx: CommandContext) -> "list[ParamRow] | CommandResult":
     from chipcompiler.cli.command_handlers.param_step_values import record_at_step
     from chipcompiler.cli.project.params import project_parameter_pdk
     from chipcompiler.params import resolve_parameters
-    from chipcompiler.rtl2gds import get_flow_builders
 
     manifest_error = _manifest_mode_error(ctx)
     if manifest_error is not None:
@@ -186,8 +186,7 @@ def project_rows(ctx: CommandContext) -> "list[ParamRow] | CommandResult":
         return CommandResult.err(
             [error_record("invalid_param_config", reason=error) for error in errors]
         )
-    builder = get_flow_builders().get(getattr(ctx.config, "flow_preset", ""))
-    in_flow = {str(step) for step, _tool, _state in builder()} if builder is not None else set()
+    in_flow = set(project_preset_step_names(ctx.config) or [])
     pdk = _project_pdk(ctx)
     resolved, _errors = resolve_parameters(
         toml_overrides=toml_overrides, pdk=project_parameter_pdk(ctx.config)
@@ -285,11 +284,8 @@ def _first_flow_step(ctx: CommandContext, *, workspace_scope: bool) -> str:
         workspace = load_workspace(ctx.run_dir)
         steps = workspace.flow.steps() if workspace is not None else []
         return str(steps[0].get("name", "")) if steps else ""
-    from chipcompiler.rtl2gds import get_flow_builders
-
-    builder = get_flow_builders().get(getattr(ctx.config, "flow_preset", ""))
-    steps = list(builder()) if builder is not None else []
-    return str(steps[0][0]) if steps else ""
+    step_names = project_preset_step_names(ctx.config) or []
+    return step_names[0] if step_names else ""
 
 
 def value_text(value: object) -> str:

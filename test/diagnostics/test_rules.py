@@ -139,7 +139,7 @@ def classify(root: Path, step: str, text: str, *, message: str | None = None, **
             "rcx",
         ),
         ("sta", "ERROR: 125 unconstrained endpoints", "sta.unconstrained", "sta"),
-        ("rcx", "ERROR: RC tech file slow.tech missing", "rcx.spef_or_tech_missing", "rcx"),
+        ("rcx", "ERROR: ITF process file slow.itf missing", "rcx.spef_or_tech_missing", "rcx"),
         (
             "rcx",
             "ERROR: Invalid capacitance geometry: etch creates overlapping adjacent wire geometry",
@@ -214,7 +214,7 @@ def test_timing_scenario_and_clockless(tmp_path):
         "slack": -0.12,
         "scenario": "FAST/-40",
     }
-    assert violation.get("actions", [])[0].get("ui_target") == "agent"
+    assert violation.get("actions", [])[0].get("ui_target") == "step_config"
     assert "code" not in classify(tmp_path, "cts", "ERROR: 0 clock sinks", no_clock=True)
 
 
@@ -283,8 +283,7 @@ def test_worker_message_utilization_overflow_and_manual_macro_gate(tmp_path):
         "macro_placement",
         "",
         message=(
-            "macro_placement(dreamplace) worker reported failure: "
-            "Manual macro placement is required."
+            "macro_placement(ecc) worker reported failure: Manual macro placement is required."
         ),
     )
     assert macro_gate.get("code") == "macro.manual_placement_required"

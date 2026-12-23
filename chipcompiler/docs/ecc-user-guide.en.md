@@ -119,6 +119,33 @@ uv run ecc --help
 - Step names are the flow step names recorded in `home/flow.json`; `ecc status` / `ecc log` / `ecc report step` show and accept the same names: `synthesis / pre_floorplan / macro_placement / post_floorplan / preplace / placement / diff_opt / diff_sizing / cts / legalization / timing_optimization / routing / filler / lvs / drc / antenna_check / post_route_lec / rcx / sta / power_analysis / emir / harden`. Commands also accept aliases (`synth`, `place`, `route`, `timingopt`, `antenna`, `postlec`, …) and resolve them to these names. An inserted LEC (`[flow] insert_steps`) is named `lec@<step>` (`lec@synthesis`, `lec@timing_optimization`).
   A misspelled name returns `unknown_step` with the full list of available step names — copy one of them as printed.
 
+### 1.1 Current directory defaults
+
+```bash
+cd /path/to/project
+ecc status --workspace trial_a
+cd trial_a
+ecc status
+ecc report project --json
+```
+
+Explicit `--project` and `--workspace` selectors take precedence. Relative paths,
+including `--output`, are resolved from the directory where you invoke ECC.
+
+- At a project root, commands that allow automatic selection can use the single active
+  workspace. Specify the workspace when several are active.
+- At a managed workspace root, ECC matches the directory path to the owning project's
+  manifest, even if the workspace ID differs from the directory name or the first run
+  has yet to create `home/flow.json`. For an external workspace, pass `--project /path/to/owner`.
+- At a standalone workspace root, commands that accept a workspace path can use the
+  current directory. A project report requires an owning project.
+- From a subdirectory such as `home/` or `output/`, supply the selectors explicitly.
+
+At a workspace root, parameter and macro edits default to that workspace. Run them at
+the project root to edit project settings. At a workspace root, `process` commands can
+infer the workspace. `process cancel` still requires `--run-id`. Positional
+workspace names, such as the target of `workspace create`, remain required.
+
 Command overview:
 
 ```
@@ -128,6 +155,7 @@ Commands:
   doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
   chipview       Open a workspace step's saved geometry snapshot in Chip Viewer
   gdsview       Open a workspace step's GDS in the KLayout viewer
+  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
   init          Create a new ECC project
   check         Validate the current project setup
   run           Run the configured RTL-to-GDS flow
@@ -191,11 +219,13 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc version` | show runtime, component, and tool versions (`--json` emits the machine-readable contract) | §2 |
 | `ecc doc TOPIC` | read the bundled guides in the terminal (`config` / `ug` / `tutorial`) | §1.5 |
 | `ecc gdsview` | open a workspace step's GDS in KLayout | §13 |
+| `ecc defview` | generate geometry from a DEF or DEF.GZ | §13.5 |
 | `ecc chipview` | open a workspace step's geometry snapshot in Chip Viewer | §14 |
 | `ecc fe ...` | run the ECC-FE RTL frontend; the arguments go to `ecc-fe` unchanged | §14.5 |
 | `ecc init NAME` | create a project skeleton | §3 |
 | `ecc check` | validate project config, RTL sources, and PDK contents | §4 |
 | `ecc run` | execute a flow (fresh/resume/range/single-step; project and workspace modes) | §5 |
+| `ecc workspace list` | current state of every declared workspace | §6 |
 | `ecc status` | quick run/step progress summary | §6 |
 | `ecc log [STEP]` | list or view logs | §7 |
 | `ecc config [STEP]` | view resolved project/step configuration | §8 |
@@ -776,8 +806,11 @@ The file can be followed while the run goes (`tail -f`). Writing it never fails 
 ## 6. status — show run and step status
 
 ```bash
+ecc workspace list [--project DIR] [--plain|--json]
 ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 ```
+
+`ecc workspace list` derives each `status` from the runtime registry and the saved flow ledger, not the legacy `workspaces[].status` in `project.json`. Archived entries show `archived` first. Otherwise `running` or `orphaned` takes precedence over `flow_state` (`not_started`, `in_progress`, `ongoing`, `success`, `failed`, `missing` or `corrupt`). `--json` and `--plain` expose both `flow_state` and `run_state` even for archives. `active` means not archived, not necessarily running. A missing or damaged workspace affects only its row.
 
 `status` is the lightweight progress check; for the full per-step evidence
 report use `ecc report step` (§12.4). `--workspace` is the name of an existing
@@ -802,7 +835,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -813,13 +846,19 @@ $ ecc status
     ...
 
 $ ecc status --plain
-workspace_id=default status=failed workspace=/tmp/gcd/default inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
+workspace_id=default status=failed workspace=/tmp/gcd/default flow_state=failed run_state=idle inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
 step=synthesis tool=yosys status=success runtime=0:0:17 log_cmd="ecc log synthesis --workspace default"
 step=lec@synthesis tool=kepler_formal status=success runtime=0:0:1 log_cmd="ecc log lec@synthesis --workspace default"
 ...
 ```
 
-The run-level status aggregates all steps: `success / partial / failed / ongoing / unstart` (`missing / corrupt` when flow.json is absent or damaged; `partial` when a bounded rerun leaves a mix of successful and unstarted steps); the step-level states are `success / incomplete / unstart / ongoing / pending / invalid`. An unproven synthesis-level LEC fails the step and stops the flow.
+The first `ecc status` record separates `run_state` from `flow_state`. It reports execution even for an archived workspace (`archived=true`):
+
+- `running`: a live local process or a remote registration (`running_remote`, not verified locally). Before the first `flow.json` appears, the command returns 0 with `flow_state=missing`.
+- `orphaned`: a stale local registration, a recoverable `Ongoing` step without a registration in a managed workspace, or an invalid registration (`invalid_runtime`). Check `runtime_issue` and use `reconcile_cmd` only when offered. Queries never repair state.
+- `idle`: `status` retains the ledger aggregate `success / partial / failed / ongoing / unstart` (`partial` means successful and unstarted steps coexist), or `missing / corrupt` for an unavailable ledger. A readable ledger returns 0 and includes step details even for an orphan; an unavailable ledger returns 1 except during startup as described above.
+
+Step states are `success / incomplete / unstart / ongoing / pending / invalid`. An unproven synthesis-level LEC fails the step and stops the flow.
 
 ## 6.5. process — inspect, cancel, or reconcile run processes
 
@@ -956,6 +995,8 @@ supplies the clock target and frequency. `project set` and `project apply` still
 `[design] clock_port` / `frequency_mhz`, but print `warning=timing_inputs_override_design`
 because these declarations do not override the timing file. Edit its `create_clock`
 command and create a new workspace to change the clock.
+Older workspace snapshots may store clocks in `sdc.clock_list`. Use `primary_clocks`
+in new timing input files. ECC rejects simultaneous definitions in both fields.
 
 For manifest projects, `project set`/`unset`/`add`/`remove` use the same atomic update path
 and immediately sync `project.json.base_design`. `project apply` batches multiple edits so
@@ -1158,7 +1199,7 @@ The remaining `ecc workspace` subcommands manage the declared lifecycle without 
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # create and register an empty managed workspace (no run)
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # continue a new workspace from an existing one's state;
                                     # without TARGET, chosen in the terminal
 ecc workspace archive <NAME>        # mark the workspace archived: kept on disk, out of auto-selection
@@ -1192,13 +1233,24 @@ step is a chain of forks: fork, change parameters, run, compare, and fork the be
 again. `--from STEP` resets that step and all later steps, retaining earlier
 completed states and outputs. To continue from a selected output, pass the **next runnable
 step**; for example, `ecc workspace fork source trial --from pre_floorplan` retains the
-Synthesis output. Without `--from`, all steps are reset.
-Adding `--to STEP` creates a bounded flow: `home/flow.json` contains only the inclusive
-`--from`/`--to` range (or starts at the source's first step if `--from` is omitted).
-The entry step's inherited netlist/DEF and constraints are copied into `origin/`, so the
-flow can resume without putting earlier steps back into the ledger. For example,
+Synthesis output. Omitting `--from` or naming the first step resets all steps by default.
+The fork skips copying historical artifacts of steps it resets.
+
+`--to STEP` normally creates a bounded flow: `home/flow.json` contains only the inclusive
+`--from`/`--to` range (starting at the first step if `--from` is omitted). When `harden` is
+the source flow's final step, `--to harden` behaves like omitting `--to` unless you add
+`--bounded`. A bounded fork freezes the entry netlist, DEF and constraints in `origin/`
+and removes out-of-range step directories except those still needed as inputs, such as
+RCX's corner SPEFs for STA. For example,
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement` creates
 exactly those two steps, using the source Synthesis output as input.
+
+The fork result reports `mode` (`full_reset`, `continuation` or `bounded`), `preserved_steps`
+(steps whose state is kept) and `reset_steps` (steps prepared for rerun), in flow order.
+A bounded fork reports an empty `preserved_steps` and only the selected range in `reset_steps`;
+retaining input directories does not restore upstream ledger rows. Retrying the same request
+with the same `--command-id` returns the original summary.
+
 The fork's snapshot uses the target
 Workspace ID and starts at revision 1. Workspace-local parameter changes can then be applied
 with `ecc param edit --workspace trial` or `ecc param apply --workspace trial --set KEY=VALUE ...`,
@@ -1510,6 +1562,11 @@ parameters configurable at that step (`parameter_not_applicable` otherwise) and 
 step-scoped keys with that step (`--step placement --set place.target_density=0.7`), and
 `--expected-revision`/`--command-id`/`--no-wait` carry the automation contract (§5.1).
 
+Use `ecc param apply --workspace NAME --step STEP --set KEY=VALUE --commit-step-output`
+when the published output already reflects the edit. The selected step must have succeeded
+and be the earliest step affected by the batch. ECC keeps its output current and marks
+only downstream steps pending.
+
 `param edit` is the interactive form of `param apply`, for the project (`ecc.toml`) or, with
 `--workspace NAME`, one workspace. It lists the parameter groups (with how many each holds,
 overrides, and pending edits), then a group's parameters with their value, their base value
@@ -1660,16 +1717,24 @@ rerun the affected floorplan and downstream steps.
 ```bash
 ecc macro set INSTANCE --x X --y Y --orient ORIENT [--project DIR] [--workspace NAME] [--plain]
 ecc macro remove INSTANCE [--project DIR] [--workspace NAME] [--plain]
-ecc macro import PATH [--project DIR] [--workspace NAME] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
+ecc macro import PATH [--project DIR] [--workspace NAME] [--commit-step-output] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
 ecc macro show [--project DIR] [--workspace NAME] [--plain]
 ```
 
-A design with hard macros (SRAMs, analog blocks) places them automatically with DreamPlace in the `macro_placement` step, writing `config/macro_location.tcl`. `ecc macro` manages the manual-placement parameter `macro.placements`: coordinates are in microns and instances are committed `fixed`. While the parameter is non-empty, `macro_placement` keeps its load/save flow but skips DreamPlace, and `post_floorplan` commits the macros from the file. Orientations: `R0`, `R90`, `R180`, `R270`, `MX`, `MY`, `MX90`, `MY90`; setting the same instance again updates it in place. `import` parses a `placeInstance` handoff file (microns, R-notation; comments and `setInstancePlacementStatus` lines are skipped) and replaces `macro.placements` wholesale; an empty file clears the parameter, and a malformed statement fails the import without writing anything.
+With `ecc macro import PATH --workspace NAME --commit-step-output`, the imported placements
+replace the output of a successful `macro_placement` step. ECC checks the generated Tcl against the
+placements and marks only downstream steps pending when the placements change.
+
+ECC owns `macro_placement` (`04_macro_placement_ecc/` with `lec@synthesis` inserted). The default `macro.engine = "ifp"` runs native C++ iFP on the CPU for analytical, DRC-aware placement of hard macros such as SRAMs. This step requires neither a GPU nor DreamPlace. To select DreamPlace, run `ecc param set macro.engine dreamplace --workspace default` or set `macro.engine = "dreamplace"` under `[params]` in `ecc.toml`. Later steps such as standard-cell placement use DreamPlace.
+
+A non-empty `macro.placements` list from `ecc macro`, Chip Viewer, or `ecc.toml` bypasses both automatic engines. ECC loads and saves the design and preserves the generated `config/macro_location.tcl`. `post_floorplan` fixes the macros at the supplied positions in microns and uses the configured halo and blockage settings.
+
+Supported orientations include `R0`, `R90`, `R180`, `R270`, `MX`, `MY`, `MX90`, `MY90`; setting the same instance again updates it in place. `import` parses a `placeInstance` handoff file (microns, R-notation; comments and `setInstancePlacementStatus` lines are skipped) and replaces `macro.placements` wholesale; an empty file clears the parameter, and a malformed statement fails the import without writing anything.
 
 Both `ecc param` scopes apply:
 
 - project (default): stored in `ecc.toml` `[params.macro]`, rendered into the Tcl on the next fresh workspace (`ecc run` / `--overwrite`) or `ecc workspace refresh`;
-- `--workspace NAME`: written to that workspace's `home/params.toml`; the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending, so the next `ecc run --workspace NAME` resumes from `macro_placement`.
+- `--workspace NAME`: written to that workspace's `home/params.toml`; by default the Tcl is regenerated immediately and `macro_placement` and its suffix are marked pending, so the next `ecc run --workspace NAME` resumes from `macro_placement`.
 
 `ecc macro show --workspace NAME` additionally parses the current `config/macro_location.tcl` and reports `file_placements` plus `diverged` (whether the file disagrees with the parameter), which surfaces hand-edited files or an import that has not landed.
 
@@ -1706,7 +1771,7 @@ Adjusting macro positions on an existing workspace and re-running the affected s
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
 ecc run --workspace default                 # resumes from macro_placement; downstream steps re-run
-ecc macro remove u_ram0 --workspace default # removing the last entry restores DreamPlace auto placement; resume again for the automatic result
+ecc macro remove u_ram0 --workspace default # resume with the configured engine if the list is empty and manual placement is optional
 ```
 
 Importing an existing `macro_location.tcl` (for example from another project or a Chip Viewer manual-placement export) as the manual placements:
@@ -1714,7 +1779,7 @@ Importing an existing `macro_location.tcl` (for example from another project or 
 ```bash
 ecc macro import /path/to/macro_location.tcl --workspace default
 ecc macro show --workspace default          # file_placements matches placements and diverged is False
-ecc run --workspace default                 # skips DreamPlace; post_floorplan commits the macros from the file
+ecc run --workspace default                 # post_floorplan fixes the macros from the manual handoff
 ```
 
 Instance names must exist in the design and every hard macro must be listed — `post_floorplan` fails with the missing instance names otherwise. `macro_location.tcl` is a generated file and hand-editing it is unsupported (re-running `macro_placement` without the parameter regenerates it). See [floorplan-flow.en.md](floorplan-flow.en.md) for the handoff format and staged-floorplan details, and the [Configuration Reference §1.5](ecc-config-ref.en.md) for the parameter.
@@ -2112,6 +2177,8 @@ ecc report checklist --project gcd
 
 ### 12.4 step — per-step feature / analysis / checklist report (read-only preview)
 
+See the [Step metrics reference](ecc-step-metrics.en.md) for IDs, calculations, units and missing data by step.
+
 Previews the **current step artifacts** of one workspace directly in the terminal. It writes no files and refreshes nothing (unlike `report qor/checklist` it does not load a Workspace or append a workspace log). This is the deep-dive counterpart of `ecc status`: `status` answers "where is the run", `report step` answers "what exactly happened in this step":
 
 - Without arguments: an overview table of all steps (state, runtime, peak memory, metric count, quality, checklist status)
@@ -2133,7 +2200,7 @@ $ ecc report step --workspace default
   synthesis              yosys        success   0:0:17   1165.89  10      pass     ready
   lec@synthesis          kepler_formal success   0:0:1    0.164    -       -        ready
   pre_floorplan          ecc          success   0:0:1    97.516   -       -        ready
-  macro_placement        dreamplace   success   0:0:5    97.516   -       -        ready
+  macro_placement        ecc          success   0:0:5    97.516   -       -        ready
   post_floorplan         ecc          success   0:0:1    97.516   11      pass     ready
   ...
   drc                    ecc          success   0:0:3    42.0     12      blocked  blocked (1 blocked)
@@ -2206,7 +2273,14 @@ failures return 1; argument errors return 2. Publication is atomic and never ove
 destination, with no non-atomic fallback. Temporary files are removed on failure.
 Prefer saving while the workspace is idle; this command does not wait for EDA completion.
 
-## 12.6. compare run — compare two saved run snapshots
+| Snapshot error | Code |
+| --- | --- |
+| Missing, invalid, oversized or mismatched snapshot | `snapshot_read_failed` |
+| Destination inside the workspace, invalid parent or compressed output | `report_destination_invalid` |
+| Destination already exists or another writer creates it first | `report_destination_exists` |
+| I/O failure while saving the snapshot | `report_write_failed` |
+
+### 12.6 compare run — compare two saved run snapshots
 
 ```bash
 ecc compare run --baseline before.json --current after.json
@@ -2236,6 +2310,10 @@ duplicate comparison keys return 1; argument errors return 2. Compressed JSON is
 the existing 16 MiB snapshot limit applies, and older schemas are not migrated.
 Use `--json` for nested automation results; it cannot be combined with `--plain`.
 
+A `snapshot_read_failed` error identifies the input by `role` and `path` and includes a
+`reason`. A `snapshot_compare_failed` error explains why the saved data could not be
+compared, for example because two metrics have the same comparison key.
+
 ### 12.7 project — workspace QoR / step / checker matrix
 
 ```bash
@@ -2247,6 +2325,11 @@ ecc report project --plain
 
 Lists all manifest-declared workspaces, including archived entries, in descending saved
 QoR score order, with overall flow, manifest status and per-step/tool state columns.
+For the current workspace state, read **Status** (`status`), as in `ecc workspace list`.
+**Flow** (`flow_status`) shows the ledger aggregate. **Manifest**
+(`manifest_status`) shows the legacy status stored in `project.json`. This field
+can still read `not_started` after the flow finishes.
+
 Ties retain manifest order. Real zero scores remain valid; missing, invalid, NOT_RATED
 or stale scores come last without fabricated zeros or ranks. Columns form the union of
 flow steps: absent steps show N/A; unreadable flows show unknown. This is a wide table;
@@ -2315,6 +2398,16 @@ another step.
 ```bash
 ecc gdsview --workspace default --step harden
 ```
+
+## 13.5. defview — generate geometry from a DEF
+
+```bash
+ecc defview --def layout.def.gz --workspace baseline --json
+```
+
+Pass a `.def` or `.def.gz` file to `--def`. ECC uses the selected workspace's LEF and
+parameters to write geometry under `<workspace>/defview/`. On success, the JSON record
+includes paths for `geometry`, `geometry_manifest`, and `log`.
 
 ## 14. chipview — open a saved geometry snapshot
 
@@ -2449,7 +2542,7 @@ A design with hard macros can switch to manual placement instead (full contract 
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0 --workspace default
-ecc run --workspace default   # resumes from macro_placement: DreamPlace is skipped, the manual positions are committed
+ecc run --workspace default   # resume from macro_placement with manual positions
 ecc macro show --workspace default
 ```
 

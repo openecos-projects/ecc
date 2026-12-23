@@ -48,7 +48,13 @@ def sta_scenarios(context: "StepDiagnosticContext", started_at: float) -> None:
 
 
 def drc_marker(context: "StepDiagnosticContext", started_at: float) -> None:
-    path = context.current_report("data/drc/violation_map.json", started_at)
+    sample = context.feature_data.get("sample_violation")
+    if isinstance(sample, dict) and {"rule", "layer", "x", "y"} <= sample.keys():
+        context.feature_data["violations"] = [sample]
+        return
+    path = context.current_report("feature/drc_violations.json.gz", started_at) or (
+        context.current_report("data/drc/violation_map.json", started_at)
+    )
     if path:
         from chipcompiler.utility import JsonReadError, json_read_strict
 

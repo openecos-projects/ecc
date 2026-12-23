@@ -11,6 +11,7 @@ from chipcompiler.data import (
     LEC_STEP_TOOLS,
     FlowStepCategory,
     StateEnum,
+    ToolName,
     WorkspaceStep,
     is_finished_step_state,
     log_flow,
@@ -446,9 +447,15 @@ class EngineFlow(FlowWorkspace):
         from chipcompiler.replay.completion import prepare as prepare_replay
 
         log_since = LogMark.take(workspace_step.log.file)
+        from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
+
+        from .step_data_cleanup import PublicationReceipt, cleanup_step_data
+
+        receipt = PublicationReceipt()
         replay_attempt = None
         try:
             replay_attempt = prepare_replay(self.workspace, workspace_step)
+            receipt.replay = True
         except Exception:
             logger.warning("Cannot prepare Replay for %s", step_tag, exc_info=True)
 
@@ -478,6 +485,14 @@ class EngineFlow(FlowWorkspace):
             peak_memory_mb = 0.0
             runtime = f"{int(elapsed // 3600)}:{int((elapsed % 3600) // 60)}:{int(elapsed % 60)}"
             resources = None
+
+        if execution is not None and step_error is None:
+            receipt.display = not getattr(execution, "publication_degraded", False)
+            try:
+                publish_step_artifacts(workspace_step)
+                receipt.artifacts = True
+            except Exception:
+                logger.warning("Cannot archive step artifacts for %s", step_tag, exc_info=True)
 
         # What the tool decided on its own, read before taking the ledger lock.
         notices = log_notices(
@@ -545,7 +560,8 @@ class EngineFlow(FlowWorkspace):
                     # QoR facts persist only after the ledger commits: a refresh
                     # failure degrades to a warning, never a state rollback attempt.
                     if state == StateEnum.Success:
-                        _save_step_qor_facts(
+                        receipt.ledger = flow_step is not None
+                        receipt.qor = _save_step_qor_facts(
                             self,
                             workspace_step,
                             step_tag,
@@ -559,7 +575,7 @@ class EngineFlow(FlowWorkspace):
                     # artifacts refreshed above, so it runs after they exist; a
                     # failure degrades to a warning like the facts refresh.
                     if state == StateEnum.Success and not placement_only:
-                        _refresh_qor_report(self.workspace, step_tag)
+                        receipt.qor = _refresh_qor_report(self.workspace, step_tag) and receipt.qor
                 except (Exception, SystemExit) as exc:
                     failure_message = record_tool_failure(self.workspace.logger, step_tag, exc)
                     if step_error is None:
@@ -589,23 +605,29 @@ class EngineFlow(FlowWorkspace):
                         checklist_current = _refresh_signoff_checklist(
                             self.workspace, workspace_step
                         )
-                        _sync_step_checklist(self, workspace_step)
+                        projection = _sync_step_checklist(self, workspace_step)
+                        receipt.checklist = (
+                            checklist_current
+                            and projection is not None
+                            and projection.get("status", "unknown") != "unknown"
+                        )
                         completed = True
             finally:
-                finalize_replay(
+                replay_ok = finalize_replay(
                     self.workspace,
                     workspace_step,
                     replay_attempt,
                     state.value,
                     checklist_current=checklist_current,
                 )
+                receipt.replay = receipt.replay and replay_ok
                 try:
                     self.clear_db_engine_after_step(workspace_step, state)
                 except (Exception, SystemExit):
                     logger.exception("Failed to release DB engine after %s", step_tag)
                 notify_subflow_stages(observer, workspace_step, interrupted_stages)
                 if completed:
-                    notify_step_completed(
+                    receipt.snapshot = notify_step_completed(
                         self,
                         observer,
                         workspace_step,
@@ -614,6 +636,7 @@ class EngineFlow(FlowWorkspace):
                         previous_step,
                     )
 
+        cleanup_step_data(self.workspace, workspace_step, state, receipt)
         self.workspace.logger.info(
             "[RESULT] %s state=%s runtime=%s mem=%sMB",
             step_tag,
@@ -657,9 +680,8 @@ class EngineFlow(FlowWorkspace):
         elif self.engine_db.has_init():
             return True
 
-        if workspace_step.tool in LEC_STEP_TOOLS:
-            # LEC is a netlist comparison step with no ECC DB input; the
-            # batch path (init_db_engine) skips it the same way.
+        if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
+            # LEC and KLayout GDS steps do not use the native ECC iDB.
             return True
         if self._uses_openroad_placement_db(workspace_step):
             return True

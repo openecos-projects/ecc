@@ -9,7 +9,15 @@ from pathlib import Path
 
 
 def read(path: Path):
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            return json.load(stream)
     return json.loads(path.read_text())
+
+
+def read_debug(step: Path, relative: str):
+    archive = step / "feature/debug" / (relative + ".gz")
+    return read(archive if archive.is_file() else step / "data" / relative)
 
 
 def write_text(path: Path, text: str):

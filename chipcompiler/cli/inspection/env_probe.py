@@ -193,6 +193,22 @@ def probe_klayout() -> ProbeResult:
     )
 
 
+def probe_klayout_cli() -> ProbeResult:
+    """The KLayout batch executable the post-harden signoff steps run."""
+    from chipcompiler.tools.klayout_tool.cli import resolve_klayout_bin_or_none
+
+    klayout_bin = resolve_klayout_bin_or_none()
+    if klayout_bin is not None:
+        return ProbeResult("klayout-cli", PASS, required=False, detail=str(klayout_bin))
+    return ProbeResult(
+        "klayout-cli",
+        FAIL,
+        required=False,
+        detail="needed by the post-harden steps of flow.klayout_signoff",
+        remediation="Install KLayout on PATH or set KLAYOUT_BIN to the klayout executable.",
+    )
+
+
 def probe_sizer() -> ProbeResult:
     from chipcompiler.tools.ecc_sizer.utility import (
         get_sizer_command,
@@ -308,6 +324,7 @@ _PROBES = {
     "ecc-tools": probe_ecc_tools,
     "dreamplace": probe_dreamplace,
     "klayout": probe_klayout,
+    "klayout-cli": probe_klayout_cli,
     "sizer": probe_sizer,
     "kepler-formal": probe_kepler_formal,
 }
@@ -343,11 +360,17 @@ _TOOL_COMPONENTS = {
     "kepler_formal": "kepler-formal",
     "dreamplace": "dreamplace",
     "sizer": "sizer",
+    "klayout": "klayout-cli",
 }
 
 
 def probe_components_for_preset(
-    preset: str, *, skip: tuple[str, ...] = (), lec_engine=None, insert: tuple[str, ...] = ()
+    preset: str,
+    *,
+    skip: tuple[str, ...] = (),
+    lec_engine=None,
+    insert: tuple[str, ...] = (),
+    klayout_signoff: bool = False,
 ) -> tuple[str, ...]:
     """Components a flow preset needs at minimum before it can start.
 
@@ -362,7 +385,10 @@ def probe_components_for_preset(
     from chipcompiler.data import DEFAULT_LEC_ENGINE
 
     engine = DEFAULT_LEC_ENGINE if lec_engine is None else lec_engine
-    steps = rtl2gds_api.substitute_lec_engine(rtl2gds_api.get_flow_builders()[preset](), engine)
+    preset_steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    if preset_steps is None:
+        raise KeyError(preset)
+    steps = rtl2gds_api.substitute_lec_engine(preset_steps, engine)
     steps = rtl2gds_api.filter_flow_steps(steps, skip)
     steps = rtl2gds_api.insert_flow_steps(steps, insert, engine)
     return probe_components_for_steps(steps)
@@ -379,7 +405,14 @@ def probe_components_for_steps(steps) -> tuple[str, ...]:
     mapped = {_TOOL_COMPONENTS.get(tool) for tool in tools}
     return tuple(
         component
-        for component in ("ecc-tools", "yosys", "dreamplace", "sizer", "kepler-formal")
+        for component in (
+            "ecc-tools",
+            "yosys",
+            "dreamplace",
+            "sizer",
+            "kepler-formal",
+            "klayout-cli",
+        )
         if component in mapped
     )
 

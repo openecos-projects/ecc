@@ -6,6 +6,7 @@
 
 - 命令用法与安装 → [ECC CLI 用户指南](ecc-user-guide.cn.md)；从零上手 → [入门教程](ecc-tutorial.cn.md)
 - 每步工具配置参数 → [ECC Flow 工具配置参考](ecc-config-ref.cn.md)
+- 步骤指标、单位和原始数据 → [逐步骤指标参考](ecc-step-metrics.cn.md)
 - 本文不要求 flow 跑完：跑到哪一步，QoR 就评估到哪一步（未执行的步骤按"未验证"处理，见 §2.2）。
 
 ## 0. 一图看懂
@@ -291,6 +292,8 @@ qor_power_budget_w = 0.5
 同一指标 id 被多步产出时按 `project_role` 优选（final > gate > trend），同优先级后写者胜。
 
 ### 9.2 引擎消费的指标目录
+
+下列 ID 是工作区评分引擎可读取的输入，其中有些是兼容字段。当前步骤报告的实际输出、单位和适用条件见 [逐步骤指标参考](ecc-step-metrics.cn.md)。例如，评分引擎能读取 `cts_inverter_count`，当前 CTS 并不单独发布该指标。查询最差 setup 角时看 `sta_setup_wns` 记录的 `corner`。
 
 综合：`synthesis_cell_area`、`synthesis_cell_count`、`synthesis_wire_count`；
 布图：`die_area`、`core_area`、`core_utilization`；

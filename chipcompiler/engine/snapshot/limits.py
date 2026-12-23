@@ -1,4 +1,6 @@
+import gzip
 import json
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -28,8 +30,15 @@ def read_bounded_json_object(path: Path, max_bytes: int) -> BoundedJsonObject:
             return BoundedJsonObject("missing", None)
         if path.stat().st_size > max_bytes:
             return BoundedJsonObject("oversized", None)
-        data = json_read_strict(path)
-    except (OSError, JsonReadError):
+        if path.suffix == ".gz":
+            with gzip.open(path, "rb") as stream:
+                raw = stream.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                return BoundedJsonObject("oversized", None)
+            data = json.loads(raw)
+        else:
+            data = json_read_strict(path)
+    except (OSError, JsonReadError, EOFError, zlib.error, ValueError):
         return BoundedJsonObject("invalid", None)
     if not isinstance(data, dict):
         return BoundedJsonObject("invalid", None)

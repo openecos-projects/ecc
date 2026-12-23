@@ -51,7 +51,13 @@ def project_cmd(
         output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
     )
-    _finish("project", command_input, project_handlers.project)
+    execute_command(
+        "report",
+        command_input,
+        project_handlers.project,
+        render_key="report:project",
+        read_only=True,
+    )
 
 
 @report_app.command("snapshot", help="Save the committed Engineering Snapshot without running EDA")

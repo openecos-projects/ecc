@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from chipcompiler.cli.core.records import error_record, warning_record
 from chipcompiler.cli.core.types import CommandResult
+from chipcompiler.cli.project.flow_selection import attach_klayout_signoff
 from chipcompiler.cli.project.manifest_flow import (
     attach_insert_steps,
     declared_insert_steps,
@@ -222,6 +223,7 @@ def resolve_effective_config(
     flow_config = _attach_skip_steps(flow_config, declared)
     flow_config = _attach_lec_engine(flow_config, declared_lec_engine(cfg))
     flow_config = attach_project_no_clock(flow_config, cfg)
+    flow_config = attach_klayout_signoff(flow_config, cfg)
     flow_config = attach_insert_steps(flow_config, manifest_synthesis_lec(entry, cfg))
     flow_config = attach_insert_steps(flow_config, declared_insert_steps(cfg))
     if declared is not None:

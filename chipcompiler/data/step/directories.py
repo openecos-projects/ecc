@@ -23,7 +23,7 @@ from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
 STEP_TOOLS: Final[dict[str, ToolName]] = {
     StepEnum.SYNTHESIS: ToolName.YOSYS,
     StepEnum.PRE_FLOORPLAN: ToolName.ECC,
-    StepEnum.MACRO_PLACEMENT: ToolName.DREAMPLACE,
+    StepEnum.MACRO_PLACEMENT: ToolName.ECC,
     StepEnum.POST_FLOORPLAN: ToolName.ECC,
     StepEnum.PREPLACE: ToolName.SIZER,
     StepEnum.PLACEMENT: ToolName.DREAMPLACE,
@@ -42,6 +42,12 @@ STEP_TOOLS: Final[dict[str, ToolName]] = {
     StepEnum.DRC: ToolName.ECC,
     StepEnum.ANTENNA_CHECK: ToolName.ECC,
     StepEnum.HARDEN: ToolName.ECC,
+    SkippableStepEnum.CHIP_FINISH: ToolName.KLAYOUT,
+    SkippableStepEnum.DUMMY_FILL: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_DRC: ToolName.KLAYOUT,
+    SkippableStepEnum.DENSITY_CHECK: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_ANTENNA: ToolName.KLAYOUT,
+    SkippableStepEnum.GDS_LVS: ToolName.KLAYOUT,
     StepEnum.DEFVIEW: ToolName.ECC,
 }
 STEP_DIRECTORIES: Final[dict[str, str]] = {
@@ -165,6 +171,11 @@ class StepDirectories:
     inherited: Mapping[str, str]
     #: Directory names present under *root* when the lookup was built.
     present: frozenset[str]
+
+    @classmethod
+    def empty(cls, root: Path) -> "StepDirectories":
+        """An empty lookup without scanning for inherited artifacts."""
+        return cls(root, MappingProxyType({}), (), MappingProxyType({}), frozenset())
 
     @classmethod
     def from_records(cls, root: Path, records: Iterable[object]) -> "StepDirectories":

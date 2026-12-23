@@ -34,7 +34,7 @@ def render_project_text(
         return
     report = result.records[0]
     table = Table(title=f"Project workspace report: {report['design']}", box=None)
-    for label in ("Rank", "Workspace", "QoR", "Flow", "Manifest"):
+    for label in ("Rank", "Workspace", "Status", "QoR", "Flow", "Manifest"):
         table.add_column(label)
     for column in report["columns"]:
         table.add_column(f"{column['token']}\n{column['tool']}")
@@ -45,9 +45,10 @@ def render_project_text(
         )
         score = row["qor"]["score"]
         table.add_row(
-            str(row["rank"]) if row["rank"] is not None else "—",
+            str(row["rank"]) if row["rank"] is not None else "-",
             row["workspace_id"],
-            f"{score:.2f}" if score is not None else f"— ({row['qor']['availability']})",
+            row["status"],
+            f"{score:.2f}" if score is not None else f"- ({row['qor']['availability']})",
             row["flow_status"],
             row["manifest_status"],
             *[
@@ -63,7 +64,7 @@ def render_project_text(
         no_color=not color,
         markup=False,
         highlight=False,
-        width=max(100, 45 + 22 * len(report["columns"])),
+        width=max(100, 60 + 22 * len(report["columns"])),
     )
     console.print(table)
     for warning in report["warnings"]:
@@ -102,6 +103,10 @@ def render_project_plain(
                 "provisional": row["qor"]["provisional"],
                 "flow_status": row["flow_status"],
                 "manifest_status": row["manifest_status"],
+                "status": row["status"],
+                "archived": row["archived"],
+                "flow_state": row["flow_state"],
+                "run_state": row["run_state"],
                 "source": row["qor"]["source"],
             }
         )

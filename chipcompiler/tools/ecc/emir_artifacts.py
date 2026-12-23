@@ -1,67 +1,27 @@
 """Publication policy for iEMIR's native report artifacts."""
 
 import csv
-import hashlib
-import json
-import os
-import shutil
 from collections.abc import Iterator
 from heapq import nlargest
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from chipcompiler.utility.compressed_io import move_file_atomic
+
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
 
 
-def discard_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path | None) -> None:
-    """Remove derived IR results before a rerun, including failed attempts."""
-    if geometry_manifest is not None:
-        root = Path(geometry_manifest).parent / "ir"
-        for name in ("ir_drop.json", ".ir_drop.json.tmp"):
-            (root / name).unlink(missing_ok=True)
+def discard_ir_snapshot(data_dir: str | Path) -> None:
+    """Remove derived IR/EM display artifacts before a rerun, including failed attempts."""
     reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    for pattern in ("ir_drop.json", "ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
+    for pattern in ("ir-*.gdisplay", "em-*.gdisplay", "*.tmp"):
         for path in reporter.glob(pattern):
             path.unlink(missing_ok=True)
 
 
-def publish_ir_snapshot(data_dir: str | Path, geometry_manifest: str | Path) -> None:
-    """Bind native structured IR samples to the just-saved geometry snapshot."""
-    reporter = Path(data_dir) / EMIR_REPORTER_DIRECTORY
-    if any(reporter.glob("*.gdisplay")):
-        return  # Native binary assets are bound by the shared geometry publisher.
-    source = reporter / "ir_drop.json"
-    if not source.is_file():
-        return  # Older ecc-tools runtimes still publish their textual reports.
-    manifest = Path(geometry_manifest)
-    if not manifest.is_file():
-        raise FileNotFoundError(f"EMIR geometry snapshot is missing: {manifest}")
-    document = json.loads(source.read_text())
-    fields = dict(line.split("=", 1) for line in manifest.read_text().splitlines() if "=" in line)
-    if (
-        document.get("schema") != "ecos.emir.ir.v1"
-        or document.get("coordinate_unit") != "dbu"
-        or document.get("dbu_per_micron") != int(fields["dbu_per_micron"])
-    ):
-        raise ValueError("IR spatial data and geometry have incompatible units")
-    document["geometry_manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    target = manifest.parent / "ir" / source.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp")
-    temporary.write_text(json.dumps(document, separators=(",", ":"), allow_nan=False))
-    temporary.replace(target)
-
-
-def refresh_ir_snapshot(step) -> None:
-    """Rebind legacy IR when another reporter updated the shared geometry manifest."""
-    manifest = step.output.geometry_manifest
-    if manifest and (Path(manifest).parent / "ir/ir_drop.json").is_file():
-        publish_ir_snapshot(step.data.steps["emir"], manifest)
-
-
 def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
-    """Publish native iEMIR reports into report_dir without duplicating large blobs."""
+    """Move native iEMIR reports into report_dir without duplicating large blobs."""
     reporter_dir = Path(data_dir) / EMIR_REPORTER_DIRECTORY
     if not reporter_dir.is_dir():
         raise FileNotFoundError(f"iEMIR report directory does not exist: {reporter_dir}")
@@ -70,22 +30,17 @@ def publish_emir_reports(data_dir: str | Path, report_dir: str | Path) -> None:
     if not report_paths:
         raise FileNotFoundError(f"iEMIR did not produce any reports in {reporter_dir}")
 
-    has_binary_display = any(path.suffix == ".gdisplay" for path in report_paths)
+    published_names = {
+        path.name for path in report_paths if path.suffix not in {".gdisplay", ".tmp"}
+    }
     report_root = Path(report_dir)
+    if report_root.is_dir() and "ir_windows.tsv" not in published_names:
+        (report_root / "ir_windows.tsv").unlink(missing_ok=True)
     for source_path in report_paths:
         if source_path.suffix in {".gdisplay", ".tmp"}:
             continue
-        if has_binary_display and source_path.name == "ir_drop.json":
-            continue
         target_path = report_root / source_path.relative_to(reporter_dir)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = target_path.with_name(f".{target_path.name}.tmp")
-        temporary_path.unlink(missing_ok=True)
-        try:
-            os.link(source_path, temporary_path)
-        except OSError:
-            shutil.copy2(source_path, temporary_path)
-        temporary_path.replace(target_path)
+        move_file_atomic(source_path, target_path)
 
 
 class IrHotspot(TypedDict):
@@ -127,7 +82,10 @@ def _number(text: str) -> float:
     return value
 
 
-def _ir_hotspots(path: Path) -> list[IrHotspot]:
+def _ir_hotspots(path: Path) -> tuple[list[IrHotspot], list[IrHotspot], float | None]:
+    # Track each net before selecting a bounded global sample. A rail's
+    # worst node need not be in the global top 20.
+    rails: dict[str, IrHotspot] = {}
     nominal = None
 
     def rows() -> Iterator[IrHotspot]:
@@ -145,7 +103,7 @@ def _ir_hotspots(path: Path) -> list[IrHotspot]:
                 continue
             if ref > 0:
                 nominal = min(nominal, ref) if nominal is not None else ref
-            yield IrHotspot(
+            row = IrHotspot(
                 voltage_v=v,
                 ideal_voltage_v=ref,
                 drop_mv=round(abs(ref - v) * 1000, 12),
@@ -156,13 +114,18 @@ def _ir_hotspots(path: Path) -> list[IrHotspot]:
                 layer=layer.strip(),
             )
 
+            if net not in rails or rails[net]["drop_mv"] < row["drop_mv"]:
+                rails[net] = row
+            yield row
+
     worst = nlargest(20, rows(), key=lambda row: row["drop_mv"])
-    for row in worst:
+    by_net = nlargest(32, rails.values(), key=lambda row: row["drop_mv"])
+    for row in worst + by_net:
         # Match QoR's lowest positive supply for ground bounce on multi-rail designs.
         reference = abs(row["ideal_voltage_v"]) or nominal
         if reference:
             row["drop_percent"] = row["drop_mv"] / (10 * reference)
-    return worst
+    return worst, by_net, nominal
 
 
 def _em_rows(path: Path) -> Iterator[EmHotspot]:
@@ -234,7 +197,7 @@ class SupplyCoverage(TypedDict):
     supplies_without_both_contacts: int | None
 
 
-def _supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
+def read_supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
     values: dict[str, str] = {}
     for line in _lines(path):
         fields = line.split()
@@ -281,6 +244,8 @@ class EmirFeatureSummary(TypedDict):
     supply_coverage: SupplyCoverage
     em_summary: dict[str, int | float]
     top_ir_hotspots: list[IrHotspot]
+    ir_worst_nets: list[IrHotspot]
+    ground_reference_v: float | None
     top_em_hotspots: list[EmHotspot]
 
 
@@ -289,7 +254,8 @@ def emir_feature_summary(
 ) -> EmirFeatureSummary:
     """Read published reports, bounding hotspot memory even for full native dumps."""
     ir, em = report_dir / "ir.rpt", report_dir / "em.rpt"
-    supply = _supply_coverage(
+    worst, by_net, nominal = _ir_hotspots(ir)
+    supply = read_supply_coverage(
         report_dir / "supply_coverage.rpt", allow_unmapped=allow_unmapped_pg_pins
     )
     return {
@@ -299,6 +265,8 @@ def emir_feature_summary(
         or _exploratory_header(em),
         "supply_coverage": supply,
         "em_summary": _em_summary(report_dir / "em_summary.csv"),
-        "top_ir_hotspots": _ir_hotspots(ir),
+        "top_ir_hotspots": worst,
+        "ir_worst_nets": by_net,
+        "ground_reference_v": nominal,
         "top_em_hotspots": nlargest(20, _em_rows(em), key=lambda row: row["em_ratio_percent"]),
     }

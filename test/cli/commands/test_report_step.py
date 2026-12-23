@@ -1,5 +1,7 @@
+import io
 import json
 import os
+import sys
 
 from chipcompiler.cli import main as cli_main
 from test.flow_fixture import step_fields
@@ -613,8 +615,20 @@ class TestStepDetail:
         out = capsys.readouterr().out
 
         assert rc == 0
-        assert "[BLOCK] qor.drc.clean — drc_count=336 == 0" in out
-        assert "[failed] Final DRC clean — drc_count=336 (required == 0)" in out
+        assert "[BLOCK] qor.drc.clean - drc_count=336 == 0" in out
+        assert "[failed] Final DRC clean - drc_count=336 (required == 0)" in out
+
+    def test_detail_text_on_ascii_stdout(self, tmp_path, monkeypatch):
+        create_step_workspace(tmp_path)
+
+        with io.TextIOWrapper(io.BytesIO(), encoding="ascii", write_through=True) as output:
+            monkeypatch.setattr(sys, "stdout", output)
+            rc = cli_main.run(step_args(tmp_path, "drc"))
+            captured = output.buffer.getvalue()
+
+        assert rc == 0
+        assert b"[BLOCK] qor.drc.clean - drc_count=336 == 0" in captured
+        assert b"[failed] Final DRC clean - drc_count=336 (required == 0)" in captured
 
 
 class TestStepErrors:

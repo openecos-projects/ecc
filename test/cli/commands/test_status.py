@@ -1,6 +1,9 @@
 import json
 import os
+import shlex
 from pathlib import Path
+
+import pytest
 
 from chipcompiler.cli import main as cli_main
 from test.data.handshake.helpers import answer
@@ -303,6 +306,195 @@ class TestRunStatusStates:
         assert rc == 0
         records = plain_records(capsys.readouterr().out)
         assert records[0]["status"] == "partial"
+
+
+@pytest.mark.parametrize("host,run_state", [("local", "running"), ("other", "running_remote")])
+def test_registered_run_before_first_ledger(
+    tmp_path, manifest_stubs, runtime_entry, capsys, host, run_state
+):
+    entry = runtime_entry(tmp_path, "trial", host=host)
+    manifest_stubs.write(
+        tmp_path, [manifest_stubs.entry(tmp_path, "trial")], runtime_processes={"trial": entry}
+    )
+    args = ["status", "--project", str(tmp_path)]
+    assert cli_main.run([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "workspace_id": "trial",
+            "workspace": str(tmp_path / "trial"),
+            "status": "running",
+            "run_state": run_state,
+            "flow_state": "missing",
+            "run_id": entry["run_id"],
+            "pid": 42,
+            **({"host_id": host} if host != "local" else {}),
+            "inspect_cmd": f"ecc status --project {tmp_path} --workspace trial",
+            "log_cmd": f"ecc log --project {tmp_path} --workspace trial",
+        }
+    ]
+    assert cli_main.run(args) == 0
+    assert f"run state: {run_state}\n  pid: 42" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_status_reconcile_command_converges(
+    tmp_path, manifest_stubs, runtime_entry, create_flow_json, capsys, registered
+):
+    project = tmp_path / "managed project"
+    entry = runtime_entry(project, "trial", live=False)
+    manifest_stubs.write(
+        project,
+        [manifest_stubs.entry(project, "trial")],
+        runtime_processes={"trial": entry} if registered else {},
+    )
+    run_id = entry["run_id"]
+    create_flow_json(
+        project / "trial",
+        [
+            {
+                "name": "routing",
+                "tool": "ecc",
+                "state": "Ongoing",
+                "info": {"execution": {"schema_version": 1, "run_id": run_id}},
+            }
+        ],
+    )
+    args = ["status", "--project", str(project)]
+    assert cli_main.run([*args, "--json"]) == 0
+    summary, step = json.loads(capsys.readouterr().out)
+    assert (summary["status"], summary["run_state"], summary["flow_state"], step["status"]) == (
+        "orphaned",
+        "orphaned",
+        "ongoing",
+        "ongoing",
+    )
+    assert summary["run_id"] == run_id
+    assert summary["orphan_reason"] == (
+        "stale_local_process" if registered else "unregistered_ongoing_flow"
+    )
+    reconcile = shlex.split(summary["reconcile_cmd"])
+    assert reconcile == [
+        "ecc",
+        "process",
+        "reconcile",
+        "--project",
+        str(project),
+        "--workspace",
+        "trial",
+        *(["--run-id", run_id] if registered else []),
+    ]
+    assert cli_main.run(args) == 0
+    assert capsys.readouterr().out.count(summary["reconcile_cmd"]) == 1
+    assert cli_main.run(reconcile[1:]) == 0
+    capsys.readouterr()
+    assert cli_main.run([*args, "--json"]) == 0
+    summary, step = json.loads(capsys.readouterr().out)
+    assert (summary["status"], summary["run_state"], summary["flow_state"], step["status"]) == (
+        "failed",
+        "idle",
+        "failed",
+        "incomplete",
+    )
+    assert "reconcile_cmd" not in summary
+    assert not json.loads((project / "project.json").read_text())["runtime_processes"]
+
+
+@pytest.mark.parametrize("flow", ["missing", "corrupt", "success"])
+@pytest.mark.parametrize("run_state", ["idle", "running", "orphaned", "invalid_runtime"])
+def test_archived_status_preserves_runtime_and_availability(
+    tmp_path, manifest_stubs, runtime_entry, create_flow_json, capsys, flow, run_state
+):
+    registry = {}
+    if run_state == "invalid_runtime":
+        registry["old"] = None
+    elif run_state != "idle":
+        registry["old"] = runtime_entry(tmp_path, "old", live=run_state == "running")
+    manifest_stubs.write(
+        tmp_path, [manifest_stubs.entry(tmp_path, "old", "archived")], runtime_processes=registry
+    )
+    if flow != "missing":
+        create_flow_json(tmp_path / "old", profile="main")
+        if flow == "corrupt":
+            (tmp_path / "old/home/flow.json").write_text("{")
+    args = ["status", "--project", str(tmp_path), "--workspace", "old"]
+    rc = 0 if flow == "success" or (flow == "missing" and run_state == "running") else 1
+    assert cli_main.run([*args, "--json"]) == rc
+    summary, *steps = json.loads(capsys.readouterr().out)
+    expected = {"idle": flow, "running": "running"}.get(run_state, "orphaned")
+    assert (
+        summary["status"],
+        summary["flow_state"],
+        summary["run_state"],
+        summary["archived"],
+    ) == (expected, flow, run_state, True)
+    assert bool(steps) == (flow == "success")
+    assert ("start_cmd" in summary) == (expected == "missing")
+    assert ("inspect_cmd" in summary and "log_cmd" in summary) == (expected != "missing")
+    assert ("reconcile_cmd" in summary) == (run_state == "orphaned" and flow == "success")
+    assert cli_main.run(args) == rc
+    text = capsys.readouterr().out
+    assert "archived: true" in text and f"run state: {run_state}" in text
+    if run_state == "invalid_runtime":
+        assert f"runtime issue: {summary['runtime_issue']}" in text
+
+
+@pytest.mark.parametrize("error", ["manifest_invalid", "workspace_not_declared"])
+def test_status_never_falls_back_to_an_undeclared_ledger(
+    tmp_path, manifest_stubs, create_flow_json, capsys, error
+):
+    manifest_stubs.write(tmp_path, [])
+    if error == "manifest_invalid":
+        (tmp_path / "project.json").write_text("{")
+    create_flow_json(tmp_path / "default", profile="main")
+    assert (
+        cli_main.run(["status", "--project", str(tmp_path), "--workspace", "default", "--json"])
+        == 1
+    )
+    assert json.loads(capsys.readouterr().out)[0]["error"] == error
+
+
+@pytest.mark.parametrize("error", ["manifest_invalid", "workspace_not_declared"])
+def test_status_rechecks_the_declaration_after_context_resolution(
+    tmp_path, manifest_stubs, create_flow_json, error
+):
+    from chipcompiler.cli.command_handlers.inspect import status
+    from chipcompiler.cli.core.inputs import StatusInput, output_options, project_options
+    from chipcompiler.cli.core.invocation import build_context
+
+    manifest_stubs.write(tmp_path, [manifest_stubs.entry(tmp_path, "trial")])
+    create_flow_json(tmp_path / "trial", profile="main")
+    command = StatusInput(output_options(), project_options(str(tmp_path)), "trial")
+    ctx = build_context(command)
+    if error == "manifest_invalid":
+        (tmp_path / "project.json").write_text("{")
+    else:
+        manifest_stubs.write(tmp_path, [])
+    result = status(command, ctx)
+    assert (result.exit_code, result.records[0]["error"]) == (1, error)
+
+
+def test_status_reconciles_stale_registration_before_first_ledger(
+    tmp_path, manifest_stubs, runtime_entry, capsys
+):
+    entry = runtime_entry(tmp_path, "trial", live=False)
+    manifest_stubs.write(
+        tmp_path, [manifest_stubs.entry(tmp_path, "trial")], runtime_processes={"trial": entry}
+    )
+    workspace = tmp_path / "trial"
+    workspace.mkdir()
+    args = ["status", "--project", str(tmp_path), "--json"]
+    assert cli_main.run(args) == 1
+    summary = json.loads(capsys.readouterr().out)[0]
+    assert (summary["run_state"], summary["flow_state"]) == ("orphaned", "missing")
+    command = shlex.split(summary["reconcile_cmd"])
+    assert command[-2:] == ["--run-id", entry["run_id"]]
+    assert cli_main.run(command[1:]) == 0
+    capsys.readouterr()
+    assert cli_main.run(args) == 1
+    summary = json.loads(capsys.readouterr().out)[0]
+    assert (summary["run_state"], summary["flow_state"]) == ("idle", "missing")
+    assert not (workspace / "home/flow.json").exists()
+    assert not json.loads((tmp_path / "project.json").read_text())["runtime_processes"]
 
 
 def test_status_reports_steps_built_on_a_rerun_upstream_step(

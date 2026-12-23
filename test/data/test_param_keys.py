@@ -26,7 +26,7 @@ def test_display_key_and_knob_id_lookups_are_inverse_to_the_maps():
     assert knob_id_for("sta.max_paths") is None
 
 
-def test_knob_value_transforms_follow_the_agent_contract():
+def test_knob_value_transforms_follow_the_knob_contract():
     by_id = {knob_id: knob for knob_id, knob in AGENT_KNOB_MAP.items()}
     enable_timing = by_id["route.enable_timing"].value_transform
     routability_opt = by_id["place.routability_opt"].value_transform

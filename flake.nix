@@ -90,8 +90,8 @@
         root = ./.;
         fileset = unions [
           ./README.md
-          ./agent
           ./chipcompiler
+          ./docs/examples/gcd/gcd.v
           ./pyproject.toml
           ./uv.lock
         ];
@@ -131,7 +131,6 @@
       '';
 
       pythonImportsCheck = [
-        "agent"
         "chipcompiler"
         "chipcompiler.replay"
         "chipcompiler.engine"

@@ -277,7 +277,6 @@ def test_refresh_does_not_write_manifest_flow_status(
     create_cli_project,
     create_flow_json,
     manifest_stubs,
-    monkeypatch,
     plain_records,
 ):
     """Refresh state is owned by Snapshot/flow, not Workspace manifest status."""
@@ -286,11 +285,6 @@ def test_refresh_does_not_write_manifest_flow_status(
     project_path = Path(project_dir)
     manifest_stubs.write(project_path, [manifest_stubs.entry(project_path, "baseline")])
     create_flow_json(workspace_dir)
-
-    monkeypatch.setattr(
-        "chipcompiler.project.manifest_write.write_back_workspace_status",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not write status")),
-    )
 
     rc = cli_main.run(["workspace", "refresh", "baseline", "--project", project_dir, "--plain"])
 

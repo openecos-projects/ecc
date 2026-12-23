@@ -237,7 +237,10 @@ def validate_runtime_entry(value: Any) -> dict[str, Any]:
     }
     if not required <= value.keys():
         raise RuntimeProcessError("invalid_runtime_process", "runtime process entry is incomplete")
-    if value["schema_version"] != RUNTIME_PROCESS_SCHEMA_VERSION:
+    if (
+        isinstance(value["schema_version"], bool)
+        or value["schema_version"] != RUNTIME_PROCESS_SCHEMA_VERSION
+    ):
         raise RuntimeProcessError("invalid_runtime_process", "unsupported runtime process schema")
     normalize_run_id(value["run_id"])
     for field in ("pid", "pgid"):

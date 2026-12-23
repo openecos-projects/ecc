@@ -31,10 +31,10 @@ def test_lec_engine_names_are_tool_names():
     assert set(LECEngineEnum) <= set(ToolName)
 
 
-def test_flow_tools_and_image_tools_partition_the_registry():
-    assert FLOW_TOOLS.isdisjoint(IMAGE_TOOLS)
-    assert set(ToolName) == FLOW_TOOLS | IMAGE_TOOLS
+def test_flow_tools_and_image_tools_cover_the_registry():
+    assert IMAGE_TOOLS <= FLOW_TOOLS
+    assert set(ToolName) == FLOW_TOOLS
 
-    chain_tools = {str(tool) for _step, tool, _state in build_rtl2gds_flow()}
+    chain_tools = {str(tool) for _step, tool, _state in build_rtl2gds_flow(klayout_signoff=True)}
     assert chain_tools <= {name.value for name in FLOW_TOOLS}
-    assert ToolName.KLAYOUT.value not in chain_tools
+    assert ToolName.KLAYOUT.value in chain_tools

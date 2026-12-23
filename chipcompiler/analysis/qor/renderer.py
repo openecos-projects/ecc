@@ -9,12 +9,12 @@ WIDTH = 78
 
 
 def _fmt(value, digits=1):
-    return "—" if value is None else f"{value:.{digits}f}"
+    return "-" if value is None else f"{value:.{digits}f}"
 
 
 def _fmt_signed(value, unit="ns"):
     if value is None:
-        return "—"
+        return "-"
     if value == 0:
         return f"0{unit}"
     return f"{value:+g}{unit}" if unit else f"{value:+g}"
@@ -155,7 +155,7 @@ def _timing_note(analysis):
         if gate.id == "GATE_SETUP_SLACK" and gate.timing_slack is not None:
             slack = gate.timing_slack
     if slack is None:
-        return "(WS: —)"
+        return "(WS: -)"
     return f"(WS: {_fmt_signed(slack.ws_ns)}, WNS: {_fmt_signed(slack.wns_ns)})"
 
 
@@ -174,11 +174,11 @@ def _interconnect_note(analysis):
         )
         i_text = f"I_place: {_fmt(inflation.i_place, 3)} ({route})"
     else:
-        return "(I: —)"
+        return "(I: -)"
     congestion = (
         f"S_cong: {_fmt(inflation.congestion_severity, 2)}"
         if inflation.congestion_severity is not None
-        else "S_cong: —"
+        else "S_cong: -"
     )
     return f"({i_text}, {congestion})"
 
@@ -213,7 +213,7 @@ def _fmt_power(value_uw):
         return f"{value_uw / 1e6:.3f}W"
     if magnitude >= 1e3:
         return f"{value_uw / 1e3:.3f}mW"
-    return f"{value_uw:.2f}µW"
+    return f"{value_uw:.2f}uW"
 
 
 def _power_note(analysis, inputs):

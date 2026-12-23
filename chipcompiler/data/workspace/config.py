@@ -102,7 +102,7 @@ def parameters_have_chip_identity(data: object) -> bool:
 
 #: The ``[flow]`` keys that shape the steps of a flow target besides its
 #: preset or range; each rides along wherever the target is persisted.
-FLOW_POLICY_KEYS = ("skip_steps", "lec_engine", "insert_steps", "no_clock")
+FLOW_POLICY_KEYS = ("skip_steps", "lec_engine", "insert_steps", "no_clock", "klayout_signoff")
 
 
 def validate_flow_config(flow: object) -> dict:
@@ -112,13 +112,14 @@ def validate_flow_config(flow: object) -> dict:
     with ``start``/``end``, only one of ``start``/``end``, unknown step
     names, ``start`` positioned after ``end`` in the canonical chain, an
     invalid ``skip_steps`` or ``insert_steps`` list, an invalid ``no_clock``
-    flag, or an unknown ``lec_engine``. ``skip_steps`` is stored normalized
+    or ``klayout_signoff`` flag, or an unknown ``lec_engine``. ``skip_steps`` is stored normalized
     (canonical step values in canonical chain order) and ``insert_steps`` too
     (canonical inserted names, ordered by the step they follow); an explicit
     empty list round-trips as ``[]`` and an absent key stays absent.
     ``no_clock`` round-trips as a boolean and folds its effective steps into
-    the persisted skip policy. ``lec_engine`` is stored normalized; an absent
-    key stays absent.
+    the persisted skip policy; ``klayout_signoff`` round-trips as a boolean and
+    decides whether the post-harden KLayout steps are folded into it.
+    ``lec_engine`` is stored normalized; an absent key stays absent.
     """
     if flow is None:
         return {}
@@ -136,14 +137,17 @@ def validate_flow_config(flow: object) -> dict:
         return {}
 
     result: dict = {}
-    from chipcompiler.rtl2gds import resolve_no_clock, resolve_skip_steps
+    from chipcompiler.rtl2gds import resolve_klayout_signoff, resolve_no_clock, resolve_skip_steps
 
     try:
         no_clock = resolve_no_clock(section).enabled
+        klayout_signoff = resolve_klayout_signoff(section)
     except ValueError as exc:
         raise WorkspaceFlowTargetError(f"[flow] {exc}") from None
     if "no_clock" in section:
         result["no_clock"] = no_clock
+    if "klayout_signoff" in section:
+        result["klayout_signoff"] = klayout_signoff
     if "skip_steps" in section or no_clock:
         try:
             result["skip_steps"] = list(resolve_skip_steps(section))
@@ -216,14 +220,17 @@ def validate_flow_config(flow: object) -> dict:
     return result
 
 
-def flow_range_for_preset(preset: str) -> tuple[str, str]:
-    """(first, last) canonical step names of a named preset."""
+def flow_range_for_preset(preset: str, *, klayout_signoff: bool = False) -> tuple[str, str]:
+    """(first, last) canonical step names of a named preset.
+
+    The ``rtl2gds`` preset runs on to the post-harden KLayout steps with
+    *klayout_signoff*.
+    """
     from chipcompiler import rtl2gds as rtl2gds_api
 
-    builder = rtl2gds_api.get_flow_builders().get(preset)
-    if builder is None:
+    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    if steps is None:
         raise WorkspaceFlowTargetError(f"unknown flow preset: {preset}")
-    steps = builder()
     if not steps:
         raise WorkspaceFlowTargetError(f"flow preset has no steps: {preset}")
 
@@ -238,7 +245,9 @@ def flow_range_of(flow: dict) -> tuple[str, str] | None:
     """(start, end) canonical names for a validated [flow] section."""
     flow = validate_flow_config(flow)
     if "preset" in flow:
-        return flow_range_for_preset(flow["preset"])
+        return flow_range_for_preset(
+            flow["preset"], klayout_signoff=flow.get("klayout_signoff") is True
+        )
     if "start" not in flow:
         return None
     return (flow["start"], flow["end"])
@@ -294,7 +303,10 @@ def flow_section_from_flow_config(
 
     from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
 
-    selected, _degraded = resolve_flow_selection(flow_config, _canonical_rtl2gds_flow_entries())
+    selected, _degraded = resolve_flow_selection(
+        flow_config,
+        _canonical_rtl2gds_flow_entries(klayout_signoff=flow_config.get("klayout_signoff") is True),
+    )
     if not selected:
         return {}
 

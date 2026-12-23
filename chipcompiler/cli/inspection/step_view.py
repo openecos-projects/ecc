@@ -12,6 +12,7 @@ import json
 import os
 from dataclasses import dataclass
 
+from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
 from chipcompiler.data.step import STEP_TOOLS
 from chipcompiler.utility.json import JsonObject, json_read
 
@@ -384,8 +385,8 @@ def build_step_overview_records(workspace_dir: str, project=None, run_id=None) -
             "blocked": blocked,
             "inspect": disclosure_cmd(f"ecc report step {entry.token}", project, run_id),
         }
-        if isinstance(entry.flow, dict) and isinstance(entry.flow.get("checklist_status"), dict):
-            checklist_projection = entry.flow["checklist_status"]
+        checklist_projection = step_checklist_projection(entry.flow or {})
+        if checklist_projection is not None:
             record.update(
                 checklist_status=checklist_projection.get("status"),
                 checklist_blocked=bool(checklist_projection.get("blocked")),
@@ -521,9 +522,9 @@ def _render_detail_section(records, section: str) -> None:
                 for c in record["checks"]
             )
             mark = "BLOCK" if record["blocking"] else record["state"]
-            print(f"    [{mark}] {record['gate']} — {checks}")
+            print(f"    [{mark}] {record['gate']} - {checks}")
         elif kind == "item":
-            print(f"    [{record['state']}] {record['title']} — {record['summary']}")
+            print(f"    [{record['state']}] {record['title']} - {record['summary']}")
             for path in record["evidence"][:3]:
                 print(f"        evidence: {path}")
 

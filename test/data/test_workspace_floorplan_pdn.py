@@ -307,3 +307,105 @@ def test_pdk_carried_io_cell_definition_wins_over_shipped_file(tmp_path, floorpl
     )
 
     assert (config_dir / "io_cell_definition.json").read_bytes() == custom_def.read_bytes()
+
+
+def test_ics55_v2_io_cell_enables_io_pads_source_mode_and_pad_anchors():
+    pdk_v2 = PDK(name="ics55", version="v2")
+    assert floorplan_mode_defaults(pdk_v2, "auto")["floorplan.pdn_generator.source_mode"] == "mesh"
+    assert (
+        floorplan_mode_defaults(pdk_v2, "io_cell")["floorplan.pdn_generator.source_mode"]
+        == "io_pads"
+    )
+    shipped_def = json_read(
+        _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
+    )
+    members = {m["master"]: m for m in shipped_def["power_groups"][0]["members"]}
+    for master in ("PVDD1", "PVSS1", "PVSS2", "PVDD2"):
+        assert members[master]["source"] == {"layer": "MET4", "anchor_um": [15.0, 70.508]}
+    assert all("source" not in rc for rc in shipped_def["ring_cells"])
+
+
+def test_pristine_legacy_ics55_v2_io_cell_definition_upgrades_while_user_edits_survive(
+    tmp_path, floorplan, pdk
+):
+    shipped_path = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
+    shipped_data = json_read(shipped_path)
+    legacy_data = deepcopy(shipped_data)
+    for member in legacy_data["power_groups"][0]["members"]:
+        member.pop("source", None)
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    staged = config_dir / "io_cell_definition.json"
+    staged.write_text(json.dumps(legacy_data, indent=2) + "\n", encoding="utf-8")
+
+    refresh_pdn_defaults(
+        floorplan,
+        {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
+        pdk,
+        config_dir=config_dir,
+    )
+    assert staged.read_bytes() == shipped_path.read_bytes()
+
+    custom = b'{"corner": {"master": "USER_CORNER"}}\n'
+    staged.write_bytes(custom)
+    refresh_pdn_defaults(
+        floorplan,
+        {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
+        pdk,
+        config_dir=config_dir,
+    )
+    assert staged.read_bytes() == custom
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        [
+            ("floorplan.io_placer.mode", "io_cell"),
+            ("floorplan.pdn_generator.source_mode", "mesh"),
+        ],
+        [
+            ("floorplan.pdn_generator.source_mode", "mesh"),
+            ("floorplan.io_placer.mode", "io_cell"),
+        ],
+    ],
+)
+def test_batch_mode_switch_preserves_explicit_source_mode_and_public_default(
+    tmp_path, minimal_ics55_pdk_factory, updates
+):
+    from chipcompiler.engine.workspace.configuration import (
+        _public_parameter_record,
+        _should_apply_parameter,
+    )
+
+    rtl = tmp_path / "gcd.v"
+    rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
+    workspace = create_workspace(
+        directory=str(tmp_path / "workspace"),
+        origin_def="",
+        origin_verilog=str(rtl),
+        pdk="ics55",
+        parameters=get_design_parameters("ics55", "gcd").data,
+        pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
+    )
+    assert workspace is not None
+
+    mode_changing = any(key == "floorplan.io_placer.mode" for key, _ in updates)
+    for key, value in updates:
+        schema = lookup_schema(key)
+        assert schema is not None
+        if _should_apply_parameter(workspace, schema, value, mode_changing=mode_changing):
+            update_workspace_param_value(workspace, schema, value)
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+
+    refreshed = json_read(workspace.config[StepEnum.FLOORPLAN.value])
+    assert refreshed["io_placer"]["mode"] == "io_cell"
+    assert refreshed["pdn_generator"]["source_mode"] == "mesh"
+
+    source_schema = lookup_schema("floorplan.pdn_generator.source_mode")
+    assert source_schema is not None
+    record = _public_parameter_record(workspace, source_schema, StepEnum.PRE_FLOORPLAN.value)
+    assert record["value"] == "mesh"
+    assert record["default"] == "io_pads"

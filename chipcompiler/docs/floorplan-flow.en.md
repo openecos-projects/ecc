@@ -9,7 +9,7 @@ surrounding sequence:
 flowchart LR
     SYN[Synthesis\nYosys] --> LEC[lec@synthesis\noptional; inserted with insert_steps]
     LEC --> PRE[pre_floorplan\necc]
-    PRE --> MACRO[macro_placement\nDreamPlace]
+    PRE --> MACRO[macro_placement\necc]
     MACRO --> POST[post_floorplan\necc]
     POST --> PREPLACE[preplace\nSizer]
     PREPLACE --> PLACE[placement\nDreamPlace]
@@ -24,8 +24,8 @@ The split does **not** add an automatic GUI pause protocol.
 | Persisted step | Tool | Workspace directory | What it does |
 | --- | --- | --- | --- |
 | `pre_floorplan` | ecc | `NN_pre_floorplan_ecc/` | Marks the clock net when `clock` is set, builds the initial die/core plan, and runs the simple floorplan. It derives `config/floorplan_ecc_simple.json` from the shared configuration and clears `macro_placer.file_path`. |
-| `macro_placement` | DreamPlace | `NN_macro_placement_dreamplace/` | Runs macro-only placement from the pre-floorplan database, then writes the Tcl macro-location handoff. Manual `macro.placements` skips DreamPlace and uses the Tcl rendered during configuration refresh. |
-| `post_floorplan` | ecc | `NN_post_floorplan_ecc/` | Sets `macro_placer.file_path` in the shared `floorplan_ecc.json` to `macro_location.tcl`, then completes floorplanning: tracks, IO pins, tap/endcap cells, PDN, outputs, and analysis. |
+| `macro_placement` | ecc | `NN_macro_placement_ecc/` | Places hard macros in the initial floorplan or preserves the manual Tcl handoff. |
+| `post_floorplan` | ecc | `NN_post_floorplan_ecc/` | Reads `macro_location.tcl` through `macro_placer.file_path`, then completes floorplanning: tracks, IO pins, tap/endcap cells, PDN, outputs, and analysis. |
 
 `Floorplan` remains the shared configuration key; it is not an executable flow
 step. Use the three persisted names above when selecting steps in an existing
@@ -33,9 +33,16 @@ workspace.
 
 ## Macro-location handoff
 
-After successful macro-only placement, the flow writes
-`config/macro_location.tcl`. Only the current `macro_location.tcl` spelling is supported; older workspaces
-must be recreated.
+With `lec@synthesis` inserted as shown above, ECC runs `macro_placement` in
+`04_macro_placement_ecc/`. The default `macro.engine = "ifp"` runs the native
+C++ iFP analytical placer on the CPU. It accounts for design rules (DRC)
+and needs neither a GPU nor DreamPlace. To use DreamPlace, set
+`macro.engine = "dreamplace"` under `[params]` in `ecc.toml` or run
+`ecc param set macro.engine dreamplace --workspace default`. Both engines run under `ecc`.
+
+Both automatic engines write `config/macro_location.tcl`. After an iFP run,
+ECC records a digest of this file. For an unchanged iFP handoff, `post_floorplan`
+uses dynamic placement halos and sole-layer blockages by default.
 
 The file is the iDB/Tcl handoff between macro placement and post-floorplan.
 Each hard macro is represented by these commands, with coordinates in microns:
@@ -51,8 +58,7 @@ macros. Every listed instance must exist in the design; old four-column
 location text files are not valid handoffs. The generated orientation values
 are `R0`, `R90`, `R180`, `R270`, `MY`, `MX90`, `MX`, and `MY90`.
 
-Manual macro locations are managed through the `macro.placements` parameter
-and the `ecc macro` commands:
+Set `macro.placements` with Chip Viewer, in `ecc.toml`, or with `ecc macro`.
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0
@@ -63,11 +69,11 @@ ecc macro show
 
 While `macro.placements` is non-empty, the placements are rendered into
 `config/macro_location.tcl` whenever the workspace configuration is created or
-refreshed, and `macro_placement` keeps its load/save flow but skips DreamPlace
-macro placement — `post_floorplan` commits the macros from the file as fixed.
-Removing the last entry clears the parameter and restores the automatic
-DreamPlace behavior. Hand-editing the file is not supported: without
-`macro.placements` set, re-running `macro_placement` regenerates the handoff.
+refreshed. `macro_placement` loads and saves the design without running either
+automatic engine. `post_floorplan` fixes the macros at the supplied positions
+and uses the configured halo and blockage settings. Removing the last entry restores
+the configured engine unless manual placement is mandatory. A new automatic
+run overwrites any hand edits to the Tcl file.
 
 To make hand placement mandatory, set `macro.manual_placement true` before the
 run (the Studio Flow Setup card exposes it as **Manual macro placement**). At
@@ -75,8 +81,7 @@ run (the Studio Flow Setup card exposes it as **Manual macro placement**). At
 `config/macro_location.tcl` contain placements. If either is missing, the step
 stops as incomplete with a message to finish macro placement first; saving the
 layout through Chip Viewer or `ecc macro` and rerunning the step resumes the
-flow. Leave the flag off for designs that should use automatic DreamPlace
-placement.
+flow. Leave the flag off for designs that should use automatic placement.
 
 ## Resuming or re-running stages
 
@@ -106,7 +111,10 @@ See the [CLI User Guide](ecc-user-guide.en.md) for the full selector rules.
 
 All floorplan stages share the workspace's `config/floorplan_ecc.json`.
 `pre_floorplan` uses a generated simple copy with `macro_placer.file_path = ""`;
-`post_floorplan` uses the shared file with that path set to the macro handoff.
+iFP places macros using `data/macro/floorplan_ecc_macro.json` in the step directory
+with the same empty path. For a verified iFP handoff, `post_floorplan` points
+`floorplan_ecc_post.json` at the Tcl file so runtime protections stay local to
+the run. Manual placements use the shared configuration.
 ECC no longer emits `macro_placer.mode` and removes it when refreshing older
 configs. iFP still accepts legacy `auto`/`file` values; IO placer modes are unchanged.
 Use `ecc param` or `ecc.toml` parameters to change reviewed floorplan settings

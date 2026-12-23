@@ -154,12 +154,12 @@ def test_copy_rcx_spef_outputs_cleans_partial_publication_when_a_copy_fails(
 
     def fail_second_copy(source, destination, **kwargs):
         destination = Path(destination)
-        if destination.name == ".b.spef.tmp":
+        if destination.name == "b.spef":
             destination.write_text(partial_content, encoding="utf-8")
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_copy2(source, destination, **kwargs)
 
-    monkeypatch.setattr(rcx_artifacts.shutil, "copy2", fail_second_copy)
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", fail_second_copy)
 
     assert rcx_artifacts.copy_rcx_spef_outputs(workspace, step) is False
 
@@ -190,12 +190,12 @@ def test_copy_rcx_spef_outputs_cleans_partial_publication_when_validation_fails(
     def copy_with_invalid_second(source, destination, **_kwargs):
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.name == ".b.spef.tmp" and second_write == "zero-byte":
+        if destination.name == "b.spef" and second_write == "zero-byte":
             destination.write_text("", encoding="utf-8")
-        elif destination.name == ".a.spef.tmp":
+        elif destination.name == "a.spef":
             destination.write_text("*SPEF\na\n", encoding="utf-8")
 
-    monkeypatch.setattr(rcx_artifacts.shutil, "copy2", copy_with_invalid_second)
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", copy_with_invalid_second)
 
     assert rcx_artifacts.copy_rcx_spef_outputs(workspace, step) is False
 
@@ -228,12 +228,12 @@ def test_copy_rcx_spef_outputs_restores_previous_spef_when_a_later_copy_fails(
 
     def fail_second_copy(source, destination, **kwargs):
         destination = Path(destination)
-        if destination.name == ".b.spef.tmp":
+        if destination.name == "b.spef":
             destination.write_text("*SPEF\ntrunc", encoding="utf-8")
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_copy2(source, destination, **kwargs)
 
-    monkeypatch.setattr(rcx_artifacts.shutil, "copy2", fail_second_copy)
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", fail_second_copy)
 
     assert rcx_artifacts.copy_rcx_spef_outputs(workspace, step) is False
 

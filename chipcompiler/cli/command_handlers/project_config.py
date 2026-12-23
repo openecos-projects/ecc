@@ -15,7 +15,9 @@ from chipcompiler.cli.project.config_fields import (
 )
 from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
+from chipcompiler.project.import_journal import read_project_file_consistent
 from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.manifest_write import manifest_lock
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -34,11 +36,14 @@ def project_set(args, ctx: CommandContext) -> CommandResult:
         raw = json.dumps(value) if field.list_value else str(value)
         committed_cfg, error = _apply_manifest_change(ctx, sets=(f"{field.key}={raw}",))
     else:
-        if field.table == "pdk.overrides":
-            pdk_error = _validate_pdk_override(config_path, field, value)
-            if pdk_error is not None:
-                return pdk_error
-        _set_value(config_path, field, value)
+        # A legacy project edits ecc.toml directly: the read-modify-write
+        # holds the project lock so a concurrent writer's change survives.
+        with manifest_lock(ctx.project_dir):
+            if field.table == "pdk.overrides":
+                pdk_error = _validate_pdk_override(config_path, field, value)
+                if pdk_error is not None:
+                    return pdk_error
+            _set_value(config_path, field, value)
         error = None
     if error is not None:
         raise CommandError.from_result(error)
@@ -134,26 +139,36 @@ def project_reconcile(args, ctx: CommandContext) -> CommandResult:
 def project_unset(args, ctx: CommandContext) -> CommandResult:
     field = _require_field(args.key)
     config_path = _require_config_path(ctx)
+    if ctx.project_state != "manifest":
+        return _legacy_unset(ctx, config_path, field)
     try:
         original = Path(config_path).read_bytes().decode("utf-8")
         changed = remove_scoped_key(original, field.table, field.name)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return CommandResult.err([_io_error(config_path, exc)])
     if changed is None:
-        if ctx.project_state == "manifest":
-            error = apply_manifest_change(ctx, unsets=(field.key,))
-            if error is not None:
-                return error
-        return CommandResult.ok([_record(field.key, None, "no_value")])
-    if ctx.project_state == "manifest":
         error = apply_manifest_change(ctx, unsets=(field.key,))
         if error is not None:
             return error
-    else:
+        return CommandResult.ok([_record(field.key, None, "no_value")])
+    error = apply_manifest_change(ctx, unsets=(field.key,))
+    if error is not None:
+        return error
+    return CommandResult.ok([_record(field.key, None, "unset")])
+
+
+def _legacy_unset(ctx: CommandContext, config_path: str, field) -> CommandResult:
+    """Remove *field* from ecc.toml with the whole edit inside the project lock."""
+    with manifest_lock(ctx.project_dir):
         try:
-            write_text_atomic(config_path, changed)
-        except OSError as exc:
+            original = Path(config_path).read_bytes().decode("utf-8")
+            changed = remove_scoped_key(original, field.table, field.name)
+            if changed is not None:
+                write_text_atomic(config_path, changed)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             return CommandResult.err([_io_error(config_path, exc)])
+    if changed is None:
+        return CommandResult.ok([_record(field.key, None, "no_value")])
     return CommandResult.ok([_record(field.key, None, "unset")])
 
 
@@ -180,8 +195,8 @@ def _table_section(data: dict, table: str) -> dict:
 def project_show(args, ctx: CommandContext) -> CommandResult:
     config_path = _require_config_path(ctx)
     try:
-        with open(config_path, "rb") as file:
-            data = tomllib.load(file)
+        raw = read_project_file_consistent(ctx.project_dir, CONFIG_FILENAME)
+        data = tomllib.loads(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return CommandResult.err([_io_error(config_path, exc)])
     if args.key is not None:
@@ -238,22 +253,25 @@ def _change_rtl(args, ctx: CommandContext, *, add: bool) -> CommandResult:
         assert committed_cfg is not None
         return CommandResult.ok([_record(field.key, list(committed_cfg.design_rtl), status)])
 
-    try:
-        with open(config_path, "rb") as file:
-            data = tomllib.load(file)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        return CommandResult.err([_io_error(config_path, exc)])
-    try:
-        updated = update_design_rtl_list(
-            data,
-            add=values if add else (),
-            remove=() if add else values,
-        )
-    except ValueError as exc:
-        return CommandResult.err(
-            [error_record("invalid_project_config", key="design.rtl", reason=str(exc))]
-        )
-    _set_value(config_path, field, updated)
+    # A legacy project edits ecc.toml directly: read, recompute, and write
+    # inside the project lock so a concurrent writer's change survives.
+    with manifest_lock(ctx.project_dir):
+        try:
+            with open(config_path, "rb") as file:
+                data = tomllib.load(file)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            return CommandResult.err([_io_error(config_path, exc)])
+        try:
+            updated = update_design_rtl_list(
+                data,
+                add=values if add else (),
+                remove=() if add else values,
+            )
+        except ValueError as exc:
+            return CommandResult.err(
+                [error_record("invalid_project_config", key="design.rtl", reason=str(exc))]
+            )
+        _set_value(config_path, field, updated)
     return CommandResult.ok([_record(field.key, updated, status)])
 
 

@@ -1,6 +1,6 @@
 """Hash-verified signoff lineage resolution and scope classification."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -10,8 +10,9 @@ from typing import Any
 from chipcompiler.data import SkippableStepEnum, StateEnum, StepEnum, Workspace
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.flow.document import load_flow_document
-from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.step import StepDirectories, is_step_directory_name
 from chipcompiler.engine.workspace.provenance import (
+    _accepted_attempt_id,
     read_upstream_provenance,
     upstream_provenance_path,
     verify_inherited_layout_integrity,
@@ -146,12 +147,9 @@ class SignoffLineageContext:
 
 def _canonical_step_names() -> list[str]:
     try:
-        from chipcompiler.rtl2gds import build_rtl2gds_flow
+        from chipcompiler.rtl2gds import rtl2gds_step_names
 
-        return [
-            step.value if hasattr(step, "value") else str(step)
-            for step, _tool, _state in build_rtl2gds_flow()
-        ]
+        return list(rtl2gds_step_names())
     except Exception:
         return []
 
@@ -461,6 +459,21 @@ def _origin_rtl_for_workspace(workspace_dir: Path) -> Path | None:
     return resolve_initial_rtl(None, None, origin_dir)
 
 
+def _inherited_layout_issues(
+    workspace: Any, provenance: Mapping[str, Any] | None
+) -> list[LineageIssue]:
+    return [
+        LineageIssue(
+            code="inherited_layout_modified",
+            title=f"Inherited {mismatch['role']} integrity",
+            summary=mismatch["reason"],
+            location=mismatch["path"],
+            blocking=True,
+        )
+        for mismatch in verify_inherited_layout_integrity(workspace, provenance)
+    ]
+
+
 def resolve_signoff_lineage(
     workspace: Any,
     *,
@@ -500,17 +513,6 @@ def resolve_signoff_lineage(
             for hop in (provenance.get("lineage_chain") or [])
             if isinstance(hop, Mapping) and hop.get("workspace_id")
         )
-        mismatches = verify_inherited_layout_integrity(workspace, provenance)
-        issues = tuple(
-            LineageIssue(
-                code="inherited_layout_modified",
-                title=f"Inherited {mismatch['role']} integrity",
-                summary=mismatch["reason"],
-                location=mismatch["path"],
-                blocking=True,
-            )
-            for mismatch in mismatches
-        )
         return SignoffLineageContext(
             package_scope="continued_from_step",
             workspace_id=workspace_id,
@@ -519,7 +521,7 @@ def resolve_signoff_lineage(
             resolve_lineage=resolve_lineage,
             lineage_chain=chain,
             inherited_steps=inherited_steps,
-            issues=issues,
+            issues=tuple(_inherited_layout_issues(workspace, provenance)),
         )
 
     is_bounded_derived = (
@@ -559,6 +561,160 @@ def resolve_signoff_lineage(
     )
 
 
+def _retained_step_dir(workspace_dir: Path, record: Mapping[str, Any]) -> Path | None:
+    directory = record.get("directory")
+    if not isinstance(directory, str) or not is_step_directory_name(directory):
+        return None
+    path = workspace_dir / directory
+    return path if not path.is_symlink() and path.is_dir() else None
+
+
+def _signoff_sources(
+    workspace_dir: Path, step_set: set[str], inherited: Mapping[str, Any]
+) -> Iterator[tuple[str, str, Path | None]]:
+    """Yield missing ledger steps, their declared producer and any retained local copy."""
+    for name in _RESOLVABLE_SIGNOFF_STEPS:
+        if name in step_set:
+            continue
+        entry = inherited.get(name)
+        if not isinstance(entry, Mapping):
+            yield name, "", None
+        elif entry.get("state") == StateEnum.Success.value:
+            producer = str(entry.get("source_workspace_id") or "")
+            yield name, producer, _retained_step_dir(workspace_dir, entry)
+
+
+def _resolve_step_sources(
+    workspace: Any,
+    step_set: set[str],
+    inherited_steps: Mapping[str, Any],
+    parents: dict[str, tuple[Path, list[dict[str, Any]]]],
+    project_dir: Path,
+    manifest: Any,
+    entry_step: str,
+    design: str,
+    issues: list[LineageIssue],
+) -> dict[str, ResolvedLineageStep]:
+    """Resolve evidence only after the physical handoff has been verified.
+
+    An explicit producer owns its step exclusively. Only older provenance with
+    no producer may search the physical chain for the nearest successful step.
+    """
+    workspace_dir = Path(workspace.directory).resolve()
+    resolved: dict[str, ResolvedLineageStep] = {}
+    source_id = next(iter(parents))
+    # A verified parent can hold an older producer's step locally in its ledger
+    # even when its own handoff (e.g. a rerun of filler) differs from that producer's.
+    local_owners = {
+        (str(entry["source_workspace_id"]), step_name): parent_id
+        for parent_id, (parent_root, parent_records) in parents.items()
+        if (parent_prov := read_upstream_provenance(parent_root)) is not None
+        and parent_prov.get("mode") in {"continuation", "bounded"}
+        and isinstance(inherited := parent_prov.get("inherited_steps"), Mapping)
+        for local_names in ({str(row.get("name", "")) for row in parent_records},)
+        for step_name, entry in inherited.items()
+        if step_name in local_names
+        and isinstance(entry, Mapping)
+        and entry.get("source_workspace_id")
+    }
+    pending: dict[tuple[str, str], list[str]] = {}
+    success = StateEnum.Success.value
+    for name, producer, local in _signoff_sources(workspace_dir, step_set, inherited_steps):
+        if local is not None:
+            resolved[name] = ResolvedLineageStep(
+                name, producer or source_id, workspace_dir, local, success
+            )
+            continue
+        if producer:
+            owner = (
+                producer if producer in parents else local_owners.get((producer, name), producer)
+            )
+            pending.setdefault((producer, owner), []).append(name)
+            continue
+        for parent_id, (root, records) in parents.items():
+            if any(r.get("name") == name and r.get("state") == success for r in records):
+                directory = StepDirectories.from_records(root, records).path(name)
+                resolved[name] = ResolvedLineageStep(name, parent_id, root, directory, success)
+                break
+
+    for (producer, owner), names in pending.items():
+        if owner in parents:
+            root, records = parents[owner]
+        else:
+            root = _resolve_ancestor_dir(project_dir, manifest, producer, None)
+            if root is None:
+                issues.append(
+                    LineageIssue(
+                        "lineage_ancestor_missing",
+                        "Upstream producer missing",
+                        f"Cannot read {', '.join(names)} from producer '{producer}'.",
+                        producer,
+                    )
+                )
+                continue
+            records = _flow_steps(root)
+            if _predecessor_design_step(records, entry_step) is not None:
+                # A continuation may name the original physical producer. Its
+                # handoff is the completed design output, not its input RTL.
+                verified, reason = _verify_hop_handoff(
+                    workspace_dir, workspace, None, entry_step, root, records, design
+                )
+            else:
+                # An analysis-only producer must have received the same handoff.
+                verified, reason = _verify_hop_handoff(
+                    root,
+                    None,
+                    read_upstream_provenance(root),
+                    entry_step,
+                    *parents[source_id],
+                    design,
+                )
+            if not verified:
+                issues.append(
+                    LineageIssue(
+                        "lineage_digest_mismatch",
+                        "Upstream producer hash mismatch",
+                        f"Handoff for producer '{producer}' failed verification: {reason}",
+                        producer,
+                    )
+                )
+                continue
+        by_name = {row.get("name"): row for row in records}
+        for name in names:
+            row = by_name.get(name, {})
+            directory = _retained_step_dir(root, row)
+            if row.get("state") != success or directory is None:
+                issues.append(
+                    LineageIssue(
+                        "lineage_ancestor_missing",
+                        "Upstream step unavailable",
+                        f"Producer '{producer}' has no successful {name} directory.",
+                        producer,
+                    )
+                )
+                continue
+            inherited_entry = inherited_steps.get(name)
+            expected_attempt_id = (
+                inherited_entry.get("attempt_id") if isinstance(inherited_entry, Mapping) else None
+            )
+            if (
+                isinstance(expected_attempt_id, str)
+                and expected_attempt_id
+                and _accepted_attempt_id(directory) != expected_attempt_id
+            ):
+                issues.append(
+                    LineageIssue(
+                        "lineage_digest_mismatch",
+                        "Upstream step attempt mismatch",
+                        f"Producer '{producer}' has a different accepted attempt for {name}.",
+                        producer,
+                    )
+                )
+                continue
+            resolved[name] = ResolvedLineageStep(name, producer, root, directory, success)
+    return resolved
+
+
 def _resolve_bounded_lineage(
     *,
     workspace: Any,
@@ -586,6 +742,7 @@ def _resolve_bounded_lineage(
     missing_physical = [s for s in _REQUIRED_PHYSICAL_SIGNOFF_STEPS if s not in step_set]
     has_origin_def = bool(getattr(getattr(workspace, "design", None), "origin_def", None))
 
+    issues = _inherited_layout_issues(workspace, provenance)
     if not resolve_lineage or not source_id:
         fallback_scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"
         return SignoffLineageContext(
@@ -595,27 +752,27 @@ def _resolve_bounded_lineage(
             branch_step=branch_step,
             resolve_lineage=resolve_lineage,
             inherited_steps=inherited_steps,
+            issues=tuple(issues),
         )
 
     project_dir = (
         Path(manifest.project_dir).resolve() if manifest is not None else workspace_dir.parent
     )
-    resolved_steps: dict[str, ResolvedLineageStep] = {}
+    parents: dict[str, tuple[Path, list[dict[str, Any]]]] = {}
     resolved_origin_rtl: Path | None = None
     resolved_origin_ws: str | None = None
     resolved_syn_v: Path | None = None
     resolved_syn_ws: str | None = None
     chain: list[dict[str, str]] = []
-    issues: list[LineageIssue] = []
 
     visited: set[str] = {workspace_id}
     cur_dir = workspace_dir
     cur_ws: Any = workspace
     cur_prov = provenance
-    cur_entry_step = step_names[0] if step_names else (branch_step or "")
+    entry_step = step_names[0] if step_names else (branch_step or "")
+    cur_entry_step = entry_step
     next_parent_id: str | None = source_id
     next_branch_step = branch_step or cur_entry_step
-    any_verified = False
 
     for _ in range(_MAX_LINEAGE_DEPTH):
         if not next_parent_id:
@@ -694,24 +851,8 @@ def _resolve_bounded_lineage(
                 )
             break
 
-        any_verified = True
-        parent_dirs = StepDirectories.from_records(parent_dir, parent_steps)
-        parent_states = {
-            str(s.get("name", "")): str(s.get("state", "")) for s in parent_steps if s.get("name")
-        }
-        for step_name in _RESOLVABLE_SIGNOFF_STEPS:
-            if step_name in step_set or step_name in resolved_steps:
-                continue
-            if parent_states.get(step_name) == StateEnum.Success.value:
-                resolved_steps[step_name] = ResolvedLineageStep(
-                    step_name=step_name,
-                    workspace_id=next_parent_id,
-                    workspace_dir=parent_dir,
-                    step_dir=parent_dirs.path(step_name),
-                    state=StateEnum.Success.value,
-                )
-
-        if StepEnum.SYNTHESIS.value in parent_states and resolved_syn_v is None:
+        parents[next_parent_id] = parent_dir, parent_steps
+        if any(row.get("name") == StepEnum.SYNTHESIS.value for row in parent_steps):
             syn_v = _step_output_verilog(parent_dir, parent_steps, StepEnum.SYNTHESIS.value, design)
             if syn_v is not None and syn_v.is_file():
                 resolved_syn_v = syn_v
@@ -737,17 +878,22 @@ def _resolve_bounded_lineage(
         next_parent_id = parent_source_id
         next_branch_step = parent_branch or cur_entry_step
 
-    unresolved_physical = [step for step in missing_physical if step not in resolved_steps]
-    if any_verified and not issues and not unresolved_physical:
-        scope = "bounded_with_lineage"
-    elif not missing_physical and not any(issue.blocking for issue in issues):
-        scope = (
-            "bounded_with_lineage"
-            if any_verified
-            else ("def_handoff" if has_origin_def else "post_synthesis_handoff")
+    resolved_steps = {}
+    scope = "bounded_with_lineage"
+    if parents:
+        resolved_steps = _resolve_step_sources(
+            workspace,
+            step_set,
+            inherited_steps,
+            parents,
+            project_dir,
+            manifest,
+            entry_step,
+            design,
+            issues,
         )
-    else:
-        scope = "bounded_with_lineage"
+    elif not missing_physical and not any(issue.blocking for issue in issues):
+        scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"
 
     return SignoffLineageContext(
         package_scope=scope,
@@ -792,6 +938,14 @@ def find_lineage_dependents(project_dir: Path | str, workspace_id: str) -> list[
                 for hop in prov.get("lineage_chain") or []:
                     if isinstance(hop, Mapping) and hop.get("workspace_id"):
                         referenced.add(str(hop["workspace_id"]))
+                inherited = prov.get("inherited_steps")
+                if isinstance(inherited, Mapping):
+                    local_steps = {str(row.get("name")) for row in _flow_steps(ws_dir)}
+                    referenced.update(
+                        producer
+                        for _, producer, local in _signoff_sources(ws_dir, local_steps, inherited)
+                        if producer and local is None
+                    )
                 if workspace_id in referenced:
                     dependents.append(candidate_id)
                 continue

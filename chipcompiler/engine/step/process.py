@@ -39,12 +39,12 @@ from chipcompiler.data.types import AnalysisData
 from chipcompiler.diagnostics.model import StepDiagnosticError
 from chipcompiler.diagnostics.origin import missing_upstream
 from chipcompiler.engine import worker
+from chipcompiler.engine.memory import get_process_rss_mb
 from chipcompiler.engine.resource_observation import new_attempt_id, start_observation
 from chipcompiler.engine.step.execution import (
     STEP_WORKER_MODULE,
     StepExecutionResult,
     _prepare_log_file,
-    get_process_rss_mb,
 )
 from chipcompiler.params import write_step_parameter_evidence
 
@@ -264,6 +264,7 @@ def execute_step_subprocess(
         peak_memory_mb - start_memory_mb,
         failure=failure,
         response=response if cancel_error is None else None,
+        publication_degraded=not result or result.get("publication_degraded") is not False,
         resource_observation=resource_observation,
     )
 
@@ -287,13 +288,18 @@ def _reload_subflow_state(step: WorkspaceStep, result: dict | None, attempt_id: 
 
 
 def _restore_rcx_outputs(step: WorkspaceStep, spef: tuple[Path, ...]) -> str | None:
+    from chipcompiler.tools.ecc.spef_io import is_spef_path, spef_logical_stem
+
     output = step.output
     if (
         not isinstance(output, EccOutput)
         or output.dir is None
         or not spef
-        or any(path.parent != Path(output.dir) or path.suffix != ".spef" for path in spef)
-        or len(set(spef)) != len(spef)
+        or any(
+            path.parent != Path(output.dir) or not is_spef_path(path) or not spef_logical_stem(path)
+            for path in spef
+        )
+        or len({spef_logical_stem(p) for p in spef}) != len(spef)
     ):
         return "RCX worker did not return a valid published SPEF set"
     output.spef[:] = list(spef)
@@ -342,10 +348,12 @@ def _result(
     failure: _Failure | None,
     resource_observation: dict | None = None,
     response: StepResponse | None = None,
+    publication_degraded: bool = True,
 ) -> StepExecutionResult:
     peak_memory_mb = 0 if peak_memory_mb < 0 else round(peak_memory_mb, 3)
     elapsed = time.time() - start_time
     return StepExecutionResult(
+        publication_degraded=publication_degraded,
         error=failure.message if failure is not None else None,
         substage=response.substage if response else None,
         structured_error=response.structured_error if response else None,
@@ -414,6 +422,7 @@ def run_step_worker(
     # req.json. The ledger stays loaded read-only for the checklist and QoR
     # evidence code, which still reads step states from it.
     workspace.flow.read_only = True
+    workspace._runtime_publication_degraded = False
     step = _build_requested_step(workspace, request)
     declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
     try:
@@ -454,6 +463,7 @@ def run_step_worker(
                 )
                 is True
             )
+        result["publication_degraded"] = workspace._runtime_publication_degraded
         outputs_complete = ok and flow.check_step_result(workspace_step=step)
     except (Exception, SystemExit) as exc:
         # Downstream steps must see this attempt failed, not a missing answer.
@@ -479,11 +489,13 @@ def run_step_worker(
         try:
             rendered = save_layout_image(workspace=workspace, step=step)
         except Exception:
+            result["publication_degraded"] = True
             workspace.logger.warning(
                 "[STEP] %s layout image rendering failed", step.name, exc_info=True
             )
         else:
             if not rendered:
+                result["publication_degraded"] = True
                 workspace.logger.warning("[STEP] %s layout image was not generated", step.name)
     if not ok:
         result["error"] = f"step {request.step} reported failure"
@@ -501,6 +513,7 @@ def _build_requested_step(workspace: Workspace, request: StepRequest) -> Workspa
         input_def=inputs.design.def_,
         input_verilog=inputs.design.verilog,
         input_db=inputs.golden_verilog if request.tool in LEC_STEP_TOOLS else inputs.design.db,
+        input_gds=inputs.design.gds,
         step_directory=request.directory,
         initialize_config=False,
     )

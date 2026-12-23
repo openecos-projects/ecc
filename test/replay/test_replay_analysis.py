@@ -85,18 +85,20 @@ def test_sizer_output_cleanup_preserves_live_replay(tmp_path, monkeypatch):
 
 def test_power_components_keep_watts_and_reported_totals(tmp_path):
     from chipcompiler.replay.analysis import power
+    from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
 
-    path = tmp_path / "instance_power.tsv"
+    path = tmp_path / "power.tsv"
+    header = "\t".join(POWER_DATASET_COLUMNS)
     path.write_text(
-        "instance_name\tinternal_power_w\tswitching_power_w\tleakage_power_w\ttotal_power_w\n"
-        "a\t0.1\t0.2\t0.01\t0.31\n"
-        "b\t0.2\t0.4\t0.02\t0.62\n"
+        f"# mode=average\n{header}\n"
+        "0\t\t\ta\tVDD\tVSS\t1.2\t0.125\t0.125\t0.0625\n"
+        "0\t\t\tb\tVDD\tVSS\t1.2\t0.25\t0.25\t0.125\n"
     )
     views = power(path)
     assert [(v["summary"]["component"], v["unit"]) for v in views] == [
         (component, "W") for component in ["total", "internal", "switching", "leakage"]
     ]
-    assert [v["items"][0]["value"] for v in views] == [0.31, 0.1, 0.2, 0.01]
+    assert [v["items"][0]["value"] for v in views] == [0.3125, 0.125, 0.125, 0.0625]
     assert all(v["summary"]["reported_sum_w"] == sum(i["value"] for i in v["items"]) for v in views)
 
 
@@ -126,13 +128,16 @@ def test_formal_witness_stays_logical_and_is_frozen_before_staging_cleanup(tmp_p
 
 
 def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_back(tmp_path):
+    from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
+
     step = SimpleNamespace(name="power_analysis", directory=tmp_path / "powerAnalysis_ecc")
-    raw = step.directory / "data/pw/power_reporter/instance_power.tsv"
+    raw = step.directory / "data/pw/power_reporter/power.tsv"
     spatial = step.directory / "output/geometry/power/instance_power_geometry.tsv"
     raw.parent.mkdir(parents=True)
     spatial.parent.mkdir(parents=True)
-    raw.write_text("instance_name\ttotal_power_w\na\t0.31\n")
-    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t1\t2\t3\t4\t0.31\n")
+    header = "\t".join(POWER_DATASET_COLUMNS)
+    raw.write_text(f"# mode=average\n{header}\n0\t\t\ta\tVDD\tVSS\t1.2\t0.125\t0.125\t0.0625\n")
+    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t1\t2\t3\t4\t0.3125\n")
     metadata = {
         "schema": "ecos.power.geometry.v1",
         "matched_instances": 1,
@@ -142,39 +147,57 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
     attempt = tmp_path / "a"
     result = collect_analysis(step, attempt, 2)
     (view,) = json.loads((attempt / result["analysis"]).read_text())["views"]
-    assert view["items"] == [{"instance_ref": 0, "value": 0.31}]
+    assert view["items"] == [{"instance_ref": 0, "value": 0.3125}]
     assert json.loads((attempt / result["analysis"]).read_text())["instances"] == ["a"]
     assert view["summary"]["spatial_coverage"] == metadata
     source = attempt / result["analysis"]
     frozen = source.read_text()
     os.utime(spatial, ns=(1, 1))
     result = collect_analysis(step, tmp_path / "b", 2)
-    (fallback,) = json.loads((tmp_path / "b" / result["analysis"]).read_text())["views"]
-    assert fallback["items"] == [{"instance_ref": 0, "value": 0.31}]
-    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t3\t2\t1\t4\t0.31\n")
+    fallback = json.loads((tmp_path / "b" / result["analysis"]).read_text())["views"][0]
+    assert fallback["summary"]["component"] == "total"
+    assert fallback["items"] == [{"instance_ref": 0, "value": 0.3125}]
+    spatial.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t3\t2\t1\t4\t0.3125\n")
     result = collect_analysis(step, tmp_path / "c", 2)
-    (fallback,) = json.loads((tmp_path / "c" / result["analysis"]).read_text())["views"]
-    assert fallback["items"] == [{"instance_ref": 0, "value": 0.31}]
+    fallback = json.loads((tmp_path / "c" / result["analysis"]).read_text())["views"][0]
+    assert fallback["summary"]["component"] == "total"
+    assert fallback["items"] == [{"instance_ref": 0, "value": 0.3125}]
     assert source.read_text() == frozen
 
 
-def test_failed_emir_uses_only_fresh_report_through_workspace_alias(tmp_path):
+def test_failed_emir_uses_only_fresh_display_through_workspace_alias(tmp_path):
+    import struct
+
     from chipcompiler.replay.diagnostics import require_evidence
+    from chipcompiler.replay.results import collect_results
+    from chipcompiler.tools.geometry_display import HEADER
 
     alias = tmp_path / "alias"
     alias.symlink_to(tmp_path)
-    step = SimpleNamespace(name="emir", directory=alias / "step")
-    report = step.directory / "data/emir/emir_reporter/ir_drop.json"
-    report.parent.mkdir(parents=True)
-    report.write_text(json.dumps({"views": [{"kind": "ir", "items": [], "label": "VDD"}]}))
-    attempt = alias / "attempt"
-    result = collect_analysis(step, attempt, report.stat().st_mtime_ns)
-    require_evidence(step.name, attempt, result)
-    view = json.loads((attempt / result["analysis"]).read_text())["views"][0]
-    assert view["source"]["report"] == "data/emir/emir_reporter/ir_drop.json"
-    assert (
-        collect_analysis(step, attempt, report.stat().st_mtime_ns + 1)["analysis_view_count"] == 0
+    step_dir = alias / "step"
+    manifest = step_dir / "output/geometry/geometry.manifest"
+    asset = manifest.parent / "display/0000.gdisplay"
+    asset.parent.mkdir(parents=True)
+    info = json.dumps(
+        {"kind": "ir", "key": "ir:vdd", "label": "VDD", "dbu_per_micron": 1000}
+    ).encode()
+    body = struct.pack("<IIiiiid", 0, 0, 0, 0, 10, 10, 0.99)
+    asset.write_bytes(HEADER.pack(b"ECOSDSP1", 1, 1, len(info), 32, 1, 0) + info + body)
+    manifest.write_text(
+        "schema_version=1\ndbu_per_micron=1000\ndisplay.0000=display/0000.gdisplay\n"
     )
+    step = EccStep(
+        name="emir",
+        directory=step_dir,
+        output=EccOutput(geometry_manifest=manifest),
+    )
+    attempt = alias / "attempt"
+    stamp = manifest.stat().st_mtime_ns
+    result = collect_results(step, attempt, stamp, alias)
+    require_evidence(step.name, attempt, result)
+    assert result["analysis_view_count"] == 1
+    assert json.loads((attempt / result["analysis"]).read_text())["geometry_display"] is True
+    assert collect_analysis(step, attempt, stamp + 1) == {}
 
 
 def test_timing_keeps_finite_slack_and_sanitizes_optional_details(tmp_path):
@@ -228,3 +251,24 @@ def test_harden_deliverables_isolate_escaping_paths(tmp_path):
 
     assert [item["label"] for item in result["items"]] == ["valid.lef"]
     assert len(unavailable) == 2
+
+
+def test_antenna_uses_one_current_valid_detail_source(tmp_path):
+    import gzip
+
+    step = SimpleNamespace(name="antenna_check", directory=tmp_path / "step")
+    archive = step.directory / "feature/antenna_violations.json.gz"
+    legacy = step.directory / "data/mj/antenna_checker/antenna_violations.json"
+    for path in (archive, legacy):
+        path.parent.mkdir(parents=True)
+    data = b'{"violations":[{"type":"antenna","ratio":1.5}]}'
+    archive.write_bytes(gzip.compress(data))
+    legacy.write_bytes(data)
+    archive.with_name("antenna_check.step.json").write_text('{"antenna_check":{}}')
+    for i, expected in enumerate((archive, legacy)):
+        attempt = tmp_path / str(i)
+        result = collect_analysis(step, attempt, 0)
+        payload = json.loads((attempt / result["analysis"]).read_text())
+        (view,) = payload["views"]
+        assert view["source"]["report"] == expected.relative_to(step.directory).as_posix()
+        archive.write_bytes(b"corrupt")

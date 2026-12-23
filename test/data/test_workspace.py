@@ -736,6 +736,12 @@ def test_step_config_keys_return_workspace_config_keys():
         "db",
         StepEnum.FLOORPLAN.value,
     )
+    assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "ecc") == (
+        "db",
+        StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
+        "macro_location",
+    )
     assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "dreamplace") == (
         "dreamplace",
         "macro_location",
@@ -743,6 +749,7 @@ def test_step_config_keys_return_workspace_config_keys():
     assert data_api.step_config_keys(StepEnum.POST_FLOORPLAN, "ecc") == (
         "db",
         StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
         "macro_location",
     )
     assert data_api.step_config_keys("placement", "ecc") == ("db",)
@@ -914,8 +921,9 @@ def test_load_workspace_restores_pdk_root_from_parameters(
     assert all(path.is_relative_to(resolved_root) for path in loaded.pdk.libs)
 
 
+@pytest.mark.parametrize("compressed", [False, True])
 def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
-    tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
+    tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters, compressed
 ):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     tech = next((pdk_root / "prtech").rglob("*.lef"))
@@ -923,8 +931,10 @@ def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
     lib = next(pdk_root.rglob("*.lib"))
     sdc_source = tmp_path / "source.sdc"
     sdc_source.write_text(SDC_INPUT_TEMPLATE)
-    spef_source = tmp_path / "source.spef"
-    spef_source.write_text("# spef\n")
+    import gzip
+
+    spef_source = tmp_path / ("source.spef.gz" if compressed else "source.spef")
+    spef_source.write_bytes(gzip.compress(b"# spef\n") if compressed else b"# spef\n")
     pdk_json = tmp_path / "pdk.json"
     pdk_json.write_text(
         json.dumps(
@@ -953,7 +963,7 @@ def test_load_workspace_external_pdk_recovers_origin_sdc_spef(
     )
 
     origin_sdc = (workspace_dir / "origin" / "source.sdc").resolve()
-    origin_spef = (workspace_dir / "origin" / "source.spef").resolve()
+    origin_spef = (workspace_dir / "origin" / spef_source.name).resolve()
     assert origin_sdc.is_file()
     assert origin_spef.is_file()
 
@@ -1096,6 +1106,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
     )
     config_path = workspace.config[StepEnum.FLOORPLAN.value]
     floorplan = json_read(config_path)
+    expected_macro_placer = floorplan["macro_placer"].copy()
     expected_io_placer = floorplan["io_placer"].copy()
     floorplan["macro_placer"].pop("file_path")
     floorplan["io_placer"].pop("mode")
@@ -1105,11 +1116,7 @@ def test_refresh_workspace_config_restores_missing_floorplan_fields(
     refresh_workspace_config(workspace)
 
     refreshed = json_read(config_path)
-    assert refreshed["macro_placer"] == {
-        "file_path": "",
-        "macro_placement_halo": 3.0,
-        "macro_routing_halo": 3.0,
-    }
+    assert refreshed["macro_placer"] == expected_macro_placer
     assert refreshed["io_placer"] == expected_io_placer
 
 

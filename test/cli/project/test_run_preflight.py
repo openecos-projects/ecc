@@ -205,6 +205,40 @@ def test_config_preflight_reports_missing_emir_technology_file(tmp_path):
     ]
 
 
+def test_config_preflight_rejects_external_source_mode_without_emir_ploc(tmp_path):
+    config_dir = tmp_path / "workspace" / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "db_ecc.json").write_text("{}")
+    (config_dir / "routing_ecc.json").write_text("{}")
+    (config_dir / "macro_location.tcl").write_text("")
+    tech_file = tmp_path / "process.tech"
+    tech_file.write_text("METAL MET4\n")
+    floorplan_config = config_dir / "floorplan_ecc.json"
+    floorplan_config.write_text('{"pdn_generator": {"source_mode": "external"}}')
+    emir_config = config_dir / "emir_ecc.json"
+    emir_config.write_text(f'{{"technology_file_path": "{tech_file}", "ploc_file_path": ""}}')
+    workspace = SimpleNamespace(
+        directory=tmp_path / "workspace",
+        config={"floorplan": floorplan_config, "emir": emir_config},
+    )
+    steps = [
+        SimpleNamespace(name="post_floorplan", tool="ecc"),
+        SimpleNamespace(name="emir", tool="ecc"),
+    ]
+
+    issues = real_config_issues(workspace, steps)
+    assert len(issues) == 1
+    assert issues[0]["component"] == "config-emir"
+    assert "source_mode is 'external'" in issues[0]["remediation"]
+
+    ploc_file = tmp_path / "ext.ploc"
+    ploc_file.write_text("VDD 10 10 MET4\n")
+    emir_config.write_text(
+        f'{{"technology_file_path": "{tech_file}", "ploc_file_path": "{ploc_file}"}}'
+    )
+    assert real_config_issues(workspace, steps) == []
+
+
 def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exist(tmp_path):
     from pathlib import Path
 
@@ -222,7 +256,7 @@ def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exi
     steps = [
         SimpleNamespace(name=name, tool=tool)
         for name, tool in (
-            ("macro_placement", "dreamplace"),
+            ("macro_placement", "ecc"),
             ("placement", "dreamplace"),
             ("diff_opt", "dreamplace"),
             ("diff_sizing", "dreamplace"),
@@ -247,3 +281,22 @@ def test_preflight_requires_gds_for_layout_consumers(tmp_path, step):
     assert [issue["component"] for issue in real_pdk_issues(pdk, [step])] == ["pdk-gds"]
     pdk.gds = [view]
     assert real_pdk_issues(pdk, [step]) == []
+
+
+def test_macro_gds_check_is_advisory_and_limited_to_streamout(tmp_path):
+    from chipcompiler.data.pdk import PDK
+
+    lef = tmp_path / "blocks.lef"
+    lef.write_text("MACRO RAM\n CLASS BLOCK ;\nEND RAM\n")
+    pdk = PDK(lefs=[lef])
+    assert run_preflight_module.streamout_warnings(pdk, ["synthesis", "sta"]) == []
+    for step in ("filler", "harden"):
+        (warning,) = run_preflight_module.streamout_warnings(pdk, [step])
+        assert warning["masters"] == ["RAM"]
+        assert warning["warning"] == "missing_macro_gds"
+
+    bad_gds = tmp_path / "broken.gds"
+    bad_gds.write_bytes(b"corrupt layout")
+    pdk.gds = [bad_gds]
+    (warning,) = run_preflight_module.streamout_warnings(pdk, ["filler"])
+    assert warning["warning"] == "macro_gds_unverified"

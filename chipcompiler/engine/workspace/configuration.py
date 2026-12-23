@@ -24,6 +24,7 @@ from chipcompiler.engine.snapshot.store import (
     refresh_engineering_snapshot,
 )
 from chipcompiler.params import (
+    FLOORPLAN_MODE_PARAMS,
     display_key_for,
     knob_id_for,
     list_schemas,
@@ -32,10 +33,11 @@ from chipcompiler.params import (
     update_workspace_param_value,
     validate_schema_type,
     validate_value,
+    workspace_param_default,
     workspace_param_step,
     workspace_param_value,
 )
-from chipcompiler.rtl2gds import get_flow_builders
+from chipcompiler.rtl2gds import get_flow_builders, preset_flow, resolve_klayout_signoff
 from chipcompiler.utility import JsonReadError
 
 from ..macro_location_handoff import (
@@ -219,9 +221,14 @@ def _apply_workspace_parameters(
             )
 
     changed = False
+    mode_changing = any(
+        schemas[parameter].param == "floorplan.io_placer.mode" for parameter in normalized_sets
+    )
     for parameter, value in normalized_sets.items():
         schema, scope = schemas[parameter], scopes[parameter]
-        if workspace_param_value(workspace, schema, step=scope) != value:
+        if _should_apply_parameter(
+            workspace, schema, value, scope=scope, mode_changing=mode_changing
+        ):
             update_workspace_param_value(workspace, schema, value, step=scope)
             changed = True
     for parameter in unsets:
@@ -356,6 +363,7 @@ def _update_workspace_configuration(
 
     changed = False
     changed_schemas = []
+    mode_changing = "floorplan.io_placer.mode" in parameters
     for parameter, value in parameters.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -369,7 +377,7 @@ def _update_workspace_configuration(
                 "parameter_step_required",
                 f"{parameter} is set per step; update it through its step configuration",
             )
-        if workspace_param_value(workspace, schema) != normalized:
+        if _should_apply_parameter(workspace, schema, normalized, mode_changing=mode_changing):
             update_workspace_param_value(workspace, schema, normalized)
             changed = True
             changed_schemas.append(schema)
@@ -456,7 +464,10 @@ def build_workspace_configuration_projection(
             except (OSError, ValueError, JsonReadError):
                 if strict:
                     raise
-    flow: dict[str, Any] = {"flowId": _flow_id(flow_names)}
+    klayout_signoff = resolve_klayout_signoff(workspace.parameters.data.get("_flow"))
+    flow: dict[str, Any] = {"flowId": _flow_id(flow_names, klayout_signoff=klayout_signoff)}
+    if klayout_signoff:
+        flow["klayoutSignoff"] = True
     from chipcompiler.data.workspace.execution import declared_step_subprocess
 
     step_subprocess = declared_step_subprocess(workspace.flow.data)
@@ -588,6 +599,7 @@ def _update_workspace_step_configuration(
     allowed = {schema.param: schema for schema in schemas}
     changed = False
     changed_schemas = []
+    mode_changing = "floorplan.io_placer.mode" in patch
     for parameter, value in patch.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -602,7 +614,9 @@ def _update_workspace_step_configuration(
         if errors:
             raise WorkspaceLifecycleError("invalid_parameter", str(errors[0]))
         scope = step if is_step_scoped(schema) else None
-        if workspace_param_value(workspace, schema, step=scope) != normalized:
+        if _should_apply_parameter(
+            workspace, schema, normalized, scope=scope, mode_changing=mode_changing
+        ):
             update_workspace_param_value(workspace, schema, normalized, step=scope)
             changed = True
             changed_schemas.append(schema)
@@ -664,6 +678,20 @@ def _update_workspace_step_configuration(
     return read_committed_workspace(target)
 
 
+def _should_apply_parameter(
+    workspace: Any,
+    schema: Any,
+    value: object,
+    *,
+    scope: str | None = None,
+    mode_changing: bool = False,
+) -> bool:
+    """Preserve explicit mode-dependent overrides even when matching the pre-switch default."""
+    return workspace_param_value(workspace, schema, step=scope) != value or (
+        mode_changing and schema.param in FLOORPLAN_MODE_PARAMS
+    )
+
+
 def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any]:
     pdk = workspace.pdk.name
     record = {
@@ -672,7 +700,7 @@ def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any
         "value": workspace_param_value(
             workspace, schema, step=step if is_step_scoped(schema) else None
         ),
-        "default": deepcopy(schema.default_for(pdk)),
+        "default": deepcopy(workspace_param_default(workspace, schema)),
         "applies": schema.applies,
         **({"output_only": True} if schema.output_only else {}),
         "description": schema.description,
@@ -750,9 +778,12 @@ def _read_snapshot_metadata(workspace: Any) -> dict[str, Any]:
     }
 
 
-def _flow_id(names: list[str]) -> str:
-    for flow_id, builder in get_flow_builders().items():
-        candidate = [str(getattr(step, "value", step)) for step, _tool, _state in builder()]
+def _flow_id(names: list[str], *, klayout_signoff: bool) -> str:
+    for flow_id in get_flow_builders():
+        built = preset_flow(flow_id, klayout_signoff=klayout_signoff)
+        if built is None:
+            continue
+        candidate = [str(getattr(step, "value", step)) for step, _tool, _state in built]
         if candidate == names:
             return flow_id
         if flow_id == "rtl2gds" and names:

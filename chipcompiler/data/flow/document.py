@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NotRequired, Required, TypedDict, cast
 
-from chipcompiler.data.types import StateEnum, flow_step_kind
+from chipcompiler.data.types import FlowStepCategory, StateEnum, flow_step_kind
 
 if TYPE_CHECKING:
     from chipcompiler.data.step.failure import StepFailure
@@ -144,6 +144,7 @@ def _validate_step_records(document: dict) -> None:
             )
         try:
             flow_step_kind(step["name"])
+            FlowStepCategory(step["category"].upper())
         except ValueError as exc:
             raise FlowLedgerRecordError(f"flow.json: {exc}; create a new workspace") from exc
 

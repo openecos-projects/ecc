@@ -277,6 +277,7 @@ def _execute_workspace_run(
                     engine_flow,
                     selected,
                     only=command_input.only,
+                    warnings=warnings,
                     force=command_input.force,
                 )
                 failure = preflight_failure(preflight)

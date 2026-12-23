@@ -14,11 +14,15 @@ from .utility import find_sizer_root
 
 SIZER_STAGING_DEF_NAME = "sizer.def.gz"
 SIZER_STAGING_VERILOG_NAME = "sizer.v.gz"
+SIZER_PRE_DP_STAGING_DEF_NAME = "sizer_pre_dp.def.gz"
+SIZER_PRE_DP_STAGING_VERILOG_NAME = "sizer_pre_dp.v.gz"
 SIZER_SETUP_STAGING_DEF_NAME = "sizer_setup.def.gz"
 SIZER_SETUP_STAGING_VERILOG_NAME = "sizer_setup.v.gz"
+SIZER_SETUP_RC_NAME = "setup.rc_file"
 SIZER_HOLD_ENV_NAME = "hold.env_file"
 SIZER_HOLD_CMD_NAME = "hold.cmd_file"
 SIZER_HOLD_RC_NAME = "hold.rc_file"
+SIZER_POST_DP_CMD_NAME = "post_dp.cmd_file"
 
 
 def step_shape(
@@ -83,6 +87,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
 ) -> EccStep:
     step_directory, output_def, output_verilog = step_shape(
         workspace, step_name, output_def, output_verilog, step_directory=step_directory
@@ -99,6 +104,7 @@ def build_step(
         output_gds=output_gds,
         tool="sizer",
         step_directory=step_directory,
+        input_gds=input_gds,
     )
     script_dir = step.script.dir or step_directory / "script"
     step.script.sizer_env = script_dir / f"{workspace.design.name}.env_file"
@@ -199,15 +205,7 @@ def _append_route_layer_options(command, workspace: Workspace) -> None:
 
 def _placement_wire_rc(workspace: Workspace) -> tuple[str, float, float] | None:
     """Read the optional placement wire RC pair from the hold-stage config."""
-    sizer_config = workspace.config.get("sizer")
-    if not sizer_config or not Path(sizer_config).is_file():
-        return None
-
-    config = json_read(sizer_config)
-    hold_stage = config.get("hold_stage", config)
-    if not isinstance(hold_stage, dict):
-        raise ValueError("sizer hold_stage must be an object")
-    config = hold_stage
+    config = _hold_stage_config(workspace)
     placement_config = config.get("placement_wire_rc", config)
     if not isinstance(placement_config, dict):
         raise ValueError("sizer hold_stage placement_wire_rc must be an object")
@@ -249,11 +247,21 @@ def _append_placement_wire_rc_options(command, workspace: Workspace) -> None:
     command.option("placement_wire_capacitance_pf_per_um", capacitance)
 
 
-def _hold_stage_config(workspace: Workspace) -> dict:
+def _sizer_config(workspace: Workspace) -> dict:
     sizer_config = workspace.config.get("sizer")
-    if not sizer_config or not Path(sizer_config).is_file():
-        return {}
-    config = json_read(sizer_config)
+    return json_read(sizer_config) if sizer_config else {}
+
+
+def _setup_stage_config(workspace: Workspace) -> dict:
+    config = _sizer_config(workspace)
+    setup_stage = config.get("setup_stage", {})
+    if not isinstance(setup_stage, dict):
+        raise ValueError("sizer setup_stage must be an object")
+    return setup_stage
+
+
+def _hold_stage_config(workspace: Workspace) -> dict:
+    config = _sizer_config(workspace)
     hold_stage = config.get("hold_stage", config)
     if not isinstance(hold_stage, dict):
         raise ValueError("sizer hold_stage must be an object")
@@ -270,14 +278,29 @@ def _hold_rc_mode(workspace: Workspace) -> str:
 
 
 def _global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict]:
-    config = _hold_stage_config(workspace)
-    raw = config.get("global_routing_rc", {})
+    raw = _hold_stage_config(workspace).get("global_routing_rc", {})
+    return _validate_global_routing_rc(raw, stage="hold_stage")
+
+
+def _setup_global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict] | None:
+    raw = _setup_stage_config(workspace).get("global_routing_rc", {})
+    if raw == {}:
+        return None
+    return _validate_global_routing_rc(raw, stage="setup_stage")
+
+
+def _validate_global_routing_rc(raw: object, *, stage: str) -> tuple[str, dict, dict]:
     if not isinstance(raw, dict):
-        raise ValueError("sizer hold_stage global_routing_rc must be an object")
-    corner = str(raw.get("corner", "")).strip()
+        raise ValueError(f"sizer {stage} global_routing_rc must be an object")
+    corner = raw.get("corner")
     layers = raw.get("layers", {})
     vias = raw.get("vias", {})
-    if not corner or not isinstance(layers, dict) or not isinstance(vias, dict):
+    if (
+        not isinstance(corner, str)
+        or not corner.strip()
+        or not isinstance(layers, dict)
+        or not isinstance(vias, dict)
+    ):
         raise ValueError("sizer global_routing_rc requires corner, layers and vias")
     if not layers:
         raise ValueError("sizer global_routing_rc.layers must not be empty")
@@ -302,7 +325,14 @@ def _global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict]:
             raise ValueError(f"invalid RC value for global routing via {name}") from error
         if not math.isfinite(resistance) or resistance <= 0:
             raise ValueError(f"global routing via {name} resistance must be positive")
-    return corner, layers, vias
+    return corner.strip(), layers, vias
+
+
+def sizer_setup_rc(step: EccStep) -> Path:
+    script_dir = step.script.dir
+    if script_dir is None:
+        raise ValueError("sizer step is missing script directory")
+    return Path(script_dir) / SIZER_SETUP_RC_NAME
 
 
 def sizer_hold_rc(step: EccStep) -> Path:
@@ -312,8 +342,18 @@ def sizer_hold_rc(step: EccStep) -> Path:
     return Path(script_dir) / SIZER_HOLD_RC_NAME
 
 
+def sizer_post_dp_cmd(step: EccStep) -> Path:
+    script_dir = step.script.dir
+    if script_dir is None:
+        raise ValueError("sizer step is missing script directory")
+    return Path(script_dir) / SIZER_POST_DP_CMD_NAME
+
+
 def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
-    corner, layers, vias = _global_routing_rc(workspace)
+    return _layer_rc_text(*_global_routing_rc(workspace), corner_name=corner_name)
+
+
+def _layer_rc_text(corner: str, layers: dict, vias: dict, *, corner_name: str) -> str:
     corner_arg = f"-corner {corner_name} " if corner_name else ""
     lines = [f"# source corner: {corner}"]
     for name, value in layers.items():
@@ -333,32 +373,35 @@ def _hold_rc_text(workspace: Workspace, *, corner_name: str = "min") -> str:
     return "\n".join(lines) + "\n"
 
 
-def sizer_staging_def(step: EccStep) -> Path:
+def _sizer_workdir(step: EccStep) -> Path:
     workdir = step.data.workdir_for(step.name)
     if workdir is None:
         raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_STAGING_DEF_NAME
+    return Path(workdir)
+
+
+def sizer_staging_def(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_STAGING_DEF_NAME
 
 
 def sizer_staging_verilog(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_STAGING_VERILOG_NAME
+    return _sizer_workdir(step) / SIZER_STAGING_VERILOG_NAME
+
+
+def sizer_pre_dp_staging_def(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_PRE_DP_STAGING_DEF_NAME
+
+
+def sizer_pre_dp_staging_verilog(step: EccStep) -> Path:
+    return _sizer_workdir(step) / SIZER_PRE_DP_STAGING_VERILOG_NAME
 
 
 def sizer_setup_staging_def(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_SETUP_STAGING_DEF_NAME
+    return _sizer_workdir(step) / SIZER_SETUP_STAGING_DEF_NAME
 
 
 def sizer_setup_staging_verilog(step: EccStep) -> Path:
-    workdir = step.data.workdir_for(step.name)
-    if workdir is None:
-        raise ValueError("sizer step is missing a timing_optimization workdir")
-    return Path(workdir) / SIZER_SETUP_STAGING_VERILOG_NAME
+    return _sizer_workdir(step) / SIZER_SETUP_STAGING_VERILOG_NAME
 
 
 def min_corner_libs(workspace: Workspace) -> list[Path]:
@@ -389,7 +432,13 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
 
 
-def _cmd_text(workspace: Workspace, step: EccStep) -> str:
+def _cmd_text(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    input_def: Path | None = None,
+    input_verilog: Path | None = None,
+) -> str:
     from rosettakit import cmdfile
 
     command = cmdfile.CommandFile(prefix="-", dialect=cmdfile.PLAIN_DIALECT)
@@ -401,13 +450,13 @@ def _cmd_text(workspace: Workspace, step: EccStep) -> str:
     command.option("top", workspace.design.top_module or workspace.design.name)
     command.option(
         "def",
-        step.input.def_ or "",
+        input_def or step.input.def_ or "",
         value_type=cmdfile.ValueType.PATH,
         omit_empty=True,
     )
     command.option(
         "v",
-        step.input.verilog or "",
+        input_verilog or step.input.verilog or "",
         value_type=cmdfile.ValueType.PATH,
         omit_empty=True,
     )
@@ -520,6 +569,11 @@ def _vt_environment(workspace: Workspace) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_rc_file(env_path: Path, rc_path: Path, text: str) -> None:
+    rc_path.write_text(text, encoding="utf-8")
+    _append_text(env_path, f"-setRCFile {rc_path.resolve()}\n")
+
+
 def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path]) -> None:
     """Write the FF/MIN hold-only Sizer scripts for *step*."""
     env_path = step.script.sizer_hold_env
@@ -534,11 +588,24 @@ def build_hold_config(workspace: Workspace, step: EccStep, libs: Sequence[Path])
     Path(cmd_path).parent.mkdir(parents=True, exist_ok=True)
     rc_path = sizer_hold_rc(step)
     if _hold_rc_mode(workspace) == "global_routing":
-        rc_path.write_text(_hold_rc_text(workspace), encoding="utf-8")
-        _append_text(Path(env_path), f"-setRCFile {rc_path.resolve()}\n")
+        _write_rc_file(env_path, rc_path, _hold_rc_text(workspace))
     else:
         rc_path.unlink(missing_ok=True)
     Path(cmd_path).write_text(_hold_cmd_text(workspace, step), encoding="utf-8")
+
+
+def build_post_dp_config(workspace: Workspace, step: EccStep) -> Path:
+    """Write the setup/DRV command for the refined layout used by the hold pass."""
+    cmd_path = sizer_post_dp_cmd(step)
+    text = _cmd_text(
+        workspace,
+        step,
+        input_def=sizer_setup_staging_def(step),
+        input_verilog=sizer_setup_staging_verilog(step),
+    )
+    cmd_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd_path.write_text(text, encoding="utf-8")
+    return cmd_path
 
 
 def clear_hold_config(step: EccStep) -> None:
@@ -547,7 +614,8 @@ def clear_hold_config(step: EccStep) -> None:
         if path is not None:
             Path(path).unlink(missing_ok=True)
     if step.script.dir is not None:
-        (Path(step.script.dir) / SIZER_HOLD_RC_NAME).unlink(missing_ok=True)
+        sizer_hold_rc(step).unlink(missing_ok=True)
+        sizer_post_dp_cmd(step).unlink(missing_ok=True)
 
 
 def build_step_config(workspace: Workspace, step: EccStep) -> None:
@@ -557,6 +625,8 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
     if env_path is None or cmd_path is None:
         raise ValueError("sizer step is missing script env/cmd paths")
 
+    preplace = step.name == StepEnum.PREPLACE.value
+    setup_rc = None if preplace else _setup_global_routing_rc(workspace)
     _copy_or_seed_template(env_template, env_path, "-num_vt 1\n")
     Path(cmd_path).parent.mkdir(parents=True, exist_ok=True)
     with Path(cmd_path).open("w", encoding="utf-8"):
@@ -564,10 +634,14 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
 
     _append_text(env_path, _vt_environment(workspace))
     _append_text(env_path, _tech_text(workspace))
+    if setup_rc is not None:
+        _write_rc_file(env_path, sizer_setup_rc(step), _layer_rc_text(*setup_rc, corner_name=""))
+    elif step.script.dir is not None:
+        sizer_setup_rc(step).unlink(missing_ok=True)
     _append_text(cmd_path, _cmd_text(workspace, step))
 
     # Preplace has no hold pass, so it does not consume STA Liberty or hold settings.
-    hold_libs = [] if step.name == StepEnum.PREPLACE.value else min_corner_libs(workspace)
+    hold_libs = [] if preplace else min_corner_libs(workspace)
     if hold_libs:
         build_hold_config(workspace, step, hold_libs)
     else:

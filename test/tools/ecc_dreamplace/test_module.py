@@ -14,8 +14,12 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
 )
+from chipcompiler.data.parameter import get_parameters
+from chipcompiler.data.pdk import PDK_ICS55
+from chipcompiler.data.workspace import init_workspace_config
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.tools.ecc_dreamplace import builder
 from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule, DreamplaceRunMode
 from chipcompiler.utility import json_write
 
@@ -562,3 +566,30 @@ def test_macro_placement_forces_selective_non_routable_placement_params(tmp_path
         "get_congestion_map": 0,
         "egr_padding_flag": 0,
     }
+
+
+def test_routability_only_placement_keeps_timing_inactive(tmp_path, minimal_ics55_pdk_factory):
+    workspace = Workspace(
+        directory=tmp_path / "workspace",
+        design=OriginDesign(name="gcd"),
+        pdk=PDK_ICS55(minimal_ics55_pdk_factory(tmp_path / "pdk")),
+        parameters=get_parameters("ics55"),
+    )
+    init_workspace_config(workspace)
+    timing = ("timing_opt_enabled", "diff_timing_driven_placement", "differentiable_timing_obj")
+    weighting = ("enable_net_weighting", "pin2pin_net_weighting")
+    disabled = (*timing, "with_sta", "timing_eval_flag", *weighting, "detailed_place_flag")
+    overrides = {f"place.{key}": 0 for key in disabled}
+    workspace.parameters.data["step_params"] = {"placement": overrides}
+
+    input_def, input_verilog = tmp_path / "input.def", tmp_path / "input.v"
+    step = builder.build_step(workspace, "placement", input_def, input_verilog)
+    builder.write_step_config(workspace, step)
+    module = DreamplaceModule(workspace, step, None, input_def, input_verilog, None, None)
+    params = module._build_params(FakeParams, mode=DreamplaceRunMode.PLACEMENT)
+
+    assert not DreamplaceModule._timing_active(params)
+    assert not hasattr(params, "design_inputs")
+    assert {key: getattr(params, key) for key in disabled} == dict.fromkeys(disabled, 0)
+    assert params.routability_opt_flag == params.l_shape_routability_flag == 1
+    assert params.fast_egr_l_shape_flag == params.fast_egr_area_adjust_flag == 1

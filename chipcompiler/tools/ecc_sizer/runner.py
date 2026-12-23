@@ -3,6 +3,7 @@ import os
 import shutil
 import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
@@ -10,15 +11,26 @@ from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
+from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import MissingPathError, require_path
 
 from .builder import (
     build_hold_config,
+    build_post_dp_config,
     min_corner_libs,
+    sizer_post_dp_cmd,
+    sizer_pre_dp_staging_def,
+    sizer_pre_dp_staging_verilog,
     sizer_setup_staging_def,
     sizer_setup_staging_verilog,
     sizer_staging_def,
     sizer_staging_verilog,
+)
+from .measurements import (
+    OpenStaDrvSummary,
+    SizerReports,
+    parse_dual_corner_slack,
+    parse_opensta_drv_summary,
 )
 from .subflow import SizerSubFlow, SizerSubFlowEnum
 from .utility import get_sizer_command, is_eda_exist, is_sizer_runtime_exist
@@ -149,14 +161,131 @@ def _delete_published_outputs(step: EccStep) -> None:
         raise errors[0]
 
 
+def _delete_pass_outputs(step: EccStep) -> None:
+    _delete_path(sizer_staging_def(step))
+    _delete_path(sizer_staging_verilog(step))
+
+
 def _delete_staging_outputs(step: EccStep) -> None:
-    for path in (
-        sizer_staging_def(step),
-        sizer_staging_verilog(step),
-        sizer_setup_staging_def(step),
-        sizer_setup_staging_verilog(step),
-    ):
-        _delete_path(path)
+    _delete_pass_outputs(step)
+    _delete_path(sizer_pre_dp_staging_def(step))
+    _delete_path(sizer_pre_dp_staging_verilog(step))
+    _delete_path(sizer_setup_staging_def(step))
+    _delete_path(sizer_setup_staging_verilog(step))
+
+
+def _needs_post_dp_drv_repair(
+    before_dp: OpenStaDrvSummary | None, after_dp: OpenStaDrvSummary | None
+) -> bool:
+    if after_dp is None:
+        return False
+    before_slew = before_dp.max_slew_violations if before_dp is not None else 0
+    before_cap = before_dp.max_cap_violations if before_dp is not None else 0
+    if after_dp.max_slew_violations > before_slew or after_dp.max_cap_violations > before_cap:
+        return True
+    # A large loss of slew margin near zero can become a violation at WCL_m40.
+    return (
+        before_dp is not None
+        and after_dp.worst_slew_slack < 0.05
+        and after_dp.worst_slew_slack < before_dp.worst_slew_slack - 0.03
+    )
+
+
+def _try_pre_dp_hold(
+    reports: SizerReports,
+    before_dp: OpenStaDrvSummary | None,
+    run_hold: Callable[[], bool],
+) -> None:
+    """Retry once before DP if placement left hold paths too short to repair."""
+    step = reports.step
+    log_path = step.log.file or ""
+    post_dp_slack = parse_dual_corner_slack(log_path, start_offset=reports.log_offset)
+    if post_dp_slack is None or post_dp_slack.min_hold_wns >= 0:
+        return
+    pre_def = sizer_pre_dp_staging_def(step)
+    pre_verilog = sizer_pre_dp_staging_verilog(step)
+    if not pre_def.is_file() or not pre_verilog.is_file():
+        return
+
+    logger.warning("Sizer post-DP hold still open, retrying pre-DP: %s", post_dp_slack)
+    post_dp_log_before = reports.log_before
+    backups: dict[Path, Path] = {}
+    keep_pre_dp = False
+    try:
+        for output in (sizer_staging_def(step), sizer_staging_verilog(step)):
+            backups[output] = output.replace(output.with_name(output.name + ".bak"))
+        shutil.copy2(pre_def, sizer_setup_staging_def(step))
+        shutil.copy2(pre_verilog, sizer_setup_staging_verilog(step))
+        if not run_hold():
+            return
+        pre_dp_slack = parse_dual_corner_slack(log_path, start_offset=reports.log_offset)
+        pre_dp_drv = parse_opensta_drv_summary(
+            log_path, start_offset=reports.log_offset, section="Initial"
+        )
+        keep_pre_dp = (
+            pre_dp_slack is not None
+            and pre_dp_slack.min_hold_wns > post_dp_slack.min_hold_wns
+            and not (post_dp_slack.typ_setup_wns >= 0 and pre_dp_slack.typ_setup_wns < 0)
+            and not _needs_post_dp_drv_repair(before_dp, pre_dp_drv)
+        )
+    finally:
+        if not keep_pre_dp:
+            # The rejected retry can also have logged a hold buffer count.
+            reports.log_end = reports.log_offset
+            reports.log_before = post_dp_log_before
+        for output, backup in backups.items():
+            if keep_pre_dp:
+                backup.unlink()
+            else:
+                backup.replace(output)
+
+
+def _run_hold_with_drv_recovery(
+    workspace: Workspace, step: EccStep, reports: SizerReports, before_dp: OpenStaDrvSummary | None
+) -> bool:
+    log_path = step.log.file or ""
+
+    def run_hold() -> bool:
+        _delete_pass_outputs(step)
+        reports.mark_hold_start()
+        return _run_sizer_pass(
+            step.script.sizer_hold_env or "",
+            step.script.sizer_hold_cmd or "",
+            step=step,
+            output_dir=reports.directory,
+            log_path=log_path,
+            label="Sizer FF hold repair",
+        )
+
+    if not run_hold():
+        return False
+    after_dp = parse_opensta_drv_summary(
+        log_path, start_offset=reports.log_offset, section="Initial"
+    )
+    if _needs_post_dp_drv_repair(before_dp, after_dp):
+        logger.warning(
+            "Sizer post-DP DRV regression: before_dp=%s after_dp=%s", before_dp, after_dp
+        )
+        post_dp_cmd = build_post_dp_config(workspace, step)
+        # Discard the first hold result and repair the refined setup inputs exactly once.
+        _delete_pass_outputs(step)
+        if not _run_sizer_pass(
+            step.script.sizer_env or "",
+            post_dp_cmd,
+            step=step,
+            output_dir=reports.directory,
+            log_path=log_path,
+            label="Sizer post-DP DRV repair",
+        ):
+            return False
+        reports.collect_slew(update_before=False)
+        shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
+        shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
+        if not run_hold():
+            return False
+
+    _try_pre_dp_hold(reports, before_dp, run_hold)
+    return True
 
 
 def run_step(
@@ -176,6 +305,8 @@ def run_step(
 
     sub_flow.reset_stages()
     _delete_published_outputs(step)
+    if not is_preplace and step.script.dir is not None:
+        sizer_post_dp_cmd(step).unlink(missing_ok=True)
 
     if not is_eda_exist() or not is_sizer_runtime_exist():
         logger.error("Sizer tools not available for step %s", step.name)
@@ -217,6 +348,8 @@ def run_step(
     from chipcompiler.replay.capture import capture_step_database
 
     capture_step_database(workspace, step)
+    reports = SizerReports(step, Path(output_dir))
+    setup_log_offset = reports.log_offset
     if not _run_sizer_pass(
         env_path,
         cmd_path,
@@ -228,14 +361,15 @@ def run_step(
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
         return False
 
+    reports.collect_slew()
     if is_preplace:
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Ongoing)
         try:
-            shutil.copy2(
+            move_file_atomic(
                 sizer_staging_def(step), require_path(step.output.def_, "sizer output DEF")
             )
-            shutil.copy2(
+            move_file_atomic(
                 sizer_staging_verilog(step),
                 require_path(step.output.verilog, "sizer output verilog"),
             )
@@ -249,12 +383,18 @@ def run_step(
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Success)
         from chipcompiler.replay.capture import capture_step_database
 
+        reports.publish()
         capture_step_database(workspace, step, final=True)
         return True
 
     hold_libs = min_corner_libs(workspace)
     if hold_libs:
+        before_dp = parse_opensta_drv_summary(
+            log_path, start_offset=setup_log_offset, section="Final"
+        )
         build_hold_config(workspace, step, hold_libs)
+        shutil.copy2(sizer_staging_def(step), sizer_pre_dp_staging_def(step))
+        shutil.copy2(sizer_staging_verilog(step), sizer_pre_dp_staging_verilog(step))
         shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
         if not refine_layout_timing_dp(
             workspace,
@@ -266,18 +406,7 @@ def run_step(
             sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
             sub_flow.update_step(step_name=run_legalization_step, state=StateEnum.Imcomplete)
             return False
-        # Do not let the setup result satisfy the hold-pass output contract if
-        # Sizer exits successfully without writing its requested outputs.
-        _delete_path(sizer_staging_def(step))
-        _delete_path(sizer_staging_verilog(step))
-        if not _run_sizer_pass(
-            step.script.sizer_hold_env or "",
-            step.script.sizer_hold_cmd or "",
-            step=step,
-            output_dir=output_dir,
-            log_path=log_path,
-            label="Sizer FF hold repair",
-        ):
+        if not _run_hold_with_drv_recovery(workspace, step, reports, before_dp):
             sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
             return False
         logger.info("Sizer FF hold repair completed for step %s", step.name)
@@ -314,6 +443,8 @@ def run_step(
             sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)
             return False
 
+        reports.collect_hold()
+        reports.publish()
         published = True
         sub_flow.update_step(step_name=save_data_step, state=StateEnum.Success)
         return True

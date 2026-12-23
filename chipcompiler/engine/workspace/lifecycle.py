@@ -15,9 +15,9 @@ from typing import Any
 from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
 from chipcompiler.engine.snapshot.store import SNAPSHOT_FILENAME, create_engineering_snapshot
 from chipcompiler.engine.workspace.backup import complete_refresh_exchange
-from chipcompiler.engine.workspace.spec import validate_workspace_spec
+from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
-from chipcompiler.rtl2gds import get_flow_builders
+from chipcompiler.utility.filelist import MaterializedFilelist
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
 
@@ -128,6 +128,7 @@ def _create_workspace_from_spec(
     *,
     carried_parameters: Mapping[str, object] | None = None,
     record_snapshot: bool = True,
+    filelist_plan: MaterializedFilelist | None = None,
 ):
     """Create a Workspace from a Spec.
 
@@ -173,7 +174,9 @@ def _create_workspace_from_spec(
             "clock": resolved["design"].get("clockPort", ""),
         }
     )
-    flow_steps = get_flow_builders()[resolved["flow"]["flowId"]]()
+    flow_steps = spec_flow_steps(resolved["flow"])
+    if flow_steps is None:
+        raise WorkspaceLifecycleError("unknown_flow", "The Workspace spec names an unknown flow")
     flow_start = resolved["flow"].get("fromStepId")
     flow_end = resolved["flow"].get("throughStepId")
     flow_id = resolved["flow"]["flowId"]
@@ -186,13 +189,17 @@ def _create_workspace_from_spec(
             "start_step": flow_start or str(getattr(flow_steps[0][0], "value", flow_steps[0][0])),
             "end_step": flow_end or str(getattr(flow_steps[-1][0], "value", flow_steps[-1][0])),
         }
+        if resolved["flow"].get("klayoutSignoff") is True:
+            flow_config["klayout_signoff"] = True
     pdk, pdk_root, pdk_overrides = _bound_pdk(
         resolved["pdk"], _string_keyed_dict(binding_map["pdk"])
     )
 
     generated_filelist: str | None = None
     generated_pdk_config: str | None = None
-    if len(rtl_paths) > 1:
+    if filelist_plan is not None:
+        input_paths["filelist"] = str(filelist_plan.path)
+    elif len(rtl_paths) > 1:
         with tempfile.NamedTemporaryFile(
             "w", encoding="utf-8", suffix=".f", delete=False
         ) as handle:
@@ -213,6 +220,7 @@ def _create_workspace_from_spec(
                 input_paths.get("netlist", "") or (rtl_paths[0] if len(rtl_paths) == 1 else "")
             ),
             input_filelist=input_paths.get("filelist", "") or generated_filelist or "",
+            filelist_plan=filelist_plan,
             golden_verilog=input_paths.get("goldenNetlist", ""),
             sdc=input_paths.get("sdc", ""),
             spef=input_paths.get("spef", ""),
@@ -302,6 +310,7 @@ def update_workspace_from_spec(
     blocking: bool = True,
     retain_backup: bool = False,
     revision_pinned: bool = True,
+    filelist_plan: MaterializedFilelist | None = None,
 ):
     target = Path(target_directory).expanduser().resolve()
     if not target.is_dir():
@@ -317,6 +326,7 @@ def update_workspace_from_spec(
             command_id,
             retain_backup=retain_backup,
             revision_pinned=revision_pinned,
+            filelist_plan=filelist_plan,
         )
 
 
@@ -329,6 +339,7 @@ def _update_workspace_from_spec(
     *,
     retain_backup: bool = False,
     revision_pinned: bool = True,
+    filelist_plan: MaterializedFilelist | None = None,
 ) -> WorkspaceUpdateResult:
     from chipcompiler.engine.snapshot.store import (
         EngineeringSnapshotError,
@@ -395,6 +406,7 @@ def _update_workspace_from_spec(
             bindings,
             carried_parameters=carried,
             record_snapshot=False,
+            filelist_plan=filelist_plan,
         )
         from chipcompiler.data.workspace.execution import (
             declared_step_subprocess,

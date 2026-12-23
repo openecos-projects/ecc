@@ -106,7 +106,9 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
     )
     if not errors:
         # Hold the PDK to what `ecc run` requires of it for this flow target.
-        pdk_problem = run_preflight.pdk_problem_for_project(cfg, entry_flow_config)
+        pdk_problem = run_preflight.pdk_problem_for_project(
+            cfg, entry_flow_config, warnings=entry_warnings
+        )
         errors = [pdk_problem] if pdk_problem else []
 
     if errors:
@@ -317,6 +319,7 @@ def _run_project(
             _attach_skip_steps,
             attach_project_no_clock,
         )
+        from chipcompiler.cli.project.flow_selection import attach_klayout_signoff
         from chipcompiler.cli.project.manifest_flow import (
             attach_insert_steps,
             declared_insert_steps,
@@ -339,6 +342,7 @@ def _run_project(
         )
         flow_config = _attach_lec_engine(flow_config, lec_engine)
         flow_config = attach_project_no_clock(flow_config, cfg)
+        flow_config = attach_klayout_signoff(flow_config, cfg)
         flow_config = attach_insert_steps(flow_config, declared_insert_steps(cfg))
 
     if cfg is None:
@@ -386,7 +390,11 @@ def _run_project(
     if command_input.from_step is not None and command_input.to_step is not None:
         try:
             from chipcompiler.cli.project.config import ProjectNoClockDecisionResolver
-            from chipcompiler.rtl2gds import build_flow_range, resolve_skip_steps
+            from chipcompiler.rtl2gds import (
+                build_flow_range,
+                resolve_klayout_signoff,
+                resolve_skip_steps,
+            )
 
             build_flow_range(
                 command_input.from_step,
@@ -395,6 +403,7 @@ def _run_project(
                     policies or None,
                     materials=ProjectNoClockDecisionResolver(cfg).materials(),
                 ),
+                klayout_signoff=resolve_klayout_signoff(policies or None),
             )
         except ValueError as exc:
             return error("flow_range_invalid", reason=str(exc))
@@ -614,7 +623,7 @@ def _run_workspace(command_input: RunInput, ctx: CommandContext) -> CommandResul
 
     from chipcompiler.cli.project import run_workspace
 
-    # Only manifest projects carry a project.json status to write back.
+    # Only managed projects register runtime processes.
     project_dir = ctx.project_dir if ctx.project_state == "manifest" else None
     return run_workspace.execute_workspace_run(
         command_input,

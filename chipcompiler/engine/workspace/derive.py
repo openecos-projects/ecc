@@ -8,6 +8,8 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.flow.document import FlowStepEntry, load_flow_document
+from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.workspace.config_manifest import (
     refresh_relocated_derived_configs,
     unmodified_derived_configs,
@@ -18,6 +20,7 @@ from chipcompiler.engine.snapshot.store import (
     create_engineering_snapshot,
 )
 from chipcompiler.engine.workspace.clone import copy_workspace_tree
+from chipcompiler.engine.workspace.derive_plan import DerivePlan, plan_derive
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     command_retry_matches,
@@ -33,27 +36,26 @@ from chipcompiler.engine.workspace.paths import (
 from chipcompiler.engine.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME,
     build_upstream_provenance,
+    entry_input_digests,
     read_upstream_provenance,
     write_upstream_provenance,
 )
 from chipcompiler.project.runtime_processes import is_run_history_file
 from chipcompiler.utility.path import path_is_within
 
+_REPLAY_VIEW_FILENAME = "replay-view.json"
 _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
 WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
 
 
-def _validate_fork_steps(source: Path) -> None:
+def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> None:
     """Check ownership before copytree follows links or reset removes any step's outputs."""
-    from chipcompiler.data.flow.document import load_flow_document
-    from chipcompiler.data.step import recorded_step_directory
-
     names: set[str] = set()
     reserved = {"home", "origin", "config", "log", "defview", ".agent"}
     directories: set[str] = set()
-    for record in load_flow_document(source / "home/flow.json").get("steps", []):
+    for record in records:
         name = record["name"]
         directory = recorded_step_directory(record)
         path = source / directory
@@ -81,8 +83,7 @@ def publish_copied_workspace(
     project_id: str = "",
     source_workspace_id: str = "",
     target_workspace_id: str = "",
-    hardlink_top_dirs: frozenset[str] = frozenset(),
-    prepare_workspace: Callable[[Any], None] | None = None,
+    prepare_workspace: Callable[[Any, DerivePlan, dict[str, Any] | None], None],
     rewrite_target: Callable[[Path, Path], None] | None = None,
     commit_workspace: WorkspacePublisher | None = None,
 ) -> Any:
@@ -119,7 +120,21 @@ def publish_copied_workspace(
                         return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
-        _validate_fork_steps(source)
+        if not (source / "home" / SNAPSHOT_FILENAME).is_file():
+            raise WorkspaceLifecycleError(
+                "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
+            )
+        records = load_flow_document(source / "home/flow.json").get("steps", [])
+        _validate_fork_steps(source, records)
+        prior_provenance = read_upstream_provenance(source)
+        plan = plan_derive(
+            source,
+            records,
+            reset_from_step=command_spec["resetFromStep"],
+            through_step=command_spec.get("throughStep", ""),
+            bounded=command_spec.get("bounded"),
+            prior_provenance=prior_provenance,
+        )
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -127,7 +142,16 @@ def publish_copied_workspace(
             def ignore_source_history(path: str, names: list[str]) -> list[str]:
                 directory = Path(path)
                 if directory == source:
-                    return [".agent"]
+                    return [".agent", *plan.skip_dirs]
+                if directory.parent == source and directory.name in plan.reset_dirs:
+                    return [
+                        name
+                        for name in names
+                        if name in {"output", "data", "feature", "analysis", "report", "log"}
+                        and (directory / name).is_dir()
+                    ]
+                if directory == source / "home":
+                    return [name for name in names if name == _REPLAY_VIEW_FILENAME]
                 if directory == source / "log":
                     return [name for name in names if is_run_history_file(name)]
                 return []
@@ -135,7 +159,7 @@ def publish_copied_workspace(
             copy_workspace_tree(
                 source,
                 staging,
-                hardlink_top_dirs=hardlink_top_dirs,
+                hardlink_top_dirs=plan.hardlink_dirs,
                 ignore=ignore_source_history,
             )
             home = staging / "home"
@@ -143,17 +167,18 @@ def publish_copied_workspace(
                 STALE_SNAPSHOT_FILENAME,
                 _RUNTIME_COMMANDS_FILENAME,
                 _WORKSPACE_COMMANDS_FILENAME,
-                UPSTREAM_PROVENANCE_FILENAME,
             ):
                 (home / name).unlink(missing_ok=True)
 
+            # Hydrate the source entry binding before discarding its provenance:
+            # a step-local golden may refer to that same origin file.
             workspace = load_workspace(staging)
+            (home / UPSTREAM_PROVENANCE_FILENAME).unlink(missing_ok=True)
             if workspace is None:
                 raise WorkspaceLifecycleError(
                     "workspace_invalid", f"Workspace cannot be opened: {source}"
                 )
-            if prepare_workspace is not None:
-                prepare_workspace(workspace)
+            prepare_workspace(workspace, plan, prior_provenance)
 
             snapshot = create_engineering_snapshot(
                 workspace, workspace_id=target_workspace_id or None, cause=cause
@@ -174,6 +199,7 @@ def publish_copied_workspace(
                         "workspacePath": str(target),
                         "sourceWorkspaceId": source_workspace_id,
                         "request": command_spec,
+                        "summary": plan.summary(),
                     },
                 )
 
@@ -236,11 +262,6 @@ def derive_workspace(
     target = Path(target_directory).expanduser().resolve()
     if step_subprocess is not None and not isinstance(step_subprocess, bool):
         raise WorkspaceLifecycleError("invalid_value", "step_subprocess must be a boolean")
-    if not (source / "home" / SNAPSHOT_FILENAME).is_file():
-        raise WorkspaceLifecycleError(
-            "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
-        )
-
     command_spec = {
         "directory": str(source),
         "targetDirectory": str(target),
@@ -249,25 +270,17 @@ def derive_workspace(
         **({"bounded": bounded} if bounded is not None else {}),
         **({"stepSubprocess": step_subprocess} if step_subprocess is not None else {}),
     }
-    prior_provenance = read_upstream_provenance(source)
-    source_id = source_workspace_id or source.name
-    hardlink_top_dirs = _plan_hardlink_top_dirs(
-        source,
-        reset_from_step=reset_from_step,
-        through_step=through_step,
-        bounded=bounded,
-    )
 
-    def prepare_workspace(workspace: Any) -> None:
+    def prepare_workspace(
+        workspace: Any, plan: DerivePlan, prior_provenance: dict[str, Any] | None
+    ) -> None:
         _prepare_derived_flow(
             workspace,
-            reset_from_step,
+            plan,
             through_step,
             source=source,
             target=target,
-            bounded=bounded,
-            source_workspace_id=source_id,
-            source_workspace_path=source,
+            source_workspace_id=source_workspace_id or source.name,
             prior_provenance=prior_provenance,
         )
         if step_subprocess is not None:
@@ -304,84 +317,88 @@ def derive_workspace(
         project_id=project_id,
         source_workspace_id=source_workspace_id,
         target_workspace_id=target_workspace_id,
-        hardlink_top_dirs=hardlink_top_dirs,
         prepare_workspace=prepare_workspace,
         rewrite_target=rewrite_target,
         commit_workspace=commit_workspace,
     )
 
 
-def _use_bounded_derive(step_names: list[str], through_step: str, *, bounded: bool | None) -> bool:
-    if not through_step:
-        return False
-    if bounded is True:
-        return True
-    from chipcompiler.data import StepEnum, inserted_step_kind
-
-    terminal_steps = [name for name in step_names if not inserted_step_kind(name)]
-    return not (
-        terminal_steps
-        and through_step == StepEnum.HARDEN.value
-        and terminal_steps[-1] == StepEnum.HARDEN.value
-    )
-
-
-def _plan_hardlink_top_dirs(
+def _derive_provenance(
+    workspace,
+    plan: DerivePlan,
     source: Path,
-    *,
-    reset_from_step: str,
-    through_step: str,
-    bounded: bool | None,
-) -> frozenset[str]:
-    if not reset_from_step:
-        return frozenset()
-    from chipcompiler.data import StateEnum
-    from chipcompiler.data.flow.document import load_flow_document
-    from chipcompiler.data.step import recorded_step_directory
+    source_workspace_id: str,
+    prior: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Capture the physical handoff before resetting steps or pruning outputs."""
+    from chipcompiler.data import StepEnum
+    from chipcompiler.engine.signoff.lineage import _predecessor_design_step
 
-    try:
-        document = load_flow_document(source / "home" / "flow.json")
-    except Exception:
-        return frozenset()
-    records = document.get("steps", [])
-    if not isinstance(records, list):
-        return frozenset()
-    step_names = [
-        str(record.get("name", ""))
-        for record in records
-        if isinstance(record, dict) and record.get("name")
-    ]
-    if reset_from_step not in step_names:
-        return frozenset()
-    start_index = step_names.index(reset_from_step)
-    use_bounded = _use_bounded_derive(step_names, through_step, bounded=bounded)
-    dirs: set[str] = set()
-    for record in records[:start_index]:
-        if not isinstance(record, dict) or record.get("state") != StateEnum.Success.value:
-            continue
-        try:
-            dirs.add(recorded_step_directory(record))
-        except ValueError:
-            continue
-    if not use_bounded:
-        dirs.add("origin")
-    return frozenset(dirs)
+    records = workspace.flow.steps()
+    names = [row["name"] for row in records]
+    # The operation is reported by plan.summary(); provenance identifies the
+    # producer of the design in origin, not necessarily the most recent fork.
+    has_handoff = bool(
+        prior and prior.get("mode") == "bounded" and StepEnum.SYNTHESIS.value not in names
+    )
+    if plan.mode == "full_reset":
+        return prior if has_handoff else None
+    entry = plan.reset_steps[0]
+    if entry == StepEnum.SYNTHESIS.value:
+        return None
+
+    provenance = build_upstream_provenance(
+        workspace,
+        mode=plan.mode,
+        source_workspace_id=source_workspace_id,
+        source_workspace_path=source,
+        branch_step=entry,
+        entry_step=entry,
+        end_step=plan.reset_steps[-1],
+        inherited_step_names=(
+            plan.preserved_steps if plan.mode == "continuation" else names[: names.index(entry)]
+        ),
+        prior_provenance=prior,
+        attempt_workspace_dir=source,
+    )
+    if prior and has_handoff:
+        inherited_steps = {
+            **prior.get("inherited_steps", {}),
+            **provenance["inherited_steps"],
+        }
+        if plan.mode == "continuation":
+            # A prefix without accepted attempts or output hashes adds no verifiable
+            # evidence. Otherwise seal the entire prefix under the bounded handoff.
+            if not any(
+                "attempt_id" in step or "outputs" in step
+                for step in provenance["inherited_steps"].values()
+            ):
+                return prior
+            return {**prior, "inherited_steps": inherited_steps}
+        if _predecessor_design_step(records, entry) is None:
+            # Dropping only analysis/checker steps does not add a design producer.
+            return {
+                **prior,
+                "entry_step": entry,
+                "end_step": plan.reset_steps[-1],
+                "inherited_steps": inherited_steps,
+            }
+        provenance["inherited_steps"] = inherited_steps
+    return provenance
 
 
 def _prepare_derived_flow(
     workspace,
-    reset_from_step: str,
+    plan: DerivePlan,
     through_step: str,
     *,
-    source: Path | None = None,
-    target: Path | None = None,
-    bounded: bool | None = None,
-    source_workspace_id: str = "",
-    source_workspace_path: Path | None = None,
-    prior_provenance: dict[str, Any] | None = None,
+    source: Path,
+    target: Path,
+    source_workspace_id: str,
+    prior_provenance: dict[str, Any] | None,
 ) -> None:
     from chipcompiler.analysis.qor import report_path
-    from chipcompiler.data import StepEnum
+    from chipcompiler.data import StepEnum, prepare_workspace_for_rerun, update_step_config
     from chipcompiler.engine.workspace.reset import (
         build_flow_for_workspace,
         prepare_steps_for_rerun,
@@ -392,91 +409,52 @@ def _prepare_derived_flow(
     # Tool initialization regenerates checklists and subflows, including upstream ones.
     engine_flow = build_flow_for_workspace(workspace, create_step_workspaces=False)
     engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
-    step_names = [str(getattr(step, "name", "")) for step in engine_flow.workspace_steps]
-    use_bounded = _use_bounded_derive(step_names, through_step, bounded=bounded)
-    if use_bounded:
-        from chipcompiler.engine.workspace.derive_range import bound_derived_flow, bounded_indices
+    provenance = _derive_provenance(workspace, plan, source, source_workspace_id, prior_provenance)
+    if plan.mode == "full_reset":
+        prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
+    elif plan.mode == "bounded":
+        from chipcompiler.engine.workspace.derive_range import bound_derived_flow
 
-        start, end = bounded_indices(step_names, reset_from_step, through_step)
-        inherited_names = step_names[:start]
-        prior_inherited = (
-            build_upstream_provenance(
-                workspace,
-                mode="bounded",
-                source_workspace_id=source_workspace_id,
-                source_workspace_path=source_workspace_path or Path(workspace.directory),
-                branch_step=reset_from_step or step_names[start],
-                entry_step=step_names[start],
-                end_step=step_names[end],
-                inherited_step_names=inherited_names,
-                prior_provenance=prior_provenance,
-            )
-            if source_workspace_path is not None
-            else None
+        bound_derived_flow(
+            workspace,
+            engine_flow,
+            plan.reset_steps[0],
+            through_step,
+            source=source,
+            pruned_dirs=plan.pruned_dirs,
         )
-        bound_derived_flow(workspace, engine_flow, reset_from_step, through_step)
         _prune_derived_checklist(workspace, engine_flow.workspace_steps)
-        if prior_inherited is not None and source_workspace_path is not None:
-            provenance = build_upstream_provenance(
-                workspace,
-                mode="bounded",
-                source_workspace_id=source_workspace_id,
-                source_workspace_path=source_workspace_path,
-                branch_step=reset_from_step or step_names[start],
-                entry_step=step_names[start],
-                end_step=step_names[end],
-                inherited_step_names=(),
-                entry_verilog=getattr(workspace.design, "origin_verilog", None),
-                entry_def=getattr(workspace.design, "origin_def", None),
-                golden_verilog=getattr(workspace.design, "golden_verilog", None),
-                prior_provenance=prior_provenance,
+        if provenance is not None:
+            design = workspace.design
+            provenance["entry_inputs"] = entry_input_digests(
+                workspace.directory, design.origin_verilog, design.origin_def, design.golden_verilog
             )
-            provenance["inherited_steps"] = prior_inherited["inherited_steps"]
-            write_upstream_provenance(workspace.directory, provenance)
-    elif reset_from_step:
-        reset_steps = _reset_step_suffix(engine_flow, reset_from_step)
-        if source is not None and target is not None:
-            # Retained checklist evidence can contain absolute paths. Rebase them
-            # before save_ledger computes the digest shared with the snapshot.
-            workspace.flow.data = _rewrite_json_value(
-                workspace.flow.data,
-                lambda value: replace_path_prefix(value, str(source), str(target)),
-            )
-        start_index = len(engine_flow.workspace_steps) - len(reset_steps)
-        inherited_names = step_names[:start_index]
-        entry_step_obj = reset_steps[0]
-        entry_verilog = getattr(getattr(entry_step_obj, "input", None), "verilog", None)
-        entry_def = getattr(getattr(entry_step_obj, "input", None), "def_", None)
-        golden_verilog = getattr(workspace.design, "golden_verilog", None)
-        if golden_verilog is None:
-            for step in engine_flow.workspace_steps[:start_index]:
-                if getattr(step, "name", "") == StepEnum.SYNTHESIS.value:
-                    candidate = getattr(getattr(step, "output", None), "verilog", None)
-                    if candidate is not None and Path(candidate).is_file():
-                        golden_verilog = Path(candidate)
-                    break
+    else:
+        start_index = len(plan.preserved_steps)
+        reset_steps = engine_flow.workspace_steps[start_index:]
+        # Rebase retained checklist evidence before save_ledger computes its digest.
+        workspace.flow.data = _rewrite_json_value(
+            workspace.flow.data,
+            lambda value: replace_path_prefix(value, str(source), str(target)),
+        )
         prepare_steps_for_rerun(workspace, engine_flow, reset_steps)
         _prune_derived_checklist(workspace, reset_steps)
-        if inherited_names and source_workspace_path is not None:
-            provenance = build_upstream_provenance(
-                workspace,
-                mode="continuation",
-                source_workspace_id=source_workspace_id,
-                source_workspace_path=source_workspace_path,
-                branch_step=reset_from_step,
-                entry_step=reset_from_step,
-                end_step=step_names[-1] if step_names else reset_from_step,
-                inherited_step_names=inherited_names,
-                entry_verilog=entry_verilog,
-                entry_def=entry_def,
-                golden_verilog=golden_verilog,
-                prior_provenance=prior_provenance,
+        if provenance is not None and provenance["mode"] == "continuation":
+            entry = reset_steps[0].input
+            golden = workspace.design.golden_verilog
+            if golden is None and StepEnum.SYNTHESIS.value in plan.preserved_steps:
+                synthesis = engine_flow.workspace_steps[
+                    plan.preserved_steps.index(StepEnum.SYNTHESIS.value)
+                ]
+                golden = synthesis.output.verilog
+            provenance["entry_inputs"] = entry_input_digests(
+                workspace.directory, entry.verilog, entry.def_, golden
             )
-            write_upstream_provenance(workspace.directory, provenance)
-    else:
-        from chipcompiler.data import prepare_workspace_for_rerun
-
-        prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
+    if provenance is not None:
+        if provenance["mode"] == "bounded":
+            # Step creation leaves the shared DB configured for the last builder.
+            update_step_config(workspace, engine_flow.workspace_steps[0])
+        write_upstream_provenance(workspace.directory, provenance)
 
 
 def _sweep_stale_staging(target: Path) -> None:
@@ -487,24 +465,6 @@ def _sweep_stale_staging(target: Path) -> None:
             continue
         shutil.rmtree(sibling)
         Path(f"{sibling}.lock").unlink(missing_ok=True)
-
-
-def _reset_step_suffix(engine_flow, reset_from_step: str) -> list:
-    identity = str(reset_from_step)
-    workspace_steps = list(getattr(engine_flow, "workspace_steps", []))
-    index = next(
-        (
-            position
-            for position, step in enumerate(workspace_steps)
-            if str(getattr(step, "name", "")) == identity
-        ),
-        -1,
-    )
-    if index < 0:
-        raise WorkspaceLifecycleError(
-            "flow_step_not_found", f"Flow Step not found: {reset_from_step}"
-        )
-    return workspace_steps[index:]
 
 
 def _prune_derived_checklist(workspace, reset_steps) -> None:

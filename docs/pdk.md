@@ -53,7 +53,7 @@ outright and reports every net that needs it as unrouted. Keep
 `gpugr_bottom_routing_layer` above the rail layer named by
 `floorplan_ecc.json`.
 
-Adding a *new ICS55 release* takes two edits in `chipcompiler/data/pdk.py`,
+Adding a *new ICS55 release* takes two edits in `chipcompiler/data/pdk/builtins.py`,
 because the marker allowlist is closed by design:
 
 1. accept the new marker in `_ics55_release()`;
@@ -86,18 +86,16 @@ Per-project one-offs still belong in `config_overrides`.
 
 ## RC extraction inputs
 
-`rcx_ecc.json` supplies native iRCX with a `mapping_file` and a nonempty
+`rcx_ecc.json` supplies native iRCX with a required `mapping_file` and a nonempty
 `corners` list. Each corner declares its `name`, `temperature` values,
-`process_file` (ITF or `.tech`), and `captab_file`. The native interface also accepts
-the legacy `itf_file` spelling. Relative process, capacitance-table and
+`process_file` (ITF), and `captab_file`. Relative process, capacitance-table and
 mapping paths are resolved against the PDK root; absolute paths are preserved.
 
-The ICS55 v2 profile uses the public `techfile/ICsprout55_<corner>.tech` and
-`.captab` files (PDK commit `daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e` or later).
-ECC copies the profile's layer-name map to `config/rcx_layers.map` unless an
-explicit `mapping_file` is supplied. These process files use the same layer
-names as the design, so the mapping is an identity mapping, not process data.
-The legacy v1 profile instead expects the external files under `<root>/corners/`
+The ICS55 v2 profile reads all RCX inputs directly from the PDK (commit
+`525ac37736bc43223259d853e20314f5bf60fe33` or later):
+`techfile/itf/ICsprout55_lefdef.map`, `techfile/itf/ICsprout55_<corner>.itf`,
+and `techfile/signoff/ICsprout55_<corner>.captab`.
+The legacy v1 profile expects the external files under `<root>/corners/`
 and `ICsprout_55LLULP_1P6M_5lc_V1p1_cell.map` there.
 Neither map is the numeric GDS stream-out `techfile/icsprout55.layermap`.
 Custom PDKs supply the same schema through `ecc-configs/ecc/rcx_ecc.json`.
@@ -112,23 +110,25 @@ For example, the v2 Cbest entry is:
 {
   "name": "Cbest",
   "temperature": [-40, 125],
-  "process_file": "techfile/ICsprout55_Cbest.tech",
-  "captab_file": "techfile/ICsprout55_Cbest.captab"
+  "process_file": "techfile/itf/ICsprout55_Cbest.itf",
+  "captab_file": "techfile/signoff/ICsprout55_Cbest.captab"
 }
 ```
 
-iRCX requires P-format tables and uses its
-independent nearest-neighbor grid for capacitance. The corresponding `.tech`
-still supplies process geometry and resistance. All configured RC/temperature
-pairs are extracted in one native lifecycle, each with its own SPEF. ECC does
-not set `IRCX_MULTI_*` environment variables or split the run in Python.
+iRCX requires P-format signoff tables under `techfile/signoff/` and uses its
+independent nearest-neighbor grid for capacitance. The corresponding `.itf`
+supplies process geometry and resistance, bound to LEF/DEF design layer names
+through `mapping_file`. All configured RC/temperature pairs are extracted in one
+native lifecycle, each with its own SPEF. ECC does not set `IRCX_MULTI_*`
+environment variables or split the run in Python.
 Legacy A/B capacitance tables are not accepted by the current native extractor;
 custom and legacy PDK profiles must provide compatible P-grid tables.
 
-P-table layer names must match the process model; ECC does not rename them or
-rewrite the PDK. Each native P corner writes `cap_extractor/<index>/multi_stats.txt`.
-Missing grid contexts fail extraction instead of silently omitting capacitance.
-Native etch-geometry errors remain errors; switching tables does not bypass them.
+Signoff P-table layer names must match the LEF/DEF design layer names; ECC does
+not rename them or rewrite the PDK. Each native P corner writes
+`cap_extractor/<index>/multi_stats.txt`. Missing grid contexts fail extraction
+instead of silently omitting capacitance. Native etch-geometry errors remain
+errors; switching tables does not bypass them.
 
 ## Cell-name overrides
 
@@ -144,3 +144,17 @@ all three of `tech`, `lefs` and `libs` and omits `gds`, preflight skips
 the inherited GDS check. Supplying `gds` explicitly enables validation of
 that list. A manual view set that passes preflight still needs the matching
 GDS libraries for a complete stream-out.
+
+### Check macro layouts before stream-out
+
+`ecc pdk verify` compares the exact names of LEF `CLASS BLOCK` masters
+with cells in the GDS libraries used for merging. A file name alone cannot
+establish coverage. `ecc check` and run preflight perform this check for
+flows that include `filler` or `harden`. A missing layout produces a
+`missing_macro_gds` warning with the affected `masters`. An unreadable
+library produces `macro_gds_unverified`. Warnings are advisory because
+a LEF may also describe unused macros. Existing file validation still applies.
+
+For any listed block used by the design, include its physical layout in
+`pdk.gds`. Preserve the standard-cell and IO libraries when setting the full
+list. Repeat `ecc pdk verify --json` and review the merge report after hardening.

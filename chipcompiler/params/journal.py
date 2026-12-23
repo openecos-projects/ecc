@@ -4,6 +4,7 @@ import os
 from collections.abc import Collection, Mapping
 from copy import deepcopy
 
+from chipcompiler.data.config_params.floorplan import FLOORPLAN_MODE_PARAMS
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema, validate_value
 from chipcompiler.data.step_parameters import (
     STEP_PARAMS_KEY,
@@ -20,6 +21,7 @@ from chipcompiler.data.workspace.parameters import (
     set_workspace_param,
     unset_workspace_param,
     update_workspace_param_value,
+    workspace_param_default,
     workspace_param_diff,
     workspace_param_step,
     workspace_param_value,
@@ -29,6 +31,7 @@ from chipcompiler.data.workspace.sdc_inputs import EXPLICIT_FREQUENCY_KEY
 from .targets import MISSING, stored_value
 
 __all__ = [
+    "FLOORPLAN_MODE_PARAMS",
     "PARAM_SOURCES_KEY",
     "WORKSPACE_PARAM_OVERRIDES_KEY",
     "carried_parameters",
@@ -36,6 +39,7 @@ __all__ = [
     "set_workspace_param",
     "unset_workspace_param",
     "update_workspace_param_value",
+    "workspace_param_default",
     "workspace_param_diff",
     "workspace_param_step",
     "workspace_param_value",

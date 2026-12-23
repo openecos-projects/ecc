@@ -51,55 +51,71 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
     if ctx.manifest_error:
         return _manifest_error_result(ctx)
 
-    from chipcompiler.cli.inspection.discovery import (
-        _safe_steps,
-        get_run_status,
-        read_flow_json,
-    )
+    from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
     from chipcompiler.cli.inspection.failure import failure_fields
     from chipcompiler.cli.inspection.notices import status_notice_fields
+    from chipcompiler.cli.inspection.runtime import runtime_fields
+    from chipcompiler.project.manifest import ManifestError, ManifestWorkspace, load_manifest
+    from chipcompiler.project.workspace_state import (
+        project_workspace_state,
+        read_workspace_flow_ledger,
+    )
 
-    flow_data = read_flow_json(run_dir)
     display_run = ctx.run_id or os.path.basename(run_dir)
     project = ctx.project
-
-    if flow_data is None:
-        return CommandResult.err(
-            [
-                {
-                    "workspace_id": display_run,
-                    "status": "missing",
-                    "workspace": run_dir,
-                    "start_cmd": disclosure_cmd("ecc run", project, ctx.run_id),
-                }
-            ]
+    manifest = None
+    if ctx.project_state == "manifest":
+        try:
+            manifest = load_manifest(ctx.project_dir)
+        except ManifestError as exc:
+            return CommandResult.err([error_record("manifest_invalid", reason=str(exc))])
+        entry = next(
+            (
+                w
+                for w in manifest.workspaces
+                if w.workspace_id == ctx.run_id and w.workspace_path == run_dir
+            ),
+            None,
         )
+        if entry is None:
+            return CommandResult.err(
+                [error_record("workspace_not_declared", workspace_id=ctx.run_id)]
+            )
+    else:
+        entry = ManifestWorkspace(display_run, run_dir, "", "", "not_started")
 
-    if not isinstance(flow_data, dict):
-        return CommandResult.err(
-            [
-                {
-                    "workspace_id": display_run,
-                    "status": "corrupt",
-                    "workspace": run_dir,
-                    "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
-                    "log_cmd": disclosure_cmd("ecc log", project, ctx.run_id),
-                }
-            ]
-        )
+    ledger = read_workspace_flow_ledger(run_dir, validate_records=True)
+    state = project_workspace_state(manifest, entry, ledger=ledger)
+    # Unlike list/report, status describes execution even for archived workspaces.
+    running = state.run_state in {"running", "running_remote"}
+    run_status = ledger.raw_flow_status or state.flow_state
+    if running:
+        run_status = "running"
+    elif state.runtime.needs_attention:
+        run_status = "orphaned"
+    summary = {
+        "workspace_id": display_run,
+        "status": run_status,
+        "workspace": run_dir,
+        "flow_state": state.flow_state,
+        "run_state": state.run_state,
+        **runtime_fields(state, ctx.project_dir),
+    }
+    if state.archived:
+        summary["archived"] = True
+    if run_status == "missing":
+        summary["start_cmd"] = disclosure_cmd("ecc run", project, ctx.run_id)
+        return CommandResult.err([summary])
 
-    run_status = get_run_status(flow_data)
-    records = [
-        {
-            "workspace_id": display_run,
-            "status": run_status,
-            "workspace": run_dir,
-            "inspect_cmd": disclosure_cmd("ecc status", project, ctx.run_id),
-            "log_cmd": disclosure_cmd("ecc log", project, ctx.run_id),
-        }
-    ]
+    summary["inspect_cmd"] = disclosure_cmd("ecc status", project, ctx.run_id)
+    summary["log_cmd"] = disclosure_cmd("ecc log", project, ctx.run_id)
+    records = [summary]
+    if ledger.availability != "available":
+        if running and ledger.availability == "missing":
+            return CommandResult.ok(records)
+        return CommandResult.err(records)
 
-    steps = _safe_steps(flow_data)
+    steps = list(ledger.steps)
     stale = _stale_steps(run_dir, steps)
     for step in steps:
         step_token = step.get("name", "")
@@ -113,12 +129,12 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
         stale_step = stale.get(str(step.get("name", "")))
         if stale_step is not None:
             record.update(stale=True, stale_from=_stale_sources(stale_step))
-            if "rerun_cmd" not in records[0]:
-                records[0]["rerun_cmd"] = disclosure_cmd(
+            if "rerun_cmd" not in summary:
+                summary["rerun_cmd"] = disclosure_cmd(
                     f"ecc run --from {step_token}", project, ctx.run_id
                 )
-        if isinstance(step.get("checklist_status"), dict):
-            projection = step["checklist_status"]
+        projection = step_checklist_projection(step)
+        if projection is not None:
             record.update(
                 checklist_status=projection.get("status"),
                 checklist_blocked=bool(projection.get("blocked")),

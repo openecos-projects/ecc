@@ -186,6 +186,7 @@ Commands:
   doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
   chipview      Open a workspace step's saved geometry snapshot in Chip Viewer
   gdsview       Open a workspace step's GDS in the KLayout viewer
+  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
   init          Create a new ECC project
   check         Validate the current project setup
   run           Run the configured RTL-to-GDS flow
@@ -249,11 +250,13 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | `ecc version` | 查看运行时、组件与工具版本（`--json` 输出机器可读契约） | §2 |
 | `ecc doc TOPIC` | 终端阅读内置指南（`config` / `ug` / `tutorial`） | §1.5 |
 | `ecc gdsview` | 在 KLayout 中打开 workspace step 的 GDS | §13 |
+| `ecc defview` | 从 DEF 或 DEF.GZ 生成几何数据 | §13.5 |
 | `ecc chipview` | 打开 workspace step 的 geometry snapshot | §14 |
 | `ecc fe ...` | 运行 ECC-FE RTL 前端；参数原样交给 `ecc-fe` | §14.5 |
 | `ecc init NAME` | 创建项目骨架 | §3 |
 | `ecc check` | 校验项目配置、RTL 源与 PDK 内容 | §4 |
 | `ecc run` | 执行 flow（新建/续跑/范围/单步，项目与 workspace 模式） | §5 |
+| `ecc workspace list` | 查看清单中所有工作区的当前状态 | §6 |
 | `ecc status` | run 与步骤进度速查 | §6 |
 | `ecc log [STEP]` | 列出或查看日志 | §7 |
 | `ecc config [STEP]` | 查看解析后的项目/步骤配置 | §8 |
@@ -835,8 +838,11 @@ $ jq -c '{event, level, message}' default/log/<run_id>.events.jsonl | tail -3
 ## 6. status — 查看 run 与步骤状态
 
 ```bash
+ecc workspace list [--project DIR] [--plain|--json]
 ecc status [--project DIR] [--workspace NAME] [--plain|--json]
 ```
+
+`ecc workspace list` 根据运行进程登记和流程账本推导每行的 `status`，不直接采用 `project.json` 的旧字段 `workspaces[].status`。已归档的工作区优先显示 `archived`；其余工作区优先显示 `running` 或 `orphaned`，否则显示 `flow_state`（`not_started`、`in_progress`、`ongoing`、`success`、`failed`、`missing` 或 `corrupt`）。`--json` 和 `--plain` 始终给出 `flow_state` 和 `run_state`，包括归档行。`active` 仅表示未归档，不表示正在运行。单个工作区缺失或损坏只影响该行。
 
 `status` 是轻量进度速查；完整的分步证据报告用 `ecc report step`（§12.4）。
 `--workspace` 是已存在的受管 workspace 名称，可与 `--project` 组合。`--json`
@@ -860,7 +866,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -871,13 +877,19 @@ $ ecc status
     ...
 
 $ ecc status --plain
-workspace_id=default status=failed workspace=/tmp/gcd/default inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
+workspace_id=default status=failed workspace=/tmp/gcd/default flow_state=failed run_state=idle inspect_cmd="ecc status --workspace default" log_cmd="ecc log --workspace default"
 step=synthesis tool=yosys status=success runtime=0:0:17 log_cmd="ecc log synthesis --workspace default"
 step=lec@synthesis tool=kepler_formal status=success runtime=0:0:1 log_cmd="ecc log lec@synthesis --workspace default"
 ...
 ```
 
-run 级状态取全部步骤的聚合：`success / partial / failed / ongoing / unstart`（flow.json 缺失/损坏时为 `missing / corrupt`；`partial` 表示范围重跑后成功与未开始步骤并存）；步骤级状态为 `success / incomplete / unstart / ongoing / pending / invalid`。新 workspace 还可能在 step 记录中包含 `checklist_status`、`checklist_blocked` 和 `checklist_failed_items`；旧 workspace 没有这些字段时保持原输出。综合级 LEC 未证明时步骤失败并终止流程。
+`ecc status` 的首条记录分别给出 `run_state` 和 `flow_state`。即使工作区已归档（`archived=true`），也会报告执行情况：
+
+- `running`：本机进程存活，或登记在远端（`running_remote`，本机无法确认存活）。启动后尚未产生 `flow.json` 时返回 0，`flow_state=missing`。
+- `orphaned`：本机登记进程已失效、受管工作区存在未登记且可恢复的 `Ongoing` 步骤，或登记信息损坏（`invalid_runtime`）。请查看 `runtime_issue`，仅在给出 `reconcile_cmd` 时按提示恢复。查询本身不会修复状态。
+- `idle` 时，`status` 保留账本聚合值 `success / partial / failed / ongoing / unstart`（`partial` 表示成功与未开始步骤并存），账本缺失或损坏时为 `missing / corrupt`。账本可读时返回 0 并列出步骤明细，即使存在孤儿运行；不可用时除上述启动场景外返回 1。
+
+步骤级状态为 `success / incomplete / unstart / ongoing / pending / invalid`。新 workspace 还可能在 step 记录中包含 `checklist_status`、`checklist_blocked` 和 `checklist_failed_items`；旧 workspace 没有这些字段时保持原输出。综合级 LEC 未证明时步骤失败并终止流程。
 
 ## 6.5. process — 查看、取消或恢复运行进程
 
@@ -1020,6 +1032,8 @@ ecc project doctor [--fix]            # 交叉核对 project.json 与 workspace 
 `project set` 和 `project apply` 仍会写入 `[design]` 的 `clock_port` / `frequency_mhz`，
 同时输出 `warning=timing_inputs_override_design`，说明这些声明不能覆盖时序文件。
 修改时钟请编辑该文件中的 `create_clock` 命令，再创建新的 workspace。
+旧工作区快照可能用 `sdc.clock_list` 保存时钟。新的时序输入文件使用 `primary_clocks`。
+同时用这两个字段定义时钟会报错。
 
 `project set`/`unset`/`add`/`remove` 对 manifest 项目也走同一条原子更新路径，立即同步
 `project.json.base_design`；`project apply` 可把多项修改打包成一次原子 manifest 更新
@@ -1165,7 +1179,7 @@ $ ecc workspace refresh default --keep-backup   # 被替换的目录保留为归
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # 创建并登记空的受管 workspace（不运行）
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # 从已有 workspace 的状态延续出新 workspace；
                                     # 不给 TARGET 时在终端中选择
 ecc workspace archive <NAME>        # 标记归档：保留在磁盘上，但退出自动选择
@@ -1193,12 +1207,20 @@ workspace（`status=refreshed`），已保存的流程保持不变，带 `--from
 因此反复调整某一步骤就是一串 fork：fork、改参数、运行、比较，再从较好的那个继续 fork。`--from STEP` 会重置该步骤及后续步骤，保留此前
 步骤的完成状态和输出。从选定输出继续时，应传入**下一个可运行步骤**；例如
 `ecc workspace fork source trial --from pre_floorplan` 会保留 Synthesis 的输出。
-不传 `--from` 时重置全部步骤。
-增加 `--to STEP` 后，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
-时从源工作区的首步开始。入口步骤原本使用的网表、DEF 和约束会复制到新工作区的 `origin/`，
-因此无需将此前步骤重新加入流程。例如，
+不传 `--from` 或指定首步时，默认重置全部步骤，不复制待重置步骤的历史产物。
+
+`--to STEP` 通常会创建有界流程，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
+时从源工作区的首步开始。如果 `harden` 是源流程的终点，`--to harden` 默认等同于省略 `--to`；
+要强制裁剪范围，请加 `--bounded`。有界 fork 将入口所需的网表、DEF 和约束冻结到 `origin/`，
+并移除范围外的步骤目录，只保留范围内步骤仍需读取的上游依赖目录（例如 STA 所需的 RCX 各角 SPEF）。例如，
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement`
 只生成这两个步骤，并使用源 Synthesis 输出作为输入。
+
+fork 结果中的 `mode` 表示全量重置（`full_reset`）、从指定步骤继续（`continuation`）或有界流程（`bounded`）。
+`preserved_steps` 和 `reset_steps` 按流程顺序列出保留状态和重置的步骤。有界流程的 `preserved_steps`
+为空，`reset_steps` 只列出所选范围；保留依赖目录不会把上游步骤加回流程。
+使用同一 `--command-id` 重试相同请求时，返回首次提交的摘要。
+
 fork 的快照使用目标 workspace ID，初始 revision 为 1。
 随后可用 `ecc param edit --workspace trial` 或
 `ecc param apply --workspace trial --set KEY=VALUE ...` 修改目标参数，不影响源 workspace。
@@ -1476,6 +1498,11 @@ workspace 作用域下 `--step STEP` 进一步把批次限制为该步骤可配�
 `parameter_not_applicable`），并把不带步骤的按步骤键补全为该步骤（`--step placement --set place.target_density=0.7`）；`--expected-revision`/`--command-id`/`--no-wait`
 承载自动化契约（见 §5.1）。
 
+当已发布的步骤产物已经包含本次修改时，可用
+`ecc param apply --workspace NAME --step STEP --set KEY=VALUE --commit-step-output`。
+所选步骤必须已成功，且是这批修改最早影响的步骤。ECC 保留该步骤的有效产物，
+只把后续步骤标为待运行。
+
 `param edit` 是 `param apply` 的交互形式，作用于项目（`ecc.toml`），或以
 `--workspace NAME` 作用于一个 workspace。它先列出参数组（各组参数数、覆盖数和待保存
 修改数），再列出组内参数的值、基准值（默认值，或该 workspace 自身覆盖之前的值）以及
@@ -1621,16 +1648,24 @@ ecc param set floorplan.pdn_generator.io_core_connect \
 ```bash
 ecc macro set INSTANCE --x X --y Y --orient ORIENT [--project DIR] [--workspace NAME] [--plain]
 ecc macro remove INSTANCE [--project DIR] [--workspace NAME] [--plain]
-ecc macro import PATH [--project DIR] [--workspace NAME] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
+ecc macro import PATH [--project DIR] [--workspace NAME] [--commit-step-output] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
 ecc macro show [--project DIR] [--workspace NAME] [--plain]
 ```
 
-含硬宏（SRAM 等）的设计默认在 `macro_placement` 步骤由 DreamPlace 自动摆放，结果写入 `config/macro_location.tcl`。`ecc macro` 管理手工摆放参数 `macro.placements`：坐标单位微米，实例以 `fixed` 状态提交。参数非空时 `macro_placement` 保留 load/save 流程但跳过 DreamPlace，由 `post_floorplan` 按该文件提交宏。方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
+使用 `ecc macro import PATH --workspace NAME --commit-step-output` 时，导入的摆放结果会替换
+已成功的 `macro_placement` 步骤的产物。ECC 核对生成的 Tcl 文件与摆放结果是否一致，
+摆放变化时只把后续步骤标为待运行。
+
+`macro_placement` 由 `ecc` 执行（插入 `lec@synthesis` 时目录为 `04_macro_placement_ecc/`）。默认的 `macro.engine = "ifp"` 使用原生 C++ iFP，在 CPU 上为 SRAM 等硬宏执行考虑设计规则（DRC）的解析式摆放。此步骤无需 GPU 或 DreamPlace。若要使用 DreamPlace，可执行 `ecc param set macro.engine dreamplace --workspace default`，或在 `ecc.toml` 的 `[params]` 下设置 `macro.engine = "dreamplace"`。后续标准单元布局等步骤使用 DreamPlace。
+
+通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置的 `macro.placements` 列表非空时，ECC 跳过两种自动引擎，照常加载和保存设计，保留生成的 `config/macro_location.tcl`。`post_floorplan` 按文件中的微米坐标将宏固定为 `fixed`，使用配置的 halo 和阻挡设置。
+
+方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
 
 与 `ecc param` 相同的两种 scope：
 
 - 项目（默认）：写入 `ecc.toml` `[params.macro]`，在下一次新建 workspace（`ecc run` / `--overwrite`）或 `ecc workspace refresh` 时渲染进 Tcl；
-- `--workspace NAME`：写入该 workspace 的 `home/params.toml`，立即重生成 `config/macro_location.tcl`，并把 `macro_placement` 及其后缀标记为待执行，之后 `ecc run --workspace NAME` 从 `macro_placement` 续跑。
+- `--workspace NAME`：写入该 workspace 的 `home/params.toml`，默认立即重生成 `config/macro_location.tcl`，并把 `macro_placement` 及其后缀标记为待执行，之后 `ecc run --workspace NAME` 从 `macro_placement` 续跑。
 
 `ecc macro show --workspace NAME` 额外解析现有 `config/macro_location.tcl` 并输出 `file_placements` 与 `diverged`（文件与参数是否一致），便于发现手改文件或导入未落盘的差异。
 
@@ -1667,7 +1702,7 @@ $ ecc macro remove u_ram1
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
 ecc run --workspace default                 # 从 macro_placement 续跑，下游步骤一并重跑
-ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 DreamPlace 自动摆放，再续跑即回到自动结果
+ecc macro remove u_ram0 --workspace default # 未强制手摆时，删空后恢复所选自动引擎
 ```
 
 把一份现成的 `macro_location.tcl`（例如另一工程或 Chip Viewer 手摆导出的文件）导入为手工摆放：
@@ -1675,7 +1710,7 @@ ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 
 ```bash
 ecc macro import /path/to/macro_location.tcl --workspace default
 ecc macro show --workspace default          # file_placements 与 placements 一致、diverged 为 False
-ecc run --workspace default                 # 跳过 DreamPlace，post_floorplan 按文件提交宏
+ecc run --workspace default                 # 跳过自动宏摆放，post_floorplan 按文件提交宏
 ```
 
 实例名必须存在于设计中，且必须列出全部硬宏——`post_floorplan` 会按缺失实例名报错；`macro_location.tcl` 是生成物，不支持手工编辑（未设置该参数时重跑 `macro_placement` 会重新生成）。交接文件格式与三阶段 floorplan 细节见 [floorplan-flow.cn.md](floorplan-flow.cn.md)，参数说明见[配置参考 §1.5](ecc-config-ref.cn.md)。
@@ -2050,6 +2085,8 @@ ecc report checklist --project gcd
 
 ### 12.4 step — 单步骤 feature / analysis / checklist 报告（只读预览）
 
+按步骤查指标 ID、计算方法、单位及缺失条件，见 [逐步骤指标参考](ecc-step-metrics.cn.md)。
+
 直接在终端预览**单个 step** 的三类产物，不写任何文件、不刷新任何快照（与 `report qor/checklist` 不同，本命令不加载 Workspace，因此不会触发配置迁移或追加 workspace 日志）。它是 `ecc status` 的深挖对应物：`status` 回答"run 跑到哪了"，`report step` 回答"这一步到底发生了什么"：
 
 - 不带参数：全部 step 概览表（状态、runtime、峰值内存、指标数、quality、checklist 状态）
@@ -2071,7 +2108,7 @@ $ ecc report step --workspace default
   synthesis              yosys        success   0:0:17   1165.89  10      pass     ready
   lec@synthesis          kepler_formal success   0:0:1    0.164    -       -        ready
   pre_floorplan          ecc          success   0:0:1    97.516   -       -        ready
-  macro_placement        dreamplace   success   0:0:5    97.516   -       -        ready
+  macro_placement        ecc          success   0:0:5    97.516   -       -        ready
   post_floorplan         ecc          success   0:0:1    97.516   11      pass     ready
   ...
   drc                    ecc          success   0:0:3    42.0     12      blocked  blocked (1 blocked)
@@ -2341,6 +2378,11 @@ ecc report project --project /path/to/project --plain
 
 读取清单中全部工作区，包括 archived 和合法外部工作区，不扫描无关项目子目录。
 每行包含 workspace、QoR 分数、flow 总状态、清单状态，以及 step/tool 状态列。
+工作区当前状态看 **Status**（`status`），与 `ecc workspace list` 一致。
+**Flow**（`flow_status`）显示流程账本的聚合状态。
+**Manifest**（`manifest_status`）显示 `project.json` 中为兼容旧版保留的登记状态。
+运行过程不会更新这个字段，因此流程结束后它仍可能显示 `not_started`。
+
 列集按清单与各 flow 的已有顺序取并集，与 QoR 排序后的行顺序无关；不声称
 不同 flow 存在统一执行拓扑。相同步骤使用不同 tool 时是不同列。
 
@@ -2348,7 +2390,7 @@ ecc report project --project /path/to/project --plain
 - 缺失、损坏、NOT_RATED、身份不匹配或陈旧分数为 null，排在末尾，rank=null。
 - QoR 使用既有 home/qor_report.json 与 QoR v3 校验，不创建另一套评分算法。
 - QoR flow_steps 必须匹配当前 flow 状态；运行中的记录带 provisional=true。
-- flow 总状态复用 ecc status，与 manifest_status 分开。局部重跑可能为 partial，
+- flow 总状态与进程登记、manifest_status 分开。局部重跑可能为 partial，
   checker 运行 success 不意味着无违例。
 - 确定不在该 flow 的步骤显示 N/A；flow 无法读取时，缺失列显示 unknown。
 - 不同评分 profile 会警告不可直接比较；排序不是签核、tapeout 或最佳设计结论。
@@ -2403,7 +2445,7 @@ report=project
 schema_version=1
 project, design, status, sort
 columns=[{step, token, tool}, ...]
-workspaces=[{workspace_id, workspace, manifest_status, flow_status, rank, qor, steps}, ...]
+workspaces=[{workspace_id, workspace, status, archived, flow_state, run_state, runtime?, manifest_status, flow_status, rank, qor, steps}, ...]
 warnings=[...]
 ```
 
@@ -2450,6 +2492,16 @@ Linux 图形环境时，也会返回独立的诊断，不会静默切换到其�
 ```bash
 ecc gdsview --workspace default --step harden
 ```
+
+## 13.5. defview — 从 DEF 生成几何数据
+
+```bash
+ecc defview --def layout.def.gz --workspace baseline --json
+```
+
+用 `--def` 指定 `.def` 或 `.def.gz` 文件。ECC 使用所选工作区的 LEF 和参数，
+将几何数据写入 `<workspace>/defview/`。成功时，JSON 记录的 `geometry`、
+`geometry_manifest` 和 `log` 分别给出几何数据、几何清单和日志的路径。
 
 ## 14. chipview — 打开保存的 geometry 版图
 
@@ -2576,7 +2628,7 @@ ecc run --workspace pnr --from prefloorplan --to routing
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0 --workspace default
-ecc run --workspace default   # 从 macro_placement 续跑：跳过 DreamPlace，按手工位置提交宏
+ecc run --workspace default   # 从 macro_placement 续跑：跳过自动宏摆放，按手工位置提交宏
 ecc macro show --workspace default
 ```
 

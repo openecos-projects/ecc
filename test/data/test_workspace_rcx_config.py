@@ -4,8 +4,6 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-import pytest
-
 from chipcompiler.data import PDK, Workspace
 from chipcompiler.data.workspace.rcx_config import refresh_rcx_config
 from chipcompiler.data.workspace.tool_configs import tool_config
@@ -25,7 +23,7 @@ def test_refresh_adds_process_inputs_to_existing_config(tmp_path):
     current: dict = tool_config(CONFIGS, "rcx_ecc.json", PDK()) | {"thread_num": 3}
     workspace = _workspace(tmp_path, pdk, current)
     expected: dict = tool_config(CONFIGS, "rcx_ecc.json", pdk) | current
-    expected["mapping_file"] = str(tmp_path / "rcx_layers.map")
+    expected["mapping_file"] = str(pdk_root / "techfile/itf/ICsprout55_lefdef.map")
     for corner in expected["corners"]:
         for key in ("process_file", "captab_file"):
             corner[key] = str(pdk_root / corner[key])
@@ -33,24 +31,70 @@ def test_refresh_adds_process_inputs_to_existing_config(tmp_path):
     for _ in range(2):
         refresh_rcx_config(workspace)
         assert json.loads(workspace.config["rcx"].read_text()) == expected
-    assert (tmp_path / "rcx_layers.map").read_bytes() == (
-        CONFIGS / "pdk/ics55-v2/rcx_layers.map"
-    ).read_bytes()
+    assert not (tmp_path / "rcx_layers.map").exists()
 
 
-@pytest.mark.parametrize("process_key", ["process_file", "itf_file"])
-def test_refresh_preserves_explicit_corner_and_absolute_files(tmp_path, process_key):
+def test_refresh_migrates_legacy_ics55_v2_flat_paths_and_generated_map(tmp_path):
     pdk_root = tmp_path / "pdk"
     pdk = PDK(name="ics55", version="v2", root=pdk_root)
+    legacy_map = tmp_path / "rcx_layers.map"
+    legacy_map.write_text(
+        "# Public ICsprout55 .tech files use the design's routing/cut layer names.\n"
+        "MET1 MET1\nMET2 MET2\nMET3 MET3\nMET4 MET4\nMET5 MET5\nT4M2 T4M2\nRDL RDL\n"
+        "VIA1 VIA1\nVIA2 VIA2\nVIA3 VIA3\nVIA4 VIA4\nT4V2 T4V2\nRV RV\n"
+    )
     current = tool_config(CONFIGS, "rcx_ecc.json", PDK()) | {
-        "mapping_file": str(tmp_path / "external layers.map"),
+        "mapping_file": str(legacy_map),
+        "corners": [
+            {
+                "name": "TYPICAL",
+                "temperature": [25],
+                "process_file": str(pdk_root / "techfile/ICsprout55_TYP.tech"),
+                "captab_file": str(pdk_root / "techfile/ICsprout55_TYP.captab"),
+            },
+            {
+                "name": "Cbest",
+                "temperature": [-40, 125],
+                "process_file": "techfile/ICsprout55_Cbest.tech",
+                "captab_file": "user/override.captab",
+            },
+        ],
+    }
+    workspace = _workspace(tmp_path, pdk, current)
+
+    for _ in range(2):
+        refresh_rcx_config(workspace)
+        refreshed = json.loads(workspace.config["rcx"].read_text())
+        assert refreshed["mapping_file"] == str(pdk_root / "techfile/itf/ICsprout55_lefdef.map")
+        assert refreshed["corners"] == [
+            {
+                "name": "TYPICAL",
+                "temperature": [25],
+                "process_file": str(pdk_root / "techfile/itf/ICsprout55_TYP.itf"),
+                "captab_file": str(pdk_root / "techfile/signoff/ICsprout55_TYP.captab"),
+            },
+            {
+                "name": "Cbest",
+                "temperature": [-40, 125],
+                "process_file": str(pdk_root / "techfile/itf/ICsprout55_Cbest.itf"),
+                "captab_file": str(pdk_root / "user/override.captab"),
+            },
+        ]
+
+
+def test_refresh_preserves_user_edited_workspace_map_and_explicit_overrides(tmp_path):
+    pdk_root = tmp_path / "pdk"
+    pdk = PDK(name="ics55", version="v2", root=pdk_root)
+    edited_map = tmp_path / "rcx_layers.map"
+    edited_map.write_text("MET1 M1\n")
+    current = tool_config(CONFIGS, "rcx_ecc.json", PDK()) | {
+        "mapping_file": str(edited_map),
         "corners": [
             {
                 "name": "USER",
                 "temperature": [85],
-                process_key: str(tmp_path / "custom process.itf"),
+                "process_file": str(tmp_path / "custom process.itf"),
                 "captab_file": "user/custom.captab",
-                "process_options": {"extensions": ["dielectric_surface_fields"]},
             }
         ],
     }

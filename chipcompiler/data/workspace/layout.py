@@ -25,6 +25,7 @@ class StepInput:
     verilog: Path | None = None
     def_: Path | None = None
     db: Path | None = None
+    gds: Path | None = None
 
 
 # --- output ----------------------------------------------------------------

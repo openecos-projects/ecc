@@ -115,7 +115,7 @@ def test_emir_needs_power_published_by_an_upstream_step(tmp_path):
     power = _answer(
         tmp_path,
         "power_analysis_ecc",
-        outputs={AnalysisData.POWER: (tmp_path / "instance_power.tsv",)},
+        outputs={AnalysisData.POWER: (tmp_path / "power.tsv",)},
     )
     analyzed = _request(tmp_path, StepEnum.EMIR.value, {AnalysisData.POWER: power})
     step = EccStep(name="emir")
@@ -140,7 +140,7 @@ def test_a_declared_design_entering_mid_chain_carries_the_states_built_before_it
         tmp_path,
         "power_analysis_ecc",
         states=states,
-        outputs={AnalysisData.POWER: (tmp_path / "instance_power.tsv",)},
+        outputs={AnalysisData.POWER: (tmp_path / "power.tsv",)},
     )
     request = _request(
         tmp_path,
@@ -178,19 +178,17 @@ def test_parasitics_source_names_where_the_step_reads_parasitics(tmp_path):
         ParasiticsSource(None),
         ParasiticsSource(None),
         ParasiticsSource(inherited),
-        ParasiticsSource(tmp_path / "rcx_ecc" / "output"),
+        ParasiticsSource(tmp_path / "rcx_ecc" / "output", (inherited / "gcd.spef",)),
     ]
 
 
 def test_a_derived_workspace_reads_the_power_analysis_it_inherited(tmp_path):
     from chipcompiler.data.step import StepDirectories
-    from chipcompiler.tools.ecc.power_artifacts import instance_power_path
+    from chipcompiler.tools.ecc.power_artifacts import power_dataset_path
 
     request = _request(tmp_path, StepEnum.EMIR.value, {})
-    inherited = instance_power_path(
-        StepDirectories.at(tmp_path).path(StepEnum.POWER_ANALYSIS.value)
-    )
+    inherited = power_dataset_path(StepDirectories.at(tmp_path).path(StepEnum.POWER_ANALYSIS.value))
     inherited.parent.mkdir(parents=True)
-    inherited.write_text("instance\tpower\n", encoding="utf-8")
+    inherited.write_text("# mode=average\n", encoding="utf-8")
 
     assert missing_design_data(request, EccStep(name="emir"), declared_spef=None) == frozenset()

@@ -1,13 +1,13 @@
 {
-    "mapping_file": "",
+    "mapping_file": "techfile/itf/ICsprout55_lefdef.map",
     "corners": [
         {
             "name": "TYPICAL",
             "temperature": [
                 25
             ],
-            "process_file": "techfile/ICsprout55_TYP.tech",
-            "captab_file": "techfile/ICsprout55_TYP.captab"
+            "process_file": "techfile/itf/ICsprout55_TYP.itf",
+            "captab_file": "techfile/signoff/ICsprout55_TYP.captab"
         },
         {
             "name": "RCbest",
@@ -15,8 +15,8 @@
                 -40,
                 125
             ],
-            "process_file": "techfile/ICsprout55_RCbest.tech",
-            "captab_file": "techfile/ICsprout55_RCbest.captab"
+            "process_file": "techfile/itf/ICsprout55_RCbest.itf",
+            "captab_file": "techfile/signoff/ICsprout55_RCbest.captab"
         },
         {
             "name": "RCworst",
@@ -24,8 +24,8 @@
                 -40,
                 125
             ],
-            "process_file": "techfile/ICsprout55_RCworst.tech",
-            "captab_file": "techfile/ICsprout55_RCworst.captab"
+            "process_file": "techfile/itf/ICsprout55_RCworst.itf",
+            "captab_file": "techfile/signoff/ICsprout55_RCworst.captab"
         },
         {
             "name": "Cbest",
@@ -33,8 +33,8 @@
                 -40,
                 125
             ],
-            "process_file": "techfile/ICsprout55_Cbest.tech",
-            "captab_file": "techfile/ICsprout55_Cbest.captab"
+            "process_file": "techfile/itf/ICsprout55_Cbest.itf",
+            "captab_file": "techfile/signoff/ICsprout55_Cbest.captab"
         },
         {
             "name": "Cworst",
@@ -42,8 +42,8 @@
                 -40,
                 125
             ],
-            "process_file": "techfile/ICsprout55_Cworst.tech",
-            "captab_file": "techfile/ICsprout55_Cworst.captab"
+            "process_file": "techfile/itf/ICsprout55_Cworst.itf",
+            "captab_file": "techfile/signoff/ICsprout55_Cworst.captab"
         }
     ]
 }

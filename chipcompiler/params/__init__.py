@@ -6,6 +6,7 @@ here; the submodules are an internal split.
 
 from .evidence import EVIDENCE_FILE, write_step_parameter_evidence
 from .journal import (
+    FLOORPLAN_MODE_PARAMS,
     PARAM_SOURCES_KEY,
     WORKSPACE_PARAM_OVERRIDES_KEY,
     carried_parameters,
@@ -13,6 +14,7 @@ from .journal import (
     set_workspace_param,
     unset_workspace_param,
     update_workspace_param_value,
+    workspace_param_default,
     workspace_param_diff,
     workspace_param_step,
     workspace_param_value,
@@ -43,6 +45,7 @@ from .registry import (
 
 __all__ = [
     "EVIDENCE_FILE",
+    "FLOORPLAN_MODE_PARAMS",
     "PARAM_REGISTRY",
     "PARAM_SOURCES_KEY",
     "WORKSPACE_PARAM_OVERRIDES_KEY",
@@ -71,6 +74,7 @@ __all__ = [
     "validate_schema_record",
     "validate_schema_type",
     "validate_value",
+    "workspace_param_default",
     "workspace_param_diff",
     "workspace_param_step",
     "workspace_param_value",

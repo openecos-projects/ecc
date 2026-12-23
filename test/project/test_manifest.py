@@ -13,8 +13,7 @@ from chipcompiler.project import (
     repoint_generation_pointers,
 )
 from chipcompiler.project.manifest import ManifestError, load_manifest
-from chipcompiler.project.manifest_refresh import refresh_workspace_derived_fields
-from chipcompiler.project.manifest_write import append_workspace_entry, write_back_workspace_status
+from chipcompiler.project.manifest_write import append_workspace_entry
 from test.flow_fixture import step_fields
 
 
@@ -506,7 +505,22 @@ def test_reregister_workspace_without_drift_keeps_updated_at(tmp_path):
     assert entry["updated_at"] == "2026-03-01T00:00:00Z"
 
 
-def test_refresh_workspace_derived_fields_realigns_entry_with_directory(tmp_path):
+def _reregister(workspace):
+    assert (
+        append_workspace_entry(
+            str(workspace.parent),
+            workspace_id=workspace.name,
+            name=workspace.name,
+            workspace_path=str(workspace),
+            start_step="synthesis",
+            end_step="harden",
+            status="not_started",
+        )
+        == "existing"
+    )
+
+
+def test_cli_reregistration_realigns_entry_with_directory(tmp_path):
     workspace = tmp_path / "ws_0001"
     _write_workspace_facts(
         workspace,
@@ -531,7 +545,9 @@ def test_refresh_workspace_derived_fields_realigns_entry_with_directory(tmp_path
             "updated_at": "2026-02-01T00:00:00Z",
         },
     )
-    assert write_back_workspace_status(str(tmp_path), "ws_0001", "success") is True
+    _reregister(workspace)
+    previous = load_project_manifest(tmp_path)["workspaces"][0]
+    assert previous["status"] == "success"
 
     # An in-place update replaces the directory facts: new range, fresh
     # (never-run) ledger, parameters back to the project base.
@@ -550,18 +566,18 @@ def test_refresh_workspace_derived_fields_realigns_entry_with_directory(tmp_path
         },
     )
 
-    assert refresh_workspace_derived_fields(str(tmp_path), "ws_0001") is True
+    _reregister(workspace)
 
     entry = load_project_manifest(tmp_path)["workspaces"][0]
     assert entry["start_step"] == "cts"
     assert entry["end_step"] == "routing"
     # A new-generation workspace has never run: not_started.
     assert entry["status"] == "not_started"
-    assert entry["updated_at"] != "2026-02-01T00:00:00Z"
+    assert entry["updated_at"] != previous["updated_at"]
     assert entry["source_workspace_id"] == "ws_0000"
 
 
-def test_refresh_workspace_derived_fields_freezes_archived_entries(tmp_path):
+def test_cli_reregistration_freezes_archived_entries(tmp_path):
     workspace = tmp_path / "ws_0001"
     _write_workspace_facts(
         workspace,
@@ -588,7 +604,7 @@ def test_refresh_workspace_derived_fields_freezes_archived_entries(tmp_path):
     )
     mutate_project_manifest(tmp_path, {"type": "archive_workspace", "workspace_id": "ws_0001"})
 
-    assert refresh_workspace_derived_fields(str(tmp_path), "ws_0001") is True
+    _reregister(workspace)
 
     entry = load_project_manifest(tmp_path)["workspaces"][0]
     assert entry["status"] == "archived"

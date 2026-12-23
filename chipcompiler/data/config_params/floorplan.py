@@ -12,6 +12,7 @@ FLOORPLAN_MODE_PARAMS = (
     "floorplan.io_placer.io_cell.definition_file_path",
     "floorplan.pdn_generator.core_power_net",
     "floorplan.pdn_generator.core_ground_net",
+    "floorplan.pdn_generator.source_mode",
     "floorplan.pdn_generator.io_core_connect",
     "floorplan.pdn_generator.global_connect",
     "floorplan.pdn_generator.stripe",
@@ -75,6 +76,7 @@ def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str,
         ),
         "floorplan.pdn_generator.core_power_net": pdn["core_power_net"],
         "floorplan.pdn_generator.core_ground_net": pdn["core_ground_net"],
+        "floorplan.pdn_generator.source_mode": pdn.get("source_mode", "mesh"),
         "floorplan.pdn_generator.io_core_connect": pdn["io_core_connect"],
         "floorplan.pdn_generator.global_connect": pdn["global_connect"],
         "floorplan.pdn_generator.stripe": pdn["stripe"],
@@ -162,6 +164,29 @@ SCHEMAS = (
         choices=("auto", "file", "io_cell"),
     ),
     config_param(
+        "floorplan.io_placer.io_cell.mode",
+        "floorplan",
+        ("io_placer", "io_cell", "mode"),
+        "auto",
+        applies="pre_floorplan",
+        description=(
+            "IO cell ring placement in io_cell mode: auto lets iFP place the pads; file "
+            "places every ring cell from io_cell.file_path."
+        ),
+        choices=("auto", "file"),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.file_path",
+        "floorplan",
+        ("io_placer", "io_cell", "file_path"),
+        "",
+        applies="pre_floorplan",
+        description=(
+            "IO cell placement file for io_cell.mode file: one '<instance> <edge> "
+            "<offset_um> [master] [orient]' line per ring cell. Use an absolute path."
+        ),
+    ),
+    config_param(
         "floorplan.io_placer.io_cell.definition_file_path",
         "floorplan",
         ("io_placer", "io_cell", "definition_file_path"),
@@ -233,6 +258,19 @@ SCHEMAS = (
         description=(
             "Core GROUND net for rails and stripes; required when multiple ground domains exist."
         ),
+    ),
+    config_param(
+        "floorplan.pdn_generator.source_mode",
+        "floorplan",
+        ("pdn_generator", "source_mode"),
+        "mesh",
+        applies="pre_floorplan",
+        description=(
+            "Power-source export mode for power.ploc: mesh exports top-stripe mesh intersections "
+            "(core-only blocks), io_pads exports designated external IO pad landings from "
+            "io_cell_definition.json, and external skips native power.ploc generation."
+        ),
+        choices=("mesh", "io_pads", "external"),
     ),
     config_param(
         "floorplan.pdn_generator.io_core_connect",

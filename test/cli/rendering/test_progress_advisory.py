@@ -34,8 +34,7 @@ def test_finish_step_advisory_is_distinct_from_failure_with_and_without_color():
     )
     out = "".join(plain.written)
     assert "! emir (iPDN) incomplete (advisory) 0:00:05\n" in out
-    assert "✗" not in out
-    assert "✓" not in out
+    assert not any(line.startswith(("+ ", "x ")) for line in out.splitlines())
 
     colored = _Buffer()
     color_renderer = progress.RunProgressRenderer(colored, width_fn=lambda: 80, color=True)
@@ -98,7 +97,7 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
         verbose=True,
         runtime="0:00:02",
     )
-    assert "✗ emir (iPDN) invalid 0:00:02\n" in "".join(buf_fail.written)
+    assert "x emir (iPDN) invalid 0:00:02\n" in "".join(buf_fail.written)
     assert failure_calls == ["emir"]
 
     # Non-advisory step Incomplete -> real failure marker + failure-context dump.
@@ -116,5 +115,5 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
         verbose=True,
         runtime="0:00:03",
     )
-    assert "✗ placement (dreamplace) incomplete 0:00:03\n" in "".join(buf_non_adv.written)
+    assert "x placement (dreamplace) incomplete 0:00:03\n" in "".join(buf_non_adv.written)
     assert failure_calls == ["emir", "placement"]

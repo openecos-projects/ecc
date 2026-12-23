@@ -190,6 +190,8 @@ def mutate(
                 _stage_history(root, step, stage, result.pop("canonical_patch"))
                 replacements[history] = stage / "history.json"
                 replacements[tcl] = stage / "history.tcl"
+            for pattern in ("*.gds", "*.merge.json", "*.provenance.json"):
+                removals.extend(output.parent.glob(pattern))
             if selected.output.image:
                 replacements[selected.output.image] = stage / "thumbnail.png"
             record.update(result)

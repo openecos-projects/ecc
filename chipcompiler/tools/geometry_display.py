@@ -10,6 +10,7 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
+from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
@@ -183,7 +184,7 @@ def _publish_files(manifest: Path, sources: list[Path], before: bytes) -> None:
         entries = []
         for index, source in enumerate(sources):
             filename = f"{index:04}.gdisplay"
-            shutil.copyfile(source, destination / filename)
+            link_or_copy_atomic(source, destination / filename)
             metadata(destination / filename, validate_index=True)
             entries.append(f"display.{index:04}={(relative / filename).as_posix()}\n")
         text = "".join(

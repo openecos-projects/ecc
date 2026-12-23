@@ -2,14 +2,15 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import DEFAULT_SKIP_STEPS, StepBaseEnum
+from chipcompiler.data import DEFAULT_SKIP_STEPS, POST_HARDEN_STEPS, StepBaseEnum
 from chipcompiler.engine.pdk_binding import pdk_binding_content_hash
 from chipcompiler.params import (
     display_key_for,
     knob_id_for,
     list_schemas,
 )
-from chipcompiler.rtl2gds import get_flow_builders
+from chipcompiler.rtl2gds import get_flow_builders, preset_flow
+from chipcompiler.rtl2gds.builder import BuiltStep
 from chipcompiler.utility.filelist import validate_filelist
 
 SCHEMA_VERSION = 1
@@ -36,6 +37,8 @@ def describe_workspace_spec() -> dict[str, Any]:
                 # Steps ECC excludes when the workspace declares no skip_steps
                 # policy (what GUI-created workspaces get).
                 "defaultSkippedStepIds": [step for step in step_ids if step in default_skip],
+                # Steps appended after harden when the spec sets klayoutSignoff.
+                "klayoutSignoffStepIds": list(POST_HARDEN_STEPS) if flow_id == "rtl2gds" else [],
             }
         )
     return {
@@ -148,10 +151,16 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
 
     flow = _mapping(spec.get("flow"), "/flow", issues)
     _unknown_fields(
-        flow, {"flowId", "fromStepId", "throughStepId", "stepSubprocess"}, "/flow", issues
+        flow,
+        {"flowId", "fromStepId", "throughStepId", "stepSubprocess", "klayoutSignoff"},
+        "/flow",
+        issues,
     )
-    if "stepSubprocess" in flow and not isinstance(flow["stepSubprocess"], bool):
-        issues.append(_issue("invalid_type", "/flow/stepSubprocess", expected="boolean"))
+    for key in ("stepSubprocess", "klayoutSignoff"):
+        if key in flow and not isinstance(flow[key], bool):
+            issues.append(_issue("invalid_type", f"/flow/{key}", expected="boolean"))
+    if flow.get("klayoutSignoff") is True and flow.get("flowId") != "rtl2gds":
+        issues.append(_issue("klayout_signoff_requires_rtl2gds", "/flow/klayoutSignoff"))
     _validate_flow(flow, issues)
 
     mpc = spec.get("mpc")
@@ -282,13 +291,20 @@ def _validate_pdk_files(
             issues.append(_issue("pdk_file_unreadable", f"/bindings/pdk/files/{_pointer(file_id)}"))
 
 
-def _validate_flow(flow: dict[str, Any], issues: list[dict[str, Any]]) -> set[str]:
+def spec_flow_steps(flow: dict[str, Any]) -> list[BuiltStep] | None:
+    """The steps of a spec's ``flow``, ``None`` for an unknown ``flowId``."""
     flow_id = flow.get("flowId")
-    builder = get_flow_builders().get(flow_id) if isinstance(flow_id, str) else None
-    if builder is None:
+    if not isinstance(flow_id, str):
+        return None
+    return preset_flow(flow_id, klayout_signoff=flow.get("klayoutSignoff") is True)
+
+
+def _validate_flow(flow: dict[str, Any], issues: list[dict[str, Any]]) -> set[str]:
+    built = spec_flow_steps(flow)
+    if built is None:
         issues.append(_issue("unknown_flow", "/flow/flowId"))
         return set()
-    steps = [_enum_value(step) for step, _tool, _state in builder()]
+    steps = [_enum_value(step) for step, _tool, _state in built]
     start = flow.get("fromStepId")
     end = flow.get("throughStepId")
     if (start is None) != (end is None):

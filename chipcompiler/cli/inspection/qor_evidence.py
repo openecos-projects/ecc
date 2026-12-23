@@ -2,33 +2,26 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.models import SCHEMA_VERSION
 from chipcompiler.analysis.qor.schema import validate_report
-from chipcompiler.cli.inspection.discovery import get_run_status
 from chipcompiler.cli.inspection.evidence_summary import qor_score
 from chipcompiler.cli.inspection.project_artifacts import read_workspace_artifact
 from chipcompiler.engine.snapshot.limits import ENGINEERING_SNAPSHOT_MAX_BYTES
+from chipcompiler.project.workspace_state import FlowLedgerReadResult, read_workspace_flow_ledger
+
+
+def read_workspace_flow_with_ledger(root: Path) -> tuple[list[dict], str, FlowLedgerReadResult]:
+    # The matrix resolves step policy itself, including unknown-step diagnostics.
+    ledger = read_workspace_flow_ledger(
+        root,
+        max_bytes=ENGINEERING_SNAPSHOT_MAX_BYTES,
+        validate_records=False,
+        reject_duplicate_identities=True,
+    )
+    return list(ledger.steps), ledger.raw_flow_status or ledger.availability, ledger
 
 
 def read_workspace_flow(root: Path) -> tuple[list[dict], str]:
-    result = read_workspace_artifact(
-        root, root / "home" / "flow.json", ENGINEERING_SNAPSHOT_MAX_BYTES
-    )
-    if result.status != "available" or result.data is None:
-        return [], result.status
-    steps = result.data.get("steps")
-    if not isinstance(steps, list) or any(
-        not isinstance(step, dict)
-        or not isinstance(step.get("name"), str)
-        or not step["name"]
-        or not isinstance(step.get("tool"), str)
-        or not step["tool"]
-        or not isinstance(step.get("state"), str)
-        for step in steps
-    ):
-        return [], "invalid"
-    identities = [(step["name"], step["tool"]) for step in steps]
-    if len(identities) != len(set(identities)):
-        return [], "invalid"
-    return steps, get_run_status(result.data)
+    steps, flow_status, _ = read_workspace_flow_with_ledger(root)
+    return steps, flow_status
 
 
 def read_workspace_qor(

@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.cli.command_handlers.param_step_values import (
@@ -9,11 +11,13 @@ from chipcompiler.cli.command_handlers.param_step_values import (
     project_list_records,
     record_at_step,
 )
+from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.cli.project.config import find_config_path
+from chipcompiler.cli.project.flow_selection import project_preset_step_names
 from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
 from chipcompiler.cli.project.params import (
     project_parameter_pdk,
@@ -37,7 +41,6 @@ from chipcompiler.params import (
     validate_value,
 )
 from chipcompiler.project.manifest import CONFIG_FILENAME
-from chipcompiler.rtl2gds import get_flow_builders
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -68,11 +71,10 @@ def _step_key_error(key: str, step: str | None, reason: str) -> CommandResult:
 
 def _parameter_flow_error(schema, ctx: CommandContext) -> CommandResult | None:
     preset = getattr(ctx.config, "flow_preset", "")
-    builder = get_flow_builders().get(preset)
-    if builder is None:
+    step_names = project_preset_step_names(ctx.config)
+    if step_names is None:
         return None
-    flow_steps = {str(step) for step, _tool, _state in builder()}
-    if schema.in_flow(flow_steps):
+    if schema.in_flow(set(step_names)):
         return None
     return CommandResult.err(
         [error_record("parameter_not_in_flow", param=schema.param, preset=preset)],
@@ -106,11 +108,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     )
     selected_step = str(getattr(args, "step", None) or "")
     show_all = bool(getattr(args, "all", False))
-    preset = getattr(ctx.config, "flow_preset", "")
-    builder = get_flow_builders().get(preset)
-    flow_step_names = (
-        [str(step) for step, _tool, _state in builder()] if builder is not None else []
-    )
+    flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
     if selected_step:
         from chipcompiler.rtl2gds.builder import parse_inserted_step
@@ -234,11 +232,35 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
     return CommandResult.ok([record])
 
 
+@contextmanager
+def _project_parameter_edit(ctx: CommandContext, key: str):
+    """Keep the entire read-modify-write under the same lock as project apply."""
+    from chipcompiler.cli.project.config import load_project_config
+    from chipcompiler.project.manifest_write import manifest_lock
+
+    path = find_config_path(ctx.project_dir)
+    if path is None:
+        yield replace(ctx, config=None)
+        return
+    try:
+        with manifest_lock(ctx.project_dir):
+            # The invocation's config may predate another writer's commit.
+            yield replace(ctx, config=load_project_config(path))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CommandError([error_record("config_error", param=key, reason=str(exc))]) from exc
+
+
+@command_handler
 def param_set(args, ctx: CommandContext) -> CommandResult:
     if getattr(args, "workspace", None) is not None:
         from chipcompiler.cli.command_handlers import workspace_params
 
         return workspace_params.param_set(args, ctx)
+    with _project_parameter_edit(ctx, args.key) as locked:
+        return _project_set(args, locked)
+
+
+def _project_set(args, ctx: CommandContext) -> CommandResult:
     manifest_error = _manifest_mode_error(ctx)
     if manifest_error is not None:
         return manifest_error
@@ -247,15 +269,7 @@ def param_set(args, ctx: CommandContext) -> CommandResult:
 
     step, schema, key_error = parse_step_key(key)
     if schema is None:
-        return CommandResult.err(
-            [
-                error_record(
-                    "unknown_parameter",
-                    param=key,
-                )
-            ],
-            exit_code=1,
-        )
+        return CommandResult.err([error_record("unknown_parameter", param=key)])
     if key_error is not None:
         return _step_key_error(key, step, key_error)
     flow_error = _parameter_flow_error(schema, ctx)
@@ -297,27 +311,12 @@ def param_set(args, ctx: CommandContext) -> CommandResult:
         except (OSError, ValueError) as exc:
             return CommandResult.err([error_record("invalid_value", param=key, reason=str(exc))])
 
-    config_path = find_config_path(ctx.project_dir)
-    if config_path is None:
-        return CommandResult.err(
-            [
-                error_record(
-                    "missing_config",
-                )
-            ],
-            exit_code=1,
-        )
+    if ctx.config is None:
+        return CommandResult.err([error_record("missing_config")])
+    config_path = ctx.config.config_path
 
     if schema.pdk_target is not None:
-        from chipcompiler.cli.project.config import load_project_config
-
-        try:
-            pdk_config = load_project_config(config_path)
-        except (OSError, UnicodeDecodeError) as exc:
-            return CommandResult.err(
-                [error_record("config_error", param=key, reason=str(exc))], exit_code=1
-            )
-        problem = validate_pdk_target(schema, value, pdk_config)
+        problem = validate_pdk_target(schema, value, ctx.config)
         if problem is not None:
             return CommandResult.err(
                 [error_record("invalid_value", param=key, reason=problem)], exit_code=1
@@ -350,11 +349,17 @@ def param_set(args, ctx: CommandContext) -> CommandResult:
     return CommandResult.ok([*shadowed_clock_warnings(config_path, (key,)), record])
 
 
+@command_handler
 def param_unset(args, ctx: CommandContext) -> CommandResult:
     if getattr(args, "workspace", None) is not None:
         from chipcompiler.cli.command_handlers import workspace_params
 
         return workspace_params.param_unset(args, ctx)
+    with _project_parameter_edit(ctx, args.key) as locked:
+        return _project_unset(args, locked)
+
+
+def _project_unset(args, ctx: CommandContext) -> CommandResult:
     manifest_error = _manifest_mode_error(ctx)
     if manifest_error is not None:
         return manifest_error
@@ -362,22 +367,14 @@ def param_unset(args, ctx: CommandContext) -> CommandResult:
 
     step, schema, key_error = parse_step_key(key)
     if schema is None:
-        return CommandResult.err(
-            [
-                error_record(
-                    "unknown_parameter",
-                    param=key,
-                )
-            ],
-            exit_code=1,
-        )
+        return CommandResult.err([error_record("unknown_parameter", param=key)])
     if key_error is not None:
         return _step_key_error(key, step, key_error)
     flow_error = _parameter_flow_error(schema, ctx)
     if flow_error is not None:
         return flow_error
 
-    config_path = find_config_path(ctx.project_dir)
+    config_path = ctx.config.config_path if ctx.config is not None else None
     if config_path is None:
         return CommandResult.ok(
             [

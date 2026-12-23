@@ -257,6 +257,9 @@ lec_engine = {lec_engine}
 # Steps the run skips. `ecc flow status` lists the steps and checks a selection;
 # `ecc flow edit` picks them in a checkbox list and rewrites this section.
 skip_steps = {skip_steps}
+# Set to true to run the post-harden KLayout steps (chip_finish, dummy_fill,
+# gds_drc, density_check, gds_antenna, gds_lvs); skip_steps then picks among them.
+# klayout_signoff = false
 '''
 
 

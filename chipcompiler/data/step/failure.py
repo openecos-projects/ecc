@@ -344,7 +344,7 @@ def _evidence(line_no: int, level: str, text: str) -> FailureEvidence:
 
 
 def _clip(text: str) -> str:
-    return text if len(text) <= MAX_TEXT_LENGTH else text[: MAX_TEXT_LENGTH - 1] + "…"
+    return text if len(text) <= MAX_TEXT_LENGTH else text[: MAX_TEXT_LENGTH - 3] + "..."
 
 
 def _relative(path: Path, workspace_dir: Path) -> str:

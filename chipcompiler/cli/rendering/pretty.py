@@ -119,6 +119,9 @@ _STATUS_COLORS = {
     "invalid": RED,
     "warning": YELLOW,
     "incomplete": YELLOW,
+    "running": YELLOW,
+    "orphaned": RED,
+    "archived": DIM,
     "ongoing": YELLOW,
     "pending": YELLOW,
     "partial": YELLOW,
@@ -235,6 +238,10 @@ def render_status(records, file=None, *, color=True):
     target.write(f"{render_header('status', color=color)}\n")
     target.write(f"  workspace id: {first.get('workspace_id', '')}\n")
     target.write(f"  status: {status_style(st, color=color)}\n")
+    if first.get("run_state", "idle") != "idle" or first.get("archived"):
+        for key in ("run_state", "pid", "runtime_issue", "archived"):
+            if key in first:
+                target.write(f"  {display_key(key)}: {_display_value(first[key])}\n")
     if first.get("workspace"):
         target.write(f"  workspace: {first['workspace']}\n")
     _render_disclosure_fields(target, first, color, skip=("workspace_id",))
@@ -420,11 +427,15 @@ def render_workspace_list_text(records, file=None):
         print("No workspaces declared.", file=target)
         return
     for record in records:
-        default = " [default]" if record["default"] else ""
-        print(
-            f"{record['workspace_id']} ({record['status']}){default}  {record['path']}",
-            file=target,
-        )
+        tags = " [default]" if record["default"] else ""
+        if record.get("run_state") == "running" and record.get("pid"):
+            tags += f" [pid={record['pid']}]"
+        elif record.get("run_state") == "running_remote":
+            tags += " [remote]"
+        print(f"{record['workspace_id']} ({record['status']}){tags}  {record['path']}", file=target)
+        for key in ("runtime_issue", "reconcile_cmd"):
+            if record.get(key):
+                print(f"  {display_key(key)}: {record[key]}", file=target)
 
 
 def render_param_list_text(records, file=None):

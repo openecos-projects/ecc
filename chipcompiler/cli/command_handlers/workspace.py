@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import shutil
 
 from chipcompiler.cli.core.inputs import WorkspaceImportInput, WorkspaceListInput
 from chipcompiler.cli.core.output import disclosure_cmd
@@ -25,20 +26,28 @@ def list_workspaces(_command_input: WorkspaceListInput, ctx: CommandContext) -> 
     except ManifestError as exc:
         return CommandResult.err([error_record("manifest_invalid", reason=str(exc))])
 
+    from chipcompiler.cli.inspection.runtime import runtime_fields
+    from chipcompiler.project.workspace_state import project_workspace_state
+
     active = manifest.active_workspaces()
     default = active[0] if len(active) == 1 else None
-    return CommandResult.ok(
-        [
+    records = []
+    for entry in manifest.workspaces:
+        state = project_workspace_state(manifest, entry)
+        records.append(
             {
                 "workspace_id": entry.workspace_id,
-                "status": entry.status,
+                "status": state.status,
+                "archived": state.archived,
+                "flow_state": state.flow_state,
+                "run_state": state.run_state,
                 "path": entry.workspace_path,
-                "active": entry.status != "archived",
+                "active": not state.archived,
                 "default": entry is default,
+                **runtime_fields(state, manifest.project_dir),
             }
-            for entry in manifest.workspaces
-        ]
-    )
+        )
+    return CommandResult.ok(records)
 
 
 def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
@@ -109,6 +118,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
 
     backup_directory = None
     fallback_backup = None
+    filelist_plan = None
     try:
         current = read_engineering_snapshot_from_directory(ctx.run_dir)
         expected = command_input.expected_revision or current["workspaceRevision"]
@@ -139,6 +149,13 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
             # The revision was filled in above, not named by the caller: it
             # is checked, but it is not part of the command's identity.
             update_kwargs["revision_pinned"] = False
+        if spec.get("inputMode") == "rtl" and len(cfg.design_rtl) > 1:
+            from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
+
+            # Keep the stable project bindings in the command fingerprint, not
+            # the temporary path used to freeze these sources and include dirs.
+            filelist_plan = materialize_rtl_filelist(cfg)
+            update_kwargs["filelist_plan"] = filelist_plan
         workspace = update_workspace_from_spec(
             ctx.run_dir,
             expected,
@@ -159,13 +176,17 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         )
     except Exception as exc:
         if fallback_backup is not None:
-            import shutil
-
             shutil.rmtree(fallback_backup, ignore_errors=True)
         return CommandResult.err([error_record("workspace_refresh_failed", reason=str(exc))])
+    finally:
+        if filelist_plan is not None:
+            shutil.rmtree(filelist_plan.path.parent, ignore_errors=True)
 
     backup_id = None
-    if backup_directory is not None:
+    # As in refresh recovery, only project-local backups can be archive entries.
+    if backup_directory is not None and backup_directory.is_relative_to(
+        Path(ctx.project_dir).resolve()
+    ):
         from chipcompiler.project import register_workspace_backup
 
         try:

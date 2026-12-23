@@ -83,7 +83,7 @@ def flow_mocks(monkeypatch):
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+        lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
     )
     monkeypatch.setattr(
         "chipcompiler.cli.project.config._validate_pdk_contents",
@@ -132,6 +132,32 @@ def manifest_stubs(capsys, plain_records):
         return plain_records(capsys.readouterr().out)
 
     return SimpleNamespace(write=_write, entry=_entry, records=_records)
+
+
+@pytest.fixture
+def write_workspace_qor():
+    """Save a rated report matching the supplied ledger before any test corruption."""
+    from chipcompiler.analysis.qor import build_qor_analysis
+    from chipcompiler.analysis.qor.schema import validate_report
+
+    def write(root, flow, score, *, profile="balanced"):
+        workspace = SimpleNamespace(
+            directory=root,
+            flow=SimpleNamespace(data=flow),
+            parameters=SimpleNamespace(data={"design": "gcd"}),
+            design=SimpleNamespace(name="gcd"),
+        )
+        report = build_qor_analysis(workspace).to_dict()
+        report["scalar_summary"].update(
+            score=score,
+            status="NOT_RATED" if score is None else "FAIL" if score == 0 else "GREEN",
+            profile=profile,
+        )
+        assert validate_report(report) == []
+        (root / "home" / "qor_report.json").write_text(json.dumps(report))
+        return report
+
+    return write
 
 
 @pytest.fixture
@@ -217,7 +243,7 @@ def fresh_project(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _LedgerOnlyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None: [
+        lambda *, skip=(), lec_engine=None, **_: [
             ("synthesis", "yosys", "Unstart"),
             ("pre_floorplan", "ecc", "Unstart"),
             ("placement", "dreamplace", "Unstart"),

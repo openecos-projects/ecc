@@ -52,10 +52,12 @@ def test_publish_sta_artifacts_splits_report_and_structured_artifacts(tmp_path):
     publish_sta_artifacts(work_dir, report_dir, feature_dir, ("report", "structured"))
 
     assert sorted(path.name for path in report_dir.iterdir()) == [
-        "gcd.sdf",
+        "gcd.sdf.gz",
         "qor_summary.rpt",
     ]
     assert (feature_dir / "qor_summary.json").is_file()
+    assert not any((work_dir / "timing_reporter").iterdir())
+    assert not any((work_dir / "sdf_writer").iterdir())
 
 
 def test_publish_sta_artifacts_rolls_back_when_publication_fails(tmp_path, monkeypatch):
@@ -63,14 +65,23 @@ def test_publish_sta_artifacts_rolls_back_when_publication_fails(tmp_path, monke
     _seed_sta_temp_outputs(work_dir)
     report_dir = tmp_path / "report"
     feature_dir = tmp_path / "feature"
+    from chipcompiler.tools.ecc import sta_artifacts
 
-    def fail_copy(*_args):
-        raise OSError("copy failed")
+    real_copy = sta_artifacts.copy_sta_artifact
 
-    monkeypatch.setattr("chipcompiler.tools.ecc.sta_artifacts.copy_sta_artifact", fail_copy)
+    def fail_structured(source_path, destination_dir):
+        if source_path.suffix == ".json":
+            raise OSError("copy failed")
+        return real_copy(source_path, destination_dir)
+
+    monkeypatch.setattr("chipcompiler.tools.ecc.sta_artifacts.copy_sta_artifact", fail_structured)
 
     with pytest.raises(OSError, match="copy failed"):
         publish_sta_artifacts(work_dir, report_dir, feature_dir, ("report", "structured"))
 
-    assert not report_dir.exists()
+    assert not any(report_dir.iterdir()) if report_dir.exists() else True
     assert not feature_dir.exists()
+    # Scratch sources remain intact when publication rolls back mid-flight.
+    assert (work_dir / "timing_reporter" / "qor_summary.rpt").is_file()
+    assert (work_dir / "timing_reporter" / "qor_summary.json").is_file()
+    assert (work_dir / "sdf_writer" / "gcd.sdf").is_file()

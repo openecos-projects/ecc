@@ -10,6 +10,7 @@ from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
 from chipcompiler.data.step.results import SCHEMA_VERSION, STATE_FILE, results_digest
 from chipcompiler.data.workspace import create_workspace
 from test.cli.commands.test_signoff_check import _write_metric
+from test.flow_fixture import step_fields
 
 
 def _create_real_workspace(
@@ -163,8 +164,7 @@ def test_public_signoff_check_recovers_reconciled_emir_failure_and_uses_canonica
             "name": "emir",
             "tool": "ecc",
             "state": "Incomplete",
-            "category": "SIGNOFF",
-            "directory": "emir_ecc",
+            **step_fields("emir", "ecc"),
         }
     ]
     (ws / "home" / "flow.json").write_text(
@@ -208,15 +208,13 @@ def test_public_signoff_check_ignores_stale_metrics_and_lec_when_reconciled_skip
             "name": "drc",
             "tool": "ecc",
             "state": "Success",
-            "category": "SIGNOFF",
-            "directory": "drc_ecc",
+            **step_fields("drc", "ecc"),
         },
         {
             "name": "post_route_lec",
             "tool": "kepler_formal",
             "state": "Success",
-            "category": "SIGNOFF",
-            "directory": "post_route_lec_kepler_formal",
+            **step_fields("post_route_lec", "kepler_formal"),
         },
     ]
     (ws / "home" / "flow.json").write_text(
@@ -359,8 +357,7 @@ def test_public_signoff_check_recovers_unhashable_reconciled_state_beside_failed
             "name": "emir",
             "tool": "ecc",
             "state": "Success",
-            "category": "SIGNOFF",
-            "directory": "emir_ecc",
+            **step_fields("emir", "ecc"),
         },
         {
             "name": "synthesis",

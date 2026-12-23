@@ -1,13 +1,9 @@
 #!/usr/bin/env python
 
-"""Manifest derived-field refresh from workspace directory facts.
+"""Derive schema-v1 fields during idempotent workspace registration.
 
-A workspace entry's ``start_step``/``end_step``/``status``
-are DERIVED: the workspace directory is the truth and project.json its
-projection. After an in-place workspace update (``ecc workspace refresh``,
-RPC ``update_workspace``) or an idempotent re-registration, the owning
-entry silently re-converges on the directory — only ``updated_at`` records
-the correction. Lineage (``source_workspace_id``/``branch_from``), identity,
+Re-registration aligns the declared range and legacy status with directory
+facts. Runs and refreshes do not maintain these fields. Lineage, identity,
 and declared policy (``skip_steps``) are never rewritten here.
 
 Like manifest.py/manifest_write.py this module sits on the CLI startup
@@ -15,19 +11,15 @@ path: keep module-level imports cheap — chipcompiler.data and the CLI
 inspection helpers are imported inside function bodies.
 """
 
-import logging
 from copy import deepcopy
 from pathlib import Path
 
 from chipcompiler.project.manifest import PRESET_MANIFEST_RANGE
-from chipcompiler.project.manifest_write import now_iso, update_manifest
-
-logger = logging.getLogger(__name__)
 
 DERIVED_FIELDS = ("start_step", "end_step", "status")
 
 
-def flow_range_from_ledger(flow_data: object) -> tuple[str, str] | None:
+def flow_range_from_ledger(flow_data: dict | str | None) -> tuple[str, str] | None:
     """(start, end) step names of a parsed flow.json ledger."""
     if not isinstance(flow_data, dict):
         return None
@@ -57,12 +49,9 @@ def manifest_status_of(flow_data: object) -> str:
     completed run: ``not_started``.
     """
     if isinstance(flow_data, dict):
-        from chipcompiler.cli.inspection.discovery import get_run_status
+        from chipcompiler.project.workspace_state import compute_flow_run_status
 
-        observed = get_run_status(flow_data)
-        mapped = _LEDGER_TO_MANIFEST_STATUS.get(observed)
-        if mapped is not None:
-            return mapped
+        return _LEDGER_TO_MANIFEST_STATUS.get(compute_flow_run_status(flow_data), "not_started")
     return "not_started"
 
 
@@ -97,39 +86,3 @@ def apply_derived_fields(entry: dict, derived: dict) -> bool:
             entry[key] = deepcopy(derived[key])
             changed = True
     return changed
-
-
-def refresh_workspace_derived_fields(
-    project_dir: str, workspace_id: str, *, include_status: bool = True
-) -> bool:
-    """Re-derive one entry's derived fields from its workspace directory.
-
-    The whole read-derive-write runs under the project manifest lock.
-    Returns False only when the manifest write itself fails (see
-    ``update_manifest``); a missing entry degrades to a no-op.
-
-    ``include_status=False`` is for the run terminal-writeback path: run
-    status is written explicitly (the ledger cannot encode a cancellation
-    vs. a deliberate partial run), so only range/patch converge here.
-    """
-
-    def mutate(document: dict) -> None:
-        for entry in document.get("workspaces", []):
-            if not isinstance(entry, dict) or entry.get("workspace_id") != workspace_id:
-                continue
-            declared = entry.get("workspace_path")
-            if not isinstance(declared, str) or not declared.strip():
-                return
-            workspace_dir = Path(declared).expanduser()
-            if not workspace_dir.is_absolute():
-                workspace_dir = Path(project_dir) / workspace_dir
-            derived = derive_workspace_fields(workspace_dir)
-            if not include_status:
-                derived.pop("status", None)
-            if apply_derived_fields(entry, derived):
-                timestamp = now_iso()
-                entry["updated_at"] = timestamp
-                document["updated_at"] = timestamp
-            return
-
-    return update_manifest(project_dir, mutate)

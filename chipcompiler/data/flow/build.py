@@ -32,10 +32,10 @@ def _entries_of(steps) -> list[tuple[str, str, str]]:
     ]
 
 
-def _canonical_rtl2gds_flow_entries() -> list[tuple[str, str, str]]:
+def _canonical_rtl2gds_flow_entries(*, klayout_signoff: bool = False) -> list[tuple[str, str, str]]:
     import chipcompiler.rtl2gds as rtl2gds_api
 
-    return _entries_of(rtl2gds_api.build_rtl2gds_flow())
+    return _entries_of(rtl2gds_api.build_rtl2gds_flow(klayout_signoff=klayout_signoff))
 
 
 def _flow_entries_for_config(flow_config: dict) -> list[tuple[str, str, str]]:
@@ -48,11 +48,12 @@ def _flow_entries_for_config(flow_config: dict) -> list[tuple[str, str, str]]:
     import chipcompiler.rtl2gds as rtl2gds_api
 
     preset = flow_config.get("preset")
-    if isinstance(preset, str) and preset != "rtl2gds":
-        builder = rtl2gds_api.get_flow_builders().get(preset)
-        if builder is not None:
-            return _entries_of(builder())
-    return _canonical_rtl2gds_flow_entries()
+    klayout_signoff = rtl2gds_api.resolve_klayout_signoff(flow_config)
+    if isinstance(preset, str):
+        steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+        if steps is not None:
+            return _entries_of(steps)
+    return _canonical_rtl2gds_flow_entries(klayout_signoff=klayout_signoff)
 
 
 def build_dynamic_flow_data(

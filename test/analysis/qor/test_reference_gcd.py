@@ -274,7 +274,7 @@ class TestReferenceGcd:
     @pytest.mark.parametrize(
         ("total_uw", "expected"),
         [
-            (334.25, "334.25µW"),
+            (334.25, "334.25uW"),
             (12_400.0, "12.400mW"),
             (2_500_000.0, "2.500W"),
         ],

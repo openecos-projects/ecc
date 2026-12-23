@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 
 from chipcompiler.data import (
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
@@ -33,6 +35,7 @@ from chipcompiler.engine.signoff.models import (
 )
 from chipcompiler.tools.ecc.power_artifacts import power_report_source_path
 from chipcompiler.tools.ecc.sta_qor import (
+    STA_POWER_REPORT_FILENAME,
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
     STA_TIMING_PATHS_FILENAME,
@@ -139,6 +142,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         flow_steps = self.workspace.flow.steps()
         local_steps = {str(step.get("name", "")) for step in flow_steps if step.get("name")}
+        succeeded_steps = {
+            str(step.get("name", ""))
+            for step in flow_steps
+            if step.get("state") == StateEnum.Success.value
+        }
         directories = self._directories()
 
         def step_source(step_name: str) -> tuple[Path, str | None, bool]:
@@ -171,13 +179,6 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 else None
             )
         )
-        # Golden precedence mirrors the execution wiring (engine/flow/runner.py): the
-        # declared golden netlist, then the synthesis output, then the origin.
-        lec_golden = (
-            getattr(self.workspace.design, "golden_verilog", None)
-            or synthesis_verilog
-            or getattr(self.workspace.design, "origin_verilog", None)
-        )
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
         filler_verilog = (filler_dir / "output") / f"{design}_filler.v.gz"
         # The gate netlist follows the flow policy's input chain. A workspace
@@ -198,15 +199,14 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             else None
         )
         post_route_lec_skipped = post_route_lec is not None and is_skipped_record(post_route_lec)
-        lec_gate = None
+        lec_golden = lec_gate = None
         if post_route_lec is not None and not post_route_lec_skipped:
-            # The gate netlist is the post_route_lec step's resolved input, so
-            # its name comes from the builder contract, not from a
-            # design-prefixed guess.
+            # Both identities belong to the local execution chain, independently
+            # of any ancestor synthesis deliverable included in the package.
             try:
                 from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 
-                _golden, lec_gate = post_route_lec_netlists(self.workspace)
+                lec_golden, lec_gate = post_route_lec_netlists(self.workspace)
             except (ImportError, OSError, TypeError, ValueError, FlowInputStepError) as error:
                 issues.append(
                     SignoffPackageIssue(
@@ -223,7 +223,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         require_lec = (
             post_route_lec is not None
             and not post_route_lec_skipped
-            and self._requires_post_route_lec(lec_golden, lec_gate)
+            and (
+                post_route_lec.get("state") == StateEnum.Success.value
+                or self._requires_post_route_lec(lec_golden, lec_gate)
+            )
         ) or resolved_lec is not None
         required_steps = self._required_step_states(require_lec=require_lec, lineage=lineage)
         for step_name, state in required_steps.items():
@@ -567,13 +570,24 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
+        # The tapeout GDS: the last post-harden GDS step that ran, here or in
+        # an ancestor workspace, else filler's.
+        gds_source_step = next(
+            (
+                name
+                for name in reversed(POST_HARDEN_GDS_STEPS)
+                if name in lineage.resolved_steps or name in succeeded_steps
+            ),
+            StepEnum.FILLER.value,
+        )
+        gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
         add_file(
             role="final.design.gds",
-            source=filler_output / f"{design}_filler.gds",
+            source=gds_dir / "output" / f"{design}_{gds_source_step}.gds",
             destination=f"final/design/{design}.gds",
             required=True,
-            source_workspace_id=filler_ws_id,
-            inherited=filler_inherited,
+            source_workspace_id=gds_ws_id,
+            inherited=gds_inherited,
         )
         add_file(
             role="final.design.image",
@@ -586,7 +600,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
         sta_config = self._read_json(config_dir / "sta_ecc.json")
         sta_matrix = self._sta_matrix(sta_config)
-        expected_spefs = set()
+        expected_spefs: set[str] = set()
         for item in sta_matrix:
             expected_spefs.add(
                 f"{top_module}_{item['rcx_corner']}_{self._temperature_token(item['temperature'])}C.spef"
@@ -615,6 +629,17 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     role="final.sta_report",
                     source=report_dir / report_name,
                     destination=f"{report_dest}/{report_name}",
+                    required=True,
+                    source_workspace_id=sta_ws_id,
+                    inherited=sta_inherited,
+                )
+            sdf_files = sorted(report_dir.glob("*.sdf.gz")) or sorted(report_dir.glob("*.sdf"))
+            for sdf in sdf_files:
+                item["sdf"] = f"{report_dest}/{sdf.name}"
+                add_file(
+                    role="final.sdf",
+                    source=sdf,
+                    destination=item["sdf"],
                     required=True,
                     source_workspace_id=sta_ws_id,
                     inherited=sta_inherited,
@@ -648,10 +673,36 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             source_workspace_id=power_ws_id,
             inherited=power_inherited,
         )
+        for item in sta_matrix:
+            power_corner_dir = sta_artifact_directory(
+                power_dir / "report",
+                item["lib_corner"],
+                item["temperature"],
+                item["rcx_corner"],
+            )
+            if power_corner_dir is None:
+                continue
+            corner_report = power_corner_dir / STA_POWER_REPORT_FILENAME
+            if corner_report.is_file():
+                add_file(
+                    role="final.power_corner_report",
+                    source=corner_report,
+                    destination=(
+                        f"final/timing/power/{item['lib_corner']}_"
+                        f"{self._temperature_token(item['temperature'])}/"
+                        f"{item['rcx_corner']}/{STA_POWER_REPORT_FILENAME}"
+                    ),
+                    source_workspace_id=power_ws_id,
+                    inherited=power_inherited,
+                )
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
         rcx_output_dir = rcx_dir / "output"
-        spef_paths = sorted(rcx_output_dir.glob("*.spef")) if rcx_output_dir.is_dir() else []
+        from chipcompiler.tools.ecc.spef_io import published_spefs
+
+        spef_paths = published_spefs(rcx_output_dir)
+        published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}
+        expected_spefs = {published_names.get(name, name) for name in expected_spefs}
         if expected_spefs:
             for spef_name in sorted(expected_spefs):
                 add_file(
@@ -704,7 +755,12 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
                 continue
             step_path, step_ws_id, step_inherited = step_source(step_name)
-            for kind in ("analysis", "report"):
+            kinds = (
+                ("analysis", "report", "feature")
+                if step_name in POST_HARDEN_STEPS
+                else ("analysis", "report")
+            )
+            for kind in kinds:
                 self._copy_tree_files(
                     workspace_dir=workspace_dir,
                     package_dir=package_dir,
@@ -827,6 +883,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "top_module": top_module,
             "pdk": pdk_name,
             "provenance": provenance_summary,
+            "gds_source_step": gds_source_step,
             "flow": {
                 "source": "home/flow.json",
                 "all_required_steps_success": flow_success,
@@ -980,6 +1037,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         if not source_dir.is_dir():
             return
         for source in sorted(path for path in source_dir.rglob("*") if path.is_file()):
+            if destination_dir == "final/reports/sta/report" and source.name.endswith(
+                (".sdf", ".sdf.gz")
+            ):
+                continue
             relative = source.relative_to(source_dir).as_posix()
             self._add_file(
                 workspace_dir=workspace_dir,

@@ -61,8 +61,15 @@ workspace 从 PDK 模板与 schema 默认值起步，之后通过 `ecc param set
 重建 workspace 时，已存储的参数、直接 config 补丁、按步骤取值和基线 journal
 会被带入新 workspace；带入的值会按新 PDK 家族重新校验。
 
-DreamPlace 参数按步骤记录。workspace 的 `config/dreamplace_ecc.json` 只是基线；
-macro_placement、placement、diff_opt、diff_sizing、legalization 以及
+`macro_placement` 由 `ecc` 执行（插入 `lec@synthesis` 时目录为 `04_macro_placement_ecc/`）。
+默认的 `macro.engine = "ifp"` 使用原生 C++ iFP，在 CPU 上进行考虑设计规则（DRC）的解析式摆放，
+无需 GPU 或 DreamPlace。通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置的 `macro.placements`
+列表非空时，ECC 跳过两种自动引擎。刷新配置时，ECC 将坐标写入 `config/macro_location.tcl`，
+`post_floorplan` 使用配置的 halo 和阻挡设置。
+
+DreamPlace 参数按步骤记录。仅当 `macro.engine = "dreamplace"` 且自动摆放宏时，
+宏摆放步骤才会生成自己的 DreamPlace 配置。工作区的 `config/dreamplace_ecc.json` 是基线。
+placement、diff_opt、diff_sizing、legalization 以及
 timing_optimization 的内部合法化，各自由基线加 `[params.step_params.<step>]`
 中该步骤的取值解析出 `<step dir>/config/dreamplace_ecc.json`。DreamPlace 参数
 总是带步骤设置（`<step>:<param>` 键、`param apply` 的 `--step`、`ecc.toml` 的
@@ -71,8 +78,8 @@ timing_optimization 的内部合法化，各自由基线加 `[params.step_params
 不带步骤的键报 `parameter_step_required`，参数未声明的步骤报
 `parameter_not_applicable`。workspace 级（非按步骤）参数从读取其任一目标配置的最早
 flow 步骤开始失效，而不只是从其声明的步骤开始：`route.bottom_layer` 还会写入 floorplan
-的 db 配置（从 pre_floorplan 开始），`route.top_layer` 供给 DreamPlace 的 gpugr 层
-（从 macro_placement/placement 开始）。
+的 db 配置（从 pre_floorplan 开始）。在完整流程中，iFP 读取 `route.top_layer` 来设置宏保护，
+因此修改该参数会从 `macro_placement` 开始失效。
 
 每个步骤目录在 `req.json`/`rsp.json` 旁还有 `params.json`，由步骤 worker 在
 工具确定最终 config 之后写入。它列出适用于该步骤的每个参数的 `value`、
@@ -143,7 +150,7 @@ renderer 可见的快照投影。
 
 Studio 创建 Workspace 时，Flow Setup 可设置 `sta.max_parallel_corners`，
 可选范围为 1 到有效 signoff corner 组合数，默认 1。组合数来自 ECC 参数目录和
-项目预设，不在 GUI 固定（随 ECC 提供的 ICS55 配置为 5），并兼容旧运行时声明的上限。
+项目预设，不在 GUI 固定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个），并兼容旧运行时声明的上限。
 ECC CLI 接受正整数，实际调度上限受生成 STA JSON 的 signoff 组合数约束，
 signoff 缩减时不会启动多余 worker。它是 STA 直配参数：经过 ECC CLI 参数校验后，
 覆盖记录写入 `home/params.toml`，配置刷新将其重放到 STA JSON 的

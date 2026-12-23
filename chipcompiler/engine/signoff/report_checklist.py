@@ -162,7 +162,7 @@ def generate_checklist_report(workspace, report=None) -> str:
         lines.append(f"[ {heading} ]")
         lines.append("-" * WIDTH)
         for item in items:
-            lines.append(f"  {item.step} / {item.category} — {item.title}")
+            lines.append(f"  {item.step} / {item.category} - {item.title}")
             if item.summary:
                 lines.append(f"      {item.summary}")
             for path in item.evidence[:3]:

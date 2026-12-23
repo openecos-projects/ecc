@@ -24,7 +24,7 @@ from chipcompiler.tools.ecc.emir import technology_is_synthetic
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
-from test.flow_fixture import publish_response
+from test.flow_fixture import current_flow_document, publish_response
 
 
 def test_emir_default_technology_path_uses_workspace_config_copy(
@@ -58,7 +58,7 @@ def test_emir_input_overrides_survive_workspace_refresh(
     override = json_read(template) | {
         "technology_file_path": str(technology_path),
         "ploc_file_path": str(tmp_path / "imported grid" / "power.ploc") if external_ploc else "",
-        "supply_ground_pins": {"VDD": "VSS", "VDDD": "VSSD"},
+        "supply_ground_nets": {"VDD": "VSS", "VDDIO": "VSSIO"},
         "allow_unmapped_pg_pins": True,
     }
     workspace = create_workspace(
@@ -141,7 +141,7 @@ def write_native_emir_reports(step, *files: str) -> None:
 
 @pytest.mark.parametrize("external_ploc", [False, True])
 @pytest.mark.parametrize("upstream_pdn", [False, True])
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
+@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDIO": "VSSIO"}])
 @pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
 def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     emir_case, external_ploc, upstream_pdn, supply_returns, allow_unmapped_pg_pins
@@ -151,7 +151,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ploc_path = workspace.directory / pdn_directory / "data" / "fp" / "pdn_generator" / "power.ploc"
     config_path = workspace.config[StepEnum.EMIR.value]
     config = json_read(config_path)
-    config["supply_ground_pins"] = supply_returns
+    config["supply_ground_nets"] = supply_returns
     config["allow_unmapped_pg_pins"] = allow_unmapped_pg_pins
     if external_ploc:
         ploc_path = str(workspace.directory.parent / "imported grid" / "power.ploc")
@@ -166,18 +166,20 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
         call.update_step_paths(output_dir=step.data.dir, feature_dir=step.feature.dir),
         call.init_emir(
             output_dir=workspace.directory / "emir_ecc" / "data" / "emir",
-            instance_power_file_path=(
+            power=(
                 workspace.directory
                 / "power_analysis_ecc"
                 / "data"
                 / "pw"
                 / "power_reporter"
-                / "instance_power.tsv"
+                / "power.tsv"
             ),
             technology_file_path=str(workspace.directory / "process.tech"),
-            ploc_file_path=ploc_path,
+            ploc_file_path=Path(ploc_path),
             spef_path="",
-            supply_ground_pins=supply_returns,
+            supply_ground_nets=supply_returns,
+            gds_files=[],
+            gds_layer_map=None,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         ),
         call.run_emir(),
@@ -293,12 +295,12 @@ def test_emir_save_failure_is_not_success(emir_case):
 
 def test_emir_publishes_native_reports_after_save(emir_case):
     workspace, step, _module, _save_data = emir_case
-    write_native_emir_reports(step, "ir.rpt", "gcd.em.worst", "nested/res_network.rpt")
+    write_native_emir_reports(step, "ir.rpt", "em.rpt", "nested/res_network.rpt")
 
     assert runner.run_step(workspace, step, _module) is True
 
     assert (step.report.dir / "ir.rpt").read_text() == "ir.rpt"
-    assert (step.report.dir / "gcd.em.worst").read_text() == "gcd.em.worst"
+    assert (step.report.dir / "em.rpt").read_text() == "em.rpt"
     assert (step.report.dir / "nested" / "res_network.rpt").read_text() == "nested/res_network.rpt"
     assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
         ("load data", "Success"),
@@ -319,7 +321,7 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
     ]
 
 
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDD": "VSSD"}])
+@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDIO": "VSSIO"}])
 @pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
 def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
     tmp_path, supply_returns, allow_unmapped_pg_pins
@@ -333,10 +335,10 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
     assert (
         module.init_emir(
             tmp_path / "emir",
-            tmp_path / "instance_power.tsv",
+            tmp_path / "power.tsv",
             tmp_path / "process.tech",
             tmp_path / "power.ploc",
-            supply_ground_pins=supply_returns,
+            supply_ground_nets=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )
         is True
@@ -346,11 +348,13 @@ def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
 
     assert module.ecc.method_calls == [
         call.init_emir(
+            tmp_path / "power.tsv",
             temp_directory_path=tmp_path / "emir",
-            instance_power_file_path=tmp_path / "instance_power.tsv",
             technology_file_path=tmp_path / "process.tech",
-            ploc_file_path=tmp_path / "power.ploc",
-            supply_ground_pins=supply_returns,
+            ploc_files=[tmp_path / "power.ploc"],
+            gds_files=[],
+            gds_layer_map=None,
+            supply_ground_nets=supply_returns,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         ),
         call.run_emir(),
@@ -392,59 +396,32 @@ def test_emir_reads_the_typical_spef_a_derived_workspace_inherited(emir_case):
 def test_emir_reads_the_power_analysis_a_derived_workspace_inherited(emir_case, tmp_path):
     from chipcompiler.data.step import StepDirectories
     from chipcompiler.tools.ecc import emir
-    from chipcompiler.tools.ecc.power_artifacts import instance_power_path
+    from chipcompiler.tools.ecc.power_artifacts import power_dataset_path
 
     workspace, step, _module, _save_data = emir_case
     write_request(_emir_request(tmp_path, power=False))
     inherited = StepDirectories.of(workspace).path(StepEnum.POWER_ANALYSIS.value)
-    instance_power_path(inherited).parent.mkdir(parents=True)
-    instance_power_path(inherited).write_text("instance\tpower\n", encoding="utf-8")
+    power_dataset_path(inherited).parent.mkdir(parents=True)
+    power_dataset_path(inherited).write_text("# mode=average\n", encoding="utf-8")
 
     # The grid from the post_floorplan step req.json names, power from the inherited run.
     assert emir._upstream_directories(workspace, step) == (
         workspace.directory / "04_post_floorplan_ecc",
-        inherited,
+        power_dataset_path(inherited),
     )
 
 
-def test_emir_publishes_spatial_result_only_after_new_geometry_is_saved(emir_case):
-    workspace, step, module, save_data = emir_case
-    payload = {
-        "schema": "ecos.emir.ir.v1",
-        "coordinate_unit": "dbu",
-        "dbu_per_micron": 1000,
-        "views": [],
-    }
-
-    def analyze():
-        path = step.data.steps[StepEnum.EMIR.value] / "emir_reporter/ir_drop.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assert json_write(path, payload)
-        return True
-
-    def save(**_kwargs):
-        step.output.geometry_manifest.parent.mkdir(parents=True, exist_ok=True)
-        step.output.geometry_manifest.write_text("dbu_per_micron=1000\n")
-        return True
-
-    module.run_emir.side_effect = analyze
-    save_data.side_effect = save
-    assert runner.run_step(workspace, step, module) is True
-    published = json_read(step.output.geometry_manifest.parent / "ir/ir_drop.json")
-    assert published.pop("geometry_manifest_sha256")
-    assert published == payload
-    assert json_read(step.report.dir / "ir_drop.json") == payload
-
-
 @pytest.mark.parametrize("success", [True, False])
-def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case, success):
+def test_emir_discards_stale_display_assets_before_analysis(emir_case, success):
     workspace, step, module, _save_data = emir_case
     step.output.geometry_manifest = None
-    write_native_emir_reports(step, "ir_drop.json")
+    write_native_emir_reports(step, "ir-vdd.gdisplay", "em-current.gdisplay", "partial.tmp")
     reporter = step.data.steps[StepEnum.EMIR.value] / "emir_reporter"
 
     def analyze():
-        assert not (reporter / "ir_drop.json").exists()
+        assert not (reporter / "ir-vdd.gdisplay").exists()
+        assert not (reporter / "em-current.gdisplay").exists()
+        assert not (reporter / "partial.tmp").exists()
         return success
 
     module.run_emir.side_effect = analyze
@@ -452,16 +429,14 @@ def test_emir_discards_stale_reports_before_analysis_without_geometry(emir_case,
     module.run_emir.assert_called_once_with()
 
 
-def test_emir_failed_rerun_removes_previous_spatial_result(emir_case):
+def test_emir_failed_rerun_removes_previous_display_assets(emir_case):
     workspace, step, module, _save_data = emir_case
-    target = step.output.geometry_manifest.parent / "ir/ir_drop.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("stale")
-    write_native_emir_reports(step, "ir_drop.json")
+    write_native_emir_reports(step, "ir-vdd.gdisplay", "em-current.gdisplay")
     module.init_emir.return_value = False
     assert runner.run_step(workspace, step, module) is False
-    assert not target.exists()
-    assert not (step.data.steps[StepEnum.EMIR.value] / "emir_reporter/ir_drop.json").exists()
+    reporter = step.data.steps[StepEnum.EMIR.value] / "emir_reporter"
+    assert not (reporter / "ir-vdd.gdisplay").exists()
+    assert not (reporter / "em-current.gdisplay").exists()
 
 
 def test_emir_technology_placeholder_is_detected(tmp_path):
@@ -477,7 +452,7 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
         design=OriginDesign(name="gcd"),
         config={StepEnum.EMIR.value: config_path},
     )
-    step = EccStep(name=StepEnum.EMIR.value)
+    step = EccStep(name=StepEnum.EMIR.value, directory=tmp_path / "emir_ecc")
 
     json_write(
         config_path,
@@ -491,13 +466,58 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
     assert "not foundry signoff data" in items["quality.emir.technology"]["summary"]
     assert items["quality.emir.supply_coverage"]["state"] == "warning"
 
+    # Strict config on an incomplete/failed EMIR step must NEVER report pass.
     json_write(
         config_path,
         {"technology_file_path": "/foundry/ics55_tech.tf", "allow_unmapped_pg_pins": False},
     )
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Imcomplete"}]
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.technology"]["state"] == "pass"
+    assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+
+    # Even after step Success, missing supply_coverage.rpt stays unavailable.
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Success"}]
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
+
+    # Omitted contacts in supply_coverage.rpt warn instead of passing.
+    assert step.directory is not None
+    report_dir = step.directory / "report"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    coverage_rpt = report_dir / "supply_coverage.rpt"
+    coverage_rpt.write_text(
+        "allow_unmapped_pg_pins 0\n"
+        "total_explicit_supply_power_w 0.002\n"
+        "power_side_analyzed_w 0.001\n"
+        "incomplete_supply_power_w 0.001\n"
+        "unmapped_power_current_a 0.001\n"
+        "unmapped_ground_current_a 0.001\n"
+        "supplies_without_both_contacts 1\n"
+    )
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert items["quality.emir.supply_coverage"]["state"] == "warning"
+
+    # Strict Success with verified zero unmapped contacts/currents passes with file evidence.
+    coverage_rpt.write_text(
+        "allow_unmapped_pg_pins 0\n"
+        "total_explicit_supply_power_w 0.002\n"
+        "power_side_analyzed_w 0.002\n"
+        "incomplete_supply_power_w 0\n"
+        "unmapped_power_current_a 0\n"
+        "unmapped_ground_current_a 0\n"
+        "supplies_without_both_contacts 0\n"
+    )
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "pass"
+    assert items["quality.emir.supply_coverage"]["evidence"] == [
+        {"kind": "file", "path": "emir_ecc/report/supply_coverage.rpt"}
+    ]
 
 
 def test_completed_emir_saves_measured_qor(emir_case):
@@ -513,7 +533,16 @@ def test_completed_emir_saves_measured_qor(emir_case):
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
+        "emir_em_applicable": 2,
+        "emir_em_evaluated": 2,
+        "emir_em_coverage_percent": 100,
+        "emir_exploratory": 0,
+        "emir_technology_is_synthetic": 0,
     }
+    from chipcompiler.tools.ecc.metrics import build_metrics_emir
+
+    assert build_metrics_emir(workspace, step)
+    assert json_read(step.analysis.qor_metrics)["metrics"] == payload["metrics"]
 
 
 def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case, monkeypatch):
@@ -540,13 +569,18 @@ def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case,
         "unmapped_power_current_a 2e-05\nunmapped_ground_current_a 3e-05\n"
         "supplies_without_both_contacts 2\n"
     )
-    save = Mock(wraps=runner.save_step_metrics)
-    monkeypatch.setattr(runner, "save_step_metrics", save)
+    from chipcompiler.tools.ecc import metrics as metrics_module
+
+    save = Mock(wraps=metrics_module.save_step_metrics)
+    monkeypatch.setattr(metrics_module, "save_step_metrics", save)
     assert runner.run_step(workspace, step, module)
     measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
     assert save.call_args.args[2].data == measurements
-    assert json_read(step.feature.step)["emir"] == {
+    feature = json_read(step.feature.step)["emir"]
+    assert feature == {
         **measurements,
+        "ir_worst_nets": feature["top_ir_hotspots"],
+        "ground_reference_v": 1.0,
         "technology_is_synthetic": False,
         "exploratory": True,
         "supply_coverage": {
@@ -634,3 +668,22 @@ def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_pa
     )
     assert all(row["drop_percent"] is None for row in data["top_ir_hotspots"])
     assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))
+
+
+def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
+    from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
+
+    data_dir = tmp_path / "data"
+    reporter_dir = data_dir / "emir_reporter"
+    reporter_dir.mkdir(parents=True)
+    (reporter_dir / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
+    (reporter_dir / "ir-0-0.gdisplay").write_bytes(b"ECOSDSP1")
+
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+    (report_dir / "ir_windows.tsv").write_text("stale window\n")
+
+    publish_emir_reports(data_dir, report_dir)
+
+    assert (report_dir / "ir.rpt").is_file()
+    assert not (report_dir / "ir_windows.tsv").exists()

@@ -2,29 +2,11 @@
 
 from copy import deepcopy
 
-from chipcompiler.data.parameter import update_parameters
+from chipcompiler.data.workspace.parameters import (
+    apply_dreamplace_overrides as apply_parameter_overrides,
+)
 
-
-def apply_parameter_overrides(
-    base_params: dict,
-    parameter_data: dict,
-) -> dict:
-    """Apply workspace parameter overrides to a copied DreamPlace config."""
-    params = deepcopy(base_params)
-
-    dreamplace_overrides = parameter_data.get("dreamplace", {})
-    if isinstance(dreamplace_overrides, dict):
-        for key, value in dreamplace_overrides.items():
-            params[key] = deepcopy(value)
-
-    # Step builders reapply workspace parameters, so direct CLI patches must stay last.
-    config_overrides = parameter_data.get("config_overrides", {})
-    if isinstance(config_overrides, dict):
-        for config_key, direct_overrides in config_overrides.items():
-            if config_key.casefold() == "dreamplace" and isinstance(direct_overrides, dict):
-                update_parameters(deepcopy(direct_overrides), params)
-
-    return params
+__all__ = ["apply_direct_config_overrides", "apply_parameter_overrides"]
 
 
 def apply_direct_config_overrides(params: dict, parameter_data: dict) -> dict:

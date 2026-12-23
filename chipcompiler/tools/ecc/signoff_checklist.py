@@ -13,12 +13,12 @@ from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_
 from chipcompiler.analysis.qor.summary_contract import summary_gates
 from chipcompiler.data import (
     ADVISORY_FLOW_STEPS,
+    POST_HARDEN_STEPS,
     Checklist,
     ChecklistItem,
     CheckOwner,
     CheckPolicy,
     CheckState,
-    EccData,
     EccOutput,
     SkippableStepEnum,
     StateEnum,
@@ -355,22 +355,90 @@ def _emir_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     """Whether the EMIR run used foundry technology data and full supply mapping.
 
     EMIR is advisory; its numbers are signoff-grade only with a real
-    technology file and mapped PG pins. Placeholder technology data and the
-    exploratory unmapped-PG mode are surfaced here instead of passing as
-    analysis.
+    technology file and verified full PG supply mapping from a completed run.
+    Placeholder technology data, exploratory unmapped-PG mode, and failed or
+    unverified runs are surfaced here instead of passing silently.
     """
     from chipcompiler.tools.ecc.emir import technology_is_synthetic
+    from chipcompiler.tools.ecc.emir_artifacts import read_supply_coverage
 
     config_path = workspace.config.get(StepEnum.EMIR.value)
     config = json_read(config_path) if config_path else {}
     technology = config.get("technology_file_path")
     synthetic = technology_is_synthetic(technology)
     exploratory = bool(config.get("allow_unmapped_pg_pins"))
+
+    rows = workspace.flow.steps() if workspace.flow else []
+    emir_succeeded = any(
+        row.get("name") == step.name and row.get("state") == StateEnum.Success.value for row in rows
+    )
+    report_dir = getattr(getattr(step, "report", None), "dir", None)
+    coverage_path = Path(report_dir or (_step_directory(step) / "report")) / "supply_coverage.rpt"
+    supply_source: dict[str, str] = {"kind": "config", "path": _path_text(workspace, config_path)}
+    supply_evidence: list[dict] = []
+
     if not config:
         technology_state = supply_state = "unavailable"
+        supply_summary = "EMIR configuration is unavailable; supply coverage is unknown."
     else:
         technology_state = "warning" if synthetic else ("pass" if technology else "unavailable")
-        supply_state = "warning" if exploratory else "pass"
+        if exploratory:
+            supply_state = "warning"
+            supply_summary = (
+                "Exploratory mode allows unmapped PG pins; see supply_coverage.rpt for "
+                "omitted currents."
+            )
+            if emir_succeeded and coverage_path.is_file():
+                supply_source = {"kind": "file", "path": _path_text(workspace, coverage_path)}
+                supply_evidence = [{"kind": "file", "path": _path_text(workspace, coverage_path)}]
+        elif not emir_succeeded:
+            supply_state = "unavailable"
+            supply_summary = "EMIR has not completed successfully; supply coverage is unverified."
+        elif not coverage_path.is_file():
+            supply_state = "unavailable"
+            supply_summary = (
+                "EMIR completed without supply_coverage.rpt; supply coverage is unverified."
+            )
+        else:
+            coverage = read_supply_coverage(coverage_path, allow_unmapped=False)
+            supply_source = {"kind": "file", "path": _path_text(workspace, coverage_path)}
+            supply_evidence = [{"kind": "file", "path": _path_text(workspace, coverage_path)}]
+            missing_rails = coverage["supplies_without_both_contacts"]
+            unmapped_power = coverage["unmapped_power_current_a"]
+            unmapped_ground = coverage["unmapped_ground_current_a"]
+            incomplete_power = coverage["incomplete_supply_power_w"]
+            if coverage["allow_unmapped_pg_pins"]:
+                supply_state = "warning"
+                supply_summary = (
+                    "Exploratory mode allows unmapped PG pins; see supply_coverage.rpt for "
+                    "omitted currents."
+                )
+            elif (
+                missing_rails is None
+                or unmapped_power is None
+                or unmapped_ground is None
+                or incomplete_power is None
+            ):
+                supply_state = "unavailable"
+                supply_summary = "supply_coverage.rpt is incomplete; supply coverage is unverified."
+            elif (
+                missing_rails > 0
+                or unmapped_power > 0.0
+                or unmapped_ground > 0.0
+                or incomplete_power > 0.0
+            ):
+                supply_state = "warning"
+                supply_summary = (
+                    f"{missing_rails} supply rail(s) lack both contacts; see "
+                    "supply_coverage.rpt for omitted currents."
+                )
+            else:
+                supply_state = "pass"
+                supply_summary = (
+                    "EMIR completed with every explicit PG supply mapped to power and "
+                    "return contacts."
+                )
+
     return [
         _item(
             item_id="quality.emir.technology",
@@ -401,17 +469,9 @@ def _emir_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
             policy="warn",
             state=supply_state,
             title="EMIR supply coverage",
-            summary=(
-                "Exploratory mode allows unmapped PG pins; see supply_coverage.rpt for "
-                "omitted currents."
-                if exploratory
-                else (
-                    "Every PG pin is mapped to a supply source."
-                    if supply_state == "pass"
-                    else "EMIR configuration is unavailable; supply coverage is unknown."
-                )
-            ),
-            source={"kind": "config", "path": _path_text(workspace, config_path)},
+            summary=supply_summary,
+            source=supply_source,
+            evidence=supply_evidence,
         ),
     ]
 
@@ -470,12 +530,11 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     layout; a run without a recorded result leaves whatever violations the
     antenna check then reports.
     """
-    data_dir = (
-        step.data.steps.get(StepEnum.FILLER.value) if isinstance(step.data, EccData) else None
-    )
-    repair_json = (
-        Path(data_dir) / "antenna_repairer" / "antenna_repair.step.json" if data_dir else None
-    )
+    from .artifact_resolvers import resolve_antenna_repair_step
+
+    data_dir = step.data.workdir_for(step.name)
+    root = step.directory or (data_dir.parents[1] if data_dir else None)
+    repair_json = resolve_antenna_repair_step(root) if root else None
     repaired = repair_json is not None and repair_json.is_file()
     return _item(
         item_id="quality.antenna.repair",
@@ -530,9 +589,11 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
     elif step.name == StepEnum.RCX.value:
         spefs = getattr(step.output, "spef", []) or []
         files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
-        if not files:
-            output_dir = step.output.dir
-            files = sorted(Path(output_dir).glob("*.spef")) if output_dir else []
+        if step.output.dir:
+            from .spef_io import published_spefs, spef_logical_stem
+
+            found = published_spefs(Path(step.output.dir))
+            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
         state = (
             "pass" if files and all(_file_state(path)[0] == "pass" for path in files) else "failed"
         )
@@ -832,14 +893,19 @@ def _lec_artifact_items(
 
 def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Replace one step checklist with its current signoff-relevant evidence."""
+    from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
+
     checklist_path = Path(step.checklist.path or _step_directory(step) / "checklist.json")
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
-    items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
-    if step.name == StepEnum.EMIR.value:
-        items.extend(emir_checklist_items(workspace, _step_directory(step)))
-    if step.name in ADVISORY_FLOW_STEPS:
-        items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
+    if step.name in POST_HARDEN_STEPS:
+        items = post_harden_step_checklist_items(workspace, step)
+    else:
+        items = [*_quality_gate_items(workspace, step), *_step_artifact_items(workspace, step)]
+        if step.name == StepEnum.EMIR.value:
+            items.extend(emir_checklist_items(workspace, _step_directory(step)))
+        if step.name in ADVISORY_FLOW_STEPS:
+            items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
     rebuild_home_checklist(workspace)
     return not any(item["blocked"] for item in step.checklist.checklist)
@@ -910,12 +976,9 @@ def _flow_items(workspace: Workspace) -> list[dict]:
 
 def _canonical_flow_names() -> list[str]:
     try:
-        from chipcompiler.rtl2gds import build_rtl2gds_flow
+        from chipcompiler.rtl2gds import rtl2gds_step_names
 
-        return [
-            step.value if hasattr(step, "value") else str(step)
-            for step, _tool, _state in build_rtl2gds_flow()
-        ]
+        return list(rtl2gds_step_names())
     except Exception:
         return []
 
@@ -1071,6 +1134,8 @@ def rebuild_home_checklist(
         qor_step_gate_ids=QOR_STEP_GATE_IDS,
     )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
+        if step_name in POST_HARDEN_STEPS:
+            continue
         step_directory = directories.path(step_name)
         if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
             continue
