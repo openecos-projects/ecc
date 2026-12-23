@@ -96,12 +96,16 @@ class ArtifactTree:
     def _open(self, relative: Path, limit: int) -> Iterator[BinaryIO]:
         if not relative.name or not _relative(relative) or limit < 0:
             raise ValueError("Invalid artifact name")
-        with open_directory(self.path, relative.parent) as parent:
-            try:
+        try:
+            with open_directory(self.path, relative.parent) as parent:
                 fd = os.open(relative.name, _REGULAR, dir_fd=parent)
-            except OSError:
-                self._record(relative, self._stat(relative))
-                raise
+        except FileNotFoundError:
+            # An entire step directory may be published after the first read.
+            self._record(relative, None)
+            raise
+        except OSError:
+            self._record(relative, self._stat(relative))
+            raise
         try:
             st = os.fstat(fd)
             self._record(relative, _stamp(st))
@@ -180,6 +184,8 @@ class ArtifactTree:
                     else:
                         return None
         except (OSError, ValueError):
+            if folder.parts and _relative(folder):
+                self._record(folder, self._stat(folder))
             return None
         result.sort()
         if self._membership.setdefault(folder, result.copy()) != result:
