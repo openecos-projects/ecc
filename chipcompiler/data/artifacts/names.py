@@ -37,7 +37,9 @@ SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
 
 def technology_is_synthetic(technology_file: str | Path | None) -> bool:
     """Whether *technology_file* is the packaged placeholder, not foundry data."""
-    return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
+    if not technology_file:
+        return False
+    return Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
 
 
 def temperature_token(temperature) -> str:
