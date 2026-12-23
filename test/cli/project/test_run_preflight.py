@@ -205,6 +205,40 @@ def test_config_preflight_reports_missing_emir_technology_file(tmp_path):
     ]
 
 
+def test_config_preflight_rejects_external_source_mode_without_emir_ploc(tmp_path):
+    config_dir = tmp_path / "workspace" / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "db_ecc.json").write_text("{}")
+    (config_dir / "routing_ecc.json").write_text("{}")
+    (config_dir / "macro_location.tcl").write_text("")
+    tech_file = tmp_path / "process.tech"
+    tech_file.write_text("METAL MET4\n")
+    floorplan_config = config_dir / "floorplan_ecc.json"
+    floorplan_config.write_text('{"pdn_generator": {"source_mode": "external"}}')
+    emir_config = config_dir / "emir_ecc.json"
+    emir_config.write_text(f'{{"technology_file_path": "{tech_file}", "ploc_file_path": ""}}')
+    workspace = SimpleNamespace(
+        directory=tmp_path / "workspace",
+        config={"floorplan": floorplan_config, "emir": emir_config},
+    )
+    steps = [
+        SimpleNamespace(name="post_floorplan", tool="ecc"),
+        SimpleNamespace(name="emir", tool="ecc"),
+    ]
+
+    issues = real_config_issues(workspace, steps)
+    assert len(issues) == 1
+    assert issues[0]["component"] == "config-emir"
+    assert "source_mode is 'external'" in issues[0]["remediation"]
+
+    ploc_file = tmp_path / "ext.ploc"
+    ploc_file.write_text("VDD 10 10 MET4\n")
+    emir_config.write_text(
+        f'{{"technology_file_path": "{tech_file}", "ploc_file_path": "{ploc_file}"}}'
+    )
+    assert real_config_issues(workspace, steps) == []
+
+
 def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exist(tmp_path):
     from pathlib import Path
 

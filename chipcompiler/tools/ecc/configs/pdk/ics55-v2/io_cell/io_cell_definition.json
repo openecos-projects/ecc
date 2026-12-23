@@ -24,7 +24,14 @@
           "pin": "VDD",
           "net_pattern": [
             "VDD"
-          ]
+          ],
+          "source": {
+            "layer": "MET4",
+            "anchor_um": [
+              15.0,
+              70.508
+            ]
+          }
         },
         {
           "role": "PVSS1",
@@ -32,7 +39,14 @@
           "pin": "VSS",
           "net_pattern": [
             "VSS"
-          ]
+          ],
+          "source": {
+            "layer": "MET4",
+            "anchor_um": [
+              15.0,
+              70.508
+            ]
+          }
         },
         {
           "role": "PVSS2",
@@ -42,7 +56,14 @@
             "VSSD",
             "VSSIO",
             "*vssio*"
-          ]
+          ],
+          "source": {
+            "layer": "MET4",
+            "anchor_um": [
+              15.0,
+              70.508
+            ]
+          }
         },
         {
           "role": "PVDD2",
@@ -52,7 +73,14 @@
             "VDDD",
             "VDDIO",
             "*vddio*"
-          ]
+          ],
+          "source": {
+            "layer": "MET4",
+            "anchor_um": [
+              15.0,
+              70.508
+            ]
+          }
         }
       ]
     }

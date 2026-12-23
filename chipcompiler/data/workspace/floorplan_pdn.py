@@ -1,5 +1,6 @@
 """Select the chip/core floorplan baseline without replacing explicit user settings."""
 
+import hashlib
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
@@ -14,9 +15,15 @@ from chipcompiler.data.workspace.tool_configs import override_paths
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
 _DEFAULT_IO_CELL_DEF_NAME = "io_cell_definition.json"
+# Pristine shipped ics55-v2 definition prior to adding pad "source" anchors so
+# existing unmanaged workspaces upgrade seamlessly while user edits stay intact.
+_LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS: dict[str, frozenset[str]] = {
+    "ics55-v2": frozenset({"2f8398824c4ce8658c23879e928a01f394329c1556a0004e23d20142f67b6779"}),
+}
 _PDN_MODE_KEYS = (
     "core_power_net",
     "core_ground_net",
+    "source_mode",
     "io_core_connect",
     "global_connect",
     "stripe",
@@ -37,12 +44,17 @@ def _sync_io_cell_definition_file(
     if not candidates:
         return
     bundled = candidates[-1].read_bytes()
-    known = {path.read_bytes() for path in candidates}
+    known_digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in candidates}
+    known_digests.update(_LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS.get(pdk.config_variant, ()))
     workspace_file = config_dir / _DEFAULT_IO_CELL_DEF_NAME
+    is_shipped = (
+        workspace_file.is_file()
+        and hashlib.sha256(workspace_file.read_bytes()).hexdigest() in known_digests
+    )
     if mode == "io_cell" and definition_file_path == _DEFAULT_IO_CELL_DEF_NAME:
-        if not workspace_file.is_file() or workspace_file.read_bytes() in known:
+        if not workspace_file.is_file() or is_shipped:
             workspace_file.write_bytes(bundled)
-    elif mode != "io_cell" and workspace_file.is_file() and workspace_file.read_bytes() in known:
+    elif mode != "io_cell" and is_shipped:
         workspace_file.unlink()
 
 

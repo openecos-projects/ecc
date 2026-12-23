@@ -15,6 +15,7 @@ from chipcompiler.tools.ecc.emir_artifacts import (
     emir_feature_summary,
     publish_emir_reports,
 )
+from chipcompiler.tools.ecc.gds_merge import pdk_gds_files
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
@@ -80,6 +81,7 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     try:
         with ExitStack() as resources:
             pdn_directory, power_file = _upstream_directories(workspace, step)
+            gds_files, gds_layer_map = _resolve_emir_gds_inputs(workspace)
             initialized = ecc_module.init_emir(
                 output_dir=step.data.steps[StepEnum.EMIR.value],
                 power=power_file,
@@ -87,6 +89,8 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
                 ploc_file_path=resolve_power_ploc(pdn_directory, config.get("ploc_file_path")),
                 spef_path=spef_path,
                 supply_ground_nets=config.get("supply_ground_nets", {}),
+                gds_files=gds_files,
+                gds_layer_map=gds_layer_map,
                 allow_unmapped_pg_pins=allow_unmapped,
             )
             if not initialized:
@@ -145,6 +149,23 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         saved=saved,
         on_saved=lambda: runner.run_analysis(workspace=workspace, step=step, subflow=sub_flow),
     )
+
+
+def _resolve_emir_gds_inputs(workspace: Workspace) -> tuple[list[Path], Path | None]:
+    """Return a valid (gds_files, layer_map) pair for iEMIR, or ([], None)."""
+    gds_files = pdk_gds_files(workspace.pdk)
+    gds_layer_map = workspace.pdk.mapping_file
+    if gds_files and not gds_layer_map:
+        workspace.logger.warning(
+            "PDK GDS libraries are available (%d file(s)), but pdk.mapping_file is unset; "
+            "skipping runtime GDS IO-master extraction. Set pdk.overrides.mapping_file "
+            "to enable GDS-backed IO-ring EMIR.",
+            len(gds_files),
+        )
+        return [], None
+    if not gds_files:
+        return [], None
+    return gds_files, gds_layer_map
 
 
 def _typical_spef_path(workspace: Workspace, step: EccStep, runner) -> str:

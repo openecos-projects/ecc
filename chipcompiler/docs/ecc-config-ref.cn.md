@@ -574,6 +574,13 @@ ecc param apply --project "$PROJECT_DIR" \
 保留单组电源时的原生推断行为；多电源域时 iFP 要求显式指定。
 修改已有 workspace 时加 `--workspace NAME`。
 
+`floorplan.pdn_generator.source_mode` 控制 `post_floorplan` 如何导出
+`power.ploc`：`"mesh"`（纯核模块默认）导出顶层条带交点；`"io_pads"`（ICS55 v2
+`io_cell` 模式默认）仅导出 `io_cell_definition.json` 中显式声明了
+`"source": {"layer", "anchor_um"}`（单元局部坐标）的外部供电焊盘落点（自定义
+定义文件需同步补充 `"source"` 或改设 `source_mode`）；`"external"` 跳过原生
+`power.ploc` 生成（若同时运行 `emir` 则需显式设置 `emir.ploc_file_path`）。
+
 ### phy_placer（物理单元插入）
 
 | 参数 | 默认 | 含义 |
@@ -1227,8 +1234,11 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 ```
 
 iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位置文件
-（`NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`）以及 `power_analysis`
-生成的逐实例功耗。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
+（`NN_post_floorplan_ecc/output/power.ploc`）以及 `power_analysis`
+生成的逐实例功耗。当 PDK 同时提供 GDS 库（`pdk.gds` 或按 LEF 推导的 GDS）和
+`pdk.mapping_file` 时，ECC 会一并透传给 iEMIR，用于带 IO 环设计的运行时 GDS
+IO 单元提取；若未配置 `pdk.mapping_file`，则记录告警并跳过 GDS 提取，不影响
+无层映射文件的纯核 PDK。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
 指定文件，可将原 floorplan 的 PLOC 接入单独创建的续跑 workspace。请使用
 EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
 必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定

@@ -15,6 +15,7 @@
     "pdn_generator": {
         "core_power_net": "VDD",
         "core_ground_net": "VSS",
+        "source_mode": "io_pads",
         "io_core_connect": {
             "enable": true,
             "min_contacts_per_port": 1,

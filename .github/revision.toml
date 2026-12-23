@@ -35,5 +35,5 @@ git_commit = "525ac37736bc43223259d853e20314f5bf60fe33"
 
 [e2e-designs]
 repo = "openecos-projects/ecc-ci-designs"
-git_commit = "e35aace394761562deb54ec3e48cd97b9bdc331a"
-sha256 = "fe090c7034874b11613831c1a7574cad750a6997d3419d72b22f1e8a66214e7f"
+git_commit = "025e517955cbfa40f339fd30f65d180085cbfaf5"
+sha256 = "6adc367df862c629bb0fbd72a09945f7e9a95f17522e14d74160ecd07865042f"

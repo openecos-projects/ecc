@@ -24,6 +24,7 @@ from chipcompiler.engine.snapshot.store import (
     refresh_engineering_snapshot,
 )
 from chipcompiler.params import (
+    FLOORPLAN_MODE_PARAMS,
     display_key_for,
     knob_id_for,
     list_schemas,
@@ -32,6 +33,7 @@ from chipcompiler.params import (
     update_workspace_param_value,
     validate_schema_type,
     validate_value,
+    workspace_param_default,
     workspace_param_step,
     workspace_param_value,
 )
@@ -219,9 +221,14 @@ def _apply_workspace_parameters(
             )
 
     changed = False
+    mode_changing = any(
+        schemas[parameter].param == "floorplan.io_placer.mode" for parameter in normalized_sets
+    )
     for parameter, value in normalized_sets.items():
         schema, scope = schemas[parameter], scopes[parameter]
-        if workspace_param_value(workspace, schema, step=scope) != value:
+        if _should_apply_parameter(
+            workspace, schema, value, scope=scope, mode_changing=mode_changing
+        ):
             update_workspace_param_value(workspace, schema, value, step=scope)
             changed = True
     for parameter in unsets:
@@ -356,6 +363,7 @@ def _update_workspace_configuration(
 
     changed = False
     changed_schemas = []
+    mode_changing = "floorplan.io_placer.mode" in parameters
     for parameter, value in parameters.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -369,7 +377,7 @@ def _update_workspace_configuration(
                 "parameter_step_required",
                 f"{parameter} is set per step; update it through its step configuration",
             )
-        if workspace_param_value(workspace, schema) != normalized:
+        if _should_apply_parameter(workspace, schema, normalized, mode_changing=mode_changing):
             update_workspace_param_value(workspace, schema, normalized)
             changed = True
             changed_schemas.append(schema)
@@ -591,6 +599,7 @@ def _update_workspace_step_configuration(
     allowed = {schema.param: schema for schema in schemas}
     changed = False
     changed_schemas = []
+    mode_changing = "floorplan.io_placer.mode" in patch
     for parameter, value in patch.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -605,7 +614,9 @@ def _update_workspace_step_configuration(
         if errors:
             raise WorkspaceLifecycleError("invalid_parameter", str(errors[0]))
         scope = step if is_step_scoped(schema) else None
-        if workspace_param_value(workspace, schema, step=scope) != normalized:
+        if _should_apply_parameter(
+            workspace, schema, normalized, scope=scope, mode_changing=mode_changing
+        ):
             update_workspace_param_value(workspace, schema, normalized, step=scope)
             changed = True
             changed_schemas.append(schema)
@@ -667,6 +678,20 @@ def _update_workspace_step_configuration(
     return read_committed_workspace(target)
 
 
+def _should_apply_parameter(
+    workspace: Any,
+    schema: Any,
+    value: object,
+    *,
+    scope: str | None = None,
+    mode_changing: bool = False,
+) -> bool:
+    """Preserve explicit mode-dependent overrides even when matching the pre-switch default."""
+    return workspace_param_value(workspace, schema, step=scope) != value or (
+        mode_changing and schema.param in FLOORPLAN_MODE_PARAMS
+    )
+
+
 def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any]:
     pdk = workspace.pdk.name
     record = {
@@ -675,7 +700,7 @@ def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any
         "value": workspace_param_value(
             workspace, schema, step=step if is_step_scoped(schema) else None
         ),
-        "default": deepcopy(schema.default_for(pdk)),
+        "default": deepcopy(workspace_param_default(workspace, schema)),
         "applies": schema.applies,
         **({"output_only": True} if schema.output_only else {}),
         "description": schema.description,
