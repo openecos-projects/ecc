@@ -3,23 +3,52 @@
 from pathlib import Path
 
 from chipcompiler.data import EccStep, Workspace
-from chipcompiler.utility import json_read
+from chipcompiler.utility import JsonReadError, json_read
 
 from ..origin import tool_error
 
 
+def _check_design_bundle(step: EccStep) -> None:
+    """Blame a published bundle only when the native loader has no fallback."""
+    from chipcompiler.data.handshake import REQ_FILE, ResponseStatus, load_request, load_response
+    from chipcompiler.tools.ecc.artifact_reuse import existing_input_path
+
+    bundle = step.input.db
+    if not bundle or bundle.suffix != ".edb" or bundle.is_file():
+        return
+    if existing_input_path(step.input.def_) or (
+        step.name != "lvs" and existing_input_path(step.input.verilog)
+    ):
+        return
+    if step.directory is None or not (step.directory / REQ_FILE).is_file():
+        return
+    request = load_request(step.directory)
+    source = request.design_source
+    if source is None or request.inputs.design.db != bundle:
+        return
+    response = load_response(request.workspace_directory / source.step_directory)
+    if (
+        response is not None
+        and response.status == ResponseStatus.SUCCESS
+        and response.attempt_id == source.attempt_id
+        and response.design.db == bundle
+    ):
+        raise tool_error(
+            "step.upstream_artifact_missing",
+            "load_data",
+            response.step,
+            f"{step.name} ECCDB input does not exist: {bundle}",
+            {"path": str(bundle), "producer": response.step, "input": "db"},
+        )
+
+
 def check_native_inputs(workspace: Workspace, step: EccStep) -> None:
+    _check_design_bundle(step)
     if step.name in {"sta", "power_analysis"}:
         from chipcompiler.tools.ecc.runner import collect_sta_signoff_items, has_parasitics
 
         if has_parasitics(workspace, step):
-            from chipcompiler.tools.ecc.runner import typical_signoff_item
-
-            items = collect_sta_signoff_items(workspace, step)
-            if step.name == "power_analysis":
-                typical = typical_signoff_item(items)
-                items = [typical] if typical else []
-            for item in items:
+            for item in collect_sta_signoff_items(workspace, step):
                 path = Path(item["spef_file"])
                 if not path.is_file():
                     facts = {"path": str(path), "corner": item["rcx_corner"]}
@@ -35,7 +64,19 @@ def check_native_inputs(workspace: Workspace, step: EccStep) -> None:
                         facts,
                     )
     elif step.name == "rcx":
-        config = json_read(workspace.config.get("rcx", ""))
+        from chipcompiler.tools.ecc.rcx_artifacts import relocated_rcx_config
+
+        config_path = workspace.config.get("rcx")
+        try:
+            config = relocated_rcx_config(Path(config_path)) if config_path else {}
+        except (JsonReadError, OSError) as exc:
+            raise tool_error(
+                "rcx.spef_or_tech_missing",
+                "read_tech",
+                "rcx",
+                str(exc),
+                {"path": str(config_path), "field": "rcx"},
+            ) from exc
         mapping_file = config.get("mapping_file")
         if not mapping_file or not Path(mapping_file).is_file():
             raise tool_error(

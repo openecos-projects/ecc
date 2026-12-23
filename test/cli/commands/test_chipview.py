@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from chipcompiler.cli.command_handlers import chipview
 from chipcompiler.cli.core.inputs import ChipviewInput, OutputOptions, ProjectOptions
 from chipcompiler.cli.core.types import CommandContext, OutputMode
+from test.binary_v3 import bundle_directory
 from test.flow_fixture import step_fields
 
 
@@ -126,6 +128,19 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
     assert "view" in result.records[0]["reason"]
 
 
+def test_chipview_rejects_truncated_bundle(tmp_path):
+    workspace = _workspace(tmp_path)
+    bundle = workspace / "routing_ecc/output/design.edb"
+    bundle.write_bytes(bundle_directory(0x000F)[:-1])
+
+    result = chipview.chipview(_input(), _context(workspace))
+
+    assert result.exit_code != 0
+    record = result.records[0]
+    assert (record["error"], record["manifest"]) == ("chipview_geometry_invalid", str(bundle))
+    assert "TOC" in record["reason"]
+
+
 # A directory or the step name selects the step.
 @pytest.mark.parametrize(
     ("step", "selector", "binary"),
@@ -148,7 +163,7 @@ def test_chipview_launches_viewer_with_saved_geometry(
         drc_data.write_text('{"drc": {"number": 0, "distribution": {}}}')
     if binary:
         artifact = output / "design.edb"
-        artifact.write_bytes(b"ECCDB\x03\x00\x00")
+        artifact.write_bytes(bundle_directory())
         flag = "--eccdb"
     else:
         artifact = output / "geometry" / "geometry.manifest"
@@ -183,3 +198,33 @@ def test_chipview_launches_viewer_with_saved_geometry(
     assert calls[0][0][3:5] == ["--mode", "view"]
     if step == "drc":
         assert calls[0][0][5:7] == ["--drc-data", str(drc_data)]
+
+
+@pytest.mark.parametrize(
+    ("domain", "chunk", "embedded"), [(4, 0x000E, True), (4, 0x000F, False), (3, 0x000E, False)]
+)
+def test_chipview_drc_uses_summary_only_without_embedded_drc(
+    tmp_path, monkeypatch, domain, chunk, embedded
+):
+    workspace = _workspace(tmp_path, step="drc")
+    step = workspace / "drc_ecc"
+    bundle = step / "output/design.edb"
+    bundle.write_bytes(bundle_directory(chunk, domain=domain))
+    report = step / "feature/drc.step.json"
+    stats = step / "analysis/drc_statis.csv"
+    for path in (report, stats):
+        path.parent.mkdir()
+        path.touch()
+    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (tmp_path / "viewer", "test"))
+    monkeypatch.setattr(chipview, "_require_display", lambda: None)
+    launch = Mock(return_value={})
+    monkeypatch.setattr(chipview, "_launch_viewer", launch)
+
+    result = chipview.chipview(_input("drc"), _context(workspace))
+
+    assert result.exit_code == 0
+    expected = ["--eccdb", str(bundle), "--mode", "view"]
+    if not embedded:
+        expected.extend(["--drc-data", str(report)])
+    expected.extend(["--drc-statis", str(stats), "--map-root", str(report.parent)])
+    launch.assert_called_once_with(tmp_path / "viewer", expected, workspace)

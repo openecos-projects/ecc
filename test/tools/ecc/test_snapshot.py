@@ -14,7 +14,7 @@ from chipcompiler.data.flow.options import geometry_snapshot_codec
 from chipcompiler.data.handshake import DesignFiles
 from chipcompiler.data.handshake.files import REQ_FILE
 from chipcompiler.tools.ecc import snapshot
-from chipcompiler.tools.ecc.binary_v3_toc import inspect_binary_v3
+from chipcompiler.tools.ecc.binary_v3_toc import PACK_DRC_POD, inspect_binary_v3
 from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule, database_type
 from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
@@ -335,7 +335,7 @@ def test_legacy_snapshot_clears_violations_without_creating_a_drc_pack(
     if reuse_inputs:
         source = tmp_path / "source.edb"
         database.write_binary(source, codec=geometry_snapshot_codec(workspace))
-        assert snapshot._DRC_PACK in inspect_binary_v3(source).chunks
+        assert PACK_DRC_POD in inspect_binary_v3(source).chunks
         assert module.load_data(source)
     step = build_step(workspace, "lvs", None, None, source)
     packs = module.eccdb_database.packs
@@ -356,7 +356,7 @@ def test_legacy_snapshot_clears_violations_without_creating_a_drc_pack(
     output = require_path(step.output.db, "output bundle")
     assert not database_type().open_binary(output).packs.drc_violations()
     if not has_violations:
-        assert snapshot._DRC_PACK not in inspect_binary_v3(output).chunks
+        assert PACK_DRC_POD not in inspect_binary_v3(output).chunks
 
 
 @pytest.mark.parametrize(

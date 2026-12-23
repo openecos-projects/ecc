@@ -28,7 +28,8 @@ def _operation_patch(args):
 
 
 def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
-    from chipcompiler.engine.workspace.edit import history_text, mutate, query
+    from chipcompiler.engine.workspace.edit import mutate, query
+    from chipcompiler.engine.workspace.edit.engine import render_history
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 
     if ctx.manifest_error:
@@ -80,12 +81,12 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
                 domain=args.domain,
             )
         else:
-            content = history_text(ctx.run_dir, args.step, args.fmt)
+            fmt, content = render_history(ctx.run_dir, args.step, args.fmt)
             if args.action == "export":
                 write_text_atomic(Path(args.path), content)
-                result = {"step": args.step, "output": args.path, "format": args.fmt}
+                result = {"step": args.step, "output": args.path, "format": fmt}
             else:
-                result = json.loads(content) if args.fmt == "json" else {"tcl": content}
+                result = json.loads(content) if fmt == "json" else {"tcl": content}
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)
     except WorkspaceLifecycleError as exc:

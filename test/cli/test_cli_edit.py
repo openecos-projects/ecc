@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import io
 import json
 import sys
@@ -144,3 +145,36 @@ def test_file_patch_export_and_replay(edit_workspace, capsys, tmp_path):
     )
     assert json.loads(target.read_text()) == expected
     assert invoke(root, "verify", str(target), step="post_floorplan") == 0
+
+
+def test_export_defaults_to_json_for_eccdb_and_rejects_tcl(edit_workspace, capsys, tmp_path):
+    source = next(edit_workspace.glob("*/output/gcd_routing.def.gz")).with_name("design.edb")
+    source.write_bytes(b"route snapshot")
+    target = tmp_path / "history.json"
+    assert invoke(edit_workspace, "export", "--output", str(target)) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"step": "routing", "output": str(target), "format": "json"}
+    ]
+    history = target.read_bytes()
+    assert json.loads(history) == {
+        "schema_version": 2,
+        "backend": "eccdb",
+        "step": "routing",
+        "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "ops": [],
+    }
+    assert invoke(edit_workspace, "export", "--output", str(target), "--format", "tcl") == 1
+    (error,) = json.loads(capsys.readouterr().out)
+    assert error["error"] == "layout_edit_failed"
+    assert error["reason"] == "ECCDB route history is available as JSON only"
+    assert target.read_bytes() == history
+
+
+def test_export_defaults_to_tcl_for_legacy_edits(edit_workspace, capsys, tmp_path):
+    target = tmp_path / "history.tcl"
+    assert invoke(edit_workspace, "show", "--format", "tcl") == 0
+    (expected,) = json.loads(capsys.readouterr().out)
+    assert invoke(edit_workspace, "export", "--output", str(target)) == 0
+    (result,) = json.loads(capsys.readouterr().out)
+    assert result["format"] == "tcl"
+    assert target.read_text() == expected["tcl"]

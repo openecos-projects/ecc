@@ -148,7 +148,10 @@ def export_cmd(
     *,
     step: StepOption,
     output: Annotated[str, typer.Option("--output")],
-    fmt: Annotated[str, typer.Option("--format")] = "tcl",
+    fmt: Annotated[
+        str | None,
+        typer.Option("--format", help="Defaults to JSON for ECCDB and Tcl for legacy edits."),
+    ] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,

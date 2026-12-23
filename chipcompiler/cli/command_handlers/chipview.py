@@ -351,15 +351,22 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     manifest = resolved["manifest"]
     is_drc = resolved["name"].lower().startswith("drc")
     if bundle.is_file():
-        with bundle.open("rb") as stream:
-            if stream.read(8) != b"ECCDB\x03\x00\x00":
-                raise CommandError.from_result(
-                    _manifest_failure(bundle, "expected an EccDB Binary v3 bundle")
-                )
+        from chipcompiler.tools.ecc.binary_v3_toc import (
+            BUNDLE_DOMAIN,
+            PACK_DRC_POD,
+            inspect_binary_v3,
+        )
+
+        try:
+            toc = inspect_binary_v3(bundle)
+        except (OSError, ValueError) as exc:
+            raise CommandError.from_result(_manifest_failure(bundle, str(exc))) from exc
+        # Only self-contained archives provide embedded findings to the viewer.
+        embedded_drc = toc.domain == BUNDLE_DOMAIN and toc.has_chunk(PACK_DRC_POD)
         args = ["--eccdb", str(bundle), "--mode", "view"]
         artifact = {"eccdb": str(bundle)}
         drc_data = resolved["map_root"] / "drc.step.json"
-        if is_drc and drc_data.is_file():
+        if is_drc and not embedded_drc and drc_data.is_file():
             args.extend(["--drc-data", str(drc_data)])
     else:
         _validate_manifest(manifest, require_drc=is_drc)

@@ -279,11 +279,11 @@ class FlowWorkspace:
                 if os.path.exists(output.verilog or ""):
                     success = True
             case StepEnum.HARDEN.value:
-                if ecc_output and all(
+                # Harden can publish its deliverables without the optional layout snapshot.
+                return ecc_output is not None and all(
                     path and Path(path).is_file() and Path(path).stat().st_size
                     for path in (ecc_output.lef, ecc_output.lib, ecc_output.gds)
-                ):
-                    success = True
+                )
             case StepEnum.LVS.value:
                 if (
                     ecc_output

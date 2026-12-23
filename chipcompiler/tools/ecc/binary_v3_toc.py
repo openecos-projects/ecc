@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 BUNDLE_DOMAIN = 4
+PACK_DRC_POD = 0x000E
+PACK_CLOCK_TREE_POD = 0x000F
 _HEADER = struct.Struct("<8sH2xHH32xQI4x")
 _ENTRY = struct.Struct("<IHHBxH4xQQQ")
 # Private archive revisions required by BinaryV3Archive::load.

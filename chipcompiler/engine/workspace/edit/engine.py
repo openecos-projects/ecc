@@ -46,21 +46,28 @@ def _history(root, step):
 
 
 def history_text(directory, step, fmt):
+    return render_history(directory, step, fmt)[1]
+
+
+def render_history(directory, step, fmt: str | None) -> tuple[str, str]:
+    """Resolve the format and render the same locked workspace revision."""
     check_step(step)
     with workspace_lock(directory):
         root = Path(directory).resolve()
         recover_workspace_file_transaction(root)
         workspace = read_committed_workspace(root)
         source = routes.route_source(workspace, step)
+        if fmt is None:
+            fmt = "json" if source else "tcl"
         if source:
             if fmt != "json":
                 raise ValueError("ECCDB route history is available as JSON only")
-            return json.dumps(routes.route_history(root, source, step), indent=2) + "\n"
+            return fmt, json.dumps(routes.route_history(root, source, step), indent=2) + "\n"
         patch = _history(root, step)
         if fmt == "json":
-            return json.dumps(patch, indent=2) + "\n"
+            return fmt, json.dumps(patch, indent=2) + "\n"
         if fmt == "tcl":
-            return render_tcl(patch)
+            return fmt, render_tcl(patch)
         raise ValueError("format must be json or tcl")
 
 

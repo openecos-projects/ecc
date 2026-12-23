@@ -73,16 +73,20 @@ def flush_cstdio() -> None:
         ctypes.CDLL(None).fflush(None)
 
 
-def redirect_stdio_to_file(log_file: str) -> TextIO:
-    """Redirect process stdout/stderr to log_file at file-descriptor level."""
-    # The stream intentionally stays open: its fd is dup2'd onto stdout/stderr below.
-    log_stream = open(log_file, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
-
+def flush_stdio() -> None:
+    """Drain Python and native output before redirecting or inspecting a log."""
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
     flush_cstdio()
 
+
+def redirect_stdio_to_file(log_file: str) -> TextIO:
+    """Redirect process stdout/stderr to log_file at file-descriptor level."""
+    # The stream intentionally stays open: its fd is dup2'd onto stdout/stderr below.
+    log_stream = open(log_file, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+
+    flush_stdio()
     os.dup2(log_stream.fileno(), 1)
     os.dup2(log_stream.fileno(), 2)
     sys.stdout = os.fdopen(1, "w", encoding="utf-8", buffering=1, closefd=False)
@@ -105,10 +109,7 @@ def capture_stdio_to_file(log_file: str | Path | None):
             log_stream = redirect_stdio_to_file(str(log_file))
             yield
         finally:
-            for stream in (sys.stdout, sys.stderr):
-                with suppress(Exception):
-                    stream.flush()
-            flush_cstdio()
+            flush_stdio()
             os.dup2(saved_fds[0], 1)
             os.dup2(saved_fds[1], 2)
             os.close(saved_fds[0])

@@ -91,12 +91,14 @@ def missing_upstream(
     return StepDiagnosticError(missing_input_error(names, message))
 
 
-def reported_tool_error(step: str, lines: list[str]) -> StepDiagnosticError | None:
-    """Promote a concrete native failure returned through a boolean tool API."""
+def reported_tool_error(
+    step: str, lines: list[str], *, message: str = ""
+) -> StepDiagnosticError | None:
+    """Promote a native failure identified in the exception or current attempt log."""
     from chipcompiler.data.step.causes import recognize_cause
     from chipcompiler.utility.tool_log import leveled_lines
 
-    cause = recognize_cause("", lines, list(leveled_lines(lines)), step_name=step)
+    cause = recognize_cause(message, lines, list(leveled_lines(lines)), step_name=step)
     if cause is None:
         return None
     stages = {

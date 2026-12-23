@@ -14,12 +14,10 @@ from chipcompiler.tools.chip_viewer import render_thumbnail
 from chipcompiler.utility.path import file_identity
 
 from .artifact_reuse import existing_input_bundle, reusable_thumbnail
-from .binary_v3_toc import BUNDLE_DOMAIN, inspect_binary_v3
+from .binary_v3_toc import BUNDLE_DOMAIN, PACK_CLOCK_TREE_POD, PACK_DRC_POD, inspect_binary_v3
 from .clock_tree import clock_tree_stage_for_step
 
 _CODECS = {"none": 0, "zstd": 1, "zlib": 2}
-_DRC_PACK = 0x000E
-_CLOCK_TREE_PACK = 0x000F
 # The viewer derives render shapes and overview tiles from these core chunks.
 _LAYOUT_CHUNKS = frozenset(range(0x1, 0xC)) | {0x1001, 0x1002, 0x1003}
 
@@ -103,8 +101,8 @@ def save_eccdb_snapshot(
     if (
         toc is not None
         and clock_stage is None
-        and _DRC_PACK not in toc.chunks
-        and _CLOCK_TREE_PACK not in toc.chunks
+        and PACK_DRC_POD not in toc.chunks
+        and PACK_CLOCK_TREE_POD not in toc.chunks
         and toc.domain == BUNDLE_DOMAIN
         and all(toc.has_chunk(kind) for kind in _LAYOUT_CHUNKS)
         and all(entry.codec == _CODECS[codec] for entry in toc.chunks.values())
@@ -144,7 +142,7 @@ def save_eccdb_snapshot(
             if step.name != StepEnum.DRC:
                 detach = getattr(module, "detach_drc_pack", None)
                 if callable(detach):
-                    detach(known_present=toc is not None and _DRC_PACK in toc.chunks)
+                    detach(known_present=toc is not None and PACK_DRC_POD in toc.chunks)
             if clock_stage is None:
                 clear = getattr(module, "clear_clock_tree", None)
                 if callable(clear):

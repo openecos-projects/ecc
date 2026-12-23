@@ -1,12 +1,14 @@
 from typing import TYPE_CHECKING
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data import EccStep, StepEnum, Workspace
 from chipcompiler.data.step_config_reads import ConfigRead
 
 from .builder import build_step, build_step_config, build_step_space
 from .checklist import EccChecklist
+from .eccdb_module import EccModule
 from .metrics import build_step_metrics
-from .runner import create_db_engine, run_step
+from .runner import create_db_engine
+from .runner import run_step as _run_step
 from .subflow import EccSubFlow, EccSubFlowEnum
 from .utility import is_eda_exist
 
@@ -27,6 +29,38 @@ else:
 
     def __dir__() -> list[str]:
         return sorted(set(globals()) | _PLOT_EXPORTS)
+
+
+def run_step(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
+    from chipcompiler.diagnostics.model import StepDiagnosticError
+    from chipcompiler.diagnostics.origin import reported_tool_error
+    from chipcompiler.diagnostics.rules.inputs import check_native_inputs
+    from chipcompiler.utility.log import flush_stdio
+    from chipcompiler.utility.tool_log import LogMark, read_log_lines
+
+    flush_stdio()
+    mark = LogMark.take(step.log.file)
+
+    def diagnose(message: str = "") -> StepDiagnosticError | None:
+        flush_stdio()
+        try:
+            check_native_inputs(workspace, step)
+        except StepDiagnosticError as error:
+            return error
+        lines = read_log_lines(step.log.file, mark) or []
+        return reported_tool_error(step.name, lines, message=message)
+
+    try:
+        ok = _run_step(workspace, step, ecc_module)
+    except StepDiagnosticError:
+        raise
+    except Exception as exc:
+        if error := diagnose(str(exc)):
+            raise error from exc
+        raise
+    if ok is False and (error := diagnose()):
+        raise error
+    return ok
 
 
 #: The workspace configs each ECC-Tools step reads (``ToolModule``).

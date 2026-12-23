@@ -35,7 +35,18 @@ GEOMETRY_FILES = {
 
 def reference_geometry(source: Path, *, display: Path | None = None) -> dict:
     """Bind the existing snapshot by content; reruns invalidate the recording."""
-    manifest = display if source.suffix == ".edb" else source
+    manifest = source
+    embedded_clock_tree = False
+    if source.suffix == ".edb":
+        from chipcompiler.tools.ecc.binary_v3_toc import (
+            BUNDLE_DOMAIN,
+            PACK_CLOCK_TREE_POD,
+            inspect_binary_v3,
+        )
+
+        manifest = display
+        toc = inspect_binary_v3(source)
+        embedded_clock_tree = toc.domain == BUNDLE_DOMAIN and toc.has_chunk(PACK_CLOCK_TREE_POD)
     text = manifest.read_text(encoding="utf-8") if manifest is not None else ""
     fields = {
         key.strip(): value.strip()
@@ -57,6 +68,6 @@ def reference_geometry(source: Path, *, display: Path | None = None) -> dict:
         "shared_geometry": {
             "manifest": source.name,
             "files": files,
-            "clock_tree": bool(fields.get("clock_tree_meta")),
+            "clock_tree": embedded_clock_tree or bool(fields.get("clock_tree_meta")),
         }
     }

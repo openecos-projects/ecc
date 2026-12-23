@@ -594,7 +594,7 @@ class EditInput:
     action: str
     step: str
     path: str = ""
-    fmt: str = "json"
+    fmt: str | None = "json"
     operation: dict | None = None
     units: str = "um"
     expected_revision: int | None = None

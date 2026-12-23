@@ -16,6 +16,7 @@ from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.defview import run_defview
 from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_write
+from test.binary_v3 import bundle_directory
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def native_snapshot(thumbnail_renderer):
     )
     module.feature_sammry.side_effect = lambda json_path: json_write(json_path, {})
 
-    module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
+    module.save_data.side_effect = lambda path, **_: path.write_bytes(bundle_directory())
     module.thumbnail = thumbnail_renderer()
     return module
 
