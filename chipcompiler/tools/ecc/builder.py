@@ -1,7 +1,11 @@
 #!/usr/bin/env python
 from pathlib import Path
 
-from chipcompiler.data.artifacts.names import QOR_SUMMARY_FILENAME, output_verilog_path
+from chipcompiler.data.artifacts.names import (
+    GEOMETRY_MANIFEST_FILENAME,
+    QOR_SUMMARY_FILENAME,
+    output_verilog_path,
+)
 from chipcompiler.data.flow.controls import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
@@ -27,7 +31,6 @@ from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.paths import build_workspace_config_paths
 from chipcompiler.data.workspace.refresh import update_step_config
 
-GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 QOR_METRICS_FILENAME = "qor_metrics.json"
 
 
@@ -89,7 +92,9 @@ def build_step(
             image=output_dir / f"{design}_{step_name}.png" if capture_geometry else None,
             json=output_dir / f"{design}_{step_name}.json",
             geometry=output_geometry,
-            geometry_manifest=output_geometry / "geometry.manifest" if output_geometry else None,
+            geometry_manifest=output_geometry / GEOMETRY_MANIFEST_FILENAME
+            if output_geometry
+            else None,
             lef=output_dir / f"{design}_{step_name}.lef",
             lib=output_dir / f"{design}_{step_name}.lib",
             spef=[],

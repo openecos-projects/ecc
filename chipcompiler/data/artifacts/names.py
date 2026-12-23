@@ -1,6 +1,10 @@
-"""Names and step-relative paths of structured QoR, STA and power reports."""
+"""Names and relative paths of structured reports and geometry snapshots."""
 
 from pathlib import Path
+
+# The native viewer, replay and layout edits use the same output-relative path.
+GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
+GEOMETRY_MANIFEST_PATH = Path("geometry") / GEOMETRY_MANIFEST_FILENAME
 
 # ecc-tools splits each corner's setup report by path type
 # (in2out/in2reg/reg2out/reg2reg); hold (timing_min_*) reports stay optional.

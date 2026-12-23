@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from chipcompiler.data.artifacts.names import STA_REPORT_FILENAMES
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH, STA_REPORT_FILENAMES
 from chipcompiler.data.artifacts.power import power_report_source_path, step_power_summary_path
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.types import LEC_STEP_TOOLS
@@ -134,7 +134,7 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                             root=root,
                         )
                     )
-        geometry = step_dir / "output/geometry/geometry.manifest"
+        geometry = step_dir / "output" / GEOMETRY_MANIFEST_PATH
         materializable = (
             succeeded and not geometry.is_file() and is_geometry_artifact_ready(geometry)
         )

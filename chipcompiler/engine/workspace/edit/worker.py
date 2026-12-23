@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
 from chipcompiler.runtime.worker.process import (
     spawn,
@@ -89,7 +90,7 @@ def execute(request, stage):
         **schema_kwargs(module.geometry_snapshot_save, "schema_version", version),
     ):
         raise OSError("Could not export geometry")
-    manifest = stage / "geometry/geometry.manifest"
+    manifest = stage / GEOMETRY_MANIFEST_PATH
     if not manifest.is_file() or (thumbnail and not thumbnail.is_file()):
         raise OSError("Geometry exporter did not produce the requested outputs")
     if read_manifest(manifest).get("schema_version") != str(version):
