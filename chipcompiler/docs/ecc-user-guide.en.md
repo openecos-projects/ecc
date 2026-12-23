@@ -7,60 +7,90 @@
 
 ## 0. Invocation
 
-### One-shot setup (recommended)
+### Use a signed 9T snapshot
 
-On Linux x86_64 with glibc 2.34 or later, install the managed backend with
-[ecosup](https://github.com/openecos-projects/ecos-installer). A fresh install
-includes ECC, Yosys, Sizer, Kepler Formal and the standard ICS55 v2 (9T) PDK.
-The standard profile supplies all five Liberty groups for the 13 default STA
-scenarios.
+Use an existing [ecosup](https://github.com/openecos-projects/ecos-installer)
+installation on Linux x86_64 (glibc 2.34+, fontconfig, libxcb). Verify the
+client release and root keys through an independent trusted channel. Obtain
+the signed 9T snapshot's SHA-256 and ECC commit from the release provider.
+If the trusted client or a compatible snapshot is unavailable, use the
+[source build](https://github.com/openecos-projects/ecc/blob/main/README.md#build-from-source). Older public bootstrap scripts may install an incompatible PDK.
+
+Review the plan first. The standard backend includes ECC, Yosys, Sizer,
+Kepler Formal and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
+13 default STA scenarios.
 
 ```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-ecc version --json
-ecc pdk verify --profile standard --json
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-Check that `pdk_schema` is `ics55-v2`. The wrapper configures the toolchain and
-`ECC_PDK_ROOT`. To expand a minimal installation, run
-`ecosup install --with-toolchain --pdk-profile standard`. To select Nightly, use
-`ecosup install --channel nightly --pdk-profile standard`.
+In the `plan` event, check that `pdk_profile` is `ics55-9t-standard`,
+`disk_ok` is `true` and `snapshot_digest` matches the approved SHA-256.
+Enter that digest in Bash only after checking it. Use the same channel
+and mirror options for `resolve` and `install`. For a private service, use
+its `--mirror URL` and pass `--trust-root FILE` on every `ecosup` command
+if the service uses separate root keys.
+
+```bash
+read -r -p 'Verified snapshot SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+After installation and integrity checks succeed, run these commands outside
+any project or workspace so an existing `ecc.toml` cannot override the managed PDK.
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+Confirm that `commit` matches the expected ECC commit, `cli_protocol_version`
+is 2, `workspace_schema_version` is 3, `pdk_schema` is `ics55-v2` and
+`supported_pdk_profiles` includes `ics55-9t-standard`. Continue only if the
+PDK check passes. The version number alone cannot identify the PDK schema.
+
+Define this function in the current Bash session so the `ecc` examples use
+the verified tools and `ECC_PDK_ROOT`. In a new shell, define it again or
+run `ecosup exec --profile cli -- ecc` directly.
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
 
 ### Pre-built CLI bundle (manual install)
 
-Download `ecc-cli-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/openecos-projects/ecc/releases) and extract it to an empty directory. Check that `pdk_schema` is `ics55-v2`.
+Start in a fresh Bash session. If your release provider has verified a
+9T build, use its exact tag on the [ECC releases page](https://github.com/openecos-projects/ecc/releases)
+to obtain `ecc-cli-linux-x86_64.tar.gz`. Compare the archive's SHA-256
+with the trusted release record before extracting into an empty directory.
+If no compatible release is available, use the source build.
 
 ```bash
-mkdir -p ~/.local/ecc
-tar -xzf ecc-cli-linux-x86_64.tar.gz -C ~/.local/ecc
-~/.local/ecc/ecc version --json
+sha256sum ecc-cli-linux-x86_64.tar.gz
 ```
 
-The extracted payload is an `ecc` executable plus an `_internal/` directory (PyInstaller layout); **the two must stay together** (do not copy the `ecc` binary elsewhere alone). To run `ecc` from any directory, put the extraction directory on your `PATH` — pick one:
+Continue only if the digest matches.
 
 ```bash
-# Option A: add to your shell config (~/.bashrc for bash, ~/.zshrc for zsh)
-echo 'export PATH="$HOME/.local/ecc:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-
-# Option B: symlink into ~/.local/bin, which is on PATH by default on Ubuntu
-mkdir -p ~/.local/bin
-ln -s ~/.local/ecc/ecc ~/.local/bin/ecc
-
-# Option C: system-wide install (shared by multiple users)
-sudo tar -xzf ecc-cli-linux-x86_64.tar.gz -C /opt/ecc
-sudo ln -s /opt/ecc/ecc /usr/local/bin/ecc
+mkdir -p "$HOME/.local" &&
+ecc_dir=$(mktemp -d "$HOME/.local/ecc.XXXXXXXX") &&
+tar -xzf ecc-cli-linux-x86_64.tar.gz -C "$ecc_dir" &&
+"$ecc_dir/ecc" version --json
 ```
 
-Verify and upgrade:
+Keep `ecc` and `_internal/` together. Check the commit and protocol fields above
+before using that directory for the current session.
 
 ```bash
-which ecc && ecc --version          # from any directory, should print ecc <version>
-# On upgrades, extract to an empty directory to avoid stale PDK configs. Verify the build before updating PATH or symlinks.
+export PATH="$ecc_dir:$PATH"
 ```
 
-> Before running ICS55, check that `ecc version --json` reports `pdk_schema` as `ics55-v2` and verify the installed views with `ecc pdk verify --profile standard`.
+The manual setup also needs Yosys, Sizer, Kepler Formal and the 9T PDK.
+Follow §2.3 of the [tutorial](ecc-tutorial.en.md), then run
+`ecc pdk verify --profile standard` and `ecc doctor`.
 
 > `ecc` resolves the project from the current directory by default (wherever `ecc.toml` lives), so "launch from any folder" is the normal usage; to operate on a project from elsewhere, add `--project <dir>`.
 
@@ -262,6 +292,8 @@ klayout 0.30.2
 ```
 
 `--json` reports the seven fields of the ADR-D7 compatibility contract. Run `ecc version` for the tool inventory.
+The example below shows a local bundle without build metadata. For a release
+bundle, `commit` must match the commit published by the release provider.
 
 ```console
 $ ecc version --json
@@ -284,8 +316,11 @@ schema_version=1 status=update_available current_version=0.1.0a12 ...
 ## 3. init — create a project
 
 ```bash
-ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--plain]
+ecc init <NAME> [--project-name TEXT] [--design-name TEXT] [--example gcd] [--plain]
 ```
+
+`ecc init gcd --example gcd` writes `rtl/gcd.v` and registers it as a project
+input. The empty project below omits `--example`.
 
 To register a legacy MPC kit in `project.json`, provide all five options together:
 `--mpc-resource-id`, `--mpc-display-name`, `--mpc-version`, `--mpc-root`, and
@@ -462,7 +497,7 @@ Notes:
   project, set `ECC_PDK_ROOT` or `CHIPCOMPILER_ICS55_PDK_ROOT`. If both are
   empty outside a project, `doctor` skips the PDK probe.
 - The synthesis step still fails fast internally on slang problems (the log reports `yosys slang frontend check failed`); inspect afterwards with `ecc log synthesis`.
-- Reinstall/repair toolchain: re-run the section 0 installer (with `--with-toolchain`).
+- For missing managed tools, run `ecosup doctor --verify-integrity` and check the signed snapshot in §0 before reinstalling.
 
 ### Manual checklist (fallback when doctor is unavailable)
 

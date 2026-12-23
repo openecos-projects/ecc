@@ -30,21 +30,56 @@ GUI（ECOS Studio）已迁移至 [ecos-studio](https://github.com/openecos-proje
 
 ## 安装
 
-### 用 ecosup 安装测试版
+### 安装已签名的 9T 快照
 
-Linux x86_64 需要 glibc 2.34+、fontconfig 和 libxcb。使用
-[ecosup](https://github.com/openecos-projects/ecos-installer) 任选以下一种安装方式。
-默认渠道为 Alpha，`stable` 是 `alpha` 的兼容别名。Nightly 每日检查组件变更，有更新时发布。
+以下命令适用于 Linux x86_64（glibc ≥ 2.34、fontconfig、libxcb）。使用已通过独立可信渠道核验
+发行版和根公钥的 [ecosup](https://github.com/openecos-projects/ecos-installer)。
+先向发行方确认可用的签名 9T 快照、完整 SHA-256 和对应的 ECC 提交号。
+如果还没有可信客户端或匹配的快照，请使用下文的源码构建方法。
+旧的公开引导脚本可能安装不兼容的 PDK。
 
-```sh
-ecosup install --channel alpha                       # 默认后端和 9T 标准档
-ecosup install --channel nightly --pdk-profile lite
-ecosup install --channel nightly --version v0.1.0-nightly.20261215 --pdk-profile full
+先查看解析计划。标准档包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 v2（9T），
+5 组 Liberty 覆盖默认 STA 的 13 个签核场景。
+
+```bash
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-`--version` 请替换为已发布的标签。只装编译器可用 `--ecc-only`。
-默认后端包含 Yosys、Sizer 和 Kepler Formal。
-[开发指南](docs/development.md#kepler-formal-lec-engine) 记录了 Kepler Apache-2.0 重授权历史和 KLayout GPL 审计项。
+核对 `plan` 记录中的 `pdk_profile` 为 `ics55-9t-standard`、`disk_ok` 为 `true`，
+且 `snapshot_digest` 与发行方确认的摘要一致。匹配后在 Bash 中输入该摘要。
+请在 `resolve` 与 `install` 中使用相同的渠道和镜像选项。私有服务使用发行方提供的
+`--mirror URL`，若有独立的信任根，请在每次调用 `ecosup` 时都加上 `--trust-root FILE`。
+
+```bash
+read -r -p '已核对的快照 SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+安装和完整性检查均成功后，在项目和工作区之外检查刚激活的环境，避免已有的
+`ecc.toml` 覆盖受管 PDK 路径。
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+确认 `commit` 匹配上述 ECC 提交，`cli_protocol_version` 为 2，`workspace_schema_version` 为 3，
+`pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 包含 `ics55-9t-standard`。
+只有 PDK 验证通过后才继续。版本号本身无法区分支持的工艺。
+
+直接安装后可在当前 Bash 会话定义以下函数，后文的 `ecc` 命令就会使用已验证的工具链和
+`ECC_PDK_ROOT`。新终端中请重新定义该函数，或直接使用 `ecosup exec --profile cli -- ecc`。
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
+
+默认渠道为 `alpha`。如需指定 Nightly 版本，在 `resolve` 和 `install` 中都加上
+`--channel nightly --version TAG`，
+标签取自已签名的渠道历史。[开发指南](docs/development.md#kepler-formal-lec-engine) 记录了 Kepler 和 KLayout 的许可审计。
 
 ### ICS55 9T 分档
 
@@ -111,23 +146,30 @@ ECOS_PYINSTALLER_MODE=onedir uv run --no-sync --managed-python \
   pyinstaller ecc.spec --clean --noconfirm
 # 重建 dist/ecc/（onedir，约 0.9G；首跑会触发 dreamplace 的 cmake 安装，属正常）
 
-# 安装到本机（覆盖现有安装位，如 ~/.local/ecc；PATH 中指向它的软链无需改动）
-rm -rf ~/.local/ecc && mkdir -p ~/.local/ecc && cp -a dist/ecc/. ~/.local/ecc/
-ecc --help            # 验证应有的命令已列出
+# 先检查新构建的提交号和协议。
+dist/ecc/ecc version --json
+```
+
+核对上文列出的协议字段。未写入构建信息的本地包可能显示 `commit` 为 `unknown`，
+此时使用 `git rev-parse HEAD` 核对本地源码提交。保持打包目录完整，在仓库根目录的新终端中运行
+`export PATH="$PWD/dist/ecc:$PATH"` 选择本地构建。
+按[教程第 2.3 节](chipcompiler/docs/ecc-tutorial.cn.md) 配置 PDK 和后端工具。
+
+```bash
+ecc doctor
 ```
 
 ## 快速开始
 
 以下命令使用已安装的 `ecc`。未安装时，在每条命令前加 `nix run . --`
-（例如 `nix run . -- init gcd`）。
+（例如 `nix run . -- init gcd --example gcd`）。
 
 ecosup 默认后端会配置 Yosys 和 ICS55 PDK。Nix flake 自带 Yosys，外部 PDK 可通过 `pdk.root` 指定。
 
-创建项目并添加 RTL：
+使用内置 GCD 示例创建项目。命令会写入 RTL 并登记源文件。
 
 ```bash
-ecc init gcd
-cp /path/to/gcd.v gcd/rtl/gcd.v  # 示例设计：docs/examples/gcd/gcd.v
+ecc init gcd --example gcd
 ```
 
 `ecc init` 生成的 `gcd/ecc.toml` 会将 `pdk.root` 留空。留空时 CLI 依次读取
@@ -142,10 +184,11 @@ top = "gcd"
 rtl = ["rtl/gcd.v"]
 clock_port = "clk"
 frequency_mhz = 100.0
+sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"
-root = "/path/to/icsprout55-pdk"
+root = "" # 使用受管环境，或在这里填写外部 PDK 目录
 
 [flow]
 preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
@@ -221,7 +264,7 @@ ecc run --project gcd --workspace recovered --resume
 - **完整 RTL-to-GDS 流程** - 综合、布局、布线、时序优化
 - **开源 EDA 集成** - Yosys（综合）、ECC-DreamPlace（布局）、ECC-Tools（布线、签核）、KLayout（查看器）
 - **CLI 自动化** - 可脚本化的命令行流程执行
-- **便携部署** - 安装脚本或 Nix
+- **便携部署** - ecosup 签名快照或 Nix
 
 ## 🛠️ 集成工具
 

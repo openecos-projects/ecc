@@ -28,32 +28,65 @@ graph LR
 | Item | Requirement |
 |---|---|
 | OS | Linux x86_64 (other architectures are untested) |
-| Basic commands | `bash`, `curl` or `wget`, `tar`, `git`, `make`, `bzip2` |
-| Disk | Allow space for the toolchain, workspace and PDK. The 9T data uses about 1.7 GiB for standard or 5.2 GiB for full, excluding optional CCS libraries. |
-| Network | Access to release.openecos.com (installer) and GitHub (PDK / OSS CAD Suite) |
+| Basic commands | `bash`. Manual setup also uses `sha256sum`, `tar`, `git`, `make`, `curl` and `bzip2`. |
+| Disk | Allow at least 6 GiB for a fresh standard installation or 15 GiB for full. Check the plan and allow extra space for workspaces. |
+| Network | Access to the signed snapshot provider. Manual setup also uses GitHub for the PDK and OSS CAD Suite. |
 | Python / deps | **None**. ecc-tools, DreamPlace, etc. are bundled inside the CLI package |
 
 ## 2. Installing the ecc CLI (from zero)
 
-### 2.1 One-shot installer (recommended)
+### 2.1 Use a signed 9T snapshot
 
-On Linux x86_64 with glibc 2.34 or later, install the managed backend with
-[ecosup](https://github.com/openecos-projects/ecos-installer). A fresh install
-includes ECC, Yosys, Sizer, Kepler Formal and the standard ICS55 v2 (9T) PDK.
-The standard profile supplies all five Liberty groups for the 13 default STA
-scenarios.
+Use an existing [ecosup](https://github.com/openecos-projects/ecos-installer)
+installation on Linux x86_64 (glibc 2.34+, fontconfig, libxcb). Verify the
+client release and root keys through an independent trusted channel. Obtain
+the signed 9T snapshot's SHA-256 and ECC commit from the release provider.
+If the trusted client or a compatible snapshot is unavailable, use the
+source build below. Older public bootstrap scripts may install an incompatible PDK.
+
+Review the plan first. The standard backend includes ECC, Yosys, Sizer,
+Kepler Formal and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
+13 default STA scenarios.
 
 ```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-ecc version --json
-ecc pdk verify --profile standard --json
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-Check that `pdk_schema` is `ics55-v2`. The wrapper configures the toolchain and
-`ECC_PDK_ROOT`. To expand a minimal installation, run
-`ecosup install --with-toolchain --pdk-profile standard`. To select Nightly, use
-`ecosup install --channel nightly --pdk-profile standard`.
+In the `plan` event, check that `pdk_profile` is `ics55-9t-standard`,
+`disk_ok` is `true` and `snapshot_digest` matches the approved SHA-256.
+Enter that digest in Bash only after checking it. Use the same channel
+and mirror options for `resolve` and `install`. For a private service, use
+its `--mirror URL` and pass `--trust-root FILE` on every `ecosup` command
+if the service uses separate root keys.
+
+```bash
+read -r -p 'Verified snapshot SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
+```
+
+After installation and integrity checks succeed, run these commands outside
+any project or workspace so an existing `ecc.toml` cannot override the managed PDK.
+
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+```
+
+Confirm that `commit` matches the expected ECC commit, `cli_protocol_version`
+is 2, `workspace_schema_version` is 3, `pdk_schema` is `ics55-v2` and
+`supported_pdk_profiles` includes `ics55-9t-standard`. Continue only if the
+PDK check passes. The version number alone cannot identify the PDK schema.
+
+Define this function in the current Bash session so the `ecc` examples use
+the verified tools and `ECC_PDK_ROOT`. In a new shell, define it again or
+run `ecosup exec --profile cli -- ecc` directly.
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
 
 ### 2.2 Running from source (optional)
 
@@ -63,40 +96,78 @@ Clone the repository with `--recursive` as the [README](https://github.com/opene
 git clone --recursive https://github.com/openecos-projects/ecc.git
 cd ecc
 uv sync --no-build-isolation-package ecc-dreamplace --no-build-isolation-package ecc-tools-bin
-uv run ecc --help
+source .venv/bin/activate
+ecc version --json
 ```
+
+Compare `git rev-parse HEAD` with the `commit` field and check the protocol fields
+as in §2.1. If the checkout lacks `ics55-v2` support, stop and switch to a verified
+9T revision, then update the submodules and resync the workspace. Keep the
+virtual environment active and continue at the PDK setup in §2.3.
 
 ### 2.3 Manual install (optional)
 
-Start with an empty CLI directory. Check that `ecc version --json` reports
-`pdk_schema` as `ics55-v2` before attaching the PDK. Install Sizer and Kepler
-Formal separately for steps that use them.
+Start in a fresh Bash session. If your release provider has verified a
+9T build, use its exact tag on the [ECC releases page](https://github.com/openecos-projects/ecc/releases)
+to obtain `ecc-cli-linux-x86_64.tar.gz`. Compare the archive's SHA-256
+with the trusted release record before extracting into an empty directory.
+If no compatible release is available, use the source build.
 
 ```bash
-# ① ecc CLI: download the prebuilt package from Releases
-mkdir -p ~/.local/ecc
-curl -fL -o ecc-cli.tar.gz \
-  https://github.com/openecos-projects/ecc/releases/latest/download/ecc-cli-linux-x86_64.tar.gz
-tar -xzf ecc-cli.tar.gz -C ~/.local/ecc
-mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/bin must be on PATH
-ecc version --json
-
-# ② Fetch the full 9T PDK with seven Liberty/GDS archives (about 537 MiB for v2-2026.10.28).
-git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
-make -C ~/.local/icsprout55-pdk unzip
-export ECC_PDK_ROOT=~/.local/icsprout55-pdk
-ecc pdk verify --profile standard --json
-
-# ③ Yosys: OSS CAD Suite (needs yosys ≥ v0.67 for the built-in slang frontend)
-#    Download the linux-x64 package from https://github.com/YosysHQ/oss-cad-suite-build/releases, then:
-tar -xzf oss-cad-suite-*.tgz -C ~/.local && mv ~/.local/oss-cad-suite* ~/.local/oss-cad-suite
-export CHIPCOMPILER_OSS_CAD_DIR=~/.local/oss-cad-suite
+sha256sum ecc-cli-linux-x86_64.tar.gz
 ```
 
-Alternatively, wire a provisioned PDK into a project with the CLI's own `pdk` subcommands:
+Continue only if the digest matches.
 
 ```bash
-ecc pdk set-root ~/pdk/icsprout55-pdk   # attach an already-provisioned PDK (written to ecc.toml)
+mkdir -p "$HOME/.local" &&
+ecc_dir=$(mktemp -d "$HOME/.local/ecc.XXXXXXXX") &&
+tar -xzf ecc-cli-linux-x86_64.tar.gz -C "$ecc_dir" &&
+"$ecc_dir/ecc" version --json
+```
+
+Keep `ecc` and `_internal/` together. Check the commit and protocol fields above
+before using that directory for the current session.
+
+```bash
+export PATH="$ecc_dir:$PATH"
+```
+
+**Set up the mainline PDK.** Start here if you built ECC from source. The
+following commands pin a mainline commit, check `VERSION`, and use `make unzip`
+to verify and extract the seven Liberty and GDS archives.
+
+```bash
+mkdir -p "$HOME/.local" &&
+pdk_dir=$(mktemp -d "$HOME/.local/ics55.XXXXXXXX") &&
+git clone --no-checkout https://github.com/openecos-projects/icsprout55-pdk.git "$pdk_dir" &&
+git -C "$pdk_dir" checkout --detach 525ac37736bc43223259d853e20314f5bf60fe33 &&
+test "$(cat "$pdk_dir/VERSION")" = ics55-v2 &&
+make -C "$pdk_dir" unzip &&
+export ECC_PDK_ROOT="$pdk_dir" &&
+ecc pdk verify --root "$ECC_PDK_ROOT" --pdk ics55 --profile standard --json
+```
+
+**Set up the backend tools.** Obtain a Linux x86_64 build with Yosys 0.67
+or newer and built-in slang from [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases).
+Verify the archive and save it as `oss-cad-suite.tgz`.
+
+```bash
+oss_dir=$(mktemp -d "$HOME/.local/oss-cad.XXXXXXXX") &&
+tar -xzf oss-cad-suite.tgz -C "$oss_dir" &&
+export CHIPCOMPILER_OSS_CAD_DIR="$oss_dir/oss-cad-suite" &&
+"$CHIPCOMPILER_OSS_CAD_DIR/bin/yosys" -V
+```
+
+The full flow also requires compatible Sizer and Kepler Formal builds.
+Follow the [development guide](https://github.com/openecos-projects/ecc/blob/main/docs/development.md)
+to configure them and use `ecc doctor` to check the tools.
+
+To save a path for a project, run the following commands in the project root
+after completing §3.1.
+
+```bash
+ecc pdk set-root "$ECC_PDK_ROOT"   # attach an already-provisioned PDK (written to ecc.toml)
 ecc pdk show                     # show the effective PDK root and where it came from
 ecc pdk verify --profile standard # check the standard profile and project resources
 # To return to environment selection later, run ecc pdk unset
@@ -146,7 +217,7 @@ $ ecc doctor
 `installed_at` is a best-effort UTC timestamp derived from the resolved
 install path's filesystem metadata; it is omitted when the path is unavailable.
 
-All required components (yosys, yosys-slang, ecc-tools, dreamplace, sizer, kepler-formal, and pdk; klayout is optional) must `pass` before `ecc doctor` succeeds. kepler-formal runs the equivalence checks: the post-route LEC and the synthesis check inserted in §4.1. A ready Sizer has both its executable and runtime root. The complete `rtl2gds` flow contains Timing optimization; fresh or `--overwrite` `rtl2gds` targets check Sizer during startup preflight and return `env_not_ready` when it is missing. Existing workspaces and `--workspace` reruns skip preflight, so a missing Sizer can still fail mid-flow. When a component is missing, follow the `ecc doctor` remediation hint (e.g. re-run the §2.1 installer with `--with-toolchain`).
+All required components (yosys, yosys-slang, ecc-tools, dreamplace, sizer, kepler-formal, and pdk; klayout is optional) must `pass` before `ecc doctor` succeeds. kepler-formal runs the equivalence checks: the post-route LEC and the synthesis check inserted in §4.1. A ready Sizer has both its executable and runtime root. The complete `rtl2gds` flow contains Timing optimization; fresh or `--overwrite` `rtl2gds` targets check Sizer during startup preflight and return `env_not_ready` when it is missing. Existing workspaces and `--workspace` reruns skip preflight, so a missing Sizer can still fail mid-flow. For missing components follow `ecc doctor`. For the managed backend, check the toolchain snapshot as in §2.1.
 
 ## 3. Creating Your First Project
 
@@ -154,7 +225,7 @@ All required components (yosys, yosys-slang, ecc-tools, dreamplace, sizer, keple
 
 ```console
 $ mkdir ~/ecc-demo && cd ~/ecc-demo
-$ ecc init gcd
+$ ecc init gcd --example gcd
 [init]
   project: gcd
   status: created
@@ -171,6 +242,7 @@ This generates the project skeleton:
 gcd/
 ├── ecc.toml                         # project config
 ├── project.json                     # project identity and workspace registry
+├── rtl/gcd.v                        # GCD RTL
 └── timing_constraints_template.tcl  # five-field timing input template, see §3.3
 
 # the workspace is created by the first `ecc run`: `gcd/default/` by default and
@@ -178,21 +250,12 @@ gcd/
 # `ecc run --workspace <name>`. Legacy `runs/<id>/` projects are not migrated; create a new project and workspace.
 ```
 
-### 3.2 Add the RTL
+### 3.2 Check the RTL
 
-This tutorial uses the bundled gcd example — a 16/16-bit subtractive GCD unit (FSM controller + datapath, a few hundred standard cells after synthesis). Small but complete, it is a classic teaching design for exercising a backend flow:
-
-```bash
-# Download the gcd example shipped in the repository (or use any .v file of your own)
-curl -fL -o gcd.v \
-  https://raw.githubusercontent.com/openecos-projects/ecc/main/docs/examples/gcd/gcd.v
-
-# With a local clone, copying the file works too:
-# cp /path/to/ecc/docs/examples/gcd/gcd.v .
-
-# init leaves the RTL list empty; bind the downloaded file:
-ecc project set design.rtl gcd.v
-```
+`--example gcd` writes the bundled 16-bit subtractive GCD example to
+`rtl/gcd.v` and sets `design.rtl`. No extra download is required. If you
+used `ecc init gcd` without `--example`, supply the source file and register
+its path with `ecc project set design.rtl rtl/gcd.v`.
 
 Sources may also stay outside the project: `ecc project set design.rtl /path/to/filelist.f` selects an external filelist without copying it into the project root. Workspace creation snapshots its inputs into `origin/`. See [examples/gcd/README.md](https://github.com/openecos-projects/ecc/blob/main/docs/examples/gcd/README.md#using-filelist) and the [filelist grammar](https://github.com/openecos-projects/ecc/blob/main/docs/specification/filelist-grammar.md).
 
@@ -202,7 +265,9 @@ Sources may also stay outside the project: `ecc project set design.rtl /path/to/
 [design]
 name = "gcd"
 top = "gcd"              # top module name
-rtl = ["gcd.v"]          # set in §3.2; init defaults to []
+rtl = ["rtl/gcd.v"]
+clock_port = "clk"
+frequency_mhz = 100.0
 sdc = "timing_constraints_template.tcl" # edit this file to change clocks
 # Optional entry inputs for a non-RTL range:
 # netlist = "inputs/gcd.v"
@@ -219,7 +284,9 @@ root = ""                # read the directory from the environment
 preset = "rtl2gds"       # the complete RTL-to-Harden flow used in this tutorial
 ```
 
-For the gcd example, set the RTL path as shown above; the default top `gcd` and timing template's `clk`/100 MHz clock already match. For your own design, set `top` and `rtl` in `ecc.toml` and edit the template's `primary_clocks` commands.
+For the bundled gcd example, the default top `gcd` and timing template's `clk`/100 MHz clock already match. For your own design, set `top` and `rtl` in `ecc.toml` and edit the template's `primary_clocks` commands.
+
+The following commands illustrate switching to your own design. Skip them to keep running the gcd example.
 
 You can edit `ecc.toml` in an editor, or set the same declarations from the command line with the `ecc project` group (writes `ecc.toml`, comments preserved; see [User Guide §8.5](ecc-user-guide.en.md#85-project--workspace--edit-project-declarations-and-refresh-workspaces) (`ecc doc ug`)):
 
@@ -238,7 +305,7 @@ Two things worth knowing:
 - **Timing inputs**: `ecc init` writes five TOML string fields into `timing_constraints_template.tcl`, with an active `clk`/100 MHz default. Edit that file, not the project TOML. ECC snapshots it and generates executable Tcl under `origin/pre_CTS/` and `origin/post_CTS/`; complete SDC files must be converted first. See [the timing input format](ecc-config-ref.en.md#17-five-user-written-timing-inputs);
 - `ecc init` leaves the **PDK root** empty. Projects use `pdk.root` in
   `ecc.toml` first. If empty, ECC uses the first nonempty variable in the
-  order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`. The one-shot wrapper
+  order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`. The managed environment
   sets `ECC_PDK_ROOT`. Run `ecc pdk show` to check the source. If it reports
   `pdk_root_unavailable`, run `ecc pdk set-root DIR` or set an environment variable.
 
@@ -253,7 +320,7 @@ $ ecc check
   inspect: ecc status
   run: ecc run
   rtl: pass
-    path: gcd.v
+    path: rtl/gcd.v
   inspect: ecc check
 rc=0
 ```
@@ -891,8 +958,8 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `ecc: command not found` | PATH not effective | `export PATH="$HOME/.local/bin:$PATH"`; or open a new terminal |
-| `[error] env_not_ready` (at run) | tools required by the preset are missing | Follow `ecc doctor`; usually yosys/slang — re-run the §2.1 installer with `--with-toolchain` |
+| `ecc: command not found` | No command in the current shell | Use `ecosup exec --profile cli -- ecc version --json` or define the Bash function from §2.1 again |
+| `[error] env_not_ready` (at run) | Required tool missing | Run `ecc doctor` and check the managed snapshot in §2.1 or the manual setup in §2.3 |
 | `[error] run_exists` | the workspace directory already exists but is not a valid ECC workspace | `ecc run --overwrite`, or select a different `--workspace NAME`. Note: **running `ecc run` again after the flow completed does NOT raise this error** — it no-ops when everything succeeded, and auto-resumes after an interruption |
 | `[error] workspace_required` | the project has multiple active workspaces and none was specified | pass `--workspace NAME` with one of the names listed in the error |
 | `[error] unknown_step` | an existing-workspace selector does not exactly match a persisted name, or a fresh-range boundary matches neither a persisted name nor an alias | copy one of the available step names listed in the error; see the "How to spell step names" note in §6.3 |
@@ -901,11 +968,11 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 | run summary carries `warning: ecc.toml values override different project.json base values` (`config_layer_diverged`) | `ecc.toml` effectively disagrees with the baseline the first run recorded in `project.json`: `pdk.root` resolves to a different PDK than the first run used (e.g. the env var was repointed), or `flow.preset` differs from the workspace's declared range (e.g. a workspace created with `--preset synthesis_lec` under an `rtl2gds` ecc.toml) | does not affect the run result — safe to ignore; aligning the two sides makes it go away (`ecc pdk set-root`, or fix `flow.preset`) |
 | `[error] signoff_incomplete` (at export) | required deliverables missing (e.g. a failed step) | `ecc signoff inspect` for blocked items; debug with `ecc status`/`ecc log`, then rerun |
 | `ecc check` reports `pdk.root is required` | no PDK found | `ecc pdk set-root <path>` or set `ECC_PDK_ROOT` |
-| PDK liberty missing | PDK cloned without data files | `make -C ~/.local/icsprout55-pdk unzip` (add `PROXY_USE=true PROXY_URL=...` if needed) |
-| Downloads time out | restricted network | retry the installer or install manually per §2.3 (the PDK's `make unzip` supports `PROXY_USE=true PROXY_URL=...`) |
+| Missing PDK Liberty | Incomplete 9T installation | Confirm the path with `ecc pdk show`. For the signed snapshot use `ecosup pdk add standard`. For a PDK checkout repeat the extraction in §2.3. |
+| Downloads time out | Restricted network | Resolve again using a trusted mirror and check the digest before installing, or use §2.3. |
 | doctor shows `sizer: fail` | required Sizer component not installed | `ecc doctor` exits non-zero. The complete `rtl2gds` chain contains Timing optimization, so install Sizer before running it. Build ecc-sizer per the remediation hint |
 | synthesis log says `yosys slang frontend check failed` | yosys lacks the slang frontend | use an OSS CAD Suite yosys ≥ v0.67; debug with `ecc log synthesis` |
-| synthesis aborts at DFFLIBMAP with `uncaught exception during Yosys command invoked from TCL` | the current shell never loaded the ecc env (e.g. a non-interactive terminal), so ecc fell back to an old yosys on system PATH, which crashes parsing the ics55 liberty (the TCL wrapper swallows the exception detail) | verify `which yosys` points at the OSS CAD Suite; open a new terminal (or re-run the installer with `--with-toolchain`) and rerun |
+| synthesis aborts at DFFLIBMAP with `uncaught exception during Yosys command invoked from TCL` | the current shell never loaded the ecc env (e.g. a non-interactive terminal), so ecc fell back to an old yosys on system PATH, which crashes parsing the ics55 liberty (the TCL wrapper swallows the exception detail) | Check the resolved Yosys path with `ecc doctor`. Use the managed command from §2.1 or check `CHIPCOMPILER_OSS_CAD_DIR` for a manual install. |
 | placement fails with `ImportError: libxcb.so.1` | the X11 client library required by DreamPlace's draw_place module is missing (common on minimal systems) | install libxcb (Debian/Ubuntu: `apt install libxcb1`) and rerun — the flow resumes from the failed step |
 
 ## 9. Next Steps
