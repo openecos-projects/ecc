@@ -676,6 +676,7 @@ class TestTrajectoryAnatomyAndEarlyWarning:
         # Clean -> NONE
         in_ok = make_inputs(
             {"effective_std_cell_utilization": make_metric("effective_std_cell_utilization", 0.65)},
+            flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
         ew_ok = evaluate_pre_route_early_warning(in_ok, compute_features(in_ok), priors)
@@ -684,6 +685,7 @@ class TestTrajectoryAnatomyAndEarlyWarning:
         # Watch zone -> WATCH
         in_watch = make_inputs(
             {"effective_std_cell_utilization": make_metric("effective_std_cell_utilization", 0.86)},
+            flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
         ew_watch = evaluate_pre_route_early_warning(in_watch, compute_features(in_watch), priors)
@@ -697,6 +699,7 @@ class TestTrajectoryAnatomyAndEarlyWarning:
                 ),
                 "sta_setup_wns": make_metric("sta_setup_wns", -3.0),
             },
+            flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
         ew_prune = evaluate_pre_route_early_warning(in_prune, compute_features(in_prune), priors)
@@ -734,15 +737,15 @@ class TestSevenLevelTriageAndPrescriptions:
         assert tiers == sorted(tiers)
         rx_tiers = [rx.priority_tier for rx in rxs]
         assert rx_tiers == sorted(rx_tiers)
-        # DRC/LVS (P1) < Hold (P2) < TDRC (P3) < Setup (P4)
+        # DRC/LVS (P1) < Hold (P2) < Setup (P4) < advisory TDRC (P5)
         assert diag_ids.index("diag.signoff.gate_drc") < diag_ids.index(
             "diag.signoff.gate_hold_slack"
         )
         assert diag_ids.index("diag.signoff.gate_hold_slack") < diag_ids.index(
-            "diag.signoff.gate_max_transition"
-        )
-        assert diag_ids.index("diag.signoff.gate_max_transition") < diag_ids.index(
             "diag.signoff.gate_setup_slack"
+        )
+        assert diag_ids.index("diag.signoff.gate_setup_slack") < diag_ids.index(
+            "diag.signoff.gate_max_transition"
         )
         # Bottlenecks are NOT skipped even under PHYSICAL_FAIL
         assert any(d.diagnosis_id.startswith("diag.quality.") for d in diags)

@@ -351,6 +351,17 @@ def evaluate_pre_route_early_warning(
     """Evaluate calibrated pre-route early-warning / prune gates."""
     overlay = priors if priors is not None else getattr(inputs, "priors", None) or PriorsOverlay()
 
+    # Terminal evidence must never cause a pre-route prune action on a finished run.
+    if bundle.post_route or inputs.step_state("routing") == StateEnum.Success.value:
+        return PreRouteEarlyWarning(
+            triggered=False,
+            severity="NONE",
+            reasons=[],
+            std_ut_guard=overlay.std_ut_guard,
+            congestion_limit=overlay.congestion_limit,
+            setup_wns_period_ratio_guard=overlay.setup_wns_period_ratio_guard,
+        )
+
     std_ut = _latest_std_ut(inputs, bundle)
     congestion = (
         bundle.congestion_severity
@@ -371,21 +382,7 @@ def evaluate_pre_route_early_warning(
     watch_reasons: list[str] = []
     density_triggered = False
 
-    synth_cells = inputs.value("synthesis_cell_count")
-    drc = inputs.value("drc_count") or 0
-    lvs = inputs.value("lvs_count") or 0
-    route_dr = inputs.value("route_dr_total_violation_count") or 0
-    tiny_clean_routed = bool(
-        bundle.post_route
-        and synth_cells is not None
-        and synth_cells < 1000
-        and drc == 0
-        and lvs == 0
-        and route_dr == 0
-        and (setup_wns is None or setup_wns >= 0.0)
-    )
-
-    if std_ut is not None and not tiny_clean_routed:
+    if std_ut is not None:
         if std_ut > overlay.std_ut_guard:
             prune_reasons.append(
                 f"std_ut {std_ut:.3f} exceeds prune guard {overlay.std_ut_guard:.3f}"
