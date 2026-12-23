@@ -92,6 +92,8 @@ def test_cli_is_read_only_with_an_invalid_parameter_preview(example_project, cap
     assert report["history"]["steps"][0]["currentSeconds"] == 12
     assert report["parameters"]["preview"]["valid"] is False
     assert report["comparison"]["objectives"] == ["die_area"]
+    assert report["tuning"]["selection"] is None
+    assert report["tuning"]["ruleVersion"] == "ecc.tuning/1"
     assert contents() == before
 
 
@@ -99,6 +101,7 @@ def test_text_output_infers_managed_workspace(example_project, capsys, monkeypat
     monkeypatch.chdir(example_project / "baseline")
     assert main.run(["report", "quality", "--plain"]) == 0
     text = capsys.readouterr().out
+    assert text.count("Next  ") == 1 and "Next  review_evidence" in text
     assert "baseline @ 12" in text and "synthesis" in text and "12.00" in text
     assert not (example_project / "analysis").exists()
 

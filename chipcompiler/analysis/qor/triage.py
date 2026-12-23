@@ -20,6 +20,12 @@ _UTIL_STEP = Decimal("0.05")
 _MIN_UTIL = Decimal("0.40")
 
 
+def valid_utilization_target(target: object) -> bool:
+    """Bound project-backed trials as well as congestion-driven adjustments."""
+    value = finite_number(target)
+    return value is not None and _MIN_UTIL <= Decimal(str(value)) <= 1
+
+
 def next_core_util(current: object) -> float | None:
     """Allow one full decrement from the actual target, never clamp or reset it."""
     value = finite_number(current)

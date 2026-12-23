@@ -1,6 +1,6 @@
 """Project the same committed facts into independent, non-mutating decisions."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .comparison import fingerprint
 from .evidence import analyze_evidence
@@ -10,6 +10,7 @@ from .parameters import ParameterSnapshot, inspect_parameters
 from .reader import Workspace, mapping, records
 from .scope import scope
 from .timing import analyze_timing
+from .tuning.qor import qor_hints
 
 
 @dataclass
@@ -22,6 +23,8 @@ class Assessment:
     evidence: dict
     parameters: dict
     settings: ParameterSnapshot
+    metric_sources: dict[str, str] = field(default_factory=dict)
+    qor_observations: tuple[list[dict], list[str]] | None = None
 
 
 def _gate(ws: Workspace, findings: list[dict], execution: str, plan: dict) -> str:
@@ -139,7 +142,16 @@ def assess(ws: Workspace, *, overrides: tuple[str, ...] = (), details: bool = Fa
     data = measure(ws)
     findings = diagnose(ws, plan, execution, data)
     params, parameters = inspect_parameters(ws, overrides, details=details)
-    context = fingerprint(ws, revisions=data.revisions, metric_sources=data.metric_sources)
+    # A sibling can become a proposed experiment. Apply the same persisted
+    # gate and consistency checks there, without generating peer prescriptions.
+    observations = qor_hints(ws, parameters)
+    guards = observations[1]
+    context = fingerprint(
+        ws,
+        revisions=data.revisions,
+        metric_sources=data.metric_sources,
+        effective_parameters=params.values,
+    )
     timing = analyze_timing(ws, summary_only=not details)
     evidence = analyze_evidence(ws, summary_only=not details)
     if details:
@@ -153,6 +165,16 @@ def assess(ws: Workspace, *, overrides: tuple[str, ...] = (), details: bool = Fa
             findings.append(drift_issue)
     gate = _gate(ws, findings, execution, plan)
     proof = _coverage(ws, data, timing, evidence, plan)
+    if "gate_blocked" in guards and gate != "blocked":
+        gate = "blocked"
+        findings.insert(
+            0,
+            finding(
+                "quality_gate", None, "review_gate", "home/qor_report.json", severity="blocker"
+            ),
+        )
+    if "evidence_conflict" in guards:
+        proof = "conflict"
     if proof in ("partial", "conflict") or gate == "unknown" and execution == "completed":
         code = "evidence_conflict" if proof == "conflict" else "evidence_missing"
         findings.append(finding(code, None, "verify_coverage", "evidence"))
@@ -166,4 +188,15 @@ def assess(ws: Workspace, *, overrides: tuple[str, ...] = (), details: bool = Fa
         "states": states,
         "metrics": data.values,
     }
-    return Assessment(ws, plan, sample, findings, timing, evidence, parameters, params)
+    return Assessment(
+        ws,
+        plan,
+        sample,
+        findings,
+        timing,
+        evidence,
+        parameters,
+        params,
+        data.metric_sources,
+        observations,
+    )
