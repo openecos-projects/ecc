@@ -1,12 +1,14 @@
 """A continuation must consume local pinned copies of the exact accepted generation."""
 
 import json
+import os
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from chipcompiler.analysis.quality.reader import Workspace as EvidenceWorkspace
 from chipcompiler.data.handshake.messages import (
     DesignFiles,
     ResponseStatus,
@@ -93,6 +95,41 @@ def _bound(request):
 
 def _sealed(root, link):
     return root / link.step_directory / ".generations" / link.attempt_id
+
+
+def test_relocation_preserves_request_and_evidence_order_including_stale_data(
+    source_workspace, tmp_path
+):
+    link = _publish(source_workspace)
+    source = source_workspace.directory
+    folder = source / link.step_directory
+    at = (folder / "rsp.json").stat().st_mtime_ns
+    stamps = {
+        "req.json": at,
+        "params.json": at + 1_000_000,
+        "analysis/expired.json": at - 1_000_000,
+        "feature/measured.json": at + 2_000_000,
+    }
+    for name, timestamp in stamps.items():
+        path = folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"design": str(folder / "output")}))
+        os.utime(path, ns=(timestamp, timestamp))
+    child = tmp_path / "branch"
+    derive_workspace(source, child, reset_from_step="routing", source_workspace_id="source-id")
+    reader = EvidenceWorkspace(child, "branch", {}, {})
+    for name, timestamp in stamps.items():
+        original, relocated = folder / name, child / link.step_directory / name
+        assert original.stat().st_mtime_ns == relocated.stat().st_mtime_ns == timestamp
+        assert original.stat().st_ino != relocated.stat().st_ino
+        assert str(source) in original.read_text()
+        assert str(child) in relocated.read_text()
+        sample = reader.read_json(relocated.relative_to(child))
+        if timestamp < at:
+            assert sample is None
+        else:
+            assert sample == {"design": str(child / link.step_directory / "output")}
+    assert [issue["code"] for issue in reader.issues] == ["stale_artifact"]
 
 
 @pytest.mark.parametrize("power", [False, True])
