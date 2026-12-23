@@ -15,46 +15,61 @@ _SPECS = {gate.id: gate for gate in WORKSPACE_GATES}
 _Checks = dict[tuple[str, str], dict]
 
 
-def _items(ws: Workspace) -> list[dict]:
-    """A truthy list, an old status string or a partial summary is not proof."""
-    raw = ws.checklist.get("checklist")
-    items = [
-        item
-        for item in records(raw)
-        if identifier(item.get("id"))
-        and step_identifier(item.get("step"))
-        and isinstance(item.get("state"), str)
-        and item["state"] in _STATES
-        and type(item.get("blocked")) is bool
-    ]
-    if (
-        ws.checklist.get("schema_version") != CHECKLIST_SCHEMA_VERSION
-        or not isinstance(raw, list)
-        or not items
-        or len(items) != len(raw)
-        or ws.checklist.get("status") not in ("passed", "ready", "blocked", "attention")
-    ):
-        ws.issue("invalid_checklist", "home/checklist.json")
-    if items:
-        summary, status = summarize_checklist_records(items)
-        saved = ws.checklist.get("status")
-        if saved == "ready":
-            saved = "passed"
-        if (
-            saved
-            and saved != status
-            or ("summary" in ws.checklist and ws.checklist["summary"] != summary)
+def _status(value: object) -> str | None:
+    """The canonical checklist uses ready. Earlier reports also used passed."""
+    if value == "passed":
+        return "ready"
+    return value if isinstance(value, str) and value in ("ready", "blocked", "attention") else None
+
+
+def _valid_gate(item: dict) -> bool:
+    state = item.get("state")
+    return isinstance(state, str) and state in _STATES and type(item.get("blocked")) is bool
+
+
+def _items(ws: Workspace, checklist: dict, *, frozen: bool) -> tuple[list[dict], bool]:
+    """Compare complete records only. Keep readable blockers from incomplete sets."""
+    source = "snapshot.checklist" if frozen else "home/checklist.json"
+    raw = checklist.get("items" if frozen else "checklist")
+    items = records(raw)
+    complete = (
+        isinstance(raw, list)
+        and bool(items)
+        and len(items) == len(raw)
+        and all(
+            identifier(item.get("id")) and step_identifier(item.get("step")) and _valid_gate(item)
+            for item in items
+        )
+    )
+    if not complete or (not frozen and checklist.get("schema_version") != CHECKLIST_SCHEMA_VERSION):
+        ws.issue("invalid_checklist", source)
+        return items, False
+
+    summary, status = summarize_checklist_records(items)
+    saved = _status(checklist.get("status"))
+    # The snapshot projection can omit the legacy passed token.
+    if saved is None and not (frozen and "status" not in checklist):
+        ws.issue("invalid_checklist", source)
+    elif saved is not None and saved != status:
+        ws.issue("checklist_conflict", source)
+
+    if "summary" in checklist:
+        counts = mapping(checklist["summary"])
+        if counts.keys() != summary.keys() or any(
+            type(value) is not int or value < 0 for value in counts.values()
         ):
-            ws.issue("checklist_conflict", "home/checklist.json")
-    # Keep readable blockers even when another item is malformed.
-    return records(raw)
+            ws.issue("invalid_checklist", source)
+        elif counts != summary:
+            ws.issue("checklist_conflict", source)
+    return items, True
 
 
 def _combine(ws: Workspace, original: dict, other: dict) -> dict:
     if not original:
         return other
     if any(original.get(key) != other.get(key) for key in ("state", "blocked")):
-        ws.issue("gate_conflict", original["id"], original["step"])
+        if _valid_gate(original) and _valid_gate(other):
+            ws.issue("gate_conflict", original["id"], original["step"])
         if other.get("blocked") is True or (
             original.get("blocked") is not True and original.get("state") == "pass"
         ):
@@ -64,7 +79,8 @@ def _combine(ws: Workspace, original: dict, other: dict) -> dict:
 
 def _reconciled(ws: Workspace) -> _Checks:
     rows: _Checks = {}
-    for row in _items(ws):
+    items, complete = _items(ws, ws.checklist, frozen=False)
+    for row in items:
         name, key = row.get("step"), row.get("id")
         if not step_identifier(name) or not identifier(key):
             continue
@@ -73,7 +89,7 @@ def _reconciled(ws: Workspace) -> _Checks:
             "inherited"
         ):
             ws.issue("gate_conflict", key, name)
-        if row.get("policy") in ("warn", "block"):
+        if _valid_gate(row) and row.get("policy") in ("warn", "block"):
             expected = row["policy"] == "block" and row.get("state") in ("failed", "unavailable")
             if row.get("blocked") is not expected:
                 ws.issue("gate_conflict", key, name)
@@ -83,13 +99,18 @@ def _reconciled(ws: Workspace) -> _Checks:
     if frozen:
         expected_keys = set(rows)
         matched = set()
-        for item in records(frozen.get("items")):
+        snapshot_items, snapshot_complete = _items(ws, frozen, frozen=True)
+        for item in snapshot_items:
             name, key = item.get("step"), item.get("id")
             if not step_identifier(name) or not identifier(key):
                 continue
             matched.add((name, key))
             rows[name, key] = _combine(ws, rows.get((name, key), {}), item)
-        if matched != expected_keys or frozen.get("status") != ws.checklist.get("status"):
+        live_status = _status(ws.checklist.get("status"))
+        frozen_status = _status(frozen.get("status"))
+        if (complete and snapshot_complete and matched != expected_keys) or (
+            live_status and frozen_status and live_status != frozen_status
+        ):
             ws.issue("checklist_conflict", "snapshot.checklist")
     return rows
 
