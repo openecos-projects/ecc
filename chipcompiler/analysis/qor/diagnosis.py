@@ -208,6 +208,8 @@ def _gate_root_cause_and_patch(gate, inputs, bundle):
         )
     if gate.id in ("GATE_SETUP_SLACK", "GATE_SETUP_NVP"):
         cause = classify_setup_root_cause(inputs, bundle)
+        if cause == "setup.io_constraints":
+            return cause, None, {}
         if cause == "setup.caused_by_hold_bloat":
             return cause, "timing_optimization", {"timing_opt.hold_margin": 0.05}
         if cause == "setup.caused_by_drv_slew":
@@ -317,6 +319,11 @@ def _gate_diagnosis(gate, inputs, bundle=None, *, failed_ids: set[str] | None = 
         if bundle is not None
         else (None, None, None)
     )
+    if root_cause_code == "setup.io_constraints":
+        hypothesis = "Check the clock and external delay budget of the worst I/O path."
+        validation = (
+            "Confirm the I/O assumptions against the interface specification and recheck STA."
+        )
     return Diagnosis(
         diagnosis_id=f"diag.signoff.{gate.id.lower()}",
         state="FAIL" if blocking else "WATCH",
@@ -338,7 +345,7 @@ def _gate_diagnosis(gate, inputs, bundle=None, *, failed_ids: set[str] | None = 
         ],
         intervention_confidence="MEDIUM",
         validation_required=validation,
-        priority_tier=_GATE_PRIORITY_TIER.get(gate.id, 1 if blocking else 5),
+        priority_tier=_GATE_PRIORITY_TIER.get(gate.id, 1) if blocking else 5,
         root_cause_code=root_cause_code,
     )
 

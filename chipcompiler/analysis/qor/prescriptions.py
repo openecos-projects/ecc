@@ -4,14 +4,15 @@ Strict physical priority ordering (P0..P6):
   P0 (0): Area infeasible / legalization or placement failure / MPC66 tiny overflow
   P1 (1): Physical DRC / LVS / Antenna / LEC / Congestion cliff
   P2 (2): Residual Hold violation
-  P3 (3): Electrical TDRC (max_transition / max_capacitance / max_fanout)
-  P4 (4): Setup / Fmax shortfall (4-way root-cause attribution)
-  P5 (5): Area / Power / Robustness optimization
+  P3 (3): Blocking electrical TDRC (max_transition / max_capacitance / max_fanout)
+  P4 (4): Setup / Fmax shortfall
+  P5 (5): Advisory DRV / Area / Power / Robustness optimization
   P6 (6): Over-provisioned timing opportunity
 """
 
 from __future__ import annotations
 
+import json
 import shlex
 from collections.abc import Mapping
 from typing import Any
@@ -32,15 +33,19 @@ _PNR_FLOW_STEPS = (
 
 
 def format_cli_command(rerun_from_step: str | None, param_patch: Mapping[str, Any]) -> str:
-    """Build a copy-pasteable ``ecc run`` command for a parameter patch."""
-    parts = ["ecc", "run"]
-    if rerun_from_step:
-        parts.extend(["--from", rerun_from_step])
+    """Fork before editing. A resumed run does not accept creation-time overrides."""
+    if not param_patch or not rerun_from_step:
+        return ""
+    settings = []
     for key, value in param_patch.items():
-        rendered = ("true" if value else "false") if isinstance(value, bool) else str(value)
-        pair = f"{key}={rendered}"
-        parts.extend(["--set", shlex.quote(pair) if (" " in pair or "'" in pair) else pair])
-    return " ".join(parts)
+        rendered = value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+        settings.append("--set " + shlex.quote(f"{key}={rendered}"))
+    target = '--project "$PROJECT" --workspace "$CANDIDATE"'
+    return (
+        'ecc workspace fork "${WORKSPACE:?}" "${CANDIDATE:?}" --project "${PROJECT:?}" '
+        f"--from {shlex.quote(rerun_from_step)} && "
+        f"ecc param apply {target} {' '.join(settings)} && ecc run {target} --resume"
+    )
 
 
 def current_std_ut(inputs, bundle) -> float | None:
@@ -90,7 +95,7 @@ def classify_setup_root_cause(
     bundle,
     anatomy: CriticalPathAnatomy | None = None,
 ) -> str:
-    """4-way root-cause attribution for Setup / Fmax shortfall."""
+    """Identify setup hypotheses from the measured path and routing evidence."""
     std_ut = current_std_ut(inputs, bundle)
     drc = inputs.value("drc_count") or 0
     routed_inf = bundle.i_total if bundle.i_total is not None else bundle.i_signal
@@ -103,8 +108,16 @@ def classify_setup_root_cause(
         anatomy if anatomy is not None else getattr(inputs, "critical_path_anatomy", None)
     )
 
+    if path_anatomy is not None and path_anatomy.bottleneck_class == "io_constrained":
+        return "setup.io_constraints"
+
     if (
-        (std_ut is not None and std_ut >= 0.85)
+        (
+            not bundle.post_route
+            and inputs.step_state("routing") != "Success"
+            and std_ut is not None
+            and std_ut >= 0.85
+        )
         or drc > 0
         or (routed_inf is not None and routed_inf > 1.55)
     ):
@@ -310,16 +323,14 @@ def build_prescriptions(
     has_phys_fail = bool(
         {"GATE_DRC", "GATE_LVS", "GATE_ANTENNA"} & failed_gate_ids or route_dr > 0 or route_la > 0
     )
-    tiny_clean_pass = bool(
-        bundle.post_route
-        and not has_phys_fail
-        and (setup_wns is None or setup_wns >= 0.0)
-        and (hold_wns is None or hold_wns >= 0.0)
-        and synth_cells is not None
-        and synth_cells < 1000
-    )
+    # Density alone is a pre-route risk. Once routed, use the physical results.
     in_congestion_cliff = bool(
-        (std_ut is not None and std_ut >= priors.watch_std_ut and not tiny_clean_pass)
+        (
+            not bundle.post_route
+            and inputs.step_state("routing") != "Success"
+            and std_ut is not None
+            and std_ut >= priors.watch_std_ut
+        )
         or drc >= 10
         or lvs > 0
         or route_dr >= 10
@@ -437,19 +448,20 @@ def build_prescriptions(
         )
 
     # --- P3: Electrical TDRC -------------------------------------------------
-    if tdrc > 0 or (
-        {"GATE_MAX_TRANSITION", "GATE_MAX_CAPACITANCE", "GATE_MAX_FANOUT"} & failed_gate_ids
-    ):
+    drv_ids = {"GATE_MAX_TRANSITION", "GATE_MAX_CAPACITANCE", "GATE_MAX_FANOUT"}
+    failed_drv = drv_ids & failed_gate_ids
+    if tdrc > 0 or failed_drv:
+        blocking_drv = any(g.blocks_tapeout and g.id in failed_drv for g in feasibility.gates)
         patch = {
             "placement:place.timing_objective_lane": "timing_slew_cap",
             "placement:place.timing_sizing_action": "up",
             "placement:place.routability_opt_flag": 1,
         }
         _add(
-            3,
+            3 if blocking_drv else 5,
             0,
             code="tdrc.slew_cap_violation",
-            title="Electrical DRV (slew/cap/fanout) cleanup",
+            title=("Blocking" if blocking_drv else "Advisory") + " electrical DRV cleanup",
             summary=(
                 f"Signoff STA reports {tdrc} electrical DRV violation(s); enable slew/cap-aware "
                 "placement sizing to repair high-fanout and long-net slews."
@@ -458,8 +470,8 @@ def build_prescriptions(
             recipe="drv_slew_9t",
             patch=patch,
             impact=(
-                "Eliminates max_transition / max_capacitance violations and "
-                "recovers DRV timing penalty."
+                "May reduce transition and capacitance violations. Recheck fanout, "
+                "setup and hold after sizing."
             ),
             guardrails=[
                 "Monitor std_ut after upsizing so density does not cross the watch threshold.",
@@ -471,7 +483,7 @@ def build_prescriptions(
             confidence="MEDIUM",
         )
 
-    # --- P4: Setup / Fmax shortfall (4-way root-cause attribution) -----------
+    # --- P4: Setup / Fmax shortfall -----------
     setup_failed = bool(
         {"GATE_SETUP_SLACK", "GATE_SETUP_NVP"} & failed_gate_ids
         or (setup_wns is not None and setup_wns < 0.0)
@@ -479,7 +491,23 @@ def build_prescriptions(
     if setup_failed:
         setup_cause = classify_setup_root_cause(inputs, bundle, path_anatomy)
         wns_str = f"{setup_wns:.3f} ns" if setup_wns is not None else "negative"
-        if setup_cause == "setup.caused_by_congestion":
+        if setup_cause == "setup.io_constraints":
+            _add(
+                4,
+                0,
+                code=setup_cause,
+                title="Check I/O timing constraints",
+                summary=(
+                    f"The worst setup path ({wns_str}) is I/O constrained. "
+                    "Check its clock and external delay budget."
+                ),
+                rerun_from=None,
+                recipe="inspect_io_constraints",
+                patch={},
+                impact="Separates external timing budget from internal data-path delay.",
+                guardrails=["Keep the agreed I/O constraints fixed during physical tuning."],
+            )
+        elif setup_cause == "setup.caused_by_congestion":
             target_util = _adaptive_core_util(inputs, std_ut, default=0.45)
             patch = {
                 "floorplan.core_util": target_util,

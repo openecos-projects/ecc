@@ -2,10 +2,12 @@
 
 import gzip
 import json
+import shlex
 from pathlib import Path
 
 import pytest
 
+from chipcompiler.analysis.qor.prescriptions import format_cli_command
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.command_handlers.workspace_fork import _sources
 from chipcompiler.cli.interactive.workspace_fork import SourceRow, StepRow
@@ -752,3 +754,37 @@ def test_without_source_a_fork_still_opens_its_parameters(
     out = capsys.readouterr().out
     assert "workspace id: source-1" in out
     assert "record: param_edit\n  status: cancelled" in out
+
+
+def test_qor_command_applies_scoped_settings_only_to_the_fork(completed_source, monkeypatch):
+    project, source, _ = completed_source
+    before = read_engineering_snapshot_from_directory(source)
+    command = format_cli_command(
+        "pre_floorplan",
+        {"floorplan.core_util": 0.42, "placement:place.routability_opt_flag": 1},
+    )
+    values = {
+        "${WORKSPACE:?}": "source",
+        "${CANDIDATE:?}": "branch",
+        "$CANDIDATE": "branch",
+        "${PROJECT:?}": str(project),
+        "$PROJECT": str(project),
+    }
+    for part in command.split(" && "):
+        argv = [values.get(token, token) for token in shlex.split(part)[1:]]
+        if argv[0] == "run":
+            # Exercise CLI parsing and selection without launching any physical tools.
+            from chipcompiler.cli.core.types import CommandResult
+
+            def capture_resume(command_input, ctx, *, execute_flow):
+                assert execute_flow and command_input.resume and ctx.run_id == "branch"
+                return CommandResult.ok([{"status": "selected"}])
+
+            monkeypatch.setattr(
+                "chipcompiler.cli.command_handlers.project._run_project", capture_resume
+            )
+        assert cli_main.run([*argv, "--plain"]) == 0
+    assert read_engineering_snapshot_from_directory(source) == before
+    target = read_engineering_snapshot_from_directory(project / "branch")
+    assert target["workspaceId"] == "branch"
+    assert target["workspaceRevision"] > 1
