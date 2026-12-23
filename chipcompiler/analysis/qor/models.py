@@ -231,7 +231,7 @@ class StageTrajectory:
 
 @dataclasses.dataclass(frozen=True)
 class PreRouteEarlyWarning:
-    """Calibrated pre-route early-warning / prune assessment."""
+    """Pre-route risk only. Historical reports may carry PRUNE severity."""
 
     triggered: bool
     severity: str  # NONE | WATCH | PRUNE
@@ -241,6 +241,7 @@ class PreRouteEarlyWarning:
     setup_wns_period_ratio_guard: float
     recommended_action: str | None = None
     rerun_from_step: str | None = None
+    automatic_stop: bool = False
 
 
 @dataclasses.dataclass(frozen=True)

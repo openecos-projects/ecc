@@ -11,6 +11,11 @@ from typing import Protocol
 
 from chipcompiler.analysis.qor.emir import EmirFacts as EmirFacts
 from chipcompiler.analysis.qor.emir import read_emir_facts as read_emir_facts
+from chipcompiler.analysis.qor.metrics_contract import step_metric_ids_unavailable
+from chipcompiler.analysis.qor.physical import count
+from chipcompiler.analysis.qor.triage import verified_route_overflow
+from chipcompiler.data.artifacts.names import QOR_METRICS_PATH
+from chipcompiler.data.artifacts.read import read_workspace_artifact
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum
 from chipcompiler.utility.json import JsonObject, finite_number, json_read_object
@@ -125,6 +130,65 @@ def read_layout_and_route_facts(
         route_net_count=_number(nets, "num_total"),
         route_db_source_path=route_source,
     )
+
+
+def verified_congestion_counts(
+    root: Path, directories: StepDirectories, metrics: dict, payloads: dict
+) -> bool:
+    """Cross-check the two reports only when a capacity trial is possible.
+
+    Both files are derived from step names. A selector or path from a cached
+    metric may confirm its identity but never decides what file to read.
+    """
+    la = metrics.get("route_la_total_overflow")
+    drc = metrics.get("drc_count")
+    if not la or la.value <= 0 or not drc or drc.value <= 1:
+        return False
+    for step, metric, selector in (
+        ("routing", la, "/routing/LA/total_overflow"),
+        ("drc", drc, "/drc/number"),
+    ):
+        name = Path("feature") / f"{step}.step.json"
+        source = metric.source
+        unavailable = step_metric_ids_unavailable(payloads.get(step), step)
+        if (
+            unavailable is None
+            or metric.metric_id in unavailable
+            or metric.step != step
+            or metric.unit != "count"
+            or source.get("kind") != "feature"
+            or source.get("path") != name.as_posix()
+            or source.get("selector") != selector
+        ):
+            return False
+        folder = directories.path(step)
+        path = folder / name
+        cache = folder / QOR_METRICS_PATH
+        request = folder / "req.json"
+        if not path_is_within(folder, root) or not path_is_within(request, folder):
+            return False
+        try:
+            if not path_is_within(path, folder) or not path_is_within(cache, folder):
+                return False
+            if (
+                request.is_file()
+                and min(path.stat().st_mtime_ns, cache.stat().st_mtime_ns)
+                < request.stat().st_mtime_ns
+            ):
+                return False
+        except OSError:
+            return False
+        payload = read_workspace_artifact(folder, path, 2 * 1024 * 1024).data
+        if not payload or payload.get("step", step) != step:
+            return False
+        if "run" in payload and JsonObject(payload["run"]).get("state") != StateEnum.Success:
+            return False
+        if step == "routing":
+            if verified_route_overflow(payload, la.value) is None:
+                return False
+        elif count(JsonObject(payload.get("drc")).get("number")) != drc.value:
+            return False
+    return True
 
 
 def workspace_params(root: Path) -> JsonObject:

@@ -18,7 +18,10 @@ from chipcompiler.analysis.qor.calibration import (
 )
 from chipcompiler.analysis.qor.gate_catalog import gate_metric_ids
 from chipcompiler.analysis.qor.metric_registry import SCORED_STEP_VALUES, metric_range_violation
-from chipcompiler.analysis.qor.metrics_contract import index_metric_records
+from chipcompiler.analysis.qor.metrics_contract import (
+    QOR_METRICS_SCHEMA_VERSION,
+    index_metric_records,
+)
 from chipcompiler.analysis.qor.models import CriticalPathAnatomy, StageTrajectory
 from chipcompiler.analysis.qor.power import (
     read_power_step_summary_json,
@@ -114,6 +117,8 @@ class QorInputs:
     is_mpc66: bool = False
     current_hold_margin: float = context.DEFAULT_HOLD_MARGIN
     current_core_util_param: float | None = None
+    fixed_outline: bool | None = None
+    verified_congestion_counts: bool = False
     current_cts_max_fanout: int | None = None
     lvt_active: bool = False
     critical_path_anatomy: CriticalPathAnatomy | None = None
@@ -134,11 +139,10 @@ class QorInputs:
 
 
 def _payload_metrics(payload: dict) -> list:
-    if not isinstance(payload, dict):
+    data = JsonObject(payload)
+    if data.get("schema_version") != QOR_METRICS_SCHEMA_VERSION:
         return []
-    if payload.get("schema_version") != 3 or not isinstance(payload.get("metrics"), list):
-        return []
-    return [raw for raw in payload["metrics"] if isinstance(raw, dict)]
+    return [raw for raw in data.get_list("metrics") if isinstance(raw, dict)]
 
 
 # Evidence may be written a moment after the cached metrics; allow clock/fs granularity.
@@ -311,7 +315,7 @@ def _corner_slack(
 ) -> tuple[list, bool, int]:
     if flow_states.get(StepEnum.STA.value) != StateEnum.Success.value:
         return [], False, 0
-    corners = []
+    corners: list[CornerSlack] = []
     feature_root = directories.path(StepEnum.STA.value) / "feature"
     if not path_is_within(feature_root, directories.root) or not feature_root.is_dir():
         return corners, False, 0
@@ -588,6 +592,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     parse_failures = 0
     invalid_selector_count = 0
     placement_payload: dict | None = None
+    physical_payloads = {}
     for step_value in SCORED_STEP_VALUES:
         if flow_states.get(step_value) != StateEnum.Success.value:
             continue
@@ -600,12 +605,14 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         if payload is None or not payload_records:
             parse_failures += 1
             continue
+        if step_value in (StepEnum.ROUTING, StepEnum.DRC):
+            physical_payloads[step_value] = payload
         payload_records = _drop_unverified_gate_metrics(step_dir, cache, payload_records, warnings)
         analyzed_steps.append(step_value)
-        integrity = payload.get("integrity")
-        if isinstance(integrity, dict):
-            invalid_selector_count += len(integrity.get("invalid_metric_source_ids") or [])
-            invalid_selector_count += len(integrity.get("invalid_detail_ids") or [])
+        integrity = JsonObject(payload.get("integrity"))
+        for field in ("invalid_metric_source_ids", "invalid_detail_ids"):
+            failures = integrity.get(field, [])
+            invalid_selector_count += len(failures) if isinstance(failures, list) else 1
         step_payloads.append((step_value, payload_records))
 
     metrics, metric_integrity_failures = _select_metrics(step_payloads, warnings)
@@ -674,6 +681,10 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         is_mpc66=context.detect_mpc66(workspace_root, design),
         current_hold_margin=hold_margin,
         current_core_util_param=core_util_param,
+        fixed_outline=context.fixed_outline(workspace_root, parameters),
+        verified_congestion_counts=artifacts.verified_congestion_counts(
+            workspace_root, directories, metrics, physical_payloads
+        ),
         current_cts_max_fanout=cts_max_fanout,
         lvt_active=lvt_active,
         critical_path_anatomy=anatomy,

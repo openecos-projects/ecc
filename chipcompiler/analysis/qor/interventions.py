@@ -6,6 +6,7 @@ intervention confidence (C_diagnosis != C_intervention).
 """
 
 from chipcompiler.analysis.qor.models import Intervention
+from chipcompiler.data.config_params.capabilities import recommendation_allowed
 
 TIER_1 = "TIER_1_FEASIBILITY"
 TIER_2 = "TIER_2_BOTTLENECK"
@@ -24,6 +25,8 @@ def make(
     rerun_from_step=None,
     param_patch=None,
 ):
+    if parameter_knob and not recommendation_allowed(parameter_knob):
+        parameter_knob = None
     return Intervention(
         hypothesis=hypothesis,
         tier=tier,
@@ -57,7 +60,7 @@ def prioritize(diagnoses) -> list:
                 )
             )
     decorated.sort(key=lambda item: item[:4])
-    unique = {}
+    unique: dict[tuple[str, str, str | None], Intervention] = {}
     for _, _, _, _, item in decorated:
         unique.setdefault((item.tier, item.hypothesis, item.parameter_knob), item)
     return list(unique.values())

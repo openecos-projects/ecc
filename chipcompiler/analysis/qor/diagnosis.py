@@ -14,10 +14,12 @@ from chipcompiler.analysis.qor.calibration import (
     clamp01,
 )
 from chipcompiler.analysis.qor.gate_catalog import gate_repair_owner
-from chipcompiler.analysis.qor.models import Diagnosis, SupportingMetric
-from chipcompiler.analysis.qor.prescriptions import (
+from chipcompiler.analysis.qor.models import ActionablePrescription, Diagnosis, SupportingMetric
+from chipcompiler.analysis.qor.prescriptions import build_prescriptions
+from chipcompiler.analysis.qor.triage import (
     classify_setup_root_cause,
     detect_p0_area_failure,
+    routed_congestion,
 )
 
 # Quality dimensions start counting as bottlenecks below this coordinate.
@@ -39,11 +41,22 @@ _GATE_PRIORITY_TIER: dict[str, int] = {
 }
 
 
-def build_diagnoses(feasibility, dimensions, bundle, inputs) -> list:
+def build_diagnoses(
+    feasibility,
+    dimensions,
+    bundle,
+    inputs,
+    *,
+    prescriptions: list[ActionablePrescription] | None = None,
+) -> list:
+    # The same, already checked recipe backs both views of an intervention.
+    if prescriptions is None:
+        prescriptions = build_prescriptions(feasibility, dimensions, bundle, inputs)
+    remedies = {item.root_cause_code: item for item in prescriptions}
     diagnoses = []
     p0 = detect_p0_area_failure(inputs, bundle)
-    if p0 is not None:
-        diagnoses.append(_p0_area_diagnosis(p0[0], p0[1], inputs))
+    if p0 is not None and p0[0] in remedies:
+        diagnoses.append(_pnr_diagnosis(remedies[p0[0]], p0[1], inputs))
 
     failed_ids = {gate.id for gate in feasibility.gates if gate.state == "failed"}
     for gate in feasibility.gates:
@@ -55,14 +68,16 @@ def build_diagnoses(feasibility, dimensions, bundle, inputs) -> list:
             continue
         if gate.id == "GATE_HOLD_NVP" and "GATE_HOLD_SLACK" in failed_ids:
             continue
-        diagnoses.append(_gate_diagnosis(gate, inputs, bundle, failed_ids=failed_ids))
+        code = _gate_root_cause(gate.id, inputs, bundle)
+        remedy = remedies.get(code) if code else None
+        diagnoses.append(_gate_diagnosis(gate, inputs, code, remedy, failed_ids=failed_ids))
 
     # Never suppress bottleneck, opportunity, or congestion diagnoses when
     # feasibility is PHYSICAL_FAIL so blocked designs still get root-cause insight.
     for dimension in dimensions.values():
         if dimension.value is not None and dimension.value < BOTTLENECK_THRESHOLD:
             diagnoses.append(_bottleneck_diagnosis(dimension))
-    diagnoses.extend(_opportunity_diagnoses(bundle, inputs))
+    diagnoses.extend(_opportunity_diagnoses(inputs, remedies.get("timing.over_provisioned")))
     if bundle.congestion_severity is not None and bundle.congestion_severity > (
         0.15 if bundle.post_route else 0.25
     ):
@@ -71,25 +86,10 @@ def build_diagnoses(feasibility, dimensions, bundle, inputs) -> list:
     return sorted(diagnoses, key=lambda d: (d.priority_tier, -d.severity, d.diagnosis_id))
 
 
-def _p0_area_diagnosis(root_cause_code: str, failed_step: str, inputs) -> Diagnosis:
-    is_mpc66 = root_cause_code == "area.mpc66_io_overhead"
-    patch = (
-        {"floorplan.core_util": 0.25, "placement:place.cell_padding_sites": 0}
-        if is_mpc66
-        else {"floorplan.core_util": 0.45, "placement:place.cell_padding_sites": 0}
-    )
-    interpretation = (
-        f"Early PNR step '{failed_step}' did not complete on a tiny MPC66 design; "
-        "fixed IO ring overhead is associated with utilization overflow."
-        if is_mpc66
-        else f"Early PNR step '{failed_step}' did not complete; core area headroom or "
-        "legalization feasibility is associated with the failure."
-    )
-    validation = (
-        "Rerun from pre_floorplan after lowering floorplan.core_util and confirm legalization."
-    )
+def _pnr_diagnosis(remedy: ActionablePrescription, failed_step: str, inputs) -> Diagnosis:
+    validation = f"Inspect the failure record and confirm {failed_step} finishes on a clean retry."
     return Diagnosis(
-        diagnosis_id="diag.flow.area_infeasible",
+        diagnosis_id="diag.flow.pnr_incomplete",
         state="FAIL",
         severity=1.0,
         diagnosis_confidence="HIGH",
@@ -99,24 +99,20 @@ def _p0_area_diagnosis(root_cause_code: str, failed_step: str, inputs) -> Diagno
             for key in ("synthesis_cell_count", "core_utilization")
             if (m := _supporting(inputs, key)) is not None
         ],
-        interpretation=interpretation,
-        affected_dimensions=["area"],
+        interpretation=f"The physical design step {failed_step} did not finish.",
+        affected_dimensions=[],
         interventions=[
             iv.make(
-                "Intervention hypothesis: expand floorplan headroom (lower floorplan.core_util) "
-                "and disable cell padding before retrying from pre_floorplan.",
+                remedy.summary,
                 iv.TIER_1,
-                confidence="HIGH",
-                parameter_knob="floorplan.core_util",
+                confidence=remedy.confidence,
                 validation_procedure=validation,
-                rerun_from_step="pre_floorplan",
-                param_patch=patch,
             )
         ],
-        intervention_confidence="HIGH",
+        intervention_confidence=remedy.confidence,
         validation_required=validation,
         priority_tier=0,
-        root_cause_code=root_cause_code,
+        root_cause_code=remedy.root_cause_code,
     )
 
 
@@ -165,11 +161,7 @@ def _repair_owner_hypothesis(gate_id: str, fallback: str) -> str:
     owner = gate_repair_owner(gate_id)
     if owner is None:
         return fallback
-    return (
-        f"Repair is owned by the {owner} step, whose sizing passes run before "
-        "routing: rerun the flow from there after adjusting the timing_opt "
-        f"parameters. {fallback}"
-    )
+    return f"Check whether the {owner} sizing step ran before routing. {fallback}"
 
 
 def _repair_owner_validation(gate_id: str, fallback: str) -> str:
@@ -179,76 +171,32 @@ def _repair_owner_validation(gate_id: str, fallback: str) -> str:
     return f"Rerun from {owner} through the signoff steps and confirm closure with STA."
 
 
-def _gate_root_cause_and_patch(gate, inputs, bundle):
-    if gate.id == "GATE_LEC":
-        return "physical.lec_fail", "synthesis", None
-    if gate.id == "GATE_HARDEN_ARTIFACTS":
-        return "physical.harden_artifacts", "harden", None
-    if gate.id in ("GATE_DRC", "GATE_LVS", "GATE_ANTENNA"):
-        return (
-            "physical.drc_lvs",
-            "pre_floorplan",
-            {
-                "floorplan.core_util": 0.42,
-                "placement:place.routability_opt_flag": 1,
-                "placement:place.timing_objective_lane": "timing_slew_cap",
-            },
-        )
-    if gate.id in ("GATE_HOLD_SLACK", "GATE_HOLD_NVP"):
-        return "hold.violation", "timing_optimization", {"timing_opt.hold_margin": 0.14}
-    if gate.id in ("GATE_MAX_TRANSITION", "GATE_MAX_CAPACITANCE", "GATE_MAX_FANOUT"):
-        return (
-            "tdrc.slew_cap_violation",
-            "placement",
-            {
-                "placement:place.timing_objective_lane": "timing_slew_cap",
-                "placement:place.timing_sizing_action": "up",
-                "placement:place.routability_opt_flag": 1,
-            },
-        )
-    if gate.id in ("GATE_SETUP_SLACK", "GATE_SETUP_NVP"):
-        cause = classify_setup_root_cause(inputs, bundle)
-        if cause == "setup.io_constraints":
-            return cause, None, {}
-        if cause == "setup.caused_by_hold_bloat":
-            return cause, "timing_optimization", {"timing_opt.hold_margin": 0.05}
-        if cause == "setup.caused_by_drv_slew":
-            return (
-                cause,
-                "placement",
-                {
-                    "placement:place.timing_objective_lane": "timing_slew_cap",
-                    "placement:place.timing_sizing_action": "up",
-                    "placement:place.routability_opt_flag": 1,
-                },
-            )
-        if cause == "setup.caused_by_congestion":
-            return (
-                cause,
-                "pre_floorplan",
-                {
-                    "floorplan.core_util": 0.45,
-                    "placement:place.routability_opt_flag": 1,
-                    "placement:place.timing_objective_lane": "timing_slew_cap",
-                },
-            )
-        if cause == "setup.rtl_logic_depth_bound":
-            return cause, "synthesis", {"synthesis.strategy": "DELAY 6"}
-        return (
-            cause,
-            "pre_floorplan",
-            {
-                "floorplan.core_util": 0.55,
-                "placement:place.target_density": 0.65,
-                "timing_opt.hold_margin": 0.05,
-                "cts.skew_bound": "0.06",
-                "route.RT.-enable_timing": "1",
-            },
-        )
-    return None, None, None
+def _gate_root_cause(gate_id: str, inputs, bundle) -> str | None:
+    if gate_id == "GATE_LEC":
+        return "physical.lec_fail"
+    if gate_id == "GATE_HARDEN_ARTIFACTS":
+        return "physical.harden_artifacts"
+    if gate_id == "GATE_DRC" and routed_congestion(inputs):
+        return "physical.congestion_cliff"
+    if gate_id in ("GATE_DRC", "GATE_LVS", "GATE_ANTENNA"):
+        return "physical.drc_lvs"
+    if gate_id in ("GATE_HOLD_SLACK", "GATE_HOLD_NVP"):
+        return "hold.violation"
+    if gate_id in ("GATE_MAX_TRANSITION", "GATE_MAX_CAPACITANCE", "GATE_MAX_FANOUT"):
+        return "tdrc.slew_cap_violation"
+    if gate_id in ("GATE_SETUP_SLACK", "GATE_SETUP_NVP"):
+        return classify_setup_root_cause(inputs, bundle)
+    return None
 
 
-def _gate_diagnosis(gate, inputs, bundle=None, *, failed_ids: set[str] | None = None) -> Diagnosis:
+def _gate_diagnosis(
+    gate,
+    inputs,
+    root_cause_code: str | None,
+    remedy: ActionablePrescription | None,
+    *,
+    failed_ids: set[str],
+) -> Diagnosis:
     magnitude = _gate_magnitude(gate, inputs)
     blocking = gate.blocks_tapeout
     severity = 0.80 + 0.20 * magnitude if blocking else 0.50 + 0.25 * magnitude
@@ -314,11 +262,11 @@ def _gate_diagnosis(gate, inputs, bundle=None, *, failed_ids: set[str] | None = 
             "adjustments for design-rule cleanup."
         )
         validation = f"Rerun {gate.stage} after optimization to confirm violations are resolved."
-    root_cause_code, rerun_from, param_patch = (
-        _gate_root_cause_and_patch(gate, inputs, bundle)
-        if bundle is not None
-        else (None, None, None)
-    )
+    if root_cause_code == "physical.congestion_cliff" and remedy:
+        hypothesis = remedy.summary
+        validation = remedy.expected_impact
+        if la := _supporting(inputs, "route_la_total_overflow"):
+            support.append(la)
     if root_cause_code == "setup.io_constraints":
         hypothesis = "Check the clock and external delay budget of the worst I/O path."
         validation = (
@@ -339,8 +287,8 @@ def _gate_diagnosis(gate, inputs, bundle=None, *, failed_ids: set[str] | None = 
                 iv.TIER_1 if blocking else iv.TIER_2,
                 confidence="MEDIUM",
                 validation_procedure=validation,
-                rerun_from_step=rerun_from,
-                param_patch=param_patch,
+                rerun_from_step=remedy.rerun_from_step if remedy else None,
+                param_patch=remedy.param_patch if remedy else None,
             )
         ],
         intervention_confidence="MEDIUM",
@@ -399,8 +347,8 @@ _DIMENSION_KNOBS = {
         "confidence": "LOW",
     },
     "area": {
-        "hypothesis": "evaluate core utilization targets closer to the placement sweet spot.",
-        "validation": "Rerun floorplacement and compare area quality.",
+        "hypothesis": "review the measured pre-filler standard-cell area and macro footprint.",
+        "validation": "Compare area using the same library, clock target and die constraints.",
     },
     "power": {
         "hypothesis": "review the declared power budget against measured signoff power.",
@@ -413,7 +361,7 @@ _DIMENSION_KNOBS = {
 }
 
 
-def _opportunity_diagnoses(bundle, inputs) -> list:
+def _opportunity_diagnoses(inputs, remedy: ActionablePrescription | None) -> list:
     diagnoses = []
     ws = inputs.value("sta_setup_wns")
     tclk = inputs.tclk_ns
@@ -445,8 +393,8 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
                             iv.TIER_3,
                             confidence="MEDIUM",
                             validation_procedure=validation,
-                            rerun_from_step="synthesis",
-                            param_patch={"synthesis.strategy": "AREA 2"},
+                            rerun_from_step=remedy.rerun_from_step if remedy else None,
+                            param_patch=remedy.param_patch if remedy else None,
                         )
                     ],
                     intervention_confidence="MEDIUM",
@@ -460,7 +408,7 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
 
 def _congestion_diagnosis(bundle) -> Diagnosis:
     severity = min(1.0, bundle.congestion_severity)
-    validation = "Rerun placement/routing after density adjustments and compare overflow."
+    validation = "Compare placement observations with routed overflow and final DRC."
     return Diagnosis(
         diagnosis_id="diag.place.congestion",
         state="WATCH",
@@ -475,8 +423,7 @@ def _congestion_diagnosis(bundle) -> Diagnosis:
         affected_dimensions=["interconnect"],
         interventions=[
             iv.make(
-                "Intervention hypothesis: evaluate placement density or routing capacity "
-                "adjustments correlated with overflow reduction.",
+                "Inspect routing demand and capacity at the reported locations.",
                 iv.TIER_2,
                 confidence="LOW",
                 validation_procedure=validation,
@@ -568,24 +515,17 @@ def _advisories(bundle, inputs) -> list[Diagnosis]:
                 affected_dimensions=["interconnect"],
                 interventions=[
                     iv.make(
-                        "Intervention hypothesis: adjust the placement area adjustment stop ratio "
-                        "to evaluate its effect on routing congestion.",
+                        "Compare routing hotspots with the independent final DRC report.",
                         iv.TIER_2,
                         confidence="MEDIUM",
                         parameter_knob="place.route_area_adjust_stop_ratio",
                         validation_procedure=validation,
-                        rerun_from_step="pre_floorplan",
-                        param_patch={
-                            "floorplan.core_util": 0.42,
-                            "placement:place.routability_opt_flag": 1,
-                            "placement:place.timing_objective_lane": "timing_slew_cap",
-                        },
                     )
                 ],
                 intervention_confidence="MEDIUM",
                 validation_required=validation,
                 priority_tier=1,
-                root_cause_code="physical.congestion_cliff",
+                root_cause_code="physical.route_observation",
             )
         )
     return diagnoses

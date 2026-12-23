@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
+from chipcompiler.data.config_params.capabilities import DIE_MODE, workspace_outline
 from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.selection import resolve_no_clock
@@ -212,6 +213,14 @@ def _number(
             return None
     value, error = validate_schema_type(raw, schema)
     return None if error or validate_value(value, schema) else finite_number(value)
+
+
+def fixed_outline(workspace_root: Path, parameters: Mapping) -> bool | None:
+    """Do not recommend utilization edits on a fixed or unresolved outline."""
+    target = _schema(DIE_MODE).config_target
+    assert target is not None
+    active = _setting(_config(workspace_root, target.config_key), target.json_path)
+    return workspace_outline(active, parameters)
 
 
 def extract_knobs_and_vt(
