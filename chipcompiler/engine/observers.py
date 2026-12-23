@@ -28,19 +28,21 @@ from chipcompiler.engine.events import RunEventLog
 logger = logging.getLogger(__name__)
 
 
-def notify_flow_observer(observer, method_name: str, *args) -> None:
+def notify_flow_observer(observer, method_name: str, *args) -> bool:
     """Keep optional GUI observers outside the flow engine's failure domain."""
     if observer is None:
-        return
+        return True
     callback = getattr(observer, method_name, None)
     if not callable(callback):
-        return
+        return True
     try:
         callback(*args)
+        return True
     except (Exception, SystemExit):
         if getattr(observer, "fatal_observer", False):
             raise
         logger.exception("flow observer callback failed: %s", method_name)
+        return False
 
 
 def raise_if_cancelled(observer) -> None:
@@ -61,7 +63,7 @@ def notify_step_completed(
     state,
     error,
     previous_step: FlowStepEntry | None,
-) -> None:
+) -> bool:
     """Publish completion and restore Ongoing state when a fatal commit fails.
 
     ``EngineFlow.run_step`` calls this inside the ledger transaction that
@@ -69,7 +71,7 @@ def notify_step_completed(
     holding a state this rollback then withdraws.
     """
     try:
-        notify_flow_observer(observer, "on_step_completed", workspace_step, state, error)
+        return notify_flow_observer(observer, "on_step_completed", workspace_step, state, error)
     except (Exception, SystemExit):
         if previous_step is not None:
             with ledger_lock(flow.workspace.flow):

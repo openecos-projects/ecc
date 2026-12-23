@@ -23,19 +23,7 @@ class StepExecutionResult:
     error_kind: FailureKind | None = None
     substage: str | None = None
     structured_error: dict[str, object] | None = None
-
-
-def get_process_rss_mb(pid: int) -> float:
-    rss_mb = 0.0
-    try:
-        with open(f"/proc/{pid}/status") as status:
-            for line in status:
-                if line.startswith("VmRSS:"):
-                    rss_mb = int(line.split()[1]) / 1024
-                    break
-    except (OSError, ValueError):
-        pass
-    return rss_mb
+    publication_degraded: bool = False
 
 
 def _execute_in_worker(

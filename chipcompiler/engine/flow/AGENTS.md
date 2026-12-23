@@ -13,4 +13,5 @@ that let a run pass a step.
 - Skips and waivers are recorded in the ledger with their reason; never drop a step silently.
 - `__init__.py` re-exports nothing; `EngineFlow` is re-exported from
   `chipcompiler/engine/__init__.py`.
+- Retire only the current step’s scratch after a successful completion transaction and a clean publication receipt.
 - Tests: `test/engine/test_flow_<module>.py`.

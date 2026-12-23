@@ -17,7 +17,8 @@ from chipcompiler.tools.yosys.utility import (
     check_yosys_version,
     get_yosys_runtime,
 )
-from chipcompiler.utility.gzip import compress_file_to_gzip, open_text_maybe_gzip
+from chipcompiler.utility.compressed_io import compress_file_atomic
+from chipcompiler.utility.gzip import open_text_maybe_gzip
 from chipcompiler.utility.path import require_path
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
         return
     staged = Path(f"{target}.tmp")
     if staged.is_file():
-        compress_file_to_gzip(staged, target)
+        compress_file_atomic(staged, target, remove_source=True)
 
 
 def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
@@ -169,6 +170,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
 
         _finalize_gzip_netlist(step.output.verilog)
         _finalize_gzip_netlist(step.output.sim_verilog)
+        _finalize_gzip_netlist(step.output.golden_verilog)
 
         golden_path = step.output.golden_verilog or ""
         golden_exists = not golden_path or os.path.exists(golden_path)

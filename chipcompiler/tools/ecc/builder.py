@@ -22,6 +22,11 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.flow.options import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.macro_location import (
+    macro_engine,
+    macro_placements,
+    manual_placement_required,
+)
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 QOR_SUMMARY_FILENAME = "qor_summary.json"
@@ -38,6 +43,7 @@ def build_step(
     output_gds: Path | None = None,
     *,
     step_directory: Path | None = None,
+    input_gds: Path | None = None,
     tool: str = "ecc",
 ) -> EccStep:
     """
@@ -69,6 +75,7 @@ def build_step(
             def_=Path(input_def) if input_def else None,
             verilog=Path(input_verilog) if input_verilog else None,
             db=Path(input_db) if input_db else None,
+            gds=Path(input_gds) if input_gds else None,
         ),
         output=EccOutput(
             dir=output_dir,
@@ -184,16 +191,10 @@ def build_step_space(step: WorkspaceStep) -> None:
     Path(step.script.dir or step_directory / "script").mkdir(parents=True, exist_ok=True)
     Path(step.analysis.dir or step_directory / "analysis").mkdir(parents=True, exist_ok=True)
 
-    # build data directory
-    for directory in step.data.iter_directories():
-        Path(directory).mkdir(parents=True, exist_ok=True)
-
-    # create pl sub dir
-    (step_directory / "data" / "pl" / "density").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "gui").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "log").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "plot").mkdir(parents=True, exist_ok=True)
-    (step_directory / "data" / "pl" / "report").mkdir(parents=True, exist_ok=True)
+    if isinstance(step.data, EccData):
+        active = step.data.steps.get(step.name)
+        if isinstance(active, Path):
+            active.mkdir(parents=True, exist_ok=True)
 
 
 def build_step_config(workspace: Workspace, step: EccStep):
@@ -211,12 +212,28 @@ def build_step_config(workspace: Workspace, step: EccStep):
     # reload parameters
     from chipcompiler.data import reload_parameter
 
-    workspace.parameters = reload_parameter(workspace.parameters.path, workspace.parameters)
+    if workspace.parameters.path is not None:
+        workspace.parameters = reload_parameter(workspace.parameters.path, workspace.parameters)
 
     update_step_config(workspace=workspace, step=step)
 
+    if (
+        step.name == StepEnum.MACRO_PLACEMENT.value
+        and not manual_placement_required(workspace)
+        and not macro_placements(workspace)
+        and macro_engine(workspace) == "dreamplace"
+    ):
+        from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist
+
+        if is_eda_exist():
+            from chipcompiler.tools.ecc_dreamplace.builder import write_step_config
+
+            write_step_config(workspace, step)
+
     if step.name == StepEnum.RCX.value:
         from chipcompiler.utility import json_read
+
+        from .spef_io import is_spef_path
 
         rcx_config = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         step.output.spef = [
@@ -228,5 +245,5 @@ def build_step_config(workspace: Workspace, step: EccStep):
                 else [corner.get("spef_file", "")]
             )
             for spef_path in (spef_item.values() if isinstance(spef_item, dict) else [spef_item])
-            if spef_path
+            if spef_path and is_spef_path(spef_path)
         ]

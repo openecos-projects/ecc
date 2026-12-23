@@ -10,12 +10,20 @@ from chipcompiler.data import (
     SkippableStepEnum,
     StateEnum,
     StepEnum,
-    StepMetrics,
     Workspace,
     WorkspaceStep,
     workspace_config_key_path,
 )
 from chipcompiler.data.handshake import ParasiticsSource, load_request, parasitics_source
+from chipcompiler.data.workspace.macro_location import (
+    clear_ifp_macro_placement_provenance,
+    has_valid_ifp_macro_placement_provenance,
+    macro_engine,
+    macro_placements,
+    manual_macro_location_ready,
+    manual_placement_required,
+    record_ifp_macro_placement_provenance,
+)
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
@@ -24,10 +32,11 @@ from chipcompiler.tools.ecc.clock_tree import (
     clock_tree_stage_for_step,
 )
 from chipcompiler.tools.ecc.cts_outputs import collect_cts_outputs
-from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
+from chipcompiler.tools.ecc.drc_artifacts import discard_drc_outputs, save_drc_feature
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
+from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
     copy_lvs_outputs as copy_lvs_outputs,
@@ -39,14 +48,11 @@ from chipcompiler.tools.ecc.metrics import (
     build_step_metrics,
     save_cts_timing_feature_facts,
     save_rcx_spef_feature_facts,
-    save_step_metrics,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.power_artifacts import (
-    discard_power_artifacts,
-    power_step_path,
-    publish_power_report,
-    publish_power_summary,
+from chipcompiler.tools.ecc.power_multicorner import (
+    run_multicorner_power_analysis,
+    run_power_corner_processes,
 )
 from chipcompiler.tools.ecc.rcx_artifacts import (
     copy_rcx_spef_outputs,
@@ -56,14 +62,18 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
-    read_power_step_summary_json,
     sta_artifact_directory,
-    sta_power_summary_payload,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read, json_write
+from chipcompiler.utility.compressed_io import move_file_atomic
+from chipcompiler.utility.path import path_text
+
+from .gds_provenance import provenance_path, record_filler_provenance
+from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
+from .spef_io import resolve_corner_spef, supports_gzip_spef
 
 ECCToolsPlot: type | None = None
 
@@ -153,13 +163,18 @@ def collect_sta_signoff_items(workspace: Workspace, step: EccStep) -> list[dict]
                     return []
                 temperature = liberty["temperature"]
                 liberty_files = liberty["path"]
-                spef_name = (
-                    f"{spef_design_name}_{rcx_corner_name}_{temperature_token(temperature)}C.spef"
-                )
                 spef_file = (
                     str(declared_spef)
                     if source.rcx_output_dir is None
-                    else str(source.rcx_output_dir / spef_name)
+                    else str(
+                        resolve_corner_spef(
+                            source.rcx_output_dir,
+                            spef_design_name,
+                            rcx_corner_name,
+                            temperature_token(temperature),
+                            accepted=source.accepted,
+                        )
+                    )
                 )
                 items.append(
                     {
@@ -421,6 +436,7 @@ def run_sta_without_spef(
             feature_dir=feature_dir,
             lib_paths=liberty_paths,
             sdc_path=sdc_path,
+            output_sdf=True,
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
@@ -446,6 +462,9 @@ def _save_geometry_snapshot(
     if step.name not in _GEOMETRY_SNAPSHOT_STEPS or geometry_dir is None:
         return True
 
+    exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
+    if publish_reused_geometry(workspace, step, drc_display_exporter=exporter):
+        return True
     if not ecc_module.geometry_snapshot_save(
         output_dir=geometry_dir,
         thumbnail_path=step.output.image,
@@ -481,12 +500,13 @@ def save_data(
     """
     if ecc_module is None:
         return False
-    if ecc_module.def_save(def_path=step.output.def_ or "") is False:
-        workspace.logger.error("Failed to write DEF for %s", step.name)
-        return False
-    if ecc_module.verilog_save(output_verilog=step.output.verilog or "") is False:
-        workspace.logger.error("Failed to write Verilog for %s", step.name)
-        return False
+    if not publish_reused_design_files(workspace, step):
+        if ecc_module.def_save(def_path=step.output.def_ or "") is False:
+            workspace.logger.error("Failed to write DEF for %s", step.name)
+            return False
+        if ecc_module.verilog_save(output_verilog=step.output.verilog or "") is False:
+            workspace.logger.error("Failed to write Verilog for %s", step.name)
+            return False
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
@@ -570,6 +590,8 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
     match step.name:
         case StepEnum.PRE_FLOORPLAN.value:
             state = run_pre_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
+        case StepEnum.MACRO_PLACEMENT.value:
+            state = run_macro_placement(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.POST_FLOORPLAN.value:
             state = run_post_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.CTS.value:
@@ -746,6 +768,7 @@ def run_drc(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     """
     run chip drc
     """
+    discard_drc_outputs(step)
     reslut = False
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
@@ -881,6 +904,8 @@ def run_filler(
             from chipcompiler.tools.ecc.antenna import repair_antennas
 
             repaired = repair_antennas(workspace, step, ecc_module)
+            if not repaired:
+                workspace._runtime_publication_degraded = True
             return True
 
         if not run_native_lifecycle(
@@ -907,11 +932,14 @@ def run_filler(
             try:
                 clock_tree_graph = capture_filler_clock_tree(workspace, step, ecc_module)
             except Exception as exc:
+                workspace._runtime_publication_degraded = True
                 workspace.logger.warning(
                     "filler clock-tree timing capture failed; geometry will keep topology only: %s",
                     exc,
                 )
 
+        if step.output.gds:
+            provenance_path(step.output.gds).unlink(missing_ok=True)
         if ecc_module.gds_save(
             output_path=step.output.gds or "",
             layer_map_path=workspace.pdk.mapping_file or "",
@@ -923,6 +951,8 @@ def run_filler(
             ecc_module=ecc_module,
             clock_tree_graph=clock_tree_graph,
         )
+        if reslut:
+            record_filler_provenance(workspace, step)
         return finalize_save_stage(
             sub_flow,
             saved=reslut,
@@ -930,6 +960,46 @@ def run_filler(
         )
 
     return reslut
+
+
+def apply_macro_placer_runtime_fields(
+    workspace: Workspace, floorplan: dict, *, enable_ifp_protection: bool = False
+) -> dict:
+    """Apply iFP protection and supply runtime metadata only when needed."""
+    from chipcompiler.params.evidence import is_untouched_default
+
+    mp = floorplan.setdefault("macro_placer", {})
+    mp.pop("mode", None)
+    protection_fields = ("adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage")
+    if enable_ifp_protection:
+        for key in protection_fields:
+            mp.setdefault(key, True)
+        # Disable the static routing halo for iFP protection.
+        mp["macro_routing_halo"] = 0.0
+    elif not any(mp.get(key) for key in protection_fields):
+        for key in ("route_bottom_layer", "route_top_layer", "macro_placement_halo_explicit"):
+            mp.pop(key, None)
+        return floorplan
+
+    routing_path = workspace.config.get(StepEnum.ROUTING.value)
+    routing = json_read(routing_path).get("RT") if routing_path else None
+    route = workspace.parameters.data.get("route", {})
+    for bound in ("bottom", "top"):
+        layer = routing.get(f"-{bound}_routing_layer") if isinstance(routing, dict) else None
+        if not isinstance(layer, str) or not layer.strip():
+            layer = route.get(f"{bound}_layer")
+        key = f"route_{bound}_layer"
+        if isinstance(layer, str) and layer.strip():
+            mp[key] = layer.strip()
+        else:
+            mp.pop(key, None)
+
+    halo = mp.get("macro_placement_halo")
+    if halo is not None:
+        mp["macro_placement_halo_explicit"] = not is_untouched_default(
+            workspace, "floorplan.macro_placer.macro_placement_halo", None, halo
+        )
+    return floorplan
 
 
 def run_pre_floorplan(
@@ -957,7 +1027,8 @@ def run_pre_floorplan(
             floorplan_path.with_stem(f"{floorplan_path.stem}_simple")
         )
         simple_floorplan = json_read(floorplan_config)
-        simple_floorplan["macro_placer"].pop("mode", None)
+        io_cell_placement_file(simple_floorplan, floorplan_path.parent)
+        apply_macro_placer_runtime_fields(workspace, simple_floorplan)
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
 
@@ -986,6 +1057,129 @@ def run_pre_floorplan(
     return reslut
 
 
+def _rebase_io_placer_paths(io_placer: dict, config_dir: Path) -> None:
+    """Resolve relative IO paths against the shared floorplan config directory."""
+    io_cell = io_placer.get("io_cell", {})
+    for section, key in (
+        (io_placer, "file_path"),
+        (io_placer.get("io_pin", {}), "file_path"),
+        (io_cell, "file_path"),
+        (io_cell, "definition_file_path"),
+    ):
+        value = section.get(key)
+        if isinstance(value, str) and value and not Path(value).is_absolute():
+            section[key] = path_text(config_dir / value)
+
+
+def _run_ifp_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+) -> bool:
+    """Run native iFP macro placement without loading a Tcl handoff."""
+    floorplan_config = workspace.config.get(StepEnum.FLOORPLAN.value)
+    floorplan = json_read(floorplan_config) if floorplan_config else {}
+    if not floorplan_config or not floorplan:
+        workspace.logger.error("Missing or invalid iFP floorplan config: %s", floorplan_config)
+        return False
+
+    path = Path(floorplan_config)
+    io_cell_placement_file(floorplan, path.parent)
+    macro_config = path.with_stem(f"{path.stem}_macro")
+    workdir = step.data.workdir_for(step.name)
+    if workdir is not None:
+        macro_config = workdir / macro_config.name
+        floorplan.setdefault("ifp", {})["temp_directory_path"] = path_text(workdir)
+    if macro_config.parent != path.parent:
+        _rebase_io_placer_paths(floorplan.get("io_placer", {}), path.parent.resolve())
+    apply_macro_placer_runtime_fields(workspace, floorplan, enable_ifp_protection=True)
+    floorplan["macro_placer"]["file_path"] = ""
+    if not json_write(macro_config, floorplan):
+        workspace.logger.error("Failed to write iFP macro placement config: %s", macro_config)
+        return False
+
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    anchor_native_capture()
+    return run_native_lifecycle(
+        lambda: ecc_module.init_fp(config=os.fspath(macro_config)),
+        lambda: bool(ecc_module.run_macro_placement()),
+        ecc_module.destroy_fp,
+    )
+
+
+def _run_dreamplace_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+) -> bool:
+    from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as dreamplace_available
+
+    if not dreamplace_available():
+        workspace.logger.error("DreamPlace tools not available for step %s", step.name)
+        return False
+
+    from chipcompiler.tools.ecc_dreamplace.builder import step_config_path, write_step_config
+    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
+
+    # Ensure the DreamPlace step config exists before execution.
+    if step.directory is not None and not step_config_path(workspace, step).is_file():
+        write_step_config(workspace, step)
+    return DreamplaceModule(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        input_def=step.input.def_,
+        input_verilog=step.input.verilog,
+        output_def=step.output.def_,
+        output_verilog=step.output.verilog,
+    ).run_macro_placement()
+
+
+def run_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+) -> bool:
+    """Run macro-only placement between the two floorplan phases."""
+    clear_ifp_macro_placement_provenance(workspace)
+    sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
+    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    if ecc_module is None:
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+
+    manual = macro_placements(workspace)
+    if manual_placement_required(workspace) and not manual_macro_location_ready(workspace):
+        workspace.logger.error(
+            "Manual macro placement is required, but macro.placements and %s are not "
+            "configured. Complete macro placement in Chip Viewer or run `ecc macro`, "
+            "then rerun macro_placement.",
+            workspace.config.get("macro_location", "config/macro_location.tcl"),
+        )
+        sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete)
+        return False
+
+    location = workspace.config.get("macro_location", "")
+    if manual:
+        workspace.logger.info(
+            "macro.placements set (%d entries), skipping automatic macro placement, using %s",
+            len(manual),
+            location,
+        )
+    else:
+        engine = macro_engine(workspace)
+        if engine == "dreamplace":
+            placed = _run_dreamplace_macro_placement(workspace, step, ecc_module)
+        else:
+            placed = _run_ifp_macro_placement(workspace, step, ecc_module)
+        if not placed or not ecc_module.tcl_save(location):
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
+            )
+            return False
+        if engine == "ifp":
+            record_ifp_macro_placement_provenance(workspace)
+
+    sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success)
+    saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    return finalize_save_stage(sub_flow, saved=saved)
+
+
 def run_post_floorplan(
     workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
 ) -> bool:
@@ -998,19 +1192,35 @@ def run_post_floorplan(
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+        fp = step.data.steps.get(step.name)
+        pdn = fp / "pdn_generator/power.ploc" if fp else None
+        published_ploc = fp.parents[1] / "output/power.ploc" if fp else None
+        if pdn and published_ploc:
+            for stale in (published_ploc, pdn):
+                stale.unlink(missing_ok=True)
         floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
         floorplan = json_read(floorplan_config)
-        floorplan["macro_placer"].pop("mode", None)
+        io_cell_placement_file(floorplan, Path(floorplan_config).parent)
+        use_ifp_protection = has_valid_ifp_macro_placement_provenance(workspace)
+        apply_macro_placer_runtime_fields(
+            workspace, floorplan, enable_ifp_protection=use_ifp_protection
+        )
         floorplan["macro_placer"]["file_path"] = os.fspath(
             workspace.config.get("macro_location", "")
         )
-        json_write(floorplan_config, floorplan)
+        post_floorplan_config = floorplan_config
+        if use_ifp_protection:
+            floorplan_path = Path(floorplan_config)
+            post_floorplan_config = os.fspath(
+                floorplan_path.with_stem(f"{floorplan_path.stem}_post")
+            )
+        json_write(post_floorplan_config, floorplan)
 
         from chipcompiler.replay.capture import anchor_native_capture
 
         anchor_native_capture()
         if not run_native_lifecycle(
-            lambda: ecc_module.init_fp(config=floorplan_config),
+            lambda: ecc_module.init_fp(config=post_floorplan_config),
             ecc_module.run_fp,
             ecc_module.destroy_fp,
         ):
@@ -1021,6 +1231,8 @@ def run_post_floorplan(
         sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.place_io_pins.value, state=StateEnum.Success)
         sub_flow.update_step(step_name=EccSubFlowEnum.tap_cell.value, state=StateEnum.Success)
+        if pdn and published_ploc and pdn.is_file():
+            move_file_atomic(pdn, published_ploc)
         sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
 
         reslut = save_data(
@@ -1059,7 +1271,16 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
             wipe_stale_spef_artifacts(data_dir)
 
         try:
-            if not ecc_module.init_rcx(config=workspace.config.get(StepEnum.RCX.value, "")):
+            config = workspace.config.get(StepEnum.RCX.value, "")
+            if config and data_dir is not None:
+                from .rcx_artifacts import execution_rcx_config
+
+                config = execution_rcx_config(
+                    Path(config),
+                    data_dir,
+                    compress=supports_gzip_spef(getattr(ecc_module, "ecc", None)),
+                )
+            if not ecc_module.init_rcx(config=config):
                 workspace.logger.error("Failed to initialize RCX extraction")
                 sub_flow.update_step(
                     step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete
@@ -1109,7 +1330,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
 def run_power_analysis(
     workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
 ) -> bool:
-    """Run iPW power analysis and release its native resources."""
+    """Run multi-corner iPW power analysis and release its native resources."""
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
     ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
@@ -1118,156 +1339,16 @@ def run_power_analysis(
 
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
     signoff_items = collect_sta_signoff_items(workspace, step)
-    if not signoff_items:
-        workspace.logger.error("No signoff STA items found for power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    # iPW produces one report, so use the same TYP/TYPICAL scenario as the SDC.
-    power_item = typical_signoff_item(signoff_items)
-    if power_item is None:
-        workspace.logger.error("No TYP/TYPICAL signoff STA item found for power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    liberty_files = power_item["liberty_files"]
-    spef_file = power_item["spef_file"]
-    if not workspace.pdk.sdc or not os.path.exists(workspace.pdk.sdc):
-        workspace.logger.error("Power SDC does not exist: %s", workspace.pdk.sdc)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    if not os.path.exists(spef_file):
-        workspace.logger.error("Power SPEF does not exist: %s", spef_file)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-    missing_liberty_files = [lib_path for lib_path in liberty_files if not os.path.exists(lib_path)]
-    if not liberty_files or missing_liberty_files:
-        workspace.logger.error(
-            "Power liberty does not exist: %s; missing: %s",
-            liberty_files,
-            missing_liberty_files,
-        )
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_data_dir = (step.data.steps or {}).get(StepEnum.POWER_ANALYSIS.value, "")
-    if not power_data_dir:
-        workspace.logger.error("Power analysis data directory is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_feature_dir = step.feature.dir
-    if not power_feature_dir:
-        workspace.logger.error("Power analysis feature directory is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_report_path = step.report.step
-    if power_report_path is None:
-        workspace.logger.error("Power analysis report path is not configured")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    # Replay owns its spatial power evidence even when layout snapshots are disabled.
-    geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
-    discard_power_artifacts(power_data_dir, power_feature_dir, power_report_path, geometry_dir)
-
-    if not ecc_module.init_pw(
-        output_dir=power_data_dir,
-        lib_paths=liberty_files,
-        sdc_path=step_tcl_path(workspace, step) or "",
-        spef_path=spef_file,
-        replay_geometry_dir=(
-            str(geometry_dir / "power")
-            if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
-            else ""
-        ),
-    ):
-        workspace.logger.error("Failed to initialize power analysis")
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    try:
-        from chipcompiler.replay.events import analysis_event
-
-        analysis_event("power_analysis_started", "run power analysis")
-        if not ecc_module.run_pw():
-            analysis_event("power_analysis_failed", "run power analysis")
-            workspace.logger.error("Power analysis failed")
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.run_power_analysis.value,
-                state=StateEnum.Imcomplete,
-            )
-            return False
-
-        analysis_event("power_analysis_completed", "run power analysis")
-    finally:
-        ecc_module.destroy_pw()
-
-    try:
-        published = publish_power_report(power_data_dir, power_report_path)
-        publish_power_summary(power_data_dir, power_feature_dir, report_path=published)
-    except (FileNotFoundError, OSError, ValueError) as error:
-        workspace.logger.error("Power analysis artifact publication failed: %s", error)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.run_power_analysis.value,
-            state=StateEnum.Imcomplete,
-        )
-        return False
-
-    power_summary = read_power_step_summary_json(power_step_path(power_feature_dir))
-    if power_summary is None:
-        workspace.logger.error("Merged power analysis step artifact is invalid")
-        return False
-    power_payload = sta_power_summary_payload(power_summary)
-    power_metrics = StepMetrics(
-        data={
-            "Power internal [uW]": power_payload.get("internal_uw"),
-            "Power switching [uW]": power_payload.get("switching_uw"),
-            "Power dynamic [uW]": power_payload.get("dynamic_uw"),
-            "Power leakage [uW]": power_payload.get("leakage_uw"),
-        }
-    )
-    if not save_step_metrics(workspace, step, power_metrics):
-        workspace.logger.error("Failed to save power QoR metrics")
-        return False
-
-    sub_flow.update_step(
-        step_name=EccSubFlowEnum.run_power_analysis.value,
-        state=StateEnum.Success,
-    )
-
-    saved = save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
-    return finalize_save_stage(
-        sub_flow,
-        saved=saved,
-        on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
+    return run_multicorner_power_analysis(
+        workspace,
+        step,
+        ecc_module,
+        sub_flow=sub_flow,
+        signoff_items=signoff_items,
+        nominal_item=typical_signoff_item(signoff_items),
+        save_data_fn=save_data,
+        run_analysis_fn=run_analysis,
+        run_corners_fn=run_power_corner_processes,
     )
 
 
@@ -1291,8 +1372,8 @@ def run_harden(
     from chipcompiler.replay.capture import capture_native
     from chipcompiler.tools.ecc.harden_layout import save_harden_layout
 
-    export_harden_views(workspace, step, ecc_module, items, sta_config)
-    if not merge_pdk_cell_layouts(workspace, step):
+    reused = export_harden_views(workspace, step, ecc_module, items, sta_config)
+    if not reused and not merge_pdk_cell_layouts(workspace, step):
         return False
     sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
     save_harden_layout(workspace, step, ecc_module)
@@ -1426,6 +1507,7 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
             sdc_path=sdc_path,
             spef_path=spef_file,
             output_modes=("report", "structured"),
+            output_sdf=True,
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )

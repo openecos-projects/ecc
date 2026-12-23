@@ -283,8 +283,8 @@ ecc run --preset rtl2gds
 |---|------|------|------|
 | 1 | synthesis | yosys | RTL 综合、工艺映射（slang 前端读入 SystemVerilog） |
 | 2 | lec@synthesis | kepler_formal | 插入的等价性检查：RTL vs 综合网表（SEC） |
-| 3 | pre_floorplan | ecc | 标记配置的时钟网络；执行 simple floorplan，并使用自动 macro placement |
-| 4 | macro_placement | dreamplace | 执行仅宏单元摆放（可用 `ecc macro` 手工指定位置，见 §6.5）；这是宏位置文件被读取前的交接检查点 |
+| 3 | pre_floorplan | ecc | 标记配置的时钟网络，建立初始 die 和 core |
+| 4 | macro_placement | ecc | 使用 iFP 摆放硬宏或采用手工位置（§6.5），通过 Tcl 将位置交给 post_floorplan |
 | 5 | post_floorplan | ecc | 读取宏位置文件，执行 floorplan、tracks、IO pin、tap cell 和 PDN |
 | 6 | preplace | sizer | Sizer 布局前准备 |
 | 7 | placement | dreamplace | 全局布局 |
@@ -306,7 +306,7 @@ ecc run --preset rtl2gds
 
 ```mermaid
 graph LR
-    A[Synthesis<br/>yosys] --> Q[lec@synthesis<br/>kepler_formal, inserted] --> B[Pre Floorplan] --> C[Macro Placement<br/>dreamplace] --> P[Post Floorplan] --> PP[Preplace<br/>sizer] --> D[Placement<br/>dreamplace]
+    A[Synthesis<br/>yosys] --> Q[lec@synthesis<br/>kepler_formal, inserted] --> B[Pre Floorplan] --> C[Macro Placement<br/>ecc] --> P[Post Floorplan] --> PP[Preplace<br/>sizer] --> D[Placement<br/>dreamplace]
     D --> DS[Diff Sizing<br/>dreamplace] --> E[CTS] --> F[Legalization<br/>dreamplace] --> T[Timing Opt<br/>sizer] --> G[Routing]
     G --> J[Filler] --> I[LVS] --> H[DRC] --> AN[Antenna Check] --> N[Post-route LEC<br/>kepler_formal] --> K[RCX] --> L[STA] --> W[Power Analysis] --> EM[EMIR] --> M[Harden<br/>GDS/LEF/LIB]
 ```
@@ -337,7 +337,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -366,7 +366,7 @@ $ ecc status
       log: ecc log synthesis --workspace default
     lec@synthesis (kepler_formal) success 0:0:1
     pre_floorplan (ecc) success 0:0:1
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
     post_floorplan (ecc) success 0:0:1
     placement (dreamplace) success 0:0:47
     cts (ecc) success 0:0:19
@@ -409,7 +409,7 @@ default/
 ├── 01_synthesis_yosys/    # 每步子目录内含 log/ script/ output/ report/ 等分类
 ├── 02_lec@synthesis_kepler_formal/   # 插入的 RTL vs 网表 SEC 检查
 ├── 03_pre_floorplan_ecc/
-├── 04_macro_placement_dreamplace/
+├── 04_macro_placement_ecc/
 ├── 05_post_floorplan_ecc/
 ├── ...
 ├── 17_post_route_lec_kepler_formal/   # LEC 等价性检查（output/<design>_post_route_lec_result.json）
@@ -512,7 +512,7 @@ $ ecc report summary
   view: cat default/signoff/gcd_design_summary.txt
 ```
 
-以下是采用旧版 13 场景配置的 gcd 报告节选；当前默认最终 STA 为 TYP 的 1 个场景和 MIN 的 4 个场景。实际报告可 `cat` 上面那个文件：
+以下 gcd 报告节选展示了 `ics55-v2` 最终 STA 默认的 13 个场景。`ics55-v1` 仍默认为 5 个场景（TYP 的 1 个和 MIN 的 4 个）。实际报告可 `cat` 上面那个文件：
 
 ```
 [ 1. PHYSICAL & AREA METRICS ]
@@ -749,19 +749,21 @@ ecc config --plain      # 项目级配置（键值 + 解析后绝对路径）
 
 ### 6.5 手动摆放宏单元（含硬宏的设计）
 
-gcd 是纯数字设计，没有宏单元。换成带 SRAM/模拟硬宏的设计时，步骤 4 `macro_placement` 默认由 DreamPlace 自动摆放，位置写入 workspace 的 `config/macro_location.tcl`。想自己决定宏的位置（比如让 SRAM 阵列贴着数据通路摆），用 `ecc macro` 命令组，不要手工编辑 Tcl：
+GCD 没有硬宏。对于含 SRAM 或模拟硬宏的设计，第 4 步默认使用原生 C++ iFP 在 CPU 上进行考虑设计规则（DRC）的解析式宏摆放，无需 GPU 或 DreamPlace。要使用 DreamPlace，可在 `ecc.toml` 的 `[params]` 下设置 `macro.engine = "dreamplace"`。两种引擎都将位置写入 `config/macro_location.tcl`。
+
+若要让 SRAM 阵列贴近数据通路，可以通过 Chip Viewer、`ecc.toml` 或以下命令设置 `macro.placements`。列表非空时会跳过自动摆放，`post_floorplan` 使用配置的 halo 和阻挡设置。
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0    # 新增/更新一个宏的位置（µm，upsert）
 ecc macro set u_ram1 --x 150 --y 20.5 --orient MY   # 方向：R0/R90/R180/R270/MX/MY/MX90/MY90
 ecc macro show                                      # 查看已设置的摆放与生成的 Tcl 路径
-ecc macro remove u_ram0                             # 删除一条；删空后恢复 DreamPlace 自动摆放
+ecc macro remove u_ram0                             # 删除一条
 ```
 
 按用途选一种方式：
 
 - **开跑前定好位置**（项目级）：直接 `ecc macro set ...`——写入 `ecc.toml` 的 `[params.macro]`，之后新建的 workspace（`ecc run` / `--overwrite` / `ecc workspace refresh`）都会按它渲染 `config/macro_location.tcl`；
-- **在已有 workspace 上调整**：加 `--workspace default`——Tcl 立即重生成，`macro_placement` 及其后缀标记为待重跑；随后 `ecc run --workspace default` 从 `macro_placement` 续跑：DreamPlace 摆放被跳过，`post_floorplan` 按文件把宏以 `fixed` 提交，place 及之后的步骤全部重跑。
+- **在已有 workspace 上调整**：加 `--workspace default`——Tcl 立即重生成，`macro_placement` 及其后缀标记为待重跑；随后 `ecc run --workspace default` 从 `macro_placement` 续跑：跳过自动宏摆放，`post_floorplan` 按文件把宏以 `fixed` 提交，place 及之后的步骤全部重跑。
 
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
@@ -847,7 +849,7 @@ ecc param diff --workspace exp-area                             # 当前覆盖 v
 ecc param unset placement:place.target_density --workspace exp-area      # 不满意就恢复原值
 ```
 
-失效范围由参数决定（`param set` 的输出会列出 `invalidated_steps`）：`placement:place.target_density` 这类按步骤参数从键中的步骤起失效（便宜，只重跑物理后半段）；workspace 级参数从读取其任一目标配置的最早 flow 步骤起失效（`route.bottom_layer` 还会写入 floorplan 的 db 配置，因此从 pre_floorplan 起失效；`route.top_layer` 供给 DreamPlace 的 gpugr 层，因此从 macro_placement/placement 起失效）；`design.frequency_mhz` 从 Synthesis 起失效（整链重跑，最贵，改它建议直接开新 workspace）。
+失效范围由参数决定（`param set` 的输出会列出 `invalidated_steps`）：`placement:place.target_density` 这类按步骤参数从键中的步骤起失效（便宜，只重跑物理后半段）；workspace 级参数从读取其任一目标配置的最早 flow 步骤起失效（`route.bottom_layer` 还会写入 floorplan 的 db 配置，因此从 pre_floorplan 起失效；iFP 读取 `route.top_layer` 来保护宏，因此本流程从 macro_placement 起失效）；`design.frequency_mhz` 从 Synthesis 起失效（整链重跑，最贵，改它建议直接开新 workspace）。
 
 ### 7.5 从 QoR 报告找下一个旋钮
 

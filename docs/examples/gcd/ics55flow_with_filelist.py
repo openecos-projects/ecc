@@ -55,7 +55,7 @@ parameters = get_design_parameters("ics55", "gcd")
 # │   └── script
 # ├── log
 # │   └── gcd.xxxx-xx-xx_xx-xx-xx # Global log file
-# ├── 03_macro_placement_dreamplace # Macro placement step
+# ├── 03_macro_placement_ecc # Macro placement step
 # │   ...
 # │   └── script
 # ├── origin          # Original design files
@@ -124,7 +124,7 @@ if not engine_flow.has_init():
     # MACRO_PLACEMENT step: Place macro cells
     # Input: Initial floorplan
     # Output: Floorplan with placed macros
-    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
 
     # POST_FLOORPLAN step: Adjust floorplan around placed macros
     # Input: Floorplan with placed macros

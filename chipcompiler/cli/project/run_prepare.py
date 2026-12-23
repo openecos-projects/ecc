@@ -397,16 +397,20 @@ def execute_fresh_run(
         try:
             engine_flow = EngineFlow(workspace=workspace)
             engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
-            flow_builders = rtl2gds_api.get_flow_builders()
             if not engine_flow.has_init():
-                # No-arg preset builders stay canonical; the configured LEC
+                # The preset chain (with the KLayout steps when
+                # klayout_signoff is on) stays canonical; the configured LEC
                 # engine, skip policy and inserted steps apply to their output
                 # so every ledger-creation path filters through the same
                 # resolvers.
                 lec_engine = rtl2gds_api.resolve_lec_engine(flow_config)
-                seeded = rtl2gds_api.substitute_lec_engine(
-                    flow_builders[cfg.flow_preset](), lec_engine
+                preset_steps = rtl2gds_api.preset_flow(
+                    cfg.flow_preset,
+                    klayout_signoff=rtl2gds_api.resolve_klayout_signoff(flow_config),
                 )
+                if preset_steps is None:
+                    raise KeyError(cfg.flow_preset)
+                seeded = rtl2gds_api.substitute_lec_engine(preset_steps, lec_engine)
                 for step, tool, state in rtl2gds_api.insert_flow_steps(
                     rtl2gds_api.filter_flow_steps(
                         seeded,
@@ -432,6 +436,15 @@ def execute_fresh_run(
             if len(created_steps) < len(persisted_steps):
                 missing = persisted_steps[len(created_steps)].get("name")
                 return failed_workspace(f"step workspace creation failed at {missing}")
+
+            # Workspace creation has now resolved project and command-line PDK overrides.
+            from chipcompiler.cli.project.run_preflight import streamout_warnings
+
+            warning_records.extend(
+                streamout_warnings(
+                    getattr(workspace, "pdk", None), (s["name"] for s in persisted_steps)
+                )
+            )
 
             # add_step saves the ledger without the options projection.
             # Write it once here, so the first workspace load finds a

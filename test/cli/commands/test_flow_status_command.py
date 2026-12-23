@@ -116,9 +116,9 @@ def test_the_summary_reports_the_projects_max_parallel_steps(capsys, create_cli_
 @pytest.mark.parametrize(
     ("value", "legend"),
     [
-        (None, "┐…┘ same number = can run in parallel, up to 4 at once"),
-        (3, "┐…┘ same number = can run in parallel, up to 3 at once"),
-        (1, "┐…┘ same number = independent steps; run one at a time (max_parallel_steps = 1)"),
+        (None, "+...+ same number = can run in parallel, up to 4 at once"),
+        (3, "+...+ same number = can run in parallel, up to 3 at once"),
+        (1, "+...+ same number = independent steps; run one at a time (max_parallel_steps = 1)"),
     ],
 )
 def test_the_table_legend_states_the_projects_value(capsys, create_cli_project, value, legend):
@@ -195,7 +195,7 @@ def test_text_mode_prints_the_checklist_and_its_warnings(capsys, create_cli_proj
 
     out = capsys.readouterr().out
     assert rc == 0
-    assert "rtl2gds · 20 of 22 steps enabled" in out
+    assert "rtl2gds - 20 of 22 steps enabled" in out
     assert "! warning: routing runs with degraded results without clock_tree; enable cts" in out
 
 

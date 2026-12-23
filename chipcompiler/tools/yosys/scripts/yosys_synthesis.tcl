@@ -15,10 +15,12 @@
 if {[info script] ne ""} {
     set script_dir "[file dirname [info script]]"
     set data_dir "[file normalize [file join $script_dir ../data]]"
-    set global_var_path "[file join $data_dir global_var.tcl]"
+    set global_var_path [file join $script_dir global_var.tcl]
+    if {![file exists $global_var_path]} {
+        set global_var_path [file join $data_dir global_var.tcl]
+    }
 
     # source global variables
-    # The global_var.tcl file is expected to be generated in the workspace/data/ directory
     if {[file exists $global_var_path]} {
         source $global_var_path
     } else {
@@ -222,6 +224,10 @@ close $abc_constr_file
 #            (legacy-style aggressive fine-tune)
 # DELAY 11: resyn2 + retime_dly + choice2 + map_tight + area_recovery_2
 #            + retime + 3x upsize/dnsize (legacy + recovery)
+# DELAY 12: resyn2 + retime_dly + choice + map_tight + area_recovery_1
+#            + retime + 3x upsize/dnsize
+# DELAY 13: resyn2 + retime_area + choice2 + amap + choice2 + map_tight
+#            + retime + 3x upsize/dnsize
 set delay_scripts [list \
   "+fx;mfs;strash;refactor;${abc_resyn2};${abc_retime_std};scleanup;${abc_map_tight};retime,-D,{D};&get,-n;&st;&dch;&nf;&put;${abc_finetune_delay};stime,-p;print_stats -m" \
   "+fx;mfs;strash;refactor;${abc_resyn2};${abc_retime_std};scleanup;${abc_choice2};${abc_map_tight};${abc_choice2};map,-p,-B,0.2,-A,0.9,-M,0;retime,-D,{D};&get,-n;&st;&dch;&nf;&put;${abc_finetune_delay};stime,-p;print_stats -m" \
@@ -241,7 +247,7 @@ set delay_scripts [list \
 
 #=======================================================================
 # AREA scripts — minimize area
-# 12 scripts (index 0..11)
+# 13 scripts (index 0..12)
 # Mapper: abc_amap (amap -m -Q 0.1 -F 20 -A 20 -C 5000) or map -a
 # Fine-tune: abc_finetune_area (dnsize only, no upsize)
 # Retime: abc_retime_area (light, M=retime_M-2) or abc_retime_std
@@ -259,10 +265,12 @@ set delay_scripts [list \
 #           (legacy-style area recovery, single amap)
 # AREA 9:  resyn2 + retime_area + choice2 + amap + choice2 + amap
 #           + retime + 3x dnsize (legacy double amap)
-# AREA 10: resyn2 + choice2 + retime_area + choice2 + amap x3
+# AREA 10: choice2 + retime_area + choice2 + amap + choice2 + amap
 #           + retime + 3x dnsize (legacy triple amap)
-# AREA 11: resyn3 + retime_area + choice2 + amap x2 + area_recovery_3
-#           + choice2 + amap x3 + retime + 3x dnsize (legacy max recovery)
+# AREA 11: resyn3 + retime_area + choice2 + amap + choice2 + amap + area_recovery_3
+#           + retime + 3x dnsize (legacy max recovery)
+# AREA 12: resyn2rs + retime_area + choice2 + amap + choice2 + amap + area_recovery_3
+#           + choice2 + amap + retime + 3x dnsize (legacy max recovery)
 set area_scripts [list \
   "+fx;mfs;strash;dch;map -a;topo;dnsize;stime -p;print_stats -m" \
   "+fx;mfs;strash;dch;${abc_resyn2};map -a;topo;dnsize;dnsize;stime -p;print_stats -m" \
@@ -685,6 +693,9 @@ opt_clean -purge
 # netlists are structurally identical and the LEC verifies the netlist
 # writers themselves.
 if {[info exists golden_netlist_file] && $golden_netlist_file ne ""} {
+    if {[string match "*.gz" $golden_netlist_file]} {
+        append golden_netlist_file ".tmp"
+    }
     yosys write_verilog -noattr -noexpr -nohex -nodec ${golden_netlist_file}
 }
 

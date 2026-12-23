@@ -193,13 +193,14 @@ def set_cmd(
 
     Scopes:
 
-    - project (default): the override is written to `ecc.toml`
-      (`[params.*]` / `[pdk.overrides]`) and takes effect on the next
-      fresh `ecc run` (including `--overwrite`); existing workspaces ignore
-      it. The success record lists the registered workspaces and discloses
-      the workspace-scoped command to apply it to one of them.
-    - `--workspace NAME`: written to `home/params.toml` `[params]`;
-      the refresh is immediate and the owning step is marked pending.
+    project (default): the override is written to `ecc.toml`
+    (`[params.*]` / `[pdk.overrides]`) and takes effect on the next
+    fresh `ecc run` (including `--overwrite`); existing workspaces ignore
+    it. The success record lists the registered workspaces and discloses
+    the workspace-scoped command to apply it to one of them.
+
+    `--workspace NAME`: written to `home/params.toml` `[params]`;
+    the refresh is immediate and the owning step is marked pending.
 
     Values: scalars are parsed per the reviewed schema type; list and object
     values are JSON literals and arrays replace the previous value wholesale.

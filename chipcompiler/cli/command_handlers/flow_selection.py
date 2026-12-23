@@ -18,6 +18,7 @@ from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, manifest_error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.manifest_write import manifest_lock
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -305,15 +306,18 @@ def _write(
     )
     if confirm is not None and not confirm([changes, *warnings]):
         return _cancelled()
-    write_flow_selection(
-        config_path,
-        preset=cfg.flow_preset,
-        lec_engine=lec_engine.value,
-        skip_steps=plan.skip_steps,
-        # Kept as chosen: an inserted step whose step the preset lacks stays declared.
-        insert_steps=chosen.insert_steps,
-        max_parallel_steps=max_parallel_steps,
-    )
+    # The selection was planned from an earlier ecc.toml; write it under the
+    # project lock so the read-modify-write cannot clobber a concurrent edit.
+    with manifest_lock(ctx.project_dir):
+        write_flow_selection(
+            config_path,
+            preset=cfg.flow_preset,
+            lec_engine=lec_engine.value,
+            skip_steps=plan.skip_steps,
+            # Kept as chosen: an inserted step whose step the preset lacks stays declared.
+            insert_steps=chosen.insert_steps,
+            max_parallel_steps=max_parallel_steps,
+        )
     return CommandResult.ok(
         [
             {"record": "flow_edit", "status": "written", **changes},
@@ -447,10 +451,15 @@ def _terminal_confirm(console: "Console", read_key: "KeyReader") -> Confirm:
 def _preset_plan(
     cfg: "ProjectConfig", lec_engine: "LECEngineEnum", chosen: Selection
 ) -> "FlowPlan":
+    from chipcompiler.cli.project.flow_selection import effective_klayout_signoff
     from chipcompiler.data.flow.plan import inserted_chain, plan_flow, preset_chain
 
     return plan_flow(
-        preset_chain(cfg.flow_preset, lec_engine=lec_engine),
+        preset_chain(
+            cfg.flow_preset,
+            lec_engine=lec_engine,
+            klayout_signoff=effective_klayout_signoff(cfg, None),
+        ),
         skip_steps=chosen.skip_steps,
         inserted=inserted_chain(chosen.insert_steps, lec_engine=lec_engine),
     )

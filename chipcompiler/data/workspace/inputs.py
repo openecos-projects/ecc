@@ -163,6 +163,10 @@ def persist_origin_inputs(
     spef_target: Path | None = None
     if workspace.pdk.spef and workspace.pdk.spef.exists():
         spef_src = Path(workspace.pdk.spef)
+        if spef_src.name.endswith(".spef.gz"):
+            from chipcompiler.utility.compressed_io import verify_gzip_file
+
+            verify_gzip_file(spef_src)
         spef_dest = origin_dir / spef_src.name
         spef_target = spef_dest
         needs_copy, src_id = _claim_input(spef_src, spef_dest, "SPEF")

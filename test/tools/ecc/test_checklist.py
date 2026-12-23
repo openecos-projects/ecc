@@ -204,4 +204,4 @@ def test_collect_rcx_spef_paths_appends_discovered_spefs_to_live_output_list(tmp
 
     assert returned == [str(output_dir / "discovered.spef")]
     # the discovered SPEF is reflected on the step's live output list (main parity)
-    assert workspace_step.output.spef == [str(output_dir / "discovered.spef")]
+    assert workspace_step.output.spef == [output_dir / "discovered.spef"]

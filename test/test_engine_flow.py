@@ -157,7 +157,7 @@ def test_engine_flow_default_steps_start_with_synthesis_then_the_floorplan(tmp_p
     assert [(step["name"], step["tool"]) for step in workspace.flow.data["steps"][:4]] == [
         (StepEnum.SYNTHESIS.value, "yosys"),
         (StepEnum.PRE_FLOORPLAN.value, "ecc"),
-        (StepEnum.MACRO_PLACEMENT.value, "dreamplace"),
+        (StepEnum.MACRO_PLACEMENT.value, "ecc"),
         (StepEnum.POST_FLOORPLAN.value, "ecc"),
     ]
 

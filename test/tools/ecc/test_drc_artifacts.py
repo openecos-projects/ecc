@@ -26,14 +26,18 @@ def test_save_drc_feature_groups_native_violations_by_rule_and_layer(tmp_path):
     )
 
     assert save_drc_feature(step) is True
+    assert not (data_dir / "violation_map.json").exists()
+    assert feature_path.with_name("drc_violations.json.gz").is_file()
     assert json.loads(feature_path.read_text(encoding="utf-8")) == {
         "drc": {
+            "sample_violation": {"rule": "MinimumSpacing", "x": 1, "y": 2, "layer": "MET3"},
             "number": 3,
             "distribution": {
                 "MinimumSpacing": {"layers": {"MET3": {"number": 2}}},
                 "Short": {"layers": {"MET2": {"number": 1}}},
             },
-        }
+        },
+        "detail_artifact": "feature/drc_violations.json.gz",
     }
 
 
@@ -58,4 +62,29 @@ def test_save_drc_feature_prefers_native_drc_summary_without_reading_violation_m
     )
 
     assert save_drc_feature(step) is True
-    assert json.loads(feature_path.read_text(encoding="utf-8")) == expected
+    assert not (data_dir / "violation_map.json").exists()
+    assert feature_path.with_name("drc_violations.json.gz").is_file()
+    assert json.loads(feature_path.read_text(encoding="utf-8")) == expected | {
+        "detail_artifact": "feature/drc_violations.json.gz"
+    }
+
+
+def test_save_drc_feature_preserves_violation_map_if_summary_write_fails(tmp_path, monkeypatch):
+    data_dir = tmp_path / "drc_ecc" / "data" / "drc"
+    feature_path = tmp_path / "drc_ecc" / "feature" / "drc.step.json"
+    data_dir.mkdir(parents=True)
+    feature_path.parent.mkdir(parents=True)
+    raw = data_dir / "violation_map.json"
+    raw.write_text(
+        json.dumps([{"type": "Short", "shape": [1, 2, 3, 4, "MET1"]}]),
+        encoding="utf-8",
+    )
+    step = EccStep(
+        name=StepEnum.DRC.value,
+        data=EccData(steps={StepEnum.DRC.value: data_dir}),
+        feature=EccFeature(step=feature_path),
+    )
+    monkeypatch.setattr("chipcompiler.tools.ecc.drc_artifacts.json_write", lambda *_a, **_k: False)
+
+    assert save_drc_feature(step) is False
+    assert raw.is_file()

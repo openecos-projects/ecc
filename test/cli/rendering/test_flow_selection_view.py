@@ -19,7 +19,7 @@ from chipcompiler.cli.rendering.flow_selection_view import (
 from chipcompiler.data import DEFAULT_SKIP_STEPS
 from chipcompiler.data.flow.plan import inserted_chain, plan_flow, preset_chain
 
-_LEGEND = "┐…┘ same number = can run in parallel, up to 4 at once"
+_LEGEND = "+...+ same number = can run in parallel, up to 4 at once"
 
 
 def _view(skip=DEFAULT_SKIP_STEPS, max_parallel_steps=4, insert=(), **bounds) -> StatusView:
@@ -45,17 +45,17 @@ def test_the_post_filler_stage_is_bracketed_and_lettered():
     lines = _render(_view())
 
     assert [_row(lines, step).split()[1:3] for step in ("lvs", "drc", "rcx")] == [
-        ["13a", "┐"],
-        ["13b", "│"],
-        ["13e", "┘"],
+        ["13a", "+"],
+        ["13b", "|"],
+        ["13e", "+"],
     ]
-    assert _row(lines, "sta").split()[1:3] == ["14a", "┐"]
-    assert _row(lines, "power_analysis").split()[1:3] == ["14b", "┘"]
+    assert _row(lines, "sta").split()[1:3] == ["14a", "+"]
+    assert _row(lines, "power_analysis").split()[1:3] == ["14b", "+"]
     assert _LEGEND in lines
 
 
 def test_a_step_alone_in_its_stage_has_a_bare_number_and_no_bracket():
-    assert _row(_render(_view()), "routing").split()[:4] == ["[✔]", "11", "routing", "ecc"]
+    assert _row(_render(_view()), "routing").split()[:4] == ["[x]", "11", "routing", "ecc"]
 
 
 def test_the_table_lists_producers_and_the_check_tag():
@@ -71,9 +71,9 @@ def test_the_label_and_bracket_share_one_column_aligned_to_the_widest_label():
 
     assert [_row(lines, step)[5:10].rstrip() for step in ("filler", "lvs", "drc", "rcx")] == [
         "12",
-        "13a ┐",
-        "13b │",
-        "13e ┘",
+        "13a +",
+        "13b |",
+        "13e +",
     ]
 
 
@@ -89,9 +89,9 @@ def test_a_disabled_step_inside_a_parallel_stage_keeps_the_bracket_continuous():
     lines = _render(_view(skip=[*DEFAULT_SKIP_STEPS, "drc"]))
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "antenna_check")] == [
-        ["[✔]", "13a", "┐"],
-        ["[", "]", "│"],
-        ["[✔]", "13b", "│"],
+        ["[x]", "13a", "+"],
+        ["[", "]", "|"],
+        ["[x]", "13b", "|"],
     ]
     assert _LEGEND in lines
 
@@ -101,8 +101,8 @@ def test_a_disabled_step_before_a_parallel_stage_is_outside_the_bracket():
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "rcx")] == [
         ["[", "]", "lvs"],
-        ["[✔]", "13a", "┐"],
-        ["[✔]", "13d", "┘"],
+        ["[x]", "13a", "+"],
+        ["[x]", "13d", "+"],
     ]
 
 
@@ -110,29 +110,30 @@ def test_no_legend_without_a_parallel_stage():
     lines = _render(_view(start="synthesis", end="pre_floorplan"))
 
     assert _LEGEND not in lines
-    assert not any(char in line for line in lines for char in "┐│┘")
+    # Brackets only ever appear in step rows; the success line starts with "+".
+    assert not any(char in line for line in lines if line.startswith("[") for char in "+|")
 
 
 @pytest.mark.parametrize(
     ("max_parallel_steps", "legend"),
     [
-        (4, "┐…┘ same number = can run in parallel, up to 4 at once"),
-        (2, "┐…┘ same number = can run in parallel, up to 2 at once"),
-        (1, "┐…┘ same number = independent steps; run one at a time (max_parallel_steps = 1)"),
+        (4, "+...+ same number = can run in parallel, up to 4 at once"),
+        (2, "+...+ same number = can run in parallel, up to 2 at once"),
+        (1, "+...+ same number = independent steps; run one at a time (max_parallel_steps = 1)"),
     ],
 )
 def test_the_legend_states_how_many_steps_of_a_stage_run_at_once(max_parallel_steps, legend):
     lines = _render(_view(max_parallel_steps=max_parallel_steps))
 
-    assert [line for line in lines if "┐…┘" in line] == [legend]
+    assert [line for line in lines if "+...+" in line] == [legend]
     # The stage labels and brackets show whatever the value.
-    assert _row(lines, "lvs").split()[1:3] == ["13a", "┐"]
+    assert _row(lines, "lvs").split()[1:3] == ["13a", "+"]
 
 
 def test_no_legend_for_one_at_a_time_without_a_parallel_stage():
     lines = _render(_view(max_parallel_steps=1, start="synthesis", end="pre_floorplan"))
 
-    assert not any("┐…┘" in line for line in lines)
+    assert not any("+...+" in line for line in lines)
 
 
 @pytest.mark.parametrize("max_parallel_steps", [1, 4])
@@ -156,7 +157,7 @@ def test_a_max_parallel_steps_record_is_an_integer():
 
 @pytest.mark.parametrize(
     ("written", "heading"),
-    [(True, "✔ wrote [flow] to ecc.toml"), (False, "Write [flow] to ecc.toml?")],
+    [(True, "+ wrote [flow] to ecc.toml"), (False, "Write [flow] to ecc.toml?")],
 )
 def test_the_edit_summary_shows_max_parallel_steps(written, heading):
     out = io.StringIO()
@@ -181,7 +182,7 @@ def test_the_edit_summary_shows_max_parallel_steps(written, heading):
 
     assert out.getvalue().splitlines() == [
         heading,
-        "  preset = rtl2gds · lec_engine = kepler_formal",
+        "  preset = rtl2gds - lec_engine = kepler_formal",
         "  skip_steps = diff_opt, cts",
         "  max_parallel_steps = 2",
         "  disabled: cts",
@@ -195,7 +196,7 @@ def _rows(lines: list[str]) -> list[list[str]]:
         if line.startswith("["):
             rows.append([])
         if rows and line.startswith(("[", " ")):
-            rows[-1].extend(word for word in line.split() if word not in "┐│┘")
+            rows[-1].extend(word for word in line.split() if word not in "+|")
     return [sorted(row) for row in rows]
 
 
@@ -213,13 +214,13 @@ def _expected_rows(view: StatusView) -> list[list[str]]:
         ]
         unprovided = [f"({capability})" for capability, producer in step.needs if producer is None]
         cells = [
-            "[✔]" if step.enabled else "[ ]",
+            "[x]" if step.enabled else "[ ]",
             step.label,
             step.step,
             step.tool,
             ", ".join([*step.after, *unprovided]),
             ", ".join(step.provides),
-            " · ".join(tags),
+            " - ".join(tags),
         ]
         rows.append(sorted(" ".join(cells).split()))
     return rows
@@ -259,7 +260,7 @@ def test_piped_output_is_as_wide_as_the_table_needs():
     lines = out.getvalue().splitlines()
     assert not any("…" in line for line in lines if line != _LEGEND)
     assert "timing_optimization, cts" in _row(lines, "routing")
-    assert "check · optional" in _row(lines, "post_route_lec")
+    assert "check - optional" in _row(lines, "post_route_lec")
 
 
 class _ColorlessTty(io.StringIO):
@@ -285,7 +286,7 @@ def test_an_inserted_lec_row_follows_its_step_and_is_tagged_inserted():
     lines = _render(_view(insert=("lec@cts",)))
 
     assert _row(lines, "lec@cts").split() == [
-        "[✔]",
+        "[x]",
         "9",
         "lec@cts",
         "kepler_formal",

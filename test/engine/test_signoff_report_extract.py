@@ -1,5 +1,6 @@
 import pytest
 
+from chipcompiler.engine.signoff.report import extract_design_report_data
 from chipcompiler.engine.signoff.report_extract import _convert_unit_to_mw, parse_power_rpt
 
 REPORT = """Cell Internal Power  =   51.2062 uW
@@ -58,3 +59,69 @@ def test_parse_power_report_micro_units_and_sci_voltage():
     parsed = parse_power_rpt(text)
     assert parsed.voltage_v == pytest.approx(1.1)
     assert parsed.total_power_mw == pytest.approx(0.0645)
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"Design Layout": {"die_usage": 0.5}}, None),
+        ({"Design Layout": {"core_usage": 1.2}}, 120.0),
+        ({"core_utilization": 0.41321044546851}, 41.32),
+        ({"core_utilization_pct": 0.5}, 0.5),
+        ({"metrics": [{"id": "core_utilization", "unit": "%", "value": 0.25}]}, 0.25),
+        ({"metrics": [{"id": "utilization", "unit": "ratio", "value": 1.2}]}, 120.0),
+    ],
+)
+def test_core_usage_units_and_missing_value(payload, expected):
+    data = extract_design_report_data({"step_metrics": {"harden": payload}})
+    assert data.physical.core_utilization_pct == expected
+    assert any(w.code == "PHYS_UTIL_OUT_OF_RANGE" for w in data.warnings) == (expected == 120)
+
+
+def test_layout_areas_and_utilization_use_distinct_sources():
+    data = extract_design_report_data(
+        {
+            "step_metrics": {
+                "harden": {
+                    "Design Layout": {
+                        "die_area": 80,
+                        "core_area": 60,
+                        "die_usage": 0.2,
+                        "core_physical_occupancy": 0.98,
+                        "std_cell_utilization": 1.23,
+                        "die_physical_occupancy": None,
+                    },
+                    "Instances": {"total": {"area": 60}, "logic": {"area": 15}},
+                },
+                "placement": {"Design Layout": {"core_usage": 0.25}},
+            }
+        }
+    )
+    assert data.physical.die_area_um2 == 80
+    assert data.physical.core_area_um2 == 60
+    assert data.physical.std_cell_area_um2 == 15
+    assert data.physical.core_utilization_pct == 25
+    assert data.physical.die_utilization_pct == 20
+    assert data.physical.effective_std_cell_utilization_pct == 123
+    assert data.physical.core_physical_occupancy_pct == 98
+    assert data.physical.die_physical_occupancy_pct is None
+
+
+def test_configured_floorplan_targets_are_not_measurements():
+    data = extract_design_report_data(
+        {"parameters": {"core_utilization": 0.6, "die_utilization": 0.5}}
+    )
+    assert data.physical.core_utilization_pct is None
+    assert data.physical.die_utilization_pct is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"metrics": [{"id": "die_utilization", "value": 45}]}, 45),
+        ({"schema_version": 3, "metrics": [{"id": "die_utilization", "value": 1.2}]}, 120),
+    ],
+)
+def test_die_utilization_array_units(payload, expected):
+    data = extract_design_report_data({"step_metrics": {"harden": payload}})
+    assert data.physical.die_utilization_pct == expected

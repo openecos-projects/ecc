@@ -267,7 +267,7 @@ class TestFormatTextReport:
         report = format_text_report(self._full_data())
         lines = report.splitlines()
         assert lines[0].startswith("===")
-        assert "ECOS STUDIO — DESIGN SUMMARY REPORT" in lines[0]
+        assert "ECOS STUDIO - DESIGN SUMMARY REPORT" in lines[0]
         assert report.endswith("END OF REPORT")
         for header in (
             "1. PHYSICAL & AREA METRICS",

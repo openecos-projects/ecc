@@ -162,6 +162,29 @@ SCHEMAS = (
         choices=("auto", "file", "io_cell"),
     ),
     config_param(
+        "floorplan.io_placer.io_cell.mode",
+        "floorplan",
+        ("io_placer", "io_cell", "mode"),
+        "auto",
+        applies="pre_floorplan",
+        description=(
+            "IO cell ring placement in io_cell mode: auto lets iFP place the pads; file "
+            "places every ring cell from io_cell.file_path."
+        ),
+        choices=("auto", "file"),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.file_path",
+        "floorplan",
+        ("io_placer", "io_cell", "file_path"),
+        "",
+        applies="pre_floorplan",
+        description=(
+            "IO cell placement file for io_cell.mode file: one '<instance> <edge> "
+            "<offset_um> [master] [orient]' line per ring cell. Use an absolute path."
+        ),
+    ),
+    config_param(
         "floorplan.io_placer.io_cell.definition_file_path",
         "floorplan",
         ("io_placer", "io_cell", "definition_file_path"),

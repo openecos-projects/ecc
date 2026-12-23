@@ -222,7 +222,7 @@ def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exi
     steps = [
         SimpleNamespace(name=name, tool=tool)
         for name, tool in (
-            ("macro_placement", "dreamplace"),
+            ("macro_placement", "ecc"),
             ("placement", "dreamplace"),
             ("diff_opt", "dreamplace"),
             ("diff_sizing", "dreamplace"),
@@ -247,3 +247,22 @@ def test_preflight_requires_gds_for_layout_consumers(tmp_path, step):
     assert [issue["component"] for issue in real_pdk_issues(pdk, [step])] == ["pdk-gds"]
     pdk.gds = [view]
     assert real_pdk_issues(pdk, [step]) == []
+
+
+def test_macro_gds_check_is_advisory_and_limited_to_streamout(tmp_path):
+    from chipcompiler.data.pdk import PDK
+
+    lef = tmp_path / "blocks.lef"
+    lef.write_text("MACRO RAM\n CLASS BLOCK ;\nEND RAM\n")
+    pdk = PDK(lefs=[lef])
+    assert run_preflight_module.streamout_warnings(pdk, ["synthesis", "sta"]) == []
+    for step in ("filler", "harden"):
+        (warning,) = run_preflight_module.streamout_warnings(pdk, [step])
+        assert warning["masters"] == ["RAM"]
+        assert warning["warning"] == "missing_macro_gds"
+
+    bad_gds = tmp_path / "broken.gds"
+    bad_gds.write_bytes(b"corrupt layout")
+    pdk.gds = [bad_gds]
+    (warning,) = run_preflight_module.streamout_warnings(pdk, ["filler"])
+    assert warning["warning"] == "macro_gds_unverified"

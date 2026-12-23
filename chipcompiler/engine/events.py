@@ -402,4 +402,4 @@ def _log_tail(log_file: str | None) -> list[str]:
 
 
 def _clip(line: str) -> str:
-    return line if len(line) <= _MAX_LINE else line[: _MAX_LINE - 1] + "…"
+    return line if len(line) <= _MAX_LINE else line[: _MAX_LINE - 3] + "..."

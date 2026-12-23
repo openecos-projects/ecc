@@ -6,6 +6,7 @@ This manual documents ECC's current QoR scheme (**ECC-QoR V4**, report `schema_v
 
 - Command usage and installation → [ECC CLI User Guide](ecc-user-guide.en.md); first run from zero → [Tutorial](ecc-tutorial.en.md)
 - Per-step tool configuration → [ECC Flow Tool Configuration Reference](ecc-config-ref.en.md)
+- Per-step IDs, units and source fields → [Step metrics reference](ecc-step-metrics.en.md)
 - The flow does not have to be complete: QoR evaluates whatever stages have run (unexecuted stages are treated as "not verified", see §2.2).
 
 ## 0. The Big Picture
@@ -294,6 +295,8 @@ qor_power_budget_w = 0.5
 When several steps emit the same metric id, selection prefers `project_role` (final > gate > trend) and, at equal priority, the later step wins.
 
 ### 9.2 Metric catalog consumed by the engine
+
+These IDs describe inputs the workspace scoring engine can consume, including compatibility fields. See the [step metrics reference](ecc-step-metrics.en.md) for current step outputs, units and availability. For example, the engine can read `cts_inverter_count`, but the current CTS step does not emit a separate count. For the worst setup corner check `corner` on the `sta_setup_wns` record.
 
 Synthesis: `synthesis_cell_area`, `synthesis_cell_count`, `synthesis_wire_count`;
 Floorplan: `die_area`, `core_area`, `core_utilization`;

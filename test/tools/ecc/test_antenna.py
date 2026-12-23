@@ -70,7 +70,8 @@ def test_antenna_dispatch_publishes_report_and_continues_with_violations(antenna
         call.check_antenna(step_json=step.feature.step),
         call.destroy_mj(),
     ]
-    assert step.report.step.read_bytes() == native_report.read_bytes() == b"Total Violations: 3\n"
+    assert not native_report.exists()
+    assert step.report.step.read_bytes() == b"Total Violations: 3\n"
     assert json_read(step.feature.step)["step"] == "antenna_check"
     save_data.assert_called_once_with(
         workspace=workspace, step=step, ecc_module=module, feature_step=False
@@ -347,7 +348,9 @@ def test_repair_antennas_records_its_result_and_clears_stale_ones(tmp_path):
     module.repair_antenna.side_effect = repair_antenna
 
     assert repair_antennas(workspace, step, module) is True
-    assert stale.read_text(encoding="utf-8") == '{"schema_version": 1}\n'
+    assert not stale.exists()
+    published = tmp_path / "filler_ecc" / "feature" / "antenna_repair.step.json"
+    assert published.read_text(encoding="utf-8") == '{"schema_version": 1}\n'
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.antenna.repair"]["state"] == "pass"
 

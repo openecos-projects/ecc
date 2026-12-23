@@ -198,7 +198,7 @@ def validate_transition(old_state: str | None, new_state: str, step_name: str, t
     if new_state not in allowed:
         raise ValueError(
             f"Illegal state transition for {step_name}/{tool}: "
-            f"{old_state} → {new_state}. "
+            f"{old_state} -> {new_state}. "
             f"Allowed transitions from {old_state}: {sorted(allowed) or 'none'}"
         )
 

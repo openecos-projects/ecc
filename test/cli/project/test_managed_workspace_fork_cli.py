@@ -35,7 +35,13 @@ def completed_source(tmp_path, minimal_ics55_pdk_factory):
     flow = build_flow_for_workspace(workspace)
     for record in workspace.flow.steps():
         record["state"] = "Success"
-        publish_response(Path(workspace.directory), recorded_step_directory(record))
+        step = flow.get_workspace_step(record["name"])
+        spefs = step.output.spef if isinstance(step, EccStep) and step.name == "rcx" else ()
+        publish_response(
+            Path(workspace.directory),
+            recorded_step_directory(record),
+            spefs=[p.name for p in spefs],
+        )
     assert flow.save()
     for step in flow.workspace_steps:
         (step.output.dir / "retained-output").write_text(step.name, encoding="utf-8")

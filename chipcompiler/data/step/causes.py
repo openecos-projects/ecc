@@ -140,7 +140,7 @@ def _top_not_found(evidence: _Evidence) -> Cause | None:
     if closest:
         guess = f"; did you mean `{closest[0]}`?"
     elif modules:
-        more = ", …" if len(modules) > _MAX_MODULES else ""
+        more = ", ..." if len(modules) > _MAX_MODULES else ""
         guess = f"; it defines {', '.join(modules[:_MAX_MODULES])}{more}."
     else:
         guess = "."

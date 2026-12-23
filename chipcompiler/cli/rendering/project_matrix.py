@@ -45,9 +45,9 @@ def render_project_text(
         )
         score = row["qor"]["score"]
         table.add_row(
-            str(row["rank"]) if row["rank"] is not None else "—",
+            str(row["rank"]) if row["rank"] is not None else "-",
             row["workspace_id"],
-            f"{score:.2f}" if score is not None else f"— ({row['qor']['availability']})",
+            f"{score:.2f}" if score is not None else f"- ({row['qor']['availability']})",
             row["flow_status"],
             row["manifest_status"],
             *[

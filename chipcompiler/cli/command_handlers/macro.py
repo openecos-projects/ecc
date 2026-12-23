@@ -8,13 +8,13 @@ from pathlib import Path
 from chipcompiler.cli.command_handlers.param import (
     _load_toml_overrides,
     _manifest_mode_error,
+    _project_parameter_edit,
     _remove_param_from_toml,
     _write_param_to_toml,
 )
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.cli.project.config import find_config_path
 from chipcompiler.data.workspace.macro_location import (
     MACRO_ORIENTATIONS,
     parse_macro_location_tcl,
@@ -36,7 +36,8 @@ def macro_set(args, ctx: CommandContext) -> CommandResult:
 
     if getattr(args, "workspace", None) is not None:
         return _workspace_set(args, ctx, schema, entry)
-    return _project_set(args, ctx, schema, entry)
+    with _project_parameter_edit(ctx, MACRO_PARAM) as locked:
+        return _project_set(args, locked, schema, entry)
 
 
 @command_handler
@@ -45,7 +46,8 @@ def macro_remove(args, ctx: CommandContext) -> CommandResult:
 
     if getattr(args, "workspace", None) is not None:
         return _workspace_remove(args, ctx, schema)
-    return _project_remove(args, ctx, schema)
+    with _project_parameter_edit(ctx, MACRO_PARAM) as locked:
+        return _project_remove(args, locked, schema)
 
 
 @command_handler
@@ -77,7 +79,8 @@ def macro_import(args, ctx: CommandContext) -> CommandResult:
 
     if getattr(args, "workspace", None) is not None:
         return _workspace_import(args, ctx, schema, placements)
-    return _project_import(args, ctx, schema, placements)
+    with _project_parameter_edit(ctx, MACRO_PARAM) as locked:
+        return _project_import(args, locked, schema, placements)
 
 
 @command_handler
@@ -294,7 +297,7 @@ def _project_set(args, ctx: CommandContext, schema, entry: dict) -> CommandResul
     current = _project_placements(ctx)
 
     placements = _upsert(current, entry)
-    config_path = find_config_path(ctx.project_dir)
+    config_path = ctx.config.config_path if ctx.config is not None else None
     if config_path is None:
         return CommandResult.err([error_record("missing_config")], exit_code=1)
     try:
@@ -340,7 +343,7 @@ def _project_remove(args, ctx: CommandContext, schema) -> CommandResult:
         )
 
     remaining = [entry for entry in current if entry.get("instance") != args.instance]
-    config_path = find_config_path(ctx.project_dir)
+    config_path = ctx.config.config_path if ctx.config is not None else None
     if config_path is None:
         return CommandResult.err([error_record("missing_config")], exit_code=1)
     try:
@@ -386,7 +389,7 @@ def _project_import(args, ctx, schema, placements: list) -> CommandResult:
     manifest_error = _manifest_mode_error(ctx)
     if manifest_error is not None:
         return manifest_error
-    config_path = find_config_path(ctx.project_dir)
+    config_path = ctx.config.config_path if ctx.config is not None else None
     if config_path is None:
         return CommandResult.err([error_record("missing_config")], exit_code=1)
     try:

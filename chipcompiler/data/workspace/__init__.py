@@ -119,6 +119,7 @@ class Workspace:
 
     # Transient observer installed while a step runs; not part of the
     # persisted workspace document.
+    _runtime_publication_degraded: bool = field(default=False, repr=False, compare=False)
     _runtime_flow_observer: object | None = field(default=None, repr=False, compare=False)
 
 
@@ -333,7 +334,11 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     floorplan = json_read(config_path) if Path(config_path).exists() else {}
     if not _has_new_floorplan_schema(floorplan):
         floorplan = default_floorplan
-    floorplan["macro_placer"].pop("mode", None)
+    macro_placer = floorplan["macro_placer"]
+    for key in ("mode", "route_bottom_layer", "route_top_layer", "macro_placement_halo_explicit"):
+        macro_placer.pop(key, None)
+    for key, value in default_floorplan["macro_placer"].items():
+        macro_placer.setdefault(key, value)
 
     ifp = floorplan.setdefault("ifp", {})
     default_ifp = default_floorplan.get("ifp", {})
@@ -613,6 +618,9 @@ def prepare_workspace_for_rerun(
     parameter_path = workspace.parameters.path or workspace_config_toml_path(workspace_root)
     workspace.parameters.path = Path(parameter_path)
     _reset_workspace_checklist(workspace)
+    replay_view = workspace_root / "home" / "replay-view.json"
+    if replay_view.is_symlink() or replay_view.is_file():
+        replay_view.unlink(missing_ok=True)
     if not preserve_user_inputs:
         _reset_workspace_runtime_parameters(workspace)
         refresh_workspace_config(workspace)
@@ -687,6 +695,7 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         rcx_output_dir = path_text(step.data.dir)
         spef_design_name = workspace.design.top_module or workspace.design.name
         rcx["output"] = rcx_output_dir
+        suffix = ".spef.gz" if rcx.get("compress_spef") is True else ".spef"
         for corner in rcx.get("corners", []):
             corner_name = corner.get("name", "")
             if corner_name:
@@ -696,7 +705,7 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
                         _rcx_temperature_key(temperature): (
                             f"{rcx_output_dir}/"
                             f"{spef_design_name}_{corner_name}_"
-                            f"{_rcx_temperature_token(temperature)}.spef"
+                            f"{_rcx_temperature_token(temperature)}{suffix}"
                         )
                     }
                     for temperature in temperatures

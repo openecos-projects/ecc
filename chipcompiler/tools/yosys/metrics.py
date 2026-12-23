@@ -3,6 +3,7 @@ from pathlib import Path
 
 from chipcompiler.data import StepMetrics, Workspace, YosysStep
 from chipcompiler.tools.ecc.metrics import save_step_metrics
+from chipcompiler.tools.ecc.qor_gates import qor_number
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
     STA_POWER_SUMMARY_FILENAME,
@@ -30,13 +31,18 @@ def build_step_metrics(workspace: Workspace, step: YosysStep) -> StepMetrics | N
 
     design_data = data.get("design", {})
 
-    metrics = {
-        "Tool": step.tool,
-        "Cell number": design_data.get("num_cells", 0),
-        "Cell area": round(design_data.get("area", 0.0), 2),
-        "Wire number": design_data.get("num_wires", 0),
-        "Port number": design_data.get("num_port_bits", 0),
-    }
+    if not isinstance(design_data, dict):
+        return None
+    metrics: dict = {"Tool": step.tool}
+    for key, field in (
+        ("Cell number", "num_cells"),
+        ("Cell area", "area"),
+        ("Wire number", "num_wires"),
+        ("Port number", "num_port_bits"),
+    ):
+        number = qor_number(design_data.get(field))
+        if number is not None and number >= 0:
+            metrics[key] = round(number, 2) if field == "area" else number
 
     power_summary = (
         read_sta_power_summary_json(
@@ -59,8 +65,8 @@ def build_step_metrics(workspace: Workspace, step: YosysStep) -> StepMetrics | N
 
     report = (
         f"{step.name} synthesis metrics from yosys stat. "
-        f"Total cells: {metrics['Cell number']}, "
-        f"Area: {metrics['Cell area']}"
+        f"Total cells: {metrics.get('Cell number', 'unavailable')}, "
+        f"Area: {metrics.get('Cell area', 'unavailable')}"
     )
     step_metrics.report.append(("", report))
 

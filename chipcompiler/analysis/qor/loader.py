@@ -189,6 +189,39 @@ def _evidence_problem(step_dir: Path, cache: Path, raw: dict) -> str | None:
         return f"evidence artifact missing: {artifact}"
     if artifact_mtime > cache_mtime + _EVIDENCE_MTIME_TOLERANCE_S:
         return f"evidence artifact newer than cached metrics (stale cache): {artifact}"
+    if isinstance(source, dict) and "dbu_source" in source:
+        dbu = source["dbu_source"]
+        if not isinstance(dbu, dict) or dbu.get("selector") != "/Design Layout/design_dbu":
+            return "invalid DBU source"
+        secondary = _evidence_problem(step_dir, cache, {"source": {"path": dbu.get("path")}})
+        if secondary:
+            return secondary
+        db = json_read(step_dir / dbu["path"])
+        layout = db.get("Design Layout") if isinstance(db, dict) else None
+        divisor = layout.get("design_dbu") if isinstance(layout, dict) else None
+        if (
+            not isinstance(divisor, (float, int))
+            or isinstance(divisor, bool)
+            or divisor <= 0
+            or not float(divisor).is_integer()
+            or source.get("scale_to_um") != 1 / divisor
+        ):
+            return "stale DBU conversion"
+    if (
+        raw.get("id") == "lvs_count"
+        and isinstance(source, dict)
+        and source.get("kind") == "feature"
+    ):
+        from chipcompiler.tools.ecc.feature_evidence import lvs_count
+
+        payload = json_read(artifact)
+        measured = lvs_count(payload) if isinstance(payload, dict) else None
+        if (
+            isinstance(raw.get("value"), bool)
+            or measured is None
+            or measured != (raw.get("value"), source.get("selector"))
+        ):
+            return f"LVS evidence does not match the cached count and selector: {artifact}"
     return None
 
 
@@ -199,11 +232,15 @@ def _drop_unverified_gate_metrics(
     gate_ids = gate_metric_ids()
     kept = []
     for raw in records:
-        problem = _evidence_problem(step_dir, cache, raw) if raw.get("id") in gate_ids else None
+        source = raw.get("source")
+        gate = raw.get("id") in gate_ids
+        check = gate or (isinstance(source, dict) and "dbu_source" in source)
+        problem = _evidence_problem(step_dir, cache, raw) if check else None
         if problem is None:
             kept.append(raw)
         else:
-            warnings.append(f"{raw['id']}: {problem}; gate is UNKNOWN")
+            reason = "gate is UNKNOWN" if gate else "metric omitted"
+            warnings.append(f"{raw.get('id')}: {problem}; {reason}")
     return kept
 
 

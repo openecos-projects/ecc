@@ -160,10 +160,7 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
             else (f"{step_id}.db.rpt", f"{step_id}.rpt")
         )
         if step_id == "emir":
-            report_dir = step_dir / "report"
-            report_names += ("ir_drop.json", "ir.rpt", "em_summary.csv", "supply_coverage.rpt")
-            if not _has_symlink(report_dir, root):
-                report_names += tuple(sorted(path.name for path in report_dir.glob("*.ir.worst")))
+            report_names += ("ir.rpt", "em_summary.csv", "supply_coverage.rpt")
         for report_name in report_names:
             artifacts.append(
                 _artifact_ref(

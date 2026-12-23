@@ -337,7 +337,11 @@ def _flow_step_names(cfg: "ProjectConfig", flow_config: dict | None) -> set[str]
 
     if isinstance(flow_config, dict) and "start_step" in flow_config:
         try:
-            steps = build_flow_range(flow_config["start_step"], flow_config["end_step"])
+            steps = build_flow_range(
+                flow_config["start_step"],
+                flow_config["end_step"],
+                klayout_signoff=flow_config.get("klayout_signoff") is True,
+            )
         except (KeyError, ValueError):
             return set()
     else:

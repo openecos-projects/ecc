@@ -56,6 +56,7 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
         get_run_status,
         read_flow_json,
     )
+    from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
     from chipcompiler.cli.inspection.failure import failure_fields
     from chipcompiler.cli.inspection.notices import status_notice_fields
 
@@ -117,8 +118,8 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
                 records[0]["rerun_cmd"] = disclosure_cmd(
                     f"ecc run --from {step_token}", project, ctx.run_id
                 )
-        if isinstance(step.get("checklist_status"), dict):
-            projection = step["checklist_status"]
+        projection = step_checklist_projection(step)
+        if projection is not None:
             record.update(
                 checklist_status=projection.get("status"),
                 checklist_blocked=bool(projection.get("blocked")),

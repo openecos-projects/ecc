@@ -696,7 +696,7 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 ### PDK
 
-`chipcompiler/data/pdk.py` 中 `get_pdk("ics55")` 的解析优先级：
+`chipcompiler/data/pdk/load.py` 中 `get_pdk("ics55")` 的解析优先级：
 
 1. 显式的 `pdk_root` 参数；
 2. `ECC_PDK_ROOT` 环境变量；

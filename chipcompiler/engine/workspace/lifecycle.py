@@ -15,9 +15,8 @@ from typing import Any
 from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
 from chipcompiler.engine.snapshot.store import SNAPSHOT_FILENAME, create_engineering_snapshot
 from chipcompiler.engine.workspace.backup import complete_refresh_exchange
-from chipcompiler.engine.workspace.spec import validate_workspace_spec
+from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
-from chipcompiler.rtl2gds import get_flow_builders
 from chipcompiler.utility.filelist import MaterializedFilelist
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
@@ -175,7 +174,9 @@ def _create_workspace_from_spec(
             "clock": resolved["design"].get("clockPort", ""),
         }
     )
-    flow_steps = get_flow_builders()[resolved["flow"]["flowId"]]()
+    flow_steps = spec_flow_steps(resolved["flow"])
+    if flow_steps is None:
+        raise WorkspaceLifecycleError("unknown_flow", "The Workspace spec names an unknown flow")
     flow_start = resolved["flow"].get("fromStepId")
     flow_end = resolved["flow"].get("throughStepId")
     flow_id = resolved["flow"]["flowId"]
@@ -188,6 +189,8 @@ def _create_workspace_from_spec(
             "start_step": flow_start or str(getattr(flow_steps[0][0], "value", flow_steps[0][0])),
             "end_step": flow_end or str(getattr(flow_steps[-1][0], "value", flow_steps[-1][0])),
         }
+        if resolved["flow"].get("klayoutSignoff") is True:
+            flow_config["klayout_signoff"] = True
     pdk, pdk_root, pdk_overrides = _bound_pdk(
         resolved["pdk"], _string_keyed_dict(binding_map["pdk"])
     )

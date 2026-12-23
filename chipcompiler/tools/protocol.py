@@ -48,6 +48,7 @@ class ToolModule(Protocol[StepT]):
         output_gds: Path | None = None,
         *,
         step_directory: Path | None = None,
+        input_gds: Path | None = None,
     ) -> StepT: ...
 
     @staticmethod

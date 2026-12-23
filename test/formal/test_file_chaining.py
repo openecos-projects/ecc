@@ -36,6 +36,20 @@ SYNTHESIS_ONLY_STEPS: set[StepEnum] = {StepEnum.SYNTHESIS}
 # Steps whose success contract is a proven result JSON, not physical outputs.
 JSON_ONLY_STEPS: set[StepBaseEnum] = {StepEnum.LEC, SkippableStepEnum.POST_ROUTE_LEC}
 
+# Post-harden finishing steps that emit a new GDS plus step summary JSON.
+GDS_ONLY_STEPS: set[StepBaseEnum] = {
+    SkippableStepEnum.CHIP_FINISH,
+    SkippableStepEnum.DUMMY_FILL,
+}
+
+# Post-harden physical verification steps that emit reports + step summary JSON only.
+REPORT_ONLY_STEPS: set[StepBaseEnum] = {
+    SkippableStepEnum.GDS_DRC,
+    SkippableStepEnum.DENSITY_CHECK,
+    SkippableStepEnum.GDS_ANTENNA,
+    SkippableStepEnum.GDS_LVS,
+}
+
 
 def _expected_output_keys(
     step_type_id: ArithRef,
@@ -47,20 +61,28 @@ def _expected_output_keys(
     """Encode: for a given step type, are the expected output keys present?
 
     Synthesis: requires has_verilog only.
-    LEC: requires has_json only.
+    LEC & post-harden report-only checkers: requires has_json only.
+    Post-harden GDS-only finishing steps: requires has_gds AND has_json.
     All others: requires has_def AND has_verilog AND has_gds.
     """
     synthesis_ids: list[int] = [STEP_TYPE_MAP[s] for s in SYNTHESIS_ONLY_STEPS]
-    json_ids: list[int] = [STEP_TYPE_MAP[s] for s in JSON_ONLY_STEPS]
+    json_ids: list[int] = [STEP_TYPE_MAP[s] for s in (JSON_ONLY_STEPS | REPORT_ONLY_STEPS)]
+    gds_only_ids: list[int] = [STEP_TYPE_MAP[s] for s in GDS_ONLY_STEPS]
 
     is_synthesis: Any = Or(*[step_type_id == sid for sid in synthesis_ids])
     is_json_only: Any = Or(*[step_type_id == sid for sid in json_ids])
+    is_gds_only: Any = Or(*[step_type_id == sid for sid in gds_only_ids])
 
     synthesis_ok: Any = has_verilog
     json_ok: Any = has_json
+    gds_only_ok: Any = And(has_gds, has_json)
     other_ok: Any = And(has_def, has_verilog, has_gds)
 
-    return If(is_synthesis, synthesis_ok, If(is_json_only, json_ok, other_ok))
+    return If(
+        is_synthesis,
+        synthesis_ok,
+        If(is_json_only, json_ok, If(is_gds_only, gds_only_ok, other_ok)),
+    )
 
 
 def test_output_keys_present_for_all_step_types() -> None:
@@ -238,14 +260,24 @@ def test_check_step_result_completeness() -> None:
     assert result == unsat, "Synthesis step must require verilog"
     solver.pop()
 
-    # For LEC: check requires only result JSON.
-    json_ids: list[int] = [STEP_TYPE_MAP[s] for s in JSON_ONLY_STEPS]
+    # For LEC and report-only post-harden steps: check requires result/step JSON.
+    json_ids: list[int] = [STEP_TYPE_MAP[s] for s in (JSON_ONLY_STEPS | REPORT_ONLY_STEPS)]
     solver.push()
     solver.add(Or(*[step_type == sid for sid in json_ids]))
     solver.add(Not(has_json))
     solver.add(_expected_output_keys(step_type, has_def, has_verilog, has_gds, has_json))
     result = solver.check()
-    assert result == unsat, "LEC step must require result JSON"
+    assert result == unsat, "LEC/report-only step must require result JSON"
+    solver.pop()
+
+    # For GDS-only post-harden steps: check requires both gds and step JSON.
+    gds_only_ids: list[int] = [STEP_TYPE_MAP[s] for s in GDS_ONLY_STEPS]
+    solver.push()
+    solver.add(Or(*[step_type == sid for sid in gds_only_ids]))
+    solver.add(_expected_output_keys(step_type, has_def, has_verilog, has_gds, has_json))
+    solver.add(Or(Not(has_gds), Not(has_json)))
+    result = solver.check()
+    assert result == unsat, "GDS-only step must require both gds and step JSON"
     solver.pop()
 
 

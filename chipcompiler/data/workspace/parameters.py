@@ -386,9 +386,30 @@ def _default_dreamplace_threads(pdk) -> int | None:
     return None
 
 
+def apply_dreamplace_overrides(
+    base_params: dict,
+    parameter_data: dict,
+) -> dict:
+    """Apply workspace parameter overrides to a copied DreamPlace config."""
+    params = deepcopy(base_params)
+
+    dreamplace_overrides = parameter_data.get("dreamplace", {})
+    if isinstance(dreamplace_overrides, dict):
+        for key, value in dreamplace_overrides.items():
+            params[key] = deepcopy(value)
+
+    # Step builders reapply workspace parameters, so direct CLI patches must stay last.
+    config_overrides = parameter_data.get("config_overrides", {})
+    if isinstance(config_overrides, dict):
+        for config_key, direct_overrides in config_overrides.items():
+            if config_key.casefold() == "dreamplace" and isinstance(direct_overrides, dict):
+                update_parameters(deepcopy(direct_overrides), params)
+
+    return params
+
+
 def refresh_dreamplace_config(workspace) -> None:
     """Write the baseline DreamPlace config with the shared CPU thread budget."""
-    from chipcompiler.tools.ecc_dreamplace.parameter_overrides import apply_parameter_overrides
     from chipcompiler.utility import json_write
     from chipcompiler.utility.threads import thread_budget
 
@@ -404,5 +425,5 @@ def refresh_dreamplace_config(workspace) -> None:
     # Keep the template cap unless ECC_THREADS explicitly raises it or the host has fewer CPUs;
     # explicit DreamPlace parameter overrides still win below.
     dreamplace["num_threads"] = thread_budget(default=_default_dreamplace_threads(workspace.pdk))
-    dreamplace = apply_parameter_overrides(dreamplace, workspace.parameters.data)
+    dreamplace = apply_dreamplace_overrides(dreamplace, workspace.parameters.data)
     json_write(workspace.config["dreamplace"], dreamplace)

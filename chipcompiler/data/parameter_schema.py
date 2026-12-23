@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
 from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
+from chipcompiler.data.config_params.klayout import SCHEMAS as KLAYOUT_SCHEMAS
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
@@ -19,8 +20,8 @@ from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_
 # Allowed ABC/Yosys strategies matching yosys_synthesis.tcl script tables.
 DEFAULT_SYNTHESIS_STRATEGY = "DELAY 4"
 SYNTHESIS_STRATEGY_CHOICES: tuple[str, ...] = (
-    *(f"DELAY {i}" for i in range(12)),
-    *(f"AREA {i}" for i in range(9)),
+    *(f"DELAY {i}" for i in range(14)),
+    *(f"AREA {i}" for i in range(13)),
     *(f"BALANCE {i}" for i in range(8)),
 )
 
@@ -174,6 +175,17 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="1000",
     ),
     ParamSchema(
+        param="flow.keep_step_data",
+        group="flow",
+        name="keep_step_data",
+        type="bool",
+        default=False,
+        applies="all",
+        description="Keep intermediate step data after successful publication",
+        maps_to="keep_step_data",
+        example="true",
+    ),
+    ParamSchema(
         param="flow.run_analysis",
         group="flow",
         name="run_analysis",
@@ -284,6 +296,7 @@ PARAM_REGISTRY = (
     _SEMANTIC_PARAM_REGISTRY
     + CONFIG_PARAM_SCHEMAS
     + MACRO_SCHEMAS
+    + KLAYOUT_SCHEMAS
     + (_REPLAY_SCHEMA, *_QOR_SCHEMAS)
 )
 _REGISTRY_INDEX = {schema.param: schema for schema in PARAM_REGISTRY}

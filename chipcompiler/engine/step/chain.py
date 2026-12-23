@@ -1,13 +1,17 @@
 """Build workspace steps along the chain the flow policy resolves."""
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from chipcompiler.data import (
     LEC_STEP_TOOLS,
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
     EccOutput,
     SkippableStepEnum,
     StepEnum,
+    ToolName,
     inserted_step_kind,
 )
 from chipcompiler.data.flow.document import FlowStepEntry
@@ -15,13 +19,49 @@ from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.tools.registry import load_builder
 
+#: Steps that write only a GDS: the step after one takes its DEF/Verilog
+#: from that step's own inputs.
+_PRESERVE_DEF_VERILOG_SOURCES: Final = frozenset((StepEnum.HARDEN.value, *POST_HARDEN_GDS_STEPS))
 
-def chain_inputs(workspace, record, source, synthesis):
-    """Resolve origin and upstream arguments identically for execution and inspection."""
+
+@dataclass(frozen=True)
+class StepChainInputs:
+    """The design files a step takes from the chain (``None`` = not wired)."""
+
+    def_: Path | None
+    verilog: Path | None
+    db: Path | str | None
+    #: The latest GDS, wired to post-harden steps only.
+    gds: Path | None
+
+
+def _path(value: Path | str | None) -> Path | None:
+    return Path(value) if value else None
+
+
+def chain_inputs(workspace, record, source, synthesis) -> StepChainInputs:
+    """Resolve origin and upstream inputs identically for execution and inspection.
+
+    Across ``harden`` and the GDS-only post-harden steps the DEF/Verilog of
+    their own inputs is passed on, so a later post-harden step (``gds_lvs``,
+    ``chip_finish``) gets the latest GDS together with the final DEF/Verilog.
+    """
     design = workspace.design
-    def_path = source.output.def_ if source else design.origin_def
-    verilog = source.output.verilog if source else design.origin_verilog
-    db = source.output.db if source else None
+    if source is None:
+        def_path = design.origin_def
+        verilog = design.origin_verilog
+        db = None
+    elif source.name in _PRESERVE_DEF_VERILOG_SOURCES:
+        def_path = source.input.def_ or source.output.def_
+        verilog = source.input.verilog or source.output.verilog
+        db = source.input.db
+    else:
+        def_path = source.output.def_
+        verilog = source.output.verilog
+        db = source.output.db
+    gds = None
+    if source is not None and record["name"] in POST_HARDEN_STEPS:
+        gds = source.output.gds or source.input.gds
     if record["tool"] in LEC_STEP_TOOLS:
         inserted = inserted_step_kind(record["name"]) is not None
         if explicit := (record.get("info") or {}).get("golden_verilog"):
@@ -38,7 +78,7 @@ def chain_inputs(workspace, record, source, synthesis):
                 or (synthesis.output.verilog if synthesis else None)
                 or design.origin_verilog
             )
-    return def_path, verilog, db
+    return StepChainInputs(def_=_path(def_path), verilog=_path(verilog), db=db, gds=_path(gds))
 
 
 def build_workspace_step_for_info(
@@ -49,17 +89,18 @@ def build_workspace_step_for_info(
     tool = flow_step.get("tool")
     if not step_name or not tool:
         return None
-    input_def, input_verilog, input_db = chain_inputs(workspace, flow_step, input_source, synthesis)
+    inputs = chain_inputs(workspace, flow_step, input_source, synthesis)
     builder = load_builder(tool)
     if builder is None or not hasattr(builder, "build_step"):
         return None
     return builder.build_step(
         workspace=workspace,
         step_name=step_name,
-        input_def=input_def,
-        input_verilog=input_verilog,
-        input_db=input_db,
+        input_def=inputs.def_,
+        input_verilog=inputs.verilog,
+        input_db=inputs.db,
         step_directory=Path(workspace.directory) / recorded_step_directory(flow_step),
+        input_gds=inputs.gds,
     )
 
 
@@ -114,6 +155,8 @@ def iter_workspace_steps(workspace):
 
 
 def init_db_engine_for_workspace_step(engine_flow, workspace_step):
+    if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
+        return True
     engine_db = getattr(engine_flow, "engine_db", None)
     if engine_db is None:
         from chipcompiler.engine import EngineDB

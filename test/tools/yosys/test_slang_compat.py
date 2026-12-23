@@ -158,10 +158,10 @@ endmodule
 """,
     )
 
-    data_dir = step.data.dir
-    assert data_dir is not None
+    script_dir = step.script.dir
+    assert script_dir is not None
     assert "--compat-mode" not in combined
-    assert "--ignore-assertions" not in (data_dir / "global_var.tcl").read_text()
+    assert "--ignore-assertions" not in (script_dir / "global_var.tcl").read_text()
     assert "--ignore-assertions" not in combined
     assert "Build succeeded: 0 errors, 0 warnings" in combined
     assert netlist.is_file()
@@ -187,9 +187,9 @@ endmodule
         extra_params={"synthesis": {"slang_args": ["--ignore-assertions"]}},
     )
 
-    data_dir = step.data.dir
-    assert data_dir is not None
-    assert "--ignore-assertions" in (data_dir / "global_var.tcl").read_text()
+    script_dir = step.script.dir
+    assert script_dir is not None
+    assert "--ignore-assertions" in (script_dir / "global_var.tcl").read_text()
     assert "Build succeeded: 0 errors, 0 warnings" in combined
     assert netlist.is_file()
 
@@ -204,8 +204,8 @@ endmodule
 """,
         extra_params={"synthesis": {"slang_args": ["--allow-hierarchical-const"]}},
     )
-    data_dir = step.data.dir
-    assert data_dir is not None
-    assert "--allow-hierarchical-const" in (data_dir / "global_var.tcl").read_text()
+    script_dir = step.script.dir
+    assert script_dir is not None
+    assert "--allow-hierarchical-const" in (script_dir / "global_var.tcl").read_text()
     assert "Build succeeded: 0 errors, 0 warnings" in combined
     assert netlist.is_file()

@@ -512,6 +512,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                         "kind": "feature",
                         "path": "feature/lvs.step.json",
                         "selector": "/violations",
+                        "aggregation": "length",
                     },
                 }
             ],
@@ -520,6 +521,7 @@ def test_ecc_metrics_qor_summary_marks_blocking_lvs_violations(tmp_path):
                     "kind": "feature",
                     "path": "feature/lvs.step.json",
                     "selector": "/violations",
+                    "aggregation": "length",
                 }
             ],
         }
@@ -654,7 +656,7 @@ def test_ecc_metrics_emits_bounded_drc_rule_layer_qor_hotspots(tmp_path):
         "kind": "drc_rule_layer",
         "severity": "critical",
         "metric_id": "drc:MinimumSpacing:M3",
-        "display_name": "Minimum Spacing · M3",
+        "display_name": "Minimum Spacing - M3",
         "value": 12,
         "unit": "count",
         "category": "clock_robustness_dfm",
@@ -676,61 +678,61 @@ def test_ecc_metrics_emits_bounded_drc_rule_layer_qor_hotspots(tmp_path):
             "top_violations": [
                 {
                     "metric_id": "drc:Antenna:M1",
-                    "display_name": "Antenna · M1",
+                    "display_name": "Antenna - M1",
                     "value": 12,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:MinimumSpacing:M3",
-                    "display_name": "Minimum Spacing · M3",
+                    "display_name": "Minimum Spacing - M3",
                     "value": 12,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:MinimumSpacing:M4",
-                    "display_name": "Minimum Spacing · M4",
+                    "display_name": "Minimum Spacing - M4",
                     "value": 12,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:MinimumWidth:M2",
-                    "display_name": "Minimum Width · M2",
+                    "display_name": "Minimum Width - M2",
                     "value": 11,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule05:M5",
-                    "display_name": "Rule05 · M5",
+                    "display_name": "Rule05 - M5",
                     "value": 10,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule06:M6",
-                    "display_name": "Rule06 · M6",
+                    "display_name": "Rule06 - M6",
                     "value": 9,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule07:M7",
-                    "display_name": "Rule07 · M7",
+                    "display_name": "Rule07 - M7",
                     "value": 8,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule08:M8",
-                    "display_name": "Rule08 · M8",
+                    "display_name": "Rule08 - M8",
                     "value": 7,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule09:M9",
-                    "display_name": "Rule09 · M9",
+                    "display_name": "Rule09 - M9",
                     "value": 6,
                     "unit": "count",
                 },
                 {
                     "metric_id": "drc:Rule10:M10",
-                    "display_name": "Rule10 · M10",
+                    "display_name": "Rule10 - M10",
                     "value": 5,
                     "unit": "count",
                 },
@@ -821,6 +823,8 @@ def test_ecc_metrics_extract_place_map_qor_metrics(tmp_path):
         input_verilog=tmp_path / "input.v",
     )
     build_step_space(step)
+    assert step.feature.db is not None
+    step.feature.db.write_text(json.dumps({"Design Layout": {"design_dbu": 1000}}))
     egr_union_csv = tmp_path / "place_egr_union_overflow.csv"
     egr_union_csv.write_text("0,1\n2,3\n", encoding="utf-8")
     cell_density_csv = tmp_path / "place_allcell_density.csv"
@@ -1205,7 +1209,12 @@ def test_ecc_metrics_excludes_cts_metrics_without_feature_provenance(tmp_path):
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
 
-    assert metrics.data["buffer_num"] == 3
+    assert "buffer_num" not in metrics.data
+    # Even a caller supplying raw values directly cannot publish an external source.
+    from chipcompiler.tools.ecc.metrics import save_step_metrics
+
+    metrics.data["buffer_num"] = 3
+    assert save_step_metrics(workspace, step, metrics)
     assert step.analysis.qor_metrics is not None
     payload = json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))
     assert payload["metrics"] == []
@@ -1367,7 +1376,7 @@ def test_ecc_metrics_extract_route_step_qor_metrics(tmp_path):
         "source": {
             "kind": "feature",
             "path": "feature/routing.step.json",
-            "selector": "/routing/LA",
+            "selector": "/routing/LA/total_overflow",
         },
         "description": "Route layer assignment overflow is present.",
     }
@@ -2539,8 +2548,7 @@ def test_ecc_build_step_space_creates_path_directories(tmp_path):
     assert step.script.dir and step.script.dir.is_dir()
     assert step.analysis.dir and step.analysis.dir.is_dir()
     assert step.directory is not None
-    assert (step.directory / "data" / "pl" / "density").is_dir()
-    assert (step.directory / "data" / "pl" / "report").is_dir()
+    assert list(step.data.dir.iterdir()) == []
 
 
 def test_ecc_subflow_writes_path_payload_as_json_strings(tmp_path):

@@ -33,6 +33,16 @@ def test_get_pdk_uses_env_root(tmp_path, monkeypatch, minimal_ics55_pdk_factory)
     assert pdk.root == env_root.resolve()
 
 
+def test_get_pdk_defaults_to_the_pdk_beside_the_checkout(monkeypatch):
+    # CI unpacks the PDK into ../pdk/icsprout55-pdk next to the repository.
+    monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
+    checkout = Path(__file__).resolve().parents[2]
+
+    pdk = get_pdk("ics55", validate=False)
+
+    assert pdk.root == checkout.parent / "pdk" / "icsprout55-pdk"
+
+
 def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
     invalid_root = tmp_path / "broken_ics55"
     invalid_root.mkdir(parents=True, exist_ok=True)
@@ -151,6 +161,7 @@ def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_
         inverter_cell="INVX1_9TLVT",
         tbuf_cell="TBUFX1_9TLVT",
         tbuf_pins={"data": "A"},
+        bondpad_gds=resolved_root / "IP" / "IO" / "gds" / "IC055L_PAD_1P6M_5IM_T4M2.gds",
     )
 
     assert pdk == expected

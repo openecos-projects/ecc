@@ -108,6 +108,18 @@ def test_disabled_layout_image_does_not_load_renderer(tmp_path, monkeypatch):
     load_tool.assert_not_called()
 
 
+def test_layout_image_without_gds_does_not_degrade_non_gds_steps(tmp_path, monkeypatch):
+    workspace = Workspace(
+        directory=tmp_path,
+        parameters=Parameters(data={"geometry": {"snapshot": True}}),
+    )
+    step = build_step(workspace, StepEnum.PREPLACE.value, None, None)
+    load_tool = Mock()
+    monkeypatch.setattr(eda, "load_tool", load_tool)
+    assert eda.save_layout_image(workspace, step) is True
+    load_tool.assert_not_called()
+
+
 @pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("snapshot", [False, True])
 def test_routing_replay_is_independent_of_automatic_snapshot(

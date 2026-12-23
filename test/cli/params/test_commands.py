@@ -328,7 +328,7 @@ class TestRunSet:
         )
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+            lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
         )
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",
@@ -382,7 +382,7 @@ class TestRunSet:
         )
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+            lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
         )
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",
@@ -476,7 +476,7 @@ class TestRunSet:
         )
         monkeypatch.setattr(
             "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None: [("synthesis", "yosys", "Unstart")],
+            lambda *, skip=(), lec_engine=None, **_: [("synthesis", "yosys", "Unstart")],
         )
         monkeypatch.setattr(
             "chipcompiler.cli.project.config._validate_pdk_contents",
@@ -511,14 +511,14 @@ class TestOutputContracts:
         assert "\033[" not in out
 
     def test_plain_is_line_oriented(
-        self, tmp_path, capsys, create_cli_project, semantic_parameter_ids
+        self, tmp_path, capsys, create_cli_project, listed_parameter_ids
     ):
         project_dir = create_cli_project()
         rc = cli_main.run(["param", "list", "--project", project_dir, "--plain"])
         assert rc == 0
         out = capsys.readouterr().out
         lines = [line for line in out.strip().split("\n") if line.strip()]
-        assert len(lines) == len(semantic_parameter_ids)
+        assert len(lines) == len(listed_parameter_ids)
 
 
 class TestConfigResolved:
@@ -620,14 +620,14 @@ class TestPrettyOutput:
         assert "place.target_density" in out
 
     def test_param_list_plain_is_one_line_per_record(
-        self, tmp_path, capsys, create_cli_project, semantic_parameter_ids
+        self, tmp_path, capsys, create_cli_project, listed_parameter_ids
     ):
         project_dir = create_cli_project()
         rc = cli_main.run(["param", "list", "--project", project_dir, "--plain"])
         assert rc == 0
         out = capsys.readouterr().out
         lines = [line for line in out.strip().split("\n") if line.strip()]
-        assert len(lines) == len(semantic_parameter_ids)
+        assert len(lines) == len(listed_parameter_ids)
         assert "\033[" not in out
 
     def test_param_show_default_is_pretty(self, tmp_path, capsys, create_cli_project):

@@ -11,7 +11,7 @@ This document consolidates **the tool configuration files actually used by each 
 
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
-`signoff` list (for example, 5 combinations in the shipped ICS55 profiles).
+`signoff` list (13 combinations by default for `ics55-v2`, 5 for `ics55-v1`).
 The parameter catalog reports `[1, null]`, where `null` means no fixed upper bound. Set it with
 `ecc param set sta.max_parallel_corners 3 --workspace baseline`. Standard config
 refresh writes the value into the STA JSON's `max_parallel_corners`. ECC/Studio's
@@ -46,8 +46,10 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 ├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # the synthesis step's "config" (Tcl variables, not JSON)
 ├── NN_lec@synthesis_kepler_formal/  # inserted RTL-vs-netlist SEC check (data/lec_config.yaml, data/rtl.f)
+├── NN_macro_placement_ecc/
+│   └── data/macro/floorplan_ecc_macro.json  # iFP runtime inputs
 ├── NN_placement_dreamplace/
-│   └── config/dreamplace_ecc.json  # the step's own DreamPlace config (also macro_placement,
+│   └── config/dreamplace_ecc.json  # the step's own DreamPlace config (also
 │                                   # diff_opt, diff_sizing, legalization, timing_optimization)
 ├── NN_timing_optimization_sizer/
 │   └── script/<design>.{env_file,cmd_file}  # generated Sizer configuration
@@ -63,7 +65,7 @@ Configuration files are copied from templates when the workspace is created, the
 ```mermaid
 graph LR
     A["ecc.toml [params]<br/>/ ecc run --set"] -->|"canonical params + per-step direct-config schema"| B["home/params.toml<br/>(params + config_overrides)"]
-    C["PDK description<br/>(data/pdk.py)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
+    C["PDK description<br/>(data/pdk/)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
     B -->|"param→field targets<br/>derive_parameter_configs"| D["config/*.json"]
     B -->|"step_params of the step"| G["&lt;step dir&gt;/config/dreamplace_ecc.json"]
     D -->|"DreamPlace baseline"| G
@@ -88,9 +90,9 @@ Distilled from real `ecc config <step>` output. Each tool package declares the w
 |---|---|---|---|
 | synthesis | ✓ (`INPUT.lib_path` only) | `global_var.tcl` (Tcl) | Yosys is driven by Tcl variables, not JSON; reads extra Liberty files from `db_ecc.json` |
 | lec@&lt;step&gt; | — | engine-generated config | Inserted LEC check (`[flow] insert_steps`); `lec@synthesis` compares the RTL with the synthesized netlist, any other compares the step's netlist with the synthesis one; kepler-formal (YAML); an unproven result fails the step and stops the flow, see §11 |
-| pre_floorplan | ✓ | `floorplan_ecc.json` | automatic macro floorplanning |
-| macro_placement | — | step `config/dreamplace_ecc.json` + `macro_location.tcl` | writes the Tcl macro-placement handoff (skips DreamPlace when `macro.placements` is set, see §1.5) |
-| post_floorplan | ✓ | `floorplan_ecc.json` + `macro_location.tcl` | reads the Tcl macro-placement handoff |
+| pre_floorplan | ✓ | `floorplan_ecc.json` | initial die and core |
+| macro_placement | ✓ | `floorplan_ecc.json` (`macro_placer`), `routing_ecc.json` (layer bounds), `macro_location.tcl` | ECC runs iFP by default or preserves a manual handoff (§1.5) |
+| post_floorplan | ✓ | `floorplan_ecc.json`, `routing_ecc.json` (layer bounds), `macro_location.tcl` | reads the Tcl macro-placement handoff |
 | preplace | ✓ | `sizer_ecc.json` + `sta_ecc.json` (`liberty`) + `routing_ecc.json` (layer bounds) | Sizer reads the MIN-corner Liberty files, the routing layer bounds and its hold-stage settings |
 | placement | — | step `config/dreamplace_ecc.json` + `sta_ecc.json` | resolved from the workspace baseline plus the step's own values; timing-driven placement hands `sta_ecc.json` to the native timer |
 | diff_sizing | — | step `config/dreamplace_ecc.json` + `sta_ecc.json` | standalone differentiable sizing with its own DreamPlace values |
@@ -268,7 +270,7 @@ are controlled separately by its per-step plotting parameters.
 
 ### 1.6 Per-step DreamPlace parameters
 
-Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**: macro_placement, placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
+Every parameter whose primary target is the DreamPlace config (`place.*`, `legalization.*`, the diff_opt and diff_sizing parameters) holds **one value per flow step**. The steps placement, diff_opt, diff_sizing, legalization and timing_optimization's inner legalization each resolve their own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` plus that step's values, and no step rewrites another's file. A parameter can be set only on the steps its `applies` declares (`ecc param show KEY`); legalization takes only the `legalization.*` parameters, and a step-scoped parameter set without a step fails with `parameter_step_required`.
 
 The step is part of the key, `<step>:<param>`:
 
@@ -284,11 +286,13 @@ ecc run --set placement:place.num_threads=12
 target_density = 0.7
 ```
 
-In a workspace the values live in `params.toml` under `[params.step_params.<step>]`, journal records carry their `step`, and a change invalidates from that step only. `route.bottom_layer`/`route.top_layer` stay workspace-wide (unqualified keys). A workspace-wide parameter edit invalidates from the earliest flow step that reads any of its target configs: `route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan, and `route.top_layer` feeds the DreamPlace gpugr layers, so it invalidates from macro_placement/placement.
+In a workspace the values live in `params.toml` under `[params.step_params.<step>]`, journal records carry their `step`, and a change invalidates from that step only. `route.bottom_layer`/`route.top_layer` stay workspace-wide (unqualified keys). A workspace-wide parameter edit invalidates from the earliest flow step that reads any of its target configs: `route.bottom_layer` also writes the floorplan db config, so it invalidates from pre_floorplan, and `macro_placement` reads `route.top_layer` for iFP macro protection, so changing it invalidates from that step in the full flow.
 
-### 1.5 Manual macro placement (`ecc macro`)
+### 1.5 Macro engine and manual placement (`ecc macro`)
 
-`macro.placements` holds manual hard-macro placements as a JSON array of `{instance, x, y, orientation}` entries (micron coordinates; instances are committed `fixed`). It is a semantic parameter like the §1.1 set — it is not written to any `config/*.json` field but rendered into `config/macro_location.tcl` whenever the workspace configuration is created or refreshed. While it is non-empty, `macro_placement` keeps its load/save flow but skips DreamPlace macro placement and leaves the generated handoff untouched; `post_floorplan` then commits the macros from the file. Clearing the parameter restores automatic DreamPlace placement.
+The `ecc` tool owns `macro_placement` (`04_macro_placement_ecc/` when `lec@synthesis` is inserted). The default `macro.engine = "ifp"` runs native C++ iFP for analytical, DRC-aware macro placement on the CPU without a GPU or DreamPlace. To use DreamPlace, set `macro.engine = "dreamplace"` under `[params]` in `ecc.toml`. Only that automatic engine needs a step-local `config/dreamplace_ecc.json`.
+
+`macro.placements` is a JSON array of `{instance, x, y, orientation}` entries with coordinates in microns. Set it through `ecc macro`, Chip Viewer or `ecc.toml`. Workspace creation and refresh render it into `config/macro_location.tcl`. A non-empty list bypasses automatic placement while preserving design load and save. `post_floorplan` fixes the macros from the Tcl file and uses the configured halo and blockage settings. Clearing the list restores the selected engine unless manual placement is mandatory.
 
 | Command | What it does |
 |---|---|
@@ -386,6 +390,29 @@ In no-clock mode:
 - Synthesis takes its ABC delay target from that frequency.
 - The generated constraints time the design against a virtual clock: `create_clock -name VCLK -period <1000 / frequency>` without a source, with `set_input_delay 0` and `set_output_delay 0` against it on all inputs and outputs. STA reports setup and hold for the input-to-output paths, and its checklist passes or fails on them. A virtual clock has no tree, so post-CTS constraints do not propagate it.
 
+### 1.9 KLayout GDS signoff (`flow.klayout_signoff`)
+
+After `harden`, ECC can finish and check the full-mask GDS with KLayout: `chip_finish`, `dummy_fill`, `gds_drc`, `density_check`, `gds_antenna` and `gds_lvs`. These steps need KLayout and the PDK's signoff decks, so a run builds them only when the project opts in:
+
+```bash
+ecc project set flow.klayout_signoff true
+```
+
+- Without `flow.klayout_signoff`, or with `false`, the flow ends at `harden` as before and none of the six steps appear in the run.
+- With `true`, the six steps run after `harden`. `flow.skip_steps` can still leave one out, for example `skip_steps = ["gds_lvs"]`.
+- `skip_steps = []` only lists no extra skips; it does not opt in to KLayout signoff.
+- An enabled step fails, with the reason in the ledger, when KLayout, its PDK deck or its handler is missing. It never passes silently.
+- The value must be a boolean; any other value is rejected.
+
+`gds_lvs.mode` picks how LVS treats library cells:
+
+- `transistor` (default) compares every library cell device by device against the PDK CDL.
+- `blackbox` compares library cells by their pins only and checks the wiring between them (abstract LVS, the LibreLane default). Use it when the library cells are verified on their own, or when a cell's CDL does not match its layout's device folding.
+
+```bash
+ecc param set gds_lvs.mode blackbox
+```
+
 ## 2. Shared configuration: db_ecc.json
 
 Shared by all ecc tool steps. At step startup it is used to load LEF/DEF/netlist/LIB into the in-memory database (the subflow's "load data" phase). `INPUT.def_path/verilog_path` and `OUTPUT.output_dir_path` are **rewritten before every step run**, implementing the file chain between steps.
@@ -448,21 +475,22 @@ Use `synthesis.strategy` (default `DELAY 4`; allowed: `DELAY 0`–`11`, `AREA 0`
 
 ## 4. floorplan (ecc-tools)
 
-Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `post_floorplan` steps. `pre_floorplan` marks the `clock` net when configured, derives `floorplan_ecc_simple.json` with an empty `macro_placer.file_path`, then runs load data → init simple floorplan → save data. `macro_placement` runs macro-only placement, writes `config/macro_location.tcl` through `tcl_save`, and forms the handoff checkpoint (when the `macro.placements` parameter is set, DreamPlace is skipped and the handoff is rendered during config refresh, see §1.5). `post_floorplan` sets `macro_placer.file_path` to that path, then runs load data → init/run floorplan → create tracks → placement IO pins → tap cells → PDN → save data → analysis. ECC uses only `file_path` to select the macro-location source and removes legacy `macro_placer.mode` when refreshing older configs. iFP's compatibility support for old `auto`/`file` values does not change that rule; IO placer modes are unchanged.
+All three ECC stages use `floorplan_ecc.json`. `pre_floorplan` marks the configured clock net and builds the initial floorplan with `floorplan_ecc_simple.json`. The iFP macro placer uses a step-local copy in `data/macro/`. Both copies clear `macro_placer.file_path`. Automatic placement writes `config/macro_location.tcl` via `tcl_save`. For manual placements, configuration refresh supplies the file (§1.5).
+
+`post_floorplan` sets `macro_placer.file_path` to the handoff and completes tracks, IO pins, tap cells, PDN, outputs and analysis. For an unmodified iFP handoff, ECC uses `floorplan_ecc_post.json` and enables adaptive spacing, dynamic placement halos and sole-layer blockages by default. It sets `macro_routing_halo` to zero for that run. Manual placement uses the configured halos. On refresh, ECC removes `macro_placer.mode` and uses only `macro_placer.file_path` to select the macro location source. This does not affect IO placer modes.
 
 ### ifp (the iFP floorplan engine)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `temp_directory_path` | generated per step → `NN_pre_floorplan_ecc/data/fp` or `NN_post_floorplan_ecc/data/fp` | iFP intermediate data directory |
+| `temp_directory_path` | `data/fp` for pre/post, `data/macro` for macro placement | iFP intermediate data under the step directory |
 | `thread_number` | 16 | Number of parallel threads |
 
 ### macro_placer (macro placement)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `mode` | `auto` | `auto` places macros automatically; `file` reads macro locations from `file_path` |
-| `file_path` | `""` | Macro-location file used when `mode=file`; the flow always points it at `config/macro_location.tcl` |
+| `file_path` | `""` | `post_floorplan` reads `config/macro_location.tcl` through this field |
 | `macro_placement_halo` | 3.0 | Placement halo around macros (µm; region where standard cells may not come close) |
 | `macro_routing_halo` | 3.0 | Routing halo around macros (µm; region where routing is banned) |
 
@@ -484,6 +512,8 @@ Configuration file `floorplan_ecc.json` is shared by the `pre_floorplan` and `po
 | `mode` | `auto` | `auto` places IO pins automatically; `file` reads IO pin locations from `file_path`; `io_cell` automatically places IO pad cells |
 | `file_path` | `""` | IO-pin location file used when `mode=file` |
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
+| `io_cell.mode` | `auto` | `auto` lets iFP place the IO ring; `file` places every ring cell from `io_cell.file_path` |
+| `io_cell.file_path` | `""` | Required when `io_cell.mode=file`: the IO cell placement file (absolute path) |
 | `io_cell.definition_file_path` | `""` | Required in `io_cell` mode: JSON defining corner, signal, power and filler cells |
 | `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
 | `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
@@ -506,6 +536,48 @@ copy this file. Load the matching IO LEFs/Liberty files (§3), configure
 `floorplan.pdn_generator.global_connect` for the definition's power nets/pins,
 and reserve sufficient core margins for the IO ring. The definition is supplied
 by the user/PDK; ECC does not infer IO cell types or add signal pads to the RTL.
+
+In `auto` mode iFP deals the signal pads onto the sides in netlist order
+(bottom, right, top, left) and fills in power groups and fillers around them.
+To choose which pad goes where, place the ring from a file:
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set floorplan.io_placer.io_cell.mode=file \
+  --set "floorplan.io_placer.io_cell.file_path=/absolute/path/io_ring.txt" \
+  --set floorplan.die_builder.mode=die_size \
+  --set floorplan.die_builder.die_size.width_micron=1200 \
+  --set floorplan.die_builder.die_size.height_micron=1200
+```
+
+The file has one line per ring cell; `#` starts a comment:
+
+```text
+# instance   edge    offset_um  [master]  [orient]
+u_pad_clk    bottom  120.0
+IO_VDD_B0    bottom  150.0      PVDD1
+FILL_B0      bottom  180.0      PFILL10
+```
+
+- `edge` is `bottom`, `right`, `top` or `left`. `offset_um` runs
+  counterclockwise from the corner where the side starts: bottom from the
+  left, right from the bottom, top from the right, left from the top. The
+  first cell on a side starts at the corner cell's size.
+- A netlist pad needs only its instance name. A cell the netlist lacks
+  (power pad, ring cell, filler) also needs its master. `orient` defaults to
+  the side's orientation.
+- iFP places the four corners itself. The cells on each side must cover it
+  from corner to corner with no gap or overlap, power pads must follow the
+  definition's group order and target spacing, and every signal pad in the
+  netlist must appear.
+- File mode turns off `io_cell.auto_resize`, so fix the die size
+  (`die_builder.mode=die_size`). A simple start: run `auto` once and copy the
+  placement and die size from its floorplan DEF.
+
+ECC checks before `pre_floorplan` and `post_floorplan` that file mode has
+`floorplan.io_placer.mode=io_cell` and an existing file; iFP checks the
+contents.
 
 With separate core and IO supplies (e.g. VDD/VSS and VDDIO/VSSIO), also identify
 which declared nets feed the core rails and stripes:
@@ -554,9 +626,9 @@ power mesh is changed, and native connectivity checks remain enabled.
 | `stripe` (MET4/MET5) | width 1.0, pitch 16.0, offset 0.5 | Power stripes: layer/width/pitch (spacing)/offset (µm) |
 | `connect_layers` | MET1–MET4, MET4–MET5 | Adjacent-layer via connection pairs for power |
 
-## 5. macro placement / placement / diff_sizing / legalization (DreamPlace)
+## 5. DreamPlace settings for placement, diff_sizing, legalization and optional macro placement
 
-Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. `macro_placement` uses `NN_macro_placement_dreamplace/data/macro`, placement reads the post-floorplan output and uses `NN_placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `NN_legalization_dreamplace/data/pl`. The parameters are exactly the upstream DreamPlace JSON parameter set, explained group by group below (defaults = template values; `*` marks user-parameter mapping points).
+Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` from the workspace baseline `config/dreamplace_ecc.json` and its per-step values (§1.6), then sets `def_input`, `verilog_input`, and `result_dir`. When selected for `macro_placement`, DreamPlace uses `NN_macro_placement_ecc/data/macro`. Standard-cell placement reads the post-floorplan output and uses `NN_placement_dreamplace/data/pl`, `diff_sizing` resolves its own step file (with its own diff-sizing defaults) like every other DreamPlace step, and legalization reads the CTS output and uses `NN_legalization_dreamplace/data/pl`. The tables below group the JSON parameters by function. Defaults come from the template. An asterisk (`*`) marks a mapping to a user parameter.
 
 ### Inputs and outputs
 
@@ -580,7 +652,7 @@ Each of these steps resolves its own `<step dir>/config/dreamplace_ecc.json` fro
 | `enable_fillers` | 0 | Do not insert fillers during standalone placement |
 | `routability_opt_flag` | 1 `*place.routability_opt_flag` | Routing-congestion-driven placement optimization |
 | `timing_opt_flag` / `timing_eval_flag` | 0 / 1 | Legacy timing optimization is off; timing evaluation is enabled |
-| `macro_place_flag` | 0 | Enabled for the dedicated `macro_placement` step |
+| `macro_place_flag` | 0 | Enabled when DreamPlace runs `macro_placement` |
 | `plot_flag` / `get_congestion_map` / `evaluate_pl` | 1 / 0 / 0 | Plotting / congestion-map export / placement evaluation |
 | `dump_global_place_solution_flag` / `dump_legalize_solution_flag` | 0 | Export intermediate solutions |
 
@@ -1005,20 +1077,20 @@ switch controls all timing behavior.
 
 ## 6. timing optimization (Sizer)
 
-Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs`; when `sta_ecc.json` declares a `MIN` corner, run DreamPlace timing-driven detailed placement (Timing-Driven DP) on the setup output to compact wirelength while protecting critical paths, then run a second dual-corner Sizer invocation in `-hold_only` mode loading both the primary corner (`-lib`) and `MIN` corner (`-minlib`), followed by geometry-only DreamPlace legalization (`legalize_flag=1`, `detailed_place_flag=0`) and ECC artifact publishing; when no `MIN` corner is declared, run DreamPlace timing-driven detailed placement directly after setup Sizer and publish the artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The ECC-owned Sizer config supplies hold-pass controls, while the generated scripts carry the complete command line.
+Timing optimization is a multi-stage subflow: first run setup Sizer with `workspace.pdk.libs`; when `sta_ecc.json` declares a `MIN` corner, run DreamPlace timing-driven detailed placement (Timing-Driven DP) on the setup output to compact wirelength while protecting critical paths, then run a second dual-corner Sizer invocation in `-hold_only` mode loading both the primary corner (`-lib`) and `MIN` corner (`-minlib`), followed by geometry-only DreamPlace legalization (`legalize_flag=1`, `detailed_place_flag=0`) and ECC artifact publishing; when no `MIN` corner is declared, run DreamPlace timing-driven detailed placement directly after setup Sizer and publish the artifacts. `ecc config timing_optimization` lists `db_ecc.json`, `sizer_ecc.json`, and `dreamplace_ecc.json`. The Sizer config controls setup/DRV and hold repair. ECC generates the command lines for both passes.
 
 After the dual-corner hold pass, the final inner DreamPlace legalization keeps `legalize_flag=1` and `detailed_place_flag=0` to protect the repaired hold timing.
 
 
-`config/sizer_ecc.json` is owned by ECC and is independent of the Sizer repository's command-line defaults. Hold-pass controls are grouped under `hold_stage` so future hold-stage controls can be added without widening the config root:
+`config/sizer_ecc.json` is owned by ECC and is independent of the Sizer repository's command-line defaults. Setup/DRV and hold repair use separate RC maps.
 
 | Field | Default | Meaning |
 |---|---:|---|
+| `setup_stage.global_routing_rc` | `{}` | `timing_opt.setup_global_routing_rc` sets the setup/DRV layer and via RC map in the same units as hold. ICS55 v2 uses `MAX_125/Cworst` (125 °C resistance and minimum-width, minimum-spacing capacitance over substrate). An empty map keeps techLEF RC, as in ICS55 v1. Preplace ignores this field. |
 | `hold_stage.hold_margin` | `0.1` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
 | `hold_stage.rc_mode` | `global_routing` | Hold parasitic model: `global_routing` emits a complete per-layer/via `setRCFile`; `placement` is an explicit scalar-RC comparison mode. |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | Source corner label for the per-layer RC map. |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the CX55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC CX55 LEF. |
-
 | `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 map | Per-via/cut resistance in ohm for the active MET1–MET5 stack. CT uses the conservative 30 ohm value for the CT_NP/CT_PP pair. |
 | `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar values | Explicit placement-RC comparison mode, with resistance in ohm/um and capacitance in pF/um. Default capacitance is also 0.5 times the Cbest source-table value. |
 
@@ -1026,10 +1098,10 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 |---|---|---|
 | `NN_timing_optimization_sizer/script/<design>.env_file` | Sizer `submit/env_base_file` when present, otherwise `-num_vt 1`; plus PDK | Sizer environment: appends tech/cell LEFs (`-lef`), liberty files (`-lib`), and `<sizer-root>/src/sizer_os.tcl` (`-tclFile`) |
 | `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace step + PDK | Sizer command: `-useOpenSTA`, top module, input `-def`/`-v`, `-sdc`, optional `-spef`, and staging output paths |
+| `NN_timing_optimization_sizer/script/setup.rc_file` | `setup_stage.global_routing_rc` | For a nonempty map, the setup environment loads layer and via `set_layer_rc` commands without `-corner` via `-setRCFile`. |
 | `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `MIN` Liberty entries in `sta_ecc.json` | Optional dual-corner (`-lib` + `-minlib`) `-hold_only` pass; default hold mode uses propagated clocks and GR RC |
 | `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | Generated `-corner min`-scoped `set_layer_rc`/`set_layer_rc -via` file consumed through `-setRCFile` before GR RC initialization (primary corner keeps Tech LEF unit RC) |
-| `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC-owned Sizer controls grouped under `hold_stage`; the selected RC mode and source are emitted in the hold scripts |
-
+| `config/sizer_ecc.json` | ECC template, optionally overridden by `timing_opt.*` | ECC groups Sizer controls under `setup_stage` and `hold_stage` |
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP output | Snapshot consumed by the hold pass; final legalization proceeds only after the hold pass writes its outputs |
 | `-min_route_layer` / `-max_route_layer` | `route.bottom_layer` / `route.top_layer` when set | Routing-layer limits passed directly to Sizer |
 | `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer output | Staging artifacts consumed by DreamPlace; successful final legalization is then saved as the Timing optimization step output |
@@ -1152,13 +1224,18 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 | `liberty[].path` | H7CR + H7CL + H7CH | Liberty files for this corner (PDK-relative paths auto-expanded) |
 | `liberty[].rc_corner` | `Cbest` (optional) | Select this complete library group for the PVT/RC pair ahead of the PVT-only default; groups for one PVT must have the same temperature |
 | `liberty[].min_path` | `[]` (optional) | Early/min macro models paired with late/max models in `path`; do not repeat ordinary standard-cell libraries |
-| `signoff[0]` | TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest] | Default "liberty corner × RC corner" combinations for signoff — 5 analysis corners in total |
+| `signoff[0]` | MAX:[Cworst,RCworst]; WCL:[Cworst,RCworst]; TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest]; ML:[Cworst,RCworst,Cbest,RCbest] | Default Liberty × RC combinations: all 13 for `ics55-v2`, only the 5 TYP/MIN combinations for `ics55-v1` |
 
-Final STA defaults to the combinations above for TYP (TT, 1.2 V, 25°C) and MIN
-(FF, 1.32 V, -40°C). The `liberty` catalog retains MAX/WCL/ML for explicit
-`sta.signoff` overrides; retaining these groups does not enable their analysis
-or change the libraries used by synthesis, CTS, Sizer, or other earlier stages.
-power_analysis uses the TYP/TYPICAL signoff item for Liberty, SPEF, and SDC.
+Both profiles include one TYP scenario (TT, 1.2 V, 25°C) and four MIN scenarios
+(FF, 1.32 V, -40°C) by default. These are the 5 final STA scenarios for `ics55-v1`.
+`ics55-v2` defaults to 13: it also includes two MAX (SS, 1.08 V, 125°C), two WCL
+(SS, 1.08 V, -40°C) and four ML (FF, 1.32 V, 125°C) scenarios.
+Overriding `sta.signoff` changes the analyzed set, not the libraries used by
+synthesis, CTS, Sizer, or other earlier stages.
+
+`power_analysis` runs iPW once per signoff item. TYP/TYPICAL keeps the nominal
+`data/pw` outputs and `report/power_analysis.rpt`. Every item also publishes
+`report/<corner>_<temp>/<rc>/power.rpt` and `feature/<corner>_<temp>/<rc>/power_summary.json`.
 Harden exports all selected combinations and retains TYP/TYPICAL as the default
 model entry. Both steps require TYP/TYPICAL; list order does not change that selection.
 
@@ -1214,7 +1291,7 @@ For each corner, ecc-tools splits the reports by path type (`NN_sta_ecc/report/<
 | `timing_min_{in2out,in2reg,reg2out,reg2reg}.rpt` | Hold reports (same split; not required for signoff) |
 
 Power is produced by the separate `power_analysis` iPW step, not by each STA
-corner. It uses the TYP/TYPICAL signoff item's Liberty and SPEF. Its native outputs are
+corner. The nominal outputs use the TYP/TYPICAL signoff item's Liberty and SPEF. Its native outputs are
 `NN_power_analysis_ecc/data/pw/power_reporter/power.rpt` and
 `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`; ECC atomically
 copies the report to `NN_power_analysis_ecc/report/power_analysis.rpt`, derives
@@ -1273,7 +1350,7 @@ not by itself stop the remaining flow.
 
 ## 14. harden (ecc-tools)
 
-No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Current artifacts are `<design>_harden.gds`, `<design>_harden.lef`, and `<design>_harden.lib` (layout / abstract LEF / timing LIB). Harden writes the timing LIB from the TYP/TYPICAL signoff item's Liberty and SPEF. Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
+No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Alongside `<design>_harden.gds` and `<design>_harden.lef`, Harden exports max and min Liberty models for every configured signoff scenario under `output/timing_models/`. The TYP/TYPICAL max model remains the default `<design>_harden.lib` (see §13). Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
 
 ## 15. ECC CLI configuration commands by step
 

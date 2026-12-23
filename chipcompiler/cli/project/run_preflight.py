@@ -5,7 +5,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 
 from chipcompiler.cli.core.output import disclosure_cmd
-from chipcompiler.cli.core.records import error_record
+from chipcompiler.cli.core.records import error_record, warning_record
 from chipcompiler.cli.core.types import CommandResult
 
 _PDK_GDS_STEPS = frozenset({"harden", "gds", "drc", "lvs", "antenna_check"})
@@ -23,7 +23,40 @@ def _issue(component: str, detail: str, remediation: str, *, required: bool = Tr
     }
 
 
-def pdk_issues_for_config(cfg, step_names) -> list[dict]:
+def macro_gds_warnings(lefs, gds) -> list[dict]:
+    """Advisory only: LEFs may declare more blocks than the design instantiates."""
+    from chipcompiler.tools.ecc.gds_merge import derive_gds_from_lefs, missing_macro_layouts
+
+    paths = list(map(Path, lefs))
+    libraries = list(map(Path, gds)) or derive_gds_from_lefs(paths)
+    try:
+        missing = missing_macro_layouts(paths, libraries)
+    except (ImportError, OSError, RuntimeError) as exc:
+        return [warning_record("macro_gds_unverified", reason=f"Cannot check macro GDS: {exc}")]
+    if not missing:
+        return []
+    return [
+        warning_record(
+            "missing_macro_gds",
+            masters=missing,
+            reason=(
+                f"No matching GDS layout for LEF BLOCK master(s): {', '.join(missing)}. "
+                "If used, these macros will remain abstract. Include their libraries in "
+                "pdk.gds alongside the existing standard-cell and IO libraries."
+            ),
+        )
+    ]
+
+
+def streamout_warnings(pdk, selected) -> list[dict]:
+    from chipcompiler.data.pdk import PDK
+
+    if not isinstance(pdk, PDK) or not _PDK_MAPPING_STEPS.intersection(selected):
+        return []
+    return macro_gds_warnings(pdk.lefs, pdk.gds)
+
+
+def pdk_issues_for_config(cfg, step_names, *, warnings=None) -> list[dict]:
     """Validate the project-selected PDK before a fresh workspace is created."""
     if cfg is None:
         return []
@@ -47,10 +80,13 @@ def pdk_issues_for_config(cfg, step_names) -> list[dict]:
         return [_issue("pdk", root, str(exc))]
     # SDC is generated during workspace creation, so only the PDK contents
     # and target-specific mapping requirement can be checked here.
-    return pdk_issues(pdk, step_names, check_sdc=False)
+    issues = pdk_issues(pdk, step_names, check_sdc=False)
+    if not issues and warnings is not None:
+        warnings.extend(streamout_warnings(pdk, step_names))
+    return issues
 
 
-def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
+def pdk_problem_for_project(cfg, flow_config=None, *, warnings=None) -> str | None:
     """Name what the PDK lacks for a fresh run of the project's flow; None when ready.
 
     Commands that judge a PDK without running it answer with the checks
@@ -63,7 +99,7 @@ def pdk_problem_for_project(cfg, flow_config=None) -> str | None:
     except ValueError:
         # Config validation reports an invalid step policy.
         plan = None
-    issues = pdk_issues_for_config(cfg, plan.enabled_steps if plan else ())
+    issues = pdk_issues_for_config(cfg, plan.enabled_steps if plan else (), warnings=warnings)
     failure = preflight_failure({"issues": issues})
     return failure["reason"] if failure else None
 
@@ -261,7 +297,9 @@ def preflight_failure(preflight: dict) -> dict | None:
     return {"error": "env_not_ready", "reason": reason}
 
 
-def build_run_preflight(flow, selected: list[str], *, only: str | None, force: bool) -> dict:
+def build_run_preflight(
+    flow, selected: list[str], *, only: str | None, force: bool, warnings=None
+) -> dict:
     """Describe the selected steps without changing workspace state."""
     workspace = getattr(flow, "workspace", None)
     ledger = getattr(workspace, "flow", None)
@@ -276,6 +314,8 @@ def build_run_preflight(flow, selected: list[str], *, only: str | None, force: b
     )
     config_problems = config_issues(workspace, selected_steps) if workspace is not None else []
     issues = [*tool_problems, *pdk_problems, *config_problems]
+    if not issues and warnings is not None:
+        warnings.extend(streamout_warnings(getattr(workspace, "pdk", None), selected))
     return {
         "selector": {"only": only, "force": force},
         "selected_steps": step_facts,
@@ -372,7 +412,12 @@ def _preflight_environment(
     None means ready.
     """
     from chipcompiler.cli.inspection import env_probe
-    from chipcompiler.rtl2gds import resolve_insert_steps, resolve_lec_engine, resolve_skip_steps
+    from chipcompiler.rtl2gds import (
+        resolve_insert_steps,
+        resolve_klayout_signoff,
+        resolve_lec_engine,
+        resolve_skip_steps,
+    )
 
     if preset is None:
         return None
@@ -384,15 +429,19 @@ def _preflight_environment(
     )
     lec_engine = resolve_lec_engine(flow_config)
     insert = resolve_insert_steps(flow_config)
+    klayout_signoff = resolve_klayout_signoff(flow_config)
     probes = env_probe.probe_environment(
         env_probe.probe_components_for_preset(
-            preset, skip=skip, lec_engine=lec_engine, insert=insert
+            preset,
+            skip=skip,
+            lec_engine=lec_engine,
+            insert=insert,
+            klayout_signoff=klayout_signoff,
         )
     )
     from chipcompiler import rtl2gds as rtl2gds_api
 
-    builder = rtl2gds_api.get_flow_builders().get(preset)
-    steps = [] if builder is None else builder()
+    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff) or []
     steps = rtl2gds_api.insert_flow_steps(
         rtl2gds_api.filter_flow_steps(rtl2gds_api.substitute_lec_engine(steps, lec_engine), skip),
         insert,
@@ -416,6 +465,7 @@ def _preflight_flow_range(flow_config: dict, project: str | None, cfg=None) -> C
     from chipcompiler.rtl2gds import (
         build_flow_range,
         resolve_insert_steps,
+        resolve_klayout_signoff,
         resolve_lec_engine,
         resolve_skip_steps,
     )
@@ -430,6 +480,7 @@ def _preflight_flow_range(flow_config: dict, project: str | None, cfg=None) -> C
             ),
             lec_engine=resolve_lec_engine(flow_config),
             insert=resolve_insert_steps(flow_config),
+            klayout_signoff=resolve_klayout_signoff(flow_config),
         )
     except ValueError:
         # Range spellings are validated where they are declared (CLI ranges

@@ -40,7 +40,8 @@ SCHEMAS = (
         applies="sta",
         description=(
             "Liberty-corner to RC-corner combinations analyzed for timing signoff. "
-            "Corner names are PDK-defined strings; ICS55 supplies TYP/MIN by default."
+            "Corner names are PDK-defined strings. By default, ics55-v2 supplies 13 "
+            "MAX/WCL/TYP/MIN/ML scenarios and ics55-v1 supplies 5 TYP/MIN scenarios."
         ),
         type="json",
     ),

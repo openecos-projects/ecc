@@ -466,17 +466,6 @@ class TestEccRunStepReturnType:
         assert isinstance(result, bool)
 
 
-class TestKlayoutRunStep:
-    """Regression: klayout run_step was a no-op pass returning None."""
-
-    def test_returns_false(self):
-        pytest.importorskip("klayout")
-        from chipcompiler.tools.klayout_tool.runner import run_step
-
-        result = run_step()
-        assert result is False
-
-
 class TestMandatoryArtifactFailure:
     """Tool exits normally but required artifact missing → state must be Incomplete."""
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from chipcompiler.data import EccStep, StepEnum
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.utility.compressed_io import compress_file_atomic
 
 
 def _valid_drc_summary(payload: object) -> dict | None:
@@ -37,7 +38,33 @@ def _valid_drc_summary(payload: object) -> dict | None:
             count = layer_body.get("number")
             if not isinstance(count, int) or isinstance(count, bool) or count < 0:
                 return None
-    return {"drc": {"number": number, "distribution": distribution}}
+    body = {"number": number, "distribution": distribution}
+    sample = drc.get("sample_violation")
+    if isinstance(sample, dict) and {"rule", "layer", "x", "y"} <= sample.keys():
+        body["sample_violation"] = sample
+    return {"drc": body}
+
+
+def discard_drc_outputs(step: EccStep) -> None:
+    if step.feature.step:
+        for name in ("drc_violations.json.gz", "drc_violations.json", "drc.step.json"):
+            step.feature.step.with_name(name).unlink(missing_ok=True)
+    directory = step.data.steps.get(StepEnum.DRC.value)
+    if directory:
+        for name in ("drc_summary.json", "violation_map.json"):
+            (Path(directory) / name).unlink(missing_ok=True)
+
+
+def _publish(feature: Path, source: Path, summary: dict) -> bool:
+    archived = source.is_file()
+    if archived:
+        compress_file_atomic(source, feature.with_name("drc_violations.json.gz"))
+        summary["detail_artifact"] = "feature/drc_violations.json.gz"
+    if not json_write(feature, summary, indent=2):
+        return False
+    if archived:
+        source.unlink(missing_ok=True)
+    return True
 
 
 def save_drc_feature(step: EccStep) -> bool:
@@ -55,7 +82,7 @@ def save_drc_feature(step: EccStep) -> bool:
         except (OSError, JsonReadError):
             summary = None
         if summary is not None:
-            return json_write(feature_path, summary, indent=2)
+            return _publish(Path(feature_path), Path(data_dir) / "violation_map.json", summary)
 
     violation_map_path = Path(data_dir) / "violation_map.json"
     try:
@@ -85,8 +112,9 @@ def save_drc_feature(step: EccStep) -> bool:
         layer = layers.setdefault(shape[4], {"number": 0})
         layer["number"] += 1
 
-    return json_write(
-        feature_path,
-        {"drc": {"number": len(violations), "distribution": distribution}},
-        indent=2,
-    )
+    body = {"number": len(violations), "distribution": distribution}
+    if violations:
+        first = violations[0]
+        x, y, _, _, layer_name = first["shape"][:5]
+        body["sample_violation"] = {"rule": first["type"], "layer": layer_name, "x": x, "y": y}
+    return _publish(Path(feature_path), violation_map_path, {"drc": body})

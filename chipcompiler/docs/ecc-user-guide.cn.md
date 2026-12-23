@@ -186,6 +186,7 @@ Commands:
   doc           Show a bundled guide (config = config reference, ug = user guide, tutorial)
   chipview      Open a workspace step's saved geometry snapshot in Chip Viewer
   gdsview       Open a workspace step's GDS in the KLayout viewer
+  defview       Generate geometry from a DEF using the selected Workspace's LEF and parameters
   init          Create a new ECC project
   check         Validate the current project setup
   run           Run the configured RTL-to-GDS flow
@@ -249,6 +250,7 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | `ecc version` | 查看运行时、组件与工具版本（`--json` 输出机器可读契约） | §2 |
 | `ecc doc TOPIC` | 终端阅读内置指南（`config` / `ug` / `tutorial`） | §1.5 |
 | `ecc gdsview` | 在 KLayout 中打开 workspace step 的 GDS | §13 |
+| `ecc defview` | 从 DEF 或 DEF.GZ 生成几何数据 | §13.5 |
 | `ecc chipview` | 打开 workspace step 的 geometry snapshot | §14 |
 | `ecc fe ...` | 运行 ECC-FE RTL 前端；参数原样交给 `ecc-fe` | §14.5 |
 | `ecc init NAME` | 创建项目骨架 | §3 |
@@ -860,7 +862,7 @@ $ ecc status
       log: ecc log lec@synthesis --workspace default
     pre_floorplan (ecc) success 0:0:1
       log: ecc log pre_floorplan --workspace default
-    macro_placement (dreamplace) success 0:0:5
+    macro_placement (ecc) success 0:0:5
       log: ecc log macro_placement --workspace default
     post_floorplan (ecc) success 0:0:1
       log: ecc log post_floorplan --workspace default
@@ -1020,6 +1022,8 @@ ecc project doctor [--fix]            # 交叉核对 project.json 与 workspace 
 `project set` 和 `project apply` 仍会写入 `[design]` 的 `clock_port` / `frequency_mhz`，
 同时输出 `warning=timing_inputs_override_design`，说明这些声明不能覆盖时序文件。
 修改时钟请编辑该文件中的 `create_clock` 命令，再创建新的 workspace。
+旧工作区快照可能用 `sdc.clock_list` 保存时钟。新的时序输入文件使用 `primary_clocks`。
+同时用这两个字段定义时钟会报错。
 
 `project set`/`unset`/`add`/`remove` 对 manifest 项目也走同一条原子更新路径，立即同步
 `project.json.base_design`；`project apply` 可把多项修改打包成一次原子 manifest 更新
@@ -1476,6 +1480,11 @@ workspace 作用域下 `--step STEP` 进一步把批次限制为该步骤可配�
 `parameter_not_applicable`），并把不带步骤的按步骤键补全为该步骤（`--step placement --set place.target_density=0.7`）；`--expected-revision`/`--command-id`/`--no-wait`
 承载自动化契约（见 §5.1）。
 
+当已发布的步骤产物已经包含本次修改时，可用
+`ecc param apply --workspace NAME --step STEP --set KEY=VALUE --commit-step-output`。
+所选步骤必须已成功，且是这批修改最早影响的步骤。ECC 保留该步骤的有效产物，
+只把后续步骤标为待运行。
+
 `param edit` 是 `param apply` 的交互形式，作用于项目（`ecc.toml`），或以
 `--workspace NAME` 作用于一个 workspace。它先列出参数组（各组参数数、覆盖数和待保存
 修改数），再列出组内参数的值、基准值（默认值，或该 workspace 自身覆盖之前的值）以及
@@ -1621,16 +1630,24 @@ ecc param set floorplan.pdn_generator.io_core_connect \
 ```bash
 ecc macro set INSTANCE --x X --y Y --orient ORIENT [--project DIR] [--workspace NAME] [--plain]
 ecc macro remove INSTANCE [--project DIR] [--workspace NAME] [--plain]
-ecc macro import PATH [--project DIR] [--workspace NAME] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
+ecc macro import PATH [--project DIR] [--workspace NAME] [--commit-step-output] [--expected-revision N] [--command-id TEXT] [--no-wait] [--plain]
 ecc macro show [--project DIR] [--workspace NAME] [--plain]
 ```
 
-含硬宏（SRAM 等）的设计默认在 `macro_placement` 步骤由 DreamPlace 自动摆放，结果写入 `config/macro_location.tcl`。`ecc macro` 管理手工摆放参数 `macro.placements`：坐标单位微米，实例以 `fixed` 状态提交。参数非空时 `macro_placement` 保留 load/save 流程但跳过 DreamPlace，由 `post_floorplan` 按该文件提交宏。方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
+使用 `ecc macro import PATH --workspace NAME --commit-step-output` 时，导入的摆放结果会替换
+已成功的 `macro_placement` 步骤的产物。ECC 核对生成的 Tcl 文件与摆放结果是否一致，
+摆放变化时只把后续步骤标为待运行。
+
+`macro_placement` 由 `ecc` 执行（插入 `lec@synthesis` 时目录为 `04_macro_placement_ecc/`）。默认的 `macro.engine = "ifp"` 使用原生 C++ iFP，在 CPU 上为 SRAM 等硬宏执行考虑设计规则（DRC）的解析式摆放。此步骤无需 GPU 或 DreamPlace。若要使用 DreamPlace，可执行 `ecc param set macro.engine dreamplace --workspace default`，或在 `ecc.toml` 的 `[params]` 下设置 `macro.engine = "dreamplace"`。后续标准单元布局等步骤使用 DreamPlace。
+
+通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置的 `macro.placements` 列表非空时，ECC 跳过两种自动引擎，照常加载和保存设计，保留生成的 `config/macro_location.tcl`。`post_floorplan` 按文件中的微米坐标将宏固定为 `fixed`，使用配置的 halo 和阻挡设置。
+
+方向取值 `R0`、`R90`、`R180`、`R270`、`MX`、`MY`、`MX90`、`MY90`；同一实例重复 `set` 为原地更新。`import` 解析 `placeInstance` 交接文件（微米、R 记法，跳过注释与 `setInstancePlacementStatus` 行）并**整表替换** `macro.placements`；空文件等于清空参数，畸形语句整体报错不写入。
 
 与 `ecc param` 相同的两种 scope：
 
 - 项目（默认）：写入 `ecc.toml` `[params.macro]`，在下一次新建 workspace（`ecc run` / `--overwrite`）或 `ecc workspace refresh` 时渲染进 Tcl；
-- `--workspace NAME`：写入该 workspace 的 `home/params.toml`，立即重生成 `config/macro_location.tcl`，并把 `macro_placement` 及其后缀标记为待执行，之后 `ecc run --workspace NAME` 从 `macro_placement` 续跑。
+- `--workspace NAME`：写入该 workspace 的 `home/params.toml`，默认立即重生成 `config/macro_location.tcl`，并把 `macro_placement` 及其后缀标记为待执行，之后 `ecc run --workspace NAME` 从 `macro_placement` 续跑。
 
 `ecc macro show --workspace NAME` 额外解析现有 `config/macro_location.tcl` 并输出 `file_placements` 与 `diverged`（文件与参数是否一致），便于发现手改文件或导入未落盘的差异。
 
@@ -1667,7 +1684,7 @@ $ ecc macro remove u_ram1
 ```bash
 ecc macro set u_ram0 --x 120.0 --y 80.0 --orient MY --workspace default
 ecc run --workspace default                 # 从 macro_placement 续跑，下游步骤一并重跑
-ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 DreamPlace 自动摆放，再续跑即回到自动结果
+ecc macro remove u_ram0 --workspace default # 未强制手摆时，删空后恢复所选自动引擎
 ```
 
 把一份现成的 `macro_location.tcl`（例如另一工程或 Chip Viewer 手摆导出的文件）导入为手工摆放：
@@ -1675,7 +1692,7 @@ ecc macro remove u_ram0 --workspace default # 删除最后一个条目后恢复 
 ```bash
 ecc macro import /path/to/macro_location.tcl --workspace default
 ecc macro show --workspace default          # file_placements 与 placements 一致、diverged 为 False
-ecc run --workspace default                 # 跳过 DreamPlace，post_floorplan 按文件提交宏
+ecc run --workspace default                 # 跳过自动宏摆放，post_floorplan 按文件提交宏
 ```
 
 实例名必须存在于设计中，且必须列出全部硬宏——`post_floorplan` 会按缺失实例名报错；`macro_location.tcl` 是生成物，不支持手工编辑（未设置该参数时重跑 `macro_placement` 会重新生成）。交接文件格式与三阶段 floorplan 细节见 [floorplan-flow.cn.md](floorplan-flow.cn.md)，参数说明见[配置参考 §1.5](ecc-config-ref.cn.md)。
@@ -2050,6 +2067,8 @@ ecc report checklist --project gcd
 
 ### 12.4 step — 单步骤 feature / analysis / checklist 报告（只读预览）
 
+按步骤查指标 ID、计算方法、单位及缺失条件，见 [逐步骤指标参考](ecc-step-metrics.cn.md)。
+
 直接在终端预览**单个 step** 的三类产物，不写任何文件、不刷新任何快照（与 `report qor/checklist` 不同，本命令不加载 Workspace，因此不会触发配置迁移或追加 workspace 日志）。它是 `ecc status` 的深挖对应物：`status` 回答"run 跑到哪了"，`report step` 回答"这一步到底发生了什么"：
 
 - 不带参数：全部 step 概览表（状态、runtime、峰值内存、指标数、quality、checklist 状态）
@@ -2071,7 +2090,7 @@ $ ecc report step --workspace default
   synthesis              yosys        success   0:0:17   1165.89  10      pass     ready
   lec@synthesis          kepler_formal success   0:0:1    0.164    -       -        ready
   pre_floorplan          ecc          success   0:0:1    97.516   -       -        ready
-  macro_placement        dreamplace   success   0:0:5    97.516   -       -        ready
+  macro_placement        ecc          success   0:0:5    97.516   -       -        ready
   post_floorplan         ecc          success   0:0:1    97.516   11      pass     ready
   ...
   drc                    ecc          success   0:0:3    42.0     12      blocked  blocked (1 blocked)
@@ -2341,6 +2360,10 @@ ecc report project --project /path/to/project --plain
 
 读取清单中全部工作区，包括 archived 和合法外部工作区，不扫描无关项目子目录。
 每行包含 workspace、QoR 分数、flow 总状态、清单状态，以及 step/tool 状态列。
+判断运行进度请看 **Flow**（`flow_status`），它读取工作区的 `home/flow.json`。
+**Manifest**（`manifest_status`）显示 `project.json` 中为兼容旧版保留的登记状态。
+运行过程不会更新这个字段，因此流程结束后它仍可能显示 `not_started`。
+
 列集按清单与各 flow 的已有顺序取并集，与 QoR 排序后的行顺序无关；不声称
 不同 flow 存在统一执行拓扑。相同步骤使用不同 tool 时是不同列。
 
@@ -2450,6 +2473,16 @@ Linux 图形环境时，也会返回独立的诊断，不会静默切换到其�
 ```bash
 ecc gdsview --workspace default --step harden
 ```
+
+## 13.5. defview — 从 DEF 生成几何数据
+
+```bash
+ecc defview --def layout.def.gz --workspace baseline --json
+```
+
+用 `--def` 指定 `.def` 或 `.def.gz` 文件。ECC 使用所选工作区的 LEF 和参数，
+将几何数据写入 `<workspace>/defview/`。成功时，JSON 记录的 `geometry`、
+`geometry_manifest` 和 `log` 分别给出几何数据、几何清单和日志的路径。
 
 ## 14. chipview — 打开保存的 geometry 版图
 
@@ -2576,7 +2609,7 @@ ecc run --workspace pnr --from prefloorplan --to routing
 
 ```bash
 ecc macro set u_ram0 --x 10 --y 20.5 --orient R0 --workspace default
-ecc run --workspace default   # 从 macro_placement 续跑：跳过 DreamPlace，按手工位置提交宏
+ecc run --workspace default   # 从 macro_placement 续跑：跳过自动宏摆放，按手工位置提交宏
 ecc macro show --workspace default
 ```
 

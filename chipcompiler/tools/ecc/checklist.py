@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-import glob
 import os
+import zlib
 from pathlib import Path
 
 from chipcompiler.data import (
@@ -14,6 +14,9 @@ from chipcompiler.data import (
 from chipcompiler.tools.ecc.qor_metrics import QorMetrics
 from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
 from chipcompiler.utility import json_read
+from chipcompiler.utility.compressed_io import open_text_maybe_gzip
+
+from .spef_io import published_spefs, spef_logical_stem
 
 
 class EccChecklist:
@@ -140,12 +143,13 @@ class EccChecklist:
             return True
 
         try:
-            with open(path, encoding="utf-8", errors="ignore") as file:
-                content = file.read()
-        except OSError:
+            with open_text_maybe_gzip(path, errors="ignore") as file:
+                remaining = set(text_tokens)
+                for line in file:
+                    remaining = {token for token in remaining if token not in line}
+            return not remaining
+        except (OSError, EOFError, zlib.error):
             return False
-
-        return all(token in content for token in text_tokens)
 
     def to_float(self, value, default: float | None = None) -> float | None:
         try:
@@ -555,20 +559,19 @@ class EccRcxChecklist(EccChecklist):
         # step's own list in place (a later reader of step.output.spef sees the
         # discovered output-dir SPEFs); only the legacy string case is wrapped
         # into a fresh local list.
-        spef_paths: list = [spef_value] if isinstance(spef_value, str) else spef_value
+        spef_paths = [Path(spef_value)] if isinstance(spef_value, str) else spef_value
 
         output_dir = self.workspace_step.output.dir or ""
         if output_dir and os.path.isdir(output_dir):
-            spef_paths.extend(glob.glob(os.path.join(output_dir, "*.spef")))
+            found = published_spefs(Path(output_dir))
+            by_corner = {spef_logical_stem(path): path for path in (*spef_paths, *found)}
+            spef_paths[:] = list(by_corner.values())
 
-        return sorted({path for path in spef_paths if path})
+        return sorted(str(path) for path in spef_paths if path)
 
     def spef_corner_name(self, spef_path: str) -> str:
         design_name = self.workspace.design.top_module or self.workspace.design.name
-        name = os.path.basename(spef_path)
-        if name.endswith(".spef"):
-            name = name[:-5]
-
+        name = spef_logical_stem(spef_path)
         prefix = f"{design_name}_" if design_name else ""
         if prefix and name.startswith(prefix):
             name = name[len(prefix) :]

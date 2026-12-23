@@ -298,7 +298,7 @@ def test_terminal_selection_is_written_once_confirmed(
     rc = cli_main.run(["flow", "edit", "--project", project_dir, *args])
 
     assert rc == 0
-    assert "✔ wrote [flow] to" in capsys.readouterr().out
+    assert "+ wrote [flow] to" in capsys.readouterr().out
     assert _toml(project_dir)["flow"]["skip_steps"] == []
 
 

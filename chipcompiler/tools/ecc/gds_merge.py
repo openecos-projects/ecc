@@ -6,9 +6,11 @@ poly, contacts, ...) of standard cells, IO cells and macros are missing. This
 module fills those cells from the PDK's own GDS libraries with KLayout.
 """
 
+import gzip
 import hashlib
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -33,21 +35,27 @@ HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
 _LEF_SUFFIXES = ("_ecos", "_ant")
 _ABSTRACT_GDS_ADVISORY = (
-    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) — not foundry tapeout GDS"
+    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) - not foundry tapeout GDS"
 )
 _MISSING_METADATA_ADVISORY = (
-    "Harden GDS merge status was not recorded — cannot verify whether standard-cell and IO GDS"
+    "Harden GDS merge status was not recorded - cannot verify whether standard-cell and IO GDS"
     " layouts were merged"
 )
 _UNREADABLE_METADATA_ADVISORY = (
-    "Harden GDS merge metadata is unreadable — cannot verify whether standard-cell and IO GDS"
+    "Harden GDS merge metadata is unreadable - cannot verify whether standard-cell and IO GDS"
     " layouts were merged"
 )
 _MISMATCHED_METADATA_ADVISORY = (
-    "Harden GDS merge metadata does not match the current GDS file — cannot verify whether"
+    "Harden GDS merge metadata does not match the current GDS file - cannot verify whether"
     " standard-cell and IO GDS layouts were merged"
 )
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
+# On a matched Master_<cell>, every abstract shape but the boundary marker is
+# cleared before the PDK layout is copied in, so LEF pin/obstruction rectangles
+# on mask layers do not short real geometry in post-harden DRC, density,
+# antenna and LVS. (351, 12) is ICS55's CHIPBLK layer; on a PDK whose boundary
+# marker sits elsewhere the marker is cleared too, which loses no mask geometry.
+_PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
 
 
 @dataclass
@@ -100,6 +108,43 @@ def pdk_gds_files(pdk: PDK) -> list[Path]:
     return derive_gds_from_lefs(pdk.lefs)
 
 
+def _block_masters(path: Path) -> set[str]:
+    """Collect LEF BLOCK declarations without treating standard cells or pads as macros."""
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+        text = re.sub(r"#[^\n]*", "", stream.read())
+    # CLASS is a macro attribute. Only the first CLASS in each MACRO belongs
+    # to that master, not a CLASS in a later macro.
+    masters = set()
+    for block in re.split(r"(?im)^\s*MACRO\s+", text)[1:]:
+        name = re.match(r"(\S+)", block)
+        kind = re.search(r"(?i)\bCLASS\s+(\w+)", block)
+        if name and kind and kind[1].upper() == "BLOCK":
+            masters.add(name[1])
+    return masters
+
+
+def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
+    """Check names available to stream-out, without loading layout geometry."""
+    missing = {name for lef in lefs for name in _block_masters(lef)}
+    if not missing:
+        return []
+
+    import klayout.db as db
+
+    options = db.LoadLayoutOptions()
+    options.create_other_layers = False
+    for path in libraries:
+        layout = db.Layout()
+        layout.read(str(path), options)
+        missing.difference_update(
+            cell.name for cell in layout.each_cell() if not cell.is_ghost_cell()
+        )
+        if not missing:
+            break
+    return sorted(missing)
+
+
 def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
@@ -108,8 +153,9 @@ def merge_pdk_gds(
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
     The file is rewritten in place (atomically) only when at least one cell is merged.
-    The abstract cell's own shapes are kept, so the LEF boundary marker survives; the
-    PDK content is added on top.
+    Matched abstract cells have non-boundary shapes cleared before copying the PDK
+    layout so LEF pin/obstruction rectangles do not pollute mask layers; unmatched
+    cells remain untouched.
     """
     import klayout.db as db
 
@@ -135,7 +181,12 @@ def merge_pdk_gds(
         library.read(str(library_path))
         for name in [name for name in pending if library.has_cell(name)]:
             pending.pop(name)
-            masters[name].copy_tree(library.cell(name))
+            master = masters[name]
+            for layer_idx in layout.layer_indexes():
+                info = layout.get_info(layer_idx)
+                if (info.layer, info.datatype) not in _PRESERVED_MASTER_LAYERS:
+                    master.shapes(layer_idx).clear()
+            master.copy_tree(library.cell(name))
             result.merged.append(name)
 
     result.missing = sorted(pending)
@@ -192,7 +243,7 @@ def _merge_outcome(
         if result.merged:
             advisory = (
                 f"GDS has {len(result.missing)} unmerged abstract cell master(s)"
-                " — not foundry tapeout GDS"
+                " - not foundry tapeout GDS"
             )
             return GdsMergeOutcome(
                 "partial", len(result.merged), len(result.missing), gds_sha256, advisory
@@ -321,12 +372,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     gds_path = Path(step.output.gds) if step.output.gds else None
     if gds_path is None:
         return True
-    metadata = gds_merge_metadata_path(gds_path) if step.name == StepEnum.HARDEN.value else None
+    metadata = gds_merge_metadata_path(gds_path)
+    harden = step.name == StepEnum.HARDEN
+    if not harden or not gds_path.is_file():
+        metadata.unlink(missing_ok=True)
     if not gds_path.is_file():
-        if metadata is not None:
-            metadata.unlink(missing_ok=True)
         return True
-    if metadata is not None:
+    if harden:
         from chipcompiler.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
@@ -339,7 +391,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
     libraries = pdk_gds_files(workspace.pdk)
-    if not libraries and metadata is None:
+    if not libraries and not harden:
         workspace.logger.warning(
             "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
         )
@@ -347,7 +399,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     try:
         result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
     except Exception as exc:
-        if metadata is not None:
+        if harden:
             from chipcompiler.diagnostics.origin import tool_error
 
             raise tool_error(
@@ -360,11 +412,11 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
             ) from exc
         workspace.logger.error("Failed to merge PDK GDS into %s: %s", gds_path, exc)
         return False
-    if metadata is not None:
+    if harden or step.name == StepEnum.FILLER:
         outcome = _merge_outcome(libraries, result, _file_sha256(gds_path))
         if outcome.advisory:
             workspace.logger.warning("%s: %s", gds_path, outcome.advisory)
         if not json_write(metadata, outcome.to_dict()):
-            workspace.logger.error("Failed to record Harden GDS merge outcome in %s", metadata)
+            workspace.logger.error("Failed to record GDS merge outcome in %s", metadata)
             return False
     return True

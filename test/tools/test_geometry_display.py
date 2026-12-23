@@ -157,7 +157,7 @@ def test_copy_failure_keeps_old_manifest_and_removes_partial_publication(tmp_pat
     def fail(*args):
         raise OSError("disk full")
 
-    monkeypatch.setattr("chipcompiler.tools.geometry_display.shutil.copyfile", fail)
+    monkeypatch.setattr("chipcompiler.tools.geometry_display.link_or_copy_atomic", fail)
     with pytest.raises(OSError, match="disk full"):
         publish(step, 0)
     assert manifest.read_bytes() == before
@@ -171,7 +171,7 @@ def test_replay_index_reuses_geometry_without_opening_large_text_report(tmp_path
     step.name = "power_analysis"
     asset(tmp_path / "data/power.gdisplay")
     publish(step, 0)
-    text_report = tmp_path / "data/pw/power_reporter/instance_power.tsv"
+    text_report = tmp_path / "data/pw/power_reporter/power.tsv"
     text_report.parent.mkdir(parents=True)
     text_report.write_text("invalid legacy report: must not be decoded")
     attempt = tmp_path / "attempt"
@@ -275,37 +275,6 @@ def test_display_index_handles_invalid_asset_whitespace_and_stale_manifest(tmp_p
     asset(tmp_path / "data/current.gdisplay")
     with pytest.raises(ValueError, match="Missing dbu_per_micron in geometry manifest"):
         publish(step, 0)
-
-
-def test_emir_legacy_sha_matches_manifest_after_feature_display_publication(tmp_path, monkeypatch):
-    import hashlib
-
-    from chipcompiler.tools import eda
-    from chipcompiler.tools.ecc.emir_artifacts import publish_ir_snapshot
-
-    workspace = Workspace(directory=tmp_path)
-    manifest = Path(step_at(tmp_path).output.geometry_manifest)
-    step = EccStep(name="emir", directory=tmp_path, output=EccOutput(geometry_manifest=manifest))
-    data = tmp_path / "data/emir"
-    step.data.steps = {"emir": data}
-
-    def analyze(*_):
-        report = data / "emir_reporter/ir_drop.json"
-        report.parent.mkdir(parents=True)
-        report.write_text(
-            json.dumps(
-                dict(schema="ecos.emir.ir.v1", coordinate_unit="dbu", dbu_per_micron=1000, views=[])
-            )
-        )
-        publish_ir_snapshot(data, manifest)
-        asset(tmp_path / "feature/result.gdisplay", kind="em")
-        return True
-
-    monkeypatch.setattr(eda, "_run_step", analyze)
-    assert eda.run_step(workspace, step)
-    assert published(step)
-    legacy = json.loads((manifest.parent / "ir/ir_drop.json").read_text())
-    assert legacy["geometry_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
 def test_invalidate_holds_display_lock_and_cleans_up_failed_replace(tmp_path, monkeypatch):

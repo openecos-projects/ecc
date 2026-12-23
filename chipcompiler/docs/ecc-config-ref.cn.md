@@ -10,7 +10,7 @@
 ## 0. 配置体系总览
 
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定，例如随 ECC 提供的 ICS55 配置为 5。
+STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
@@ -45,8 +45,10 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 ├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # 综合步骤的"配置"（Tcl 变量，非 JSON）
 ├── NN_lec@synthesis_kepler_formal/  # 插入的 RTL vs 网表 SEC 检查（data/lec_config.yaml、data/rtl.f）
+├── NN_macro_placement_ecc/
+│   └── data/macro/floorplan_ecc_macro.json  # iFP 运行时输入
 ├── NN_placement_dreamplace/
-│   └── config/dreamplace_ecc.json  # 该步骤自己的 DreamPlace 配置（macro_placement、
+│   └── config/dreamplace_ecc.json  # 该步骤自己的 DreamPlace 配置（
 │                                   # diff_opt、diff_sizing、legalization、timing_optimization 同理）
 ├── NN_timing_optimization_sizer/
 │   └── script/<design>.{env_file,cmd_file}  # 自动生成的 Sizer 配置
@@ -62,7 +64,7 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 ```mermaid
 graph LR
     A["ecc.toml [params]<br/>/ ecc run --set"] -->|"规范参数 + 每步骤直配 schema"| B["home/params.toml<br/>(params + config_overrides)"]
-    C["PDK 描述<br/>(data/pdk.py)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
+    C["PDK 描述<br/>(data/pdk/)"] -->|"buffers / tap / endcap<br/>site / liberty corners"| B
     B -->|"参数→字段目标<br/>derive_parameter_configs"| D["config/*.json"]
     B -->|"该步骤的 step_params"| G["&lt;step dir&gt;/config/dreamplace_ecc.json"]
     D -->|"DreamPlace 基线"| G
@@ -87,9 +89,9 @@ graph LR
 |---|---|---|---|
 | synthesis | ✓（仅 `INPUT.lib_path`） | `global_var.tcl`（Tcl） | Yosys 用 Tcl 变量驱动，不走 JSON；从 `db_ecc.json` 读取额外 Liberty 文件 |
 | lec@&lt;step&gt; | — | 引擎生成配置 | 插入的 LEC 检查（`[flow] insert_steps`）；`lec@synthesis` 比较 RTL 与综合后网表，其他插入检查比较该步骤网表与综合网表；kepler-formal（YAML）；未证明时步骤失败并终止后续流程，见 §11 |
-| pre_floorplan | ✓ | `floorplan_ecc.json` | 自动宏布局 |
-| macro_placement | — | 步骤 `config/dreamplace_ecc.json` + `macro_location.tcl` | 写入 Tcl 宏摆放交接文件（设置了 `macro.placements` 时跳过 DreamPlace，见 §1.5） |
-| post_floorplan | ✓ | `floorplan_ecc.json` + `macro_location.tcl` | 读取 Tcl 宏摆放交接文件 |
+| pre_floorplan | ✓ | `floorplan_ecc.json` | 初始 die 和 core 规划 |
+| macro_placement | ✓ | `floorplan_ecc.json`（`macro_placer`）、`routing_ecc.json`（布线层上下限）、`macro_location.tcl` | ECC 默认运行 iFP，手摆时保留交接文件（见 §1.5） |
+| post_floorplan | ✓ | `floorplan_ecc.json`、`routing_ecc.json`（布线层上下限）、`macro_location.tcl` | 读取 Tcl 宏摆放交接文件 |
 | preplace | ✓ | `sizer_ecc.json` + `sta_ecc.json`（`liberty`）+ `routing_ecc.json`（层范围） | Sizer 读取 MIN corner Liberty、布线层范围和 hold 阶段设置 |
 | placement | — | 步骤 `config/dreamplace_ecc.json` + `sta_ecc.json` | 由 workspace 基线加该步骤自己的值解析而来；时序驱动布局把 `sta_ecc.json` 交给原生时序引擎 |
 | diff_sizing | — | 步骤 `config/dreamplace_ecc.json` + `sta_ecc.json` | 独立可微 sizing，使用自己的 DreamPlace 取值 |
@@ -262,7 +264,7 @@ DEF、网表、GDS、报告和分析不受影响。关闭期间，即使 `geomet
 
 ### 1.6 按步骤的 DreamPlace 参数
 
-主目标为 DreamPlace 配置的参数（`place.*`、`legalization.*`、diff_opt 与 diff_sizing 参数）**每个流程步骤各有一个取值**：macro_placement、placement、diff_opt、diff_sizing、legalization 以及 timing_optimization 的内部合法化，各自由 workspace 基线 `config/dreamplace_ecc.json` 加该步骤的取值解析出 `<step dir>/config/dreamplace_ecc.json`，步骤之间不会互相改写。参数只能设置在其 `applies` 声明的步骤上（见 `ecc param show KEY`）；legalization 只接受 `legalization.*` 参数；不带步骤设置按步骤参数会返回 `parameter_step_required`。
+主目标为 DreamPlace 配置的参数（`place.*`、`legalization.*`、diff_opt 与 diff_sizing 参数）**每个流程步骤各有一个取值**。placement、diff_opt、diff_sizing、legalization 以及 timing_optimization 的内部合法化，各自由 workspace 基线 `config/dreamplace_ecc.json` 加该步骤的取值解析出 `<step dir>/config/dreamplace_ecc.json`，步骤之间不会互相改写。参数只能设置在其 `applies` 声明的步骤上（见 `ecc param show KEY`）；legalization 只接受 `legalization.*` 参数；不带步骤设置按步骤参数会返回 `parameter_step_required`。
 
 步骤写在键里，形如 `<step>:<param>`：
 
@@ -278,11 +280,13 @@ ecc run --set placement:place.num_threads=12
 target_density = 0.7
 ```
 
-在 workspace 中，取值保存在 `params.toml` 的 `[params.step_params.<step>]` 下，journal 记录带有 `step`，修改只从该步骤开始失效。`route.bottom_layer`/`route.top_layer` 仍为 workspace 级（不带步骤的键）。workspace 级参数的修改会从读取其任一目标配置的最早 flow 步骤开始失效：`route.bottom_layer` 还会写入 floorplan 的 db 配置，因此从 pre_floorplan 开始失效；`route.top_layer` 供给 DreamPlace 的 gpugr 层，因此从 macro_placement/placement 开始失效。
+在 workspace 中，取值保存在 `params.toml` 的 `[params.step_params.<step>]` 下，journal 记录带有 `step`，修改只从该步骤开始失效。`route.bottom_layer`/`route.top_layer` 仍为 workspace 级（不带步骤的键）。workspace 级参数的修改会从读取其任一目标配置的最早 flow 步骤开始失效：`route.bottom_layer` 还会写入 floorplan 的 db 配置，因此从 pre_floorplan 开始失效；`macro_placement` 读取 `route.top_layer` 来设置 iFP 宏保护，因此完整流程从该步骤开始失效。
 
-### 1.5 手工宏摆放（`ecc macro`）
+### 1.5 宏摆放引擎与手工摆放（`ecc macro`）
 
-`macro.placements` 保存手工硬宏摆放，取值为 `{instance, x, y, orientation}` 对象的 JSON 数组（坐标单位微米；实例以 `fixed` 状态提交）。它与 §1.1 的语义参数同类——不写入任何 `config/*.json` 字段，而是在创建或刷新 workspace 配置时渲染进 `config/macro_location.tcl`。只要它非空，`macro_placement` 保留 load/save 流程但跳过 DreamPlace 宏摆放、保留生成的交接文件；`post_floorplan` 随后依据该文件提交宏。清空该参数即恢复 DreamPlace 自动摆放。
+`macro_placement` 由 `ecc` 执行（插入 `lec@synthesis` 时目录为 `04_macro_placement_ecc/`）。默认的 `macro.engine = "ifp"` 使用原生 C++ iFP 在 CPU 上进行考虑设计规则（DRC）的解析式宏摆放，无需 GPU 或 DreamPlace。若要使用 DreamPlace，可在 `ecc.toml` 的 `[params]` 下设置 `macro.engine = "dreamplace"`。仅在使用该引擎自动摆放宏时才需要步骤目录中的 `config/dreamplace_ecc.json`。
+
+`macro.placements` 是由 `{instance, x, y, orientation}` 对象组成的 JSON 数组，坐标单位为微米。可通过 `ecc macro`、Chip Viewer 或 `ecc.toml` 设置。创建或刷新工作区时，ECC 将其写入 `config/macro_location.tcl`。列表非空时跳过自动摆放，照常加载和保存设计。`post_floorplan` 按 Tcl 文件固定宏，使用配置的 halo 和阻挡设置。未强制手摆时，清空列表即可恢复所选自动引擎。
 
 | 命令 | 作用 |
 |---|---|
@@ -380,6 +384,29 @@ ECC-FE 报告设计没有时钟（交接清单中 `clock_port_source: "none"`）
 - 综合以该频率作为 ABC 延迟目标。
 - 生成的约束用虚拟时钟检查设计：没有时钟源的 `create_clock -name VCLK -period <1000 / 频率>`，并对全部输入、输出设置相对它的 `set_input_delay 0` 和 `set_output_delay 0`。STA 给出输入到输出路径的 setup 和 hold 结果，检查清单据此判定通过或不通过。虚拟时钟没有时钟树，post-CTS 约束不对它做时钟传播。
 
+### 1.9 KLayout GDS 签核（`flow.klayout_signoff`）
+
+`harden` 之后，ECC 可以用 KLayout 完成并检查全掩模 GDS：`chip_finish`、`dummy_fill`、`gds_drc`、`density_check`、`gds_antenna` 和 `gds_lvs`。这些步骤需要 KLayout 和 PDK 的签核规则文件，因此只有项目显式开启时才会构建：
+
+```bash
+ecc project set flow.klayout_signoff true
+```
+
+- 未设置 `flow.klayout_signoff` 或设为 `false` 时，流程与以前一样在 `harden` 结束，运行中不会出现这六个步骤。
+- 设为 `true` 时，这六个步骤在 `harden` 之后运行。仍可用 `flow.skip_steps` 跳过其中某一步，例如 `skip_steps = ["gds_lvs"]`。
+- `skip_steps = []` 只表示没有额外跳过的步骤，并不会开启 KLayout 签核。
+- 已开启的步骤在缺少 KLayout、PDK 规则文件或其处理模块时会失败，并在 ledger 中记录原因，绝不会静默通过。
+- 该值必须是布尔值，其他值会被拒绝。
+
+`gds_lvs.mode` 决定 LVS 如何对待标准单元：
+
+- `transistor`（默认）逐个器件对比每个标准单元与 PDK CDL。
+- `blackbox` 只按引脚对比标准单元，检查单元之间的连线（抽象 LVS，即 LibreLane 的默认做法）。适用于标准单元已单独验证，或某个单元的 CDL 与版图的器件折叠方式不一致时。
+
+```bash
+ecc param set gds_lvs.mode blackbox
+```
+
 ## 2. 公共配置：db_ecc.json
 
 所有 ecc 工具步骤共用。每个步骤启动时先用它把 LEF/DEF/网表/LIB 载入内存数据库（subflow 的 "load data" 阶段）。`INPUT.def_path/verilog_path` 与 `OUTPUT.output_dir_path` 三个字段**每步运行前被重写**，实现步骤间文件链。
@@ -437,21 +464,22 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 
 ## 4. floorplan（ecc-tools）
 
-配置 `floorplan_ecc.json` 由 `pre_floorplan` 和 `post_floorplan` 共享。`pre_floorplan` 在配置了 `clock` 时先标记时钟网络，再派生 `floorplan_ecc_simple.json`（`macro_placer.file_path` 为空），然后执行 load data → init simple floorplan → save data。`macro_placement` 执行仅宏单元摆放，并通过 `tcl_save` 写入 `config/macro_location.tcl` 形成交接检查点（设置了 `macro.placements` 参数时跳过 DreamPlace，交接文件改由配置刷新渲染，见 §1.5）。`post_floorplan` 令 `macro_placer.file_path` 指向该文件，再执行 load data → init/run floorplan → create tracks → placement IO pins → tap cells → PDN → save data → analysis。ECC 只用 `file_path` 指定宏位置来源，刷新旧配置时会移除 `macro_placer.mode`；iFP 对旧 `auto`/`file` 值的兼容不影响该规则，IO placer 的模式不变。
+三个 ECC 阶段共享 `floorplan_ecc.json`。`pre_floorplan` 标记已配置的时钟网络，并用 `floorplan_ecc_simple.json` 建立初始布局。iFP 宏摆放使用步骤目录 `data/macro/` 下的配置副本。两个副本均清空 `macro_placer.file_path`。自动摆放通过 `tcl_save` 写出 `config/macro_location.tcl`，手工摆放则在配置刷新时生成该文件（见 §1.5）。
+
+`post_floorplan` 将 `macro_placer.file_path` 指向交接文件，随后完成 tracks、IO pin、tap cell、PDN、输出和分析。交接文件与 iFP 输出一致时，ECC 使用 `floorplan_ecc_post.json`，默认启用自适应间距、动态摆放 halo 和单层布线阻挡，并在本次运行中将 `macro_routing_halo` 设为零。手工摆放使用配置的 halo。刷新配置时，ECC 移除 `macro_placer.mode`，仅通过 `macro_placer.file_path` 选择宏位置来源，不修改 IO placer 的模式。
 
 ### ifp（iFP 布图引擎）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `temp_directory_path` | 每步生成 → `NN_pre_floorplan_ecc/data/fp` 或 `NN_post_floorplan_ecc/data/fp` | iFP 中间数据目录 |
+| `temp_directory_path` | 前后两个阶段使用 `data/fp`，宏摆放使用 `data/macro` | 步骤目录下的 iFP 中间数据目录 |
 | `thread_number` | 16 | 并行线程数 |
 
 ### macro_placer（宏摆放）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `mode` | `auto` | `auto` 自动摆放宏单元；`file` 从 `file_path` 读取宏位置 |
-| `file_path` | `""` | `mode=file` 时使用的宏位置文件；流程固定指向 `config/macro_location.tcl` |
+| `file_path` | `""` | `post_floorplan` 通过此字段读取 `config/macro_location.tcl` |
 | `macro_placement_halo` | 3.0 | 宏单元布置 halo（µm，禁止标准单元靠近的范围） |
 | `macro_routing_halo` | 3.0 | 宏单元绕线 halo（µm，禁止绕线的范围） |
 
@@ -473,6 +501,8 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 | `mode` | `auto` | `auto` 自动摆放 IO 引脚；`file` 从 `file_path` 读取 IO 引脚位置；`io_cell` 自动摆放 IO pad 单元 |
 | `file_path` | `""` | `mode=file` 时使用的 IO 引脚位置文件 |
 | `io_layer_list` | `["MET3","MET4"]` | IO 引脚允许的金属层 |
+| `io_cell.mode` | `auto` | `auto` 由 iFP 自动摆放 IO ring；`file` 按 `io_cell.file_path` 摆放每个 ring 单元 |
+| `io_cell.file_path` | `""` | `io_cell.mode=file` 时必填：IO cell 摆放文件（绝对路径） |
 | `io_cell.definition_file_path` | `""` | `io_cell` 模式必填：定义 corner、信号、电源及 filler 单元的 JSON |
 | `io_cell.power.target_group_spacing` | 1000.0 | IO 电源组的目标间距（µm），必须大于 0 |
 | `io_cell.auto_resize.enable` | `true` | IO ring 放不下时，允许 iFP 扩大 die |
@@ -494,6 +524,42 @@ iFP 按生成的 floorplan 配置所在目录解析相对路径，不是项目�
 `floorplan.pdn_generator.global_connect` 配置定义中电源网络与引脚的连接，
 并为 IO ring 留出足够的 core margin。定义文件由用户或 PDK 提供；ECC 不推测
 IO 单元类型，也不会自动往 RTL 插入信号 IO cell。
+
+`auto` 模式下，iFP 按网表顺序把信号 pad 轮流分到各边（下、右、上、左），
+再在其间补上电源组和 filler。若要指定每个 pad 的位置，请用文件摆放 ring：
+
+```bash
+ecc param apply --project "$PROJECT_DIR" \
+  --set floorplan.io_placer.mode=io_cell \
+  --set floorplan.io_placer.io_cell.mode=file \
+  --set "floorplan.io_placer.io_cell.file_path=/absolute/path/io_ring.txt" \
+  --set floorplan.die_builder.mode=die_size \
+  --set floorplan.die_builder.die_size.width_micron=1200 \
+  --set floorplan.die_builder.die_size.height_micron=1200
+```
+
+文件每行一个 ring 单元，`#` 之后为注释：
+
+```text
+# instance   edge    offset_um  [master]  [orient]
+u_pad_clk    bottom  120.0
+IO_VDD_B0    bottom  150.0      PVDD1
+FILL_B0      bottom  180.0      PFILL10
+```
+
+- `edge` 取 `bottom`、`right`、`top` 或 `left`。`offset_um` 从该边起点的
+  角逆时针计量：下边从左、右边从下、上边从右、左边从上。每边第一个单元从
+  corner 单元的尺寸处开始。
+- 网表中的 pad 只需写实例名；网表中没有的单元（电源 pad、ring 单元、filler）
+  还需写 master。`orient` 默认取该边的方向。
+- 四个 corner 由 iFP 自动摆放。每边的单元须从角到角完整覆盖、无空隙或重叠，
+  电源 pad 须符合定义文件中的组顺序和目标间距，网表中的每个信号 pad 都必须出现。
+- 文件模式会关闭 `io_cell.auto_resize`，因此请固定 die 尺寸
+  （`die_builder.mode=die_size`）。简便做法：先用 `auto` 跑一次，再从其
+  floorplan DEF 中复制摆放结果和 die 尺寸。
+
+ECC 在 `pre_floorplan` 和 `post_floorplan` 之前检查：文件模式要求
+`floorplan.io_placer.mode=io_cell` 且文件存在；文件内容由 iFP 检查。
 
 核心与 IO 使用不同电源（如 VDD/VSS、VDDIO/VSSIO）时，还须明确哪组已声明的
 网络供给核心 rail 和 stripe：
@@ -538,9 +604,9 @@ T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90�
 | `stripe`（MET4/MET5） | 宽 1.0、间距 16.0、偏移 0.5 | 电源条带：层/宽度/间距（pitch）/偏移（µm） |
 | `connect_layers` | MET1–MET4、MET4–MET5 | 相邻层电源过孔连接对 |
 
-## 5. macro placement / placement / diff_sizing / legalization（DreamPlace）
+## 5. DreamPlace 配置（placement、diff_sizing、legalization 和可选的宏摆放）
 
-每个步骤由 workspace 基线 `config/dreamplace_ecc.json` 和自己的取值（§1.6）解析出 `<step dir>/config/dreamplace_ecc.json`，再设置 `def_input`、`verilog_input`、`result_dir`。`macro_placement` 使用 `NN_macro_placement_dreamplace/data/macro`；placement 读取 post-floorplan 输出并使用 `NN_placement_dreamplace/data/pl`；`diff_sizing` 与其他 DreamPlace 步骤一样解析自己的步骤文件（带有自己的 diff-sizing 默认值）；legalization 读取 CTS 输出并使用 `NN_legalization_dreamplace/data/pl`。参数即上游 DreamPlace 的 JSON 参数集，分组解释如下（默认值 = 模板值；`*` = 用户参数映射点）。
+每个步骤由 workspace 基线 `config/dreamplace_ecc.json` 和自己的取值（§1.6）解析出 `<step dir>/config/dreamplace_ecc.json`，再设置 `def_input`、`verilog_input`、`result_dir`。选择 DreamPlace 自动摆放宏时，`macro_placement` 使用 `NN_macro_placement_ecc/data/macro`；placement 读取 post-floorplan 输出并使用 `NN_placement_dreamplace/data/pl`；`diff_sizing` 与其他 DreamPlace 步骤一样解析自己的步骤文件（带有自己的 diff-sizing 默认值）；legalization 读取 CTS 输出并使用 `NN_legalization_dreamplace/data/pl`。下表按功能列出 JSON 参数。默认值来自模板，星号（`*`）表示对应的用户参数。
 
 ### 输入输出
 
@@ -564,7 +630,7 @@ T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90�
 | `enable_fillers` | 0 | 独立布局阶段不插入 filler |
 | `routability_opt_flag` | 1 `*place.routability_opt_flag` | 绕线拥塞驱动的布局优化 |
 | `timing_opt_flag` / `timing_eval_flag` | 0 / 1 | 旧版时序优化开关关闭；启用时序评估 |
-| `macro_place_flag` | 0 | 专用 `macro_placement` 步骤会启用该开关 |
+| `macro_place_flag` | 0 | 由 DreamPlace 执行 `macro_placement` 时启用 |
 | `plot_flag` / `get_congestion_map` / `evaluate_pl` | 1 / 0 / 0 | 出图 / 拥塞图导出 / 布局评估 |
 | `dump_global_place_solution_flag` / `dump_legalize_solution_flag` | 0 | 导出中间解 |
 
@@ -929,20 +995,20 @@ GPUGR 默认继承 workspace 的 `bottom_layer`/`top_layer`。placement 步骤�
 
 ## 6. timing optimization（Sizer）
 
-Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。ECC 自己的 Sizer 配置提供 hold pass 控制项，完整命令行仍由生成的脚本承载。
+Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 setup Sizer；若 `sta_ecc.json` 声明了 `MIN` corner，先用 DreamPlace 对 setup 输出做一次时序驱动详细布局（Timing-Driven DP）以收敛线长并保护关键路径，再同时加载主 corner（`-lib`）与 `MIN` corner（`-minlib`）执行双 corner `-hold_only` 修复，最后用几何合法化（`legalize_flag=1`、`detailed_place_flag=0`）消除少量 hold buffer 局部重叠并发布 ECC 产物；若未声明 `MIN` corner，则直接在 setup Sizer 后运行 DreamPlace 时序驱动详细布局并发布产物。`ecc config timing_optimization` 会列出 `db_ecc.json`、`sizer_ecc.json` 和 `dreamplace_ecc.json`。Sizer 配置控制 setup/DRV 和 hold 修复，ECC 为两个阶段生成命令行。
 
 双 corner hold 修复之后的最后一次内部 DreamPlace 合法化保持 `legalize_flag=1`、`detailed_place_flag=0`，以保护已修复的 hold 时序。
 
 
-`config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。hold 阶段配置统一放在 `hold_stage` 对象中，便于后续扩展其他 hold-stage 控制项：
+`config/sizer_ecc.json` 由 ECC 管理，与 ecc-sizer 仓库的命令行默认值分开。setup/DRV 和 hold 修复分别使用独立的 RC 映射。
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
+| `setup_stage.global_routing_rc` | `{}` | 通过 `timing_opt.setup_global_routing_rc` 设置 setup/DRV 的布线层和过孔 RC，单位与 hold 阶段一致。ICS55 v2 使用 `MAX_125/Cworst`（125 °C 下的电阻和最小线宽、最小间距下的对衬底电容）。空映射沿用 techLEF RC，ICS55 v1 默认如此。preplace 忽略此字段。 |
 | `hold_stage.hold_margin` | `0.1` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
 | `hold_stage.rc_mode` | `global_routing` | Hold 寄生模型：`global_routing` 生成完整的分层/via `setRCFile`；`placement` 是显式的 scalar-RC 对照模式。 |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | 分层 RC 映射的来源 corner 标签。 |
 | `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 CX55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 CX55 LEF 中，因此不写入默认 RC 文件。 |
-
 | `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 映射 | 当前 MET1–MET5 叠层的各 via/cut 电阻（ohm）。CT_NP/CT_PP 使用保守的 30 ohm。 |
 | `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar 值 | 显式 placement-RC 对照模式，电阻单位为 ohm/um，电容单位为 pF/um。默认电容同样为 Cbest 原表值的 0.5 倍。 |
 
@@ -950,9 +1016,10 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 |---|---|---|
 | `NN_timing_optimization_sizer/script/<design>.env_file` | 存在时取 Sizer 的 `submit/env_base_file`，否则为 `-num_vt 1`；再追加 PDK | Sizer 环境：追加工艺/单元 LEF（`-lef`）、liberty（`-lib`）及 `<sizer-root>/src/sizer_os.tcl`（`-tclFile`） |
 | `NN_timing_optimization_sizer/script/<design>.cmd_file` | workspace 步骤 + PDK | Sizer 命令：`-useOpenSTA`、顶层模块、输入 `-def`/`-v`、`-sdc`、可选 `-spef` 及暂存输出路径 |
+| `NN_timing_optimization_sizer/script/setup.rc_file` | `setup_stage.global_routing_rc` | 映射非空时，setup 环境通过 `-setRCFile` 加载布线层和过孔的 `set_layer_rc` 命令，命令不带 `-corner`。 |
 | `NN_timing_optimization_sizer/script/hold.env_file` / `hold.cmd_file` | `workspace.pdk.libs` + `sta_ecc.json` 中的 `MIN` Liberty | 可选双 corner（`-lib` + `-minlib`）`-hold_only` pass；默认 hold 模式使用 propagated clock 和 GR RC |
 | `NN_timing_optimization_sizer/script/hold.rc_file` | `hold_stage.global_routing_rc` | 生成 `-corner min` 限定的 `set_layer_rc`/`set_layer_rc -via` 文件，并通过 `-setRCFile` 在 GR RC 初始化前加载（主 corner 保持 Tech LEF 单位 RC） |
-| `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 管理的 Sizer 控制项，统一放在 `hold_stage` 下；所选 RC 模式及其来源会写入 hold 脚本 |
+| `config/sizer_ecc.json` | ECC 模板，也可由 `timing_opt.*` 覆盖 | ECC 将 Sizer 控制项分组放在 `setup_stage` 和 `hold_stage` 下 |
 | `data/to/sizer_setup.def.gz` / `sizer_setup.v.gz` | setup Sizer + Timing-Driven DP 输出 | hold pass 的输入快照；只有在 hold pass 成功写出产物后才继续最终合法化 |
 | `-min_route_layer` / `-max_route_layer` | 设置后取 `route.bottom_layer` / `route.top_layer` | 直接传给 Sizer 的布线层限制 |
 | `data/to/sizer.def.gz` / `sizer.v.gz` | Sizer 输出 | 被内部 DreamPlace 消费的暂存产物；最终合法化成功后保存为 Timing optimization 步骤输出 |
@@ -1071,12 +1138,16 @@ ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读�
 | `liberty[].path` | SVT + LVT + HVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
 | `liberty[].rc_corner` | `Cbest`（可选） | 对该 PVT/RC 组合使用此完整库组，优先于不带该字段的 PVT 默认组；同一 PVT 各组温度必须一致 |
 | `liberty[].min_path` | `[]`（可选） | 子宏 early/min 模型路径；同名 late/max 模型放在 `path` 中，不重复加载普通标准单元库 |
-| `signoff[0]` | TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest] | 默认签核要跑的「liberty corner × RC corner」组合，共 5 个分析 corner |
+| `signoff[0]` | MAX:[Cworst,RCworst]；WCL:[Cworst,RCworst]；TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest]；ML:[Cworst,RCworst,Cbest,RCbest] | 默认签核的 Liberty × RC 组合：`ics55-v2` 使用全部 13 个，`ics55-v1` 只使用 TYP/MIN 的 5 个 |
 
-默认最终 STA 只检查 TYP（TT、1.2 V、25°C）和 MIN（FF、1.32 V、-40°C）的上述组合。
-`liberty` 中保留 MAX/WCL/ML 库组，供显式覆盖 `sta.signoff` 时选择；这不会让最终 STA
-自动检查这些库组，也不改变综合、CTS、Sizer 等前序阶段的用库。
-power_analysis 使用 TYP/TYPICAL 签核项对应的 Liberty、SPEF 和 SDC；
+两个版本的最终 STA 默认都包含 TYP（TT、1.2 V、25°C）的 1 个场景和 MIN（FF、1.32 V、-40°C）的 4 个场景。
+`ics55-v1` 默认只检查这 5 个场景。`ics55-v2` 默认还检查 MAX（SS、1.08 V、125°C）和
+WCL（SS、1.08 V、-40°C）各 2 个场景，以及 ML（FF、1.32 V、125°C）的 4 个场景，共 13 个。
+覆盖 `sta.signoff` 会改变被分析的组合集合，但不改变综合、CTS、Sizer 等前序阶段的用库。
+
+`power_analysis` 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出和
+`report/power_analysis.rpt`。每个签核项还会发布到 `report/<corner>_<temp>/<rc>/power.rpt` 与
+`feature/<corner>_<temp>/<rc>/power_summary.json`。
 Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入口。
 若覆盖 `sta.signoff` 后不含 TYP/TYPICAL，这两个步骤会失败，
 不会静默改用其他 corner；列表顺序不影响默认模型选择。
@@ -1177,7 +1248,7 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 
 ## 14. harden（ecc-tools）
 
-无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。当前产物为 `<设计>_harden.gds`、`<设计>_harden.lef` 与 `<设计>_harden.lib`（版图 / 抽象 LEF / 时序 LIB）。Harden 使用 TYP/TYPICAL 签核项的 Liberty 与 SPEF 生成时序 LIB。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
+无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。除 `<设计>_harden.gds` 和 `<设计>_harden.lef` 外，Harden 还在 `output/timing_models/` 下为每个已配置的签核场景导出 max 和 min Liberty 模型。默认的 `<设计>_harden.lib` 仍为 TYP/TYPICAL 的 max 模型（见 §13）。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
 
 ## 15. 各步骤的 ECC CLI 配置命令
 

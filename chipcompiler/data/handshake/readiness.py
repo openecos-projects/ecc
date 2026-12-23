@@ -12,7 +12,7 @@ from typing import NamedTuple
 from chipcompiler.data import StepEnum, WorkspaceStep
 from chipcompiler.data.flow.plan import entry_design_states
 from chipcompiler.data.handshake.files import load_response
-from chipcompiler.data.handshake.messages import ResponseStatus, StepRequest, UpstreamResponse
+from chipcompiler.data.handshake.messages import ResponseStatus, StepRequest
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState, flow_step_policy
 
@@ -63,6 +63,7 @@ class ParasiticsSource(NamedTuple):
     #: The RCX output directory holding the corner SPEFs; None when the step
     #: reads the project's declared SPEF.
     rcx_output_dir: Path | None
+    accepted: tuple[Path, ...] = ()
 
 
 def parasitics_source(
@@ -75,53 +76,61 @@ def parasitics_source(
     project's declared SPEF, else the RCX outputs a derived workspace
     inherited from its source.
     """
+    from chipcompiler.tools.ecc.spef_io import find_spef_files
+
     link = request.upstream.get(AnalysisData.PARASITICS)
     if link is not None:
-        if not published_upstream(request, AnalysisData.PARASITICS):
+        accepted = _accepted_outputs(request, AnalysisData.PARASITICS)
+        if not accepted:
             return None
-        return ParasiticsSource(request.workspace_directory / link.step_directory / "output")
+        root = request.workspace_directory / link.step_directory
+        try:
+            find_spef_files(root / "output", accepted=accepted)
+        except ValueError:
+            return None
+        return ParasiticsSource(root / "output", accepted)
     if declared_spef is not None:
         return ParasiticsSource(None)
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.RCX.value)
-    if any((inherited / "output").glob("*.spef")):
+    if find_spef_files(inherited / "output"):
         return ParasiticsSource(inherited / "output")
     return None
 
 
 def power_source(request: StepRequest) -> Path | None:
-    """The power analysis directory the step reads instance power from, or None.
+    """Resolve the exact accepted power dataset, or an inherited workspace product."""
+    from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_dataset
 
-    An upstream power analysis the request names supplies it only through its
-    successful response for the accepted run. Without one, a derived workspace
-    reads the power analysis it inherited from its source.
-    """
     link = request.upstream.get(AnalysisData.POWER)
     if link is not None:
-        if not published_upstream(request, AnalysisData.POWER):
+        paths = _accepted_outputs(request, AnalysisData.POWER)
+        if len(paths) != 1:
             return None
-        return request.workspace_directory / link.step_directory
-    from chipcompiler.tools.ecc.power_artifacts import instance_power_path
-
+        return resolve_power_dataset(
+            request.workspace_directory / link.step_directory, accepted_path=paths[0]
+        )
     inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.POWER_ANALYSIS.value)
-    return inherited if instance_power_path(inherited).is_file() else None
+    path = resolve_power_dataset(inherited)
+    return path if path.is_file() else None
+
+
+def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, ...]:
+    link = request.upstream.get(item)
+    if link is None:
+        return ()
+    response = load_response(request.workspace_directory / link.step_directory)
+    if (
+        response is None
+        or response.attempt_id != link.attempt_id
+        or response.status is not ResponseStatus.SUCCESS
+    ):
+        return ()
+    return response.outputs.get(item, ())
 
 
 def published_upstream(request: StepRequest, item: AnalysisData) -> bool:
-    """Whether the upstream step the request names for *item* published it.
-
-    Its response must be the run the request accepted, have succeeded and
-    name the files; a step that has not answered published nothing.
-    """
-    link: UpstreamResponse | None = request.upstream.get(item)
-    if link is None:
-        return False
-    response = load_response(request.workspace_directory / link.step_directory)
-    return (
-        response is not None
-        and response.attempt_id == link.attempt_id
-        and response.status is ResponseStatus.SUCCESS
-        and bool(response.outputs.get(item))
-    )
+    """Only the successful response for the accepted attempt may supply data."""
+    return bool(_accepted_outputs(request, item))
 
 
 def input_design_states(request: StepRequest) -> frozenset[DesignState]:

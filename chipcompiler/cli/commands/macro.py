@@ -57,16 +57,17 @@ def set_cmd(
 
     Scopes:
 
-    - project (default): stored in `ecc.toml` `[params.macro]`; rendered
-      into `config/macro_location.tcl` when a workspace is created or
-      refreshed.
-    - `--workspace NAME`: written to `home/params.toml`, the Tcl file is
-      regenerated immediately, and `macro_placement` and its suffix are
-      marked pending.
+    project (default): stored in `ecc.toml` `[params.macro]`; rendered
+    into `config/macro_location.tcl` when a workspace is created or
+    refreshed.
+
+    `--workspace NAME`: written to `home/params.toml`, the Tcl file is
+    regenerated immediately, and `macro_placement` and its suffix are
+    marked pending.
 
     Coordinates are in micrometers and the instance is committed `fixed`.
     While `macro.placements` is non-empty the `macro_placement` step keeps
-    its load/save flow but skips DreamPlace macro placement.
+    its load/save flow but skips automatic macro placement.
 
     ```bash
     ecc macro set u_ram0 --x 10 --y 20.5 --orient R0
@@ -94,8 +95,8 @@ def remove_cmd(
 ) -> None:
     """Remove one macro instance placement.
 
-    Removing the last entry clears `macro.placements`, so the next
-    `macro_placement` run goes back to DreamPlace macro placement.
+    Removing the last entry clears `macro.placements`. The next run uses
+    `macro.engine` unless `macro.manual_placement` requires manual placements.
 
     ```bash
     ecc macro remove u_ram0
@@ -142,16 +143,17 @@ def import_cmd(
 
     Scopes:
 
-    - project (default): replaces `ecc.toml` `[params.macro]`; rendered
-      into `config/macro_location.tcl` when a workspace is created or
-      refreshed.
-    - `--workspace NAME`: written to `home/params.toml`, the Tcl file is
-      regenerated immediately, and `macro_placement` and its suffix are
-      marked pending. With `--commit-step-output`, the imported placements
-      replace the current successful `macro_placement` output and only its
-      suffix is marked pending. The generated handoff is verified against
-      the committed placements before the transaction completes. An empty
-      file clears the placements.
+    project (default): replaces `ecc.toml` `[params.macro]`; rendered
+    into `config/macro_location.tcl` when a workspace is created or
+    refreshed.
+
+    `--workspace NAME`: written to `home/params.toml`, the Tcl file is
+    regenerated immediately, and `macro_placement` and its suffix are
+    marked pending. With `--commit-step-output`, the imported placements
+    replace the current successful `macro_placement` output and only its
+    suffix is marked pending. The generated handoff is verified against
+    the committed placements before the transaction completes. An empty
+    file clears the placements.
 
     ```bash
     ecc macro import config/macro_location.tcl --workspace baseline

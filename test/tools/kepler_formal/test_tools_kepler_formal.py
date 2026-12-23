@@ -162,7 +162,8 @@ def test_the_synthesis_lec_config_checks_the_rtl_against_the_netlist_with_sec(
 
     builder.write_step_config(workspace, step)
 
-    rtl_filelist = step.data.dir / "rtl.f"
+    assert step.script.dir is not None
+    rtl_filelist = step.script.dir / "rtl.f"
     assert yaml.safe_load(step.data.config.read_text()) == {
         "format": "sv2v",
         "verification": "sec",

@@ -12,6 +12,18 @@ SCHEMAS = (
         description="Ordered VT cell-name suffixes, slow to fast, for the Sizer hold-only pass.",
     ),
     config_param(
+        "timing_opt.setup_global_routing_rc",
+        "sizer",
+        ("setup_stage", "global_routing_rc"),
+        {},
+        applies="timing_optimization",
+        description=(
+            "Per-layer and via RC written to the setup/DRV setRCFile. Values "
+            "use ohm/um, pF/um and ohm. An empty object keeps techLEF RC."
+        ),
+        type="json",
+    ),
+    config_param(
         "timing_opt.hold_margin",
         "sizer",
         ("hold_stage", "hold_margin"),

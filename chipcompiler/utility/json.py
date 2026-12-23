@@ -1,14 +1,19 @@
 #!/usr/bin/env python
 
+import gzip
+import io
 import json
 import logging
 import os
 import tempfile
+import zlib
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from math import isfinite
 from pathlib import Path
 from typing import Any, overload
+
+from .compressed_io import atomic_gzip, open_text_maybe_gzip
 
 logger = logging.getLogger(__name__)
 
@@ -18,14 +23,15 @@ def _load_json(path: Path) -> object:
     if not path.is_file():
         return None
     try:
-        if path.suffix == ".gz":
-            import gzip
-
-            with gzip.open(path, "rt") as f:
-                return json.load(f)
-        with path.open() as f:
+        with open_text_maybe_gzip(path) as f:
             return json.load(f)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        gzip.BadGzipFile,
+        EOFError,
+        zlib.error,
+    ) as exc:
         # Expected for truncated or hand-edited files: one line, no traceback.
         logger.warning("Failed to parse JSON file %s: %s", path, exc)
         return None
@@ -69,15 +75,9 @@ def json_read_strict(file_path: str | Path) -> dict:
         raise FileNotFoundError(f"Required JSON file not found: {path}")
 
     try:
-        if path.suffix == ".gz":
-            import gzip
-
-            with gzip.open(path, "rt") as f:
-                return json.load(f)
-        else:
-            with path.open() as f:
-                return json.load(f)
-    except json.JSONDecodeError as e:
+        with open_text_maybe_gzip(path) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, gzip.BadGzipFile, EOFError, zlib.error) as e:
         raise JsonReadError(f"Invalid JSON in {path}: {e}") from e
     except UnicodeDecodeError as e:
         # JSON must be UTF-8; undecodable content is invalid JSON.
@@ -98,9 +98,7 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
     separators = (",", ":") if indent is None else None
     try:
         if path.suffix == ".gz":
-            import gzip
-
-            with gzip.open(path, "wt") as f:
+            with atomic_gzip(path) as stream, io.TextIOWrapper(stream, encoding="utf-8") as f:
                 json.dump(data, f, indent=indent, separators=separators)
         else:
             target_path = path.expanduser().resolve()

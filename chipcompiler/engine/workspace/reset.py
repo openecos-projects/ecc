@@ -32,6 +32,7 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
             skip=rtl2gds_api.resolve_skip_steps(policy),
             lec_engine=rtl2gds_api.resolve_lec_engine(policy),
             insert=rtl2gds_api.resolve_insert_steps(policy),
+            klayout_signoff=rtl2gds_api.resolve_klayout_signoff(policy),
         ):
             engine_flow.add_step(step=step, tool=tool, state=state)
     if create_step_workspaces:
@@ -87,6 +88,10 @@ def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: l
     for workspace_step in unique_steps:
         _reset_step_subflow(workspace_step)
         _reset_step_checklist(workspace_step)
+    if unique_steps:
+        replay_view = workspace_root / "home" / "replay-view.json"
+        if replay_view.is_symlink() or replay_view.is_file():
+            replay_view.unlink(missing_ok=True)
 
 
 def reset_workspace_flow(

@@ -9,6 +9,9 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import json_write
+from chipcompiler.utility.compressed_io import link_or_copy_atomic
+
+from .gds_provenance import reuse_filler_gds
 
 
 def export_harden_views(
@@ -17,7 +20,7 @@ def export_harden_views(
     ecc_module: ECCToolsModule,
     items: list[dict],
     sta_config: str,
-) -> None:
+) -> bool:
     from chipcompiler.replay.events import export_phase
 
     if step.output.lib is None:
@@ -109,7 +112,8 @@ def export_harden_views(
         harden_export("gds_merge", str(step.output.gds or "")),
         export_phase("gds", str(step.output.gds or "")),
     ):
-        saved = ecc_module.gds_save(
+        reused = reuse_filler_gds(workspace, step)
+        saved = reused or ecc_module.gds_save(
             output_path=step.output.gds or "", layer_map_path=workspace.pdk.mapping_file
         )
         if saved is False:
@@ -124,7 +128,7 @@ def export_harden_views(
             raise RuntimeError(f"Harden failed to export GDS: {step.output.gds}")
     assert typical_model is not None
     with harden_export("timing_lib", str(default_lib)):
-        shutil.copyfile(typical_model, default_lib)
+        link_or_copy_atomic(typical_model, default_lib)
     if not json_write(model_root / "manifest.json", {"schema_version": 2, "models": models}):
         raise tool_error(
             "harden.export_failed",
@@ -134,3 +138,4 @@ def export_harden_views(
             {"path": str(model_root / "manifest.json")},
             kind="tool_error",
         )
+    return reused

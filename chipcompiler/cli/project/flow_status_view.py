@@ -110,8 +110,13 @@ def status_view(
     """The view of *plan*; *input_errors* are entry inputs ``ecc.toml`` lacks."""
     stages = plan_stages(plan.steps)
     needs = plan_needs(plan.steps)
-    # The flow target is the last chain step; an inserted check may follow it.
-    target = max(index for index, step in enumerate(plan.steps, start=1) if not step.inserted)
+    # The flow target is the last required chain step (falling back to the last
+    # non-inserted step when every step in the plan is optional).
+    plain = [index for index, step in enumerate(plan.steps, start=1) if not step.inserted]
+    target = next(
+        (index for index in reversed(plain) if not plan.steps[index - 1].optional),
+        plain[-1],
+    )
     steps = tuple(
         _step_row(
             position,
