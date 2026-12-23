@@ -1,4 +1,3 @@
-import json
 import shutil
 import subprocess
 import tomllib
@@ -14,6 +13,7 @@ from chipcompiler.data.workspace import OriginDesign, Workspace
 from chipcompiler.data.workspace.sdc import signoff_sdc_path
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.data.workspace.tool_configs import tool_config
 
 
 @pytest.fixture
@@ -176,14 +176,17 @@ def test_generated_constraints_refresh_uses_current_design_parameters(workspace,
 
 
 def _configured_signoff_pairs():
-    template = Path(__file__).parents[2] / "chipcompiler/tools/ecc/configs/defaults/sta_ecc.json"
-    config = json.loads(template.read_text())
-    return [
+    # The neutral template is empty. Resolve the same PDK layer as the workspace.
+    configs = Path(__file__).resolve().parents[2] / "chipcompiler/tools/ecc/configs"
+    config = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version="v2"))
+    pairs = [
         (corner, rc)
         for group in config["signoff"]
         for corner, rc_corners in group.items()
         for rc in rc_corners
     ]
+    assert pairs, "the test PDK must supply STA scenarios"
+    return pairs
 
 
 @pytest.mark.parametrize("corner,rc", _configured_signoff_pairs())
