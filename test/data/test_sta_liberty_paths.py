@@ -70,3 +70,15 @@ def test_sta_refresh_preserves_declared_absolute_and_relative_paths(
     step = build_step(workspace, StepEnum.STA.value, input_def=None, input_verilog=None)
     update_step_config(workspace, step)
     assert json_read(config_path)["liberty"] == expected
+
+
+@pytest.mark.parametrize("key", ["path", "min_path"])
+def test_ics55_rejects_unmatched_vendor_views_in_sta(tmp_path, minimal_ics55_pdk_factory, key):
+    from chipcompiler.data.pdk import get_pdk
+    from chipcompiler.data.pdk.profiles import missing_signoff, project_sta
+
+    pdk = get_pdk("ics55", minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    sta = project_sta(pdk, {})
+    sta["liberty"][0][key] = ["/IP/IO/other-process/liberty/gpio.lib"]
+    with pytest.raises(ValueError, match="9T"):
+        missing_signoff(pdk, sta)

@@ -5,6 +5,7 @@ from pathlib import Path
 from chipcompiler.utility.path import path_text
 
 from ..parameter import reload_parameter
+from ..pdk.profile_catalog import validate_ics55_cell_paths
 from ..types import StepEnum
 from .layout import EccData
 from .macro_location import refresh_generated_macro_location
@@ -93,7 +94,14 @@ def _refresh_sta_config(workspace: Workspace) -> None:
                     )
                     for path in liberty[path_key]
                 ]
-    json_write(workspace.config[f"{StepEnum.STA.value}"], sta)
+    if workspace.pdk.name.lower() == "ics55":
+        validate_ics55_cell_paths(
+            Path(path)
+            for group in sta.get("liberty", [])
+            for key in ("path", "min_path")
+            for path in group.get(key, [])
+        )
+    json_write(sta_path, sta)
 
 
 def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None = None) -> None:

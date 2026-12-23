@@ -7,6 +7,7 @@ from chipcompiler.utility import json_read
 from ..artifacts.spef import is_spef_path
 from ..parameter import load_parameter
 from ..pdk import get_pdk
+from ..pdk.profile_catalog import validate_ics55_cell_paths
 from .config import workspace_config_path as workspace_config_toml_path
 from .models import Workspace
 from .paths import build_workspace_config_paths
@@ -108,6 +109,8 @@ def read_workspace(workspace_dir: Path, *, read_only: bool) -> Workspace | None:
         pdk.lefs = [Path(path) for path in inputs["lef_paths"]]
     if inputs.get("lib_path", []) != []:
         pdk.libs = [Path(path) for path in inputs["lib_path"]]
+    if pdk.name.lower() == "ics55":
+        validate_ics55_cell_paths([*pdk.lefs, *pdk.libs])
     workspace.pdk = pdk
 
     workspace.design.name = parameters.data.get("design", "")

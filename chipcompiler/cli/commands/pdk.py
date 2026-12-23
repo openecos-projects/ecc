@@ -89,7 +89,7 @@ def verify_cmd(
     _finish("verify", command_input, pdk_handlers.verify)
 
 
-@pdk_app.command("unset", help="Clear [pdk] root (fall back to env vars / repo default)")
+@pdk_app.command("unset", help="Clear [pdk] root and use the PDK environment variables")
 def unset_cmd(
     *,
     project: ProjectOption = None,

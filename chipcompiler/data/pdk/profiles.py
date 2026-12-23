@@ -21,6 +21,7 @@ from .profile_catalog import (
     liberty_path,
     missing_tier,
     require_installed_liberty,
+    validate_ics55_cell_paths,
 )
 
 __all__ = [
@@ -148,6 +149,7 @@ def missing_signoff(pdk: PDK, sta: dict) -> list[Path]:
                         )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(f"Invalid STA Liberty or signoff configuration: {exc}") from exc
+    validate_ics55_cell_paths(paths)
     return [
         path.relative_to(pdk.root) if path.is_relative_to(pdk.root) else path
         for path in dict.fromkeys(paths)
