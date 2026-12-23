@@ -386,6 +386,45 @@ def test_same_display_version_different_checkout_and_no_live_fallback(archive, m
     assert compatibility(_read(base), _read(trial)) == "observational"
 
 
+def _seal_prefix(root, producer):
+    """Replace the fixture's empty manifest with a genuinely committed response."""
+    from chipcompiler.data.handshake.messages import DesignFiles, ResponseStatus, StepResponse
+    from chipcompiler.storage.artifacts.handshake import write_response
+    from chipcompiler.storage.generation.store import GenerationStore
+
+    folder = root / "sta"
+    state = json.loads((folder / "state.json").read_text())
+    attempt = state["active_generation_id"]
+    (folder / ".generations").rename(folder / "old-stub")
+    store = GenerationStore(folder, "sta")
+    staging = store.prepare_staging(attempt)
+    output = "output/placed.def.gz"
+    (staging / "output").mkdir()
+    (staging / output).write_bytes(b"committed")
+    write_response(
+        staging,
+        StepResponse(
+            step="sta",
+            tool=state["tool"],
+            attempt_id=attempt,
+            status=ResponseStatus.SUCCESS,
+            design=DesignFiles(def_=producer / "sta" / output),
+            design_states=frozenset(),
+            outputs={},
+            design_source=None,
+            upstream={},
+            warnings=frozenset(),
+        ),
+    )
+    digest = store.commit_generation(attempt).head.manifest_sha256
+    state["manifest_sha256"] = digest
+    (folder / "state.json").write_text(json.dumps(state))
+    for path in (root / "home/flow.json", root / "home/engineering-snapshot.json"):
+        doc = json.loads(path.read_text())
+        doc.get("flow", doc)["steps"][0]["manifest_sha256"] = digest
+        path.write_text(json.dumps(doc))
+
+
 def _continuation(archive, name, change=None):
     from chipcompiler.data.signoff.evidence import (
         UPSTREAM_PROVENANCE_FILENAME,
@@ -393,6 +432,8 @@ def _continuation(archive, name, change=None):
     )
 
     ws = archive(name)
+    producer = ws.path.parent / "baseline"
+    _seal_prefix(ws.path, producer)
     ws.flow.pop("build_commit")
     ws.flow.pop("tools")
     ws.entry.update(
@@ -420,12 +461,18 @@ def _continuation(archive, name, change=None):
     doc = {
         "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
         "source_workspace_id": "baseline",
+        "source_workspace_path": str(producer),
         "branch_step": "power_analysis",
         "entry_step": "power_analysis",
         "mode": "continuation",
         "inherited_steps": {"sta": inherited},
         "lineage_chain": [
-            {"workspace_id": "baseline", "branch_step": "power_analysis", "mode": "continuation"}
+            {
+                "workspace_id": "baseline",
+                "workspace_path": str(producer),
+                "branch_step": "power_analysis",
+                "mode": "continuation",
+            }
         ],
     }
     (ws.path / "home" / UPSTREAM_PROVENANCE_FILENAME).write_text(json.dumps(doc))
@@ -449,6 +496,71 @@ def test_fork_keeps_verified_context_with_a_matching_immutable_prefix(archive):
     assert execution_budget(fork) == base.started["execution_budget"]
     assert match_context(_read(base), _read(fork)) == ("verified", [])
     assert fork.unchanged() and base.unchanged()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "source_path",
+        "branch_step",
+        "mode",
+        "duplicate",
+        "missing_path",
+        "foreign_root",
+        "legacy",
+        "missing_response",
+        "damaged_response",
+        "missing_output",
+        "linked_output",
+        "truncated_output",
+    ],
+)
+def test_invalid_prefix_is_not_certified_by_the_suffix_run(archive, fault):
+    from chipcompiler.analysis.quality.comparison.provenance import covered_start, execution_budget
+    from chipcompiler.data.signoff.evidence import upstream_provenance_path
+
+    ws = _continuation(archive, "fork")
+    path = upstream_provenance_path(ws.path)
+    doc = json.loads(path.read_text())
+    hop = doc["lineage_chain"][-1]
+    sealed = ws.path / "sta/.generations" / ws.steps[0]["active_generation_id"]
+    if fault == "source_path":
+        doc["source_workspace_path"] = str(ws.path.parent / "foreign")
+    elif fault == "branch_step":
+        hop["branch_step"] = "sta"
+    elif fault == "mode":
+        hop["mode"] = "bounded"
+    elif fault == "duplicate":
+        doc["lineage_chain"].append(hop)
+    elif fault == "missing_path":
+        del hop["workspace_path"]
+    elif fault == "foreign_root":
+        doc["source_workspace_path"] = hop["workspace_path"] = str(ws.path.parent / "foreign")
+    elif fault == "legacy":
+        del doc["inherited_steps"]["sta"]["manifest_sha256"]
+    elif fault in ("missing_response", "damaged_response"):
+        response = sealed / "rsp.json"
+        original = response.read_bytes()
+        sealed.chmod(0o755)
+        response.unlink()
+        (ws.path / "sta/rsp.json").write_bytes(original)
+        if fault == "damaged_response":
+            response.write_bytes(original.replace(b"baseline", b"modified"))
+    else:
+        output = sealed / "output/placed.def.gz"
+        output.parent.chmod(0o755)
+        output.unlink()
+        if fault == "linked_output":
+            other = ws.path / "other"
+            other.write_bytes(b"committed")
+            output.symlink_to(other)
+        elif fault == "truncated_output":
+            output.write_bytes(b"half")
+    path.write_text(json.dumps(doc))
+    assert ws.inherited_starts == {}
+    assert not covered_start(ws)
+    assert execution_budget(ws) is None
+    assert "tools" in fingerprint(ws)["incomplete"]
 
 
 @pytest.mark.parametrize(

@@ -11,60 +11,30 @@ from types import MappingProxyType
 
 from chipcompiler.data.handshake.messages import DesignFiles, StepResponse
 from chipcompiler.data.signoff.evidence import read_upstream_provenance, upstream_provenance_path
-from chipcompiler.data.types import StateEnum
+from chipcompiler.data.signoff.lineage import inherited_directory, original_outputs, response_paths
 from chipcompiler.storage.generation.metadata import GenerationHead
+from chipcompiler.utility import json_read
 
 
 def _inherited_directory(directory: Path, head: GenerationHead) -> Path | None:
     workspace = directory.parent
     proof = upstream_provenance_path(workspace)
-    if directory.is_symlink() or proof.parent.is_symlink() or proof.is_symlink():
+    ledger = proof.parent / "flow.json"
+    if any(path.is_symlink() for path in (directory, proof.parent, proof, ledger)):
         return None
-    data = read_upstream_provenance(workspace)
-    if (
-        not data
-        or type(data.get("schema_version")) is not int
-        or data.get("mode") != "continuation"
-    ):
+    # Only read the saved ledger here. Reconciliation of unrelated live step
+    # results during a parallel run is outside the artifact reader's scope.
+    steps = json_read(ledger).get("steps")
+    if not isinstance(steps, list):
         return None
-    chain = data.get("lineage_chain")
-    last = {
-        "workspace_id": data.get("source_workspace_id"),
-        "workspace_path": data.get("source_workspace_path"),
-        "branch_step": data.get("entry_step"),
-        "mode": "continuation",
-    }
-    if (
-        not isinstance(chain, list)
-        or not chain
-        or chain[-1] != last
-        or not all(isinstance(value, str) and value for value in last.values())
-        or data.get("branch_step") != last["branch_step"]
-    ):
-        return None
-    steps = data.get("inherited_steps")
-    entry = steps.get(head.step_id) if isinstance(steps, dict) else None
-    if (
-        not isinstance(entry, dict)
-        or entry.get("state") != StateEnum.Success.value
-        or entry.get("directory") != directory.name
-        or entry.get("active_generation_id") != head.active_generation_id
-        or entry.get("manifest_sha256") != head.manifest_sha256
-    ):
-        return None
-    origin = entry.get("source_workspace_id")
-    if not isinstance(origin, str) or not origin:
-        return None
-    matches = [hop for hop in chain if isinstance(hop, dict) and hop.get("workspace_id") == origin]
-    if len(matches) != 1 or matches[0].get("mode") != "continuation":
-        return None
-    source = matches[0].get("workspace_path")
-    if not isinstance(source, str) or "\0" in source:
-        return None
-    root = Path(source)
-    if not root.is_absolute() or not root.name or ".." in root.parts or str(root) != source:
-        return None
-    return root / directory.name
+    return inherited_directory(
+        read_upstream_provenance(workspace),
+        steps,
+        step=head.step_id,
+        directory=directory.name,
+        generation_id=head.active_generation_id,
+        manifest_sha256=head.manifest_sha256,
+    )
 
 
 def local_response(
@@ -72,17 +42,11 @@ def local_response(
 ) -> StepResponse | None:
     """Project only a complete, single-origin set of committed output names."""
     design = response.design
-    paths = [path for path in (design.def_, design.verilog, design.gds, design.db) if path]
-    paths.extend(path for group in response.outputs.values() for path in group)
+    paths = response_paths(response)
     if all(path.is_relative_to(directory) for path in paths):
         return response
     source = _inherited_directory(directory, head)
-    if source is None or any(
-        not path.is_relative_to(source / "output")
-        or path == source / "output"
-        or ".." in path.parts
-        for path in paths
-    ):
+    if source is None or not original_outputs(paths, source):
         return None
     local = {path: directory / path.relative_to(source) for path in paths}
     return replace(

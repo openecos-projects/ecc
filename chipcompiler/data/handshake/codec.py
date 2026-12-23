@@ -50,6 +50,11 @@ def load_response(step_directory: Path) -> StepResponse | None:
     return None if data is None else _response_from_json(data)
 
 
+def parse_response_bytes(raw: bytes, *, source: str = RSP_FILE) -> StepResponse:
+    """Decode an already read response without reopening its path."""
+    return _response_from_json(_parse(raw, source))
+
+
 # --- JSON shape -------------------------------------------------------------
 
 
@@ -59,19 +64,23 @@ def _dumps(data: dict[str, object]) -> str:
 
 def _load(path: Path) -> Mapping[str, object] | None:
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return None
-    except UnicodeDecodeError as exc:
-        raise HandshakeError(f"{path} is not valid UTF-8: {exc}") from None
+    return _parse(raw, str(path))
+
+
+def _parse(raw: bytes, source: str) -> Mapping[str, object]:
     try:
-        parsed: object = json.loads(text)
-    except ValueError as exc:
-        raise HandshakeError(f"{path} is not valid JSON: {exc}") from None
-    data = _table(parsed, str(path))
+        parsed: object = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise HandshakeError(f"{source} is not valid UTF-8: {exc}") from None
+    except (ValueError, RecursionError) as exc:
+        raise HandshakeError(f"{source} is not valid JSON: {exc}") from None
+    data = _table(parsed, source)
     version = data.get("schema_version")
     if version != SCHEMA_VERSION:
-        raise HandshakeError(f"{path} has unsupported schema_version {version!r}")
+        raise HandshakeError(f"{source} has unsupported schema_version {version!r}")
     return data
 
 
