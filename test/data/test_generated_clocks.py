@@ -54,6 +54,32 @@ def test_only_an_unambiguous_master_is_inferred():
         generated_clock_periods(text.replace("-source", "-master_clock CPU -source"), (FAST,))
 
 
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")])
+def test_clocks_sharing_a_source_need_an_explicit_master(order):
+    shared = {
+        name: f"create_generated_clock -name {name} -source [get_ports clk] -master_clock CLK "
+        f"-divide_by {factor} -add [get_pins u/Q]\n"
+        for name, factor in (("A", 2), ("B", 3))
+    }
+    text = "".join(shared[name] for name in order)
+    child = "create_generated_clock -name C -source [get_pins u/Q] -divide_by 2 [get_pins v/Q]"
+    with pytest.raises(ValueError, match=rf"line 3: .*{', '.join(order)}.*-master_clock"):
+        generated_clock_periods(text + child, (FAST,))
+    for master, period in (("A", 40.0), ("B", 60.0)):
+        explicit = child.replace("-divide_by", f"-master_clock {master} -divide_by")
+        periods = dict(generated_clock_periods(text + explicit, (FAST,)))
+        assert periods == {"A": 20.0, "B": 30.0, "C": period}
+
+
+def test_second_clock_on_a_target_needs_add():
+    text = """
+    create_generated_clock -name A -divide_by 2 -source clk q
+    create_generated_clock -name B -divide_by 3 -source clk q
+    """
+    with pytest.raises(ValueError, match="'q' already has clock 'A'; use -add"):
+        generated_clock_periods(text, (FAST,))
+
+
 @pytest.mark.parametrize(
     "command, message",
     [

@@ -36,7 +36,7 @@ def generated_clock_periods(
         clock.name: clock.waveform[1] - clock.waveform[0] if clock.waveform else clock.period / 2
         for clock in primary
     }
-    sources = {clock.target: clock.name for clock in primary}
+    sources = {clock.target: [clock.name] for clock in primary}
     generated = []
     for number, raw in enumerate(re.sub(r"\\\r?\n[ \t]*", " ", text).splitlines(), 1):
         line = raw.strip()
@@ -49,12 +49,19 @@ def generated_clock_periods(
             raise ValueError(f"{prefix}: -name must be one nonempty literal name")
         if name in periods:
             raise ValueError(f"{prefix}: duplicate clock name {name!r}")
-        master = options.get("-master_clock") or sources.get(options.get("-source", ""), "")
-        if not master and len(periods) == 1:
-            master = next(iter(periods))
+        source = options.get("-source", "")
+        master = options.get("-master_clock", "")
+        if not master:
+            candidates = sources.get(source) or list(periods)
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"{prefix}: the master of {source!r} is ambiguous "
+                    f"({', '.join(candidates)}); name one with -master_clock"
+                )
+            master = "".join(candidates)
         if master not in periods:
             raise ValueError(
-                f"{prefix}: no clock found for {master or options.get('-source', '')!r}; "
+                f"{prefix}: no clock found for {master or source!r}; "
                 "name a clock declared above with -master_clock"
             )
         try:
@@ -62,7 +69,14 @@ def generated_clock_periods(
         except ValueError as exc:
             raise ValueError(f"{prefix}: {exc}") from exc
         periods[name] = period
-        sources.update(dict.fromkeys(targets, name))
+        for target in dict.fromkeys(targets):
+            existing = sources.setdefault(target, [])
+            if existing and "-add" not in options:
+                # The engines would delete the earlier clock.
+                raise ValueError(
+                    f"{prefix}: {target!r} already has clock {existing[0]!r}; use -add to keep both"
+                )
+            existing.append(name)
         generated.append((name, period))
     return tuple(generated)
 
