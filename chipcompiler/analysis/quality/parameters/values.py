@@ -11,7 +11,7 @@ from chipcompiler.data.parameter_targets import MISSING
 from chipcompiler.data.parameter_values import parse_value
 
 from ..files import MIB
-from ..reader import Workspace, mapping
+from ..reader import Workspace, identifier, mapping
 
 REDACTED = "[redacted]"
 MAX_ITEMS = 16
@@ -86,6 +86,26 @@ class Fingerprints:
         bindings = mapping(ws.snapshot.get("workspaceBindings")) if ws.snapshot_current else {}
         self.pdk = mapping(bindings.get("pdk"))
 
+    def _workspace_relative(self, path: Path) -> Path | None:
+        if path.is_relative_to(self.ws.path):
+            return path.relative_to(self.ws.path)
+        # A declaration selects a candidate, never a location to open. Require
+        # the independently sealed run to confirm it before comparing a copy.
+        key = self.ws.workspace_id
+        root = self.ws.project.get("root_path")
+        declared = self.ws.entry.get("workspace_path")
+        locations = []
+        if isinstance(root, str) and root.startswith("/") and identifier(key):
+            locations.append(Path(root) / key)
+        if isinstance(declared, str) and declared.startswith("/"):
+            locations.append(Path(declared))
+        if any(path.is_relative_to(candidate) for candidate in locations):
+            recorded = self.ws.recorded_workspace_path
+            if not recorded or not path.is_relative_to(recorded):
+                raise ValueError("unverified_workspace_path")
+            return path.relative_to(recorded)
+        return None
+
     def _portable(self, value: object) -> object:
         if isinstance(value, list):
             return [self._portable(item) for item in value]
@@ -94,8 +114,12 @@ class Fingerprints:
         if not isinstance(value, str) or not value.startswith("/"):
             return value
         path = Path(value)
-        if path.is_relative_to(self.ws.path):
-            relative = path.relative_to(self.ws.path)
+        if ".." in path.parts or value.startswith("//") or "\\" in value or "\0" in value:
+            raise ValueError("invalid_parameter_file")
+        relative = self._workspace_relative(path)
+        if relative is not None:
+            if str(path) != value:
+                raise ValueError("invalid_parameter_file")
             if relative not in self.files and len(self.files) < MAX_ITEMS:
                 self.files[relative] = self.ws.digest(relative, limit=4 * MIB)
             digest = self.files.get(relative)
