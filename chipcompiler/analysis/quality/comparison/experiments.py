@@ -34,7 +34,7 @@ _NO_REPLAY = {
 }
 
 
-def _scalar(value: object) -> bool | float | str | None:
+def safe_scalar(value: object) -> bool | float | str | None:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
@@ -58,8 +58,8 @@ def changes(before: dict, after: dict) -> list[dict]:
         rows.append(
             {
                 "key": key if visible else "redacted",
-                "baseline": _scalar(a) if visible else None,
-                "current": _scalar(b) if visible else None,
+                "baseline": safe_scalar(a) if visible else None,
+                "current": safe_scalar(b) if visible else None,
             }
         )
     return rows
@@ -77,7 +77,7 @@ def _effects(first: dict, second: dict) -> tuple[list[str], list[str]]:
     return improved, regressed
 
 
-def _addresses_goal(active: dict, trial: dict, objectives: list[str]) -> bool:
+def addresses_goal(active: dict, trial: dict, objectives: list[str]) -> bool:
     first, second = active["metrics"], trial["metrics"]
     if trial["status"] == "excluded" or any(
         key not in first or key not in second for key in objectives
@@ -90,7 +90,7 @@ def _addresses_goal(active: dict, trial: dict, objectives: list[str]) -> bool:
     )
 
 
-def _observations(
+def observations(
     current: dict, others: list[dict], points: dict[str, dict]
 ) -> dict[str, list[tuple[dict, dict]]]:
     groups = defaultdict(list)
@@ -138,30 +138,32 @@ def experiments(
     ):
         return []
     results = []
-    groups = _observations(current, others, points)
+    groups = observations(current, others, points)
     controls = [active] + [
         point
         for point in points.values()
         if point is not active and point["parameterChanges"] == 0 and point["status"] != "excluded"
     ]
-    # A better but confounded, multi-knob result belongs on the overall frontier.
-    # It does not invalidate an independently observed, single-knob improvement.
-    isolated = frontier([point for group in groups.values() for point, _ in group], goals)
+    # First choose a witness for each independent change. The tuning decision
+    # compares changes only after verifying their support and preview. Otherwise
+    # an unusable or contradicted observation can hide the best feasible trial.
     for group in groups.values():
+        isolated = frontier([point for point, _ in group], goals)
         usable = [(point, change) for point, change in group if point["workspaceId"] in isolated]
         if not usable:
             continue
         # A duplicate configuration does not get a better rank by being tried
         # repeatedly. Prefer stronger evidence, then use a reproducible witness.
+        rank = {"candidate": 0, "screen": 1, "observation": 2}
         source, change = min(
-            usable, key=lambda pair: (pair[0]["status"] == "observation", pair[0]["workspaceId"])
+            usable, key=lambda pair: (rank[pair[0]["status"]], pair[0]["workspaceId"])
         )
-        if not _addresses_goal(active, source, objectives):
+        if not addresses_goal(active, source, objectives):
             continue
         improved, regressed = _effects(active["metrics"], source["metrics"])
         # An effect inside the spread of unchanged controls is not stable.
         conflicts = sum(
-            any(not _addresses_goal(control, point, objectives) for control in controls)
+            any(not addresses_goal(control, point, objectives) for control in controls)
             for point, _ in group
         )
         verified = source["status"] in {"candidate", "screen"} and not conflicts

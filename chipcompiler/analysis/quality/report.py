@@ -12,6 +12,7 @@ from .project import Project, QualityError, Selection
 from .reader import PlacementResolver, Workspace, identifier, label
 from .resources import history
 from .timing import analyze_timing
+from .tuning.decision import adjudicate
 
 _KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9_.:@-]{0,127}")
 
@@ -121,6 +122,7 @@ def quality_report(
     if query.compare and comparison["match"] in ("verified", "observational"):
         baseline = next(row for row in others if row.ws.workspace_id == query.compare)
         current.timing = analyze_timing(ws, reference=baseline.ws)
+    comparison, tuning = adjudicate(project, current, others, comparison)
     _qualification(reports, comparison)
     hist, cost = history(project, selection, current, others)
     current.parameters["preview"]["cost"] = cost
@@ -140,6 +142,7 @@ def quality_report(
         "evidence": current.evidence,
         "parameters": current.parameters,
         "comparison": comparison,
+        "tuning": tuning,
         "history": hist,
         "issues": ws.issues,
     }

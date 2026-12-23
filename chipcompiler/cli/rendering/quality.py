@@ -78,7 +78,6 @@ def _comparison_rows(data: dict) -> list[str]:
             margin = point["margins"][index]
             value = "-" if margin is None else f"{margin:+.6g} {unit}"
             rows.append(f"  {point['workspaceId']}  {value}  {point['status']}")
-    rows.append(f"Next  {data['nextAction']}")
     for trial in data["experiments"]:
         rows.append(
             f"{trial['type']}  {trial['key']}  {trial['from']} -> {trial['to']}  "
@@ -89,6 +88,34 @@ def _comparison_rows(data: dict) -> list[str]:
             rows.append("  Improved  " + ", ".join(trial["improved"]))
         if trial["regressed"]:
             rows.append("  Regressed  " + ", ".join(trial["regressed"]))
+    return rows
+
+
+def _tuning_rows(report: dict) -> list[str]:
+    tuning = report.get("tuning")
+    if tuning is None:
+        return [f"Next  {report['comparison']['nextAction']}"]
+    rows = [f"Next  {tuning['action']}  ({', '.join(tuning['reasons'])})"]
+    winner = tuning["selection"]
+    if winner:
+        record = next(r for r in report["parameters"]["records"] if r["key"] == winner["key"])
+        rows.append(
+            f"Preview only  {winner['key']}  {winner['from']} -> {winner['to']}  "
+            f"first affected={record['firstAffected']}  "
+            f"source={winner['workspaceId'] or winner['source']}"
+        )
+    # Print the evidence behind the decision once. Keep the long tail in JSON.
+    references = [row for row in tuning["references"] if row["reason"] != "same_value"]
+    for row in references[:8]:
+        origin = row["origin"] or row["workspaceId"] or ""
+        count = f" n={row['samples']}" if row["samples"] else ""
+        rows.append(
+            f"  {row['source']} {origin}{count}  {row['key']}={row['value']}  "
+            f"{row['disposition']}  {row['reason']}"
+        )
+    omitted = max(0, len(references) - 8) + tuning["omitted"]
+    if omitted:
+        rows.append(f"  Additional references  {omitted}")
     return rows
 
 
@@ -143,5 +170,6 @@ def quality_text(report: dict) -> str:
             lines.append("  Inspect  " + ", ".join(item["relatedKeys"]))
     lines.extend(_resource_rows(history))
     lines.extend(_comparison_rows(report["comparison"]))
+    lines.extend(_tuning_rows(report))
     lines.extend(_preview_rows(report["parameters"]["preview"]))
     return "\n".join(lines)
