@@ -5,10 +5,15 @@ import re
 import tomllib
 from collections.abc import Callable
 from functools import cached_property
+from io import BytesIO
 from pathlib import Path
 from typing import TypeGuard
 
 from chipcompiler.analysis.qor.physical import count
+from chipcompiler.data.signoff.evidence import (
+    UPSTREAM_PROVENANCE_FILENAME,
+    UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+)
 
 from .files import MIB, ArtifactTree
 
@@ -103,20 +108,140 @@ class Workspace(ArtifactTree):
         return row
 
     @cached_property
-    def started(self) -> dict:
+    def _run_events(self) -> tuple[dict, dict[str, tuple[str, str]]]:
         run = self.flow.get("run_id")
         if not identifier(run):
+            return {}, {}
+        return self._read_events(run, 4 * MIB)
+
+    def _read_events(self, run: str, limit: int) -> tuple[dict, dict[str, tuple[str, str]]]:
+        """Keep a single bounded read. Only this run's own completions attest its results."""
+        raw = self.read_bytes(Path("log") / f"{run}.events.jsonl", limit=limit)
+        started: dict = {}
+        finished: dict[str, tuple[str, str]] = {}
+        for line in BytesIO(raw or b""):
+            if b'"run.started"' not in line and b'"step.finished"' not in line:
+                continue
+            try:
+                event = mapping(json.loads(line))
+            except (RecursionError, ValueError):
+                return started, {}
+            if event.get("run_id") != run:
+                continue
+            data = mapping(event.get("data"))
+            if event.get("event") == "run.started":
+                started = data
+                finished.clear()
+            elif event.get("event") == "step.finished" and started:
+                name, tool = event.get("step"), event.get("tool")
+                attempt = data.get("active_generation_id")
+                if not step_identifier(name):
+                    continue
+                finished.pop(name, None)
+                if data.get("status") == "success" and identifier(tool) and identifier(attempt):
+                    finished[name] = (tool, attempt)
+        return started, finished
+
+    @cached_property
+    def started(self) -> dict:
+        return self._run_events[0]
+
+    @property
+    def executed_steps(self) -> frozenset[str]:
+        """Exclude skipped, inherited and superseded generations, including fork prefixes."""
+        return self._matched_steps(self.started, self._run_events[1])
+
+    def _matched_steps(self, start: dict, finished: dict) -> frozenset[str]:
+        steps = start.get("steps")
+        if not isinstance(steps, list) or not all(step_identifier(key) for key in steps):
+            return frozenset()
+        selected = set(steps)
+        if len(steps) != len(selected) or not self.snapshot_current:
+            return frozenset()
+        return frozenset(
+            step["name"]
+            for step in self.steps
+            if step["name"] in selected
+            and step.get("state") == "Success"
+            and finished.get(step["name"]) == (step.get("tool"), step.get("active_generation_id"))
+            and self.generation_ok(step)
+        )
+
+    @cached_property
+    def inherited_starts(self) -> dict[str, dict]:
+        """Match a continuation's immutable prefix to its retained original run logs."""
+        source = self.entry.get("source_workspace_id")
+        branch = mapping(self.entry.get("branch_from"))
+        if not identifier(source) or source != branch.get("source_workspace_id"):
             return {}
-        raw = self.read_bytes(Path("log") / f"{run}.events.jsonl")
-        if raw:
-            for line in raw.split(b"\n", 8)[:8]:
-                try:
-                    event = mapping(json.loads(line))
-                except (RecursionError, ValueError):
-                    break
-                if event.get("event") == "run.started" and event.get("run_id") == run:
-                    return mapping(event.get("data"))
-        return {}
+        doc = mapping(self.read_json(Path("home") / UPSTREAM_PROVENANCE_FILENAME, limit=MIB))
+        entry = doc.get("entry_step")
+        names = [step["name"] for step in self.steps]
+        inherited = mapping(doc.get("inherited_steps"))
+        chain = records(doc.get("lineage_chain"))
+        if not (
+            type(doc.get("schema_version")) is int
+            and doc.get("schema_version") == UPSTREAM_PROVENANCE_SCHEMA_VERSION
+            and doc.get("mode") == "continuation"
+            and doc.get("source_workspace_id") == source
+            and entry == branch.get("source_step") == doc.get("branch_step")
+            and entry in names
+            and set(inherited) == set(names[: names.index(entry)])
+            and chain
+            and chain[-1].get("workspace_id") == source
+        ):
+            return {}
+        members = {
+            row["workspace_id"]
+            for row in records(self.project.get("workspaces"))
+            if identifier(row.get("workspace_id")) and row.get("status") != "archived"
+        }
+        owners = {row["workspace_id"] for row in chain if identifier(row.get("workspace_id"))}
+        if source not in members or self.workspace_id in owners:
+            return {}
+        pending = {}
+        executed = self.executed_steps
+        for step in self.steps:
+            name = step["name"]
+            if name not in inherited or step.get("state") != "Success" or name in executed:
+                continue
+            prior = mapping(inherited[name])
+            owner = prior.get("source_workspace_id")
+            if (
+                not identifier(owner)
+                or owner not in members
+                or owner not in owners
+                or any(
+                    prior.get(key) != step.get(key)
+                    for key in ("state", "directory", "active_generation_id", "manifest_sha256")
+                )
+                or not self.generation_ok(step)
+            ):
+                return {}
+            pending[name] = owner
+        if not pending:
+            return {}
+        # One aggregate byte budget for the entire retained history. No upstream
+        # path from the document is opened, including those in relocated projects.
+        remaining = 4 * MIB
+        suffix = ".events.jsonl"
+        result: dict[str, dict] = {}
+        for path, size in self.entries("log") or ():
+            run = path.name.removesuffix(suffix)
+            if run == path.name or run == self.flow.get("run_id") or not identifier(run):
+                continue
+            if size is None or size > remaining:
+                return {}
+            start, finished = self._read_events(run, size)
+            remaining -= size
+            for name in self._matched_steps(start, finished).intersection(pending):
+                if name in result:
+                    # Two different runs cannot both have produced this generation.
+                    return {}
+                if start.get("workspace_id", pending[name]) != pending[name]:
+                    return {}
+                result[name] = start
+        return result
 
     @cached_property
     def snapshot(self) -> dict:

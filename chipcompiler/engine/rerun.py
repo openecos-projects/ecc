@@ -445,6 +445,7 @@ def _run_selected(
 
     class PreparedFlow:
         workspace = flow.workspace
+        max_parallel_steps = getattr(flow, "max_parallel_steps", None)
 
         def get_workspace_step(self, step_id):
             return flow.get_workspace_step(step_id)

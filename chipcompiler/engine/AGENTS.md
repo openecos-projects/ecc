@@ -5,7 +5,8 @@ operations on whole workspaces.
 
 ## Layout
 
-- Subpackages: `flow/` (the flow runner), `step/` (executing one step), `snapshot/` (the
+- Subpackages: `identity/` (optional run-start evidence for native builds and process inputs),
+  `flow/` (the flow runner), `step/` (executing one step), `snapshot/` (the
   Engineering Snapshot), `signoff/`, `workspace/` (operations on whole workspaces). A new
   module goes into the package of its concept, never beside them as a prefixed sibling.
 

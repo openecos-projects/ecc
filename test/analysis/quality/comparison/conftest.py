@@ -102,11 +102,36 @@ def archive(tmp_path):
         _write(root, "home/flow.json", flow)
         _write(root, "home/engineering-snapshot.json", snapshot)
         _write(root, "home/qor_report.json", {"schema_version": 3})
-        _write(
-            root,
-            "log/recorded.events.jsonl",
-            {"run_id": "recorded", "event": "run.started", "data": {"ecc_version": "v1"}},
-        )
+        events = [
+            {
+                "run_id": "recorded",
+                "event": "run.started",
+                "data": {
+                    "ecc_version": "v1",
+                    "steps": [step["name"] for step in steps],
+                    "execution_budget": {
+                        "threads": 6,
+                        "explicit_threads": True,
+                        "parallel_enabled": True,
+                        "max_parallel_steps": 2,
+                    },
+                },
+            }
+        ]
+        for step in steps:
+            events.append(
+                {
+                    "run_id": "recorded",
+                    "event": "step.finished",
+                    "step": step["name"],
+                    "tool": step["tool"],
+                    "data": {
+                        "status": "success",
+                        "active_generation_id": step["active_generation_id"],
+                    },
+                }
+            )
+        _write(root, "log/recorded.events.jsonl", "\n".join(map(json.dumps, events)))
         return Workspace(root, name, {}, {})
 
     return build

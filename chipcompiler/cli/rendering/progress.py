@@ -563,6 +563,8 @@ def run_progress_event_sink(engine_flow, ctx, project, stderr):
             progress_stream,
             color=supports_color(stderr, ctx.output_mode),
         )
+        limit = getattr(engine_flow, "max_parallel_steps", None)
+        options = {"max_parallel_steps": limit} if limit is not None else {}
         sink = RunProgressEventSink(
             renderer,
             engine_flow.workspace,
@@ -570,7 +572,7 @@ def run_progress_event_sink(engine_flow, ctx, project, stderr):
             run_id=ctx.run_id,
             color=supports_color(stderr, ctx.output_mode),
             isolated=progress_stream is not stderr,
-            delegate=event_sink_for_workspace(engine_flow.workspace),
+            delegate=event_sink_for_workspace(engine_flow.workspace, **options),
             verbose=ctx.verbose,
         )
         yield sink

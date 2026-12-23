@@ -7,6 +7,7 @@ the machine's present ECC installation, PDK and project defaults are irrelevant.
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY
@@ -14,6 +15,7 @@ from chipcompiler.analysis.qor.sta import sta_artifact_directory
 from chipcompiler.analysis.quality.files import MIB
 from chipcompiler.analysis.quality.measurements import POWER
 from chipcompiler.analysis.quality.reader import Workspace, identifier, mapping, records
+from chipcompiler.data.config_params.capabilities import budget_parameter as budget_parameter
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group, validate_liberty_groups
 from chipcompiler.utility.json import JsonObject, finite_number
 
@@ -25,6 +27,9 @@ _COMMIT = re.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 _CORNER = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_+-][A-Za-z0-9_.+-]*)?")
 _REQUIRED = {"design", "inputs", "constraints", "pdk"}
 _AXES = _REQUIRED | {"models", "corners", "flow", "tools", "metrics", "activity", "seed"}
+_BUDGET_COUNTS = {"threads", "max_parallel_steps"}
+_BUDGET_FLAGS = {"explicit_threads", "parallel_enabled"}
+_BUDGET_KEYS = _BUDGET_COUNTS | _BUDGET_FLAGS
 
 
 def digest(value: object) -> str:
@@ -73,8 +78,116 @@ def _version(*sources: object) -> str | None:
     )
 
 
-def _tools(ws: Workspace, params: JsonObject, incomplete: set[str]) -> dict | None:
+def _build(*values: object) -> str | None:
+    return next(
+        (v.lower() for v in values if isinstance(v, str) and _COMMIT.fullmatch(v)),
+        None,
+    )
+
+
+def _budget_fields(start: dict) -> dict:
+    """Preserve known limits independently even if another limit is unknown."""
+    budget = mapping(start.get("execution_budget"))
+    fields = {}
+    for key in _BUDGET_COUNTS:
+        value = budget.get(key)
+        if type(value) is int and 0 < value < 2**53:
+            fields[key] = value
+    for key in _BUDGET_FLAGS:
+        value = budget.get(key)
+        if isinstance(value, bool):
+            fields[key] = value
+    return fields
+
+
+def covered_start(ws: Workspace) -> dict:
+    """Bind the controller's identity to all current generations, including a fork's prefix."""
+    active = {step["name"] for step in ws.steps if step.get("state") == "Success"}
+    executed = ws.executed_steps
+    if not executed:
+        return {}
+    start = ws.started
+    if active == executed:
+        return start
+    previous = ws.inherited_starts
+    if active - executed != previous.keys() or not _build(start.get("build_commit")):
+        return {}
+    if not _version(start.get("ecc_version")):
+        return {}
+    keys = (
+        "ecc_version",
+        "build_commit",
+        "execution_budget",
+        "tool_identity_schema",
+        "process_identity",
+    )
+    # Validate each distinct prior execution, not every step in the prefix.
+    for prior in {id(row): row for row in previous.values()}.values():
+        try:
+            if digest([prior.get(k) for k in keys]) != digest([start.get(k) for k in keys]):
+                return {}
+        except (RecursionError, ValueError):
+            return {}
+        first, last = mapping(prior.get("tools")), mapping(start.get("tools"))
+        if any(first[key] != last[key] for key in first.keys() & last.keys()):
+            return {}
+    tools: dict = {}
+    for step in ws.steps:
+        name, tool = step["name"], step.get("tool")
+        if name in active and identifier(tool):
+            value = mapping(previous.get(name, start).get("tools")).get(tool)
+            if tools.setdefault(tool, value) != value:
+                return {}
+    return {**start, "tools": {tool: value for tool, value in tools.items() if value is not None}}
+
+
+def execution_budget(ws: Workspace) -> dict | None:
+    """Only a complete, consistently recorded set of limits can certify a comparison."""
+    budget = _budget_fields(covered_start(ws))
+    return budget if budget.keys() == _BUDGET_KEYS else None
+
+
+def _observed_runs(ws: Workspace) -> dict:
+    """A missing prefix is uncertainty. A known, different prefix is a confounder."""
+    executed = ws.executed_steps
+    parts: dict[str, set] = {}
+    for step in ws.steps:
+        if step.get("state") != "Success":
+            continue
+        name, tool = step["name"], step.get("tool")
+        start = ws.started if name in executed else ws.inherited_starts.get(name, {})
+        if not start:
+            continue
+        fields = {f"budget.{key}": value for key, value in _budget_fields(start).items()}
+        fields["run.ecc"] = _version(start.get("ecc_version"))
+        fields["run.build"] = _build(start.get("build_commit"))
+        schema = start.get("tool_identity_schema")
+        if identifier(tool) and type(schema) is int and schema == 1:
+            raw = _build(mapping(start.get("tools")).get(tool))
+            if raw and len(raw) == 64:
+                fields[f"run.tool.{tool}"] = raw
+        for key, value in fields.items():
+            if value is not None:
+                parts.setdefault(key, set()).add(value)
+    return {
+        key: next(iter(values)) if len(values) == 1 else sorted(values)
+        for key, values in parts.items()
+    }
+
+
+def _tools(
+    ws: Workspace,
+    params: JsonObject,
+    incomplete: set[str],
+    effective_parameters: Mapping[str, object],
+) -> dict | None:
     started = ws.started
+    # For a partial rerun record the observed run separately. Never use a
+    # suffix's version, toolchain or limits as an identity for an inherited prefix.
+    run = {}
+    if "execution_budget" in started:
+        run = _observed_runs(ws)
+        started = covered_start(ws)
     version = _version(
         started.get("ecc_version"),
         ws.flow.get("ecc_version"),
@@ -82,31 +195,92 @@ def _tools(ws: Workspace, params: JsonObject, incomplete: set[str]) -> dict | No
         params.get("ECC_VERSION"),
         ws.run_meta.get("runtime_id"),
     )
-    commit = _version(ws.flow.get("build_commit"), started.get("build_commit"))
-    tools = mapping(ws.flow.get("tools")) or mapping(started.get("tools"))
-    used = {step.get("tool") for step in ws.steps if identifier(step.get("tool"))}
-    recorded = {f"tool.{tool}": _version(tools.get(tool)) for tool in used}
-    if not (version or commit or any(recorded.values())):
+    commit = _build(ws.flow.get("build_commit"), started.get("build_commit"))
+    used = {
+        step.get("tool")
+        for step in ws.steps
+        if step.get("state") == "Success" and identifier(step.get("tool"))
+    }
+    if "tool_identity_schema" in started:
+        tools = mapping(started.get("tools"))
+        schema = started["tool_identity_schema"]
+        recorded = {}
+        for tool in used:
+            value = _build(tools.get(tool))
+            valid = type(schema) is int and schema == 1 and value and len(value) == 64
+            recorded[f"tool.{tool}"] = f"sha256:{value}" if valid else None
+        native_complete = all(recorded.values())
+    else:
+        tools = mapping(ws.flow.get("tools")) or mapping(started.get("tools"))
+        recorded = {f"tool.{tool}": _version(tools.get(tool)) for tool in used}
+        native_complete = all(_COMMIT.fullmatch(value or "") for value in recorded.values())
+    if not (version or commit or any(recorded.values()) or run):
         return None
     if not (
-        _COMMIT.fullmatch(commit or "")
+        _budget_fields(started).keys() == _BUDGET_KEYS
+        and commit
         and used
-        and all(_COMMIT.fullmatch(value or "") for value in recorded.values())
+        and native_complete
+        and run.get("run.build") in (None, commit)
     ):
         incomplete.add("tools")
-    return {"ecc": version, "build": commit, **recorded}
+    # Configuration generation may cap a tool's budget below its controller's
+    # limit. Keep the actual parameter scope, including distinct step overrides.
+    limits = {
+        f"budget.{key}": value
+        for key, value in effective_parameters.items()
+        if budget_parameter(key)
+    }
+    return {"ecc": version, "build": commit, **recorded, **run, **limits}
+
+
+def _measured_process(proof: dict, models: list[dict]) -> bool:
+    """Accept the whole launch receipt or none of it, in actual library order."""
+    rows = proof.get("libraries")
+    if (
+        type(proof.get("schema_version")) is not int
+        or proof["schema_version"] != 1
+        or not isinstance(rows, list)
+        or not rows
+        or len(rows) != len(models)
+        or not all(
+            isinstance(proof.get(k), str) and _DIGEST.fullmatch(proof[k])
+            for k in ("pdk_sha256", "pdk_marker_sha256")
+        )
+    ):
+        return False
+    for model, raw in zip(models, rows, strict=True):
+        row = mapping(raw)
+        hashes = row.get("sha256")
+        if (
+            set(model) - {"corner", "temperature", "path", "sha256"}
+            or not identifier(row.get("corner"))
+            or row["corner"] != model.get("corner")
+            or finite_number(row.get("temperature")) is None
+            or isinstance(model.get("temperature"), bool)
+            or row["temperature"] != model.get("temperature")
+            or row.get("paths_sha256") != digest(model["path"])
+            or not isinstance(hashes, list)
+            or len(hashes) != len(model["path"])
+            or not all(isinstance(h, str) and _DIGEST.fullmatch(h) for h in hashes)
+            or model.get("sha256", hashes) != hashes
+        ):
+            return False
+    return True
 
 
 def _process(
-    spec: JsonObject, bindings: JsonObject, params: JsonObject, incomplete: set[str]
+    spec: JsonObject,
+    bindings: JsonObject,
+    params: JsonObject,
+    incomplete: set[str],
+    start: dict,
 ) -> tuple[dict | None, list | None]:
     pdk = spec.get_obj("pdk")
     family = _version(pdk.get("familyId"), params.get("pdk"))
     root = bindings.get_obj("pdk").get_str("root") or params.get_str("pdk_root")
     version = _version(pdk.get("version"), params.get("pdk_version"), params.get("PDK_VERSION"))
     commit = _version(pdk.get("commit"), params.get("pdk_commit"), params.get("PDK_COMMIT"))
-    if not _COMMIT.fullmatch(commit or ""):
-        incomplete.add("pdk")
     identity = {
         "family": family,
         "mode": pdk.get("mode"),
@@ -116,23 +290,36 @@ def _process(
     raw = spec.get_obj("parameters").get_list("sta.liberty")
     libraries = records(raw)
     if len(libraries) != len(raw):
+        incomplete.add("pdk")
         return identity if family else None, None
     models = []
     for library in libraries:
         paths = library.get("path")
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+            incomplete.add("pdk")
             return identity if family else None, None
         # Keep PDK-relative names portable, preserving load order. Never open
         # paths supplied by the project to reconstruct historical library IDs.
         names = [path.removeprefix(root.rstrip("/") + "/") if root else path for path in paths]
-        hashes = library.get("sha256")
+        models.append({**library, "path": names})
+    receipt = mapping(start.get("process_identity"))
+    if "process_identity" in start and _measured_process(receipt, models):
+        identity["process_sha256"] = receipt["pdk_sha256"]
+        identity["marker_sha256"] = receipt["pdk_marker_sha256"]
+        for model, row in zip(models, receipt["libraries"], strict=True):
+            model["sha256"] = row["sha256"]
+    elif "process_identity" in start:
+        incomplete.update(("pdk", "models"))
+    elif not _COMMIT.fullmatch(commit or ""):
+        incomplete.add("pdk")
+    for model in models:
+        hashes = model.get("sha256")
         if not (
             isinstance(hashes, list)
-            and len(hashes) == len(names)
+            and len(hashes) == len(model["path"])
             and all(isinstance(h, str) and _DIGEST.fullmatch(h) for h in hashes)
         ):
             incomplete.add("models")
-        models.append({**library, "path": names})
     return identity if family else None, models or None
 
 
@@ -215,7 +402,9 @@ def _corner_set(sta: JsonObject, knobs: JsonObject, incomplete: set[str]) -> dic
     return {"configured": groups or None, "loaded": names or None}
 
 
-def _activity(power: JsonObject, incomplete: set[str]) -> dict | None:
+def _activity(
+    power: JsonObject, incomplete: set[str], start: dict, effective: Mapping[str, object]
+) -> dict | None:
     if not power:
         return None
     context = {key: power.get(key) for key in ("corner", "temp", "rc", "operating_voltage_v")}
@@ -223,6 +412,22 @@ def _activity(power: JsonObject, incomplete: set[str]) -> dict | None:
     signature = power.get_str("vcd_sha256") if trace else power.get_str("activity_sha256")
     if None in context.values() or "vcd_used" not in power:
         incomplete.add("activity")
+    # Vectorless power has no trace to hash. Qualify only the estimation
+    # method, using the actual analyzer, its launch and the measured workload.
+    # A requested but missing trace must never qualify as this control.
+    if (
+        "activity_sha256" not in power
+        and "vcd_used" in power
+        and power["vcd_used"] is None
+        and effective.get("db.vcd_path") == ""
+        and power.get_obj("run").get("state") == "Success"
+        and type(start.get("tool_identity_schema")) is int
+        and start["tool_identity_schema"] == 1
+    ):
+        analyzer = JsonObject(start).get_obj("tools").get_str("ecc")
+        clock = power.get_obj("constraints").get_obj("sdc").get_str("sha256")
+        if _DIGEST.fullmatch(analyzer) and _DIGEST.fullmatch(clock):
+            signature = digest(["vectorless", analyzer, clock])
     if not _DIGEST.fullmatch(signature):
         incomplete.add("activity")
         # A known change of trace is a conflict, even if neither trace has
@@ -278,6 +483,7 @@ def fingerprint(
     *,
     revisions: dict[str, str] | None = None,
     metric_sources: dict[str, str] | None = None,
+    effective_parameters: Mapping[str, object] | None = None,
 ) -> dict:
     """Return a bounded, path-free, per-axis identity for comparison and indexing."""
     snapshot = ws.snapshot if ws.snapshot_current else {}
@@ -287,7 +493,10 @@ def fingerprint(
     top = _version(design.get("topModule"), params.get("top_module"))
     inputs, timing = _frozen(ws)
     incomplete: set[str] = set()
-    pdk, models = _process(spec, JsonObject(snapshot.get("workspaceBindings")), params, incomplete)
+    start = covered_start(ws)
+    pdk, models = _process(
+        spec, JsonObject(snapshot.get("workspaceBindings")), params, incomplete, start
+    )
     sta = _feature(ws, "sta").get_obj("sta")
     power = _feature(ws, "power_analysis")
     order = [(step["name"], step.get("tool")) for step in ws.steps]
@@ -310,7 +519,7 @@ def fingerprint(
         if key.rsplit(".", 1)[-1] in {"seed", "random_seed"}
     }
     scenario = _corner_set(sta, knobs, incomplete)
-    activity = _activity(power, incomplete)
+    activity = _activity(power, incomplete, start, effective_parameters or {})
     denied = _emir_qualification(_feature(ws, "emir").get_obj("emir"))
     if not scenario or "corners" in incomplete:
         denied.update(
@@ -344,7 +553,7 @@ def fingerprint(
         "models": models,
         "corners": scenario,
         "flow": [order, ws.flow.get("topology"), params.get("_flow")] if order else None,
-        "tools": _tools(ws, params, incomplete),
+        "tools": _tools(ws, params, incomplete, effective_parameters or {}),
         "metrics": schema if any(schema.values()) else None,
         "activity": activity,
         "seed": seeds,
@@ -359,11 +568,27 @@ def fingerprint(
         if value is not None:
             try:
                 axes[key] = digest(value)
-                if key in {"metrics", "corners", "tools"}:
+                if key in {"metrics", "corners", "tools", "pdk", "activity"}:
                     parts[key] = {
                         name: digest(item)
                         for name, item in mapping(value).items()
-                        if item is not None
+                        if item is not None and item != ""
+                    }
+                elif key == "models":
+                    # A previously unrecorded hash is a coverage gap. The
+                    # names and order of the actual libraries must still match.
+                    parts[key] = {
+                        "order": digest(
+                            [
+                                {k: v for k, v in row.items() if k != "sha256"}
+                                for row in records(value)
+                            ]
+                        ),
+                        **{
+                            str(index): digest(row["sha256"])
+                            for index, row in enumerate(records(value))
+                            if "sha256" in row
+                        },
                     }
             except (ValueError, RecursionError):
                 ws.issue("invalid_comparison_context", key)

@@ -257,3 +257,245 @@ def test_matching_counts_do_not_establish_configured_sta_coverage(archive, chang
     assert context["unqualified"]["sta_setup_wns"] == "corners_incomplete"
     assert context["unqualified"]["sta_hold_wns"] == "corners_incomplete"
     assert "die_area" not in context["unqualified"]
+
+
+def test_no_budget_on_old_record_stays_observational_even_with_recorded_builds(archive):
+    left, right = archive("old"), archive("new")
+    left.started.pop("execution_budget")
+    assert match_context(_read(left), _read(left)) == ("observational", ["tools_incomplete"])
+    assert match_context(_read(left), _read(right)) == ("observational", ["tools_incomplete"])
+    left.flow["build_commit"] = "f" * 40
+    assert compatibility(_read(left), _read(right)) == "incompatible"
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("threads", 12),
+        ("max_parallel_steps", 1),
+        ("parallel_enabled", False),
+        ("explicit_threads", False),
+    ],
+)
+def test_change_of_controller_limits_blocks_single_change_attribution(archive, key, value):
+    from chipcompiler.analysis.quality.comparison import compare
+
+    def point(name, setup, knob):
+        ws = archive(name)
+        if name == "trial":
+            ws.started["execution_budget"][key] = value
+        return {
+            **_read(ws),
+            "workspaceId": name,
+            "workspaceRevision": ws.revision,
+            "metrics": {"sta_setup_wns": setup},
+            "parameters": {"timing_opt.hold_margin": knob},
+            "parametersComplete": True,
+            "states": {
+                "execution": "completed",
+                "gate": "passed",
+                "evidence": "complete",
+                "delivery": "ready",
+                "eligibility": "candidate",
+            },
+        }
+
+    report = compare(
+        point("base", 0, 0.1),
+        [point("trial", 0.4, 0.05)],
+        baseline_id="trial",
+        objectives=["sta_setup_wns"],
+        constraints=[],
+    )
+    assert report["match"] == "incompatible"
+    assert report["parameterChangeCount"] == 1
+    assert report["points"][1]["status"] == "excluded"
+    assert not report["experiments"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "placement:place.num_threads",
+        "legalization:legalization.num_threads",
+        "rcx.thread_num",
+        "route.RT.-thread_number",
+        "db.thread_number",
+        "sta.max_parallel_corners",
+    ],
+)
+def test_actual_tool_specific_thread_limits_are_part_of_identity(archive, key):
+    base, trial = archive("base"), archive("trial")
+    first = {"fingerprint": fingerprint(base, effective_parameters={key: 1})}
+    second = {"fingerprint": fingerprint(trial, effective_parameters={key: 2})}
+    assert compatibility(first, second) == "incompatible"
+
+
+@pytest.mark.parametrize(
+    "field", ["wrong_attempt", "wrong_tool", "wrong_run", "inherited", "skipped"]
+)
+def test_rerun_never_certifies_an_inherited_prefix(archive, field):
+    from chipcompiler.analysis.quality.comparison.provenance import execution_budget
+
+    full, suffix = archive("full"), archive("suffix")
+    for ws in (full, suffix):
+        ws.flow.pop("build_commit")
+        path = ws.path / "log/recorded.events.jsonl"
+        events = [json.loads(row) for row in path.read_text().splitlines()]
+        events[0]["data"]["build_commit"] = "d" * 40
+        if ws is suffix:
+            if field == "wrong_attempt":
+                events[1]["data"]["active_generation_id"] = "unrelated"
+            elif field == "wrong_tool":
+                events[1]["tool"] = "other"
+            elif field == "wrong_run":
+                events[1]["run_id"] = "other"
+            elif field == "inherited":
+                events[0]["data"]["steps"] = ["power_analysis"]
+            else:
+                events[1]["event"] = "step.skipped"
+        path.write_text("\n".join(map(json.dumps, events)))
+    assert full.executed_steps == {"sta", "power_analysis"}
+    assert suffix.executed_steps == {"power_analysis"}
+    assert execution_budget(full) == full.started["execution_budget"]
+    assert execution_budget(suffix) is None
+    assert "build" not in fingerprint(suffix)["parts"]["tools"]
+    assert match_context(_read(full), _read(suffix)) == ("observational", ["tools_incomplete"])
+    suffix.started["build_commit"] = "c" * 40
+    assert compatibility(_read(full), _read(suffix)) == "incompatible"
+    suffix.started["build_commit"] = full.started["build_commit"]
+    suffix.started["execution_budget"]["threads"] += 1
+    assert compatibility(_read(full), _read(suffix)) == "incompatible"
+
+
+def test_same_display_version_different_checkout_and_no_live_fallback(archive, monkeypatch):
+    base, trial = archive("base"), archive("trial")
+    for item in (base, trial):
+        item.flow.pop("build_commit")
+        item.flow.pop("tools")
+        item.started["build_commit"] = "d" * 40
+    trial.started["build_commit"] = "e" * 40
+    monkeypatch.setenv("ECC_THREADS", "77")
+    monkeypatch.setattr(
+        "chipcompiler.utility.version.build_commit", lambda: pytest.fail("live probe")
+    )
+    assert compatibility(_read(base), _read(trial)) == "incompatible"
+    trial.started["build_commit"] = base.started["build_commit"]
+    assert match_context(_read(base), _read(trial)) == ("observational", ["tools_incomplete"])
+    trial.started["build_commit"] = "unavailable"
+    assert compatibility(_read(base), _read(trial)) == "observational"
+
+
+def _continuation(archive, name, change=None):
+    from chipcompiler.data.signoff.evidence import (
+        UPSTREAM_PROVENANCE_FILENAME,
+        UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+    )
+
+    ws = archive(name)
+    ws.flow.pop("build_commit")
+    ws.flow.pop("tools")
+    ws.entry.update(
+        source_workspace_id="baseline",
+        branch_from={"source_workspace_id": "baseline", "source_step": "power_analysis"},
+    )
+    ws.project["workspaces"] = [{"workspace_id": "baseline"}, {"workspace_id": name}]
+    start, first, last = [
+        json.loads(row) for row in (ws.path / "log/recorded.events.jsonl").read_text().splitlines()
+    ]
+    start["data"].update(
+        build_commit="c" * 40, tool_identity_schema=1, tools={"route_engine": "d" * 64}
+    )
+    old = json.loads(json.dumps(start))
+    old["run_id"] = first["run_id"] = "prior"
+    start["data"]["steps"] = ["power_analysis"]
+    previous = ws.steps[0]
+    inherited = {
+        key: previous[key]
+        for key in ("state", "directory", "active_generation_id", "manifest_sha256")
+    }
+    inherited["source_workspace_id"] = "baseline"
+    if change is not None:
+        change(old["data"], first, inherited)
+    doc = {
+        "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+        "source_workspace_id": "baseline",
+        "branch_step": "power_analysis",
+        "entry_step": "power_analysis",
+        "mode": "continuation",
+        "inherited_steps": {"sta": inherited},
+        "lineage_chain": [
+            {"workspace_id": "baseline", "branch_step": "power_analysis", "mode": "continuation"}
+        ],
+    }
+    (ws.path / "home" / UPSTREAM_PROVENANCE_FILENAME).write_text(json.dumps(doc))
+    (ws.path / "log/prior.events.jsonl").write_text("\n".join(map(json.dumps, [old, first])))
+    (ws.path / "log/recorded.events.jsonl").write_text("\n".join(map(json.dumps, [start, last])))
+    return ws
+
+
+def test_fork_keeps_verified_context_with_a_matching_immutable_prefix(archive):
+    from chipcompiler.analysis.quality.comparison.provenance import covered_start, execution_budget
+
+    base, fork = archive("baseline"), _continuation(archive, "fork")
+    base.flow.pop("build_commit")
+    base.flow.pop("tools")
+    base.started.update(
+        build_commit="c" * 40, tool_identity_schema=1, tools={"route_engine": "d" * 64}
+    )
+    assert fork.executed_steps == {"power_analysis"}
+    assert set(fork.inherited_starts) == {"sta"}
+    assert covered_start(fork) == fork.started
+    assert execution_budget(fork) == base.started["execution_budget"]
+    assert match_context(_read(base), _read(fork)) == ("verified", [])
+    assert fork.unchanged() and base.unchanged()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda start, event, record: start["execution_budget"].update(threads=9),
+        lambda start, event, record: start["execution_budget"].update(max_parallel_steps=9),
+        lambda start, event, record: start.update(build_commit="b" * 40),
+        lambda start, event, record: start.update(tool_identity_schema=2),
+        lambda start, event, record: start["tools"].update(route_engine="a" * 64),
+        lambda start, event, record: start.update(process_identity={"pdk_sha256": "d" * 64}),
+        lambda start, event, record: event["data"].update(active_generation_id="foreign"),
+        lambda start, event, record: record.update(manifest_sha256="e" * 64),
+        lambda start, event, record: record.update(source_workspace_id="external"),
+    ],
+)
+def test_suffix_receipt_cannot_overwrite_unverified_or_changed_history(archive, change):
+    from chipcompiler.analysis.quality.comparison.provenance import covered_start, execution_budget
+
+    fork = _continuation(archive, "fork", change)
+    assert not covered_start(fork)
+    assert execution_budget(fork) is None
+    assert "tools" in fingerprint(fork)["incomplete"]
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        lambda previous, *_: previous["execution_budget"].update(threads=7),
+        lambda previous, *_: previous.update(build_commit="f" * 40),
+        lambda previous, *_: previous["tools"].update(route_engine="a" * 64),
+    ],
+)
+def test_forks_with_identical_suffixes_still_reject_a_known_prefix_change(archive, alter):
+    original = _continuation(archive, "first")
+    mixed = _continuation(archive, "mixed", alter)
+    assert match_context(_read(original), _read(mixed)) == (
+        "incompatible",
+        ["tools_changed", "tools_incomplete"],
+    )
+
+
+def test_missing_retained_history_is_an_observation_not_a_new_build(archive):
+    original, partial = _continuation(archive, "first"), _continuation(archive, "partial")
+    log = partial.path / "log/prior.events.jsonl"
+    previous = partial.path / "outside.jsonl"
+    log.rename(previous)
+    log.symlink_to(previous)
+    assert match_context(_read(original), _read(partial)) == ("observational", ["tools_incomplete"])
+    assert not partial.inherited_starts

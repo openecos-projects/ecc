@@ -76,17 +76,24 @@ def _source_commit() -> str | None:
         return None
 
 
+def build_commit(
+    build_identity_fn: Callable[[], tuple[str | None, str | None]] | None = None,
+) -> str | None:
+    """Identify the executing ECC package, falling back only to its own checkout."""
+    commit, _ = (build_identity_fn or build_identity)()
+    return commit or _source_commit()
+
+
 def version_payload(
     *,
     ecc_version_fn: Callable[[], str] | None = None,
     build_identity_fn: Callable[[], tuple[str | None, str | None]] | None = None,
 ) -> dict[str, int | str | list[str]]:
     """Return the strict 7-field ADR-D7 ``ecc version --json`` payload."""
-    build_commit, _build_date = (build_identity_fn or build_identity)()
     return {
         "schema_version": VERSION_SCHEMA,
         "version": (ecc_version_fn or ecc_version)(),
-        "commit": build_commit or _source_commit() or UNKNOWN_VERSION,
+        "commit": build_commit(build_identity_fn) or UNKNOWN_VERSION,
         "cli_protocol_version": CLI_PROTOCOL_VERSION,
         "workspace_schema_version": WORKSPACE_SCHEMA_VERSION,
         "pdk_schema": PDK_SCHEMA,

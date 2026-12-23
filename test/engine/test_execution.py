@@ -196,7 +196,7 @@ def test_default_execution_observer_commits_completed_steps(monkeypatch, tmp_pat
     monkeypatch.setattr(
         observers,
         "_EngineeringCommitSink",
-        lambda workspace: SimpleNamespace(
+        lambda workspace, **kwargs: SimpleNamespace(
             snapshot={"workspaceId": "workspace-1", "workspaceRevision": 1},
             on_step_completed=lambda step, state, error=None: committed.append((step.name, state)),
         ),
@@ -234,3 +234,45 @@ def test_execution_reports_ordered_steps_and_completed_default_is_noop():
 def test_event_sink_for_workspace_is_none_without_directory():
     assert event_sink_for_workspace(SimpleNamespace()) is None
     assert event_sink_for_workspace(SimpleNamespace(directory=None)) is None
+
+
+@pytest.mark.parametrize("mode", ["run", "rerun"])
+def test_run_and_prepared_rerun_capture_the_flow_parallel_limit(tmp_path, monkeypatch, mode):
+    import json
+
+    from chipcompiler.data import EccStep, Workspace
+    from chipcompiler.engine.events import events_path
+    from chipcompiler.engine.flow.runner import EngineFlow
+    from chipcompiler.engine.rerun import _run_selected
+
+    monkeypatch.setattr(
+        "chipcompiler.engine.snapshot.store.ensure_engineering_snapshot", lambda workspace: {}
+    )
+    monkeypatch.setattr("chipcompiler.utility.version.build_identity", lambda: (None, None))
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: "B" * 40)
+    step = EccStep(name="sta", tool="ecc", directory=tmp_path / "sta")
+    workspace = Workspace(directory=tmp_path)
+    monkeypatch.setattr(workspace, "_ecc_run_id", "run-A", raising=False)
+    flow = EngineFlow(workspace)
+    flow.workspace_steps = [step]
+    flow.max_parallel_steps = 9
+    workspace.flow.data["steps"] = [
+        {
+            "name": "sta",
+            "state": "Unstart",
+            "tool": "ecc",
+            "directory": "sta",
+            "category": "Analysis",
+        }
+    ]
+    monkeypatch.setattr(flow, "run_steps", lambda **kwargs: True)
+    if mode == "rerun":
+        assert _run_selected(flow, [(step, tmp_path / "output")]).ok
+    else:
+        assert execute(flow, ExecutionPlan(intent="run")).succeeded
+    lines = events_path(tmp_path, "run-A").read_text().splitlines()
+    start = json.loads(lines[0])["data"]
+    assert start["intent"] == mode
+    assert start["steps"] == ["sta"]
+    assert start["build_commit"] == "b" * 40
+    assert start["execution_budget"]["max_parallel_steps"] == 9
