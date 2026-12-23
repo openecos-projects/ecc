@@ -93,6 +93,8 @@ class ParamSchema:
     step_default: bool = False
     # Optional subjects for read-only review. No target, default or runtime effect.
     quality_topics: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # A native logging/export switch is editable but has no physical objective.
+    reporting_only: bool = field(default=False, compare=False, repr=False)
     # ``applies`` parsed once (declaration order); see :attr:`steps`.
     _steps: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
@@ -189,6 +191,7 @@ def config_param(
     choices: tuple[str, ...] | None = None,
     unit: str | None = None,
     quality_topics: tuple[str, ...] = (),
+    reporting_only: bool = False,
 ) -> ParamSchema:
     if type is None:
         type = _infer_type(default)
@@ -209,6 +212,7 @@ def config_param(
         choices=choices,
         unit=unit,
         quality_topics=quality_topics,
+        reporting_only=reporting_only,
     )
 
 

@@ -26,10 +26,11 @@ def test_checker_uses_the_existing_read_and_stays_out_of_reports(parameter_works
         assert check("timing_opt.hold_margin", 0.16)
         assert check("floorplan.core_util", 0.53)
         assert check("synthesis.strategy", "AREA 1")
-        assert check("flow.run_analysis", not snapshot.values["flow.run_analysis"])
+        assert not check("flow.run_analysis", not snapshot.values["flow.run_analysis"])
         assert check("cts.max_fanout", 47.0)
         assert check("cts.skew_bound", "0.05")
-        assert check("route.RT.-thread_number", "7")
+        assert not check("route.RT.-thread_number", "7")
+        assert not check("route.RT.-output_inter_result", "1")
     assert json.dumps(detail, allow_nan=False) == before
     assert ws.unchanged()
 

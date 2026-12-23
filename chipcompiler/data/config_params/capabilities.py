@@ -19,6 +19,16 @@ from .scope import is_step_scoped, split_step_key
 DIE_MODE = "floorplan.die_builder.mode"
 
 
+def budget_parameter(key: str) -> bool:
+    """Recognize native concurrency controls in global and step-scoped settings."""
+    return key.rsplit(".", 1)[-1].lstrip("-") in {
+        "thread_number",
+        "thread_num",
+        "num_threads",
+        "max_parallel_corners",
+    }
+
+
 def is_fixed_outline(
     active: object, *, size: object = (), explicit: object = MISSING
 ) -> bool | None:
@@ -64,6 +74,10 @@ def native_support(schema: ParamSchema) -> str:
 
 
 def _eligible(schema: ParamSchema, *, fixed_outline: bool | None) -> bool:
+    # Retention, instrumentation and execution limits remain manually editable.
+    # None is a physical design change under a fixed experiment budget.
+    if schema.group == "flow" or schema.reporting_only or budget_parameter(schema.param):
+        return False
     target = schema.config_target
     if target and target.config_key == "floorplan" and target.json_path[:1] == ("die_builder",):
         # An automatic tuning suggestion must never switch how the outline
