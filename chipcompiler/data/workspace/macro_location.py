@@ -12,8 +12,9 @@ parameter refreshes.
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from chipcompiler.utility.file import file_digest, write_text_atomic
 from chipcompiler.utility.json import json_read
@@ -99,7 +100,7 @@ def has_valid_ifp_macro_placement_provenance(workspace: "Workspace") -> bool:
     return digest is not None and provenance.get("tcl_sha256") == digest
 
 
-def validate_placements(placements: list[dict]) -> list[str]:
+def validate_placements(placements: Sequence[Any]) -> list[str]:
     """Return one error message per invalid placement entry."""
     errors = []
     instances: set[str] = set()

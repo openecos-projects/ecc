@@ -15,6 +15,7 @@ from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 from . import irt, sizer_native
 from .common import ParamSchema
 from .scope import is_step_scoped, split_step_key
+from .sizer import is_model_input
 
 DIE_MODE = "floorplan.die_builder.mode"
 
@@ -91,6 +92,8 @@ def _eligible(schema: ParamSchema, *, fixed_outline: bool | None) -> bool:
     # Retention, instrumentation and execution limits remain manually editable.
     # None is a physical design change under a fixed experiment budget.
     if schema.group == "flow" or schema.reporting_only or budget_parameter(schema.param):
+        return False
+    if is_model_input(schema):
         return False
     target = schema.config_target
     if target and target.config_key == "floorplan" and target.json_path[:1] == ("die_builder",):

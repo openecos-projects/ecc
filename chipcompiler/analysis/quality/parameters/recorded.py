@@ -204,7 +204,7 @@ def _collect(run: Run, step: dict, document: dict) -> None:
         )
         observation.steps.append(name)
         parsed, error = validate_schema_type(value, schema)
-        if error or validate_value(parsed, schema, pdk):
+        if error or validate_value(parsed, schema, pdk, resolved=True):
             observation.conflicts.add("invalid_record")
         if value != observation.value:
             observation.conflicts.add("divergent_steps")

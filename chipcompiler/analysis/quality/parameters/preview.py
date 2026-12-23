@@ -34,6 +34,7 @@ from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 from chipcompiler.data.workspace.macro_location import validate_placements
 from chipcompiler.data.workspace.sdc_inputs import validate_frequency_edit
+from chipcompiler.data.workspace.sizer import SizerEditError, rc_edits, validate_rc_edits
 
 from ..reader import mapping, records
 from .catalog import Catalog, Setting
@@ -199,6 +200,12 @@ def _parse(catalog: Catalog, overrides: Sequence[str]) -> tuple[list[Change], li
             changes.append(change)
     if len(changes) > 1:
         errors.extend(_target_conflicts(catalog, changes))
+    if not errors:
+        edits = rc_edits((change.item.schema, change.value) for change in changes if change.changed)
+        try:
+            validate_rc_edits(catalog.configs.get("sizer"), edits, require_active=True)
+        except SizerEditError as exc:
+            errors.append({"key": exc.key, "code": exc.code})
     return changes, errors
 
 

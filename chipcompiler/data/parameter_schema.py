@@ -411,7 +411,9 @@ def _resolve_key(key, schema, layers, pdk, errors):
             value, type_error = validate_schema_type(value, schema)
             if type_error:
                 errors.append(type_error)
-        errors.extend(validate_value(value, schema, pdk))
+        # CLI and TOML inputs were validated when parsed. A resolved projection
+        # can also carry the catalog's unset placeholder for a direct target.
+        errors.extend(validate_value(value, schema, pdk, resolved=True))
         return value, source
     return None
 
