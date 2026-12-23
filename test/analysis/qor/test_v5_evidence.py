@@ -459,12 +459,16 @@ class TestTrajectoryAnatomyAndEarlyWarning:
         assert traj.sharpest_growth_step == "cts"
         assert traj.sharpest_growth_delta == pytest.approx(0.20)
 
-    def test_pre_route_early_warning_none_watch_prune(self):
+    def test_pre_route_warning_remains_advisory_with_multiple_risks(self):
         priors = PriorsOverlay()
 
         # Clean -> NONE
         in_ok = make_inputs(
-            {"effective_std_cell_utilization": make_metric("effective_std_cell_utilization", 0.65)},
+            {
+                "effective_std_cell_utilization": make_metric(
+                    "effective_std_cell_utilization", 0.65, step="placement"
+                )
+            },
             flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
@@ -473,24 +477,29 @@ class TestTrajectoryAnatomyAndEarlyWarning:
 
         # Watch zone -> WATCH
         in_watch = make_inputs(
-            {"effective_std_cell_utilization": make_metric("effective_std_cell_utilization", 0.86)},
+            {
+                "effective_std_cell_utilization": make_metric(
+                    "effective_std_cell_utilization", 0.86, step="placement"
+                )
+            },
             flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
         ew_watch = evaluate_pre_route_early_warning(in_watch, compute_features(in_watch), priors)
         assert (ew_watch.triggered, ew_watch.severity) == (True, "WATCH")
 
-        # Over std_ut guard + severe setup -> PRUNE
-        in_prune = make_inputs(
+        # Severe setup and density still require post-route measurements.
+        at_risk = make_inputs(
             {
                 "effective_std_cell_utilization": make_metric(
-                    "effective_std_cell_utilization", 0.93
+                    "effective_std_cell_utilization", 0.93, step="placement"
                 ),
                 "sta_setup_wns": make_metric("sta_setup_wns", -3.0),
             },
             flow_states={"placement": "Success", "routing": "Unstart"},
             tclk_ns=10.0,
         )
-        ew_prune = evaluate_pre_route_early_warning(in_prune, compute_features(in_prune), priors)
-        assert (ew_prune.triggered, ew_prune.severity) == (True, "PRUNE")
-        assert len(ew_prune.reasons) == 2
+        advisory = evaluate_pre_route_early_warning(at_risk, compute_features(at_risk), priors)
+        assert (advisory.triggered, advisory.severity) == (True, "WATCH")
+        assert not advisory.automatic_stop and advisory.rerun_from_step is None
+        assert len(advisory.reasons) == 2

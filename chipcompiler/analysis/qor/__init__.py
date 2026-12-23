@@ -93,7 +93,6 @@ def build_qor_analysis(workspace) -> QorAnalysis:
     scalar = evaluate_scalar_summary(feasibility, dimensions, inputs.profile)
     interim = evaluate_interim_summary(feasibility, dimensions, inputs.profile)
     potential = evaluate_quality_potential_summary(feasibility, dimensions, inputs.profile)
-    diagnoses = build_diagnoses(feasibility, dimensions, bundle, inputs)
     early_warning = evaluate_pre_route_early_warning(inputs, bundle, inputs.priors)
     prescriptions = build_prescriptions(
         feasibility,
@@ -101,6 +100,9 @@ def build_qor_analysis(workspace) -> QorAnalysis:
         bundle,
         inputs,
         anatomy=inputs.critical_path_anatomy,
+    )
+    diagnoses = build_diagnoses(
+        feasibility, dimensions, bundle, inputs, prescriptions=prescriptions
     )
     priors_meta = inputs.priors.metadata() if getattr(inputs, "priors", None) is not None else None
 

@@ -6,6 +6,7 @@ import dataclasses
 from typing import Any
 
 from chipcompiler.analysis.qor.models import QorAnalysis, to_dict
+from chipcompiler.analysis.qor.triage import current_std_ut
 
 WIDTH = 78
 
@@ -142,20 +143,9 @@ def _extract_metrics(analysis: QorAnalysis, inputs=None) -> dict[str, float | No
     if power_uw is None and inputs is not None:
         power_uw = inputs.power_total_uw
 
-    std_ut: float | None = None
-    if inputs is not None:
-        std_ut = inputs.value("effective_std_cell_utilization")
-        if std_ut is None:
-            traj = getattr(inputs, "stage_trajectory", None)
-            if traj is not None:
-                for pt in reversed(traj.points):
-                    if pt.std_ut is not None:
-                        std_ut = pt.std_ut
-                        break
+    std_ut = current_std_ut(inputs, trajectory=analysis.stage_trajectory)
     if std_ut is None:
         std_ut = _feature_val(analysis, "area", "F_AREA_STD_UTIL")
-    if std_ut is None and inputs is not None:
-        std_ut = inputs.value("core_utilization")
 
     return {
         "setup_wns_ns": setup_wns,

@@ -1,11 +1,13 @@
 """Critical path anatomy, stage-by-stage trajectory, and pre-route early warning (V5)."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from pathlib import Path
 
 from chipcompiler.analysis.qor.calibration import TAU_RUDY_FAIL, clamp01
+from chipcompiler.analysis.qor.metrics_contract import (
+    index_metric_records,
+    step_metric_ids_unavailable,
+)
 from chipcompiler.analysis.qor.models import (
     CriticalPathAnatomy,
     PreRouteEarlyWarning,
@@ -14,6 +16,7 @@ from chipcompiler.analysis.qor.models import (
 )
 from chipcompiler.analysis.qor.priors import PriorsOverlay
 from chipcompiler.analysis.qor.sta import read_sta_timing_paths, sta_timing_paths_paths
+from chipcompiler.analysis.qor.triage import PNR_FLOW_STEPS, current_std_ut, density_measurement
 from chipcompiler.data.artifacts.names import QOR_METRICS_PATH
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
@@ -22,12 +25,7 @@ from chipcompiler.utility.path import path_is_within
 
 TRAJECTORY_STEPS: tuple[str, ...] = (
     "synthesis",
-    "pre_floorplan",
-    "post_floorplan",
-    "placement",
-    "cts",
-    "timing_optimization",
-    "routing",
+    *PNR_FLOW_STEPS,
     "filler",
     "sta",
 )
@@ -204,15 +202,22 @@ def extract_critical_path_anatomy(
     )
 
 
-def _step_metric_map(payload: object) -> dict[str, float]:
+def _step_metric_map(payload: object, step: str) -> dict[str, float]:
+    unavailable = step_metric_ids_unavailable(payload, step)
+    if unavailable is None:
+        return {}
+    index = index_metric_records(JsonObject(payload).get_list("metrics"))
     result: dict[str, float] = {}
-    for item in JsonObject(payload).get_list("metrics"):
-        if not isinstance(item, dict):
-            continue
-        metric_id = item.get("id")
+    for key, item in index.records.items():
         num = finite_number(item.get("value"))
-        if isinstance(metric_id, str) and metric_id and num is not None:
-            result[metric_id] = float(num)
+        if num is None or key in index.conflicts or key in unavailable:
+            continue
+        if (
+            key == "effective_std_cell_utilization"
+            and density_measurement(step, item.get("scope"), item.get("unit"), num) is None
+        ):
+            continue
+        result[key] = float(num)
     return result
 
 
@@ -251,7 +256,7 @@ def extract_stage_trajectory(
         cache = directories.path(step) / QOR_METRICS_PATH
         if not path_is_within(cache, workspace_root) or not cache.is_file():
             continue
-        metric_map = _step_metric_map(json_read(cache))
+        metric_map = _step_metric_map(json_read(cache), step)
         if not metric_map:
             continue
 
@@ -272,9 +277,8 @@ def extract_stage_trajectory(
         if cell_count is not None and synth_cells and synth_cells > 0:
             cell_growth = cell_count / synth_cells
 
+        # Requested core utilization and post-filler occupancy are different quantities.
         std_ut = metric_map.get("effective_std_cell_utilization")
-        if std_ut is None:
-            std_ut = metric_map.get("core_utilization")
 
         setup_wns = metric_map.get("sta_setup_wns")
         if setup_wns is None:
@@ -325,130 +329,63 @@ def extract_stage_trajectory(
     )
 
 
-def _latest_std_ut(inputs, bundle) -> float | None:
-    val = inputs.value("effective_std_cell_utilization")
-    if val is not None:
-        return val
-    traj = getattr(inputs, "stage_trajectory", None)
-    if traj is not None:
-        for point in reversed(traj.points):
-            if point.std_ut is not None:
-                return point.std_ut
-    if bundle.std_cell_utilization is not None:
-        return bundle.std_cell_utilization
-    return inputs.value("core_utilization")
-
-
 def evaluate_pre_route_early_warning(
     inputs,
     bundle,
     priors: PriorsOverlay | None = None,
 ) -> PreRouteEarlyWarning:
-    """Evaluate calibrated pre-route early-warning / prune gates."""
-    overlay = priors if priors is not None else getattr(inputs, "priors", None) or PriorsOverlay()
+    """Preserve calibrated risk observations without authorizing early termination."""
+    overlay = priors or getattr(inputs, "priors", None) or PriorsOverlay()
+    reasons: list[str] = []
+    if not bundle.post_route and inputs.step_state("routing") != StateEnum.Success:
+        std_ut = current_std_ut(inputs, bundle)
+        if std_ut is not None:
+            if std_ut > overlay.std_ut_guard:
+                reasons.append(f"std_ut {std_ut:.3f} exceeds guard {overlay.std_ut_guard:.3f}")
+            elif std_ut >= overlay.watch_std_ut:
+                reasons.append(
+                    f"std_ut {std_ut:.3f} reached watch threshold {overlay.watch_std_ut:.3f}"
+                )
 
-    # Terminal evidence must never cause a pre-route prune action on a finished run.
-    if bundle.post_route or inputs.step_state("routing") == StateEnum.Success.value:
-        return PreRouteEarlyWarning(
-            triggered=False,
-            severity="NONE",
-            reasons=[],
-            std_ut_guard=overlay.std_ut_guard,
-            congestion_limit=overlay.congestion_limit,
-            setup_wns_period_ratio_guard=overlay.setup_wns_period_ratio_guard,
-        )
-
-    std_ut = _latest_std_ut(inputs, bundle)
-    congestion = (
-        bundle.congestion_severity
-        if bundle.congestion_severity is not None
-        else bundle.place_congestion_severity
-    )
-    setup_wns = inputs.value("sta_setup_wns")
-    if setup_wns is None:
-        traj = getattr(inputs, "stage_trajectory", None)
-        if traj is not None:
-            for point in reversed(traj.points):
-                if point.setup_wns_ns is not None:
-                    setup_wns = point.setup_wns_ns
-                    break
-    tclk = inputs.tclk_ns
-
-    prune_reasons: list[str] = []
-    watch_reasons: list[str] = []
-    density_triggered = False
-
-    if std_ut is not None:
-        if std_ut > overlay.std_ut_guard:
-            prune_reasons.append(
-                f"std_ut {std_ut:.3f} exceeds prune guard {overlay.std_ut_guard:.3f}"
+        congestion = bundle.congestion_severity
+        if congestion is None:
+            congestion = bundle.place_congestion_severity
+        if congestion is not None and congestion > overlay.congestion_limit:
+            reasons.append(
+                f"congestion severity {congestion:.3f} exceeds limit {overlay.congestion_limit:.3f}"
             )
-            density_triggered = True
-        elif std_ut >= overlay.watch_std_ut:
-            watch_reasons.append(
-                f"std_ut {std_ut:.3f} reached watch threshold {overlay.watch_std_ut:.3f} "
-                f"(cliff at {overlay.cliff_std_ut:.3f})"
+        setup = inputs.value("sta_setup_wns")
+        if setup is None and inputs.stage_trajectory is not None:
+            setup = next(
+                (
+                    p.setup_wns_ns
+                    for p in reversed(inputs.stage_trajectory.points)
+                    if p.setup_wns_ns is not None
+                ),
+                None,
             )
-            density_triggered = True
-
-    if congestion is not None and congestion > overlay.congestion_limit:
-        prune_reasons.append(
-            f"congestion severity {congestion:.3f} exceeds limit {overlay.congestion_limit:.3f}"
-        )
-        density_triggered = True
-
-    if setup_wns is not None and tclk is not None and tclk > 0:
-        threshold_ns = overlay.setup_wns_period_ratio_guard * tclk
-        if setup_wns < threshold_ns:
-            prune_reasons.append(
-                f"setup WNS {setup_wns:.3f} ns ({setup_wns / tclk:.1%} of Tclk) breaches "
+        tclk = inputs.tclk_ns
+        if (
+            setup is not None
+            and tclk
+            and tclk > 0
+            and setup < overlay.setup_wns_period_ratio_guard * tclk
+        ):
+            reasons.append(
+                f"setup WNS {setup:.3f} ns ({setup / tclk:.1%} of Tclk) breaches "
                 f"guard {overlay.setup_wns_period_ratio_guard:.0%}"
             )
 
-    if prune_reasons:
-        if density_triggered:
-            action = (
-                "Prune candidate early: lower floorplan.core_util and enable "
-                "routability-driven placement before retrying from pre_floorplan."
-            )
-            rerun_step = "pre_floorplan"
-        else:
-            action = (
-                "Prune candidate early: setup shortfall exceeds calibrated period-ratio guard; "
-                "review critical path anatomy or adjust floorplan/synthesis strategy."
-            )
-            rerun_step = "pre_floorplan"
-        return PreRouteEarlyWarning(
-            triggered=True,
-            severity="PRUNE",
-            reasons=prune_reasons,
-            std_ut_guard=overlay.std_ut_guard,
-            congestion_limit=overlay.congestion_limit,
-            setup_wns_period_ratio_guard=overlay.setup_wns_period_ratio_guard,
-            recommended_action=action,
-            rerun_from_step=rerun_step,
-        )
-
-    if watch_reasons:
-        return PreRouteEarlyWarning(
-            triggered=True,
-            severity="WATCH",
-            reasons=watch_reasons,
-            std_ut_guard=overlay.std_ut_guard,
-            congestion_limit=overlay.congestion_limit,
-            setup_wns_period_ratio_guard=overlay.setup_wns_period_ratio_guard,
-            recommended_action=(
-                "Density is entering the routing-cliff watch zone; lower floorplan.core_util "
-                "by 0.05-0.10 if DRC or timing degrades."
-            ),
-            rerun_from_step="pre_floorplan",
-        )
-
     return PreRouteEarlyWarning(
-        triggered=False,
-        severity="NONE",
-        reasons=[],
+        triggered=bool(reasons),
+        severity="WATCH" if reasons else "NONE",
+        reasons=reasons,
         std_ut_guard=overlay.std_ut_guard,
         congestion_limit=overlay.congestion_limit,
         setup_wns_period_ratio_guard=overlay.setup_wns_period_ratio_guard,
+        recommended_action=(
+            "Continue routing and check measured overflow, final DRC, LVS and timing."
+            if reasons
+            else None
+        ),
     )

@@ -227,9 +227,8 @@ def validate_report(report: dict) -> list:
     if isinstance(qor_record, dict):
         for key in DIMENSION_KEYS:
             dimension = qor_record.get(key)
-            valid_dimension = isinstance(dimension, dict)
-            require(valid_dimension, f"qor_record.{key} missing")
-            if not valid_dimension:
+            if not isinstance(dimension, dict):
+                errors.append(f"qor_record.{key} missing")
                 continue
             require(dimension.get("key") == key, f"qor_record.{key}.key mismatch")
             require(
@@ -510,6 +509,11 @@ def validate_report(report: dict) -> list:
                 isinstance(warning.get("triggered"), bool),
                 "pre_route_early_warning.triggered must be a boolean",
             )
+            if "automatic_stop" in warning:
+                require(
+                    warning["automatic_stop"] is False,
+                    "pre_route_early_warning.automatic_stop must be false",
+                )
             require(
                 warning.get("severity") in EARLY_WARNING_SEVERITIES,
                 "pre_route_early_warning.severity invalid",

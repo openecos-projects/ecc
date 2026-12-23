@@ -305,22 +305,24 @@ class TestSevenLevelTriageAndPrescriptions:
         )
         assert mpc_rxs[0].priority_tier == 0
         assert mpc_rxs[0].root_cause_code == "area.mpc66_io_overhead"
-        assert mpc_rxs[0].param_patch["floorplan.core_util"] <= 0.25
-        assert mpc_rxs[0].param_patch["placement:place.cell_padding_sites"] == 0
-        _assert_patch_valid_for_ecc_cli(mpc_rxs[0].param_patch)
+        assert mpc_rxs[0].param_patch == {}
+        assert not mpc_rxs[0].cli_command and mpc_rxs[0].rerun_from_step is None
 
         # Setup 1: caused_by_congestion
         m1 = gcd_metrics()
         m1["sta_setup_wns"].value = -0.3
         m1["drc_count"].value = 5
-        in1 = make_inputs(m1, FULL_FLOW, tclk_ns=10.0)
+        key = "route_la_total_overflow"
+        m1[key] = make_metric(key, 1, step="routing")
+        in1 = make_inputs(m1, FULL_FLOW, tclk_ns=10.0, verified_congestion_counts=True)
         assert classify_setup_root_cause(in1, compute_features(in1)) == "setup.caused_by_congestion"
 
         # Setup 2: caused_by_hold_bloat (tpu-like)
         m2 = gcd_metrics()
         m2["sta_setup_wns"].value = -0.024
         m2["sta_hold_wns"].value = 0.10
-        in2 = make_inputs(m2, FULL_FLOW, tclk_ns=10.0, current_hold_margin=0.10)
+        flow = {**FULL_FLOW, "timing_optimization": "Success"}
+        in2 = make_inputs(m2, flow, tclk_ns=10.0, current_hold_margin=0.10)
         b2 = compute_features(in2)
         assert classify_setup_root_cause(in2, b2) == "setup.caused_by_hold_bloat"
         rxs2 = build_prescriptions(evaluate_feasibility(in2), evaluate_dimensions(b2, in2), b2, in2)

@@ -17,6 +17,23 @@ from chipcompiler.utility.json import JsonObject
 QOR_METRICS_SCHEMA_VERSION = 3
 
 
+def step_metric_ids_unavailable(payload: object, step: str) -> frozenset[str] | None:
+    """IDs marked invalid by the producer, or None if no observation is usable."""
+    data = JsonObject(payload)
+    if (
+        data.get("schema_version") != QOR_METRICS_SCHEMA_VERSION
+        or data.get("step", step) != step
+        or data.get("status", "success") != "success"
+        or not isinstance(data.get("integrity", {}), dict)
+        or data.get_obj("integrity").get("status", "pass") not in ("pass", "incomplete")
+    ):
+        return None
+    invalid = data.get_obj("integrity").get("invalid_metric_source_ids", [])
+    if not isinstance(invalid, list) or any(not isinstance(k, str) for k in invalid):
+        return None
+    return frozenset(invalid)
+
+
 def metric_values_conflict(first: object, second: object) -> bool:
     """Whether two recorded metric values for the same id disagree."""
     if isinstance(first, bool) != isinstance(second, bool):
