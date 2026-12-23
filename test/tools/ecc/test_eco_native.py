@@ -282,6 +282,14 @@ def test_insert_buffer_rejects_reversed_pins_before_touching_the_design(ecc):
     # undriven output net, because neither net was ever created.
     assert _netlist(module, tmp_path, "after.v") == before
 
+    # The rejection costs nothing: the same IDB accepts the corrected edit.
+    insert_buffer(module, replace(edit, input_pin="A", output_pin="Y"))
+    assert _pins(module, "n1", "n1__eco_buf0_in", "n1__eco_buf0_out") == {
+        "n1": [],
+        "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
+        "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
+    }
+
 
 def test_insert_buffer_rejects_identical_pins_before_touching_the_design(ecc):
     module, tmp_path = ecc
@@ -301,3 +309,11 @@ def test_insert_buffer_rejects_identical_pins_before_touching_the_design(ecc):
         insert_buffer(module, edit)
 
     assert _netlist(module, tmp_path, "after.v") == before
+
+    # The rejection costs nothing: the same IDB accepts the corrected edit.
+    insert_buffer(module, replace(edit, output_pin="Y"))
+    assert _pins(module, "n1", "n1__eco_buf0_in", "n1__eco_buf0_out") == {
+        "n1": [],
+        "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
+        "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
+    }
