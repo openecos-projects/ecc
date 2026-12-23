@@ -45,7 +45,8 @@ def _diagnose(result: Mapping, log: str, code: int, last: str) -> None:
         if top:
             result.top = top[1] or top[2]
     generated = set(re.findall(r"Generate module for cell type \\(.+):", log))
-    errors = [line for line in log.splitlines() if "ERROR:" in line]
+    # Slang reports the missing master in a lowercase error before Yosys's ERROR summary.
+    errors = [line for line in log.splitlines() if "error:" in line.lower()]
     for line in errors:
         slang = re.search(r"unknown module '([^']+)'", line)
         native = re.search(r"Module .([^']+)' referenced in module", line)

@@ -5,7 +5,22 @@ import pytest
 from chipcompiler.tools.yosys.area.library import Library, Master
 from chipcompiler.tools.yosys.area.measure import measure
 from chipcompiler.tools.yosys.area.memory import Limits, inventory
-from chipcompiler.tools.yosys.area.runner import Mapping
+from chipcompiler.tools.yosys.area.runner import Mapping, _diagnose
+
+
+def test_slang_unknown_module_before_yosys_error_summary():
+    diagnostic = "top.sv:1:31: error: unknown module 'missing'"
+    log = f"{diagnostic}\nERROR: Design elaboration failed; see full log for details\n"
+    result = Mapping("top")
+
+    _diagnose(result, log, code=1, last="")
+
+    assert result == Mapping(
+        "top",
+        status="unresolved_blackbox",
+        unresolved=[{"master": "missing", "category": "unknown_cell", "count": 1}],
+        warnings=[diagnostic],
+    )
 
 
 @pytest.fixture
