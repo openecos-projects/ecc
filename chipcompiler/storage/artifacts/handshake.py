@@ -22,6 +22,7 @@ from chipcompiler.data.handshake.messages import (
     UpstreamResponse,
 )
 from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.storage.artifacts.lineage import local_response
 from chipcompiler.storage.generation.verify import (
     read_generation_head,
     read_verified_artifact_bytes,
@@ -102,7 +103,7 @@ def _load_verified_generation_response(
         return (True, None)
     if expected_step is not None and response.step != expected_step:
         return (True, None)
-    return (True, response)
+    return (True, local_response(step_directory, head, response))
 
 
 def load_verified_response(

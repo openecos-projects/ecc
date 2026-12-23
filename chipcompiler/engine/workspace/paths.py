@@ -6,6 +6,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from chipcompiler.data.signoff.evidence import UPSTREAM_PROVENANCE_FILENAME
+
 if TYPE_CHECKING:
     from chipcompiler.data.workspace.models import Workspace
 
@@ -38,6 +40,7 @@ def _workspace_json_paths(root: Path) -> Iterator[Path]:
     for directory, children, files in os.walk(root):
         path = Path(directory)
         if ".generations" in children:
+            # The verified response reader projects inherited paths in memory.
             # Sealed generations retain their original provenance and manifest digests.
             children.remove(".generations")
         if path.parts[-2:] == ("output", "geometry") and "replay" in children:
@@ -45,7 +48,7 @@ def _workspace_json_paths(root: Path) -> Iterator[Path]:
             children.remove("replay")
         for name in files:
             if name.endswith(".json"):
-                if path == root / "home" and name == "upstream_provenance.json":
+                if path == root / "home" and name == UPSTREAM_PROVENANCE_FILENAME:
                     # Provenance records the immutable source workspace reference and digests.
                     continue
                 yield path / name

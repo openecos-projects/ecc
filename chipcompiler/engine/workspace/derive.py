@@ -113,7 +113,7 @@ def publish_copied_workspace(
     # deadlock. A non-blocking acquisition never waits, so it cannot deadlock
     # either; it takes the source lock first so a busy source fails before the
     # target's sibling lock file is created (#400).
-    locks = sorted((source, target), key=str) if blocking else (source, target)
+    locks = sorted((source, target), key=lambda path: str(path)) if blocking else (source, target)
     with workspace_lock(locks[0], blocking=blocking), workspace_lock(locks[1], blocking=blocking):
         _sweep_stale_staging(target)
         if target.exists():
@@ -157,6 +157,20 @@ def publish_copied_workspace(
                             and (directory / name).is_dir()
                         )
                     ]
+                # copytree dereferences links. A sealed file or source proof
+                # must never become a seemingly valid regular copy that way.
+                sealed = ".generations" in directory.relative_to(source).parts
+                proof = directory == source / "home"
+                if any(
+                    (directory / name).is_symlink()
+                    for name in names
+                    if sealed
+                    or name == ".generations"
+                    or (proof and name == UPSTREAM_PROVENANCE_FILENAME)
+                ):
+                    raise WorkspaceLifecycleError(
+                        "workspace_invalid", f"Linked generation or lineage in {directory}"
+                    )
                 if directory == source / "home":
                     return [name for name in names if name == _REPLAY_VIEW_FILENAME]
                 if directory == source / "log":
@@ -339,7 +353,7 @@ def _derive_provenance(
 ) -> dict[str, Any] | None:
     """Capture the physical handoff before resetting steps or pruning outputs."""
     from chipcompiler.data import StepEnum
-    from chipcompiler.engine.signoff.lineage import _predecessor_design_step
+    from chipcompiler.data.signoff.evidence import _predecessor_design_step
 
     records = workspace.flow.steps()
     names = [row["name"] for row in records]
