@@ -129,7 +129,8 @@ Common output options (see each subcommand’s help for its full interface):
 | `ecc check`, `ecc doctor` | `--plain` and `--json` |
 | `ecc run`, `ecc status`, `ecc log`, `ecc config` | `--plain` and `--json` |
 | `ecc param list/show/set/unset/diff` | `--plain` |
-| `ecc pdk set-root/show/unset` | `--plain` |
+| `ecc pdk set-root/unset` | `--plain` |
+| `ecc pdk show/verify` | `--plain` and `--json` |
 | `ecc project set/unset/add/remove/show/doctor` | `--plain` |
 | `ecc workspace refresh/import` | `--plain` |
 | `ecc signoff inspect/export` | `--plain` |
@@ -232,7 +233,7 @@ Responsibilities:
 | `ecc config` | Show the resolved project or step configuration |
 | `ecc param` | List, inspect, set, unset, and diff parameter overrides |
 | `ecc macro` | Manage manual macro placement (`macro_location.tcl`): `set`, `remove`, `import`, `show` |
-| `ecc pdk` | `set-root`/`show`/`unset` manage the `[pdk] root` path |
+| `ecc pdk` | `set-root` and `unset` manage the project path. `show` and `verify` inspect the selected installation. |
 | `ecc project` | Edit declared design, PDK, and flow resource fields in `ecc.toml`; `doctor` checks `project.json` against workspace directories (`--fix` repairs explicitly) |
 | `ecc workspace` | Refresh a declared workspace from current `ecc.toml` without running it |
 | `ecc signoff` | Inspect package readiness and export the tar.gz package |
@@ -382,11 +383,10 @@ when several are active.
 Runs against an existing workspace can hit one blocking error and surface one
 advisory warning:
 
-- `pdk_root_not_persisted` — the workspace persists an empty `[pdk] root` for
-  a built-in PDK that resolves its root from `ECC_PDK_ROOT` (ics55, sg13g2);
-  re-running it would silently resolve the root from whatever `ECC_PDK_ROOT`
-  or the repository default happens to be today, so the run is blocked.
-  `ecc run --overwrite` pins the resolved root into the workspace.
+- `pdk_root_not_persisted` blocks a rerun when the workspace lacks the
+  saved root for a built-in PDK. Check the selected installation with
+  `ecc pdk show` before using `ecc run --overwrite` to rebuild the workspace
+  with the resolved project root.
 - `workspace_spec_drift` — a CLI run of a spec-mode workspace (one carrying
   `home/engineering-snapshot.json`) whose `home/params.toml` is newer than
   the snapshot, so the GUI-side spec may be stale. This one is advisory and
@@ -633,8 +633,14 @@ is given (required without a terminal), and writes `[flow]` `preset`,
 inserted.
 `design.rtl` accepts one or more source entries. A filelist (`.f`, `.fl`, or
 `.filelist`) is also accepted; multiple direct source entries are assembled
-into a generated filelist when the workspace is created. If `pdk.root` is
-empty, the CLI falls back to `ECC_PDK_ROOT`.
+into a generated filelist when the workspace is created.
+
+`ecc init` leaves `pdk.root` empty. If the field is empty or absent, the CLI
+uses the first nonempty variable in the order `ECC_PDK_ROOT`,
+`CHIPCOMPILER_ICS55_PDK_ROOT`. With no root selected, `ecc pdk show` and
+`ecc pdk verify` report `pdk_root_unavailable`. Use
+`ecc pdk verify --root DIR` to check a directory independently of the
+project. See [PDK selection](../pdk.md#root-and-release).
 
 ### PDK Field Overrides
 

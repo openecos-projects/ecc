@@ -320,7 +320,9 @@ $ ecc init gcd
   run: ecc run --project gcd
 ```
 
-The generated `ecc.toml` (edit `design.*` and `pdk.root` as needed):
+`ecc init` selects `ics55` and leaves `pdk.root` empty in `ecc.toml`, even
+when a PDK environment variable is set. To save a path for the project,
+run `ecc pdk set-root DIR` inside it.
 
 ```toml
 [design]
@@ -336,7 +338,7 @@ sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"           # requires the mainline ICS55 v2 (9T) PDK
-root = ""                # icsprout55-pdk path; empty falls back to ECC_PDK_ROOT
+root = ""                # use the environment variables described in §10
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
@@ -395,7 +397,7 @@ ecc doctor [--project DIR] [--plain|--json]
 ```
 
 ```console
-$ ecc doctor          # run inside the project (the PDK probe needs ecc.toml or --project)
+$ ecc doctor          # outside a project, set a PDK environment variable for this probe
 [status]
   doctor: environment
   status: attention          # ok = all pass / attention = only optional failures (rc=0) / failed = required failure (rc=1)
@@ -456,7 +458,9 @@ rc=1
 
 Notes:
 
-- PDK root resolution priority: `pdk.root` in `ecc.toml` > `ECC_PDK_ROOT` > the repo default `<ecc checkout>/../pdk/icsprout55-pdk` (ecos-studio workspace layout; used by the data layer and `ecc pdk show`. `ecc check`/`ecc run` still require one of the first three and report `pdk.root is required` otherwise).
+- Inside a project, `ecc doctor` uses the PDK selection order in §10. Outside a
+  project, set `ECC_PDK_ROOT` or `CHIPCOMPILER_ICS55_PDK_ROOT`. If both are
+  empty outside a project, `doctor` skips the PDK probe.
 - The synthesis step still fails fast internally on slang problems (the log reports `yosys slang frontend check failed`); inspect afterwards with `ecc log synthesis`.
 - Reinstall/repair toolchain: re-run the section 0 installer (with `--with-toolchain`).
 
@@ -488,7 +492,8 @@ yosys -Q -T -p "help read_slang" 2>&1 | grep -q "No such command" \
 
 Notes:
 
-- PDK root resolution priority: `pdk.root` in `ecc.toml` > `ECC_PDK_ROOT` > the repo default `<ecc checkout>/../pdk/icsprout55-pdk` (`ecc check`/`ecc run` still require one of the first three).
+- Check the selected root and its source with `ecc pdk show`, then check the
+  standard ICS55 installation with `ecc pdk verify --profile standard`.
 - ECC-Tools / DreamPlace ship as Python wheels (`ecc-tools-bin`, `ecc-dreamplace`) bundled in the CLI package; a normal install is all they need.
 
 ## 5. run — execute a flow
@@ -1796,31 +1801,44 @@ Instance names must exist in the design and every hard macro must be listed — 
 ## 10. pdk — PDK path configuration
 
 For ICS55, use the managed 9T installation or a populated checkout of the
-mainline v2 PDK. If the directory contains a `VERSION` file, it must contain
-`ics55-v2`. Use `ecc pdk set-root` to write the absolute path of an existing
-directory to `[pdk] root` in `ecc.toml`. In a project with `project.json`,
-`set-root` and `unset` update the project record just like `ecc project set
-pdk.root` and `ecc project unset pdk.root`. If the installation is incomplete,
-ECC saves the path and reports the missing content. Run `ecc pdk verify` to
-check readiness.
+mainline v2 PDK. If present, `VERSION` must contain `ics55-v2`.
 
-All `pdk` subcommands accept `--project DIR` and `--plain`.
+A project uses `[pdk] root` in `ecc.toml` first. When the field is empty or
+absent, ECC reads `ECC_PDK_ROOT` followed by `CHIPCOMPILER_ICS55_PDK_ROOT`.
+The first nonempty variable wins. If it points to an invalid directory,
+correct or unset it. Outside a project, `ecc pdk show` and `ecc pdk verify`
+use these variables directly. Without a selected root, both commands report
+`pdk_root_unavailable` and exit 1.
+
+`ecc pdk set-root DIR` saves the absolute path of an existing directory in
+`ecc.toml` and reports any missing content. `ecc pdk unset` removes the
+project setting so subsequent commands use the environment again. Both
+commands update the project record when `project.json` exists. Existing
+workspaces keep the path saved at creation.
+
+The four subcommands below accept `--project DIR` and `--plain`. Both `show`
+and `verify` also accept `--json`.
 
 ```bash
 ecc pdk set-root ~/pdk/icsprout55-pdk   # wire in a ready PDK checkout
-ecc pdk show                             # effective root, its source (ecc.toml / env / repo default), contents check
+ecc pdk show                             # selected root, source and contents check
 ecc pdk show --json                      # same, as a JSON record array
 ecc pdk verify                           # verify the resolved PDK contents without changing configuration
 ecc pdk verify --root ./pdk --pdk ics55 --json
-ecc pdk unset                            # clear root; falls back to env vars / repo default
+ecc pdk unset                            # return to environment selection
 ecc pdk set-root /bad/path               # -> [error] invalid_pdk_path (not a directory)
 ```
 
-`pdk verify` re-runs the resolved-PDK contents check read-only (the same probe `pdk show`,
-`pdk set-root`, `ecc doctor`, and `ecc check` report; inside a project it also covers the
-resources the project flow target needs, as `ecc run` does) but enforces the outcome: a contents check that does not pass exits 1
-(`pdk_contents_unavailable` when the resolved root is unavailable) — this is the form the
-packaged smoke test uses. `show` and `verify` both accept `--json`.
+After selecting a root, `show` reports the contents check and can exit 0
+even for an incomplete installation. Use `verify` in CI. It exits 1 on a
+failed check and requires the `standard` profile by default for ICS55.
+Inside a project, `ecc pdk verify` also checks resources needed by the flow.
+
+`ecc pdk verify --root DIR` checks that directory independently of the
+project and its overrides, leaving the project unchanged. With `--root` or
+outside a project, ECC infers the family unless you specify one. It selects
+`sg13g2` if `libs.ref/sg13g2_stdcell/` exists under the chosen root and
+`ics55` otherwise. The CLI requires a root before it can infer the family.
 
 ```console
 $ ecc pdk set-root ~/pdk/icsprout55-pdk
@@ -1832,7 +1850,9 @@ $ ecc pdk set-root ~/pdk/icsprout55-pdk
   check: ecc check
 ```
 
-The resolution priority is unchanged: `ecc.toml [pdk] root` > `ECC_PDK_ROOT` > the repo default `<ecc checkout>/../pdk/icsprout55-pdk` (ecos-studio workspace layout). Keep `pdk.root` on `ecc pdk set-root`; `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`, `pdk.mapping_file`, `pdk.sdc`, and `pdk.spef` use `ecc param set KEY VALUE`, which writes `[pdk.overrides]`.
+Use `ecc pdk set-root` for the root directory. For individual paths,
+`ecc param set KEY VALUE` writes `pdk.tech`, `pdk.lefs`, `pdk.libs`, `pdk.gds`,
+`pdk.mapping_file`, `pdk.sdc` or `pdk.spef` to `[pdk.overrides]`.
 
 ## 11. signoff — signoff package
 

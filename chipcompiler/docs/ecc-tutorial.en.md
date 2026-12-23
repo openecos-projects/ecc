@@ -98,7 +98,8 @@ Alternatively, wire a provisioned PDK into a project with the CLI's own `pdk` su
 ```bash
 ecc pdk set-root ~/pdk/icsprout55-pdk   # attach an already-provisioned PDK (written to ecc.toml)
 ecc pdk show                     # show the effective PDK root and where it came from
-ecc pdk unset                    # clear pdk.root in ecc.toml (falls back to env vars / repo default)
+ecc pdk verify --profile standard # check the standard profile and project resources
+# To return to environment selection later, run ecc pdk unset
 ```
 
 ### 2.4 Verify the installation
@@ -210,8 +211,8 @@ sdc = "timing_constraints_template.tcl" # edit this file to change clocks
 # spef = "inputs/gcd.spef"
 
 [pdk]
-name = "ics55"           # ics55 is currently the only supported PDK
-root = ""                # empty = fall back to the ECC_PDK_ROOT env var
+name = "ics55"           # this tutorial uses mainline ICS55 v2 (9T)
+root = ""                # read the directory from the environment
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
@@ -235,7 +236,11 @@ ecc project show                              # list what ecc.toml declares
 Two things worth knowing:
 
 - **Timing inputs**: `ecc init` writes five TOML string fields into `timing_constraints_template.tcl`, with an active `clk`/100 MHz default. Edit that file, not the project TOML. ECC snapshots it and generates executable Tcl under `origin/pre_CTS/` and `origin/post_CTS/`; complete SDC files must be converted first. See [the timing input format](ecc-config-ref.en.md#17-five-user-written-timing-inputs);
-- **PDK resolution order**: `pdk.root` in `ecc.toml` > env var `ECC_PDK_ROOT`. `ecc pdk show` also reports a repository-default path for convenience, but `ecc check` and `ecc run` require one of the three explicit sources. If you used the one-shot installer, the env var is already set, so leaving `root` empty is fine.
+- `ecc init` leaves the **PDK root** empty. Projects use `pdk.root` in
+  `ecc.toml` first. If empty, ECC uses the first nonempty variable in the
+  order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`. The one-shot wrapper
+  sets `ECC_PDK_ROOT`. Run `ecc pdk show` to check the source. If it reports
+  `pdk_root_unavailable`, run `ecc pdk set-root DIR` or set an environment variable.
 
 ### 3.4 Validate
 

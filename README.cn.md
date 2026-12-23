@@ -130,8 +130,10 @@ ecc init gcd
 cp /path/to/gcd.v gcd/rtl/gcd.v  # 示例设计：docs/examples/gcd/gcd.v
 ```
 
-`ecc init` 会生成 `gcd/ecc.toml`，按需编辑。未设置
-`ECC_PDK_ROOT` 时必须填写 `pdk.root`（ecosup 默认后端会设置该环境变量）。
+`ecc init` 生成的 `gcd/ecc.toml` 会将 `pdk.root` 留空。留空时 CLI 依次读取
+`ECC_PDK_ROOT` 和 `CHIPCOMPILER_ICS55_PDK_ROOT`，使用首个非空变量。
+ecosup 默认后端会设置 `ECC_PDK_ROOT`。也可以运行
+`ecc pdk set-root /path/to/icsprout55-pdk --project gcd` 固定该项目使用的 PDK 路径。
 
 ```toml
 [design]

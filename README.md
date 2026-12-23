@@ -144,8 +144,10 @@ ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/example
 `ecc init` generates `gcd/ecc.toml` and a five-field timing template at
 `gcd/timing_constraints_template.tcl` (default clock: `clk`, 100 MHz). Edit the
 template for your design; complete SDC files must first be converted to this input format.
-`pdk.root` is required
-unless the wrapper or shell sets `ECC_PDK_ROOT`.
+`ecc init` leaves `pdk.root` empty. In that case, ECC uses the first nonempty
+variable in the order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`.
+The standard ecosup wrapper sets `ECC_PDK_ROOT`. To save the path for this
+project, run `ecc pdk set-root /path/to/icsprout55-pdk --project gcd`.
 
 ```toml
 [design]

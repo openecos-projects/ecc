@@ -94,7 +94,8 @@ export CHIPCOMPILER_OSS_CAD_DIR=~/.local/oss-cad-suite
 ```bash
 ecc pdk set-root ~/pdk/icsprout55-pdk   # 已就绪的 PDK 直接接入（写入 ecc.toml）
 ecc pdk show                     # 查看生效的 PDK root 与来源
-ecc pdk unset                    # 清除 ecc.toml 的 pdk.root，回落到环境变量/仓库默认
+ecc pdk verify --profile standard # 检查标准档与项目所需资源
+# 如需恢复环境变量选择，运行 ecc pdk unset
 ```
 
 ### 2.4 验证安装
@@ -205,8 +206,8 @@ sdc = "timing_constraints_template.tcl" # 修改该文件设置时钟
 # spef = "inputs/gcd.spef"
 
 [pdk]
-name = "ics55"           # 目前支持 ics55
-root = ""                # 留空则用 ECC_PDK_ROOT 环境变量
+name = "ics55"           # 本教程使用 ICS55 主线 v2（9T）
+root = ""                # 留空时从环境变量读取目录
 
 [flow]
 # preset: rtl2gds | syn_sta | synthesis_lec
@@ -230,7 +231,10 @@ ecc project show                              # 查看 ecc.toml 里声明的字�
 两个要点：
 
 - **时序输入**：`ecc init` 在 `timing_constraints_template.tcl` 中生成五个 TOML 字符串，默认 `clk`/100 MHz。直接修改这个文件，不在项目 TOML 中填约束。ECC 保存输入副本，再生成 `origin/pre_CTS/` 和 `origin/post_CTS/` 下的可执行 Tcl；完整 SDC 必须先转换。详见[五组时序输入格式](ecc-config-ref.cn.md#17-用户填写的五组时序输入)；
-- **PDK 解析优先级**：`ecc.toml` 的 `pdk.root` > 环境变量 `ECC_PDK_ROOT`。`ecc pdk show` 为方便查看还会显示仓库默认路径，但 `ecc check` 与 `ecc run` 必须使用前三种显式来源之一。用了一键安装脚本则环境变量已就绪，`root` 留空即可。
+- `ecc init` 将 `pdk.root` 留空。选择 **PDK 目录** 时，项目优先读取 `ecc.toml` 的 `pdk.root`，
+  留空时依次读取 `ECC_PDK_ROOT` 和 `CHIPCOMPILER_ICS55_PDK_ROOT`，以首个非空变量为准。
+  一键安装的 wrapper 已设置 `ECC_PDK_ROOT`。用 `ecc pdk show` 核对来源，
+  若报 `pdk_root_unavailable`，请用 `ecc pdk set-root DIR` 指定目录或设置环境变量。
 
 ### 3.4 校验
 
