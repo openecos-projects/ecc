@@ -266,6 +266,7 @@ new project and workspace with this ECC.
 | `ecc report` | Write design-summary, QoR, checklist, and step reports |
 | `ecc report snapshot` | Save the committed Engineering Snapshot to a new external JSON file |
 | `ecc report project` | Rank all declared workspaces by saved QoR and display flow/step/checker states |
+| `ecc report quality` | [Inspect step evidence, compare project workspaces and preview parameter changes](docs/quality.md) |
 | `ecc compare run` | Compare two saved Engineering Snapshot JSON files without running EDA |
 | `ecc version` | Show ECC runtime and component versions |
 | `ecc gdsview` | Open a workspace step's GDS in the KLayout viewer |
