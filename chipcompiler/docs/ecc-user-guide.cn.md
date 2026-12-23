@@ -1169,7 +1169,7 @@ $ ecc workspace refresh default --keep-backup   # 被替换的目录保留为归
 ```bash
 ecc workspace create <NAME> [--path DIR] [--from STEP] [--to STEP] [--set KEY=VALUE...]
                                     # 创建并登记空的受管 workspace（不运行）
-ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP]
+ecc workspace fork [SOURCE] [TARGET] [--from STEP] [--to STEP] [--bounded]
                                     # 从已有 workspace 的状态延续出新 workspace；
                                     # 不给 TARGET 时在终端中选择
 ecc workspace archive <NAME>        # 标记归档：保留在磁盘上，但退出自动选择
@@ -1197,12 +1197,20 @@ workspace（`status=refreshed`），已保存的流程保持不变，带 `--from
 因此反复调整某一步骤就是一串 fork：fork、改参数、运行、比较，再从较好的那个继续 fork。`--from STEP` 会重置该步骤及后续步骤，保留此前
 步骤的完成状态和输出。从选定输出继续时，应传入**下一个可运行步骤**；例如
 `ecc workspace fork source trial --from pre_floorplan` 会保留 Synthesis 的输出。
-不传 `--from` 时重置全部步骤。
-增加 `--to STEP` 后，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
-时从源工作区的首步开始。入口步骤原本使用的网表、DEF 和约束会复制到新工作区的 `origin/`，
-因此无需将此前步骤重新加入流程。例如，
+不传 `--from` 或指定首步时，默认重置全部步骤，不复制待重置步骤的历史产物。
+
+`--to STEP` 通常会创建有界流程，`home/flow.json` 只包含 `--from` 到 `--to` 的闭区间；未传 `--from`
+时从源工作区的首步开始。如果 `harden` 是源流程的终点，`--to harden` 默认等同于省略 `--to`；
+要强制裁剪范围，请加 `--bounded`。有界 fork 将入口所需的网表、DEF 和约束冻结到 `origin/`，
+并移除范围外的步骤目录，只保留范围内步骤仍需读取的上游依赖目录（例如 STA 所需的 RCX 各角 SPEF）。例如，
 `ecc workspace fork source trial --from pre_floorplan --to macro_placement`
 只生成这两个步骤，并使用源 Synthesis 输出作为输入。
+
+fork 结果中的 `mode` 表示全量重置（`full_reset`）、从指定步骤继续（`continuation`）或有界流程（`bounded`）。
+`preserved_steps` 和 `reset_steps` 按流程顺序列出保留状态和重置的步骤。有界流程的 `preserved_steps`
+为空，`reset_steps` 只列出所选范围；保留依赖目录不会把上游步骤加回流程。
+使用同一 `--command-id` 重试相同请求时，返回首次提交的摘要。
+
 fork 的快照使用目标 workspace ID，初始 revision 为 1。
 随后可用 `ecc param edit --workspace trial` 或
 `ecc param apply --workspace trial --set KEY=VALUE ...` 修改目标参数，不影响源 workspace。

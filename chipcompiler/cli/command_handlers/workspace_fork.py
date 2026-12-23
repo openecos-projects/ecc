@@ -73,6 +73,7 @@ def fork(
     )
     from chipcompiler.engine.snapshot.store import read_engineering_snapshot
     from chipcompiler.engine.workspace.derive import derive_workspace
+    from chipcompiler.engine.workspace.derive_plan import read_derive_summary
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
     from chipcompiler.project.api import project_manifest_mutator
     from chipcompiler.project.manifest import load_manifest
@@ -142,6 +143,7 @@ def fork(
     return CommandResult.ok(
         [
             {
+                **read_derive_summary(forked, command_id=command_id),
                 "workspace_id": target_id,
                 "status": "forked",
                 "source_workspace_id": source_id,

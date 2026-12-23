@@ -47,11 +47,14 @@ def latest_pnr_output(workspace: Workspace, suffix: str) -> Path | None:
 
 def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | None]:
     """(golden, gate) netlists the post-route LEC proof compares."""
+    step = _post_route_lec_step(workspace)
+    if step is not None:
+        return getattr(step.input, "golden_verilog", None), getattr(
+            step.input, "gate_verilog", None
+        )
+
+    # Without a built step, retain the legacy reference for inspection only.
     design = getattr(getattr(workspace, "design", None), "name", "") or ""
-    # Golden precedence mirrors the execution wiring (engine/flow/runner.py): the
-    # declared golden netlist, else the synthesis output when the flow
-    # contains Synthesis, else the origin RTL.
-    gate = _post_route_gate(workspace)
     golden = getattr(getattr(workspace, "design", None), "golden_verilog", None)
     if golden is None and workspace.flow.has_step(StepEnum.SYNTHESIS):
         golden = (
@@ -59,22 +62,32 @@ def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | N
             / "output"
             / f"{design}_synthesis.v.gz"
         )
-    return golden or getattr(getattr(workspace, "design", None), "origin_verilog", None), gate
+    return golden or getattr(getattr(workspace, "design", None), "origin_verilog", None), None
 
 
-def _post_route_gate(workspace: Workspace) -> Path | None:
+def _post_route_lec_step(workspace: Workspace):
     from chipcompiler.engine.step.chain import build_workspace_step_for_info
 
     records = workspace.flow.steps()
     resolver = FlowInputResolver(records)
     for index, record in enumerate(records):
-        step = build_workspace_step_for_info(workspace, record, resolver.input_source(index))
+        step = build_workspace_step_for_info(
+            workspace,
+            record,
+            resolver.input_source(index),
+            resolver.created_step(StepEnum.SYNTHESIS.value),
+        )
         if step is None:
             continue
         resolver.record(step)
         if step_name(record) == SkippableStepEnum.POST_ROUTE_LEC.value:
-            return getattr(step.input, "gate_verilog", None)
+            return step
     return None
+
+
+def _post_route_gate(workspace: Workspace) -> Path | None:
+    """Gate-only view for flow input inspection."""
+    return post_route_lec_netlists(workspace)[1]
 
 
 def inserted_lec_results(workspace: Workspace) -> dict[str, Path]:
@@ -106,5 +119,11 @@ def requires_post_route_lec(workspace: Workspace) -> bool:
         for step in flow.steps()
     ):
         return False
+    if any(
+        step.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value
+        and step.get("state") == StateEnum.Success.value
+        for step in flow.steps()
+    ):
+        return True
     golden, gate = post_route_lec_netlists(workspace)
     return bool(golden and Path(golden).is_file() and gate and Path(gate).is_file())

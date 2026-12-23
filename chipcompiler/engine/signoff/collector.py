@@ -179,13 +179,6 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 else None
             )
         )
-        # Golden precedence mirrors the execution wiring (engine/flow/runner.py): the
-        # declared golden netlist, then the synthesis output, then the origin.
-        lec_golden = (
-            getattr(self.workspace.design, "golden_verilog", None)
-            or synthesis_verilog
-            or getattr(self.workspace.design, "origin_verilog", None)
-        )
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
         filler_verilog = (filler_dir / "output") / f"{design}_filler.v.gz"
         # The gate netlist follows the flow policy's input chain. A workspace
@@ -206,15 +199,14 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             else None
         )
         post_route_lec_skipped = post_route_lec is not None and is_skipped_record(post_route_lec)
-        lec_gate = None
+        lec_golden = lec_gate = None
         if post_route_lec is not None and not post_route_lec_skipped:
-            # The gate netlist is the post_route_lec step's resolved input, so
-            # its name comes from the builder contract, not from a
-            # design-prefixed guess.
+            # Both identities belong to the local execution chain, independently
+            # of any ancestor synthesis deliverable included in the package.
             try:
                 from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 
-                _golden, lec_gate = post_route_lec_netlists(self.workspace)
+                lec_golden, lec_gate = post_route_lec_netlists(self.workspace)
             except (ImportError, OSError, TypeError, ValueError, FlowInputStepError) as error:
                 issues.append(
                     SignoffPackageIssue(
@@ -231,7 +223,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         require_lec = (
             post_route_lec is not None
             and not post_route_lec_skipped
-            and self._requires_post_route_lec(lec_golden, lec_gate)
+            and (
+                post_route_lec.get("state") == StateEnum.Success.value
+                or self._requires_post_route_lec(lec_golden, lec_gate)
+            )
         ) or resolved_lec is not None
         required_steps = self._required_step_states(require_lec=require_lec, lineage=lineage)
         for step_name, state in required_steps.items():

@@ -926,18 +926,25 @@ def create_workspace(
     return workspace
 
 
-def _persisted_golden_verilog(workspace_dir: Path) -> Path | None:
-    """The golden netlist explicitly recorded in the current flow ledger."""
+def _persisted_golden_verilogs(workspace_dir: Path) -> list[Path]:
+    """Existing golden netlists in ledger order, with repeated references collapsed."""
     from chipcompiler.data.flow.document import load_flow_document
 
+    goldens: dict[Path, None] = {}
     for step in load_flow_document(workspace_dir / "home" / "flow.json").get("steps", []):
         info = step.get("info") or {}
         if not isinstance(info, dict):
             raise ValueError("flow step info must be an object; create a new workspace")
         golden = info.get("golden_verilog")
-        if golden and Path(golden).is_file():
-            return Path(golden)
-    return None
+        if golden and (path := Path(golden)).is_file():
+            goldens[path] = None
+    return list(goldens)
+
+
+def _persisted_golden_verilog(workspace_dir: Path) -> Path | None:
+    """The first explicit comparison netlist is the workspace default."""
+    goldens = _persisted_golden_verilogs(workspace_dir)
+    return goldens[0] if goldens else None
 
 
 def load_workspace(directory: str | Path, *, read_only: bool = False) -> Workspace:

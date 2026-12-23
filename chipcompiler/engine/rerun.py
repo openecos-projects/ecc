@@ -28,6 +28,7 @@ from chipcompiler.data.handshake import (
     load_response,
 )
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.utility.path import path_is_within
 
 if TYPE_CHECKING:
@@ -251,12 +252,15 @@ def _invalidate_suffix(
     """
     steps = flow.workspace.flow.data.get("steps", [])
     end = len(steps) if last_index is None else last_index + 1
+    invalidated_names = []
     for step in steps[index:end]:
         if preserve_skipped and is_skipped_record(step):
             continue
         reset_step_record(step)
+        invalidated_names.append(str(step.get("name", "")))
     if not flow.save():
         raise ValueError("failed to persist step invalidation; refusing to modify outputs")
+    drop_inherited_steps(flow.workspace.directory, invalidated_names)
 
 
 def _invalidate_selection(
@@ -276,6 +280,7 @@ def _invalidate_selection(
     steps = flow.workspace.flow.data.get("steps", [])
     root = Path(flow.workspace.directory)
     invalidated: set[str] = set()
+    invalidated_names: list[str] = []
     for index in range(first, len(steps)):
         if preserve_skipped and is_skipped_record(steps[index]):
             continue
@@ -284,8 +289,10 @@ def _invalidate_selection(
             continue
         reset_step_record(steps[index])
         invalidated.add(directory)
+        invalidated_names.append(str(steps[index].get("name", "")))
     if not flow.save():
         raise ValueError("failed to persist step invalidation; refusing to modify outputs")
+    drop_inherited_steps(flow.workspace.directory, invalidated_names)
     for step in steps[first : last + 1]:
         if preserve_skipped and is_skipped_record(step):
             continue
