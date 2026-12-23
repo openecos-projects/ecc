@@ -153,3 +153,70 @@ def test_stale_state_after_intervening_edit(project):
     assert (rc, rejection["error"]) == (1, "stale_repair_plan")
     assert rejection["fingerprint"] != plan["fingerprint"]
     assert invoke(project, "set_param", params=params)[1]["changes"][0]["before"] == 0.58
+
+
+def test_repair_checks_native_support_calibration_and_flat_candidates(project):
+    root = project / "source"
+    original = (root / "home/params.toml").read_bytes()
+    for key, value in (
+        ("route.RT.-enable_timing", "1"),
+        ("timing_opt.placement_wire_capacitance_pf_per_um", 0.001),
+    ):
+        rc, report = invoke(project, "set_param", params={"key": key, "value": value})
+        assert (rc, report["status"]) == (1, "rejected")
+        assert key in report["reason"]
+        for patch in ({key: value}, {"params": {key: value}}):
+            rc, report = invoke(
+                project,
+                "fork_candidate",
+                "--target-workspace",
+                "blocked",
+                "--apply",
+                params={"from_step": "timing_optimization", **patch},
+            )
+            assert (rc, report["status"]) == (1, "rejected")
+            assert key in report["reason"]
+    rc, report = invoke(
+        project,
+        "fork_candidate",
+        "--target-workspace",
+        "blocked",
+        "--apply",
+        params={
+            "from_step": "timing_optimization",
+            "params": {"timing_opt.hold_margin": 0.05},
+            "route.RT.-enable_timing": "1",
+        },
+    )
+    assert (rc, report["status"]) == (1, "rejected")
+    assert "nested or flat" in report["reason"]
+    assert not (project / "blocked").exists()
+    assert (root / "home/params.toml").read_bytes() == original
+
+
+def test_repair_respects_fixed_outline_and_keeps_manual_recovery(project):
+    from chipcompiler.data.workspace.paths import workspace_config_paths
+
+    floorplan = workspace_config_paths(project / "source")["floorplan"]
+    config = json.loads(floorplan.read_text())
+    config["die_builder"]["mode"] = "die_size"
+    floorplan.write_text(json.dumps(config))
+    for patch in ({"floorplan.core_util": 0.45}, {"params": {"floorplan.core_util": 0.45}}):
+        rc, report = invoke(
+            project,
+            "fork_candidate",
+            "--target-workspace",
+            "blocked",
+            params={"from_step": "pre_floorplan", **patch},
+        )
+        assert (rc, report["status"]) == (1, "rejected")
+        assert "fixed or unknown outline" in report["reason"]
+    rc, report = invoke(
+        project,
+        "fork_candidate",
+        "--target-workspace",
+        "trial",
+        params={"from_step": "timing_optimization", "params": {"timing_opt.hold_margin": 0.05}},
+    )
+    assert rc == 0, report
+    assert report["invalidates_steps"][0] == "timing_optimization"

@@ -1,6 +1,10 @@
+import json
+
 import pytest
 
+from chipcompiler.analysis.diagnostics.utilization import overflow_cause
 from chipcompiler.data.step.failure import FailureKind, step_failure
+from chipcompiler.data.workspace.paths import workspace_config_paths
 
 
 @pytest.mark.parametrize(
@@ -52,8 +56,8 @@ def test_replay_overflow(project, set_flow, inspect_project, kind, code, message
             "measuredUtilizationPct": measured,
             "limitPct": 99,
             "currentCoreUtil": 0.7,
-            "suggestedCoreUtil": 0.55,
-            "estimatedCoreAreaExpansionRatio": 1.2727,
+            "suggestedCoreUtil": 0.65,
+            "estimatedCoreAreaExpansionRatio": 1.0769,
         }.items()
     )
     assert "fixed-frame" in live.get("hint", "") and "clock period unchanged" in live.get(
@@ -62,6 +66,55 @@ def test_replay_overflow(project, set_flow, inspect_project, kind, code, message
     assert root["actions"][0]["allowed_knobs"] == ["floorplan.core_util"]
     assert root["actions"][0]["params"] == {"from_step": "pre_floorplan"}
     assert (workspace / "home/params.toml").read_text() == baseline
+
+
+@pytest.mark.parametrize(
+    "mode,current,size,expected",
+    [
+        ("die_util", 0.50, [], 0.45),
+        ("die_util", 0.45, [], 0.40),
+        ("die_util", 0.44, [], None),
+        ("die_util", 0.40, [], None),
+        ("die_util", 0.20, [], None),
+        ("die_size", 0.50, [], None),
+        ("die_util", 0.50, [100, 200], None),
+        (None, 0.50, [], None),
+    ],
+)
+def test_prior_suggestion_requires_a_mutable_outline_and_a_full_step(
+    tmp_path, mode, current, size, expected
+):
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/params.toml").write_text(
+        f"[params.core]\nutilitization = {current}\n[params.die]\nsize = {size}\n"
+    )
+    if mode:
+        path = workspace_config_paths(tmp_path)["floorplan"]
+        path.parent.mkdir()
+        path.write_text(json.dumps({"die_builder": {"mode": mode}}))
+    old = {
+        "classification": "UTILIZATION_OVERFLOW",
+        "measuredUtilizationPct": 102.0,
+        "limitPct": 99.0,
+        "currentCoreUtil": 0.75,
+        "suggestedCoreUtil": 0.15,
+        "estimatedCoreAreaExpansionRatio": 5,
+    }
+    cause = overflow_cause(
+        "timing_optimization", "", tmp_path, code="placement.area_or_density_infeasible", prior=old
+    )
+    assert cause and cause.facts and cause.actions
+    assert cause.facts["currentCoreUtil"] == current
+    assert cause.facts.get("suggestedCoreUtil") == expected
+    assert old["suggestedCoreUtil"] == 0.15
+    if expected is not None:
+        assert cause.facts["estimatedCoreAreaExpansionRatio"] == round(current / expected, 4)
+        assert cause.actions[0]["id"] == "fork_candidate"
+    else:
+        assert "estimatedCoreAreaExpansionRatio" not in cause.facts
+        assert "floorplan.core_util=" not in cause.hint
+        assert "allowed_knobs" not in cause.actions[0]
+        assert cause.actions[0]["id"] == "inspect_inputs"
 
 
 def test_capacity_only_never_raises_low_utilization(tmp_path):
