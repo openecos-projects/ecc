@@ -43,10 +43,22 @@ def test_gzip_file_is_bounded_after_expansion_and_corruption(tmp_path):
     assert not reader.unchanged()
 
 
-def test_missing_file_appearing_during_a_query_marks_the_read_stale(tmp_path):
+@pytest.mark.parametrize("file", ["later.json", "step/analysis/later.json"])
+def test_missing_file_appearing_during_a_query_marks_the_read_stale(tmp_path, file):
     reader = ArtifactTree(tmp_path)
-    assert reader.read_json("later.json") is None
-    (tmp_path / "later.json").write_text("[]")
+    assert reader.read_json(file) is None
+    assert reader.unchanged()
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[]")
+    assert not reader.unchanged()
+
+
+def test_input_directory_appearing_during_a_query_marks_the_read_stale(tmp_path):
+    reader = ArtifactTree(tmp_path)
+    assert reader.entries("origin/rtl") is None
+    assert reader.unchanged()
+    (tmp_path / "origin/rtl").mkdir(parents=True)
     assert not reader.unchanged()
 
 
