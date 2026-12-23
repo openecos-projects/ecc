@@ -50,7 +50,8 @@ for the Kepler Apache-2.0 history and the KLayout GPL audit.
 
 ### ICS55 9T profiles
 
-All NLDM profiles use the `ics55-v2` base, LEF, RCX and four GDS groups
+For ICS55, ECC requires the mainline v2 (9T) PDK. All NLDM profiles
+use the `ics55-v2` base, LEF, RCX and four GDS groups
 (three standard-cell files and two IO files). Each corner covers HVT, LVT and SVT.
 
 | Profile | Coverage | Add to an existing installation |
@@ -71,7 +72,7 @@ ecc check-update
 
 Verification defaults to `standard`. Choose `lite`, `standard` or `full` to require
 that level. `auto` accepts at least lite and reports the highest complete
-NLDM profile, including legacy seven-package installations as full. CCS
+NLDM profile. The seven upstream v2 archives provide the full profile. CCS
 is checked separately. On failure, read the final JSON record for
 `missing_files`, `missing_pdk_tier` and `install_hint`. See [PDK validation](docs/pdk.md#9t-installation-validation).
 

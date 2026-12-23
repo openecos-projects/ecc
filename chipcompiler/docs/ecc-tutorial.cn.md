@@ -6,9 +6,9 @@
 - **签核包** `gcd_signoff_package.tar.gz`（含 RTL/配置/交付物/LEC 证明/报告等）；
 - **三份报告**：设计总结（文本）、QoR 总分、签核清单。
 
-全程以官方 [ICS55 PDK](https://github.com/openecos-projects/icsprout55-pdk)（开源 55nm 工艺）为目标工艺。命令与输出契约已按 v0.1.0-alpha.12 对齐；物理设计数值来自真实 gcd 运行，会随安装的工具链变化（示例路径统一写作 `~/ecc-demo`）。
+全程以主线 [ICS55 v2（9T）PDK](https://github.com/openecos-projects/icsprout55-pdk)（开源 55nm 工艺）为目标工艺。文中的物理设计数值来自 gcd 示例运行，随安装的工具链变化。示例目录为 `~/ecc-demo`。
 
-> 参考耗时：首次安装（下载 CLI 包 / OSS CAD Suite / PDK 数据，共约 3 GB 下载量）20–60 分钟，视网络而定；gcd 全流程运行约 **4–5 分钟**。
+> ICS55 9T 标准档即可运行 gcd 全流程。安装耗时取决于网络，运行耗时取决于主机性能和启用的检查项。
 
 ## 全流程一览
 
@@ -29,7 +29,7 @@ graph LR
 |---|---|
 | 操作系统 | Linux x86_64（其他架构需自行交叉验证） |
 | 基础命令 | `bash`、`curl` 或 `wget`、`tar`、`git`、`make`、`bzip2` |
-| 磁盘空间 | ≥ 10 GB 空闲（安装后实测：ecc CLI ≈ 0.9 GB + OSS CAD Suite ≈ 2.9 GB + PDK ≈ 1.9 GB） |
+| 磁盘空间 | 请为工具链、工作区和 PDK 预留空间。9T 标准档约 1.7 GiB，完整档约 5.2 GiB，均未计入可选的 CCS 库。 |
 | 网络 | 能访问 release.openecos.com（安装脚本）与 GitHub（PDK / OSS CAD Suite） |
 | Python / 依赖 | **无需**。ecc-tools、DreamPlace 等已捆绑在 CLI 包内 |
 
@@ -37,35 +37,21 @@ graph LR
 
 ### 2.1 一键安装（推荐）
 
-使用官方安装脚本安装 `ecc` CLI（Linux x86_64，glibc 2.34+，fontconfig，libxcb）：
-
-> 本教程面向 v0.1.0-alpha.12。更早版本不具备本文用到的全部命令（`ecc doctor`、`ecc doc`、`signoff`/`report` 命令组和完整的 `run` workspace/范围选择器）。先用 `ecc --version` 确认版本；从当前源码树开发时，按 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli) 配置。
+在 Linux x86_64（glibc 2.34 及以上）上使用
+[ecosup](https://github.com/openecos-projects/ecos-installer) 安装受管后端。
+首次安装默认包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 主线 v2（9T）
+标准档。标准档提供 5 组 Liberty，覆盖默认 STA 的 13 个签核场景。
 
 ```bash
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-同时安装 Yosys（OSS CAD Suite，内置 slang 前端）与 ICS55 PDK（推荐，本教程流程直接可用）：
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
-```
-
-如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
-```
-
-在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
-
-wrapper 默认安装到 `~/.local/bin`。该目录不在 `PATH` 中时加入（当前终端立即生效，新终端自动生效）：
-
-```bash
 export PATH="$HOME/.local/bin:$PATH"
+ecc version --json
+ecc pdk verify --profile standard --json
 ```
 
-`--with-toolchain` 安装的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`，Yosys 与 ICS55 PDK 由 wrapper 自动配置；之后缺工具链时重新运行安装脚本加 `--with-toolchain` 即可补齐。环境体检用 `ecc doctor`（见 §2.4）。
+确认 `pdk_schema` 为 `ics55-v2`。wrapper 会设置工具链路径和 `ECC_PDK_ROOT`。
+如果之前只装了 ECC，可用 `ecosup install --with-toolchain --pdk-profile standard`
+补齐后端。使用 Nightly 时运行 `ecosup install --channel nightly --pdk-profile standard`。
 
 ### 2.2 从源码运行（可选）
 
@@ -80,7 +66,7 @@ uv run ecc --help
 
 ### 2.3 手动安装（可选）
 
-不想用脚本时，三步手动完成同样的事：
+请将 CLI 解压到空目录，并在接入 PDK 前用 `ecc version --json` 确认 `pdk_schema` 为 `ics55-v2`。需要 Sizer 和 Kepler Formal 的步骤还需单独安装这些工具。
 
 ```bash
 # ① ecc CLI：从 Releases 下载预编译包
@@ -89,11 +75,13 @@ curl -fL -o ecc-cli.tar.gz \
   https://github.com/openecos-projects/ecc/releases/latest/download/ecc-cli-linux-x86_64.tar.gz
 tar -xzf ecc-cli.tar.gz -C ~/.local/ecc
 mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/bin 需在 PATH 中
+ecc version --json
 
-# ② PDK：icsprout55-pdk，liberty/GDS 需 make unzip（约 1 GB，来自 PDK 官方 Releases）
+# ② 安装完整档 9T PDK。v2-2026.10.28 的 7 个 Liberty/GDS 压缩包约 537 MiB。
 git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
 make -C ~/.local/icsprout55-pdk unzip
-export ECC_PDK_ROOT=~/.local/icsprout55-pdk   # 建议写入 ~/.bashrc
+export ECC_PDK_ROOT=~/.local/icsprout55-pdk
+ecc pdk verify --profile standard --json
 
 # ③ Yosys：OSS CAD Suite（需 yosys ≥ v0.67，内置 slang 前端）
 #    从 https://github.com/YosysHQ/oss-cad-suite-build/releases 下载 linux-x64 包后：
@@ -514,7 +502,7 @@ $ ecc report summary
   view: cat default/signoff/gcd_design_summary.txt
 ```
 
-以下 gcd 报告节选展示了 `ics55-v2` 最终 STA 默认的 13 个场景。`ics55-v1` 仍默认为 5 个场景（TYP 的 1 个和 MIN 的 4 个）。实际报告可 `cat` 上面那个文件：
+以下 gcd 报告节选展示了 `ics55-v2` 最终 STA 默认的 13 个场景。用 `cat` 查看上面的文件即可读取实际报告。
 
 ```
 [ 1. PHYSICAL & AREA METRICS ]
@@ -898,8 +886,8 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 | run 汇总带 `warning: ecc.toml values override different project.json base values`（`config_layer_diverged`） | `ecc.toml` 与首次运行记录到 `project.json` 的基线实际不一致：`pdk.root` 解析到了与首次运行不同的 PDK（如环境变量改指向），或 `flow.preset` 与 workspace 声明的范围不一致（如用 `--preset synthesis_lec` 建的 workspace 配 `rtl2gds` 的 ecc.toml） | 不影响执行结果，可忽略；对齐两边即消失（`ecc pdk set-root` 或修正 `flow.preset`） |
 | `[error] signoff_incomplete`（export 时） | 必需交付物缺失（如某步失败） | `ecc signoff inspect` 看 blocked 项；`ecc status`/`ecc log` 排查失败步骤后重跑 |
 | `ecc check` 报 `pdk.root is required` | 未找到 PDK | `ecc pdk set-root <路径>` 或设 `ECC_PDK_ROOT` |
-| PDK liberty 缺失 | 只 clone 了 PDK 没下数据 | `make -C ~/.local/icsprout55-pdk unzip`（可加 `USE_PROXY=true GH_PROXY=...`） |
-| 下载超时 | 网络受限 | 重试安装脚本；或按 §2.3 手动安装（PDK 的 `make unzip` 支持 `USE_PROXY=true GH_PROXY=...`） |
+| PDK liberty 缺失 | 只 clone 了 PDK 没下数据 | `make -C ~/.local/icsprout55-pdk unzip`（可加 `PROXY_USE=true PROXY_URL=...`） |
+| 下载超时 | 网络受限 | 重试安装脚本或按 §2.3 手动安装（PDK 的 `make unzip` 支持 `PROXY_USE=true PROXY_URL=...`） |
 | doctor 显示 `sizer: fail` | 必需的 Sizer 组件未安装 | `ecc doctor` 返回非零。完整 `rtl2gds` 链含 Timing optimization 步骤，运行前应安装 Sizer。按 remediation 提示源码构建 |
 | synthesis 日志报 `yosys slang frontend check failed` | yosys 无 slang 前端 | 换 OSS CAD Suite ≥ v0.67 的 yosys，`ecc log synthesis` 排查 |
 | synthesis 在 DFFLIBMAP 报 `uncaught exception during Yosys command invoked from TCL` 后退出 | 当前 shell 未加载 ecc 环境（如非交互终端），ecc 回落到系统 PATH 里的旧版 yosys（解析 ics55 liberty 会直接崩溃，异常详情被 TCL 吞掉） | `which yosys` 确认指向 OSS CAD Suite；重开终端（或重跑安装脚本 `--with-toolchain`）后重跑 |
@@ -915,4 +903,4 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 
 ---
 
-*命令与输出契约已按 v0.1.0-alpha.12 重新核对；物理设计数值来自 Linux x86_64 上真实的 ICS55 gcd 运行，会随工具版本变化。*
+*请以本次 ICS55 v2 运行生成的报告评估物理设计结果。*

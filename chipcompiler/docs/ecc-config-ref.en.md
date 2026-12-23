@@ -2,7 +2,7 @@
 
 In workspace paths, `NN` denotes the step index. Read the actual directory name from the matching `steps[].directory` in `home/flow.json`.
 
-This document consolidates **the tool configuration files actually used by each step of the ECC RTL-to-Harden flow, all of their parameters, and what each parameter means**. Configuration values and generation logic were rechecked against the v0.1.0-alpha.12 source (templates live in [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/)) and a real gcd@ics55 harden run.
+This document consolidates **the tool configuration files actually used by each step of the ECC RTL-to-Harden flow, all of their parameters, and what each parameter means**. The ICS55 examples use the mainline v2 (9T) PDK. See [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/) for tool defaults and PDK overrides.
 
 - For command usage, see the [ECC CLI User Guide](ecc-user-guide.en.md) (`ecc doc ug`); to get started from scratch, see the [Tutorial](ecc-tutorial.en.md) (`ecc doc tutorial`)
 - Config inspection command: `ecc config <step>` (lists the configuration files actually in effect for that step); parameter inspection/modification command: `ecc param` (see §1.4)
@@ -17,7 +17,7 @@ to `sta_ecc.json`. This setting leaves arrival times and slack unchanged.
 
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
-`signoff` list (13 combinations by default for `ics55-v2`, 5 for `ics55-v1`).
+`signoff` list (13 combinations by default for `ics55-v2`).
 The parameter catalog reports `[1, null]`, where `null` means no fixed upper bound. Set it with
 `ecc param set sta.max_parallel_corners 3 --workspace baseline`. Standard config
 refresh writes the value into the STA JSON's `max_parallel_corners`. ECC/Studio's
@@ -61,7 +61,7 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 └── NN_post_route_lec_kepler_formal/  # post-route LEC step (default engine; YAML config)
 ```
 
-> History: the old `flow_ecc.json` (configuration-path aggregator) and `fixfanout_ecc.json` (high-fanout fixing, a standalone step) were removed along with an ecc-tools update. `cts.max_fanout` now feeds both the auto-generated SDC `set_max_fanout` constraint and CTS's `max_fanout` field.
+> `cts.max_fanout` sets the clock-tree buffer fanout limit in `cts_ecc.json`. The generated SDC uses a separate design-wide `set_max_fanout 32 [current_design]` constraint.
 
 ### 0.2 Where configuration values come from (generation mechanism)
 
@@ -157,7 +157,7 @@ Source: `_LEGACY_PARAM_REGISTRY` in [chipcompiler/data/parameter_schema.py](http
 | `floorplan.core_util` | float [0.01, 1.0] | 0.4 | floorplan `die_builder.die_util.utilization` | Core utilization (area back-calculated as cell area / utilization) |
 | `floorplan.core_margin` | float×2 (µm) | [2, 2] (sg13g2: [17.5, 17.5]) | floorplan `die_builder.margin.{left,right,top,bottom}_micron` | Margin from core to die edge [horizontal, vertical] |
 | `floorplan.aspect_ratio` | float [0.1, 10] | 1.0 | floorplan `die_builder.die_util.aspect_ratio` | Core width/height ratio |
-| `cts.max_fanout` | int [1, 200] | 32 | auto-generated SDC `set_max_fanout` + cts `max_fanout` | Design and clock-tree maximum fanout constraint |
+| `cts.max_fanout` | int [1, 200] | 32 | `cts_ecc.json` → `max_fanout` | Maximum fanout of clock buffers |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | Global placement target density |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | Global placement overflow convergence target |
 | `place.cell_padding_sites` | int [0, 64] (sites) | 1 | dreamplace `cell_padding_sites` | Cell padding in X (routing congestion relief) |
@@ -425,10 +425,10 @@ Shared by all ecc tool steps. At step startup it is used to load LEF/DEF/netlist
 | Field | Example value (during the harden step) | Source | Meaning |
 |---|---|---|---|
 | `INPUT.tech_lef_path` | `…/prtech/techLEF/N551P6M_ecos.lef` | PDK | Process LEF (layer definitions/rules) |
-| `INPUT.lef_paths` | `[H7CR_lef, H7CL_lef, H7CH_lef]` | PDK | Standard-cell LEFs (abstract views); IO LEFs are configured through `pdk.lefs` |
+| `INPUT.lef_paths` | `[SVT_lef, LVT_lef, HVT_lef]` | PDK | Standard-cell abstract views. Configure IO LEFs through `pdk.lefs`. |
 | `INPUT.def_path` | `NN_sta_ecc/output/gcd_sta.def.gz` | rewritten per step | Input DEF (previous step's layout) |
 | `INPUT.verilog_path` | `NN_sta_ecc/output/gcd_sta.v.gz` | rewritten per step | Input gate-level netlist |
-| `INPUT.lib_path` | H7CR/H7CL/H7CH SS | PDK | Shared timing libraries; Yosys synthesis excludes H7CH |
+| `INPUT.lib_path` | SVT/LVT/HVT SS | PDK | Shared timing libraries. Yosys synthesis excludes HVT. |
 | `INPUT.sdc_path` | `origin/pre_CTS/TYP_25_TYPICAL.tcl` | workspace | Default generated timing entry; each step selects its phase/scenario |
 | `INPUT.spef` | `""` | PDK/workspace | Pre-set parasitics file (usually empty before RCX) |
 | `OUTPUT.output_dir_path` | `NN_harden_ecc/output` | rewritten per step | Output directory for this step's artifacts |
@@ -450,31 +450,22 @@ No JSON configuration. Yosys is driven by two Tcl pieces: `script/yosys_synthesi
 | `final_netlist_sim_file` | `…_sim.v.gz` | step scheduling | Netlist for simulation (contains SDF-related information) |
 | `synth_stat_json` / `synth_check_rpt` etc. | under `report/`, `feature/` | step scheduling | Statistics and check report outputs |
 | `keep_hierarchy` | `false` | template | Whether to preserve module hierarchy |
-| `dont_use_cells` | `[DFFSRQX* … ICG*]` | PDK/template | Cells banned from synthesis (wildcards) |
-| `tie_low_cell/port` | `TIELOH7R` / `Z` | PDK | Tie-low cell and its output port |
-| `tie_high_cell/port` | `TIEHIH7R` / `Z` | PDK | Tie-high cell and its output port |
-| `abc_driver_cell` | `BUFX0P5H7L` | PDK | Driver cell assumed by ABC mapping |
-| `abc_load` | `0.015` | PDK | Load capacitance for ABC mapping (fF) |
-| `lib_stdcell_list` | H7CR/H7CL | PDK (excluding H7CH) | Libraries passed to ABC, DFF and clockgate mapping; IO libraries configured in `pdk.libs` are passed through without an additional filter |
-| `lib_list` | H7CR/H7CL | PDK / workspace DB | Models loaded by `read_liberty -lib`; configured IO libraries describe existing IO instances, while H7CH remains excluded |
+| `dont_use_cells` | `[BENCX* … ICG*]` | PDK/template | Cells banned from synthesis (wildcards) |
+| `tie_low_cell/port` | `TIELOX1_9TSVT` / `Y` | PDK | Tie-low cell and its output port |
+| `tie_high_cell/port` | `TIEHIX1_9TSVT` / `Y` | PDK | Tie-high cell and its output port |
+| `abc_driver_cell` | `BUFX0P5_9TSVT` | PDK | Driver cell assumed by ABC mapping |
+| `abc_load` | `200.0` | PDK | Load capacitance for ABC mapping (fF) |
+| `lib_stdcell_list` | SVT/LVT | PDK (excluding HVT) | Libraries passed to ABC, DFF and clockgate mapping, including any IO libraries in `pdk.libs` |
+| `lib_list` | SVT/LVT | PDK / workspace DB | Models loaded by `read_liberty -lib`. Configured IO libraries describe existing IO instances. HVT remains excluded. |
 | `tmp_dir` | `NN_synthesis_yosys/data/tmp` | step scheduling | Intermediate file directory |
 
-The built-in ICS55 PDK does not load IO cell LEFs or Liberty files by
-default. Designs that use IO cells add
-`IP/IO/ICsprout_55LLULP1233_IO_251013/lef/ICSIOA_N55_3P3_1P6M1TM_ecos.lef` to
-`lefs` and `ICSIOA_N55_3P3_ss_1p08_2p97_125c.lib` from the sibling `liberty/`
-directory to `libs` under `[pdk.overrides]`. Overrides replace the whole list,
-so the standard-cell files must be listed as well. CTS, setup Sizer and
-post-synthesis STA obtain IO libraries from this list; final STA and hold Sizer
-use `sta.liberty` in §13. Sizer requires LEF masters for Liberty cells, so the
-IO LEF and Liberty must be configured together.
-
-The PDK's `ss_1p08_2p97_m40c`, `ff_1p32_3p63_125c` and `ff_1p32_3p63_m40c` IO
-libraries still carry invalid rise delay and rise transition tables (about
-200 ns). PDK validation fails when any of them appears in `pdk.libs`, and the
-error names the corrected library for the same process corner. Existing
-workspace DB library lists keep the IO library that was previously loaded by
-default.
+The built-in ICS55 configuration loads standard cells by default. For designs
+with 3.3 V GPIO, add `IP/IO/lef/IC055L_GPIO3P3V_CDG_6M.lef` to `lefs` and
+`IP/IO/liberty/ic055l_gpio3p3v_cdg_ss_v1p08_v2p97_125c_nldm.lib` to `libs`
+under `[pdk.overrides]`. Include the standard-cell files in both lists because
+each override replaces the entire list. Sizer needs a LEF master for each
+Liberty cell. CTS, setup Sizer and post-synthesis STA use the IO library in
+`libs`. Final STA and hold Sizer use `sta.liberty` in §13.
 
 Use `synthesis.strategy` (default `DELAY 4`; allowed: `DELAY 0`–`11`, `AREA 0`–`8`, `BALANCE 0`–`7`) to steer Yosys/ABC optimization via `global_var.tcl`. When `synthesis.strategy` is unset, `YOSYS_SYNTH_STRATEGY` is still read as a fallback.
 
@@ -504,8 +495,8 @@ All three ECC stages use `floorplan_ecc.json`. `pre_floorplan` marks the configu
 | Parameter | Default | Meaning |
 |---|---|---|
 | `mode` | `die_util` | Floorplan mode: `die_util` = back-calculate size from utilization; `die_size` = give the die size directly |
-| `site_name` | PDK → `core7` | Site name of standard-cell rows |
-| `margin.left/right/top/bottom_micron` | parameter `floorplan.core_margin` → 2.0 | Margin from core to die edge (µm) |
+| `site_name` | PDK → `SC9T_site` | Site name of standard-cell rows |
+| `margin.left/right/top/bottom_micron` | parameter `floorplan.core_margin` → 2.0 (140.0 for ICS55 in `io_cell` mode) | Margin from core to die edge (µm) |
 | `die_util.aspect_ratio` | parameter `floorplan.aspect_ratio` → 1.0 | Core width/height ratio |
 | `die_util.utilization` | parameter `floorplan.core_util` → 0.4 | Core utilization (cell area / core area) |
 | `die_size.width/height_micron` | 100.1 / 246.6 | Die size when `mode=die_size` (ignored in `die_util` mode) |
@@ -519,7 +510,7 @@ All three ECC stages use `floorplan_ecc.json`. `pre_floorplan` marks the configu
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
 | `io_cell.mode` | `auto` | `auto` lets iFP place the IO ring; `file` places every ring cell from `io_cell.file_path` |
 | `io_cell.file_path` | `""` | Required when `io_cell.mode=file`: the IO cell placement file (absolute path) |
-| `io_cell.definition_file_path` | `""` | Required in `io_cell` mode: JSON defining corner, signal, power and filler cells |
+| `io_cell.definition_file_path` | `io_cell_definition.json` (ICS55 in `io_cell` mode) | JSON defining corner, signal, power and filler cells |
 | `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
 | `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
 
@@ -528,19 +519,19 @@ Configure a project's automatic IO-cell placement through the CLI:
 ```bash
 ecc param apply --project "$PROJECT_DIR" \
   --set floorplan.io_placer.mode=io_cell \
-  --set "floorplan.io_placer.io_cell.definition_file_path=/absolute/path/io_cell_definition.json" \
   --set floorplan.io_placer.io_cell.power.target_group_spacing=1000 \
   --set floorplan.io_placer.io_cell.auto_resize.enable=true
 ```
 
 These parameters are shared by `pre_floorplan` and `post_floorplan`. For an
 existing workspace, add `--workspace <name>` and rerun from `pre_floorplan`.
-Use an absolute definition path: iFP resolves relative paths against the
-generated floorplan config directory, not the project directory; ECC does not
-copy this file. Load the matching IO LEFs/Liberty files (§3), configure
-`floorplan.pdn_generator.global_connect` for the definition's power nets/pins,
-and reserve sufficient core margins for the IO ring. The definition is supplied
-by the user/PDK; ECC does not infer IO cell types or add signal pads to the RTL.
+In `io_cell` mode, ECC copies the default ICS55 9T definition to
+`config/io_cell_definition.json` and reserves a 140 µm core margin on each
+side. To use a custom definition, set
+`floorplan.io_placer.io_cell.definition_file_path` to its absolute path and
+check the power nets and pins in `floorplan.pdn_generator.global_connect`.
+Load the matching IO LEFs and Liberty files (§3) and include the signal pads
+in the RTL.
 
 In `auto` mode iFP deals the signal pads onto the sides in netlist order
 (bottom, right, top, left) and fills in power groups and fillers around them.
@@ -593,9 +584,9 @@ ecc param apply --project "$PROJECT_DIR" \
   --set floorplan.pdn_generator.core_ground_net=VSS
 ```
 
-Use the actual core net names from your `global_connect` configuration. Both
-parameters default to empty strings, retaining native inference for a single
-power/ground pair; native iFP requires explicit selection for multiple domains.
+ICS55 uses `VDD` and `VSS` by default in `io_cell` mode. Use the core net names
+from your `global_connect` configuration. Native iFP requires explicit core
+power and ground selection for multiple domains.
 Add `--workspace NAME` when changing an existing workspace.
 
 `floorplan.pdn_generator.source_mode` controls how `post_floorplan` exports
@@ -612,16 +603,16 @@ when running `emir`).
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `well_tap.cell_name` | PDK → `FILLTAPH7R` | Well-tap cell |
+| `well_tap.cell_name` | PDK → `TAPX1_9TSVT` | Well-tap cell |
 | `well_tap.distance_micron` | 58.0 | Tap insertion pitch (µm; satisfies well-contact rules) |
-| `side_endcap.left/right_cell_name` | PDK → `FILLTAPH7R` | Row head/tail endcap cells |
-| `edge_endcap.top/bottom_cell_name_list` | FILLCAP/FILLER families | Candidate endcap cells for the die's top/bottom edges (chosen by width) |
+| `side_endcap.left/right_cell_name` | PDK → `TAPX1_9TSVT` | Row head/tail endcap cells |
+| `edge_endcap.top/bottom_cell_name_list` | FILLCAP/FILL families | Candidate endcap cells for the die's top/bottom edges (chosen by width) |
 | `boundary_tap.top/bottom_cell_name_list` | same as above | Candidate tap cells for the die boundary |
 | `boundary_tap.rule_micron` | 30.0 | Rule distance for boundary tap insertion (µm) |
 
 ### pdn_generator (power distribution network)
 
-For CX55 (`pdk.name = "ics55"`), `floorplan.io_placer.mode = "io_cell"`
+For ICS55 (`pdk.name = "ics55"`), `floorplan.io_placer.mode = "io_cell"`
 selects the chip-level PDN defaults used by MPW and assembled MPC tops. In
 addition to the MET4/MET5 mesh below, it adds T4M2 (width 6, pitch 16, offset
 0.5 µm) and RDL (width 35, pitch 90, offset 50 µm), with MET5–T4M2 and
@@ -636,8 +627,8 @@ power mesh is changed, and native connectivity checks remain enabled.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `global_connect` | VDD/VSS → instance power pins | Global connection declaration between power/ground nets and cell pins (`is_power` distinguishes power from ground) |
-| `rail` (MET1, 0.16µm) | see defaults | Standard-cell row power rails: layer + width |
+| `global_connect` | VDD → VDD, VNW and VSS → VSS, VPW | Global connection declaration between power/ground nets and cell pins (`is_power` distinguishes power from ground) |
+| `rail` (MET1, 0.3 µm) | see defaults | Layer and width of the standard-cell row power rails |
 | `stripe` (MET4/MET5) | width 1.0, pitch 16.0, offset 0.5 | Power stripes: layer/width/pitch (spacing)/offset (µm) |
 | `connect_layers` | MET1–MET4, MET4–MET5 | Adjacent-layer via connection pairs for power |
 
@@ -804,8 +795,8 @@ steps an existing workspace counts as selected. `ecc config` shows it as
 
 When enabled, `diff_opt` reads the preceding
 DEF/Verilog using placement parasitics only. It runs discrete candidate buffering
-with three positions per segment and the four ICS55 masters BUFX8H7L, BUFX12H7L,
-BUFX16H7L and BUFX20H7L. Each round accepts at most one action per net,
+with three positions per segment and the four ICS55 masters `BUFX8_9TLVT`, `BUFX12_9TLVT`,
+`BUFX16_9TLVT` and `BUFX24_9TLVT`. Each round accepts at most one action per net,
 then selects the configured fraction of nets by global gradient benefit.
 The default joint configuration runs the ten S1+B1 cycles shown below,
 with weights 500/5/1/1.
@@ -1101,13 +1092,13 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `setup_stage.global_routing_rc` | `{}` | `timing_opt.setup_global_routing_rc` sets the setup/DRV layer and via RC map in the same units as hold. ICS55 v2 uses `MAX_125/Cworst` (125 °C resistance and minimum-width, minimum-spacing capacitance over substrate). An empty map keeps techLEF RC, as in ICS55 v1. Preplace ignores this field. |
+| `setup_stage.global_routing_rc` | ICS55 `MAX_125/Cworst` map | `timing_opt.setup_global_routing_rc` sets the setup/DRV layer and via RC map in the same units as hold. ICS55 uses 125 °C resistance and minimum-width, minimum-spacing capacitance over substrate. An empty map keeps techLEF RC. Preplace ignores this field. |
 | `hold_stage.hold_margin` | `0.1` ns | Additional hold slack margin passed to ecc-sizer's `-hold_margin` option during the FF/MIN hold-only pass. It is only used by that pass and is not a final multi-corner signoff margin. |
 | `hold_stage.rc_mode` | `global_routing` | Hold parasitic model: `global_routing` emits a complete per-layer/via `setRCFile`; `placement` is an explicit scalar-RC comparison mode. |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | Source corner label for the per-layer RC map. |
-| `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the CX55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC CX55 LEF. |
-| `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 map | Per-via/cut resistance in ohm for the active MET1–MET5 stack. CT uses the conservative 30 ohm value for the CT_NP/CT_PP pair. |
-| `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar values | Explicit placement-RC comparison mode, with resistance in ohm/um and capacitance in pF/um. Default capacitance is also 0.5 times the Cbest source-table value. |
+| `hold_stage.global_routing_rc.layers` | ICS55 MET1–MET5 map | Per-routing-layer resistance in ohm/um and capacitance in pF/um. Default capacitances are 0.5 times the ICS55 Cbest source-table values. M6/M7 from the StarRC table are omitted because they are absent from the ECC ICS55 LEF. |
+| `hold_stage.global_routing_rc.vias` | ICS55 CT/VIA1–VIA4 map | Per-via/cut resistance in ohm for the active MET1–MET5 stack. CT uses the conservative 30 ohm value for the CT_NP/CT_PP pair. |
+| `hold_stage.placement_wire_rc` | ICS55 `MIN_m40/Cbest` scalar values | Explicit placement-RC comparison mode, with resistance in ohm/um and capacitance in pF/um. Default capacitance is also 0.5 times the Cbest source-table value. |
 
 | Generated file or option | Source | Meaning |
 |---|---|---|
@@ -1238,15 +1229,14 @@ Configuration file `sta_ecc.json`, made of two parts: `liberty` (corner → libe
 |---|---|---|
 | `liberty[].corner` | `MAX` / `WCL` / `TYP` / `MIN` / `ML` | Timing corner type (slow / worst-cold / typical / fast / fast-hot library groups) |
 | `liberty[].temperature` | 125 / -40 / 25 / -40 / 125 | Standard-cell group temperature (°C), used to select the SPEF; does not override IO library characterization temperatures |
-| `liberty[].path` | H7CR + H7CL + H7CH | Liberty files for this corner (PDK-relative paths auto-expanded) |
+| `liberty[].path` | HVT + LVT + SVT | Liberty files for this corner (PDK-relative paths auto-expanded) |
 | `liberty[].rc_corner` | `Cbest` (optional) | Select this complete library group for the PVT/RC pair ahead of the PVT-only default; groups for one PVT must have the same temperature |
 | `liberty[].min_path` | `[]` (optional) | Early/min macro models paired with late/max models in `path`; do not repeat ordinary standard-cell libraries |
-| `signoff[0]` | MAX:[Cworst,RCworst]; WCL:[Cworst,RCworst]; TYP:[TYPICAL]; MIN:[Cworst,RCworst,Cbest,RCbest]; ML:[Cworst,RCworst,Cbest,RCbest] | Default Liberty × RC combinations: all 13 for `ics55-v2`, only the 5 TYP/MIN combinations for `ics55-v1` |
+| `signoff[0]` | MAX and WCL × [Cworst, RCworst], TYP × [TYPICAL], MIN and ML × [Cworst, RCworst, Cbest, RCbest] | 13 default Liberty × RC combinations for `ics55-v2` |
 
-Both profiles include one TYP scenario (TT, 1.2 V, 25°C) and four MIN scenarios
-(FF, 1.32 V, -40°C) by default. These are the 5 final STA scenarios for `ics55-v1`.
-`ics55-v2` defaults to 13: it also includes two MAX (SS, 1.08 V, 125°C), two WCL
-(SS, 1.08 V, -40°C) and four ML (FF, 1.32 V, 125°C) scenarios.
+The 13 default ICS55 signoff scenarios include two MAX (SS, 1.08 V, 125°C),
+two WCL (SS, 1.08 V, -40°C), one TYP (TT, 1.2 V, 25°C), four MIN
+(FF, 1.32 V, -40°C) and four ML (FF, 1.32 V, 125°C) scenarios.
 Overriding `sta.signoff` changes the analyzed set, not the libraries used by
 synthesis, CTS, Sizer, or other earlier stages.
 
@@ -1258,18 +1248,12 @@ model entry. Both steps require TYP/TYPICAL; list order does not change that sel
 
 ics55 corner naming: `Cworst/Cbest` = worst/best capacitance; `RCworst/RCbest` = worst/best for both R and C; `TYPICAL` = typical.
 
-The default `sta.liberty` contains no IO libraries. For designs with IO cells,
-add an IO model to each final STA corner. The `ics55-v2` libraries are in
-`IP/IO/liberty/`. For `ics55-v1`, the PDK provides three usable characterizations
-under `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/`.
-MAX/WCL use `ss_1p08_2p97_125c`, TYP uses `tt_1p2_3p3_25c`, and MIN/ML use
-`ff_1p32_3p63v_0c`. The other three IO libraries (`ss_1p08_2p97_m40c`,
-`ff_1p32_3p63_125c` and `ff_1p32_3p63_m40c`) have invalid timing tables and fail
-config refresh. IO characterization temperatures may differ from the corner
-temperature; for example, MIN uses -40°C standard-cell libraries alongside the
-0°C IO library. Standard-cell libraries, SPEF temperatures and the configured
-signoff corners are unaffected. A `sta.liberty` setting replaces the entire default
-list, so the standard-cell libraries must be listed as well.
+For 3.3 V GPIO, add the matching
+`IP/IO/liberty/ic055l_gpio3p3v_cdg_<PVT>_nldm.lib` to each `sta.liberty`
+group. Use `ss_v1p08_v2p97_125c` for MAX, `ss_v1p08_v2p97_m40c` for WCL,
+`tt_v1p20_v3p30_25c` for TYP, `ff_v1p32_v3p63_m40c` for MIN and
+`ff_v1p32_v3p63_125c` for ML. Keep the standard-cell libraries in each
+group because `sta.liberty` replaces the entire default list.
 
 An assembled top also needs its macro libraries in `sta.liberty`; listing them
 in `pdk.overrides.libs` does not populate final STA. Harden characterizes each
@@ -1546,7 +1530,7 @@ Recommended practice for making changes: **use `ecc param` (and `ecc macro` for 
 
 ---
 
-*Parameter defaults were rechecked against the v0.1.0-alpha.12 source templates and a real run of the gcd design under the ics55 PDK; a `*` mark means the field is driven by a user parameter.*
+*A `*` mark means the field is driven by a user parameter.*
 
 ## 17. Automation boundaries for configuration
 

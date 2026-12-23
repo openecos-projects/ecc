@@ -1,6 +1,6 @@
 # ECC CLI 用户指南（当前支持的全部命令）
 
-`ecc` 是 ECOS Chip Compiler 的项目制命令行入口，覆盖 RTL-to-GDS 流水的建项、校验、运行、状态/日志/配置查询、参数管理、签核与报告。本文已按 `ecc/` 子模块当前源码（v0.1.0-alpha.12）对齐；命令输出或采集自实际执行，或会明确标为示例（其中 run 状态可能是手工构造的演示数据）。
+`ecc` 是 ECOS Chip Compiler 的项目制命令行入口，覆盖 RTL-to-GDS 流水的建项、校验、运行、状态/日志/配置查询、参数管理、签核与报告。本文对应当前源码，命令输出包括实际运行结果和标注的示例。
 
 - 源码位置：[chipcompiler/cli/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/cli/)
 - 命令扩展开发方式见 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli)
@@ -9,42 +9,30 @@
 
 ### 一键安装（推荐）
 
-安装 `ecc` CLI（Linux x86_64，glibc 2.34+）：
+在 Linux x86_64（glibc 2.34 及以上）上使用
+[ecosup](https://github.com/openecos-projects/ecos-installer) 安装受管后端。
+首次安装默认包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 主线 v2（9T）
+标准档。标准档提供 5 组 Liberty，覆盖默认 STA 的 13 个签核场景。
 
 ```bash
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-同时安装 Yosys（OSS CAD Suite，含 slang 前端）与 ICS55 PDK：
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
-```
-
-如需最新的 nightly 构建（含 ecc、ecc-sizer、kepler-formal 和 ICS55 PDK），替代固定的 stable 版本：
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
-```
-
-在同一命令中加 `--with-toolchain` 可一并安装 Yosys（OSS CAD Suite）。不带 `--nightly` 重跑安装脚本即可切回 stable 版本；用 `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` 可指定具体的 nightly；可用版本见 [ecos-installer releases 页面](https://github.com/openecos-projects/ecos-installer/releases)。
-
-wrapper 默认安装到 `~/.local/bin`。该目录不在 `PATH` 中时加入：
-
-```bash
 export PATH="$HOME/.local/bin:$PATH"
+ecc version --json
+ecc pdk verify --profile standard --json
 ```
 
-`--with-toolchain` 安装的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`，Yosys 与 PDK 由 wrapper 自动配置；缺工具链时重新运行安装脚本加 `--with-toolchain` 即可补齐。环境体检用 `ecc doctor`。
+确认 `pdk_schema` 为 `ics55-v2`。wrapper 会设置工具链路径和 `ECC_PDK_ROOT`。
+如果之前只装了 ECC，可用 `ecosup install --with-toolchain --pdk-profile standard`
+补齐后端。使用 Nightly 时运行 `ecosup install --channel nightly --pdk-profile standard`。
 
 ### 预编译 CLI 包（手动安装）
 
-从 [GitHub Releases](https://github.com/openecos-projects/ecc/releases) 下载 `ecc-cli-linux-x86_64.tar.gz` 后解压到固定目录：
+从 [GitHub Releases](https://github.com/openecos-projects/ecc/releases) 下载 `ecc-cli-linux-x86_64.tar.gz`，解压到空目录并确认 `pdk_schema` 为 `ics55-v2`。
 
 ```bash
 mkdir -p ~/.local/ecc
 tar -xzf ecc-cli-linux-x86_64.tar.gz -C ~/.local/ecc
-~/.local/ecc/ecc --version    # 自检
+~/.local/ecc/ecc version --json
 ```
 
 解压产物是 `ecc` 可执行文件 + `_internal/` 目录（PyInstaller 布局），**两者必须保持在一起**（不要把 `ecc` 单独拷到别处）。要在任意文件夹直接敲 `ecc`，把解压目录加入 `PATH`，任选其一：
@@ -67,10 +55,10 @@ sudo ln -s /opt/ecc/ecc /usr/local/bin/ecc
 
 ```bash
 which ecc && ecc --version          # 任意目录下应输出 ecc <版本号>
-# 升级 = 用新包覆盖解压目录内容；方式 B/C 的软链接无需改动
+# 升级时请将新包解压到空目录，验证通过后更新 PATH 或软链接，避免残留旧工艺配置。
 ```
 
-> 本文面向 v0.1.0-alpha.12。更早版本不具备这里记载的完整命令面，包括内置 `ecc doc` 文档、`doctor`/`signoff`/`report` 命令组和全部 workspace/范围选择器。先用 `ecc --version` 确认版本；从当前源码树开发时，按 [development.cn.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.cn.md#扩展-cli) 使用 `uv run ecc`。
+> 运行 ICS55 流程前，用 `ecc version --json` 确认 `pdk_schema` 为 `ics55-v2`，再执行 `ecc pdk verify --profile standard` 检查已安装的资源。
 
 > 注：`ecc` 的项目定位默认取当前目录（`ecc.toml` 所在处），所以「任意文件夹启动」是常态用法；在其他目录操作项目时加 `--project <dir>` 即可。
 
@@ -374,7 +362,7 @@ sdc = "timing_constraints_template.tcl"
 # spef = "inputs/gcd.spef"
 
 [pdk]
-name = "ics55"           # 目前支持 ics55
+name = "ics55"           # 使用主线 ICS55 v2（9T）PDK
 root = ""                # icsprout55-pdk 路径；留空则用 ECC_PDK_ROOT 环境变量
 
 [flow]
@@ -1735,7 +1723,10 @@ ecc run --workspace default                 # 跳过自动宏摆放，post_floor
 
 ## 10. pdk — PDK 路径配置
 
-PDK 本体由安装脚本（`--with-toolchain`，见教程）或手动 clone 获取。已就绪的 PDK 用 `ecc pdk set-root` 接入（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；目录必须已存在）。有 `project.json` 的项目里，`set-root` 与 `unset` 做的就是 `ecc project set pdk.root` / `ecc project unset pdk.root` 的同一修改，项目记录会随 `ecc.toml` 一起更新。内容不完整（如还没 `make unzip`）不阻断设置，会给出提示：
+ICS55 可使用受管的 9T 安装目录，也可使用已补齐资源的主线 v2 仓库。若目录包含 `VERSION` 文件，其内容必须是 `ics55-v2`。
+用 `ecc pdk set-root` 将已有目录的绝对路径写入 `ecc.toml` 的 `[pdk] root`。
+有 `project.json` 的项目里，`set-root` 与 `unset` 分别等同于 `ecc project set pdk.root` 与 `ecc project unset pdk.root`，项目记录会同步更新。
+如果资源尚未补齐，命令会保存路径并提示缺失内容。运行 `ecc pdk verify` 可检查资源是否就绪。
 
 全部 `pdk` 子命令都支持 `--project DIR` 和 `--plain`。
 

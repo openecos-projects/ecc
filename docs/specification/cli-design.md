@@ -484,12 +484,11 @@ ecc version --json
 
 `ecc --version` prints one line for package-manager and script probes. `ecc
 version` prints fixed-order text lines for `ecc`, `dreamplace`, `ecc_tools`, and
-`runtime`. `ecc version --json` returns schema version `2` with `runtime`,
-`ecc`, `dreamplace`, `ecc_tools`, `cli_contract`, and nullable
-`build_commit`/`build_date` fields (populated only in CI-stamped bundles;
-`null` in source installs). Missing distribution metadata is reported as
-`unknown`, except the `ecc` field may fall back to the source package
-`__version__`.
+`runtime`. The `ecc version --json` record contains `schema_version` (2),
+`version`, `commit`, `cli_protocol_version` (2), `workspace_schema_version` (3),
+`pdk_schema` (`ics55-v2`) and `supported_pdk_profiles` (9T lite, standard and
+full). The commit comes from the packaged build stamp or the source checkout.
+It is `unknown` when neither is available.
 
 ### Desktop CLI Contract
 
