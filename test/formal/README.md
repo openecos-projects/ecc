@@ -93,14 +93,17 @@ z3 proofs that `update_parameters()` recursive dict merge is correct.
 
 ### `test_param_propagation.py` -- Parameter to tool config pipeline
 
-Verifies parameters reach tool configs correctly through builder/helper propagation.
+Checks workspace edits against the active ICS55 template and generated tool
+configuration without launching an EDA process. Design file lists are input
+artifacts, with a legacy parameter fallback.
 
-| Test | Method | Status |
-|------|--------|--------|
-| `test_key_spelling_matches_template` | String match against ICS55 template | XFAIL -- `"File list"` missing from template |
-| `test_dead_defaults` | z3 proves config defaults overwritten by propagation | PASS (2 dead defaults found) |
-| `test_runtime_forced_overrides` | z3 proves forced values are immutable | PASS |
-| `test_propagation_z3` | z3 proves parameter reaches config field | PASS |
+| Tests | Method |
+|-------|--------|
+| Placement overrides and runtime flags | Apply and remove edits, compare generated step configuration and runtime values with the template |
+| Routing layers, CTS fanout and frequency | Inspect consumer configuration and Yosys Tcl after editing workspace parameters |
+| Yosys file lists | Check direct RTL input, design and legacy parameter precedence, native files and absent paths |
+| Geometry modes | Check timing flags in the generated configuration and after the runtime rebuild |
+| Symbolic propagation | Pass Z3 expressions through the step parameter view, configuration patches and mode-specific overrides |
 
 ### `test_snapshot_fixtures.py` -- Engineering Snapshot contract fixtures
 
@@ -141,7 +144,7 @@ Output directory: `test/formal/smt2/` (generated on demand, not committed).
 
 ## Known bugs and findings
 
-Documented by XFAIL tests with concrete z3 counterexamples:
+These findings cover earlier regressions and the behavior checked today.
 
 ### EngineFlow state machine
 
@@ -167,7 +170,9 @@ Documented by XFAIL tests with concrete z3 counterexamples:
 
 ### Parameter pipeline
 
-5. **"File list" key missing from template** -- yosys builder reads `"File list"` via `dict.get()` but ICS55 template does not define it
-6. **Dead config defaults** -- these JSON defaults are always overwritten by parameter propagation:
-   - `dreamplace_ecc.json: target_density=0.8` -- overwritten with parameter default 0.2
-7. **Forced overrides** -- DreamPlace runtime forces timing-only fields `with_sta`, `timing_opt_flag`, `timing_eval_flag`, `differentiable_timing_obj` off regardless of parameters
+5. **Input selection**. Yosys uses the declared design file list first.
+   The optional persisted `file_list` field supports older projects.
+6. **Step overrides**. An explicit placement edit masks the shared template
+   for the chosen step. Unsetting the edit restores the effective template value.
+7. **Geometry modes**. Macro placement and legalization force the timing-only
+   flags off. Placement preserves its configured flags through the mode resolver.
