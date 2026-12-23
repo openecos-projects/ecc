@@ -254,7 +254,10 @@ def drop_inherited_steps(workspace_dir: Path | str, step_names: Iterable[str]) -
 
 
 def verify_inherited_layout_integrity(
-    workspace: Any, provenance: Mapping[str, Any] | None
+    workspace: Any,
+    provenance: Mapping[str, Any] | None,
+    *,
+    verified_digests: dict[Path, tuple[str, int]] | None = None,
 ) -> list[dict[str, str]]:
     """Verify inherited filler layout outputs still match their recorded SHA-256 digests.
 
@@ -314,4 +317,6 @@ def verify_inherited_layout_integrity(
                     ),
                 }
             )
+        elif verified_digests is not None:
+            verified_digests[candidate] = actual
     return mismatches

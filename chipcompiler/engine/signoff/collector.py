@@ -16,25 +16,35 @@ import time
 from pathlib import Path
 
 from chipcompiler.data import (
-    POST_HARDEN_GDS_STEPS,
     POST_HARDEN_STEPS,
     SkippableStepEnum,
     StateEnum,
     StepEnum,
     Workspace,
-    workspace_checklist_path,
 )
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.signoff.analysis import CollectorAnalysisMixin
 from chipcompiler.engine.signoff.discovery import CollectorDiscoveryMixin
+from chipcompiler.engine.signoff.final_gds import FinalGdsVerdict, evaluate_final_gds
+from chipcompiler.engine.signoff.freshness import SignoffFreshnessVerdict
+from chipcompiler.engine.signoff.lineage import (
+    SignoffLineageContext,
+    resolve_signoff_lineage,
+    resolve_step_dir,
+)
 from chipcompiler.engine.signoff.models import (
     SignoffPackageIssue,
     SignoffPackageOptions,
     SignoffPackageResult,
 )
+from chipcompiler.engine.signoff.qor_truth import SignoffQorTruth, evaluate_signoff_qor
+from chipcompiler.engine.snapshot.limits import CHECKLIST_READ_MAX_BYTES, read_workspace_artifact
+from chipcompiler.tools.ecc.builder import QOR_METRICS_FILENAME
 from chipcompiler.tools.ecc.power_artifacts import power_report_source_path
 from chipcompiler.tools.ecc.sta_qor import (
+    STA_CONFIG_PATH,
     STA_POWER_REPORT_FILENAME,
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
@@ -65,6 +75,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
     def collect(
         self,
         options: SignoffPackageOptions | None = None,
+        *,
+        lineage: SignoffLineageContext | None = None,
+        final_gds: FinalGdsVerdict | None = None,
+        freshness: SignoffFreshnessVerdict | None = None,
+        qor_truth: SignoffQorTruth | None = None,
     ) -> SignoffPackageResult:
         options = options or SignoffPackageOptions()
         if self.workspace is None or not self.workspace.directory:
@@ -113,6 +128,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             content: str | None = None,
             source_workspace_id: str | None = None,
             inherited: bool = False,
+            sha256: str | None = None,
         ) -> None:
             self._add_file(
                 workspace_dir=workspace_dir,
@@ -129,30 +145,21 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 content=content,
                 source_workspace_id=source_workspace_id,
                 inherited=inherited,
+                sha256=sha256,
             )
-
-        from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage, resolve_step_dir
 
         flow_path = workspace_dir / "home" / "flow.json"
-        checklist_path = workspace_checklist_path(workspace_dir)
-        if self.workspace.flow.path is None:
+        if self.workspace.flow.path is None and not self.workspace.flow.data:
             self.workspace.flow.path = flow_path
-        checklist_data = self._read_json(checklist_path)
-        lineage = resolve_signoff_lineage(self.workspace, resolve_lineage=options.resolve_lineage)
-
+        lineage = lineage or resolve_signoff_lineage(
+            self.workspace, resolve_lineage=options.resolve_lineage
+        )
         flow_steps = self.workspace.flow.steps()
-        local_steps = {str(step.get("name", "")) for step in flow_steps if step.get("name")}
-        succeeded_steps = {
-            str(step.get("name", ""))
-            for step in flow_steps
-            if step.get("state") == StateEnum.Success.value
-        }
-        directories = self._directories()
+        directories = StepDirectories.from_records(workspace_dir, flow_steps)
+        qor_truth = qor_truth or evaluate_signoff_qor(self.workspace, lineage=lineage)
 
-        def step_source(step_name: str) -> tuple[Path, str | None, bool]:
-            return resolve_step_dir(
-                workspace_dir, directories, lineage, step_name, local_steps=local_steps
-            )
+        def step_source(step_name: str) -> tuple[Path | None, str | None, bool]:
+            return resolve_step_dir(directories, lineage, step_name)
 
         has_local_synthesis = self.workspace.flow.has_step(StepEnum.SYNTHESIS)
         has_synthesis = has_local_synthesis or (lineage.resolved_synthesis_verilog is not None)
@@ -180,7 +187,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             )
         )
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
-        filler_verilog = (filler_dir / "output") / f"{design}_filler.v.gz"
+        filler_output = filler_dir / "output" if filler_dir else None
         # The gate netlist follows the flow policy's input chain. A workspace
         # whose ledger has no post_route_lec (skipped at creation) never requires
         # it, so the gate is only resolved when the step is in the ledger or
@@ -247,8 +254,19 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         required_configs = {
             "db_ecc.json",
             "rcx_ecc.json",
-            "sta_ecc.json",
+            Path(STA_CONFIG_PATH).name,
         }
+        if qor_truth.matrix.error:
+            issues.append(
+                SignoffPackageIssue(
+                    kind="resource",
+                    label="STA configuration",
+                    location=STA_CONFIG_PATH,
+                    reason=qor_truth.matrix.error,
+                    required=True,
+                    destination=STA_CONFIG_PATH,
+                )
+            )
         if not config_dir.is_dir():
             missing_required.append("config directory")
             issues.append(
@@ -264,6 +282,8 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         else:
             for config_file in sorted(path for path in config_dir.rglob("*") if path.is_file()):
                 rel = config_file.relative_to(config_dir).as_posix()
+                if f"config/{rel}" == STA_CONFIG_PATH and qor_truth.matrix.error:
+                    continue
                 add_file(
                     role=f"config.{config_file.stem}",
                     source=config_file,
@@ -344,29 +364,33 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
-        harden_output = self._directories().path(StepEnum.HARDEN.value) / "output"
-        add_file(
-            role="harden.gds",
-            source=harden_output / f"{design}_harden.gds",
-            destination=f"harden/{design}.gds",
-            required=True,
-        )
-        add_file(
-            role="harden.lef",
-            source=harden_output / f"{design}_harden.lef",
-            destination=f"harden/{design}.lef",
-            required=True,
-        )
-        add_file(
-            role="harden.lib",
-            source=harden_output / f"{design}_harden.lib",
-            destination=f"harden/{design}.lib",
-            required=True,
-        )
+        harden_dir, _, _ = step_source(StepEnum.HARDEN.value)
+        harden_output = harden_dir / "output" if harden_dir else None
+        for extension in ("gds", "lef", "lib"):
+            filename = f"{design}_harden.{extension}"
+            if harden_output is None:
+                # Report the expected location without trusting an unrecorded directory.
+                issues.append(
+                    SignoffPackageIssue(
+                        kind="resource",
+                        label=f"harden.{extension}",
+                        location=f"{directories.name(StepEnum.HARDEN.value)}/output/{filename}",
+                        reason="Required file is missing or empty",
+                        required=True,
+                        destination=f"harden/{design}.{extension}",
+                    )
+                )
+                continue
+            add_file(
+                role=f"harden.{extension}",
+                source=harden_output / filename,
+                destination=f"harden/{design}.{extension}",
+                required=True,
+            )
         self._copy_tree_files(
             workspace_dir=workspace_dir,
             package_dir=package_dir,
-            source_dir=harden_output / "timing_models",
+            source_dir=harden_output / "timing_models" if harden_output else None,
             destination_dir="harden/timing_models",
             role="harden.timing_model",
             copied=copied,
@@ -376,7 +400,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         )
         add_file(
             role="harden.image",
-            source=harden_output / f"{design}_harden.png",
+            source=harden_output / f"{design}_harden.png" if harden_output else None,
             destination=f"harden/{design}.png",
         )
 
@@ -471,8 +495,6 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 )
         if origin_sdc is not None:
             add_file("initial.sdc", origin_sdc, f"initial/{design}.sdc", required=True)
-        from chipcompiler.data.workspace.config import workspace_config_path
-
         parameters_config = workspace_config_path(workspace_dir)
         add_file(
             "initial.parameters",
@@ -491,16 +513,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 inherited=synthesis_inherited,
             )
 
-        if resolved_lec is not None:
-            lec_dir = resolved_lec.step_dir
-            lec_ws_id: str | None = resolved_lec.workspace_id
-            lec_inherited = True
-        else:
-            lec_dir, lec_ws_id, lec_inherited = step_source(SkippableStepEnum.POST_ROUTE_LEC.value)
-        lec_result = (
-            lec_dir / "output" / f"{design}_{SkippableStepEnum.POST_ROUTE_LEC.value}_result.json"
-        )
         if require_lec:
+            lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
+            lec_dir, lec_ws_id, lec_inherited = step_source(lec_name)
+            assert lec_dir is not None
+            lec_result = lec_dir / "output" / f"{design}_{lec_name}_result.json"
             add_file(
                 role="lec.result",
                 source=lec_result,
@@ -555,56 +572,66 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         add_file(
             role="final.design.verilog",
-            source=filler_verilog,
+            source=filler_output / f"{design}_filler.v.gz" if filler_output else None,
             destination=f"final/design/{design}.v.gz",
             required=True,
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
-        filler_output = filler_dir / "output"
         add_file(
             role="final.design.def",
-            source=filler_output / f"{design}_filler.def.gz",
+            source=filler_output / f"{design}_filler.def.gz" if filler_output else None,
             destination=f"final/design/{design}.def.gz",
             required=True,
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
-        # The tapeout GDS: the last post-harden GDS step that ran, here or in
-        # an ancestor workspace, else filler's.
-        gds_source_step = next(
-            (
-                name
-                for name in reversed(POST_HARDEN_GDS_STEPS)
-                if name in lineage.resolved_steps or name in succeeded_steps
-            ),
-            StepEnum.FILLER.value,
+        final_gds = final_gds or evaluate_final_gds(
+            workspace_dir,
+            flow_steps=flow_steps,
+            design=design,
+            lineage=lineage,
+            step_directories=directories,
         )
-        gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
-        add_file(
-            role="final.design.gds",
-            source=gds_dir / "output" / f"{design}_{gds_source_step}.gds",
-            destination=f"final/design/{design}.gds",
-            required=True,
-            source_workspace_id=gds_ws_id,
-            inherited=gds_inherited,
-        )
+        gds_destination = f"final/design/{design}.gds"
+        if final_gds.status == "available":
+            add_file(
+                role="final.design.gds",
+                source=final_gds.path,
+                destination=gds_destination,
+                required=True,
+                source_workspace_id=final_gds.source_workspace_id,
+                inherited=final_gds.inherited,
+                sha256=final_gds.sha256,
+            )
+        else:
+            issues.append(
+                SignoffPackageIssue(
+                    kind="resource",
+                    label="final.design.gds",
+                    location=final_gds.display_path,
+                    reason=final_gds.summary,
+                    required=True,
+                    destination=gds_destination,
+                )
+            )
         add_file(
             role="final.design.image",
-            source=filler_output / f"{design}_filler.png",
+            source=filler_output / f"{design}_filler.png" if filler_output else None,
             destination=f"final/design/{design}.png",
             source_workspace_id=filler_ws_id,
             inherited=filler_inherited,
         )
 
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
-        sta_config = self._read_json(config_dir / "sta_ecc.json")
-        sta_matrix = self._sta_matrix(sta_config)
+        sta_matrix = [row.copy() for row in qor_truth.matrix.rows]
         expected_spefs: set[str] = set()
         for item in sta_matrix:
             expected_spefs.add(
                 f"{top_module}_{item['rcx_corner']}_{self._temperature_token(item['temperature'])}C.spef"
             )
+            if sta_dir is None:
+                continue
             report_dir = sta_artifact_directory(
                 sta_dir / "report",
                 item["lib_corner"],
@@ -668,12 +695,14 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         power_dir, power_ws_id, power_inherited = step_source(StepEnum.POWER_ANALYSIS.value)
         add_file(
             role="final.power_report",
-            source=power_report_source_path(power_dir),
+            source=power_report_source_path(power_dir) if power_dir else None,
             destination="final/timing/power/power.rpt",
             source_workspace_id=power_ws_id,
             inherited=power_inherited,
         )
         for item in sta_matrix:
+            if power_dir is None:
+                break
             power_corner_dir = sta_artifact_directory(
                 power_dir / "report",
                 item["lib_corner"],
@@ -697,13 +726,18 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 )
 
         rcx_dir, rcx_ws_id, rcx_inherited = step_source(StepEnum.RCX.value)
-        rcx_output_dir = rcx_dir / "output"
+        rcx_output_dir = rcx_dir / "output" if rcx_dir else None
         from chipcompiler.tools.ecc.spef_io import published_spefs
 
-        spef_paths = published_spefs(rcx_output_dir)
+        try:
+            spef_paths = published_spefs(rcx_output_dir) if rcx_output_dir else []
+        except (OSError, ValueError):
+            # Ambiguous publications cannot fall back to expected filenames or a saved checklist.
+            spef_paths = []
+            rcx_output_dir = None
         published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}
         expected_spefs = {published_names.get(name, name) for name in expected_spefs}
-        if expected_spefs:
+        if expected_spefs and rcx_output_dir:
             for spef_name in sorted(expected_spefs):
                 add_file(
                     role="final.spef",
@@ -738,8 +772,8 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 SignoffPackageIssue(
                     kind="resource",
                     label="RCX SPEF files",
-                    location=f"{rcx_dir.name}/output",
-                    reason="No SPEF files were found",
+                    location=f"{rcx_dir.name}/output" if rcx_dir else "home/flow.json",
+                    reason="No unambiguous published SPEF files were found",
                     required=True,
                     destination="RCX SPEF files",
                 )
@@ -747,14 +781,11 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         add_file("status.flow", flow_path, "final/reports/flow.json", required=True)
 
-        report_step_names = list(self._step_dirs())
-        for resolved_name in lineage.resolved_steps:
-            if resolved_name not in report_step_names:
-                report_step_names.append(resolved_name)
-        for step_name in report_step_names:
+        for step_name in (*directories.by_step, *lineage.resolved_steps):
             if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
                 continue
             step_path, step_ws_id, step_inherited = step_source(step_name)
+            assert step_path is not None
             kinds = (
                 ("analysis", "report", "feature")
                 if step_name in POST_HARDEN_STEPS
@@ -778,6 +809,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         if options.include_debug:
             self._collect_debug_files(
                 workspace_dir=workspace_dir,
+                recorded=directories.recorded,
                 package_dir=package_dir,
                 copied=copied,
                 missing_optional=missing_optional,
@@ -785,43 +817,35 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 materialize=options.materialize,
             )
 
-        # Resource collection finds package evidence, but the refreshed home
-        # checklist is the single authority for signoff readiness and export.
+        # Only an in-workspace build refreshes home. External exports render into staging.
         from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
 
-        analysis_issues = refresh_issues
         checklist_data = rebuild_home_checklist(
             self.workspace,
-            resource_issues=[*issues, *analysis_issues],
-            persist=options.materialize,
-            resolve_lineage=options.resolve_lineage,
+            resource_issues=[*issues, *refresh_issues],
+            persist=options.materialize and not options.output_dir,
+            lineage=lineage,
+            final_gds=final_gds,
+            freshness=freshness,
+            qor_truth=qor_truth,
         )
-        add_file(
-            "status.checklist",
-            checklist_path,
-            "final/reports/checklist.json",
-            required=True,
-        )
+        checklist_destination = f"final/reports/{CHECKLIST_FILENAME}"
+        if options.materialize:
+            add_file(
+                "status.checklist",
+                None,
+                checklist_destination,
+                required=True,
+                content=json.dumps(checklist_data, indent=2) + "\n",
+            )
         checklist_counts = checklist_data.get("summary", {})
-        checklist_items = checklist_data.get("checklist", [])
-        blocked_items = [
-            item
-            for item in checklist_items
-            if isinstance(item, dict) and item.get("blocked") is True
-        ]
-        attention_items = [
-            item
-            for item in checklist_items
-            if isinstance(item, dict) and item.get("state") == "warning"
-        ]
-        missing_required = [str(item.get("id")) for item in blocked_items]
-        missing_optional = [str(item.get("id")) for item in attention_items]
-        if blocked_items or attention_items:
-            warnings.append("home checklist requires attention; see final/reports/checklist.json")
+        checklist_items = checklist_data["checklist"]
+        missing_required = [item["id"] for item in checklist_items if item["blocked"]]
+        missing_optional = [item["id"] for item in checklist_items if item["state"] == "warning"]
+        if missing_required or missing_optional:
+            warnings.append(f"home checklist requires attention; see {checklist_destination}")
 
-        drc_dir, _drc_ws, _drc_inherited = step_source(StepEnum.DRC.value)
-        qor_metrics = self._read_json(drc_dir / "analysis" / "qor_metrics.json")
-        ok = len(blocked_items) == 0
+        ok = not missing_required
         flow_success = all(state == StateEnum.Success.value for state in required_steps.values())
         provenance_summary = lineage.to_summary_dict()
         summary = {
@@ -835,7 +859,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "checks": {
                 "flow": "passed" if flow_success else "failed",
                 "home_checklist": checklist_counts,
-                "qor_analysis_issue_count": len(analysis_issues),
+                "qor_analysis_issue_count": len(refresh_issues),
             },
             "initial": {
                 "verilog": rtl_destination,
@@ -851,10 +875,9 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "final": {
                 "verilog": f"final/design/{design}.v.gz",
                 "def": f"final/design/{design}.def.gz",
-                "gds": f"final/design/{design}.gds",
+                "gds": gds_destination,
                 "image": f"final/design/{design}.png",
             },
-            "qor_metrics": qor_metrics,
             "sta_matrix": sta_matrix,
             "missing_required": missing_required,
             "missing_optional": missing_optional,
@@ -883,7 +906,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "top_module": top_module,
             "pdk": pdk_name,
             "provenance": provenance_summary,
-            "gds_source_step": gds_source_step,
+            "gds_source_step": final_gds.source_step,
             "flow": {
                 "source": "home/flow.json",
                 "all_required_steps_success": flow_success,
@@ -893,10 +916,17 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "missing_optional": missing_optional,
             "warnings": warnings,
         }
+        if final_gds.attempt_id is not None:
+            manifest["gds_attempt_id"] = final_gds.attempt_id
         manifest_path = package_dir / "manifest.json"
 
         archive_path = None
         if options.materialize:
+            drc_analysis = package_dir / "final/reports" / StepEnum.DRC.value / "analysis"
+            packaged = read_workspace_artifact(
+                package_dir, drc_analysis / QOR_METRICS_FILENAME, CHECKLIST_READ_MAX_BYTES
+            )
+            summary["qor_metrics"] = packaged.data or {}
             summary_path.write_text(json.dumps(summary, indent=2))
             manifest_path.write_text(json.dumps(manifest, indent=2))
 
@@ -937,6 +967,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             missing_optional=missing_optional,
             warnings=warnings,
             issues=issues,
+            checklist=checklist_data,
         )
 
     def _add_file(
@@ -956,6 +987,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         content: str | None = None,
         source_workspace_id: str | None = None,
         inherited: bool = False,
+        sha256: str | None = None,
     ) -> None:
         if content is not None:
             missing = not content
@@ -992,17 +1024,15 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             else:
                 target.write_text(content, encoding="utf-8")
             size_bytes = target.stat().st_size
-            digest = file_digest(target)
-            sha256 = digest[0] if digest else None
+            if sha256 is None:
+                digest = file_digest(target)
+                sha256 = digest[0] if digest else None
         elif content is not None:
             size_bytes = len(content.encode())
-            sha256 = None
         elif source is not None:
             size_bytes = source.stat().st_size
-            sha256 = None
         else:
             size_bytes = 0
-            sha256 = None
         entry = {
             "role": role,
             "required": required,
@@ -1023,7 +1053,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         self,
         workspace_dir: Path,
         package_dir: Path,
-        source_dir: Path,
+        source_dir: Path | None,
         destination_dir: str,
         role: str,
         copied: list[dict],
@@ -1034,7 +1064,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         source_workspace_id: str | None = None,
         inherited: bool = False,
     ) -> None:
-        if not source_dir.is_dir():
+        if source_dir is None or not source_dir.is_dir():
             return
         for source in sorted(path for path in source_dir.rglob("*") if path.is_file()):
             if destination_dir == "final/reports/sta/report" and source.name.endswith(
@@ -1061,6 +1091,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
     def _collect_debug_files(
         self,
         workspace_dir: Path,
+        recorded: tuple[str, ...],
         package_dir: Path,
         copied: list[dict],
         missing_optional: list[str],
@@ -1075,7 +1106,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         for pattern in patterns:
             for path_text in sorted(glob.glob(str(workspace_dir / pattern), recursive=True)):
                 source = Path(path_text)
-                if not source.is_file():
+                if (
+                    source.relative_to(workspace_dir).parts[0] not in recorded
+                    or not source.is_file()
+                ):
                     continue
                 destination = f"debug/{source.relative_to(workspace_dir).as_posix()}"
                 self._add_file(
@@ -1094,7 +1128,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         output_db_dirs = sorted(workspace_dir.glob("*_ecc/output/*_db"))
         output_view_dirs = sorted(workspace_dir.glob("*_ecc/output/*_view"))
         for source in output_db_dirs + output_view_dirs:
-            if not source.is_dir():
+            if source.relative_to(workspace_dir).parts[0] not in recorded or not source.is_dir():
                 continue
             self._copy_tree_files(
                 workspace_dir=workspace_dir,
@@ -1110,14 +1144,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
     def _step_dirs(self) -> dict[str, str]:
         """The directory of every step a signoff package reads, as recorded."""
-        directories = self._directories()
-        return {step: directories.name(step) for step in directories.reader_step_names()}
-
-    def _directories(self) -> StepDirectories:
-        flow = self.workspace.flow
-        if flow.path is None:
-            flow.path = Path(self.workspace.directory) / "home" / "flow.json"
-        return StepDirectories.of(self.workspace)
+        return dict(StepDirectories.of(self.workspace).by_step)
 
 
 # Public entry point for the text design summary; the implementation lives in

@@ -27,7 +27,7 @@ from chipcompiler.data import (
     Workspace,
 )
 from chipcompiler.data.pdk import PDK
-from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.utility import JsonObject, JsonReadError, json_read_strict, json_write
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
@@ -254,52 +254,72 @@ def _merge_outcome(
     return GdsMergeOutcome("complete", len(result.merged), 0, gds_sha256)
 
 
-def harden_gds_merge_advisory(gds_path: Path) -> str | None:
-    """Return a non-signoff warning for a Harden GDS, or None only for a verified complete merge."""
+@dataclass(frozen=True, slots=True)
+class GdsMergeVerification:
+    status: Literal["missing", "valid", "unreadable", "mismatched"]
+    advisory: str | None
+    outcome: GdsMergeOutcome | None = None
+
+
+def verify_gds_merge_metadata(
+    gds_path: Path, *, current_sha256: str | None = None
+) -> GdsMergeVerification:
+    """Validate the recorded merge outcome against the current GDS bytes."""
+    unreadable = GdsMergeVerification("unreadable", _UNREADABLE_METADATA_ADVISORY)
     metadata = gds_merge_metadata_path(gds_path)
     try:
         document = json_read_strict(metadata)
     except FileNotFoundError:
-        return _MISSING_METADATA_ADVISORY
+        if metadata.exists() or metadata.is_symlink():
+            return unreadable
+        return GdsMergeVerification("missing", _MISSING_METADATA_ADVISORY)
     except (JsonReadError, OSError):
-        return _UNREADABLE_METADATA_ADVISORY
+        return unreadable
     if not isinstance(document, dict):
-        return _UNREADABLE_METADATA_ADVISORY
+        return unreadable
     schema_version = document.get("schema_version")
     if type(schema_version) is not int or schema_version != 1:
-        return _UNREADABLE_METADATA_ADVISORY
-    status = document.get("status")
+        return unreadable
+    status: object = document.get("status")
     merged_count = _nonnegative_int(document.get("merged_count"))
     missing_count = _nonnegative_int(document.get("missing_count"))
     recorded_sha = document.get("gds_sha256")
     advisory = document.get("advisory")
     if (
-        merged_count is None
+        not isinstance(status, str)
+        or merged_count is None
         or missing_count is None
         or not isinstance(recorded_sha, str)
         or len(recorded_sha) != 64
         or not isinstance(advisory, str)
     ):
-        return _UNREADABLE_METADATA_ADVISORY
-    try:
-        current_sha = _file_sha256(gds_path)
-    except OSError:
-        return _UNREADABLE_METADATA_ADVISORY
-    if recorded_sha != current_sha:
-        return _MISMATCHED_METADATA_ADVISORY
+        return unreadable
+    if current_sha256 is None:
+        try:
+            current_sha256 = _file_sha256(gds_path)
+        except OSError:
+            return unreadable
+    if recorded_sha != current_sha256:
+        return GdsMergeVerification("mismatched", _MISMATCHED_METADATA_ADVISORY)
     if status == "complete":
         if missing_count != 0 or advisory != "":
-            return _UNREADABLE_METADATA_ADVISORY
-        return None
-    if status == "partial":
+            return unreadable
+    elif status == "partial":
         if merged_count == 0 or missing_count == 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    if status == "abstract":
+            return unreadable
+    elif status == "abstract":
         if merged_count != 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    return _UNREADABLE_METADATA_ADVISORY
+            return unreadable
+    else:
+        return unreadable
+    outcome = GdsMergeOutcome(status, merged_count, missing_count, recorded_sha, advisory)
+    warning = advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
+    return GdsMergeVerification("valid", None if status == "complete" else warning, outcome)
+
+
+def harden_gds_merge_advisory(gds_path: Path) -> str | None:
+    """Warn unless Harden recorded a verified complete merge."""
+    return verify_gds_merge_metadata(gds_path).advisory
 
 
 def harden_gds_merge_item(gds_path: Path, display_path: str) -> dict | None:
@@ -330,10 +350,9 @@ def _harden_gds_evidence_path(items: Iterable[Mapping[str, object]]) -> str | No
         for entry in evidence:
             if isinstance(entry, str) and entry:
                 return entry
-            if isinstance(entry, Mapping):
-                path = entry.get("path")
-                if isinstance(path, str) and path:
-                    return path
+            path = JsonObject(entry).get_str("path")
+            if path:
+                return path
     return None
 
 

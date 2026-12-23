@@ -8,6 +8,7 @@ to assemble a signoff package.
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS, step_gate_policy
 from chipcompiler.analysis.qor.summary_contract import summary_gates
@@ -26,7 +27,9 @@ from chipcompiler.data import (
     Workspace,
     WorkspaceStep,
     inserted_step_kind,
+    workspace_checklist_path,
 )
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import FLOW_STEP_POLICIES, FlowStepCategory
 from chipcompiler.tools.ecc.antenna import (
@@ -34,6 +37,8 @@ from chipcompiler.tools.ecc.antenna import (
     antenna_diagnostics,
     read_antenna_check,
 )
+from chipcompiler.tools.ecc.builder import QOR_SUMMARY_FILENAME
+from chipcompiler.tools.ecc.checklist_render import render_checklist
 from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
 from chipcompiler.tools.ecc.gds_merge import (
     harden_gds_merge_item,
@@ -62,6 +67,12 @@ from chipcompiler.tools.ecc.sta_qor import (
 )
 from chipcompiler.utility import json_read
 from chipcompiler.utility.filelist import resolve_initial_rtl
+
+if TYPE_CHECKING:
+    from chipcompiler.engine.signoff.final_gds import FinalGdsVerdict
+    from chipcompiler.engine.signoff.freshness import SignoffFreshnessVerdict
+    from chipcompiler.engine.signoff.lineage import SignoffLineageContext
+    from chipcompiler.engine.signoff.qor_truth import SignoffQorTruth
 
 _REQUIRED_FLOW_STEPS = (
     StepEnum.ROUTING.value,
@@ -269,7 +280,7 @@ def _quality_gate_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]
         workspace,
         step.name,
         step_directory,
-        Path(summary_path) if summary_path else step_directory / "analysis" / "qor_summary.json",
+        Path(summary_path) if summary_path else step_directory / "analysis" / QOR_SUMMARY_FILENAME,
     )
 
 
@@ -895,7 +906,7 @@ def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     """Replace one step checklist with its current signoff-relevant evidence."""
     from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 
-    checklist_path = Path(step.checklist.path or _step_directory(step) / "checklist.json")
+    checklist_path = Path(step.checklist.path or _step_directory(step) / CHECKLIST_FILENAME)
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     checklist = Checklist(checklist_path)
     if step.name in POST_HARDEN_STEPS:
@@ -1080,24 +1091,36 @@ def rebuild_home_checklist(
     *,
     persist: bool = True,
     resolve_lineage: bool = True,
+    lineage: "SignoffLineageContext | None" = None,
+    final_gds: "FinalGdsVerdict | None" = None,
+    freshness: "SignoffFreshnessVerdict | None" = None,
+    qor_truth: "SignoffQorTruth | None" = None,
 ) -> dict:
     """Replace the aggregate workspace checklist from current step snapshots."""
+    from chipcompiler.engine.signoff.final_gds import final_gds_checklist_items
+    from chipcompiler.engine.signoff.freshness import (
+        evaluate_signoff_freshness,
+        freshness_checklist_items,
+    )
     from chipcompiler.engine.signoff.lineage import (
         lineage_checklist_items,
         resolve_signoff_lineage,
+        signoff_flow_steps,
     )
+    from chipcompiler.engine.signoff.qor_truth import evaluate_signoff_qor, live_qor_checklist_items
 
     workspace_dir = Path(workspace.directory)
-    lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+    lineage = lineage or resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
     items = []
     loaded_step_checklists = set()
     # The recorded post_route_lec is recomputed fresh below.
     directories = StepDirectories.of(workspace)
-    post_route_lec_dir = directories.name(SkippableStepEnum.POST_ROUTE_LEC.value)
-    for directory in directories.scan_names():
-        if directory == post_route_lec_dir:
+    post_route_lec = SkippableStepEnum.POST_ROUTE_LEC.value
+    post_route_lec_dir = directories.path(post_route_lec)
+    for directory in directories.recorded:
+        if directory == post_route_lec_dir.name:
             continue
-        data = json_read(workspace_dir / directory / "checklist.json")
+        data = json_read(workspace_dir / directory / CHECKLIST_FILENAME)
         if data.get("schema_version") == 3 and data.get("kind") == "signoff_checklist":
             loaded_step_checklists.add(directory)
             items.extend(item for item in data.get("checklist", []) if isinstance(item, dict))
@@ -1117,24 +1140,13 @@ def rebuild_home_checklist(
     if _requires_post_route_lec(workspace):
         design = getattr(getattr(workspace, "design", None), "name", "") or ""
         golden, gate = _post_route_lec_netlists(workspace)
-        result_json = (
-            workspace_dir
-            / post_route_lec_dir
-            / "output"
-            / f"{design}_{SkippableStepEnum.POST_ROUTE_LEC.value}_result.json"
-        )
-        items.extend(
-            _lec_artifact_items(
-                workspace, SkippableStepEnum.POST_ROUTE_LEC.value, result_json, golden, gate
-            )
-        )
+        result_json = post_route_lec_dir / "output" / f"{design}_{post_route_lec}_result.json"
+        items.extend(_lec_artifact_items(workspace, post_route_lec, result_json, golden, gate))
     lineage_items, lineage_resolved_steps = lineage_checklist_items(
-        workspace,
-        lineage,
-        qor_step_gate_ids=QOR_STEP_GATE_IDS,
+        workspace, lineage, qor_step_gate_ids=QOR_STEP_GATE_IDS
     )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
-        if step_name in POST_HARDEN_STEPS:
+        if step_name in POST_HARDEN_STEPS or step_name not in directories.by_step:
             continue
         step_directory = directories.path(step_name)
         if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
@@ -1144,7 +1156,7 @@ def rebuild_home_checklist(
                 workspace,
                 step_name,
                 step_directory,
-                step_directory / "analysis" / "qor_summary.json",
+                step_directory / "analysis" / QOR_SUMMARY_FILENAME,
                 gate_ids=gate_ids,
             )
         )
@@ -1159,19 +1171,21 @@ def rebuild_home_checklist(
     items.extend(_workspace_items(workspace))
     items.extend(lineage_items)
     items.extend(_package_items(resource_issues))
+    items.extend(final_gds_checklist_items(workspace, directories, lineage, final_gds))
+    freshness = freshness or evaluate_signoff_freshness(
+        workspace_dir,
+        signoff_flow_steps(workspace_dir, workspace),
+        lineage=lineage,
+        declared_spef=workspace.pdk.spef,
+    )
+    items.extend(freshness_checklist_items(freshness))
     items = reconcile_harden_gds_merge_items(workspace_dir, items)
 
-    # Package errors are refreshed as a group.  Deduplicate by requirement id
-    # so resource collection cannot leave stale copies behind.
-    deduplicated = {}
-    for item in items:
-        if isinstance(item, dict):
-            deduplicated[item.get("id")] = item
-    from chipcompiler.data import workspace_checklist_path
-
+    # Live requirements override cached step entries with the same ID.
+    qor_truth = qor_truth or evaluate_signoff_qor(workspace, lineage=lineage)
+    items.extend(live_qor_checklist_items(qor_truth, items))
+    deduplicated = {item.get("id"): item for item in items if isinstance(item, dict)}
     checklist_path = workspace_checklist_path(workspace_dir)
     if persist:
         checklist_path.parent.mkdir(parents=True, exist_ok=True)
-    from chipcompiler.tools.ecc.checklist_render import render_checklist
-
     return render_checklist(checklist_path, deduplicated.values(), persist=persist)

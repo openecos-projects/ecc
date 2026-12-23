@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from chipcompiler.utility import JsonReadError, json_read_strict
+from chipcompiler.utility.path import path_is_within
 
 ENGINEERING_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
 CHECKLIST_READ_MAX_BYTES = 1024 * 1024
@@ -45,3 +46,13 @@ def read_bounded_json_object(path: Path, max_bytes: int) -> BoundedJsonObject:
     if encoded_json_size(data) > max_bytes:
         return BoundedJsonObject("oversized", None)
     return BoundedJsonObject("available", data)
+
+
+def read_workspace_artifact(root: Path, path: Path, max_bytes: int) -> BoundedJsonObject:
+    """Read bounded evidence only inside the workspace that owns it."""
+    try:
+        if not path_is_within(path, root):
+            return BoundedJsonObject("invalid", None)
+        return read_bounded_json_object(path, max_bytes)
+    except (OSError, RuntimeError, ValueError, OverflowError):
+        return BoundedJsonObject("invalid", None)

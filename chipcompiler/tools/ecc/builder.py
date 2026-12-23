@@ -29,6 +29,7 @@ from chipcompiler.data.workspace.macro_location import (
 )
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
+QOR_METRICS_FILENAME = "qor_metrics.json"
 QOR_SUMMARY_FILENAME = "qor_summary.json"
 
 
@@ -62,7 +63,7 @@ def build_step(
     feature_dir = directory / "feature"
     report_dir = directory / "report"
     analysis_dir = directory / "analysis"
-    qor_metrics_path = analysis_dir / "qor_metrics.json"
+    qor_metrics_path = analysis_dir / QOR_METRICS_FILENAME
     capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
     output_geometry = output_dir / "geometry" if capture_geometry else None
 

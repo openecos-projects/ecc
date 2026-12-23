@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -166,8 +165,9 @@ def _make_signoff_workspace(
     _write(workspace_dir / "rcx_ecc" / "output" / f"{top_module}_RCworst_125C.spef")
     golden = workspace_dir / "synthesis_yosys" / "output" / f"{design}_synthesis.v.gz"
     gate = workspace_dir / "lvs_ecc" / "output" / f"{design}_lvs.v.gz"
-    golden_digest: Any = file_digest(golden)
-    gate_digest: Any = file_digest(gate)
+    golden_digest = file_digest(golden)
+    gate_digest = file_digest(gate)
+    assert golden_digest and gate_digest
     _write_json(
         workspace_dir
         / "post_route_lec_kepler_formal"
@@ -231,6 +231,9 @@ def _make_signoff_workspace(
         workspace_dir / "drc_ecc" / "analysis" / "qor_metrics.json",
         {
             "schema_version": 3,
+            "step": "drc",
+            "tool": "ecc",
+            "status": "success",
             "metrics": [
                 {
                     "id": "drc_count",
@@ -415,23 +418,7 @@ def test_collect_signoff_package_rejects_lec_proof_bound_to_copied_netlists(tmp_
     current_gate = workspace_dir / "lvs_ecc" / "output" / "gcd_lvs.v.gz"
     _write(old_golden, current_golden.read_text())
     _write(old_gate, current_gate.read_text())
-    golden_digest: Any = file_digest(old_golden)
-    gate_digest: Any = file_digest(old_gate)
-    _write_json(
-        workspace_dir
-        / "post_route_lec_kepler_formal"
-        / "output"
-        / "gcd_post_route_lec_result.json",
-        {
-            "status": "proven",
-            "golden_verilog": str(old_golden),
-            "gate_verilog": str(old_gate),
-            "golden_sha256": golden_digest[0],
-            "gate_sha256": gate_digest[0],
-            "golden_size_bytes": golden_digest[1],
-            "gate_size_bytes": gate_digest[1],
-        },
-    )
+    _bind_post_route_lec(workspace_dir, old_golden, old_gate)
     current_gate.write_text("module gcd; current\n")
 
     result = _make_engine_flow(workspace_dir).collect_signoff_package(
@@ -552,8 +539,9 @@ def _rewrite_flow_without_synthesis(workspace_dir: Path, first_step: dict) -> No
 
 
 def _bind_post_route_lec(workspace_dir: Path, golden: Path, gate: Path) -> None:
-    golden_digest: Any = file_digest(golden)
-    gate_digest: Any = file_digest(gate)
+    golden_digest = file_digest(golden)
+    gate_digest = file_digest(gate)
+    assert golden_digest and gate_digest
     _write_json(
         workspace_dir
         / "post_route_lec_kepler_formal"

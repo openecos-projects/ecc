@@ -1607,26 +1607,30 @@ invalid cap record
     }
 
 
-def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-    )
+def _multi_corner_sta_config(tmp_path):
     sta_config = tmp_path / "config" / "sta_ecc.json"
     sta_config.parent.mkdir(parents=True, exist_ok=True)
     sta_config.write_text(
         json.dumps(
             {
                 "liberty": [
-                    {"corner": "MAX", "temperature": 125},
-                    {"corner": "MIN", "temperature": -40},
+                    {"corner": "MAX", "temperature": 125, "path": ["max.lib"]},
+                    {"corner": "MIN", "temperature": -40, "path": ["min.lib"]},
                 ],
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
             }
         ),
         encoding="utf-8",
     )
-    workspace.config[StepEnum.STA.value] = sta_config
+    return sta_config
+
+
+def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+    )
+    workspace.config[StepEnum.STA.value] = _multi_corner_sta_config(tmp_path)
     step = build_step(
         workspace=workspace,
         step_name=StepEnum.STA.value,
@@ -1938,21 +1942,7 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
         input_verilog=tmp_path / "input.v",
     )
     build_step_space(step)
-    sta_config = tmp_path / "config" / "sta_ecc.json"
-    sta_config.parent.mkdir(parents=True, exist_ok=True)
-    sta_config.write_text(
-        json.dumps(
-            {
-                "liberty": [
-                    {"corner": "MAX", "temperature": 125},
-                    {"corner": "MIN", "temperature": -40},
-                ],
-                "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    workspace.config[StepEnum.STA.value] = sta_config
+    workspace.config[StepEnum.STA.value] = _multi_corner_sta_config(tmp_path)
     assert step.feature.dir is not None
     feature_path = step.feature.dir / "MAX_125" / "RCworst" / "qor_summary.json"
     feature_path.parent.mkdir(parents=True, exist_ok=True)

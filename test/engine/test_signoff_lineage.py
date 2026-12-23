@@ -42,7 +42,11 @@ def _init_project_with_parent(tmp_path: Path) -> tuple[Path, Path]:
     return project, parent_dir
 
 
-def _make_bounded_late_stage_child(project: Path, parent_dir: Path, name: str = "ws_rcx") -> Path:
+def _make_bounded_late_stage_child(
+    project: Path, parent_dir: Path, name: str = "ws_rcx", *, start: str = "rcx"
+) -> Path:
+    stages = ("rcx", "sta", "power_analysis", "harden")
+    stages = stages[stages.index(start) :]
     child_dir = project / name
     (child_dir / "home").mkdir(parents=True)
     (child_dir / "origin").mkdir(parents=True)
@@ -57,7 +61,8 @@ def _make_bounded_late_stage_child(project: Path, parent_dir: Path, name: str = 
         parent_dir / "filler_ecc" / "output" / "gcd_filler.def.gz",
         child_dir / "origin" / "gcd_filler.def.gz",
     )
-    for step_dir in ("rcx_ecc", "sta_ecc", "power_analysis_ecc", "harden_ecc"):
+    for step in stages:
+        step_dir = step_fields(step, "ecc")["directory"]
         shutil.copytree(parent_dir / step_dir, child_dir / step_dir)
     (child_dir / "home" / "flow.json").write_text(
         json.dumps(
@@ -70,7 +75,7 @@ def _make_bounded_late_stage_child(project: Path, parent_dir: Path, name: str = 
                         "state": StateEnum.Success.value,
                         **step_fields(step, "ecc"),
                     }
-                    for step in ("rcx", "sta", "power_analysis", "harden")
+                    for step in stages
                 ],
             },
             indent=2,
@@ -88,7 +93,7 @@ def _make_bounded_late_stage_child(project: Path, parent_dir: Path, name: str = 
             "workspace_id": name,
             "workspace_path": str(child_dir),
             "source_workspace_id": "ws_parent",
-            "branch_from": {"source_workspace_id": "ws_parent", "source_step": "rcx"},
+            "branch_from": {"source_workspace_id": "ws_parent", "source_step": start},
         },
     )
     return child_dir

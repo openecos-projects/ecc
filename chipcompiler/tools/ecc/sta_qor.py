@@ -5,7 +5,8 @@ from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
-from chipcompiler.utility import json_read
+from chipcompiler.data.workspace.sta_liberty import select_liberty_group, validate_liberty_groups
+from chipcompiler.utility import JsonObject, JsonReadError, json_read, json_read_strict
 from chipcompiler.utility.json import finite_number
 
 # ecc-tools splits each corner's setup report by path type
@@ -55,8 +56,7 @@ class StaTimingPaths:
 
 def target_frequency_record(feature: object, source_path: str) -> dict | None:
     """The configured STA target as a report-only metric with its feature evidence."""
-    constraints = feature.get("constraints") if isinstance(feature, dict) else None
-    sdc = constraints.get("sdc") if isinstance(constraints, dict) else None
+    sdc = JsonObject(feature).get_obj("constraints").get("sdc")
     if not isinstance(sdc, dict) or sdc.get("availability") != "available":
         return None
     try:
@@ -128,57 +128,99 @@ def sta_artifact_directory(
     return artifact_root / _safe_dir_name(report_corner_dir) / _safe_dir_name(rcx_corner_name)
 
 
+STA_CONFIG_PATH = "config/sta_ecc.json"
+
+
+@dataclass(frozen=True, slots=True)
+class StaSignoffMatrix:
+    rows: list[dict]
+    error: str | None = None
+
+    def directories(self, root: Path) -> list[tuple[str, Path]]:
+        paths = {}
+        for row in self.rows:
+            directory = sta_artifact_directory(
+                root, row["lib_corner"], row["temperature"], row["rcx_corner"]
+            )
+            assert directory is not None
+            paths[directory.relative_to(root).as_posix()] = directory
+        return list(paths.items())
+
+
+def read_signoff_sta_matrix(path: Path) -> StaSignoffMatrix:
+    """Read the exported matrix without confusing damaged evidence with legacy no-corner STA."""
+    try:
+        data = json_read_strict(path)
+    except FileNotFoundError:
+        if not path.exists() and not path.is_symlink():
+            return StaSignoffMatrix([])
+        return StaSignoffMatrix([], f"{STA_CONFIG_PATH}: not a regular file")
+    except (JsonReadError, OSError, ValueError):
+        return StaSignoffMatrix([], f"{STA_CONFIG_PATH}: unreadable or invalid JSON")
+    if not isinstance(data, dict):
+        return StaSignoffMatrix([], f"{STA_CONFIG_PATH}: expected a JSON object")
+    libraries, groups = data.get("liberty", []), data.get("signoff", [])
+    invalid = StaSignoffMatrix([], f"{STA_CONFIG_PATH}: invalid liberty or signoff corner matrix")
+    if (
+        not isinstance(libraries, list)
+        or not isinstance(groups, list)
+        or (libraries and not groups)
+    ):
+        return invalid
+    for library in libraries:
+        if not isinstance(library, dict):
+            return invalid
+        name = library.get("corner")
+        files = library.get("path")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or finite_number(library.get("temperature")) is None
+            or not isinstance(files, list)
+            or not files
+            or not all(isinstance(file, str) and file.strip() for file in files)
+        ):
+            return invalid
+    try:
+        validate_liberty_groups(libraries)
+    except ValueError:
+        return invalid
+    rows = []
+    for group in groups:
+        if not isinstance(group, dict) or not group:
+            return invalid
+        for name, corners in group.items():
+            if isinstance(corners, str):
+                corners = [corners]
+            if not isinstance(corners, list) or not corners:
+                return invalid
+            for corner in corners:
+                if not isinstance(corner, str) or not corner.strip():
+                    return invalid
+                try:
+                    library = select_liberty_group(libraries, name, corner)
+                except ValueError:
+                    return invalid
+                if library is None:
+                    return invalid
+                rows.append(
+                    {
+                        "lib_corner": name,
+                        "temperature": library["temperature"],
+                        "rcx_corner": corner,
+                    }
+                )
+    return StaSignoffMatrix(rows)
+
+
 def configured_sta_artifact_directories(workspace: Workspace, root) -> list[tuple[str, Path]]:
     workspace_config = getattr(workspace, "config", {})
     workspace_config = workspace_config if isinstance(workspace_config, dict) else {}
-    sta_data = json_read(workspace_config.get(StepEnum.STA.value, ""))
-    if not isinstance(sta_data, dict):
-        return []
-
+    config = workspace_config.get(StepEnum.STA.value)
     artifact_root = _artifact_root(root)
-    if artifact_root is None:
+    if not config or artifact_root is None:
         return []
-
-    liberty_by_corner = {
-        liberty.get("corner"): liberty
-        for liberty in sta_data.get("liberty", [])
-        if isinstance(liberty, dict) and isinstance(liberty.get("corner"), str)
-    }
-    report_directories = []
-    seen_paths = set()
-    for signoff_group in sta_data.get("signoff", []):
-        if not isinstance(signoff_group, dict):
-            continue
-        for corner_name, rcx_corner_names in signoff_group.items():
-            liberty = liberty_by_corner.get(corner_name)
-            if liberty is None:
-                continue
-
-            if isinstance(rcx_corner_names, str):
-                rcx_corner_names = [rcx_corner_names]
-            if not isinstance(rcx_corner_names, list):
-                continue
-
-            for rcx_corner_name in rcx_corner_names:
-                if not isinstance(rcx_corner_name, str):
-                    continue
-                artifact_dir = sta_artifact_directory(
-                    artifact_root,
-                    corner_name,
-                    liberty.get("temperature"),
-                    rcx_corner_name,
-                )
-                if artifact_dir is None or artifact_dir in seen_paths:
-                    continue
-                seen_paths.add(artifact_dir)
-                report_directories.append(
-                    (
-                        artifact_dir.relative_to(artifact_root).as_posix(),
-                        artifact_dir,
-                    )
-                )
-
-    return report_directories
+    return read_signoff_sta_matrix(Path(config)).directories(artifact_root)
 
 
 def _artifact_paths(workspace: Workspace, root, filename: str) -> list[tuple[str, Path]]:
@@ -210,7 +252,13 @@ def read_sta_qor_summary(
     if not path.is_file() or path.stat().st_size <= 0:
         return None
 
-    data = json_read(path)
+    return parse_sta_qor_summary(corner, path, json_read(path), require_hold=require_hold)
+
+
+def parse_sta_qor_summary(
+    corner: str, path: Path, data: dict, *, require_hold: bool = True
+) -> StaQorSummary | None:
+    """Validate a single snapshot, including when classifying incomplete hold evidence."""
     if not isinstance(data, dict) or not isinstance(data.get("path_groups"), list):
         return None
 

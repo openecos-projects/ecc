@@ -3,8 +3,14 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from chipcompiler.data import Workspace
 from chipcompiler.engine import EngineFlow, SignoffPackageOptions
-from chipcompiler.engine.signoff.assessment import build_signoff_assessment
+from chipcompiler.engine.signoff.assessment import assessment_steps, build_signoff_assessment
+from chipcompiler.engine.signoff.collector import SignoffPackageCollector
+from chipcompiler.engine.signoff.final_gds import FinalGdsVerdict
+from chipcompiler.engine.signoff.freshness import SignoffFreshnessVerdict
+from chipcompiler.engine.signoff.lineage import SignoffLineageContext, resolve_signoff_lineage
+from chipcompiler.engine.signoff.qor_truth import SignoffQorTruth
 
 
 class SignoffExportError(RuntimeError):
@@ -17,18 +23,48 @@ class SignoffAdditionalFileError(SignoffExportError):
 
 def inspect_signoff_package(workspace, *, resolve_lineage: bool = True) -> dict:
     """Return the current Signoff Assessment without mutating the Workspace."""
-    from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
+    if not getattr(workspace, "directory", None):
+        return build_signoff_assessment(workspace, resolve_lineage=resolve_lineage)
+    lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
+    return inspect_resolved_signoff(workspace, lineage)
 
+
+def inspect_resolved_signoff(
+    workspace,
+    lineage: SignoffLineageContext,
+    final_gds: FinalGdsVerdict | None = None,
+    freshness: SignoffFreshnessVerdict | None = None,
+    qor_truth: SignoffQorTruth | None = None,
+) -> dict:
+    """Discover the same resources as export without refreshing or writing evidence."""
     checklist = None
-    if getattr(workspace, "directory", None):
-        lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
-        if lineage.resolved_steps or lineage.issues or not resolve_lineage:
-            from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
-
-            checklist = rebuild_home_checklist(
-                workspace, persist=False, resolve_lineage=resolve_lineage
+    steps = assessment_steps(workspace)
+    if (
+        isinstance(workspace, Workspace)
+        and steps
+        and all(
+            isinstance(row.get("name"), str) and isinstance(row.get("tool"), str) for row in steps
+        )
+    ):
+        options = SignoffPackageOptions(
+            archive=False,
+            materialize=False,
+            refresh_analysis=False,
+            resolve_lineage=lineage.resolve_lineage,
+        )
+        try:
+            result = SignoffPackageCollector(workspace).collect(
+                options,
+                lineage=lineage,
+                final_gds=final_gds,
+                freshness=freshness,
+                qor_truth=qor_truth,
             )
-    return build_signoff_assessment(workspace, checklist=checklist, resolve_lineage=resolve_lineage)
+            checklist = result.checklist
+        except (FileNotFoundError, ValueError):
+            # Partial workspaces may only have a saved home checklist.
+            pass
+    return build_signoff_assessment(workspace, checklist=checklist, lineage=lineage)
 
 
 def export_signoff_package_archive(
@@ -58,6 +94,15 @@ def export_signoff_package_archive(
             raise SignoffExportError(str(exc)) from exc
         if not result.ok:
             missing = ", ".join(result.missing_required) or "unknown required resources"
+            gate_details = [
+                item["summary"]
+                for item in (result.checklist or {}).get("checklist", [])
+                if item["blocked"]
+                and item["category"] in {"quality_gate", "freshness"}
+                and item["summary"]
+            ]
+            if gate_details:
+                missing += ": " + "; ".join(dict.fromkeys(gate_details))
             raise SignoffExportError(f"signoff package is incomplete: {missing}")
         if not result.package_dir:
             raise SignoffExportError("signoff package directory was not created")

@@ -331,8 +331,8 @@ def test_build_metrics_sta_omits_drv_counts_when_corners_are_incomplete(tmp_path
         json.dumps(
             {
                 "liberty": [
-                    {"corner": "MAX", "temperature": 125},
-                    {"corner": "MIN", "temperature": -40},
+                    {"corner": "MAX", "temperature": 125, "path": ["max.lib"]},
+                    {"corner": "MIN", "temperature": -40, "path": ["min.lib"]},
                 ],
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
             }

@@ -3,10 +3,12 @@ from typing import Any, TypedDict
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StepEnum
 from chipcompiler.data.checklist import workspace_checklist_path
 from chipcompiler.data.step import STEP_DIRECTORIES, unindexed_step_directory
+from chipcompiler.engine.signoff.lineage import SignoffLineageContext, resolve_signoff_lineage
 from chipcompiler.engine.snapshot.limits import (
     CHECKLIST_READ_MAX_BYTES,
     read_bounded_json_object,
 )
+from chipcompiler.utility import JsonObject
 
 _REVIEW_GROUPS: tuple[tuple[str, str], ...] = (
     ("initial", "Initial"),
@@ -31,11 +33,29 @@ class _ReviewGroup(TypedDict):
 def _step_blocks_assessment(step: object) -> bool:
     if not isinstance(step, dict):
         return True
-    name = step.get("name")
-    state = str(step.get("state", ""))
+    record = JsonObject(step)
+    name = record.get("name")
+    state = str(record.get("state", ""))
     if state in {"Success", "Skipped"}:
         return False
     return not (isinstance(name, str) and name in ADVISORY_FLOW_STEPS and state == "Incomplete")
+
+
+def assessment_steps(workspace: Any) -> list[dict] | None:
+    """None means the flow blocks assessment; an empty list has no live steps."""
+    flow = getattr(workspace, "flow", None)
+    steps_fn = getattr(flow, "steps", None)
+    if callable(steps_fn):
+        try:
+            raw_steps = steps_fn()
+        except (FileNotFoundError, ValueError):
+            return None
+    else:
+        flow_data = getattr(flow, "data", None)
+        raw_steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
+    if not isinstance(raw_steps, list):
+        return []
+    return None if any(map(_step_blocks_assessment, raw_steps)) else raw_steps
 
 
 def build_signoff_assessment(
@@ -44,27 +64,18 @@ def build_signoff_assessment(
     checklist: dict[str, Any] | None = None,
     resolve_lineage: bool = True,
     workspace_id: str | None = None,
+    lineage: SignoffLineageContext | None = None,
 ) -> dict[str, Any]:
-    from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
-
-    lineage = (
-        resolve_signoff_lineage(
+    if lineage is None and getattr(workspace, "directory", None):
+        lineage = resolve_signoff_lineage(
             workspace, resolve_lineage=resolve_lineage, workspace_id=workspace_id
         )
-        if getattr(workspace, "directory", None)
-        else None
-    )
     provenance = lineage.to_summary_dict() if lineage is not None else None
-    flow = getattr(workspace, "flow", None)
-    steps_fn = getattr(flow, "steps", None)
-    if callable(steps_fn):
-        raw_steps = steps_fn()
-    else:
-        flow_data = getattr(flow, "data", None)
-        raw_steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
-    if isinstance(raw_steps, list) and any(_step_blocks_assessment(step) for step in raw_steps):
+    if assessment_steps(workspace) is None:
         return _unavailable_assessment(provenance=provenance)
     if checklist is None:
+        if not getattr(workspace, "directory", None):
+            return _unavailable_assessment(provenance=provenance)
         checklist_result = read_bounded_json_object(
             workspace_checklist_path(workspace.directory),
             CHECKLIST_READ_MAX_BYTES,

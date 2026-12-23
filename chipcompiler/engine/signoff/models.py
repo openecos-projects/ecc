@@ -1,6 +1,7 @@
 """Public dataclasses and constants for the signoff package collector."""
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from chipcompiler.data import StepEnum
 
@@ -38,6 +39,7 @@ class SignoffPackageResult:
     missing_optional: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     issues: list["SignoffPackageIssue"] = field(default_factory=list)
+    checklist: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

@@ -269,30 +269,6 @@ class CollectorAnalysisMixin:
             if item.state in {CheckState.WARNING, CheckState.FAILED}
         ]
 
-    def _sta_matrix(self, sta_config: dict) -> list[dict]:
-        liberty_by_corner = {
-            item.get("corner"): item
-            for item in sta_config.get("liberty", [])
-            if isinstance(item, dict)
-        }
-        matrix = []
-        for signoff_group in sta_config.get("signoff", []):
-            if not isinstance(signoff_group, dict):
-                continue
-            for lib_corner, rcx_corners in signoff_group.items():
-                liberty = liberty_by_corner.get(lib_corner, {})
-                if isinstance(rcx_corners, str):
-                    rcx_corners = [rcx_corners]
-                for rcx_corner in rcx_corners:
-                    matrix.append(
-                        {
-                            "lib_corner": lib_corner,
-                            "temperature": liberty.get("temperature", ""),
-                            "rcx_corner": rcx_corner,
-                        }
-                    )
-        return matrix
-
     def _temperature_token(self, temperature) -> str:
         try:
             numeric = float(temperature)

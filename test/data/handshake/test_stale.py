@@ -1,7 +1,13 @@
 """A step built from an upstream run that changed since is reported stale."""
 
-from chipcompiler.data.handshake import ChangedInput, ResponseStatus, StaleStep, stale_steps
-from chipcompiler.data.types import DesignState
+from chipcompiler.data.handshake import (
+    ChangedInput,
+    ResponseStatus,
+    StaleStep,
+    UpstreamResponse,
+    stale_steps,
+)
+from chipcompiler.data.types import AnalysisData, DesignState
 from test.data.handshake.helpers import answer
 
 _CHAIN = ("09_cts_ecc", "10_legalization_dreamplace", "12_routing_ecc", "13_filler_ecc")
@@ -59,6 +65,19 @@ def test_a_step_that_did_not_run_or_failed_is_not_checked(tmp_path):
     answer(tmp_path, _CHAIN[1], "legal-1", (_CHAIN[0], "cts-1"), status=ResponseStatus.FAILED)
 
     assert stale_steps(tmp_path, _CHAIN) == ()
+
+
+def test_resolved_parasitics_run_supersedes_local_copy_and_propagates(tmp_path):
+    rcx, sta, harden = "14_rcx_ecc", "15_sta_ecc", "16_harden_ecc"
+    answer(tmp_path, rcx, "old")
+    answer(tmp_path, sta, "sta-1", upstream={AnalysisData.PARASITICS: (rcx, "old")})
+    answer(tmp_path, harden, "harden-1", (sta, "sta-1"))
+    assert stale_steps(tmp_path, [sta, harden]) == ()
+    resolved = {AnalysisData.PARASITICS: UpstreamResponse(rcx, "new")}
+    assert stale_steps(tmp_path, [sta, harden], resolved_inputs=resolved) == (
+        StaleStep("sta", sta, (ChangedInput(rcx, "old", "new"),), ()),
+        StaleStep("harden", harden, (), (sta,)),
+    )
 
 
 def test_saving_the_ledger_resets_steps_built_on_a_changed_run(tmp_path):
