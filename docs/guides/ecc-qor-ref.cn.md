@@ -7,6 +7,7 @@
 - 命令用法与安装 → [ECC CLI 用户指南](ecc-user-guide.cn.md)；从零上手 → [入门教程](ecc-tutorial.cn.md)
 - 每步工具配置参数 → [ECC Flow 工具配置参考](ecc-config-ref.cn.md)
 - 步骤指标、单位和原始数据 → [逐步骤指标参考](ecc-step-metrics.cn.md)
+- [项目调优](project-tuning.md)对比工作区实测值，预览参数变化和资源开销。
 - 本文不要求 flow 跑完：跑到哪一步，QoR 就评估到哪一步（未执行的步骤按"未验证"处理，见 §2.2）。
 
 ## 0. 一图看懂
@@ -427,7 +428,7 @@ Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required
 - 阻断门禁失败时，`feasibility.status` 仍为 `PHYSICAL_FAIL`，最终分数为 0。仅时序失败时 `feasibility.verdict` 为 `TIMING_FAIL`。`failure_domain` 取 `none`、`timing_only`、`physical_only`、`physical_and_timing` 或 `artifacts_only`。`closure_gap` 汇总待修复的违例。有可评估维度时，`quality_potential_summary` 展示被阻断时的质量潜力。进度分 `interim_summary` 与等级上限见 §4。
 - `default` 和 `ics55_9t` 使用 §3 的 ICS55 9T 阈值。鲁棒性评分排除合成 EMIR（`ics55_synthetic.tech`）。`qor_agent_priors_path` 或 `ECC_AGENT_PRIORS_PATH` 指定的相对路径以工作区为基准。仅指纹匹配为 `exact` 或 `compatible` 时启用外部先验，来源见 `priors_source`。
 - 预算和基线都缺失时功耗为 UNKNOWN。数据足够时，`power.normalized_uw_per_mhz_kgate` 将总功耗（µW）除以目标频率（MHz）和以千为单位的综合单元数。`power.advisory_band` 仅供参考。
-- `critical_path_anatomy` 剖析关键路径，`stage_trajectory` 记录各阶段变化。布线前高利用率可单独提示风险。一旦布线成功或已有布线后证据，`pre_route_early_warning` 返回 `triggered=false`、严重度 `NONE` 和空原因列表。将 setup 失败归因于拥塞前，先核对实际布线违规、分层溢出、线长膨胀和 DRC/LVS。
+- `critical_path_anatomy` 剖析关键路径，`stage_trajectory` 记录各阶段变化。布线前的 `WATCH` 仅提示风险，`pre_route_early_warning.automatic_stop` 为 `false`。历史 `PRUNE` 也不授权自动终止。一旦布线成功或已有布线后证据，`pre_route_early_warning` 返回 `triggered=false`、严重度 `NONE` 和空原因列表。将 setup 失败归因于拥塞前，先核对实际布线违规、分层溢出、线长膨胀和 DRC/LVS。
 
 ### 11.2 优先级、处方与对比
 

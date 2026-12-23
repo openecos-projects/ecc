@@ -58,6 +58,8 @@ DOC_GUIDES = (
     "docs/guides/ecc-user-guide.cn.md",
     "docs/guides/ecc-tutorial.en.md",
     "docs/guides/ecc-tutorial.cn.md",
+    "docs/guides/project-tuning.en.md",
+    "docs/guides/project-tuning.md",
 )
 
 LINUX_RUNTIME_LIBS = (

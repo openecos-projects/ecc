@@ -1059,9 +1059,13 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 | `RT.-bottom_routing_layer` | `""` | MET2 `*route.bottom_layer` | 绕线最低金属层 |
 | `RT.-top_routing_layer` | `""` | MET5 `*route.top_layer` | 绕线最高金属层 |
 | `RT.-thread_number` | `"50"` | 50 | 布线并行线程数 |
-| `RT.-enable_timing` | `"0"` | 0 | 时序驱动布线（默认关） |
-| `RT.-output_csv` / `-output_inter_result` | `"0"` | 0 | 导出 CSV / 中间结果 |
-| `RT.-temp_directory_path` | 每步生成 → `NN_routing_ecc/data/rt` | 布线中间数据目录 |
+| `RT.-enable_timing` | `"0"` | 0 | 兼容字段。当前 iRT 原生 JSON 接口未接入。 |
+| `RT.-output_csv` | `"0"` | 0 | 兼容字段。当前 iRT 原生 JSON 接口未接入。 |
+| `RT.-output_inter_result` | `"0"` | 0 | 导出中间结果 |
+| `RT.-temp_directory_path` | 每步生成 | `NN_routing_ecc/data/rt` | 布线中间数据目录 |
+
+用 `ecc param show route.RT.-enable_timing --json` 查询当前版本的 `support`。
+兼容字段仍可由原有 `param set` 和 `param apply` 记录。[项目调优](project-tuning.md)会排除已知不受支持的候选，预览这类键时返回 `unsupported_native_parameter`。
 
 ## 9. drc / lvs（ecc-tools）
 

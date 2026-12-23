@@ -4,7 +4,7 @@ Welcome to the ChipCompiler documentation center.
 
 ## CLI Guides
 
-The `ecc` command-line tool ships bilingual guides (`.en.md` / `.cn.md`):
+The `ecc` command-line tool includes offline guides in English and Chinese.
 
 - **[CLI Tutorial](guides/ecc-tutorial.en.md)** / **[中文教程](guides/ecc-tutorial.cn.md)** - From zero to RTL → harden with a signoff package
   - Installing the ecc CLI, PDK, and Yosys
@@ -22,7 +22,7 @@ The `ecc` command-line tool ships bilingual guides (`.en.md` / `.cn.md`):
   - `schema_version` registry for `home/` files
 
 - **[Step Metrics Reference](guides/ecc-step-metrics.en.md)** / **[逐步骤指标参考](guides/ecc-step-metrics.cn.md)** — metric IDs, units and evidence by step
-- **[项目芯片质量分析](guides/quality.md)** — project history, step resources, constraints and read-only tuning previews
+- **[Project tuning](guides/project-tuning.en.md)** / **[项目调优](guides/project-tuning.md)** — measured PPA, per-step resource history and a preview of the next experiment
 - **[QoR reference](guides/ecc-qor-ref.en.md)** / **[QoR 参考](guides/ecc-qor-ref.cn.md)** — scoring, feasibility gates and evidence
 - **[Sweep reference](guides/ecc-sweep-ref.en.md)** / **[Sweep 参考](guides/ecc-sweep-ref.cn.md)** — experiment plans, ranking and promotion
 - **[PPA exploration guide](guides/ecc-ppa-dse-guide.en.md)** / **[PPA 探索指南](guides/ecc-ppa-dse-guide.cn.md)** — comparing and revalidating candidates
@@ -69,6 +69,7 @@ ChipCompiler supports various EDA file formats. Technical specifications for par
 - **Run my first RTL-to-GDS flow** → [CLI Tutorial](guides/ecc-tutorial.en.md) / [中文教程](guides/ecc-tutorial.cn.md)
 - **Look up an `ecc` command or option** → [CLI User Guide](guides/ecc-user-guide.en.md) / [中文用户指南](guides/ecc-user-guide.cn.md)
 - **Understand `ecc.toml` / workspace files / parameters** → [CLI Config Reference](guides/ecc-config-ref.en.md) / [中文配置参考](guides/ecc-config-ref.cn.md)
+- **Plan the next PPA experiment** → [Project tuning](guides/project-tuning.en.md) / [项目调优](guides/project-tuning.md) (`ecc doc tuning`)
 - **Extend the CLI with new commands** → [CLI Dev Guide](development.md#extending-the-cli)
 - **Manage GUI/background runs** → [CLI User Guide](guides/ecc-user-guide.en.md)
 - **Set up development environment** → [Development Guide](development.md)

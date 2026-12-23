@@ -300,9 +300,9 @@ chipcompiler/analysis/qor/report.py # CLI QoR facade，委托 analysis.qor
 
 模块归属由 `test/cli/test_cli_module_layout.py` 强制：核心框架必须在 `cli/core/`、命令注册在 `cli/commands/`、全部处理器在唯一的 `cli/command_handlers/` 包、只读探查在 `cli/inspection/`、渲染在 `cli/rendering/`；旧的 `chipcompiler/cli/*.py` 平铺模块必须不可导入。新增文件时放进对应子包，不要在 `cli/` 根下新建模块。
 
-`config`、`ug`、`tutorial` 的双语源文件放在 [guides/](guides/)。`ecc init --example gcd` 使用[共享 RTL 示例](examples/gcd/gcd.v)。wheel 将 `docs/` 的内容安装到数据前缀下。增加 CLI 资源时同步更新 `ecc.spec` 和 Nix 文件集，并运行 `pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py` 检查两种语言。
+`config`、`ug`、`tutorial` 和 `tuning` 的双语源文件放在 [guides/](guides/)。用 `chipcompiler.cli.core.docs.guide_filename` 查找各语言的文件名。`ecc init --example gcd` 使用[共享 RTL 示例](examples/gcd/gcd.v)。wheel 将 `docs/` 的内容安装到数据前缀下。增加 CLI 资源时同步更新 `ecc.spec` 和 Nix 文件集，并运行 `pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py` 检查两种语言。
 
-公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`check`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`quality`、`checklist`、`step`、`snapshot`、`project`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
+公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`check`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`tuning`、`checklist`、`step`、`snapshot`、`project`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
 
 ### 一次命令调用的完整链路
 
@@ -583,7 +583,16 @@ insert_steps = ["lec@synthesis"]
 
 ### 报告
 
-`ecc report quality` 通过 `chipcompiler.analysis.quality` 读取已提交的证据，预览和索引行为见[项目芯片质量分析](guides/quality.md)。
+`ecc report tuning` 和兼容别名 `ecc report quality` 共用 `chipcompiler.cli.command_handlers.quality.review`，
+通过 `chipcompiler.analysis.quality` 读取已提交的证据，
+均保留 `[0].quality` JSON 结构。项目调优页从 `quality.tuning` 读取下一轮实验建议。
+评分和签核判定仍由原有流程负责。参数预览、资源估算和索引行为见[项目调优](guides/project-tuning.md)，也可离线运行 `ecc doc tuning --lang cn`。
+
+`ecc param show KEY --json`、`ecc param list --all --json` 和 `parameters.records` 共用参数支持信息。
+更新 `ecc-tools` 子模块版本后，在有该子模块的源码树运行 `python scripts/parameter_capabilities.py`。
+复核对应 iRT JSON 入口和原生配置读取点，再将生成的 `chipcompiler/data/config_params/irt.py` 与新版本一起提交。
+源码支持情况、工具实际读取和实验收益分别记录。
+
 `ecc report qor --compare` 在 [QoR 报告](guides/ecc-qor-ref.cn.md)中增加工作区差异。V5 扩展保留 schema 3 和 `qor-v4` 引擎标识。
 
 `ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V5 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：

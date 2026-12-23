@@ -394,7 +394,8 @@ read-only probing under `cli/inspection/`, and rendering under
 importable. Put new files in the matching subpackage — do not create modules at
 the `cli/` root.
 
-Maintain the bilingual `config`, `ug` and `tutorial` sources in [guides/](guides/).
+Maintain the bilingual `config`, `ug`, `tutorial` and `tuning` sources in [guides/](guides/).
+Use `chipcompiler.cli.core.docs.guide_filename` to resolve language-specific filenames.
 `ecc init --example gcd` uses [the shared RTL example](examples/gcd/gcd.v).
 The wheel installs `docs/` under the data prefix. Keep `ecc.spec` and the Nix
 fileset in sync when adding CLI resources. Check both languages with
@@ -402,7 +403,7 @@ fileset in sync when adding CLI resources. Check both languages with
 
 Public command ownership is strict: `ecc signoff` owns package readiness and
 archive export (`inspect`, `check`, `export`); `ecc report` owns all report output
-(`summary`, `qor`, `quality`, `checklist`, `step`, `snapshot`, `project`); `ecc macro` owns manual macro
+(`summary`, `qor`, `tuning`, `checklist`, `step`, `snapshot`, `project`); `ecc macro` owns manual macro
 placement (`set`, `remove`, `show`, `import`); `ecc doc` renders the bundled
 guides in the terminal. `ecc config [STEP]` always returns
 resolved data, so it has no `--resolved` switch. Do not introduce an alias in
@@ -1033,8 +1034,21 @@ ledger transaction, so the ledger lock is the only lock to order.
 
 ### Reports
 
-`ecc report quality` reads committed evidence through `chipcompiler.analysis.quality`.
-See [project quality](guides/quality.md) for preview and index behavior.
+`ecc report tuning` and the compatibility alias `ecc report quality` share
+`chipcompiler.cli.command_handlers.quality.review` and read committed evidence
+through `chipcompiler.analysis.quality`. Both preserve the
+`[0].quality` JSON payload. The project tuning view uses `quality.tuning`
+for the next experiment. QoR and signoff retain their own decisions.
+See [project tuning](guides/project-tuning.en.md) or `ecc doc tuning` for
+preview, resource and index behavior.
+
+`ecc param show KEY --json`, `ecc param list --all --json` and `parameters.records`
+share parameter support metadata. After updating the `ecc-tools` gitlink, run
+`python scripts/parameter_capabilities.py` in a source checkout with the submodule
+available. Review the iRT JSON entry point and native configuration reads,
+then commit the generated `chipcompiler/data/config_params/irt.py` with the new
+revision. Keep source compatibility, runtime consumption and measured gains separate.
+
 `ecc report qor --compare` adds a workspace delta to the [QoR report](guides/ecc-qor-ref.en.md).
 The V5 extensions retain schema 3 and the `qor-v4` engine identifier.
 

@@ -341,7 +341,7 @@ QoR 门禁不包括所有 checklist 要求，也不等于 signoff package 的完
 缺少有效功耗预算和基线参考时 power 维度为 null 并从总分权重分母中排除，即使实际功耗已经测得。
 
 用 `ecc param set qor.profile low_power --workspace NAME` 选择权重，用 `ecc param set qor.power_budget_w 0.5 --workspace NAME` 设置功耗预算（瓦）。两者只改变评分，不使步骤失效。比较时保持设置一致。
-用 `ecc report qor --workspace trial --compare baseline --json` 对比工作区评分。实测 PPA、资源历史和参数预览见[项目芯片质量分析](quality.md)。
+用 `ecc report qor --workspace trial --compare baseline --json` 对比工作区评分。用 `ecc report tuning` 查看实测 PPA、资源历史和参数预览，详见[项目调优](project-tuning.md)。
 
 ### 5.3 当前结构化报告入口
 
@@ -441,6 +441,8 @@ die_size 模式下改变 core_util 可能不是控制尺寸的有效途径，应
 | 功耗超预算 | 先区分 dynamic/leakage/clock 和分析来源 | 不靠降低目标频率或不一致活动模型赢得比较 |
 | QoR 低但硬门通过 | 查看哪个有效维度及 diagnoses 限制分数 | 不能牺牲真正 PPA 只追评分阈值 |
 | LVS/LEC 不通过 | 修连接、模型或逻辑变换根因 | 参数网格不能替代逻辑正确性 |
+
+ICS55 PDK v2 新项目在缺少明确设置且外形未固定时可从 0.45 建立基线。已有配置继续保留。以拥塞为由降低利用率前先核对实际分层溢出与独立 DRC 总量。普通策略每次降低 0.05，最低 0.40。下文教学用的既有设置不作为自动后备值。详见[项目调优](project-tuning.md)。
 
 ### 7.3 粗筛 → 局部细化 → Pareto → 复验
 
@@ -932,7 +934,7 @@ power、最终多 corner setup/hold、RC、route DRC/LVS 在前段一般没有�
 建议首轮预算示例：三个 floorplan 候选；其中两个各探索两个 placement 值；
 保留两个进入 CTS；一到两个完整验证，winner 再做一次独立 fresh 复验。
 这是阶段执行数量，不是所有候选都从综合跑到底；复制、报告采集和复验也计入总预算。
-只有一轮测得 GCD 真实成本后，才扩大到例如六个 floorplan 点。
+先测量本项目一轮的实际成本，再决定是否扩大搜索范围。
 
 ```mermaid
 flowchart LR
@@ -1288,10 +1290,11 @@ checklist、完整 signoff 和零 checker 计数；缺失或不唯一的指标�
 - [参数配置参考](ecc-config-ref.cn.md)：参数类型、映射、SDC/corner、物理配置与单位。
 - [参数生命周期](ecc-parameter-lifecycle.cn.md)：scope、覆盖、失效范围和配置刷新。
 - [Sweep 参考](ecc-sweep-ref.cn.md)：计划、候选、审计、矩阵与导出。
+- [项目调优](project-tuning.md)可用于筛选下一轮单参数实验和查看资源预估。
 - [QoR 参考](ecc-qor-ref.cn.md)：可行性、证据、五维评分与原始 PPA。
 - [Floorplan 流程](floorplan-flow.cn.md)：前段物理实现与宏布局检查点。
 
 本文件可以由用户直接阅读，或连同已确认的 spec 一起交给 AI 大模型。
-终端内已有指南可分别通过 `ecc doc ug --lang cn --plain`、`ecc doc config --lang cn --plain` 和
-`ecc doc tutorial --lang cn --plain` 查询；
-本文不是新增的 `ecc doc` topic，不使用尚未提供的命令名。
+终端内可通过 `ecc doc ug --lang cn --plain`、`ecc doc config --lang cn --plain`、
+`ecc doc tutorial --lang cn --plain` 和 `ecc doc tuning --lang cn --plain` 查询配套指南。
+本篇 PPA 探索指南以 Markdown 文件提供。

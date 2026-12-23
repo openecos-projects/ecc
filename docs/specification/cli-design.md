@@ -118,9 +118,9 @@ step=routing tool=ecc status=failed runtime=0:03:42 log_cmd="ecc log routing"
 config=routing_ecc.json scope=step step=routing role=config path=gcd/default/config/routing_ecc.json inspect="ecc config routing"
 ```
 
-For record-oriented commands, use `--plain` for key-value output. `ecc doc --plain`
-returns Markdown and `ecc report quality --plain` returns the same text as the
-default view. Use `ecc report quality --json` for structured data.
+For record-oriented commands, use `--plain` for key-value output. `ecc doc TOPIC --plain`
+returns Markdown and `ecc report tuning --plain` returns the same text as the
+default view. Use `ecc report tuning --json` for structured data.
 
 Common output options (see each subcommand’s help for its full interface):
 
@@ -135,7 +135,7 @@ Common output options (see each subcommand’s help for its full interface):
 | `ecc project set/unset/add/remove/show/doctor` | `--plain` |
 | `ecc workspace refresh/import` | `--plain` |
 | `ecc signoff inspect/export` | `--plain` |
-| `ecc report summary/qor/checklist/step/snapshot/project/quality` | `--plain` and `--json` |
+| `ecc report summary/qor/checklist/step/snapshot/project/tuning` | `--plain` and `--json` |
 | `ecc doc` | `--plain` prints the raw Markdown |
 | `ecc macro set/remove/import/show` | `--plain` |
 | `ecc version` | `--json` (desktop app contract) |
@@ -215,8 +215,11 @@ enforces completeness (`signoff_incomplete` on missing required resources).
 
 `ecc report step` inspects recorded evidence. `ecc diagnose run` proposes recovery
 actions. `ecc report qor --compare` writes a report with a workspace comparison.
-[Project quality](../guides/quality.md) reads committed evidence and previews
-parameter changes. Its only writes are explicit index operations.
+[Project tuning](../guides/project-tuning.en.md) reads committed evidence and
+previews parameter changes and resource costs. `ecc report tuning` and its alias
+`ecc report quality` produce the same `[0].quality` payload. `quality.tuning`
+summarizes the next experiment. Scoring and signoff stay with their existing
+commands. Only explicit project index operations write to disk.
 
 ### Interface Conventions
 
@@ -225,7 +228,7 @@ These command groups illustrate how the CLI divides work by resource. Use `ecc -
 | Group | Subcommands | Scope |
 | --- | --- | --- |
 | `ecc signoff` | `inspect`, `check`, `export` | Signoff package readiness and archive generation |
-| `ecc report` | `project`, `snapshot`, `summary`, `qor`, `quality`, `checklist`, `step` | File reports and per-step evidence viewing |
+| `ecc report` | `project`, `snapshot`, `summary`, `qor`, `tuning`, `checklist`, `step` | Report files, per-step evidence and project tuning |
 | `ecc pdk` | `set-root`, `show`, `verify`, `inspect`, `unset` | Project PDK configuration |
 | `ecc param` | `list`, `show`, `set`, `unset`, `diff`, `apply`, `edit` | Project and workspace parameter overrides |
 | `ecc project` | `apply`, `baseline`, `reconcile`, `set`, `unset`, `add`, `remove`, `show`, `doctor` | Project design, PDK, and flow declarations in `ecc.toml`; manifest ↔ directory consistency |
@@ -237,7 +240,7 @@ is either a single-segment managed name resolved through the project's
 `project.json`, or a complete absolute path that creates or registers an
 external workspace at that exact directory.
 Run-scoped inspection and reporting commands (`run`, `status`, `log`,
-`config`, `report qor`, `signoff *`) may combine the two options. `report quality`
+`config`, `report qor`, `signoff *`) may combine the two options. `report tuning`
 accepts only project-local workspace IDs. `receipt` and `repro` take directories. The read-only
 commands (`status`, `log`, `config`, `report step`) never load or mutate the
 workspace. Record-producing commands use default human text and `--plain`
@@ -255,7 +258,7 @@ The command graph follows these rules; new commands must follow them too:
   `signoff`, `report`).
 - **Subcommand verbs.** Mutable resources use the CRUD set
   (`list`, `show`, `set`, `unset`, `diff`). The `report`
-  group names its artifacts instead (`summary`, `qor`, `quality`, `checklist`, `step`, `snapshot`, `project`)
+  group names its artifacts instead (`summary`, `qor`, `tuning`, `checklist`, `step`, `snapshot`, `project`)
   because `report <artifact>` reads as one action.
 - **Naming.** Lowercase single words; multi-word names use kebab-case
   (`set-root`, `gdsview`). Help strings start with an imperative verb.

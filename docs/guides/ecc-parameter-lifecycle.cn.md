@@ -85,8 +85,8 @@ flow 步骤开始失效，而不只是从其声明的步骤开始：`route.botto
 工具确定最终 config 之后写入。它列出适用于该步骤的每个参数的 `value`、
 `default` 与 `source`（`default`、`ecc.toml`、`cli`、`project.json` 或
 `workspace`），以及这些参数当前在工具 config 中的取值（按 config 文件与 JSON
-路径索引）；DreamPlace 参数报告该步骤自己的取值与 config。它只作为开发者与
-agent 追溯步骤输入的证据，不会被回读。每个显式
+路径索引）；DreamPlace 参数报告该步骤自己的取值与 config。[项目调优](project-tuning.md)只读核对这些步骤输入记录。
+运行流程仍从受管配置读取参数。每个显式
 参数创建时所属的层记录在 `home/params.toml` 的 `[params._param_sources]` 下。
 
 `ecc config --workspace <id>` 同时展示项目输入和 workspace 的当前参数值。

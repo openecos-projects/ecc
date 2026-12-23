@@ -106,8 +106,9 @@ written by the step worker after the tool has finalized its config. It lists
 every parameter applicable to the step with its `value`, `default` and
 `source` (`default`, `ecc.toml`, `cli`, `project.json` or `workspace`) and the
 tool-config values those parameters currently hold, keyed by config file and
-JSON path; DreamPlace parameters report the step's own value and config. It is evidence for developers and agents to trace a step's inputs;
-nothing reads it back. The creation-time layer of each explicit parameter is
+JSON path; DreamPlace parameters report the step's own value and config.
+[Project tuning](project-tuning.en.md) reads these records to trace step inputs.
+Flow execution still uses managed configurations. The creation-time layer of each explicit parameter is
 persisted in `home/params.toml` under `[params._param_sources]`.
 
 `ecc config --workspace <id>` shows the current workspace parameter values

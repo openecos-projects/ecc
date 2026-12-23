@@ -11,6 +11,7 @@ GUIDE_STEMS = {
     "config": "ecc-config-ref",
     "ug": "ecc-user-guide",
     "tutorial": "ecc-tutorial",
+    "tuning": "project-tuning",
 }
 
 
@@ -24,7 +25,7 @@ def _data_roots() -> Iterator[Path]:
         yield Path(bundle_root) / "docs"
         return
 
-    parent = Path(chipcompiler.__file__).resolve().parents[1]
+    parent = Path(chipcompiler.__path__[0]).resolve().parent
     yield parent / "docs"
     for directory in parent.glob("ecc-*.data"):
         yield directory / "data"
@@ -53,8 +54,16 @@ def bundled_example_path(name: str) -> Path:
     raise FileNotFoundError(f"example resource not found: {name}")
 
 
+def guide_filename(topic: str, lang: str) -> str:
+    """The Chinese project tuning guide uses an unsuffixed filename."""
+    stem = GUIDE_STEMS[topic]
+    if topic == "tuning" and lang == "cn":
+        return f"{stem}.md"
+    return f"{stem}.{lang}.md"
+
+
 def load_guide(topic: str, lang: str) -> bytes:
-    name = f"{GUIDE_STEMS[topic]}.{lang}.md"
+    name = guide_filename(topic, lang)
     path = guides_root() / name
     if not path.is_file():
         raise GuideNotFoundError(f"doc resource not found: {name}")
