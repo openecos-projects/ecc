@@ -188,9 +188,9 @@ def test_emir_ir_drop_greater_than_ground_bounce(directories):
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
-        facts.max_ir_drop_pct,   # max(0.08, 0.03) = 0.08 (IR drop wins)
-        facts.vdd_worst_drop_pct,# 0.08
-        facts.vss_worst_bounce_pct, # 0.03
+        facts.max_ir_drop_pct,  # max(0.08, 0.03) = 0.08 (IR drop wins)
+        facts.vdd_worst_drop_pct,  # 0.08
+        facts.vss_worst_bounce_pct,  # 0.03
     ) == pytest.approx((0.08, 0.08, 0.03))
 
 
@@ -203,9 +203,9 @@ def test_emir_only_ir_drop_no_ground_bounce(directories):
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
-        facts.max_ir_drop_pct,   # 0.05 (only IR drop)
-        facts.vdd_worst_drop_pct,# 0.05
-        facts.vss_worst_bounce_pct, # None (no VSS sample)
+        facts.max_ir_drop_pct,  # 0.05 (only IR drop)
+        facts.vdd_worst_drop_pct,  # 0.05
+        facts.vss_worst_bounce_pct,  # None (no VSS sample)
     ) == pytest.approx((0.05, 0.05, None))
 
 
@@ -220,9 +220,9 @@ def test_emir_only_ground_bounce_requires_nominal(directories):
     facts = read_emir_facts(root, directories, {"emir": "Success"})
     assert facts is not None
     assert (
-        facts.max_ir_drop_pct,   # None (no VDD drop, no nominal for bounce)
-        facts.vdd_worst_drop_pct,# None
-        facts.vss_worst_bounce_pct, # None (no nominal to normalize)
+        facts.max_ir_drop_pct,  # None (no VDD drop, no nominal for bounce)
+        facts.vdd_worst_drop_pct,  # None
+        facts.vss_worst_bounce_pct,  # None (no nominal to normalize)
     ) == (None, None, None)
 
 
