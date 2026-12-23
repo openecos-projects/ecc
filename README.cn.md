@@ -276,6 +276,17 @@ ecc run --project gcd --workspace recovered --resume
 `ecc doc tutorial --lang cn`（入门教程）和 `ecc doc tuning --lang cn`（项目调优）。
 原命令 `ecc report quality` 保留为 `ecc report tuning` 的兼容别名。
 
+### 用现有工作区计划一次实验
+
+在一个已登记的工作区里运行 `ecc report tuning`，先看实测 PPA 和每步资源开销。若想提高 Setup 余量，可以预览一项修改，并给 Hold 余量设下限。
+
+```bash
+ecc report tuning --objective sta_setup_wns \
+  --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}' \
+  --set timing_opt.hold_margin=0.05
+```
+
+两个数值只用于演示。`--set` 在此仅预览。参数合法时，既有实测仍可能让 ECC 撤回建议。用 `ecc doc tuning --lang cn` 查看[单参数对照与复跑示例](docs/guides/project-tuning.md)。
 
 ## 功能特性
 

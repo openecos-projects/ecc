@@ -2483,6 +2483,13 @@ In JSON, `[0].quality.tuning` gives the next action and its reasons.
 `selection` holds at most one parameter change to preview. Older reports
 without `tuning` provide reference information only.
 `--set` previews a change without running EDA or applying parameters.
+Check `support` and `firstAffected` with
+`ecc param show KEY --project "$PROJECT" --workspace "$WORKSPACE" --json`.
+A valid preview means the edit is legal. Clear the previous suggestion when
+`tuning.selection=null`. Preview on the source workspace before forking a
+separate trial from `parameters.preview.firstAffected`. To verify tool and
+process identities, set `ECC_TUNING_VERIFY_INPUTS=1` before launching both
+the baseline and trial.
 Use `ecc report qor` for scoring and `ecc signoff` for signoff.
 Repeat `--objective METRIC` up to three times, `--constraint` up to 16 times
 (JSON with `metric`, `operator`, `value`, `unit`) and `--set KEY=VALUE` for up
