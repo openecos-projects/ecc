@@ -401,7 +401,7 @@ Use `ecc param set qor.profile low_power --workspace NAME` to select a profile
 and `ecc param set qor.power_budget_w 0.5 --workspace NAME` to set a budget in watts.
 These change scoring without invalidating steps. Keep them fixed across comparisons.
 For a workspace comparison use `ecc report qor --workspace trial --compare baseline --json`.
-For measured PPA, resource history and parameter previews see [project quality](quality.md).
+Use `ecc report tuning` for measured PPA, resource history and parameter previews. See [project tuning](project-tuning.en.md).
 
 ### 5.3 Structured report interfaces
 
@@ -509,6 +509,8 @@ overall QoR. See §17 for reuse conditions, metrics, and commands.
 | Power over budget | Separate dynamic/leakage/clock power and source | Do not win by reducing frequency or changing activity assumptions |
 | Low QoR with passing hard gates | Inspect valid limiting dimensions and diagnoses | Do not sacrifice real PPA for scoring thresholds |
 | LVS/LEC failure | Fix connectivity, models, or logic transformations | A parameter grid does not establish logical correctness |
+
+New ICS55 PDK v2 projects without an explicit setting or fixed outline can start at 0.45. Preserve existing configurations. Check measured layer-assignment overflow and independent DRC totals before reducing utilization for congestion. The routine policy reduces by 0.05 at a time with a floor of 0.40. The pre-existing settings in the examples below are for teaching only. See [project tuning](project-tuning.en.md).
 
 ### 7.3 Coarse screening, refinement, Pareto, and validation
 
@@ -1083,7 +1085,7 @@ on each of two selected floorplans, two CTS candidates, one or two full validati
 and one independent fresh winner validation.
 These are stage execution counts; not every candidate restarts synthesis.
 Count copying, report collection, and validation toward budget.
-For example, expand GCD to six floorplan points only after measuring an actual round's cost.
+Measure the cost of one round on this project before expanding the search.
 
 ```mermaid
 flowchart LR
@@ -1521,10 +1523,11 @@ Retain the full/fresh validation and result-summary requirements in this manual.
   invalidation, and configuration refresh.
 - [Sweep Reference](ecc-sweep-ref.en.md): plans, candidates, integrity checks,
   matrices, and export.
+- [Project tuning](project-tuning.en.md) covers single-parameter experiments and resource estimates.
 - [QoR Reference](ecc-qor-ref.en.md): feasibility, evidence, dimensions, and raw PPA.
 - [Floorplan Flow](floorplan-flow.en.md): early physical stages and macro checkpoints.
 
 Read this manual directly or supply it with a confirmed spec to an AI language model.
 Existing terminal guides are available through `ecc doc ug --lang en --plain`,
-`ecc doc config --lang en --plain`, and `ecc doc tutorial --lang en --plain`.
-This manual does not add an `ecc doc` topic; do not invent one.
+`ecc doc config --lang en --plain`, `ecc doc tutorial --lang en --plain`
+and `ecc doc tuning --lang en --plain`. This PPA exploration guide is available as a Markdown file.

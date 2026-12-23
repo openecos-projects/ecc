@@ -228,7 +228,7 @@ ecc run --project gcd --workspace recovered --resume
 | `ecc init <name>` | 创建项目骨架和 `ecc.toml` |
 | `ecc check` | 校验 RTL、约束、PDK、工具和配置 |
 | `ecc doctor` | 检查主机环境：PDK、yosys（含 slang）和内置工具 |
-| `ecc doc <topic>` | 在终端阅读内置文档（`config` 配置参考、`ug` 用户指南、`tutorial` 教程） |
+| `ecc doc <topic>` | 在终端阅读内置文档（`config` 配置参考、`ug` 用户指南、`tutorial` 教程、`tuning` 项目调优） |
 | `ecc rtl import` | 导入 RTL、filelist 或前端交接文件 |
 | `ecc capabilities` | 列出已发现的工具适配器与流程 |
 | `ecc area-estimate` | 用 Yosys 估算映射后的标准单元面积 |
@@ -250,7 +250,7 @@ ecc run --project gcd --workspace recovered --resume
 | `ecc report` | 生成设计总结、QoR 对比和签核清单，查看步骤证据 |
 | `ecc report snapshot` | 将已提交的 Engineering Snapshot 保存为工作区外的新 JSON 文件 |
 | `ecc report project` | 按已有 QoR 分数降序列出全部工作区及 flow、step、checker 状态矩阵 |
-| `ecc report quality` | [分析步骤证据、比较项目工作区、预览调参和资源开销](docs/guides/quality.md) |
+| `ecc report tuning` | [项目调优，比较实测 PPA、选择下一轮实验并预览资源开销](docs/guides/project-tuning.md) |
 | `ecc compare run` | 只读比较两份保存的 Engineering Snapshot JSON，不启动 EDA |
 | `ecc sweep` | 执行确定性参数扫描 |
 | `ecc explore` | 排序、导出或提升扫描候选方案 |
@@ -272,8 +272,9 @@ ecc run --project gcd --workspace recovered --resume
 `--project`。参数命令在工作区内默认操作该工作区；要操作项目级参数，请在项目
 根目录执行。详见[用户指南 §1.1](docs/guides/ecc-user-guide.cn.md)。
 
-完整指南随 CLI 分发、可离线阅读：`ecc doc ug --lang cn`（用户指南）、
-`ecc doc config --lang cn`（配置参考）、`ecc doc tutorial --lang cn`（从零上手的教程）。
+可离线阅读 `ecc doc ug --lang cn`（用户指南）、`ecc doc config --lang cn`（配置参考）、
+`ecc doc tutorial --lang cn`（入门教程）和 `ecc doc tuning --lang cn`（项目调优）。
+原命令 `ecc report quality` 保留为 `ecc report tuning` 的兼容别名。
 
 
 ## 功能特性

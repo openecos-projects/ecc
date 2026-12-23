@@ -7,6 +7,7 @@ This manual documents ECC's current QoR scheme (**ECC-QoR V5**, report `schema_v
 - Command usage and installation → [ECC CLI User Guide](ecc-user-guide.en.md); first run from zero → [Tutorial](ecc-tutorial.en.md)
 - Per-step tool configuration → [ECC Flow Tool Configuration Reference](ecc-config-ref.en.md)
 - Per-step IDs, units and source fields → [Step metrics reference](ecc-step-metrics.en.md)
+- [Project tuning](project-tuning.en.md) compares workspace measurements and previews a change and its resource cost.
 - The flow does not have to be complete: QoR evaluates whatever stages have run (unexecuted stages are treated as "not verified", see §2.2).
 
 ## 0. The Big Picture
@@ -429,7 +430,7 @@ Workspace reports retain `schema_version: 3` and `scoring_engine: "qor-v4"`. Rea
 - A blocking failure keeps `feasibility.status` at `PHYSICAL_FAIL` and the final score at zero. `feasibility.verdict` distinguishes `TIMING_FAIL` for timing alone. `failure_domain` is `none`, `timing_only`, `physical_only`, `physical_and_timing` or `artifacts_only`. `closure_gap` summarizes remaining violations. When dimensions are available, `quality_potential_summary` shows progress under a veto. See §4 for `interim_summary` and band caps.
 - `default` and `ics55_9t` use the ICS55 9T thresholds in §3. Synthetic EMIR (`ics55_synthetic.tech`) is excluded from robustness. Relative `qor_agent_priors_path` or `ECC_AGENT_PRIORS_PATH` paths resolve against the workspace. Only `exact` or `compatible` fingerprints activate external priors. Check `priors_source` for provenance.
 - Without a budget or baseline, power stays UNKNOWN. With sufficient data, `power.normalized_uw_per_mhz_kgate` divides total µW by target MHz and synthesis cell count in thousands. `power.advisory_band` gives context independently of scoring.
-- `critical_path_anatomy` describes the limiting path. `stage_trajectory` tracks changes across stages. High utilization alone can flag risk before routing. Once routing succeeds or post-route evidence exists, `pre_route_early_warning` returns `triggered=false`, severity `NONE` and no reasons. Check actual routing violations, layer-assignment overflow, wirelength inflation and DRC/LVS before attributing a setup miss to congestion.
+- `critical_path_anatomy` describes the limiting path. `stage_trajectory` tracks changes across stages. Before routing, `WATCH` indicates risk and `pre_route_early_warning.automatic_stop` is `false`. A legacy `PRUNE` label does not authorize automatic termination. Once routing succeeds or post-route evidence exists, `pre_route_early_warning` returns `triggered=false`, severity `NONE` and no reasons. Check actual routing violations, layer-assignment overflow, wirelength inflation and DRC/LVS before attributing a setup miss to congestion.
 
 ### 11.2 Priorities, prescriptions and comparison
 

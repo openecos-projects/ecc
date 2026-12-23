@@ -1143,9 +1143,14 @@ Configuration file `routing_ecc.json`; the `RT` group holds the router parameter
 | `RT.-bottom_routing_layer` | `""` | MET2 `*route.bottom_layer` | Lowest routing metal layer |
 | `RT.-top_routing_layer` | `""` | MET5 `*route.top_layer` | Highest routing metal layer |
 | `RT.-thread_number` | `"50"` | 50 | Router parallel thread count |
-| `RT.-enable_timing` | `"0"` | 0 | Timing-driven routing (off by default) |
-| `RT.-output_csv` / `-output_inter_result` | `"0"` | 0 | Export CSV / intermediate results |
-| `RT.-temp_directory_path` | generated per step → `NN_routing_ecc/data/rt` | Router intermediate data directory |
+| `RT.-enable_timing` | `"0"` | 0 | Compatibility field. The current native iRT JSON interface does not handle this option. |
+| `RT.-output_csv` | `"0"` | 0 | Compatibility field. The current native iRT JSON interface does not handle this option. |
+| `RT.-output_inter_result` | `"0"` | 0 | Export intermediate results |
+| `RT.-temp_directory_path` | Generated per step | `NN_routing_ecc/data/rt` | Router intermediate data directory |
+
+Run `ecc param show route.RT.-enable_timing --json` to inspect `support` for your version.
+Existing `param set` and `param apply` operations still record compatibility fields.
+[Project tuning](project-tuning.en.md) excludes known unsupported candidates and returns `unsupported_native_parameter` when previewing such a key.
 
 ## 9. drc / lvs (ecc-tools)
 

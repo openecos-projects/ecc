@@ -47,7 +47,7 @@ def make_flow(directory):
 
 
 step_execution._execute_in_worker = fake_worker
-progress.event_sink_for_workspace = lambda _workspace: None
+progress.event_sink_for_workspace = lambda _workspace, **_kwargs: None
 
 with tempfile.TemporaryDirectory() as directory:
     from pathlib import Path

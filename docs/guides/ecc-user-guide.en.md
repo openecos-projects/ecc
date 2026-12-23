@@ -177,9 +177,10 @@ ecc doc config              # full configuration reference (rendered)
 ecc doc ug --lang cn        # this guide, Chinese edition
 ecc doc config --plain      # raw markdown, byte-for-byte
 ecc doc tutorial
+ecc doc tuning              # plan the next experiment from project measurements
 ```
 
-- Choose `config` (configuration reference), `ug` (user guide) or `tutorial`. `--lang` selects `en` (default) or `cn`.
+- Choose `config` (configuration reference), `ug` (user guide), `tutorial` or `tuning` (project tuning). `--lang` selects `en` (default) or `cn`.
 - On a terminal the rendered guide opens in a pager with highlighting (`$PAGER`, falling back to `less`/`more`; `LESS=FRX` is defaulted when unset so colors survive `less`). When piped it prints in full without colors.
 - Invalid topic/language values are rejected by argument validation (exit 2).
 - Default output keeps the rendered unicode layout even when piped; `--plain` prints the raw markdown unchanged (script-friendly).
@@ -203,7 +204,7 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | Command | Purpose | Section |
 |---|---|---|
 | `ecc version` | show runtime, component, and tool versions (`--json` emits the machine-readable contract) | §2 |
-| `ecc doc TOPIC` | read the bundled guides in the terminal (`config` / `ug` / `tutorial`) | §1.5 |
+| `ecc doc TOPIC` | read the bundled guides in the terminal (`config` / `ug` / `tutorial` / `tuning`) | §1.5 |
 | `ecc gdsview` | open a workspace step's GDS in KLayout | §13 |
 | `ecc defview` | generate geometry from a DEF or DEF.GZ | §13.5 |
 | `ecc chipview` | open a workspace step's geometry snapshot in Chip Viewer | §14 |
@@ -233,7 +234,7 @@ Every command and subcommand at a glance (semantics, options, and examples in th
 | `ecc workspace list / check / repair / execution / create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace lifecycle management; `fork` continues an existing workspace from a step | §8.5 |
 | `ecc signoff inspect / check / export` | signoff readiness, quality gates, package export | §11 |
 | `ecc report summary / qor / checklist / step / snapshot / project` | design summary, QoR score, checklist, per-step evidence, snapshots, project matrix | §12 |
-| `ecc report quality` | compare measured PPA and preview changes | §12.8 |
+| `ecc report tuning` | compare measured PPA and preview changes | §12.8 |
 | `ecc compare run` | compare two Engineering Snapshots | §12.6 |
 | `ecc reproducible export / inspect / verify / report` | export/inspect/verify/summarize reproducible evidence packages | §11.5 |
 | `ecc sweep create / show / list / run / compare / verify` | deterministic parameter sweeps | §11.5 |
@@ -1302,6 +1303,15 @@ Workspace ID and starts at revision 1. Workspace-local parameter changes can the
 with `ecc param edit --workspace trial` or `ecc param apply --workspace trial --set KEY=VALUE ...`,
 without modifying the source.
 
+Before reusing pre-route steps, check `parameters.preview.firstAffected` in
+[project tuning](project-tuning.en.md). Use `workspace fork --from routing` for
+a routing change whose earliest affected step is `routing`. After applying it
+in the fork, `run --resume` continues the saved scope and `run --from routing --to sta`
+stops at STA. Check the parent identity, retained step generations, manifests
+and artifact paths. If ECC reports `Invalid committed design path`, preserve
+the evidence and investigate the source. Never edit a sealed `rsp.json` inside
+`.generations` or bypass manifest validation.
+
 Without TARGET (in a terminal, with text output), `ecc workspace fork [SOURCE]` asks for what
 it lacks: the source workspace (with each one's status, steps done, and what it was forked
 from), the step to rerun from (`t` also picks the last step to build, as `--to` does), and the
@@ -1600,6 +1610,7 @@ ecc param list                      # concise list: legacy parameters and explic
 ecc param list --step cts           # list the reviewed schemas for one step
 ecc param list --all                # list the complete schema registry
 ecc param show KEY                  # show one parameter (value/default/source/type/range/mapping)
+ecc param show KEY --json           # inspect firstAffected and support
 ecc param set KEY VALUE             # write into ecc.toml (comments and formatting preserved)
 ecc param unset KEY                 # remove the override, restoring the default
 ecc param diff                      # show only parameters that differ from their defaults
@@ -1724,6 +1735,8 @@ mode = "die_size"
 [pdk.overrides]
 tech = "prtech/techLEF/N551P6M_ecos.lef"
 ```
+
+`ecc param show KEY --json` and `ecc param list --all --json` return `firstAffected` and `support`. The first identifies the earliest affected step in the selected flow. The second records native support evidence and tuning eligibility. A registered parameter may still go unused by the tool. See [project tuning](project-tuning.en.md).
 
 The 13 legacy semantic parameters retain their names and behavior. Every reviewed static tool-template field is supplied by a per-step `config_params/*.py` schema. Use `ecc param list --step <step>` or `ecc param list --all` for the version-specific complete list and types. List and object values use JSON literals, for example `ecc param set cts.routing_layer '[4, 5]'`.
 
@@ -2182,12 +2195,12 @@ formats remain supported. The signoff QoR gate uses the same score reader. Missi
 or invalid scores are unavailable; corrupt checklists are never diagnosed as passed. Flow
 completion and blocked checklist results are reported separately.
 
-## 12. report — design summary, QoR score, checklist, and step evidence
+## 12. report — design summary, QoR score, checklist, step evidence and project tuning
 
 ```bash
 ecc report summary    [-o PATH] [--project DIR] [--workspace NAME] [--plain]
 ecc report qor [--compare BASELINE] [-o PATH] [--project DIR] [--workspace NAME] [--plain|--json]
-ecc report quality [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
+ecc report tuning [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
 ecc report checklist  [-o PATH] [same selector and output options]
 ecc report step       [STEP] [--section feature|analysis|checklist|outputs]... [same selector and output options]
 ecc report snapshot --output PATH [--project DIR] [--workspace NAME] [--plain|--json]
@@ -2456,22 +2469,27 @@ checker_count and warning records. Workspace-local gaps retain the row and yield
 status with exit 0; invalid project metadata returns 1; argument errors return 2.
 `--workspace` is not accepted by this project-wide report.
 
-### 12.8 quality — project evidence and parameter previews
+### 12.8 tuning — project tuning
 
 ```bash
-ecc report quality --project gcd --workspace trial --compare baseline \
-  --objective active_std_cell_area --set timing_opt.hold_margin=0.05 --json
+ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" --compare "$BASELINE" \
+  --objective active_std_cell_area --objective sta_setup_wns --json
 ```
 
-Use registered IDs in the same project. The command reads committed evidence
-without running tools or applying changes. Default text and `--plain` show
-measurements and resource estimates. `--json` returns `[0].quality`.
+Use registered IDs in the same project. The default text and `--plain` show
+measured PPA, supporting evidence and resource estimates. The alias
+`ecc report quality` accepts the same options and preserves the output format.
+In JSON, `[0].quality.tuning` gives the next action and its reasons.
+`selection` holds at most one parameter change to preview. Older reports
+without `tuning` provide reference information only.
+`--set` previews a change without running EDA or applying parameters.
+Use `ecc report qor` for scoring and `ecc signoff` for signoff.
 Repeat `--objective METRIC` up to three times, `--constraint` up to 16 times
 (JSON with `metric`, `operator`, `value`, `unit`) and `--set KEY=VALUE` for up
 to 16 distinct previews. `--history-limit` selects 1–64 other workspaces
 (default 16). Only `--refresh-index` or `--clear-index` changes the local index.
 Integrations can pass the hidden `--expected-revision N` to reject a stale preview
-with `QUALITY_STALE` (exit 1). See the [project quality guide](quality.md) for comparisons and sampling limits.
+with `QUALITY_STALE` (exit 1). See the [project tuning guide](project-tuning.en.md) or `ecc doc tuning` for comparisons and sampling limits.
 
 ## 13. gdsview — open a step GDS in KLayout
 

@@ -1,4 +1,4 @@
-"""CLI boundary for project quality review. Never enter project import recovery."""
+"""Project tuning and its compatible report alias share one read-only command."""
 
 import json
 from typing import Annotated
@@ -38,12 +38,16 @@ def quality_cmd(
         ),
     ] = False,
     clear_index: Annotated[
-        bool, typer.Option("--clear-index", help="Remove only the recognized ECC quality index.")
+        bool, typer.Option("--clear-index", help="Remove only the recognized project tuning index")
     ] = False,
     plain: PlainOption = False,
     json_output: JsonOption = False,
 ) -> None:
-    """Review committed evidence, project experiments and resource estimates. Never run EDA."""
+    """Compare measured PPA and preview parameter changes and resource costs.
+
+    Uses committed workspace results. Leaves parameters and runs untouched.
+    See 'ecc doc tuning' for objectives, constraints and examples.
+    """
     from chipcompiler.cli.command_handlers.quality import review
     from chipcompiler.cli.rendering.quality import quality_text
 

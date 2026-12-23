@@ -1,5 +1,7 @@
 import os
 
+from chipcompiler.cli.core.docs import GUIDE_STEMS, guide_filename
+
 
 class TestPackaging:
     def test_ecc_console_script_in_pyproject(self):
@@ -51,9 +53,9 @@ class TestPackaging:
         assert '"docs/examples/gcd"' in source
         assert "docs/examples/gcd/gcd.v" in source
         assert "agent-guide" not in source
-        for stem in ("config-ref", "user-guide", "tutorial"):
+        for topic in GUIDE_STEMS:
             for lang in ("en", "cn"):
-                assert f"docs/guides/ecc-{stem}.{lang}.md" in source
+                assert f"docs/guides/{guide_filename(topic, lang)}" in source
 
     def test_pyinstaller_spec_collects_rich_unicode_data_modules(self):
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))

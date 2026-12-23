@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from chipcompiler.cli.core.docs import GUIDE_STEMS, guide_filename
+
 REPO_ROOT = Path(__file__).parents[2]
 
 
@@ -29,9 +31,9 @@ def test_wheel_ships_all_doc_guides_and_gcd_example(wheel):
     with zipfile.ZipFile(wheel) as archive:
         distribution, version, _ = wheel.name.split("-", 2)
         data = f"{distribution}-{version}.data/data"
-        for stem in ("config-ref", "user-guide", "tutorial"):
+        for topic in GUIDE_STEMS:
             for lang in ("en", "cn"):
-                path = f"guides/ecc-{stem}.{lang}.md"
+                path = f"guides/{guide_filename(topic, lang)}"
                 assert archive.read(f"{data}/{path}") == (REPO_ROOT / "docs" / path).read_bytes()
         example = "examples/gcd/gcd.v"
         assert archive.read(f"{data}/{example}") == (REPO_ROOT / "docs" / example).read_bytes()
@@ -93,6 +95,10 @@ def test_wheel_cli_resources(wheel, tmp_path, layout):
     assert (
         run("doc", "config", "--plain")
         == (REPO_ROOT / "docs/guides/ecc-config-ref.en.md").read_bytes()
+    )
+    assert (
+        run("doc", "tuning", "--lang", "cn", "--plain")
+        == (REPO_ROOT / "docs/guides/project-tuning.md").read_bytes()
     )
     target = tmp_path / "packaged-gcd"
     run("init", str(target), "--example", "gcd")

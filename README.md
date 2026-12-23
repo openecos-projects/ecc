@@ -253,7 +253,7 @@ new project and workspace with this ECC.
 | `ecc init <name>` | Create a project skeleton and `ecc.toml` |
 | `ecc check` | Validate RTL, constraints, PDK, tools, and config |
 | `ecc doctor` | Probe host environment: PDK, yosys (+slang), bundled tools |
-| `ecc doc <topic>` | Read the bundled guides (`config` reference, `ug` user guide, `tutorial`) in the terminal |
+| `ecc doc <topic>` | Read the bundled guides (`config` reference, `ug` user guide, `tutorial`, `tuning`) in the terminal |
 | `ecc rtl import` | Copy RTL, a filelist or a frontend handoff into the project |
 | `ecc capabilities` | List discovered tool adapters and flows |
 | `ecc area-estimate` | Estimate mapped cell area with Yosys |
@@ -275,7 +275,7 @@ new project and workspace with this ECC.
 | `ecc report` | Write summaries, QoR comparisons and checklists or inspect step evidence |
 | `ecc report snapshot` | Save the committed Engineering Snapshot to a new external JSON file |
 | `ecc report project` | Rank all declared workspaces by saved QoR and display flow/step/checker states |
-| `ecc report quality` | [Inspect step evidence, compare project workspaces and preview parameter changes](docs/guides/quality.md) |
+| `ecc report tuning` | [Compare measured PPA, choose the next experiment and preview resource costs](docs/guides/project-tuning.en.md) |
 | `ecc compare run` | Compare two saved Engineering Snapshot JSON files without running EDA |
 | `ecc sweep` | Run deterministic parameter sweeps |
 | `ecc explore` | Rank, export or promote sweep candidates |
@@ -299,9 +299,9 @@ owner cannot be discovered. Workspace-scoped parameter commands now default to t
 workspace when invoked there. Run them from the project root for project scope.
 See [user guide §1.1](docs/guides/ecc-user-guide.en.md).
 
-The full guides ship with the CLI and work offline: `ecc doc ug` (user guide,
-`--lang cn` for 中文), `ecc doc config` (configuration reference), and
-`ecc doc tutorial` (step-by-step first flow).
+Use `ecc doc ug`, `ecc doc config`, `ecc doc tutorial` and `ecc doc tuning`
+to read the bundled guides offline. Add `--lang cn` for Chinese.
+`ecc report quality` remains an alias for `ecc report tuning`.
 
 
 ## Features

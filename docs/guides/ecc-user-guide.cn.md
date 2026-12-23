@@ -199,9 +199,10 @@ ecc doc config              # 完整配置参考（渲染输出）
 ecc doc ug --lang cn        # 本指南的中文版
 ecc doc config --plain      # 原始 markdown，逐字节输出
 ecc doc tutorial
+ecc doc tuning --lang cn    # 用本项目的工作区记录规划下一轮实验
 ```
 
-- 主题有 `config`（配置参考）、`ug`（用户指南）和 `tutorial`（教程）。`--lang` 选择 `en`（默认）或 `cn`。
+- 主题有 `config`（配置参考）、`ug`（用户指南）、`tutorial`（教程）和 `tuning`（项目调优）。`--lang` 选择 `en`（默认）或 `cn`。
 - 终端下渲染输出带高亮并进入分页器翻阅（`$PAGER`，回退到 `less`/`more`；未设置 `LESS` 时默认 `LESS=FRX`，保证 `less` 下颜色生效）；管道场景全量直出、不带颜色。
 - 非法的主题/语言取值由参数校验拒绝（退出码 2）。
 - 管道输出保留 unicode 渲染版式；`--plain` 原样输出原始 markdown，适合脚本处理。
@@ -225,7 +226,7 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | 命令 | 用途 | 章节 |
 |---|---|---|
 | `ecc version` | 查看运行时、组件与工具版本（`--json` 输出机器可读契约） | §2 |
-| `ecc doc TOPIC` | 终端阅读内置指南（`config` / `ug` / `tutorial`） | §1.5 |
+| `ecc doc TOPIC` | 终端阅读内置指南（`config` / `ug` / `tutorial` / `tuning`） | §1.5 |
 | `ecc gdsview` | 在 KLayout 中打开 workspace step 的 GDS | §13 |
 | `ecc defview` | 从 DEF 或 DEF.GZ 生成几何数据 | §13.5 |
 | `ecc chipview` | 打开 workspace step 的 geometry snapshot | §14 |
@@ -255,7 +256,7 @@ eval "$(ecc --show-completion)"     # 自动探测当前 shell
 | `ecc workspace list / check / repair / execution / create / import / fork / archive / delete / reset-flow / refresh / reconcile-deletes` | workspace 生命周期管理；`fork` 从某一步骤延续已有 workspace | §8.5 |
 | `ecc signoff inspect / check / export` | 签核就绪度、质量门禁、导出签核包 | §11 |
 | `ecc report summary / qor / checklist / step / snapshot / project` | 设计总结、QoR 计分、清单、单步证据、快照、项目矩阵 | §12 |
-| `ecc report quality` | 比较实测 PPA 并预览参数变化 | §12.8 |
+| `ecc report tuning` | 比较实测 PPA 并预览参数变化 | §12.8 |
 | `ecc compare run` | 比较两份 Engineering Snapshot | §12.6 |
 | `ecc reproducible export / inspect / verify / report` | 可复现证据包的导出/查看/校验/汇总 | §11.5 |
 | `ecc sweep create / show / list / run / compare / verify` | 确定性参数扫描 | §11.5 |
@@ -1251,6 +1252,12 @@ fork 的快照使用目标 workspace ID，初始 revision 为 1。
 随后可用 `ecc param edit --workspace trial` 或
 `ecc param apply --workspace trial --set KEY=VALUE ...` 修改目标参数，不影响源 workspace。
 
+例如，计划复用布线前的步骤时，在[项目调优](project-tuning.md)中先核对 `parameters.preview.firstAffected`。
+只有最早影响步骤确实为 `routing` 时，才适合以 `workspace fork --from routing` 验证这次布线修改。
+在派生工作区应用参数后，`run --resume` 继续原范围，`run --from routing --to sta` 则只执行到 STA。
+复用前应检查父工作区来源、保留步骤的代次、清单和产物路径。遇到 `Invalid committed design path`
+时保留现场并排查来源。不要手工改写 `.generations` 中已封存的 `rsp.json` 或绕过清单校验。
+
 不给 TARGET 时（在终端中、文本输出），`ecc workspace fork [SOURCE]` 会询问缺少的部分：
 源 workspace（列出各自的状态、已完成步骤数以及 fork 来源）、从哪一步重跑（`t` 还可选择
 最后构建的步骤，相当于 `--to`）以及名称（建议一个未用的 `<SOURCE>-<n>`）。步骤表标出
@@ -1515,6 +1522,7 @@ ecc param list                      # 简明列表：旧参数 + 已显式覆盖
 ecc param list --step cts           # 查看一个步骤的完整已审核 schema
 ecc param list --all                # 查看完整 schema（含所有模板直配字段）
 ecc param show KEY                  # 查看单个参数（值/默认/来源/类型/范围/映射）
+ecc param show KEY --json           # 核对 firstAffected 与 support
 ecc param set KEY VALUE             # 写入 ecc.toml（保留注释与格式）
 ecc param unset KEY                 # 移除覆盖，恢复默认值
 ecc param diff                      # 只显示与默认值不同的参数
@@ -1636,6 +1644,8 @@ mode = "die_size"
 [pdk.overrides]
 tech = "prtech/techLEF/N551P6M_ecos.lef"
 ```
+
+`ecc param show KEY --json` 和 `ecc param list --all --json` 返回 `firstAffected` 和 `support`。前者按所选流程给出最早受影响的步骤。后者记录原生支持的依据与调优资格。已登记的参数可能未被工具读取。详见[项目调优](project-tuning.md)。
 
 旧的语义参数（13 个）保持原有名称和含义；所有工具模板中经过审核的静态字段均由每个步骤的 `config_params/*.py` schema 提供。用 `ecc param list --step <step>` 或 `ecc param list --all` 获取当前版本的完整清单和类型；列表与对象值必须使用 JSON 字面量，例如 `ecc param set cts.routing_layer '[4, 5]'`。
 
@@ -2068,12 +2078,12 @@ ecc diagnose run --project /path/to/project --workspace ws_0012 --json
 signoff 的 QoR gate 使用同样的分数读取规则。缺失、未评级或无效分数不会被视为可用 QoR，
 损坏 checklist 不会被诊断为 passed；执行完成与 checklist blocked 会分别报告。
 
-## 12. report — 设计总结、QoR 总分、checklist 与单步证据
+## 12. report — 设计总结、QoR 总分、checklist、步骤证据与项目调优
 
 ```bash
 ecc report summary [-o PATH] [--project DIR] [--workspace NAME] [--plain]
 ecc report qor [--compare BASELINE] [-o PATH] [--project DIR] [--workspace NAME] [--plain|--json]
-ecc report quality [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
+ecc report tuning [--project DIR] [--workspace ID] [--compare ID] [--plain|--json]
 ecc report checklist [-o PATH] [同样的 selector 与输出选项]
 ecc report step    [STEP] [--section feature|analysis|checklist|outputs]... [同样的 selector 与输出选项]
 ecc report snapshot --output PATH [--project DIR] [--workspace NAME] [--plain|--json]
@@ -2526,16 +2536,17 @@ workspace_step、checker_count、warning。关联以 workspace_id 与 step/tool 
 项目正在运行时并不锁定所有工作区，不承诺跨文件/工作区原子视图；可在运行结束
 后重新查询。要生成或保存单工作区结果，继续使用已有 run/report/snapshot 命令。
 
-### 12.8 quality — 项目证据与调参预览
+### 12.8 tuning — 项目调优
 
 ```bash
-ecc report quality --project gcd --workspace trial --compare baseline \
-  --objective active_std_cell_area --set timing_opt.hold_margin=0.05 --json
+ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" --compare "$BASELINE" \
+  --objective active_std_cell_area --objective sta_setup_wns --json
 ```
 
-使用同一项目中登记的工作区 ID。命令读取已提交的证据，不启动工具或应用更改。默认文本和 `--plain` 展示实测与资源估算，`--json` 读取 `[0].quality`。
+使用同一项目中登记的工作区 ID。默认文本和 `--plain` 展示 PPA 实测、调参依据和资源估算。兼容别名 `ecc report quality` 使用相同参数和输出格式。`--json` 的 `[0].quality.tuning` 给出下一步动作和理由，`selection` 至多提供一个待预览的参数变化。没有该字段的旧报告只能用作参考。
+`--set` 仅做预览。命令不启动 EDA 或应用参数。评分见 `ecc report qor`，签核仍使用 `ecc signoff`。
 `--objective METRIC` 最多指定三个目标，`--constraint` 最多指定 16 个含 `metric`、`operator`、`value`、`unit` 的 JSON 对象，`--set KEY=VALUE` 最多预览 16 个不同参数。
-`--history-limit` 指定其他工作区数量（1–64，默认 16）。仅 `--refresh-index` 或 `--clear-index` 会修改本地索引。集成端可传隐藏选项 `--expected-revision N`，过期预览会返回 `QUALITY_STALE`（退出码 1）。比较规则和采样限制见[项目芯片质量分析](quality.md)。
+`--history-limit` 指定其他工作区数量（1–64，默认 16）。仅 `--refresh-index` 或 `--clear-index` 会修改本地索引。集成端可传隐藏选项 `--expected-revision N`，过期预览会返回 `QUALITY_STALE`（退出码 1）。比较规则和采样限制见[项目调优](project-tuning.md)，可离线运行 `ecc doc tuning --lang cn`。
 
 ## 13. gdsview — 在 KLayout 中打开 GDS
 

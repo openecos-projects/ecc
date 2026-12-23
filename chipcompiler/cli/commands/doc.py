@@ -14,6 +14,7 @@ class DocTopic(str, Enum):
     config = "config"
     ug = "ug"
     tutorial = "tutorial"
+    tuning = "tuning"
 
 
 class DocLanguage(str, Enum):
@@ -24,14 +25,14 @@ class DocLanguage(str, Enum):
 def register_doc_commands(app: typer.Typer) -> None:
     app.command(
         "doc",
-        help="Show a bundled guide (config, ug, tutorial)",
+        help=f"Show a bundled guide ({', '.join(docs.GUIDE_STEMS)})",
     )(doc_cmd)
 
 
 def doc_cmd(
     topic: Annotated[
         DocTopic,
-        typer.Argument(help="Guide to show: config reference, user guide (ug), or tutorial"),
+        typer.Argument(help="Configuration, user guide (ug), tutorial or project tuning"),
     ],
     *,
     lang: Annotated[DocLanguage, typer.Option("--lang", help="Guide language")] = DocLanguage.en,
@@ -51,7 +52,7 @@ def doc_cmd(
         raise typer.Exit(1) from None
     except UnicodeDecodeError:
         typer.echo(
-            f"Error: guide is not valid UTF-8: {docs.GUIDE_STEMS[topic.value]}.{lang.value}.md",
+            f"Error: guide is not valid UTF-8: {docs.guide_filename(topic.value, lang.value)}",
             err=True,
         )
         raise typer.Exit(1) from None

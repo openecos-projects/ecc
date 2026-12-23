@@ -847,7 +847,7 @@ ecc report snapshot --workspace default -o comparisons/before.json   # 冻结对
 
 | 优化目标 | 先看这些参数 | 权衡 |
 |---|---|---|
-| 时序（P） | `design.frequency_mhz`（100.0）目标频率；时钟树 `cts.max_fanout`（32）、`cts.skew_bound`（0.08 ns）、`cts.max_buf_tran`（0.5 ns）、`cts.routing_layer`（[4,5]）；`route.top_layer`（MET5，更高层金属 RC 更低）；`route.RT.-enable_timing`（"0"，时序驱动布线开关） | 提频 → 综合与时序压力增大，面积功耗通常变差；时钟树约束更紧 → buffer 更多、插入延迟与功耗上升 |
+| 时序（P） | `design.frequency_mhz`（100.0）目标频率；时钟树 `cts.max_fanout`（32）、`cts.skew_bound`（0.08 ns）、`cts.max_buf_tran`（0.5 ns）、`cts.routing_layer`（[4,5]）；`route.top_layer`（MET5，更高层金属 RC 更低） | 提频 → 综合与时序压力增大，面积功耗通常变差；时钟树约束更紧 → buffer 更多、插入延迟与功耗上升 |
 | 面积（A） | `floorplan.core_util`（0.4）核利用率；`floorplan.aspect_ratio`（1.0）与 `floorplan.core_margin`（[2,2] µm）；`place.target_density`（0.4）布局密度 | 利用率/密度更高 → die 更小，但布线拥挤、时序与 DRC 风险上升 |
 | 功耗（W） | 无独立旋钮，主要由目标频率与时钟结构间接决定：`design.frequency_mhz`、`cts.*` buffer 策略 | 想让 QoR 给功耗打分，可用 `ecc param set qor.power_budget_w 0.5 --workspace NAME` 申报预算（单位瓦，见 [QoR 参考手册 §8](ecc-qor-ref.cn.md)） |
 | 可布线性 | `place.cell_padding_sites`（1，site 宽度倍数）、`place.routability_opt_flag`（1）、`route.top_layer`（可用层越高资源越多） | padding 越大 → 布线越容易、面积越大 |
@@ -907,12 +907,14 @@ ecc param unset placement:place.target_density --workspace exp-area      # 不�
 
 `ecc report qor` 生成的文本报告（`<workspace>/signoff/<design>_qor_report.txt`）除了总分，还包含**确定性诊断**和**按优先级排序的干预假设**——不确定下一步改什么时，先读它：
 
-- `timing` 维度低 / setup 违例 → 目标频率是否过紧（`design.frequency_mhz`）、CTS skew（`cts.skew_bound`）、时序驱动布线（`route.RT.-enable_timing`）；
+- 遇到 setup 违例时，核对 `design.frequency_mhz`、`cts.skew_bound` 和实际违例路径。
 - `area` 维度低 → `floorplan.core_util`、`place.target_density`；
-- DRC / 拥塞问题 → 降低密度、增大 `place.cell_padding_sites`，或把 `route.top_layer` 提到 MET6 增加布线层资源；
+- 遇到 DRC 或拥塞问题时，核对热点、布线后的分层溢出和独立 DRC 总数。单条 DRC 或早期告警不足以判定需要扩面积。
 - 想看单步细节：`ecc report step placement --section analysis`（该步全部指标）、`ecc report step drc --section analysis`（DRC 计数与质量门禁）。
 
 评分权重档案（`balanced` / `timing_critical` / `low_power` / `area_optimized`）、公式与 JSON 契约见 [QoR 参考手册](ecc-qor-ref.cn.md)。
+
+用 `ecc param show KEY --json` 检查参数的原生支持和最早影响步骤。想用本项目已有工作区的实测结果规划下一轮实验，先看[项目调优](project-tuning.md)。运行 `ecc report tuning` 可比较 PPA、查看步骤耗时和内存。这里的 `--set` 仅预览变更范围和成本。
 
 ### 7.6 批量扫描：sweep（进阶）
 
@@ -930,7 +932,7 @@ ecc explore rank --name density         # passed 优先、QoR 降序排名
 ### 7.7 新手避坑
 
 - **一次只改一个参数**，否则 compare 结果无法归因；多参数联合探索交给 §7.6 的 sweep；
-- `--set` 只在**新建** workspace 时生效（看到 `set_requires_fresh_run` 就是这个原因）；改已有 workspace 用 `ecc param set ... --workspace` 或 `--overwrite`；
+- `ecc run --set` 只在**新建** workspace 时生效（看到 `set_requires_fresh_run` 就是这个原因）；改已有 workspace 用 `ecc param set ... --workspace` 或 `--overwrite`；
 - PPA 是权衡，单项变好不等于整体变好：综合判断以 `ecc report qor` + `ecc signoff check` 为准；
 - 不要手工编辑 workspace 里的生成物（`config/*.json`、`macro_location.tcl`）——重跑会被覆盖，或触发 `derived_configs_modified`；一切改动走 `ecc param` / `ecc macro` / `ecc.toml`。
 

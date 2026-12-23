@@ -26,10 +26,12 @@ from chipcompiler.cli.core.project_report_inputs import ReportProjectInput
 from chipcompiler.cli.core.snapshot_inputs import ReportSnapshotInput
 
 report_app = create_app(
-    help="Review project quality, QoR, checklists and step evidence or save reports and snapshots"
+    help="Review project tuning, QoR, checklists and step evidence or save reports and snapshots"
 )
 
-report_app.command("quality")(quality_cmd)
+report_app.command("tuning")(quality_cmd)
+# Existing clients use the original spelling and the same JSON envelope.
+report_app.command("quality", hidden=True)(quality_cmd)
 
 OutputPathOption = Annotated[
     str | None,
