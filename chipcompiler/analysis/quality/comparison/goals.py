@@ -4,17 +4,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from chipcompiler.analysis.pareto import Objective, rank_points
-from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY
-from chipcompiler.analysis.quality.measurements import POWER, measured_number, unit
+from chipcompiler.analysis.quality.measurements import QUALITY_METRICS, measured_number
 from chipcompiler.utility.json import finite_number
 
-# power_analysis exports this precise dynamic + leakage sum, separately from
-# the rounded tool total and the synthesis estimate. Never mix the three.
-_METRICS = {**METRIC_REGISTRY, POWER: (unit(POWER), "lower_is_better")}
 _DIRECTION = {"higher_is_better": "maximize", "lower_is_better": "minimize"}
 _CATALOG = {
     key: {"metric": key, "unit": unit, "direction": _DIRECTION.get(polarity, "observe")}
-    for key, (unit, polarity) in _METRICS.items()
+    for key, (unit, polarity) in QUALITY_METRICS.items()
     if unit
 }
 

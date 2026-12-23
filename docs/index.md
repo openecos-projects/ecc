@@ -22,6 +22,7 @@ The `ecc` command-line tool ships bilingual guides (`.en.md` / `.cn.md`):
   - `schema_version` registry for `home/` files
 
 - **[Agent guide](../chipcompiler/docs/ecc-agent-guide.en.md)** / **[Agent 指南](../chipcompiler/docs/ecc-agent-guide.cn.md)** — run monitoring, failure evidence and recovery
+- **[项目芯片质量分析](quality.md)** — project history, step resources, constraints and read-only tuning previews
 - **[QoR reference](../chipcompiler/docs/ecc-qor-ref.en.md)** / **[QoR 参考](../chipcompiler/docs/ecc-qor-ref.cn.md)** — scoring, feasibility gates and evidence
 - **[Sweep reference](../chipcompiler/docs/ecc-sweep-ref.en.md)** / **[Sweep 参考](../chipcompiler/docs/ecc-sweep-ref.cn.md)** — experiment plans, ranking and promotion
 - **[PPA exploration guide](../chipcompiler/docs/ecc-ppa-dse-guide.en.md)** / **[PPA 探索指南](../chipcompiler/docs/ecc-ppa-dse-guide.cn.md)** — comparing and revalidating candidates

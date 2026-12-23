@@ -11,10 +11,38 @@ from chipcompiler.analysis.qor.metrics_contract import (
 from chipcompiler.analysis.qor.physical import count, lvs_count
 from chipcompiler.analysis.qor.summary_contract import is_supported_summary, summary_gates
 from chipcompiler.data.artifacts.names import QOR_METRICS_PATH, QOR_SUMMARY_PATH
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
 
 from .reader import Workspace, identifier, label, mapping, quantity, records
 
+# Keep quality projections separate from the existing QoR score registry.
+# The power metric is the recorded sum of dynamic and leakage, not the
+# independently rounded tool display total or a synthesis estimate.
 POWER = "power_analysis_computed_total_uw"
+_PRE_FILL = (StepEnum.PLACEMENT, StepEnum.CTS, SkippableStepEnum.TIMING_OPT, StepEnum.ROUTING)
+_AREA = {"std_cell_area": "active_std_cell_area", "std_cell_count": "active_std_cell_count"}
+_ACTIONS = {
+    f"{SkippableStepEnum.TIMING_OPT.value}_{name}": f"sizer_{name}"
+    for name in ("added_instances", "removed_instances", "changed_masters")
+}
+QUALITY_METRICS = {
+    **METRIC_REGISTRY,
+    POWER: ("uW", "lower_is_better"),
+    "active_std_cell_area": ("um^2", "lower_is_better"),
+    "active_std_cell_count": ("count", "trend_only"),
+    **{name: ("count", "trend_only") for name in _ACTIONS.values()},
+}
+
+
+def _projection(step: dict, key: str) -> str | None:
+    name = step["name"]
+    if key in METRIC_REGISTRY or (name == StepEnum.POWER_ANALYSIS and key == POWER):
+        return key
+    if name in _PRE_FILL and key in _AREA:
+        return _AREA[key]
+    if name == SkippableStepEnum.TIMING_OPT and step.get("tool") == ToolName.SIZER:
+        return _ACTIONS.get(key)
+    return None
 
 
 def number(raw: object) -> int | float | None:
@@ -29,7 +57,7 @@ def number(raw: object) -> int | float | None:
 
 
 def unit(key: str) -> str:
-    return "uW" if key == POWER else METRIC_REGISTRY.get(key, ("", ""))[0]
+    return QUALITY_METRICS.get(key, ("", ""))[0]
 
 
 def measured_number(key: str, raw: object) -> int | float | None:
@@ -40,7 +68,7 @@ def measured_number(key: str, raw: object) -> int | float | None:
         value is None
         or not canonical
         or metric_range_violation(key, value)
-        or (canonical == "uW" and value < 0)
+        or (canonical in ("uW", "um^2", "count") and value < 0)
         or (canonical == "count" and int(value) != value)
     ):
         return None
@@ -73,10 +101,11 @@ def _metrics(ws: Workspace, step: dict, metrics: dict, result: Measurements) -> 
             and row.get("unit") != index.records[key].get("unit")
         ):
             conflicts.add(key)
-    for key, row in index.records.items():
-        if not identifier(key) or not unit(key):
+    for recorded, row in index.records.items():
+        key = _projection(step, recorded)
+        if not key or not unit(key):
             continue
-        if key in conflicts:
+        if recorded in conflicts:
             result.values.pop(key, None)
             result.metric_sources.pop(key, None)
             ws.issue("metric_source_conflict", key, step["name"])
@@ -121,6 +150,12 @@ def measure(ws: Workspace) -> Measurements:
         if not ws.generation_ok(step) or folder is None:
             result.invalid_steps.add(name)
             continue
+        # Area and cell count represent one measured pre-filler stage.
+        # Never combine the last area with the cell count of an earlier stage.
+        if name in _PRE_FILL:
+            for area_key in _AREA.values():
+                result.values.pop(area_key, None)
+                result.metric_sources.pop(area_key, None)
         metrics = mapping(ws.read_json(folder / QOR_METRICS_PATH))
         summary = mapping(ws.read_json(folder / QOR_SUMMARY_PATH))
         if (

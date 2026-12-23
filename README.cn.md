@@ -240,6 +240,7 @@ ecc run --project gcd --workspace recovered --resume
 | `ecc report` | 生成设计总结、QoR、签核清单和步骤报告 |
 | `ecc report snapshot` | 将已提交的 Engineering Snapshot 保存为工作区外的新 JSON 文件 |
 | `ecc report project` | 按已有 QoR 分数降序列出全部工作区及 flow、step、checker 状态矩阵 |
+| `ecc report quality` | [分析步骤证据、比较项目工作区、预览调参和资源开销](docs/quality.md) |
 | `ecc compare run` | 只读比较两份保存的 Engineering Snapshot JSON，不启动 EDA |
 | `ecc version` | 显示 ECC 运行时和组件版本 |
 | `ecc gdsview` | 打开 workspace 指定 step 的 GDS 版图查看器 |
