@@ -30,7 +30,7 @@ def apply_config_overrides(config_paths: dict[str, Path], parameters: dict) -> N
         # tool configuration with only the patch on a corrupt or missing
         # file. An unreadable target must abort the whole override set.
         config = _read_json_strict(config_path)
-        _merge_config_patch(config, patch)
+        merge_config_patch(config, patch)
         original = config_path.read_bytes() if config_path.is_file() else None
         staged.append((config_path, config, original))
 
@@ -107,10 +107,10 @@ def config_path_for_key(config_paths: dict[str, Path], config_key: object) -> Pa
     return matches[0] if len(matches) == 1 else None
 
 
-def _merge_config_patch(config: dict, patch: dict) -> None:
+def merge_config_patch(config: dict, patch: dict) -> None:
     for key, value in patch.items():
         existing = config.get(key)
         if isinstance(existing, dict) and isinstance(value, dict):
-            _merge_config_patch(existing, value)
+            merge_config_patch(existing, value)
         else:
             config[key] = value

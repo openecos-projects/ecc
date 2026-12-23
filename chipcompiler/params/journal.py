@@ -1,8 +1,9 @@
 """Workspace-local parameter edits, their baseline journal and rebuild carry-over."""
 
 import os
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from copy import deepcopy
+from typing import TypeGuard
 
 from chipcompiler.data.config_params.floorplan import FLOORPLAN_MODE_PARAMS
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema, validate_value
@@ -28,6 +29,7 @@ from chipcompiler.data.workspace.parameters import (
     workspace_param_value,
 )
 from chipcompiler.data.workspace.sdc_inputs import EXPLICIT_FREQUENCY_KEY
+from chipcompiler.utility.json import JsonObject
 
 __all__ = [
     "FLOORPLAN_MODE_PARAMS",
@@ -45,15 +47,25 @@ __all__ = [
 ]
 
 
+def _is_dict(value: object) -> TypeGuard[dict]:
+    return isinstance(value, dict)
+
+
+def _entries(value: object) -> Iterator[dict]:
+    """Iterate object entries of a JSON array without copying a mutable journal."""
+    if isinstance(value, list):
+        for item in value:
+            if _is_dict(item):
+                yield item
+
+
 def _pdk_relative_liberty(entries: object, pdk_root: str) -> object:
     """``sta.liberty`` entries with paths under *pdk_root* in their PDK-relative form."""
     root = pdk_root.rstrip(os.sep)
     if not root or not isinstance(entries, list):
         return entries
     rebound = deepcopy(entries)
-    for entry in rebound:
-        if not isinstance(entry, dict):
-            continue
+    for entry in _entries(rebound):
         for field in ("path", "min_path"):
             paths = entry.get(field)
             if isinstance(paths, list):
@@ -98,7 +110,7 @@ def carried_parameters(parameters: Mapping[str, object], pdk_root: str = "") -> 
         else:
             parent, child = next(iter(schema.maps_to.items()))
             nested = carried.setdefault(parent, {})
-            if isinstance(nested, dict):
+            if _is_dict(nested):
                 nested[child] = deepcopy(value)
     for key in (
         CONFIG_OVERRIDES_KEY,
@@ -117,22 +129,24 @@ def carried_parameters(parameters: Mapping[str, object], pdk_root: str = "") -> 
 def _explicit_parameters(parameters: Mapping[str, object]) -> set[str]:
     """Parameters set at creation (recorded sources) or by a workspace edit (journal)."""
     sources = parameters.get(PARAM_SOURCES_KEY)
-    explicit = set(sources) if isinstance(sources, Mapping) else set()
+    explicit = (
+        {key for key in sources if isinstance(key, str)} if isinstance(sources, Mapping) else set()
+    )
     records = parameters.get(WORKSPACE_PARAM_OVERRIDES_KEY)
-    for record in records if isinstance(records, list) else []:
-        if isinstance(record, dict) and isinstance(record.get("key"), str):
+    for record in _entries(records):
+        if isinstance(record.get("key"), str):
             explicit.add(record["key"])
     return explicit
 
 
 def _rebind_liberty(carried: dict[str, object], pdk_root: str) -> None:
     patch = carried.get(CONFIG_OVERRIDES_KEY)
-    sta = patch.get("sta") if isinstance(patch, dict) else None
-    if isinstance(sta, dict) and "liberty" in sta:
+    sta = patch.get("sta") if _is_dict(patch) else None
+    if _is_dict(sta) and "liberty" in sta:
         sta["liberty"] = _pdk_relative_liberty(sta["liberty"], pdk_root)
     records = carried.get(WORKSPACE_PARAM_OVERRIDES_KEY)
-    for record in records if isinstance(records, list) else []:
-        if isinstance(record, dict) and record.get("key") == "sta.liberty":
+    for record in _entries(records):
+        if record.get("key") == "sta.liberty":
             for field in ("value", "baseline"):
                 if field in record:
                     record[field] = _pdk_relative_liberty(record[field], pdk_root)
@@ -157,21 +171,21 @@ def invalid_carried_parameters(
             continue
         stored = stored_value(carried, schema.maps_to)
         if stored is not MISSING:
-            errors.extend(validate_value(stored, schema, pdk))
+            errors.extend(validate_value(stored, schema, pdk, resolved=True))
     records = carried.get(WORKSPACE_PARAM_OVERRIDES_KEY)
-    for record in records if isinstance(records, list) else []:
-        if not isinstance(record, dict) or "value" not in record:
+    for record in _entries(records):
+        if "value" not in record:
             continue
-        schema = lookup_schema(str(record.get("key", "")))
-        if schema is not None and schema.pdk_target is None:
-            errors.extend(validate_value(record["value"], schema, pdk))
+        spec = lookup_schema(str(record.get("key", "")))
+        if spec is not None and spec.pdk_target is None:
+            errors.extend(validate_value(record["value"], spec, pdk, resolved=True))
     for values in step_values(carried).values():
         for param, value in values.items():
-            schema = lookup_schema(param)
-            if schema is not None:
-                errors.extend(validate_value(value, schema, pdk))
-    patch = carried.get(CONFIG_OVERRIDES_KEY)
-    if isinstance(patch, Mapping):
+            spec = lookup_schema(param)
+            if spec is not None:
+                errors.extend(validate_value(value, spec, pdk, resolved=True))
+    patch = JsonObject(carried.get(CONFIG_OVERRIDES_KEY))
+    if patch:
         for schema in list_schemas():
             target = schema.config_target
             if target is None or schema.maps_to is not None or target.element is not None:
@@ -180,7 +194,7 @@ def invalid_carried_parameters(
             for key in target.json_path:
                 node = node.get(key, MISSING) if isinstance(node, Mapping) else MISSING
             if node is not MISSING:
-                errors.extend(validate_value(target.parse(node), schema, pdk))
+                errors.extend(validate_value(target.parse(node), schema, pdk, resolved=True))
     return errors
 
 
@@ -191,8 +205,8 @@ def _invalid_carried_steps(
     records = carried.get(WORKSPACE_PARAM_OVERRIDES_KEY)
     scoped.extend(
         (str(record["step"]), str(record.get("key", "")))
-        for record in (records if isinstance(records, list) else [])
-        if isinstance(record, dict) and record.get("step") is not None
+        for record in _entries(records)
+        if record.get("step") is not None
     )
     errors: list[str] = []
     for step, param in dict.fromkeys(scoped):

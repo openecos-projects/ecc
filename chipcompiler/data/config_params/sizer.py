@@ -1,12 +1,35 @@
 """Public parameters for the ECC Sizer timing-optimization step."""
 
-from .common import config_param
+from .common import ParamSchema, config_param
+
+_VT_SUFFIXES = ("vt_suffixes",)
+_SETUP_RC = ("setup_stage", "global_routing_rc")
+_HOLD_RC = ("hold_stage", "global_routing_rc")
+_WIRE = ("hold_stage", "placement_wire_rc")
+_CORNER = (*_WIRE, "corner")
+_RESISTANCE = (*_WIRE, "resistance_ohm_per_um")
+_CAPACITANCE = (*_WIRE, "capacitance_pf_per_um")
+_WIRE_VALUES = (_RESISTANCE, _CAPACITANCE)
+_MODEL_INPUTS = (_VT_SUFFIXES, _SETUP_RC, _HOLD_RC, _CORNER, *_WIRE_VALUES)
+
+
+def is_model_input(schema: ParamSchema) -> bool:
+    """Library and interconnect characterization belongs to the experiment setup."""
+    target = schema.config_target
+    return target is not None and target.config_key == "sizer" and target.json_path in _MODEL_INPUTS
+
+
+def is_placement_wire_value(schema: ParamSchema) -> bool:
+    """Both optional wire coefficients require a positive value when supplied."""
+    target = schema.config_target
+    return target is not None and target.config_key == "sizer" and target.json_path in _WIRE_VALUES
+
 
 SCHEMAS = (
     config_param(
         "timing_opt.vt_suffixes",
         "sizer",
-        ("vt_suffixes",),
+        _VT_SUFFIXES,
         [],
         applies="timing_optimization",
         description="Ordered VT cell-name suffixes, slow to fast, for the Sizer hold-only pass.",
@@ -15,7 +38,7 @@ SCHEMAS = (
     config_param(
         "timing_opt.setup_global_routing_rc",
         "sizer",
-        ("setup_stage", "global_routing_rc"),
+        _SETUP_RC,
         {},
         applies="timing_optimization",
         description=(
@@ -49,7 +72,7 @@ SCHEMAS = (
     config_param(
         "timing_opt.global_routing_rc",
         "sizer",
-        ("hold_stage", "global_routing_rc"),
+        _HOLD_RC,
         {},
         applies="timing_optimization",
         description=(
@@ -63,7 +86,7 @@ SCHEMAS = (
     config_param(
         "timing_opt.placement_wire_rc_corner",
         "sizer",
-        ("hold_stage", "placement_wire_rc", "corner"),
+        _CORNER,
         "",
         applies="timing_optimization",
         description=(
@@ -74,23 +97,25 @@ SCHEMAS = (
     config_param(
         "timing_opt.placement_wire_resistance_ohm_per_um",
         "sizer",
-        ("hold_stage", "placement_wire_rc", "resistance_ohm_per_um"),
+        _RESISTANCE,
         0.0,
         applies="timing_optimization",
         unit="ohm/um",
         description=(
-            "Placement wire resistance in ohm/um for the selected hold-pass parasitic model."
+            "Placement wire resistance in ohm/um for the selected hold-pass parasitic model. "
+            "A supplied value must be positive and finite."
         ),
     ),
     config_param(
         "timing_opt.placement_wire_capacitance_pf_per_um",
         "sizer",
-        ("hold_stage", "placement_wire_rc", "capacitance_pf_per_um"),
+        _CAPACITANCE,
         0.0,
         applies="timing_optimization",
         unit="pF/um",
         description=(
-            "Placement wire capacitance in pF/um for the selected hold-pass parasitic model."
+            "Placement wire capacitance in pF/um for the selected hold-pass parasitic model. "
+            "A supplied value must be positive and finite."
         ),
     ),
 )

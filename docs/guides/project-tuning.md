@@ -86,6 +86,8 @@ ecc report tuning --project "$PROJECT" --workspace "$WORKSPACE" \
 - `recommendable` 仅表示通过静态筛选。即使原生接口支持该字段，也需核对本次工具是否读取了它，以及独立对照是否有收益。`consumption=unknown` 和 `improved=null` 表示尚无此类结论。生成配置和步骤记录本身无法证明两者。
 - `consumption=observed` 要求当前已提交代次有对应尝试的回执，且步骤参数、生成配置和原生选项报告一致。iRT 核对 JSON 输入。Sizer 按参数核对本次全部成功的 Hold 调用。Setup 和驱动修复的同名行、合并日志、其他代次回执不能用来证明当前 Hold 设置。原生使用 SPEF 回退时不能据此认定指定的 RC 模式生效。缺少回执时保留未知。
 - `timing_opt.hold_margin` 以 ns 为单位，允许为零，拒绝负值。完整流程中此参数和 `timing_opt.hold_rc_mode` 的最早失效步骤均为 `timing_optimization`。
+- Sizer 的 VT 后缀、RC 角和标定值属于模型输入，不参与自动推荐。手动更换模型时请使用对应 PDK 的标定数据。预览会按同一批修改的最终模式检查依赖。选择 `global_routing` 需要有效的分层 RC。选择 `placement` 时可以省略整对线阻与线容，显式配置时则要同时提供角名和两个有限正数。旧账本中表示未配置的零仍可读取。只改未启用的模型会返回 `parameter_not_applicable`。
+- `scope.fullFlow=true` 表示受检查的流程范围覆盖到末步。派生工作区即使完成 Harden，原签核记录仍可能限定为 `continued_from_step`。调优结果会保留 `states.delivery=not_requested`，该记录可供筛选和复验。交付前另行核对完整 RTL2GDS 签核包。
 
 以下是 `ecc param show route.RT.-enable_timing --json` 在一个 ECC 构建中的首条记录节选。`sourceVersion` 标识核查过的 ecc-tools 源码版本。升级后请重新查询。
 

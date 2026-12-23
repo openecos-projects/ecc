@@ -2,8 +2,10 @@
 
 import json
 import math
+from typing import cast
 
 from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.config_params.sizer import is_placement_wire_value
 
 _AUTO_FLAGS = {"place.use_bb", "place.macro_place_flag"}
 
@@ -66,7 +68,7 @@ def validate_schema_type(value: object, schema: ParamSchema) -> tuple[object, st
                 )
         if element_type == "float":
             try:
-                return [float(item) for item in value], None
+                return [float(item) for item in cast(list[int | float], value)], None
             except OverflowError:
                 return value, f"expected list[float] for {key}, value too large to represent"
         return value, None
@@ -127,7 +129,25 @@ def parse_value(raw: str, schema: ParamSchema) -> object:
     raise ValueError(f"unsupported type '{schema.type}' for {schema.param}")
 
 
-def validate_value(value: object, schema: ParamSchema, pdk: str | None = None) -> list[str]:
+def validate_value(
+    value: object, schema: ParamSchema, pdk: str | None = None, *, resolved: bool = False
+) -> list[str]:
+    """Validate edits strictly and allow the unset RC sentinel in resolved records.
+
+    Absent placement RC fields are represented by zero in historical projections.
+    An explicit zero would make the placement RC model invalid.
+    """
+    if is_placement_wire_value(schema):
+        number, error = validate_schema_type(value, schema)
+        if error:
+            return [error]
+        if (
+            isinstance(number, float)
+            and math.isfinite(number)
+            and number <= 0
+            and not (resolved and number == schema.default)
+        ):
+            return [f"value {value} must be positive for {schema.param}"]
     if value is None and schema.default is None:
         return []
     if schema.param in _AUTO_FLAGS:

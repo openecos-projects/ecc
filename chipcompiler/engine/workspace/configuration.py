@@ -23,6 +23,7 @@ from chipcompiler.engine.snapshot.store import (
 )
 from chipcompiler.engine.workspace.inspection import (
     _read_snapshot_metadata,
+    check_sizer_configuration,
 )
 from chipcompiler.engine.workspace.inspection import (
     read_workspace_configuration as read_workspace_configuration,
@@ -227,22 +228,23 @@ def _apply_workspace_parameters(
                 {"step": first_step, "state": selected.get("state") if selected else None},
             )
 
-    changed = False
     mode_changing = any(
         schemas[parameter].param == "floorplan.io_placer.mode" for parameter in normalized_sets
     )
+    changes = []
     for parameter, value in normalized_sets.items():
         schema, scope = schemas[parameter], scopes[parameter]
         if _should_apply_parameter(
             workspace, schema, value, scope=scope, mode_changing=mode_changing
         ):
             update_workspace_param_value(workspace, schema, value, step=scope)
-            changed = True
+            changes.append((schema, value))
     for parameter in unsets:
-        if unset_workspace_param(workspace, schemas[parameter], scopes[parameter]) is not None:
-            changed = True
+        restored = unset_workspace_param(workspace, schemas[parameter], scopes[parameter])
+        if restored is not None:
+            changes.append((schemas[parameter], restored[0]))
 
-    if not changed:
+    if not changes:
         if commit_step_output and "macro.placements" in (set_keys | unset_keys):
             _verify_published_macro_location(workspace)
         write_workspace_command(
@@ -253,6 +255,7 @@ def _apply_workspace_parameters(
             snapshot["workspaceRevision"],
         )
         return workspace
+    check_sizer_configuration(workspace, changes)
     if StepEnum.PLACEMENT.value in scopes.values():
         from chipcompiler.tools.ecc_dreamplace.builder import (
             validate_workspace_placement_parameters,
@@ -368,9 +371,8 @@ def _update_workspace_configuration(
             },
         )
 
-    changed = False
-    changed_schemas = []
     mode_changing = "floorplan.io_placer.mode" in parameters
+    changes = []
     for parameter, value in parameters.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -386,10 +388,9 @@ def _update_workspace_configuration(
             )
         if _should_apply_parameter(workspace, schema, normalized, mode_changing=mode_changing):
             update_workspace_param_value(workspace, schema, normalized)
-            changed = True
-            changed_schemas.append(schema)
+            changes.append((schema, normalized))
 
-    if not changed:
+    if not changes:
         write_workspace_command(
             target,
             command_id,
@@ -398,6 +399,8 @@ def _update_workspace_configuration(
             current["workspaceRevision"],
         )
         return workspace
+    check_sizer_configuration(workspace, changes)
+    changed_schemas = [schema for schema, _ in changes]
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
     from chipcompiler.data.workspace.refresh import refresh_workspace_config
@@ -524,9 +527,8 @@ def _update_workspace_step_configuration(
         )
     step, schemas = step_catalog(workspace, step_id)
     allowed = {schema.param: schema for schema in schemas}
-    changed = False
-    changed_schemas = []
     mode_changing = "floorplan.io_placer.mode" in patch
+    changes = []
     for parameter, value in patch.items():
         schema = lookup_schema(parameter)
         if schema is None or schema.pdk_target is not None:
@@ -545,10 +547,9 @@ def _update_workspace_step_configuration(
             workspace, schema, normalized, scope=scope, mode_changing=mode_changing
         ):
             update_workspace_param_value(workspace, schema, normalized, step=scope)
-            changed = True
-            changed_schemas.append(schema)
+            changes.append((schema, normalized))
 
-    if not changed:
+    if not changes:
         write_workspace_command(
             target,
             command_id,
@@ -557,6 +558,8 @@ def _update_workspace_step_configuration(
             snapshot["workspaceRevision"],
         )
         return workspace
+    check_sizer_configuration(workspace, changes)
+    changed_schemas = [schema for schema, _ in changes]
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
     from chipcompiler.data.workspace.refresh import refresh_workspace_config

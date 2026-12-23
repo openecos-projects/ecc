@@ -1,0 +1,88 @@
+"""Validate Sizer model edits against the final workspace configuration in memory."""
+
+from collections.abc import Iterable
+from copy import deepcopy
+
+from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.parameter_schema import ResolvedParam, build_config_overrides
+from chipcompiler.data.tool.sizer_rc import (
+    hold_rc_mode,
+    placement_wire_rc,
+    validate_global_routing_rc,
+)
+
+from .config_overrides import merge_config_patch
+
+
+class SizerEditError(ValueError):
+    def __init__(self, key: str, code: str, message: str):
+        self.key = key
+        self.code = code
+        super().__init__(f"{key}: {message}")
+
+
+def rc_edits(changes: Iterable[tuple[ParamSchema, object]]) -> list[ResolvedParam]:
+    """Only RC changes require a model profile. Leave unrelated edits independent."""
+    edits = []
+    for schema, value in changes:
+        target = schema.config_target
+        if (
+            target
+            and target.config_key == "sizer"
+            and target.json_path[1:2]
+            in (
+                ("global_routing_rc",),
+                ("placement_wire_rc",),
+                ("rc_mode",),
+            )
+        ):
+            edits.append(ResolvedParam(schema.param, value, schema.default, "workspace", schema))
+    return edits
+
+
+def validate_rc_edits(
+    config: dict | None, edits: list[ResolvedParam], *, require_active: bool
+) -> None:
+    """Use the same deep merge and mode-specific validators as the step builder.
+
+    Manual configuration may prepare an inactive model for a later switch.
+    A tuning preview must only suggest changes that affect the chosen mode.
+    """
+    if not edits:
+        return
+    key = edits[0].param
+    if not isinstance(config, dict):
+        raise SizerEditError(key, "missing_parameters", "Sizer configuration unavailable")
+    try:
+        result = deepcopy(config)
+        patch = build_config_overrides(edits)["sizer"]
+        merge_config_patch(result, patch)
+        if "setup_stage" in patch:
+            raw = result["setup_stage"]["global_routing_rc"]
+            if raw != {}:
+                validate_global_routing_rc(raw, stage="setup_stage")
+        if "hold_stage" not in patch:
+            return
+        changes = patch["hold_stage"]
+        hold = result["hold_stage"]
+        mode = hold_rc_mode(hold)
+        active = "placement_wire_rc" if mode == "placement" else "global_routing_rc"
+        for edit in edits:
+            target = edit.schema.config_target
+            if not target or target.json_path[:1] != ("hold_stage",):
+                continue
+            key = edit.param
+            if require_active and target.json_path[1] not in (active, "rc_mode"):
+                raise SizerEditError(key, "parameter_not_applicable", f"inactive in {mode} mode")
+        if active not in changes and "rc_mode" not in changes:
+            return
+        if mode == "placement":
+            pair = placement_wire_rc(hold)
+            if pair is None and require_active and active in changes:
+                raise SizerEditError(key, "parameter_not_applicable", "wire RC pair absent")
+        else:
+            validate_global_routing_rc(hold.get(active, {}), stage="hold_stage")
+    except SizerEditError:
+        raise
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise SizerEditError(key, "invalid_parameter", str(exc)) from exc
