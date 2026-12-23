@@ -704,6 +704,8 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 ### PDK
 
+对于 ICS55，ECC 仅支持[主线 v2（9T）](pdk.md)。若 PDK 根目录存在 `VERSION` 文件，内容必须为 `ics55-v2`。没有该文件的本地目录也按 9T 布局校验。
+
 `chipcompiler/data/pdk/load.py` 中 `get_pdk("ics55")` 的解析优先级：
 
 1. 显式的 `pdk_root` 参数；

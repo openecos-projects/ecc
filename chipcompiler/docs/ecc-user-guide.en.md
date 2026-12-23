@@ -1,6 +1,6 @@
 # ECC CLI User Guide (all currently supported commands)
 
-`ecc` is the project-oriented command-line entry point of ECOS Chip Compiler, covering the full RTL-to-GDS flow: project creation, validation, execution, status/log/config inspection, parameter management, signoff, and reporting. This guide is aligned with the current source tree (v0.1.0-alpha.12); command outputs are either captured results or explicitly marked examples (run states in examples may be hand-crafted demo data).
+`ecc` is the project-oriented command-line entry point of ECOS Chip Compiler, covering the full RTL-to-GDS flow from project creation and validation through execution, inspection, parameter management, signoff and reporting. This guide covers the current source tree. Command outputs include captured results and marked examples.
 
 - Source code: [chipcompiler/cli/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/cli/)
 - For how to extend the CLI with new commands, see [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli)
@@ -9,42 +9,32 @@
 
 ### One-shot setup (recommended)
 
-Install the `ecc` CLI (Linux x86_64, glibc 2.34+):
+On Linux x86_64 with glibc 2.34 or later, install the managed backend with
+[ecosup](https://github.com/openecos-projects/ecos-installer). A fresh install
+includes ECC, Yosys, Sizer, Kepler Formal and the standard ICS55 v2 (9T) PDK.
+The standard profile supplies all five Liberty groups for the 13 default STA
+scenarios.
 
 ```bash
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-Install Yosys (OSS CAD Suite with the slang frontend) and the ICS55 PDK as well:
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
-```
-
-To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
-```
-
-Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
-
-The wrapper installs to `~/.local/bin`. If that directory is not on your `PATH`, add it:
-
-```bash
 export PATH="$HOME/.local/bin:$PATH"
+ecc version --json
+ecc pdk verify --profile standard --json
 ```
 
-The `--with-toolchain` wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and `ECC_PDK_ROOT`, so Yosys and the PDK are configured by the wrapper; when the toolchain is missing, re-run the installer with `--with-toolchain`. Check the environment with `ecc doctor`.
+Check that `pdk_schema` is `ics55-v2`. The wrapper configures the toolchain and
+`ECC_PDK_ROOT`. To expand a minimal installation, run
+`ecosup install --with-toolchain --pdk-profile standard`. To select Nightly, use
+`ecosup install --channel nightly --pdk-profile standard`.
 
 ### Pre-built CLI bundle (manual install)
 
-Download `ecc-cli-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/openecos-projects/ecc/releases) and extract it to a fixed directory:
+Download `ecc-cli-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/openecos-projects/ecc/releases) and extract it to an empty directory. Check that `pdk_schema` is `ics55-v2`.
 
 ```bash
 mkdir -p ~/.local/ecc
 tar -xzf ecc-cli-linux-x86_64.tar.gz -C ~/.local/ecc
-~/.local/ecc/ecc --version    # self-check
+~/.local/ecc/ecc version --json
 ```
 
 The extracted payload is an `ecc` executable plus an `_internal/` directory (PyInstaller layout); **the two must stay together** (do not copy the `ecc` binary elsewhere alone). To run `ecc` from any directory, put the extraction directory on your `PATH` — pick one:
@@ -67,10 +57,10 @@ Verify and upgrade:
 
 ```bash
 which ecc && ecc --version          # from any directory, should print ecc <version>
-# Upgrading = overwrite the extraction directory with the new bundle; symlinks from options B/C need no change
+# On upgrades, extract to an empty directory to avoid stale PDK configs. Verify the build before updating PATH or symlinks.
 ```
 
-> This guide targets v0.1.0-alpha.12. Earlier releases do not provide the complete command surface documented here, including the bundled `ecc doc` guides, the `doctor`/`signoff`/`report` groups, and all workspace/range selectors. Check with `ecc --version`; when developing from this source tree, use `uv run ecc` as described in [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli).
+> Before running ICS55, check that `ecc version --json` reports `pdk_schema` as `ics55-v2` and verify the installed views with `ecc pdk verify --profile standard`.
 
 > `ecc` resolves the project from the current directory by default (wherever `ecc.toml` lives), so "launch from any folder" is the normal usage; to operate on a project from elsewhere, add `--project <dir>`.
 
@@ -345,7 +335,7 @@ sdc = "timing_constraints_template.tcl"
 # spef = "inputs/gcd.spef"
 
 [pdk]
-name = "ics55"           # ics55 is the currently supported PDK
+name = "ics55"           # requires the mainline ICS55 v2 (9T) PDK
 root = ""                # icsprout55-pdk path; empty falls back to ECC_PDK_ROOT
 
 [flow]
@@ -1805,14 +1795,14 @@ Instance names must exist in the design and every hard macro must be listed — 
 
 ## 10. pdk — PDK path configuration
 
-The PDK itself comes from the install script (`--with-toolchain`; see the
-tutorial) or a manual clone. Wire a ready checkout into the project with
-`ecc pdk set-root` — `[pdk] root` in `ecc.toml` (the path is expanded to
-absolute form; the directory must already exist). In a project with a
-`project.json`, `set-root` and `unset` make the same edit as `ecc project set
-pdk.root` / `ecc project unset pdk.root`, so the project record follows
-`ecc.toml`. Incomplete contents (e.g. `make unzip` not run yet) do not block the
-setting — a hint is emitted instead:
+For ICS55, use the managed 9T installation or a populated checkout of the
+mainline v2 PDK. If the directory contains a `VERSION` file, it must contain
+`ics55-v2`. Use `ecc pdk set-root` to write the absolute path of an existing
+directory to `[pdk] root` in `ecc.toml`. In a project with `project.json`,
+`set-root` and `unset` update the project record just like `ecc project set
+pdk.root` and `ecc project unset pdk.root`. If the installation is incomplete,
+ECC saves the path and reports the missing content. Run `ecc pdk verify` to
+check readiness.
 
 All `pdk` subcommands accept `--project DIR` and `--plain`.
 

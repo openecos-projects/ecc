@@ -2,7 +2,7 @@
 
 下文路径中的 `NN` 表示步骤序号。请从工作区 `home/flow.json` 的对应 `steps[].directory` 读取实际目录名。
 
-本文整理 ECC RTL-to-Harden 流程中**每一步实际使用的工具配置文件、全部参数及其含义**。配置取值与生成逻辑已按 v0.1.0-alpha.12 源码重新核对（模板位于 [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/)），并对照了一次真实的 gcd@ics55 harden 运行。
+本文整理 ECC RTL-to-Harden 流程中**每一步实际使用的工具配置文件、全部参数及其含义**。ICS55 示例采用主线 v2（9T）PDK。工具默认值和工艺覆盖见 [chipcompiler/tools/*/configs/](https://github.com/openecos-projects/ecc/tree/main/chipcompiler/tools/ecc/configs/)。
 
 - 想了解命令用法 → [ECC CLI 用户指南](ecc-user-guide.cn.md)（终端：`ecc doc ug --lang cn`）；从零上手 → [入门教程](ecc-tutorial.cn.md)（终端：`ecc doc tutorial --lang cn`）
 - 配置查看命令：`ecc config <step>`（列出该步骤实际生效的配置文件）；参数查看与修改命令：`ecc param`（见 §1.4）
@@ -14,7 +14,7 @@ STA 文本报告默认展开中间单元的输入引脚（`sta.input_pins=1`）�
 刷新配置后，参数写入 `sta_ecc.json` 的 `-input_pins` 字段。切换显示方式不影响到达时间和松弛量。
 
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
+STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
@@ -58,7 +58,7 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 └── NN_post_route_lec_kepler_formal/  # 布线后 LEC 步骤（默认引擎；YAML 配置）
 ```
 
-> 历史变化：旧版本的 `flow_ecc.json`（配置路径聚合器）与 `fixfanout_ecc.json`（高扇出修复，独立步骤）已随 ecc-tools 更新移除。`cts.max_fanout` 现在同时写入自动生成 SDC 的 `set_max_fanout` 约束和 CTS 的 `max_fanout` 字段。
+> `cts.max_fanout` 设置 `cts_ecc.json` 中时钟树缓冲器的扇出上限。生成的 SDC 通过独立的 `set_max_fanout 32 [current_design]` 约束全设计的扇出。
 
 ### 0.2 配置值从哪来（生成机制）
 
@@ -149,7 +149,7 @@ ecc workspace create experiment --project /path/to/project --no-step-subprocess
 | `floorplan.core_util` | float [0.01, 1.0] | 0.4 | floorplan `die_builder.die_util.utilization` | 核心利用率（面积按单元面积/利用率反推） |
 | `floorplan.core_margin` | float×2（µm） | [2, 2]（sg13g2：[17.5, 17.5]） | floorplan `die_builder.margin.{left,right,top,bottom}_micron` | 核心到 die 边的留白 [水平, 垂直] |
 | `floorplan.aspect_ratio` | float [0.1, 10] | 1.0 | floorplan `die_builder.die_util.aspect_ratio` | 核心宽高比 |
-| `cts.max_fanout` | int [1, 200] | 32 | 自动生成 SDC 的 `set_max_fanout` + cts `max_fanout` | 设计与时钟树最大扇出约束 |
+| `cts.max_fanout` | int [1, 200] | 32 | `cts_ecc.json` → `max_fanout` | 时钟缓冲器最大扇出 |
 | `place.target_density` | float [0.1, 1.0] | 0.4 | dreamplace `target_density` | 全局布局目标密度 |
 | `place.stop_overflow` | float [0.0, 1.0] | 0.1 | dreamplace `stop_overflow` | 全局布局溢出收敛目标 |
 | `place.cell_padding_sites` | int [0, 64]（site 数） | 1 | dreamplace `cell_padding_sites` | 单元 X 方向 padding（绕线拥塞缓解） |
@@ -442,26 +442,21 @@ ecc param set gds_lvs.mode blackbox
 | `final_netlist_sim_file` | `…_sim.v.gz` | 步骤调度 | 仿真用网表（含 SDF 相关信息） |
 | `synth_stat_json` / `synth_check_rpt` 等 | `report/`、`feature/` 下 | 步骤调度 | 统计与检查报告输出 |
 | `keep_hierarchy` | `false` | 模板 | 是否保留模块层级 |
-| `dont_use_cells` | `[DFFSRQX* … ICG*]` | PDK/模板 | 综合禁用单元（通配符） |
+| `dont_use_cells` | `[BENCX* … ICG*]` | PDK/模板 | 综合禁用单元（通配符） |
 | `tie_low_cell/port` | `TIELOX1_9TSVT` / `Y` | PDK | 低电平约束单元及输出端口 |
 | `tie_high_cell/port` | `TIEHIX1_9TSVT` / `Y` | PDK | 高电平约束单元及输出端口 |
 | `abc_driver_cell` | `BUFX0P5_9TSVT` | PDK | ABC 映射假设的驱动单元 |
-| `abc_load` | `0.015` | PDK | ABC 映射负载电容（fF） |
+| `abc_load` | `200.0` | PDK | ABC 映射负载电容（fF） |
 | `lib_stdcell_list` | SVT/LVT | PDK（排除 HVT） | 传给 ABC、DFF 和 clockgate 的库列表；`pdk.libs` 中配置的 IO 库也会传入，不额外排除 |
 | `lib_list` | SVT/LVT | PDK / workspace DB | 通过 `read_liberty -lib` 读取的模型库；配置 IO 库后用于识别已有 IO 实例，HVT 仍不加载 |
 | `tmp_dir` | `Synthesis_yosys/data/tmp` | 步骤调度 | 中间文件目录 |
 
-ICS55 内置 PDK 不默认加载 IO cell 的 LEF 和 Liberty。设计需要 IO cell 时，在
-`[pdk.overrides]` 中把 `IP/IO/lef/IC055L_GPIO3P3V_CDG_6M.lef`
-加入 `lefs`，把同目录 `liberty/` 下的 `ic055l_gpio3p3v_cdg_ss_v1p08_v2p97_125c_nldm.lib` 加入
-`libs`。覆盖是整列表替换，需同时列出标准单元文件。CTS、setup Sizer 及综合后 STA
-从该列表取得 IO 库；最终 STA 和 hold Sizer 使用 §13 的 `sta.liberty`。Sizer 要求
-Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同时配置。
-
-旧 PDK 中 `ss_1p08_2p97_m40c`、`ff_1p32_3p63_125c`、`ff_1p32_3p63_m40c` 三个 IO 库的
-上升延迟和上升转换表仍为错误值（约 200 ns）。它们出现在 `pdk.libs` 中时 PDK 校验
-直接失败，错误信息会给出同工艺角的已修正库。已创建 workspace 的 DB 库列表不会自动
-移除此前默认加载的 IO 库。
+ICS55 默认加载标准单元。使用 3.3 V GPIO 时，在 `[pdk.overrides]` 中把
+`IP/IO/lef/IC055L_GPIO3P3V_CDG_6M.lef` 加入 `lefs`，把
+`IP/IO/liberty/ic055l_gpio3p3v_cdg_ss_v1p08_v2p97_125c_nldm.lib` 加入 `libs`。
+覆盖会替换整个列表，两个列表都要保留标准单元文件。Sizer 要求每个 Liberty 单元
+均有对应的 LEF master。CTS、setup Sizer 和综合后 STA 从 `libs` 取得 IO 库。
+最终 STA 和 hold Sizer 使用 §13 的 `sta.liberty`。
 
 可通过 `synthesis.strategy` 参数（默认 `DELAY 4`，可选 `DELAY 0`–`11`、`AREA 0`–`8`、`BALANCE 0`–`7`）经 `global_var.tcl` 控制 Yosys/ABC 综合策略；未显式设置该参数时，仍兼容回退读取环境变量 `YOSYS_SYNTH_STRATEGY`。
 
@@ -492,7 +487,7 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 |---|---|---|
 | `mode` | `die_util` | 布图模式：`die_util`=按利用率反推尺寸；`die_size`=直接给 die 尺寸 |
 | `site_name` | PDK → `SC9T_site` | 标准单元行 site 名 |
-| `margin.left/right/top/bottom_micron` | 参数 `floorplan.core_margin` → 2.0 | core 到 die 边缘留白（µm） |
+| `margin.left/right/top/bottom_micron` | 参数 `floorplan.core_margin` → 2.0（ICS55 的 `io_cell` 模式为 140.0） | core 到 die 边缘留白（µm） |
 | `die_util.aspect_ratio` | 参数 `floorplan.aspect_ratio` → 1.0 | core 宽高比 |
 | `die_util.utilization` | 参数 `floorplan.core_util` → 0.4 | core 利用率（单元面积/核心面积） |
 | `die_size.width/height_micron` | 100.1 / 246.6 | `mode=die_size` 时的 die 尺寸（`die_util` 模式下不生效） |
@@ -506,7 +501,7 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 | `io_layer_list` | `["MET3","MET4"]` | IO 引脚允许的金属层 |
 | `io_cell.mode` | `auto` | `auto` 由 iFP 自动摆放 IO ring；`file` 按 `io_cell.file_path` 摆放每个 ring 单元 |
 | `io_cell.file_path` | `""` | `io_cell.mode=file` 时必填：IO cell 摆放文件（绝对路径） |
-| `io_cell.definition_file_path` | `""` | `io_cell` 模式必填：定义 corner、信号、电源及 filler 单元的 JSON |
+| `io_cell.definition_file_path` | `io_cell_definition.json`（ICS55 的 `io_cell` 模式） | 定义 corner、信号、电源及 filler 单元的 JSON |
 | `io_cell.power.target_group_spacing` | 1000.0 | IO 电源组的目标间距（µm），必须大于 0 |
 | `io_cell.auto_resize.enable` | `true` | IO ring 放不下时，允许 iFP 扩大 die |
 
@@ -515,18 +510,17 @@ Liberty 单元有对应的 LEF master，因此 IO 的 LEF 与 Liberty 必须同�
 ```bash
 ecc param apply --project "$PROJECT_DIR" \
   --set floorplan.io_placer.mode=io_cell \
-  --set "floorplan.io_placer.io_cell.definition_file_path=/absolute/path/io_cell_definition.json" \
   --set floorplan.io_placer.io_cell.power.target_group_spacing=1000 \
   --set floorplan.io_placer.io_cell.auto_resize.enable=true
 ```
 
 这些参数由 `pre_floorplan` 和 `post_floorplan` 共享。修改已有 workspace 时，
-追加 `--workspace <名称>`，再从 `pre_floorplan` 重跑。定义文件请使用绝对路径：
-iFP 按生成的 floorplan 配置所在目录解析相对路径，不是项目目录；ECC 不会复制该文件。
-还需加载对应的 IO LEF/Liberty（§3）、通过
-`floorplan.pdn_generator.global_connect` 配置定义中电源网络与引脚的连接，
-并为 IO ring 留出足够的 core margin。定义文件由用户或 PDK 提供；ECC 不推测
-IO 单元类型，也不会自动往 RTL 插入信号 IO cell。
+追加 `--workspace <名称>`，再从 `pre_floorplan` 重跑。ICS55 的 `io_cell` 模式
+默认将 9T 定义文件复制到工作区的 `config/io_cell_definition.json`，四侧核心边距
+均为 140 µm。自定义定义文件时，请将
+`floorplan.io_placer.io_cell.definition_file_path` 设为绝对路径，并核对
+`floorplan.pdn_generator.global_connect` 中的电源网络和引脚。请加载配套的
+IO LEF 和 Liberty（§3），并在 RTL 中实例化信号 IO 单元。
 
 `auto` 模式下，iFP 按网表顺序把信号 pad 轮流分到各边（下、右、上、左），
 再在其间补上电源组和 filler。若要指定每个 pad 的位置，请用文件摆放 ring：
@@ -573,8 +567,8 @@ ecc param apply --project "$PROJECT_DIR" \
   --set floorplan.pdn_generator.core_ground_net=VSS
 ```
 
-请填写 `global_connect` 中实际的核心电源网名。两个参数默认均为空字符串，
-保留单组电源时的原生推断行为；多电源域时 iFP 要求显式指定。
+ICS55 的 `io_cell` 模式默认使用 `VDD` 和 `VSS`。自定义核心电源网名需与
+`global_connect` 一致。多电源域时 iFP 要求显式指定核心电源和地。
 修改已有 workspace 时加 `--workspace NAME`。
 
 `floorplan.pdn_generator.source_mode` 控制 `post_floorplan` 如何导出
@@ -592,13 +586,13 @@ ecc param apply --project "$PROJECT_DIR" \
 | `well_tap.cell_name` | PDK → `TAPX1_9TSVT` | well tap 单元 |
 | `well_tap.distance_micron` | 58.0 | tap 插入间距（µm，满足阱接触规则） |
 | `side_endcap.left/right_cell_name` | PDK → `TAPX1_9TSVT` | 行首/行尾 endcap 单元 |
-| `edge_endcap.top/bottom_cell_name_list` | FILLCAP/FILLER 系列 | die 上下边缘 endcap 备选单元（按宽度择优） |
+| `edge_endcap.top/bottom_cell_name_list` | FILLCAP/FILL 系列 | die 上下边缘 endcap 备选单元（按宽度择优） |
 | `boundary_tap.top/bottom_cell_name_list` | 同上 | die 边界 tap 备选单元 |
 | `boundary_tap.rule_micron` | 30.0 | 边界 tap 插入规则距离（µm） |
 
 ### pdn_generator（电源网络）
 
-CX55（`pdk.name = "ics55"`）设置 `floorplan.io_placer.mode = "io_cell"` 时，
+ICS55（`pdk.name = "ics55"`）设置 `floorplan.io_placer.mode = "io_cell"` 时，
 默认采用拼片顶层和 MPW 的电源层配置：在下表的 MET4/MET5 网格上增加
 T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90、偏移 50 µm），
 同时增加 MET5–T4M2、T4M2–RDL 连接。IO-pin/MPC-core 和其他 PDK 的默认值不变。
@@ -610,8 +604,8 @@ T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90�
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `global_connect` | VDD/VSS → 实例电源脚 | 电源/地网络与单元引脚的全局连接声明（`is_power` 区分电源/地） |
-| `rail`（MET1, 0.16µm） | 见默认 | 标准单元行电源轨：层 + 宽度 |
+| `global_connect` | VDD → VDD、VNW，VSS → VSS、VPW | 电源/地网络与单元引脚的全局连接声明（`is_power` 区分电源/地） |
+| `rail`（MET1, 0.3 µm） | 见默认 | 标准单元行电源轨的层和宽度 |
 | `stripe`（MET4/MET5） | 宽 1.0、间距 16.0、偏移 0.5 | 电源条带：层/宽度/间距（pitch）/偏移（µm） |
 | `connect_layers` | MET1–MET4、MET4–MET5 | 相邻层电源过孔连接对 |
 
@@ -1015,13 +1009,13 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 
 | 字段 | 默认值 | 含义 |
 |---|---:|---|
-| `setup_stage.global_routing_rc` | `{}` | 通过 `timing_opt.setup_global_routing_rc` 设置 setup/DRV 的布线层和过孔 RC，单位与 hold 阶段一致。ICS55 v2 使用 `MAX_125/Cworst`（125 °C 下的电阻和最小线宽、最小间距下的对衬底电容）。空映射沿用 techLEF RC，ICS55 v1 默认如此。preplace 忽略此字段。 |
+| `setup_stage.global_routing_rc` | ICS55 `MAX_125/Cworst` 映射 | 通过 `timing_opt.setup_global_routing_rc` 设置 setup/DRV 的布线层和过孔 RC，单位与 hold 阶段一致。ICS55 使用 125 °C 下的电阻和最小线宽、最小间距下的对衬底电容。空映射沿用 techLEF RC。preplace 忽略此字段。 |
 | `hold_stage.hold_margin` | `0.1` ns | FF/MIN hold-only pass 传给 ecc-sizer 的 `-hold_margin` 附加 hold slack margin。只影响该 pass，不是最终多 corner signoff margin。 |
 | `hold_stage.rc_mode` | `global_routing` | Hold 寄生模型：`global_routing` 生成完整的分层/via `setRCFile`；`placement` 是显式的 scalar-RC 对照模式。 |
 | `hold_stage.global_routing_rc.corner` | `MIN_m40/Cbest` | 分层 RC 映射的来源 corner 标签。 |
-| `hold_stage.global_routing_rc.layers` | CX55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 CX55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 CX55 LEF 中，因此不写入默认 RC 文件。 |
-| `hold_stage.global_routing_rc.vias` | CX55 CT/VIA1–VIA4 映射 | 当前 MET1–MET5 叠层的各 via/cut 电阻（ohm）。CT_NP/CT_PP 使用保守的 30 ohm。 |
-| `hold_stage.placement_wire_rc` | CX55 `MIN_m40/Cbest` scalar 值 | 显式 placement-RC 对照模式，电阻单位为 ohm/um，电容单位为 pF/um。默认电容同样为 Cbest 原表值的 0.5 倍。 |
+| `hold_stage.global_routing_rc.layers` | ICS55 MET1–MET5 映射 | 各布线层的单位线电阻（ohm/um）和电容（pF/um）。默认电容为 ICS55 Cbest 原表值的 0.5 倍。StarRC 表中的 M6/M7 不在 ECC 使用的 ICS55 LEF 中，因此不写入默认 RC 文件。 |
+| `hold_stage.global_routing_rc.vias` | ICS55 CT/VIA1–VIA4 映射 | 当前 MET1–MET5 叠层的各 via/cut 电阻（ohm）。CT_NP/CT_PP 使用保守的 30 ohm。 |
+| `hold_stage.placement_wire_rc` | ICS55 `MIN_m40/Cbest` scalar 值 | 显式 placement-RC 对照模式，电阻单位为 ohm/um，电容单位为 pF/um。默认电容同样为 Cbest 原表值的 0.5 倍。 |
 
 | 生成文件或选项 | 来源 | 含义 |
 |---|---|---|
@@ -1148,14 +1142,13 @@ ECC 合并工具默认值与 PDK 覆盖生成 `rcx_ecc.json`。原生 iRCX 读�
 |---|---|---|
 | `liberty[].corner` | `MAX` / `WCL` / `TYP` / `MIN` / `ML` | 时序 corner 类型（慢/最差低温/典型/快/快高温库组） |
 | `liberty[].temperature` | 125 / -40 / 25 / -40 / 125 | 标准单元库组温度（℃），用于选择对应温度的 SPEF，不覆盖 IO 库的表征温度 |
-| `liberty[].path` | SVT + LVT + HVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
+| `liberty[].path` | HVT + LVT + SVT | 该 corner 的 liberty 文件（PDK 相对路径自动展开） |
 | `liberty[].rc_corner` | `Cbest`（可选） | 对该 PVT/RC 组合使用此完整库组，优先于不带该字段的 PVT 默认组；同一 PVT 各组温度必须一致 |
 | `liberty[].min_path` | `[]`（可选） | 子宏 early/min 模型路径；同名 late/max 模型放在 `path` 中，不重复加载普通标准单元库 |
-| `signoff[0]` | MAX:[Cworst,RCworst]；WCL:[Cworst,RCworst]；TYP:[TYPICAL]；MIN:[Cworst,RCworst,Cbest,RCbest]；ML:[Cworst,RCworst,Cbest,RCbest] | 默认签核的 Liberty × RC 组合：`ics55-v2` 使用全部 13 个，`ics55-v1` 只使用 TYP/MIN 的 5 个 |
+| `signoff[0]` | MAX 和 WCL × [Cworst, RCworst]，TYP × [TYPICAL]，MIN 和 ML × [Cworst, RCworst, Cbest, RCbest] | `ics55-v2` 默认签核的 13 个 Liberty × RC 组合 |
 
-两个版本的最终 STA 默认都包含 TYP（TT、1.2 V、25°C）的 1 个场景和 MIN（FF、1.32 V、-40°C）的 4 个场景。
-`ics55-v1` 默认只检查这 5 个场景。`ics55-v2` 默认还检查 MAX（SS、1.08 V、125°C）和
-WCL（SS、1.08 V、-40°C）各 2 个场景，以及 ML（FF、1.32 V、125°C）的 4 个场景，共 13 个。
+ICS55 默认检查 13 个签核场景，包含 MAX（SS、1.08 V、125°C）和 WCL（SS、1.08 V、-40°C）
+各 2 个，TYP（TT、1.2 V、25°C）1 个，MIN（FF、1.32 V、-40°C）和 ML（FF、1.32 V、125°C）各 4 个。
 覆盖 `sta.signoff` 会改变被分析的组合集合，但不改变综合、CTS、Sizer 等前序阶段的用库。
 
 `power_analysis` 对每个签核项各运行一次 iPW：TYP/TYPICAL 项保留 `data/pw` 的标称输出和
@@ -1167,15 +1160,11 @@ Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入
 
 ics55 的 corner 命名：`Cworst/Cbest`=电容最差/最好，`RCworst/RCbest`=RC 均最差/最好，`TYPICAL`=典型。
 
-默认 `sta.liberty` 不包含 IO 库。设计使用 IO cell 时，需为最终 STA 的每个角配置对应的 IO 库。
-`ics55-v2` 的库位于 `IP/IO/liberty/`。对于 `ics55-v1`，PDK 的
-`IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` 目录下只有三种
-表征可用：MAX/WCL 使用 `ss_1p08_2p97_125c`，TYP 使用 `tt_1p2_3p3_25c`，MIN/ML 使用
-`ff_1p32_3p63v_0c`。其余三个 IO 库（`ss_1p08_2p97_m40c`、`ff_1p32_3p63_125c`、
-`ff_1p32_3p63_m40c`）时序表有误，配置刷新时直接报错。IO 库表征温度可以与 corner
-温度不同，例如 MIN 的标准单元用 -40°C 库，IO 用 0°C 库；标准单元库、SPEF 温度及
-已配置的签核 corner 不受影响。`sta.liberty` 设置会替换整份默认列表，需同时列出
-标准单元库。
+使用 3.3 V GPIO 时，需在 `sta.liberty` 的每个库组中加入对应的
+`IP/IO/liberty/ic055l_gpio3p3v_cdg_<PVT>_nldm.lib`。MAX 选用 `ss_v1p08_v2p97_125c`，
+WCL 选用 `ss_v1p08_v2p97_m40c`，TYP 选用 `tt_v1p20_v3p30_25c`，MIN 选用
+`ff_v1p32_v3p63_m40c`，ML 选用 `ff_v1p32_v3p63_125c`。`sta.liberty` 会替换
+整份默认列表，各组均需保留对应的标准单元库。
 
 拼片顶层还需把子宏 Liberty 加入 `sta.liberty`，仅设置 `pdk.overrides.libs`
 不会自动补入最终 STA。Harden 按 `sta.signoff` 的每个 PVT/RC 组合，以对应
@@ -1437,7 +1426,7 @@ ecc run --set placement:place.target_density=0.55  # 一次性覆盖：仅新建
 
 ---
 
-*参数默认值已按 v0.1.0-alpha.12 源码模板重新核对，并对照了 ics55 PDK 下 gcd 设计的真实运行；`*` 标记表示该字段由用户参数驱动。*
+*`*` 标记表示该字段由用户参数驱动。*
 
 ## 17. 自动化配置边界
 

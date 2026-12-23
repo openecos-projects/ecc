@@ -6,9 +6,9 @@ This tutorial is for first-time ECC users: starting from a bare Linux machine, i
 - A **signoff package** `gcd_signoff_package.tar.gz` (RTL / configs / deliverables / LEC proof / reports);
 - **Three reports**: design summary (text), QoR score, and signoff checklist.
 
-The target process is the official [ICS55 PDK](https://github.com/openecos-projects/icsprout55-pdk) (an open-source 55 nm educational PDK). Command and output contracts are aligned with v0.1.0-alpha.12; physical-design numbers come from a real gcd run and vary with the installed toolchain (example paths are written as `~/ecc-demo`).
+The target process is the mainline [ICS55 v2 (9T) PDK](https://github.com/openecos-projects/icsprout55-pdk) (an open-source 55 nm educational PDK). Physical-design numbers from the example gcd run vary with the installed toolchain. The example directory is `~/ecc-demo`.
 
-> Reference timing: first-time install (downloads the PDK and OSS CAD Suite, roughly 3 GB total) takes 20–60 minutes depending on network; the gcd flow itself runs in about **4–5 minutes**.
+> The standard ICS55 9T profile covers the gcd flow. Installation time depends on network speed, and runtime depends on the host and the enabled checks.
 
 ## The Big Picture
 
@@ -29,7 +29,7 @@ graph LR
 |---|---|
 | OS | Linux x86_64 (other architectures are untested) |
 | Basic commands | `bash`, `curl` or `wget`, `tar`, `git`, `make`, `bzip2` |
-| Disk | ≥ 10 GB free (measured after install: ecc CLI ≈ 0.9 GB + OSS CAD Suite ≈ 2.9 GB + PDK ≈ 1.9 GB) |
+| Disk | Allow space for the toolchain, workspace and PDK. The 9T data uses about 1.7 GiB for standard or 5.2 GiB for full, excluding optional CCS libraries. |
 | Network | Access to release.openecos.com (installer) and GitHub (PDK / OSS CAD Suite) |
 | Python / deps | **None**. ecc-tools, DreamPlace, etc. are bundled inside the CLI package |
 
@@ -37,35 +37,23 @@ graph LR
 
 ### 2.1 One-shot installer (recommended)
 
-Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb) with the official installer:
-
-> This tutorial targets v0.1.0-alpha.12. Earlier releases do not provide every command used here (`ecc doctor`, `ecc doc`, the `signoff`/`report` groups, and all `run` workspace/range selectors). Check with `ecc --version`; for source-tree development, follow [development.md](https://github.com/openecos-projects/ecc/blob/main/docs/development.md#extending-the-cli).
+On Linux x86_64 with glibc 2.34 or later, install the managed backend with
+[ecosup](https://github.com/openecos-projects/ecos-installer). A fresh install
+includes ECC, Yosys, Sizer, Kepler Formal and the standard ICS55 v2 (9T) PDK.
+The standard profile supplies all five Liberty groups for the 13 default STA
+scenarios.
 
 ```bash
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
-
-Install Yosys (OSS CAD Suite with the slang frontend built in) and the ICS55 PDK as well (recommended; the flow in this tutorial works out of the box):
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
-```
-
-To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the ICS55 PDK) instead of the pinned stable release:
-
-```bash
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
-```
-
-Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite) as well. Re-running the installer without `--nightly` switches back to the stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific nightly — browse the available tags on the [ecos-installer releases page](https://github.com/openecos-projects/ecos-installer/releases).
-
-The wrapper installs to `~/.local/bin`. If that directory is not on your `PATH`, add it (effective in the current terminal immediately; new terminals pick it up automatically):
-
-```bash
 export PATH="$HOME/.local/bin:$PATH"
+ecc version --json
+ecc pdk verify --profile standard --json
 ```
 
-The `--with-toolchain` wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and `ECC_PDK_ROOT`, so Yosys and the ICS55 PDK are configured by the wrapper; when the toolchain is missing later, re-run the installer with `--with-toolchain`. Check the environment with `ecc doctor` (see §2.4).
+Check that `pdk_schema` is `ics55-v2`. The wrapper configures the toolchain and
+`ECC_PDK_ROOT`. To expand a minimal installation, run
+`ecosup install --with-toolchain --pdk-profile standard`. To select Nightly, use
+`ecosup install --channel nightly --pdk-profile standard`.
 
 ### 2.2 Running from source (optional)
 
@@ -80,7 +68,9 @@ uv run ecc --help
 
 ### 2.3 Manual install (optional)
 
-If you prefer not to use the script, the same result takes three steps:
+Start with an empty CLI directory. Check that `ecc version --json` reports
+`pdk_schema` as `ics55-v2` before attaching the PDK. Install Sizer and Kepler
+Formal separately for steps that use them.
 
 ```bash
 # ① ecc CLI: download the prebuilt package from Releases
@@ -89,11 +79,13 @@ curl -fL -o ecc-cli.tar.gz \
   https://github.com/openecos-projects/ecc/releases/latest/download/ecc-cli-linux-x86_64.tar.gz
 tar -xzf ecc-cli.tar.gz -C ~/.local/ecc
 mkdir -p ~/.local/bin && ln -sf ~/.local/ecc/ecc ~/.local/bin/ecc   # ~/.local/bin must be on PATH
+ecc version --json
 
-# ② PDK: icsprout55-pdk; liberty/GDS need `make unzip` (~1 GB, from the PDK's own Releases)
+# ② Fetch the full 9T PDK with seven Liberty/GDS archives (about 537 MiB for v2-2026.10.28).
 git clone --depth 1 https://github.com/openecos-projects/icsprout55-pdk.git ~/.local/icsprout55-pdk
 make -C ~/.local/icsprout55-pdk unzip
-export ECC_PDK_ROOT=~/.local/icsprout55-pdk   # recommended: add to ~/.bashrc
+export ECC_PDK_ROOT=~/.local/icsprout55-pdk
+ecc pdk verify --profile standard --json
 
 # ③ Yosys: OSS CAD Suite (needs yosys ≥ v0.67 for the built-in slang frontend)
 #    Download the linux-x64 package from https://github.com/YosysHQ/oss-cad-suite-build/releases, then:
@@ -515,7 +507,7 @@ $ ecc report summary
   view: cat default/signoff/gcd_design_summary.txt
 ```
 
-The gcd excerpt below shows the 13 default final STA scenarios for `ics55-v2`. `ics55-v1` defaults to 5 scenarios (1 TYP and 4 MIN). For your actual report, `cat` the file above:
+The gcd excerpt below shows the 13 default final STA scenarios for `ics55-v2`. Use `cat` on the file above to view your own report.
 
 ```
 [ 1. PHYSICAL & AREA METRICS ]
@@ -904,8 +896,8 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 | run summary carries `warning: ecc.toml values override different project.json base values` (`config_layer_diverged`) | `ecc.toml` effectively disagrees with the baseline the first run recorded in `project.json`: `pdk.root` resolves to a different PDK than the first run used (e.g. the env var was repointed), or `flow.preset` differs from the workspace's declared range (e.g. a workspace created with `--preset synthesis_lec` under an `rtl2gds` ecc.toml) | does not affect the run result — safe to ignore; aligning the two sides makes it go away (`ecc pdk set-root`, or fix `flow.preset`) |
 | `[error] signoff_incomplete` (at export) | required deliverables missing (e.g. a failed step) | `ecc signoff inspect` for blocked items; debug with `ecc status`/`ecc log`, then rerun |
 | `ecc check` reports `pdk.root is required` | no PDK found | `ecc pdk set-root <path>` or set `ECC_PDK_ROOT` |
-| PDK liberty missing | PDK cloned without data files | `make -C ~/.local/icsprout55-pdk unzip` (add `USE_PROXY=true GH_PROXY=...` if needed) |
-| Downloads time out | restricted network | retry the installer; or install manually per §2.3 (the PDK's `make unzip` supports `USE_PROXY=true GH_PROXY=...`) |
+| PDK liberty missing | PDK cloned without data files | `make -C ~/.local/icsprout55-pdk unzip` (add `PROXY_USE=true PROXY_URL=...` if needed) |
+| Downloads time out | restricted network | retry the installer or install manually per §2.3 (the PDK's `make unzip` supports `PROXY_USE=true PROXY_URL=...`) |
 | doctor shows `sizer: fail` | required Sizer component not installed | `ecc doctor` exits non-zero. The complete `rtl2gds` chain contains Timing optimization, so install Sizer before running it. Build ecc-sizer per the remediation hint |
 | synthesis log says `yosys slang frontend check failed` | yosys lacks the slang frontend | use an OSS CAD Suite yosys ≥ v0.67; debug with `ecc log synthesis` |
 | synthesis aborts at DFFLIBMAP with `uncaught exception during Yosys command invoked from TCL` | the current shell never loaded the ecc env (e.g. a non-interactive terminal), so ecc fell back to an old yosys on system PATH, which crashes parsing the ics55 liberty (the TCL wrapper swallows the exception detail) | verify `which yosys` points at the OSS CAD Suite; open a new terminal (or re-run the installer with `--with-toolchain`) and rerun |
@@ -921,4 +913,4 @@ Plan/results schemas, ranking, and promotion rules are in [User Guide §11.5](ec
 
 ---
 
-*Command and output contracts were rechecked against v0.1.0-alpha.12; physical-design numbers come from a real ICS55 gcd run on Linux x86_64 and vary with tool versions.*
+*Use the reports from your own ICS55 v2 run to evaluate physical design results.*

@@ -1251,9 +1251,9 @@ or `ecc pdk verify --profile auto --json` to identify a local tree.
 The [9T validation guide](pdk.md#9t-installation-validation) describes
 `lite`, `standard`, `full` and the optional CCS packages.
 
-See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, ICS55
-`VERSION` release selection, and point-tool `configs/defaults` +
-`configs/pdk/<variant>` overrides.
+See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, the
+ICS55 v2 (9T) layout, the `VERSION` marker and point-tool
+`configs/defaults` + `configs/pdk/<variant>` overrides.
 
 ```sh
 ECC_PDK_ROOT=/path/to/pdk ecc init /path/to/project

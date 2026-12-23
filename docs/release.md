@@ -67,7 +67,9 @@ git push origin "${TAG}"
 
 The tag push starts `.github/workflows/release.yml`. That workflow checks out the
 tagged commit, verifies the tag/version match, builds the CLI bundle, uploads the
-artifact, and creates the GitHub Release.
+artifact, and creates the GitHub Release. For a manual retry, supply the
+validated tag in `tag_name`. The bundle smoke test checks the packaged commit,
+CLI protocol 2 and the `ics55-v2` PDK schema.
 
 ## Hotfix Releases
 

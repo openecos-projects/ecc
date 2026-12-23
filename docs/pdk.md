@@ -9,10 +9,13 @@ CLI projects select a PDK by name and root in `ecc.toml`. The Python API also ac
   precedence over it; for ICS55 the source-tree fallback is
   `<ecc checkout>/../pdk/icsprout55-pdk`. Install the extracted Liberty and GDS
   views in that tree or point `ECC_PDK_ROOT` at a populated installation.
-- ICS55 uses `<root>/VERSION` when present. The file must contain
-  `ics55-v1` or `ics55-v2`. With no marker, ECC checks for the 9T SVT directory
-  first, then the legacy H7C directory. It defaults to `v2` (9T) when neither
-  directory exists. `PDK.config_variant` is `f"{name}-{version}"` (e.g. `ics55-v2`).
+- For ICS55, ECC supports only the mainline v2 (9T) layout. If present,
+  `<root>/VERSION` must contain `ics55-v2`. Unmarked local trees use the same
+  9T paths and checks. The built-in `ics55` PDK uses `ics55-v2` for
+  `PDK.config_variant`.
+- In an external ICS55 JSON description, omit `version` or set it to `"v2"`.
+  `get_pdk()` also accepts `"ics55-v2"`, a v2 release identifier or a full
+  source commit hash. These identifiers all select the same 9T tool configs.
 - An existing built-in PDK workspace without an external PDK config that never persisted a `[pdk] root` hard-errors on
   re-run (`pdk_root_not_persisted`) instead of silently re-resolving against
   whatever `ECC_PDK_ROOT` happens to be set to; rerun with `ecc run
@@ -39,11 +42,11 @@ verification record. ECC checks installed 9T NLDM and GDS files against
 the PDK root. Files with missing or mismatched checksums appear in
 `invalid_files`, including installed CCS libraries when the CCS manifest is absent.
 
-ECC also accepts the legacy combined `release-files.sha256` at the PDK root.
+ECC also accepts the combined `release-files.sha256` from earlier v2 packages at the PDK root.
 Verification fails if the two layouts coexist, the CCS manifest appears alone,
 an entry is malformed, or a path appears more than once. Unmanaged trees with
 no manifests get structural checks only. Release packaging must always validate
-every derived file against the upstream checksums. The legacy base plus seven
+every derived file against the upstream checksums. The v2 base plus seven
 supplemental archives resolve to full.
 
 `detected_pdk_profile` describes NLDM coverage. `available_corners` includes
@@ -74,8 +77,8 @@ neither override just gets the defaults.
 
 For IO-cell floorplans, the PDN uses an additional `io_cell/<name>.json`
 override within each PDK layer. The order is shipped common, shipped
-`io_cell`, PDK-root common, then PDK-root `io_cell`. Both ICS55 profiles use
-this to extend the core mesh through T4M2/RDL. PDK-root mesh overrides and
+`io_cell`, PDK-root common, then PDK-root `io_cell`. ICS55 uses this to
+extend the core mesh through T4M2/RDL. PDK-root mesh overrides and
 explicit project/workspace parameters still take precedence; other PDKs do
 not inherit these layers. Switching back to IO-pin mode restores the core
 defaults without replacing an explicitly configured or imported custom mesh.
@@ -83,7 +86,7 @@ defaults without replacing an explicitly configured or imported custom mesh.
 Corner names, routing layers, cell lists and VT suffixes are all PDK-specific
 and belong in an override, never in `defaults/`.
 
-Both ICS55 releases route signals from `MET2` up. `MET1` carries the
+ICS55 routes signals from `MET2` up. `MET1` carries the
 standard-cell pins, the cells' own internal metal and the row power rails, so
 a bottom routing layer of `MET1` shorts signal wires into the rails and into
 cell interiors; DreamPlace's global router also refuses the first metal layer
@@ -92,17 +95,10 @@ outright and reports every net that needs it as unrouted. Keep
 `gpugr_bottom_routing_layer` above the rail layer named by
 `floorplan_ecc.json`.
 
-Adding a *new ICS55 release* takes two edits in `chipcompiler/data/pdk/builtins.py`,
-because the marker allowlist is closed by design:
-
-1. accept the new marker in `_ics55_release()`;
-2. add a `_PDK_ICS55_V<n>()` factory with that release's paths and cell names,
-   and dispatch to it from `PDK_ICS55()`.
-
-Everything else that differs belongs in that release's `configs/pdk/<variant>/`
-overrides, and only there: parameters outrank the tool-config layers, so a copy
-kept as a parameter default would override a PDK supplying its own
-`ecc-configs/`.
+Keep the ICS55 library paths and cell names in `PDK_ICS55()` in
+`chipcompiler/data/pdk/builtins.py`. Put tool-specific defaults in the
+tool's `configs/pdk/ics55-v2/` directory. Copying them into parameter defaults
+would take precedence over the PDK's own `ecc-configs/` overrides.
 
 ## Bringing your own PDK
 
@@ -134,9 +130,7 @@ The ICS55 v2 profile reads all RCX inputs directly from the PDK (commit
 `525ac37736bc43223259d853e20314f5bf60fe33` or later):
 `techfile/itf/ICsprout55_lefdef.map`, `techfile/itf/ICsprout55_<corner>.itf`,
 and `techfile/signoff/ICsprout55_<corner>.captab`.
-The legacy v1 profile expects the external files under `<root>/corners/`
-and `ICsprout_55LLULP_1P6M_5lc_V1p1_cell.map` there.
-Neither map is the numeric GDS stream-out `techfile/icsprout55.layermap`.
+The separate `techfile/icsprout55.layermap` maps numeric layers for GDS stream-out.
 Custom PDKs supply the same schema through `ecc-configs/ecc/rcx_ecc.json`.
 Clock-tree capture reuses these inputs with a separate output directory.
 
@@ -160,8 +154,7 @@ supplies process geometry and resistance, bound to LEF/DEF design layer names
 through `mapping_file`. All configured RC/temperature pairs are extracted in one
 native lifecycle, each with its own SPEF. ECC does not set `IRCX_MULTI_*`
 environment variables or split the run in Python.
-Legacy A/B capacitance tables are not accepted by the current native extractor;
-custom and legacy PDK profiles must provide compatible P-grid tables.
+Custom PDK profiles must also provide compatible P-grid tables.
 
 Signoff P-table layer names must match the LEF/DEF design layer names; ECC does
 not rename them or rewrite the PDK. Each native P corner writes

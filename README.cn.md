@@ -48,7 +48,7 @@ ecosup install --channel nightly --version v0.1.0-nightly.20261215 --pdk-profile
 
 ### ICS55 9T 分档
 
-各 NLDM 档位共享 `ics55-v2` 基础包、LEF、RCX 和 4 组 GDS（3 个标准单元文件与 2 个 IO 文件）。
+ICS55 仅支持主线 v2（9T）。各 NLDM 档位共享 `ics55-v2` 基础包、LEF、RCX 和 4 组 GDS（3 个标准单元文件与 2 个 IO 文件）。
 每个角均覆盖 HVT、LVT、SVT。
 
 | 档位 | 覆盖范围 | 增量补装 |
@@ -68,7 +68,7 @@ ecc check-update
 ```
 
 `ecc pdk verify` 默认要求标准档，可指定 `lite`、`standard` 或 `full`。
-`auto` 至少要求 lite，返回最高完整档位，兼容上游 7 包完整安装。CCS 单独检测。
+`auto` 至少要求 lite，返回最高完整档位。上游 v2 的 7 个补充包对应 full 档。CCS 单独检测。
 失败时在 JSON 最后一条记录中查看 `missing_files`、`missing_pdk_tier` 和 `install_hint`。
 
 `ecc version --json` 返回构建身份、协议版本、PDK 档位和 PDK 模式版本，`ecc --version` 保留单行输出。
