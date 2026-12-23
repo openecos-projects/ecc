@@ -24,7 +24,7 @@ from chipcompiler.tools.ecc.emir import technology_is_synthetic
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
-from test.flow_fixture import publish_response
+from test.flow_fixture import current_flow_document, publish_response
 
 
 def test_emir_default_technology_path_uses_workspace_config_copy(
@@ -467,23 +467,22 @@ def test_emir_checklist_marks_placeholder_data_and_exploratory_supply(tmp_path):
         config_path,
         {"technology_file_path": "/foundry/ics55_tech.tf", "allow_unmapped_pg_pins": False},
     )
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Imcomplete"}],
-    }
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Imcomplete"}]
+    )
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.technology"]["state"] == "pass"
     assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
 
     # Even after step Success, missing supply_coverage.rpt stays unavailable.
-    workspace.flow.data = {
-        "schema_version": 3,
-        "steps": [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Success"}],
-    }
+    workspace.flow.data = current_flow_document(
+        [{"name": StepEnum.EMIR.value, "tool": "ecc", "state": "Success"}]
+    )
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.emir.supply_coverage"]["state"] == "unavailable"
 
     # Omitted contacts in supply_coverage.rpt warn instead of passing.
+    assert step.directory is not None
     report_dir = step.directory / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
     coverage_rpt = report_dir / "supply_coverage.rpt"
