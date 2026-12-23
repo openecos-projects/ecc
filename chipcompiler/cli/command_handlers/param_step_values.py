@@ -84,7 +84,7 @@ def placement_record_resolver(
 class ParameterContext:
     readers: Sequence[tuple[str, str | None]]
     fixed_outline: bool | None
-    observed: Mapping[str, str] = field(default_factory=dict)
+    observed: Mapping[str, str | float] = field(default_factory=dict)
 
 
 def _project_readers(config: ProjectConfig | None) -> tuple[tuple[str, str], ...]:

@@ -12,7 +12,7 @@ from chipcompiler.data.parameter_schema import lookup_schema
 from chipcompiler.data.parameter_targets import MISSING
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 
-from . import irt
+from . import irt, sizer_native
 from .common import ParamSchema
 from .scope import is_step_scoped, split_step_key
 
@@ -61,16 +61,30 @@ def workspace_outline(active: object, parameters: Mapping) -> bool | None:
     return is_fixed_outline(active, size=size, explicit=node)
 
 
-def native_support(schema: ParamSchema) -> str:
+def native_source(schema: ParamSchema) -> tuple[str, str | None]:
+    """The routing table is exhaustive. Only audited Hold options are known for Sizer."""
     target = schema.config_target
+    if (
+        target is not None
+        and target.config_key == "sizer"
+        and len(target.json_path) == 2
+        and target.json_path[0] == "hold_stage"
+        and target.json_path[1] in sizer_native.HOLD_OPTIONS
+    ):
+        return "supported", sizer_native.SOURCE_VERSION
     if (
         target is None
         or target.config_key != "routing"
         or len(target.json_path) != 2
         or target.json_path[0] != "RT"
     ):
-        return "unknown"
-    return "supported" if target.json_path[1] in irt.JSON_OPTIONS else "unsupported"
+        return "unknown", None
+    status = "supported" if target.json_path[1] in irt.JSON_OPTIONS else "unsupported"
+    return status, irt.SOURCE_VERSION
+
+
+def native_support(schema: ParamSchema) -> str:
+    return native_source(schema)[0]
 
 
 def _eligible(schema: ParamSchema, *, fixed_outline: bool | None) -> bool:
@@ -107,14 +121,13 @@ def recommendation_allowed(key: str, *, fixed_outline: bool | None = False) -> b
 def parameter_support(
     schema: ParamSchema, *, fixed_outline: bool | None = False, observed: bool = False
 ) -> dict[str, object]:
-    native = native_support(schema)
-    audited = native != "unknown"
+    native, revision = native_source(schema)
     return {
         "schemaVersion": 1,
         "catalogued": True,
         "native": native,
-        "basis": "source" if audited else "unknown",
-        "sourceVersion": irt.SOURCE_VERSION if audited else None,
+        "basis": "source" if revision else "unknown",
+        "sourceVersion": revision,
         "consumption": "observed" if observed and native == "supported" else "unknown",
         "improved": None,
         "recommendable": _eligible(schema, fixed_outline=fixed_outline),
