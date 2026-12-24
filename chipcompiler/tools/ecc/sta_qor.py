@@ -433,6 +433,7 @@ def sta_violation_coverage(
     endpoints = {}
     for detail in details:
         endpoints.setdefault(_endpoint_key(detail), detail)
+    detailed_endpoints = len(endpoints)
     entries, meta, reached_limit = _read_sta_reports(report_dir, analysis_type)
     for key, entry in entries.items():
         if key not in endpoints:
@@ -446,7 +447,9 @@ def sta_violation_coverage(
     reported = len(endpoints)
     path_limit = getattr(artifact, "path_limit", None)
     endpoints_truncated = total is not None and reported < total
-    details_truncated = total is not None and len(details) < total
+    details_truncated = (
+        total is not None and detailed_endpoints < total
+    ) or detailed_endpoints < reported
     reasons = []
     if total is None:
         status = "unknown"
@@ -474,14 +477,17 @@ def sta_violation_coverage(
             and sum(path["analysis_type"] == analysis_type for path in artifact.paths) >= path_limit
         ):
             reasons.append(f"timing_paths.json reached path_limit={path_limit}")
+        elif total is not None:
+            reasons.append("timing_paths.json covers fewer violating endpoints than nvp")
         else:
-            reasons.append("timing_paths.json contains fewer violating paths than nvp")
+            reasons.append("timing_paths.json covers fewer violating endpoints than text reports")
     return list(endpoints.values()), {
         "corner": corner,
         "analysis_type": analysis_type,
         "total_violating_endpoints": total,
         "reported_violating_endpoints": reported,
         "detailed_violating_paths": len(details),
+        "detailed_violating_endpoints": detailed_endpoints,
         "detailed_path_limit": path_limit,
         "report_files_present": meta["files_present"],
         "report_max_paths": meta["max_paths_limits"],

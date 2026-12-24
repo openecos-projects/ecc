@@ -1237,9 +1237,10 @@ def _sta_timing_issues_payload(
         details[issue["corner"], issue["analysis_type"]].append(detail)
 
     by_corner = {summary.corner: summary for summary in summaries}
+    expected_corners = {corner for corner, _ in expected_paths}
     coverage = []
     violating_endpoints = []
-    for corner in sorted(by_corner.keys() | artifacts.keys()):
+    for corner in sorted(by_corner.keys() | artifacts.keys() | expected_corners):
         summary = by_corner.get(corner)
         report_dir = _sta_report_dir(step, corner)
         analyses: tuple[tuple[Literal["setup", "hold"], int | None], ...] = (

@@ -164,6 +164,7 @@ def test_endpoint_coverage_beyond_json_sample(sta, limit, sizes, reported, repor
         "total_violating_endpoints": 54,
         "reported_violating_endpoints": reported,
         "detailed_violating_paths": 20,
+        "detailed_violating_endpoints": 20,
         "detailed_path_limit": 20,
         "report_files_present": 4,
         "report_max_paths": [limit],
@@ -225,16 +226,106 @@ def test_summary_only_corner_recovers_hold_paths(sta):
     assert payload["violating_endpoints"][0]["analysis_type"] == "hold"
 
 
-def test_duplicate_json_paths_count_as_details_but_link_only_the_worst(sta):
-    paths = [_path("u_reg"), {**_path("u_reg", -0.5), "path_id": "worst"}]
+def test_duplicate_json_paths_do_not_hide_unsampled_text_endpoint(sta):
+    _, _, report = sta
+    (report / "timing_max_reg2reg.rpt").write_text(_block("u_b", "-0.2"))
+    paths = [_path("u_a", -0.3), {**_path("u_a", -0.5), "path_id": "worst"}]
     payload = _payload(sta, paths=paths, setup_nvp=2)
     setup = payload["coverage"][0]
     assert setup["detailed_violating_paths"] == 2
-    assert setup["details_truncated"] is False
-    assert setup["endpoints_truncated"] is payload["issues_truncated"] is True
+    assert setup["detailed_violating_endpoints"] == 1
+    assert setup["reported_violating_endpoints"] == 2
+    assert setup["endpoints_truncated"] is False
+    assert setup["details_truncated"] is True
+    assert setup["coverage_status"] == "details_truncated"
+    assert payload["issues_truncated"] is True
+    assert "fewer violating endpoints than nvp" in setup["truncation_reason"]
+    first, second = payload["violating_endpoints"]
+    assert first["end_point"] == "u_a:D"
+    assert first["issue_id"] == f"sta_timing:{CORNER}:setup:worst"
+    assert first["slack_ns"] == -0.5
+    assert second["end_point"] == "u_b/D"
+    assert "issue_id" not in second
+
+
+def test_configured_corner_without_json_recovers_text_evidence_and_keeps_total_unknown(
+    tmp_path,
+):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
+    config = tmp_path / "sta_ecc.json"
+    config.write_text(
+        json.dumps(
+            {
+                "liberty": [{"corner": "MAX", "temperature": 125, "path": ["max.lib"]}],
+                "signoff": [{"MAX": ["RCworst", "Cworst"]}],
+            }
+        )
+    )
+    workspace.config[StepEnum.STA.value] = config
+    step = builder.build_step(
+        workspace=workspace,
+        step_name=StepEnum.STA.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    builder.build_step_space(step)
+    assert step.feature.dir is not None
+    assert step.report.dir is not None
+
+    # Clean JSON for RCworst; text-only violation (no JSON files) for Cworst.
+    rcworst_feature = step.feature.dir / "MAX_125/RCworst"
+    rcworst_feature.mkdir(parents=True)
+    (rcworst_feature / "qor_summary.json").write_text(
+        json.dumps(
+            {
+                "path_groups": [],
+                "summary": {
+                    "setup": {"wns": 0.5, "tns": 0.0, "nvp": 0, "frequency_mhz": 100},
+                    "hold": {"wns": 0.2, "tns": 0.0, "nvp": 0},
+                },
+                "design_statistics": {"tran": 0, "cap": 0, "fanout": 0},
+            }
+        )
+    )
+    (rcworst_feature / "timing_paths.json").write_text(
+        json.dumps(
+            {"schema_version": 1, "corner": "MAX_125/RCworst", "path_limit": 20, "paths": []}
+        )
+    )
+    cworst_report = step.report.dir / "MAX_125/Cworst"
+    cworst_report.mkdir(parents=True)
+    (cworst_report / "timing_max_reg2reg.rpt").write_text(_block("B", "-0.4"))
+
+    assert build_metrics_sta(workspace, step) is not None
+    assert step.analysis.sta_timing_issues is not None
+    payload = json.loads(step.analysis.sta_timing_issues.read_text())
+
+    assert payload["missing_corners"] == ["MAX_125/Cworst"]
+    assert payload["total_violating_endpoints"] is None
+    assert payload["reported_violating_endpoints"] == 1
+    assert payload["issues_truncated"] is True
+    assert [
+        (row["corner"], row["analysis_type"], row["coverage_status"]) for row in payload["coverage"]
+    ] == [
+        ("MAX_125/Cworst", "setup", "unknown"),
+        ("MAX_125/Cworst", "hold", "unknown"),
+        ("MAX_125/RCworst", "setup", "complete"),
+        ("MAX_125/RCworst", "hold", "complete"),
+    ]
+    cworst_setup = payload["coverage"][0]
+    assert cworst_setup["total_violating_endpoints"] is None
+    assert cworst_setup["reported_violating_endpoints"] == 1
+    assert cworst_setup["detailed_violating_paths"] == 0
+    assert cworst_setup["detailed_violating_endpoints"] == 0
+    assert cworst_setup["details_truncated"] is True
+    assert "Missing qor_summary.json" in cworst_setup["truncation_reason"]
+    assert "Missing timing_paths.json" in cworst_setup["truncation_reason"]
     (endpoint,) = payload["violating_endpoints"]
-    assert endpoint["issue_id"] == f"sta_timing:{CORNER}:setup:worst"
-    assert endpoint["slack_ns"] == -0.5
+    assert (endpoint["corner"], endpoint["analysis_type"], endpoint["end_point"]) == (
+        "MAX_125/Cworst",
+        "setup",
+        "B/D",
+    )
 
 
 def test_json_endpoints_outlive_the_detail_cap(sta):
