@@ -202,7 +202,7 @@ def test_r16_02_otmpfile_isolation_foreign_assembly_protection_and_mkdir_failure
                             "tool": "ecc",
                             "state": "Success",
                             "directory": "01_synthesis_ecc",
-                            "category": "flow",
+                            "category": "PNR",
                         }
                     ],
                 }
@@ -219,7 +219,7 @@ def test_r16_02_otmpfile_isolation_foreign_assembly_protection_and_mkdir_failure
                             "tool": "ecc",
                             "state": "Success",
                             "directory": "01_synthesis_ecc",
-                            "category": "flow",
+                            "category": "PNR",
                         }
                     ],
                 }
@@ -578,7 +578,7 @@ def test_r17_05_gc_suspends_on_malformed_or_cross_generation_pointer_digests(tmp
                         "tool": "ecc",
                         "state": "Success",
                         "directory": "01_synthesis_ecc",
-                        "category": "flow",
+                        "category": "PNR",
                         "active_generation_id": "S",
                         "manifest_sha256": "x",
                     }
@@ -600,7 +600,7 @@ def test_r17_05_gc_suspends_on_malformed_or_cross_generation_pointer_digests(tmp
                         "tool": "ecc",
                         "state": "Success",
                         "directory": "01_synthesis_ecc",
-                        "category": "flow",
+                        "category": "PNR",
                         "active_generation_id": "S",
                         "manifest_sha256": res_d.head.manifest_sha256,
                     }
