@@ -1333,11 +1333,9 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
 PDN location file (`NN_post_floorplan_ecc/output/power.ploc`), and
-the per-instance power from `power_analysis`. When the PDK provides GDS
-libraries (`pdk.gds` or LEF-derived GDS) together with `pdk.mapping_file`, ECC
-forwards both to iEMIR for runtime GDS IO-master extraction on IO-ring designs;
-if `pdk.mapping_file` is unset, GDS IO extraction is skipped with a warning so
-core-only PDKs without a layer map remain unaffected. An empty `ploc_file_path` keeps
+the per-instance power from `power_analysis`. On designs with an IO ring, iEMIR
+models IO-ring abutment and terminal sheet resistance directly from LEF PG pin
+geometry and DEF connectivity without reading GDS. An empty `ploc_file_path` keeps
 this upstream lookup. A nonempty value overrides it, allowing an imported
 floorplan's PLOC to be used in a separate continuation workspace. Use an
 absolute path outside EMIR's output directory; ECC passes it unchanged and

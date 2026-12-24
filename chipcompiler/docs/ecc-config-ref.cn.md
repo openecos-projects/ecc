@@ -1235,10 +1235,8 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 
 iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位置文件
 （`NN_post_floorplan_ecc/output/power.ploc`）以及 `power_analysis`
-生成的逐实例功耗。当 PDK 同时提供 GDS 库（`pdk.gds` 或按 LEF 推导的 GDS）和
-`pdk.mapping_file` 时，ECC 会一并透传给 iEMIR，用于带 IO 环设计的运行时 GDS
-IO 单元提取；若未配置 `pdk.mapping_file`，则记录告警并跳过 GDS 提取，不影响
-无层映射文件的纯核 PDK。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
+生成的逐实例功耗。对于带 IO 环的设计，iEMIR 直接基于 LEF PG 引脚几何与 DEF
+连接关系建立 IO 环等效电阻网络，不依赖 GDS。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
 指定文件，可将原 floorplan 的 PLOC 接入单独创建的续跑 workspace。请使用
 EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
 必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定
