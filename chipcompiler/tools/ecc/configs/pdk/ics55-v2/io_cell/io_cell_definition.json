@@ -91,6 +91,30 @@
       "count": 1
     }
   ],
+  "pad_sources": [
+    {
+      "master": "PVDDANA1I",
+      "pin": "AVDDI",
+      "source": {
+        "layer": "MET4",
+        "anchor_um": [
+          15.0,
+          70.508
+        ]
+      }
+    },
+    {
+      "master": "PVSSANA1I",
+      "pin": "AVSSI",
+      "source": {
+        "layer": "MET4",
+        "anchor_um": [
+          15.0,
+          70.508
+        ]
+      }
+    }
+  ],
   "filler_masters": [
     {
       "master": "PFILL10",

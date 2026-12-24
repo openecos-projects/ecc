@@ -597,8 +597,9 @@ Add `--workspace NAME` when changing an existing workspace.
 `power.ploc`: `"mesh"` (default for core-only blocks) exports top-stripe mesh
 intersections, `"io_pads"` (default in ICS55 v2 `io_cell` mode) exports only
 the external supply pad landings declared with `"source": {"layer", "anchor_um"}`
-(cell-local coordinates in `io_cell_definition.json`; custom definition files
-must declare `"source"` explicitly or override `source_mode`), and `"external"`
+(cell-local coordinates on `power_members`/`power_groups` or optional
+`pad_sources` in `io_cell_definition.json`; custom definition files must
+declare `"source"` explicitly or override `source_mode`), and `"external"`
 skips native `power.ploc` generation (requiring an explicit `emir.ploc_file_path`
 when running `emir`).
 
