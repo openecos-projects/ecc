@@ -580,10 +580,11 @@ ecc param apply --project "$PROJECT_DIR" \
 
 `floorplan.pdn_generator.source_mode` 控制 `post_floorplan` 如何导出
 `power.ploc`：`"mesh"`（纯核模块默认）导出顶层条带交点；`"io_pads"`（ICS55 v2
-`io_cell` 模式默认）仅导出 `io_cell_definition.json` 中显式声明了
-`"source": {"layer", "anchor_um"}`（单元局部坐标）的外部供电焊盘落点（自定义
-定义文件需同步补充 `"source"` 或改设 `source_mode`）；`"external"` 跳过原生
-`power.ploc` 生成（若同时运行 `emir` 则需显式设置 `emir.ploc_file_path`）。
+`io_cell` 模式默认）仅导出 `io_cell_definition.json` 中（`power_members`/
+`power_groups` 或可选 `pad_sources`）显式声明了 `"source": {"layer", "anchor_um"}`
+（单元局部坐标）的外部供电焊盘落点（自定义定义文件需同步补充 `"source"` 或改设
+`source_mode`）；`"external"` 跳过原生 `power.ploc` 生成（若同时运行 `emir`
+则需显式设置 `emir.ploc_file_path`）。
 
 ### phy_placer（物理单元插入）
 

@@ -322,17 +322,35 @@ def test_ics55_v2_io_cell_enables_io_pads_source_mode_and_pad_anchors():
     members = {m["master"]: m for m in shipped_def["power_groups"][0]["members"]}
     for master in ("PVDD1", "PVSS1", "PVSS2", "PVDD2"):
         assert members[master]["source"] == {"layer": "MET4", "anchor_um": [15.0, 70.508]}
+    assert shipped_def["pad_sources"] == [
+        {
+            "master": "PVDDANA1I",
+            "pin": "AVDDI",
+            "source": {"layer": "MET4", "anchor_um": [15.0, 70.508]},
+        },
+        {
+            "master": "PVSSANA1I",
+            "pin": "AVSSI",
+            "source": {"layer": "MET4", "anchor_um": [15.0, 70.508]},
+        },
+    ]
     assert all("source" not in rc for rc in shipped_def["ring_cells"])
 
 
+@pytest.mark.parametrize(
+    "strip_sources",
+    [True, False],
+    ids=["pre-source", "pre-pad-sources"],
+)
 def test_pristine_legacy_ics55_v2_io_cell_definition_upgrades_while_user_edits_survive(
-    tmp_path, floorplan, pdk
+    tmp_path, floorplan, pdk, strip_sources
 ):
     shipped_path = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
-    shipped_data = json_read(shipped_path)
-    legacy_data = deepcopy(shipped_data)
-    for member in legacy_data["power_groups"][0]["members"]:
-        member.pop("source", None)
+    legacy_data = deepcopy(json_read(shipped_path))
+    if strip_sources:
+        for member in legacy_data["power_groups"][0]["members"]:
+            member.pop("source", None)
+    legacy_data.pop("pad_sources", None)
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()

@@ -15,10 +15,16 @@ from chipcompiler.data.workspace.tool_configs import override_paths
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
 _DEFAULT_IO_CELL_DEF_NAME = "io_cell_definition.json"
-# Pristine shipped ics55-v2 definition prior to adding pad "source" anchors so
-# existing unmanaged workspaces upgrade seamlessly while user edits stay intact.
+# Pristine shipped ics55-v2 definitions from earlier revisions (prior to pad
+# "source" anchors / analog "pad_sources") so existing unmanaged workspaces
+# upgrade seamlessly while user edits stay intact.
 _LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS: dict[str, frozenset[str]] = {
-    "ics55-v2": frozenset({"2f8398824c4ce8658c23879e928a01f394329c1556a0004e23d20142f67b6779"}),
+    "ics55-v2": frozenset(
+        {
+            "2f8398824c4ce8658c23879e928a01f394329c1556a0004e23d20142f67b6779",
+            "aff06bd0c3f95590baba5fa85981fb3aa09010af3ce33993c3eecc40ab4c82d3",
+        }
+    ),
 }
 _PDN_MODE_KEYS = (
     "core_power_net",

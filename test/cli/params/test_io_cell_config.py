@@ -22,6 +22,7 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
         f"{prefix}.io_cell.auto_resize.enable": "false",
         "floorplan.pdn_generator.core_power_net": "VDD_CORE",
         "floorplan.pdn_generator.core_ground_net": "VSS_CORE",
+        "floorplan.pdn_generator.source_mode": "io_pads",
         "floorplan.pdn_generator.io_core_connect": json.dumps(
             {"enable": True, "fail_on_unresolved": True, "nets": ["VDD_CORE", "VSS_CORE"]}
         ),
@@ -43,6 +44,7 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
     assert config["params"]["floorplan"]["pdn_generator"] == {
         "core_power_net": "VDD_CORE",
         "core_ground_net": "VSS_CORE",
+        "source_mode": "io_pads",
         "io_core_connect": {
             "enable": True,
             "fail_on_unresolved": True,
@@ -71,6 +73,7 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
     [
         ("floorplan.io_placer.mode", "unsupported"),
         ("floorplan.io_placer.io_cell.auto_resize.enable", "sometimes"),
+        ("floorplan.pdn_generator.source_mode", "bump"),
     ],
 )
 def test_invalid_io_cell_parameter_does_not_change_project(ready_project, key, value):
